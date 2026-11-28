@@ -13,13 +13,12 @@ function live() {
   const store = declaration(module, "public enum DocumentStore {")
     .replace(declaration(module, "public static var safeMode: Bool"), "public static var safeMode = false");
   const nativeSource = source("packages/settings/ios/Live/NativeLiveEngine.swift");
-  const native = declaration(nativeSource, "func command(name: String, payloadJSON: String)");
   const perform = declaration(nativeSource, "func perform(_ command: LiveCommand)");
-  const box = declaration(nativeSource, "final class NativeLiveReplicaBox:");
+  const quitDocument = declaration(nativeSource, "final class NativeLiveQuitDocument:");
   return results = runNative("LiveDocuments.swift", [production, source("packages/shell/ios/Core/SafeLaunchDocuments.swift"),
     source("packages/shell/ios/Core/DocumentListing.swift"), source("packages/shell/ios/Core/DurableDocument.swift"),
-    source("packages/shell/ios/Core/DocumentWriteStore.swift"), store, box,
-    `final class FixtureHost { let engine: LiveEngine; let box = NativeLiveReplicaBox(text: nil, failure: nil); init(_ engine: LiveEngine) { self.engine = engine }\n${native}
+    source("packages/shell/ios/Core/DocumentWriteStore.swift"), store, quitDocument,
+    `final class FixtureHost { let engine: LiveEngine; init(_ engine: LiveEngine) { self.engine = engine }
 ${perform} }`,
   ].join("\n"), [], true);
 }

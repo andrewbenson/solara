@@ -27,7 +27,7 @@ import Testing
     #expect(await rig.engine.state.folders[id] == nil)
   }
 
-  @Test func dismissAlertOnlyRecordsWhileAlertsStayInJS() async throws {
+  @Test func dismissAlertRecordsWhenAlertJobIsStopped() async throws {
     let rig = Rig()
     await rig.engine.start(jobs: [.folders])
     _ = try await rig.engine.perform(command("dismissAlert", #"{"occurrence":"event@1"}"#))
@@ -64,19 +64,19 @@ import Testing
     #expect(await rig.engine.state.unread[id] == [])
   }
 
-  @Test func revisionsAndReplicaAdvanceTogether() async throws {
+  @Test func revisionsAndSnapshotsAdvanceTogether() async throws {
     let rig = Rig()
-    let initial = try await rig.engine.currentReplica()
+    let initial = await rig.engine.snapshot
     let stream = await rig.engine.changes()
     var iterator = stream.makeAsyncIterator()
     #expect(await iterator.next()?.revision == initial.revision)
     let created = try await rig.engine.perform(command("createFolder", #"{"profileId":"p","kind":"documents","sources":[]}"#))
     #expect(created.revision > initial.revision)
     #expect(await iterator.next()?.revision == created.revision)
-    let current = try await rig.engine.currentReplica()
+    let current = await rig.engine.snapshot
     #expect(current.revision == created.revision)
-    #expect(current.calendarJSON == initial.calendarJSON)
-    #expect(current.meetingAlertJSON == initial.meetingAlertJSON)
+    #expect(current.calendar == initial.calendar)
+    #expect(current.meetingAlert == initial.meetingAlert)
     let next = try await rig.engine.perform(command("setExpandedStack", #"{"key":"stack","expanded":true}"#))
     #expect(next.revision > created.revision)
     #expect(await iterator.next()?.revision == next.revision)
@@ -149,17 +149,6 @@ import Testing
         _ = try await rig.engine.perform(command("updateConfig", "{\"patch\":{\"\(field)\":\"old\"}}"))
       }
     }
-  }
-
-  @Test func synchronousInitialReplicaMatchesInitialCalendarAndAlert() async throws {
-    let text = #"{"calendar":{"prompted":true,"showPreview":false},"future":{"flag":true}}"#
-    let rig = Rig(documents: [LiveState.documentName: text])
-    let initial = try LiveEngine.initialReplica(documentText: text)
-    let loaded = try await rig.engine.currentReplica()
-    #expect(initial.revision == loaded.revision)
-    #expect(initial.calendarJSON == loaded.calendarJSON)
-    #expect(initial.meetingAlertJSON == loaded.meetingAlertJSON)
-    #expect(throws: (any Error).self) { _ = try LiveEngine.initialReplica(documentText: "not json") }
   }
 
   @Test func operationalCommandsRouteThroughTheEngine() async throws {

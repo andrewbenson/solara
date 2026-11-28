@@ -78,7 +78,7 @@ final class ProbeHost {
         switch request.command {
         case "probe.hello":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
-          response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture"], "pid": getpid()]]
+          response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"], "pid": getpid()]]
         case "earlyWindow.decision":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           response = ["id": id, "protocol": 1, "result": SolaraCoreHost.devEarlyWindowDecision]
@@ -108,6 +108,11 @@ final class ProbeHost {
             }
           })
           continue
+        case "live.meetingFixture":
+          guard Set(request.args.keys) == ["eventId"], let eventId = request.args["eventId"] as? String,
+            !eventId.isEmpty, eventId.utf8.count <= 256 else { throw ProbeFailure.invalidArgument }
+          try checkGate(request)
+          response = ["id": id, "protocol": 1, "result": PageCalendarRead.showMeetingFixture(eventId)]
         case "live.snapshot", "live.fixture":
           let fixture: Data?
           if request.command == "live.fixture" {

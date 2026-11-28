@@ -3,6 +3,7 @@ import Foundation
 import SolaraCore
 import SolaraEngine
 import SolaraImportAdapter
+import SolaraLive
 import SolaraModel
 import SolaraStore
 import SolaraShell
@@ -342,9 +343,10 @@ final class ImportRunEngine: ImportEngine {
   }
 
   func importPullRequestsFolder(profile: String, source: String) async {
-    guard !safeMode, profileExists(profile), !isPrivateProfile(profile),
-      let payload = try? JSONSerialization.data(withJSONObject: ["profileId": profile, "kind": "pullRequests", "source": source]) else { return }
-    _ = try? await NativeLiveEngine.shared.command(name: "importFolder", payloadJSON: String(decoding: payload, as: UTF8.self))
+    guard !safeMode, profileExists(profile), !isPrivateProfile(profile) else { return }
+    _ = try? await NativeLiveEngine.shared.perform(.importFolder(.object([
+      "profileId": .string(profile), "kind": .string("pullRequests"), "source": .string(source),
+    ])))
   }
 
   func cancelRead(jobId: String) { ImportService.shared.cancelRead(jobId: jobId) }

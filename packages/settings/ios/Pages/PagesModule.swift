@@ -16,7 +16,7 @@ public class PagesModule: Module {
       NativeSettingsHandle.active
     }
 
-    Events("onMeetingAlertEvent", "onHistoryAction")
+    Events("onHistoryAction")
 
     OnStartObserving("onHistoryAction") {
       let sink = PagesEventSink(self)
@@ -31,17 +31,6 @@ public class PagesModule: Module {
 
     AsyncFunction("finishHistoryAction") { (token: String, action: String) in
       MainActor.assumeIsolated { NativePageView.historyView(token)?.finishHistoryAction(action) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("showMeetingAlert") { (windowId: String, json: String, left: Double, top: Double) -> Bool in
-      let sink = PagesEventSink(self)
-      return MainActor.assumeIsolated {
-        MeetingAlertHost.show(windowId: windowId, json: json, left: left, top: top) { body in sink.module?.sendEvent("onMeetingAlertEvent", body) }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("hideMeetingAlert") { (windowId: String) in
-      MainActor.assumeIsolated { MeetingAlertHost.hide(windowId: windowId) }
     }.runOnQueue(.main)
 
     AsyncFunction("bookmarkScale") { (operation: String, value: String?) -> String in
@@ -168,7 +157,6 @@ final class NativePageView: NSView {
     }
   }
   private let createProfile = CreateProfileFormModel()
-  private let liveCard = LiveCardModel()
 
   override var isFlipped: Bool { true }
 
@@ -232,7 +220,6 @@ final class NativePageView: NSView {
     }
     bookmarks.onEvent = { [weak self] event in self?.send(event) }
     createProfile.onEvent = { [weak self] event in self?.send(event) }
-    liveCard.onEvent = { [weak self] event in self?.send(event) }
     Self.live.add(self)
     PageProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
   }
@@ -353,15 +340,9 @@ final class NativePageView: NSView {
       case "history": NSHostingView(rootView: HistoryPageView(model: history, favicons: PageNetwork.favicons))
       case "bookmarks": NSHostingView(rootView: BookmarksPageView(model: bookmarks, favicons: PageNetwork.favicons))
       case "createProfile": NSHostingView(rootView: CreateProfileFormView(model: createProfile))
-      case "calendarPreview": NSHostingView(rootView: LiveCardView(model: liveCard))
-      case "meetingAlert": MeetingAlertFrameView(frame: .zero)
       default: nil
       }
     guard let made else { return }
-    if let meeting = made as? MeetingAlertFrameView {
-      meeting.onEvent = { [weak self] event in self?.send(event) }
-      meeting.onHeight = { [weak self] height in self?.send(LiveCardEvent.height(Double(height))) }
-    }
     made.frame = bounds
     made.autoresizingMask = [.width, .height]
     addSubview(made)
@@ -476,8 +457,6 @@ final class NativePageView: NSView {
   private func apply() {
     switch kind {
     case "createProfile": createProfile.apply(json: json)
-    case "calendarPreview": liveCard.apply(json: json)
-    case "meetingAlert": (host as? MeetingAlertFrameView)?.apply(json: json)
     default: break
     }
     consumeClearDataRequest()
@@ -684,18 +663,6 @@ final class NativePageView: NSView {
     switch event {
     case .create(let name, let color, let shareWith): onPageEvent(["kind": "create", "name": name, "color": color, "shareWith": shareWith ?? NSNull()])
     case .cancel: onPageEvent(["kind": "cancel"])
-    }
-  }
-
-  private func send(_ event: LiveCardEvent) {
-    switch event {
-    case .height(let height): onPageEvent(["kind": "height", "height": height])
-    case .activate: onPageEvent(["kind": "activate"])
-    case .join(let id, let all): onPageEvent(["kind": "join", "id": id, "all": all])
-    case .refresh: onPageEvent(["kind": "refresh"])
-    case .connect: onPageEvent(["kind": "connect"])
-    case .dismiss: onPageEvent(["kind": "dismiss"])
-    case .view: onPageEvent(["kind": "view"])
     }
   }
 }

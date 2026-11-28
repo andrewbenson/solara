@@ -391,6 +391,7 @@ final class ShellHost {
       if $0[windowId]?.generation == generation { $0[windowId] = nil }
     }
     if SettingsJS.shared.connected { SettingsJS.shared.fire("window.layoutPreferencesEnded", windowId, generation) }
+    MeetingAlertHost.windowEnded(windowId, in: shell.overlay)
     NativeTabPickers.windowEnded(shell.windowId, in: shell.overlay)
     NativeSidebarHoverCard.windowEnded(shell.windowId)
     NativeSidebarIconPicker.close(shell.windowId)
@@ -644,6 +645,7 @@ extension ShellHost {
     defer {
       layoutCollectingAnchors = false
       launchReadiness?.refresh()
+      MeetingAlertHost.layoutChanged(shell.windowId)
     }
     #if DEBUG || SOLARA_PERF_TRACE
     let chromeTrace = LayoutTrace.begin("layoutChrome", shell.windowId)

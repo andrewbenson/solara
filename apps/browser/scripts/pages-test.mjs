@@ -698,7 +698,6 @@ try {
     assert.equal(shared.name, "Shared");
     assert.equal(shared.data, shared.head, "shares the preset's data");
   });
-  const kindPage = async (kind) => (await readPages(app)).find((p) => p.kind === kind) ?? null;
   const calendarRows = async (windowId) => {
     let card;
     await crossRead(app, "calendar hover rows", (snapshot) => {
@@ -709,11 +708,9 @@ try {
       return card?.kind === "calendar" ? card.events : null;
     });
     if (card?.kind === "calendar") return Object.entries(card.events ?? {}).map(([label, [x, y, width, height]]) => ({ label, x, y, width, height }));
-    return (await kindPage("calendarPreview"))?.frames ?? null;
+    return null;
   };
   const alertButtons = async () => {
-    const page = await kindPage("meetingAlert");
-    if (page) return { join: frameOf(page, "Join"), ignore: frameOf(page, "Ignore") };
     const win = await app.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
     const f = await readFrame(app, win, "MeetingAlertFrameView");
     if (!f.found || f.height <= 100) return null;
@@ -725,9 +722,8 @@ try {
       const before = s.windows[w].activeTabIds[s.windows[w].profileId];
       const tab = s.newTab(w, { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true });
       return JSON.stringify({ w, tab, before })`));
-    await until(async () => ({ ok: (await app.eval(`return ac.pages.calendar.getState().events.length`)) >= 2 }), 5000);
-    await crossRead(app, "native calendar event count", (snapshot) => snapshot.calendar.count,
-      (timeout) => app.eval(`return ac.pages.calendar.getState().events.length`, { timeout }));
+    await untilSnapshot(app, "native calendar event count", (snapshot) => snapshot.calendar.count >= 2, 5000,
+      { fields: ["root.calendar"] });
     const target = await until(async () => {
       const frame = await app.eval(`return ac.sidebarRows.measureRow(${JSON.stringify(ids.w)}, ${JSON.stringify(ids.tab)})`);
       return { ok: !!frame, frame };
@@ -751,8 +747,8 @@ try {
   });
 
   await rep.check("the meeting alert's Join opens the meeting and Ignore dismisses it", async () => {
-    const show = () => app.eval(`const e = ac.pages.calendar.getState().events.find((x) => x.id === "standup"); ac.store.getState().setFocusedWindow?.(Object.keys(ac.store.getState().windows)[0]); ac.pages.meetingAlert.setState({ event: e }); return !!e`);
-    assert.equal(await show(), true, "fixture event");
+    const show = () => until(async () => ({ ok: await app.probe("live.meetingFixture", { eventId: "standup" }, { timeout: 1000 }) }), 3000);
+    assert.ok((await show()).ok, "fixture event");
     await crossValue(app, "native standup fixture event", (snapshot) => snapshot.calendar.eventIds.includes("standup"), true);
     let shown = await until(async () => {
       const now = await alertButtons();
@@ -767,16 +763,16 @@ try {
     const opened = await until(async () => ({ ok: (await app.eval(`return Object.values(ac.store.getState().tabs).some((t) => (t.url || "").includes("zoom.us"))`)) }), 4000);
     assert.ok(opened.ok, `a zoom tab (tabs ${tabsBefore} → ${await app.eval("return Object.keys(ac.store.getState().tabs).length")})`);
     await untilSnapshot(app, "fresh meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, await app.eval(`return Object.values(ac.store.getState().tabs).map(({ id, url }) => ({ id, url }))`, { timeout: remaining() })), 3000, { fields: ["tabs.url"] });
-    await show();
+    assert.ok((await show()).ok, "fixture event returns for Ignore");
     shown = await until(async () => {
       const now = await alertButtons();
       return { ok: !!now?.ignore, now };
     });
     await sleep(800);
     await click(shown.now.ignore);
-    const gone = await until(async () => ({ ok: (await app.eval(`return ac.pages.meetingAlert.getState().event === null`)) }));
-    assert.ok(gone.ok, "dismissed");
-    await untilSnapshot(app, "meeting alert dismissed", (snapshot) => !snapshot.pages.some((page) => page.kind === "meetingAlert"), 3000, { fields: ["root.pages"] });
+    await untilSnapshot(app, "meeting alert dismissed", (snapshot) => snapshot.calendar.alertPresented === false,
+      3000, { fields: ["root.calendar"] });
+    assert.equal(await alertButtons(), null, "the native frame went away");
   });
 
   await rep.check("the page prompts open in a native frame; the six stay up on Esc and a click on the page, blocked pop-ups close on it and open a row's pop-up", async () => {
@@ -954,7 +950,7 @@ try {
   shell = await launch(resolve(appArg), { data: shellData, onboarded: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_CALENDAR_FIXTURE: "1" } });
   await shell.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devViewFrame" });
   await sleep(4000);
-  await rep.check("under the native shell the meeting alert is in a native frame at RN's spot; Join opens the meeting, ✕ dismisses it", async () => {
+  await rep.check("the native meeting alert uses the window corner, Join opens the meeting and Ignore dismisses it", async () => {
     const win = await shell.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
     const run = (action) => shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${win}, ${JSON.stringify(action)})`);
     const press = async (x, y) => {
@@ -963,11 +959,10 @@ try {
       await run(`mouse:up:${x},${y}`);
     };
     await run("fakeActiveClicks");
-    const show = () => shell.eval(`const e = ac.pages.calendar.getState().events.find((x) => x.id === "standup"); ac.store.getState().setFocusedWindow?.(Object.keys(ac.store.getState().windows)[0]); ac.pages.meetingAlert.setState({ event: e }); return !!e`);
-    await until(async () => ({ ok: (await shell.eval(`return ac.pages.calendar.getState().events.length`)) > 0 }), 5000);
-    await crossRead(shell, "shell native calendar event count", (snapshot) => snapshot.calendar.count,
-      (timeout) => shell.eval(`return ac.pages.calendar.getState().events.length`, { timeout }));
-    assert.equal(await show(), true, "fixture event");
+    const show = () => until(async () => ({ ok: await shell.probe("live.meetingFixture", { eventId: "standup" }, { timeout: 1000 }) }), 3000);
+    await untilSnapshot(shell, "shell native calendar event count", (snapshot) => snapshot.calendar.count > 0, 5000,
+      { fields: ["root.calendar"] });
+    assert.ok((await show()).ok, "fixture event");
     await crossValue(shell, "shell native standup fixture event", (snapshot) => snapshot.calendar.eventIds.includes("standup"), true);
     const frameNow = async () => await readFrame(shell, win, "MeetingAlertFrameView");
     const shown = await until(async () => {
@@ -983,7 +978,7 @@ try {
         return value;
       });
     assert.equal(shown.f.width, 300);
-    assert.equal(shown.f.y, 52, "52 from the top, as RN");
+    assert.equal(shown.f.y, 52, "52 from the top");
     assert.ok(Math.abs(shown.f.x - Math.max(8, windowWidth - 300 - 14)) <= 1, `x ${shown.f.x} for a ${windowWidth} wide window`);
     const pages = (await readPages(shell));
     assert.ok(!pages.some((p) => p.kind === "meetingAlert"), "no RN-hosted card as well");
@@ -994,15 +989,16 @@ try {
     const opened = await until(async () => ({ ok: (await shell.eval(`return Object.values(ac.store.getState().tabs).some((t) => (t.url || "").includes("zoom.us"))`)) }), 4000);
     assert.ok(opened.ok, "Join opened the meeting");
     await untilSnapshot(shell, "fresh shell meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, await shell.eval(`return Object.values(ac.store.getState().tabs).map(({ id, url }) => ({ id, url }))`, { timeout: remaining() })), 3000, { fields: ["tabs.url"] });
-    await show();
+    assert.ok((await show()).ok, "fixture event returns for Ignore");
     const again = await until(async () => {
       const f = await frameNow();
       return { ok: f.found && f.height > 100, f };
     }, 3000);
     await sleep(800);
     await press(again.f.x + 283, again.f.y + 19);
-    const gone = await until(async () => ({ ok: (await shell.eval(`return ac.pages.meetingAlert.getState().event === null`)) && !(await frameNow()).found }), 3000);
-    assert.ok(gone.ok, "✕ dismissed it and the frame went away");
+    await untilSnapshot(shell, "shell meeting alert dismissed", (snapshot) => snapshot.calendar.alertPresented === false,
+      3000, { fields: ["root.calendar"] });
+    assert.equal((await frameNow()).found, false, "the native frame went away");
   });
 } finally {
   await shell?.quit();

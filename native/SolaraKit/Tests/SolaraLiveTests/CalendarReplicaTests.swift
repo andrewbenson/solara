@@ -3,8 +3,8 @@ import Testing
 
 @testable import SolaraLive
 
-@Suite struct CalendarReplicaTests {
-  @Test func calendarAndAlertUseOneReplicaRevision() async throws {
+@Suite struct CalendarSnapshotTests {
+  @Test func calendarAndAlertUseOneSnapshotRevision() async {
     let rig = Rig()
     rig.calendar.access.with { $0 = .fullAccess }
     let now = rig.clock.now()
@@ -13,13 +13,11 @@ import Testing
     rig.calendar.eventList.with { $0 = [event] }
     await rig.engine.refreshCalendar().value
     await rig.engine.checkAlerts()
-    let wire = try await rig.engine.currentReplica()
-    let calendar = try LiveJSON.decode(CalendarDataWire.self, from: wire.calendarJSON)
-    let alert = try LiveJSON.decode(CalendarEvent?.self, from: wire.meetingAlertJSON)
-    #expect(calendar.events == [event])
-    #expect(alert == event)
+    let snapshot = await rig.engine.snapshot
+    #expect(snapshot.calendar.events == [event])
+    #expect(snapshot.meetingAlert == event)
     let revision = await rig.engine.revision
-    #expect(wire.revision == revision)
+    #expect(snapshot.revision == revision)
   }
 
   @Test func fixtureRefreshNeverUsesCalendarProvider() async {

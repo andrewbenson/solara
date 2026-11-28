@@ -88,8 +88,6 @@ flushPersistence({ final: true });
 console.error = error;
 console.warn = warn;
 
-const { liveCommand } = await import("../../live/command.ts").catch(() => import("@solara/settings"));
-const live = await liveCommand("updateFolder", { folderId: "f", patch: {} }).then(() => "ran", (caught) => String(caught));
 const onboarding = await import("../../components/onboarding/state.ts");
 const windowId = useBrowser.getState().createWindow({});
 onboarding.startOnboarding(windowId);
@@ -116,7 +114,6 @@ process.stdout.write(JSON.stringify({
   presented,
   alerts: globalThis.acTestAlerts.length,
   freezes: globalThis.acTestFreezes ?? 0,
-  live,
   onboardingStarted,
 }));
 process.exit(0);

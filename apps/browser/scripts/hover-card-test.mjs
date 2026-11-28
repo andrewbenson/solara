@@ -337,7 +337,8 @@ try {
     await point(900, 600);
     await gone("hover away");
     const tab = await run(`return ac.store.getState().newTab("w1", { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true })`);
-    await until("the fixture's events", async () => (await run(`return ac.pages.calendar.getState().events.length`)) >= 2, 5000);
+    await untilSnapshot("the native calendar fixture's events", (state) => state.calendar?.count >= 2, 5000,
+      { pages: true, fields: ["root.calendar"] });
     await sleep(800);
     await onRow(tab);
     const c = await shown(tab);

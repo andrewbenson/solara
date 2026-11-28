@@ -14,7 +14,6 @@ import { useTabLayout } from "./components/layout/windowLayout";
 import { WindowProfile } from "./components/layout/WindowProfile";
 import { DockedLayout } from "./components/layout/SidebarDock";
 import { ShellBackdrop, useWindowShell } from "./components/layout/ShellBackdrop";
-import { SidebarOverlays } from "./components/sidebar/Overlays";
 import { layout, useTheme } from "./lib/theme";
 import { useWindowId } from "./store/hooks";
 
@@ -48,7 +47,6 @@ export function LegacyWindow() {
       </DockedLayout>}
       <CommandPanel windowWidth={width} />
       <CreateProfileHost />
-      <SidebarOverlays windowWidth={width} />
       {!shell && <DownloadsSurface windowId={windowId} />}
       <OnboardingOverlay />
     </View>

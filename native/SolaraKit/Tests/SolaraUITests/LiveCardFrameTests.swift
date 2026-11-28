@@ -50,13 +50,16 @@ struct LiveCardFrameTests {
     #expect(card.subviews.first === body)
   }
 
+  private func meeting(_ id: String, dark: Bool) -> LiveCardModel.State {
+    LiveCardModel.State(card: "meetingAlert", dark: dark, nowColor: dark ? "#E5534B" : "#D1242F",
+      alert: LiveCardEvent_Row(id: id, title: "Standup", color: "#3478F6", joinTitle: "Join Zoom"))
+  }
+
   @Test func meetingReportsHeightFromAnInitiallyOnePointHost() throws {
     let view = MeetingAlertFrameView(frame: CGRect(x: 0, y: 0, width: 300, height: 1))
     var heights: [CGFloat] = []
     view.onHeight = { heights.append($0) }
-    view.apply(json: """
-      {"card":"meetingAlert","dark":false,"nowColor":"#D1242F","alert":{"id":"first","title":"Standup","color":"#3478F6","joinTitle":"Join Zoom"}}
-      """)
+    view.apply(meeting("first", dark: false))
     view.layoutSubtreeIfNeeded()
     view.layoutSubtreeIfNeeded()
     let motion = try #require(view.subviews.first)
@@ -84,21 +87,15 @@ struct LiveCardFrameTests {
     #expect(events == [.join("first", all: true), .dismiss])
   }
 
-  @Test func meetingReplacementKeepsItsHostAndInvalidStateKeepsTheVisibleCard() throws {
+  @Test func meetingReplacementKeepsItsHost() throws {
     let view = MeetingAlertFrameView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
     let motion = try #require(view.subviews.first)
     let host = try #require(motion.subviews.first)
     for (id, dark) in [("first", false), ("second", true)] {
-      view.apply(json: """
-        {"card":"meetingAlert","dark":\(dark),"nowColor":"#E5534B","alert":{"id":"\(id)","title":"Standup","color":"#3478F6"}}
-        """)
+      view.apply(meeting(id, dark: dark))
       #expect(view.model.state?.alert?.id == id)
       #expect(view.model.state?.dark == dark)
       #expect(motion.subviews.first === host)
     }
-    let state = try #require(view.model.state)
-    view.apply(json: "invalid")
-    #expect(view.model.state == state)
-    #expect(motion.subviews.first === host)
   }
 }

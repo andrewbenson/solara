@@ -12,7 +12,6 @@ import { NativeSidebar } from "./components/sidebar/NativeSidebar";
 import { useShellModal } from "./components/layout/shellModal";
 import { ShellBackdrop } from "./components/layout/ShellBackdrop";
 import { LittleSolaraWindow } from "./components/littleSolara/LittleSolaraWindow";
-import { SidebarOverlays } from "./components/sidebar/Overlays";
 import { switchOn } from "./lib/killSwitches";
 import { ThemeScope } from "./lib/theme";
 import { useWindowId, WindowContext } from "./store/hooks";
@@ -50,7 +49,6 @@ function NativeBrowserWindow() {
       <NativeLayoutGuests />
       <CommandPanel windowWidth={width} />
       <CreateProfileHost />
-      <SidebarOverlays windowWidth={width} />
       <OnboardingOverlay />
     </View>
   );

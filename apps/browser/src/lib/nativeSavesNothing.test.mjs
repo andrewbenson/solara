@@ -27,7 +27,6 @@ for (const state of ["inactive", "refused", "safeRefused", "frozen", "nullSnapsh
     assert.ok(r.errors.some((e) => e.includes("saves nothing")), r.errors.join("\n"));
     assert.equal(r.presented.length, 1, "the native window is asked for once");
     assert.equal(r.alerts, 0, "no Alert when the native window shows");
-    assert.match(r.live, /Live Folders are paused/, "Live Folders commands are held");
     assert.equal(r.onboardingStarted, false, "onboarding doesn't start, so its native session never writes onboarding.json");
   });
 }
@@ -47,7 +46,6 @@ test("control: an owned store hydrates from native, sets no latch and writes lau
   assert.equal(r.presented.length, 0);
   assert.equal(r.alerts, 0);
   assert.equal(r.launchLook, true);
-  assert.doesNotMatch(r.live, /paused/, "Live Folders commands aren't held");
   assert.deepEqual(r.changes.filter((change) => /^(write|save) (session|downloads)\.json/.test(change)), [], "the native store owns the session files");
 });
 
@@ -57,6 +55,5 @@ test("a handed-off launch saves nothing, even after a resumed quit, and asks for
   assert.equal(r.alerts, 0);
   assert.equal(r.latch, true);
   assert.equal(r.launchLook, false);
-  assert.match(r.live, /Live Folders are paused/);
   assert.deepEqual(r.changes.filter((change) => USER_DATA.test(change)), []);
 });

@@ -49,9 +49,9 @@ public final class MeetingAlertFrameView: NSView {
 
   public var height: CGFloat { cardHeight }
 
-  public func apply(json: String) {
-    model.apply(json: json)
-    let id = model.state?.alert?.id
+  public func apply(_ state: LiveCardModel.State) {
+    if state != model.state { model.state = state }
+    let id = state.alert?.id
     if id != alertId {
       alertId = id
       opened = false

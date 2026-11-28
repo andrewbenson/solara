@@ -84,8 +84,8 @@ Task {
     fakes.fileBacked = true
     let engine = fakes.engine(safe: safe)
     let host = FixtureHost(engine)
-    let created = try LiveJSON.decode(LiveCommandResult.self, from: await host.command(name: "createFolder", payloadJSON: #"{"profileId":"p","kind":"documents","sources":[]}"#))
-    _ = try await host.command(name: "updateCalendarSettings", payloadJSON: #"{"patch":{"alertLead":"10","hiddenCalendarIds":["private"]}}"#)
+    let created = try await host.perform(command("createFolder", #"{"profileId":"p","kind":"documents","sources":[]}"#))
+    _ = try await host.perform(command("updateCalendarSettings", #"{"patch":{"alertLead":"10","hiddenCalendarIds":["private"]}}"#))
     if !safe { try await engine.flush(); _ = DocumentStore.flush() }
     DocumentStore.safeMode = false
     let normal = fakes.engine(safe: false)
@@ -125,10 +125,10 @@ Task {
     await fetching.acknowledgeDocumentSave(try await fetching.persistedDocumentJSON())
     let beforeRefresh = fetches.writes
     var refreshError = ""
-    do { _ = try await FixtureHost(fetching).command(name: "manualRefresh", payloadJSON: #"{"folderId":"\#(folder)"}"#) }
+    do { _ = try await FixtureHost(fetching).perform(command("manualRefresh", #"{"folderId":"\#(folder)"}"#)) }
     catch { refreshError = (error as? LiveError)?.message ?? String(describing: error) }
     let refreshWrites = fetches.writes - beforeRefresh
-    _ = try await FixtureHost(fetching).command(name: "updateCalendarSettings", payloadJSON: #"{"patch":{"alertLead":"15"}}"#)
+    _ = try await FixtureHost(fetching).perform(command("updateCalendarSettings", #"{"patch":{"alertLead":"15"}}"#))
     try await fetching.flush()
     let rendered = await fetching.snapshot.live.items[folder]?.map(\.id) ?? []
     let savedState = LiveState.load(fetches.documents["live.json"])
@@ -136,8 +136,8 @@ Task {
       "refreshError": refreshError, "refreshWrites": refreshWrites, "rendered": rendered, "savedItems": savedState.items[folder]?.map(\.id) ?? [],
       "savedLead": savedState.calendar.alertLead])
     if safe {
-      _ = try await FixtureHost(fetching).command(name: "markRead", payloadJSON: #"{"folderId":"\#(folder)","itemIds":["derived"]}"#)
-      _ = try await FixtureHost(fetching).command(name: "markUnread", payloadJSON: #"{"folderId":"\#(folder)","itemId":"unread"}"#)
+      _ = try await FixtureHost(fetching).perform(command("markRead", #"{"folderId":"\#(folder)","itemIds":["derived"]}"#))
+      _ = try await FixtureHost(fetching).perform(command("markUnread", #"{"folderId":"\#(folder)","itemId":"unread"}"#))
       let next = fetches.engine(safe: false)
       let items = [
         LiveItem(id: "derived", source: .notion, url: "https://fixture.invalid", title: "Read", subtitle: "", updatedAt: 0),
@@ -155,10 +155,10 @@ Task {
     refused.refuseWrites = true
     let failing = refused.engine(safe: true)
     var saveError = ""
-    do { _ = try await FixtureHost(failing).command(name: "updateCalendarSettings", payloadJSON: #"{"patch":{"alertLead":"15"}}"#) }
+    do { _ = try await FixtureHost(failing).perform(command("updateCalendarSettings", #"{"patch":{"alertLead":"15"}}"#)) }
     catch { saveError = (error as? LiveError)?.message ?? String(describing: error) }
     var retryError = ""
-    do { _ = try await FixtureHost(failing).command(name: "updateCalendarSettings", payloadJSON: #"{"patch":{"alertLead":"15"}}"#) }
+    do { _ = try await FixtureHost(failing).perform(command("updateCalendarSettings", #"{"patch":{"alertLead":"15"}}"#)) }
     catch { retryError = (error as? LiveError)?.message ?? String(describing: error) }
     rows.append(["path": "failure", "safe": safe, "error": saveError, "retryError": retryError, "saved": refused.documents["live.json"] != nil])
     await failing.stop()
@@ -190,7 +190,7 @@ Task {
     await observed.stop()
 
     DocumentStore.safeMode = safe
-    let quitBox = NativeLiveReplicaBox(text: nil, failure: nil)
+    let quitBox = NativeLiveQuitDocument(text: nil)
     let quitText = "quit-\(safe)"
     quitBox.setPersistedText(quitText)
     quitBox.flushAtQuit()

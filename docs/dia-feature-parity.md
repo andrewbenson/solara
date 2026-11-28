@@ -493,7 +493,7 @@ own sign-ins instead.
 | Outlook, Teams, SharePoint | ✓ | ⏸ | |
 | Zoom, Loom, Granola, Amplitude, Salesforce, LinkedIn | ✓ | ⏸ | |
 | Write actions with approval ("Always allow for this chat") | ✓ | ⏸ | |
-| Live Calendar pinned‑tab hover, next‑meeting alerts, one‑click join | ✓ | ✅ | from macOS Calendar (EventKit), not a Google connection; alerts as notifications and in-window |
+| Live Calendar pinned‑tab hover, next‑meeting alerts, one‑click join | ✓ | ✅ | from macOS Calendar (EventKit). Swift owns calendar previews, notifications and in-window alerts, including window selection, placement, Join, Open All and Join, View Event and Ignore. |
 
 ## 12. Bookmarks
 | Feature | Dia | Solara | Gap |

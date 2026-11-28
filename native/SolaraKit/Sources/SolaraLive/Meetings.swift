@@ -329,11 +329,15 @@ public enum Meetings {
     AlertLead(value: "10", title: "Ten Minutes Before", minutes: 10),
   ]
 
+  public static func alertEnd(_ event: CalendarEvent) -> Double {
+    min(event.end, event.start + 5 * minute)
+  }
+
   public static func dueAlerts(_ events: [CalendarEvent], now: Double, leadMinutes: Int, dismissed: Set<String>) -> [CalendarEvent] {
     events
       .filter(isMeeting)
       .filter { e in
-        !dismissed.contains(e.occurrence) && now >= e.start - Double(leadMinutes) * minute && now < min(e.end, e.start + 5 * minute)
+        !dismissed.contains(e.occurrence) && now >= e.start - Double(leadMinutes) * minute && now < alertEnd(e)
       }
       .stableSorted { $0.start < $1.start }
   }

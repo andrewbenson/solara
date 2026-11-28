@@ -28,7 +28,6 @@ type NativeSettingsModule = {
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
   focusSearch(): Promise<void>;
   startHistoryCatalog?(profiles: string[]): Promise<void>;
-  liveInitialReplica(): LiveReplica;
   bookmarkWriterAPIVersion?(): number;
   bookmarkWriterState?(): BookmarkWriterState;
   bookmarkProjection?(): string;
@@ -49,8 +48,6 @@ type NativeSettingsModule = {
   replaceBookmarkDocument?(profileId: string, documentJSON: string, expectedRevision: string, engine: string, generation: string, requestId: string | null): Promise<{ revision: string }>;
   flushBookmarkJournal?(): Promise<boolean>;
   cancelBookmarkQuit?(): void;
-  liveCommand(name: string, payloadJSON: string): Promise<string>;
-  joinLiveMeeting(eventJSON: string, windowId: string | null, openAll: boolean): Promise<boolean>;
   libraryCommand?(kind: string, engineProfile: string, payload: Record<string, unknown>): Promise<unknown>;
   faviconURI?(page: string, source: string | null, profileId: string, dark: boolean): Promise<string | null>;
   cachedFaviconURIs?(tabIds: string[]): Record<string, string>;
@@ -65,7 +62,6 @@ type NativeSettingsModule = {
   addListener(event: "onBookmarkWriterState", listener: (state: BookmarkWriterState) => void): EventSubscription;
   addListener(event: "onFaviconInvalidated", listener: () => void): EventSubscription;
   addListener(event: "onSettingsCall", listener: (call: SettingsCall) => void): EventSubscription;
-  addListener(event: "onLiveReplica", listener: (replica: LiveReplica) => void): EventSubscription;
 };
 
 export type BookmarkWriterState =
@@ -79,8 +75,6 @@ export type BookmarkRecordObservation = { key: string; hlc: string };
 export type BookmarkFactClear = { key: string; seq: string };
 export type BookmarkWriterSnapshot = BookmarkWriterBinding & { revision: string; hasView?: boolean; readyForSync?: boolean; ready: boolean; document: string; wireDocument?: string; wireBaselineKeys?: string[]; facts: Record<string, BookmarkEditFact> };
 
-export type LiveReplica = { revision: number; calendarJSON?: string; meetingAlertJSON?: string; error?: string };
-export type LiveCommandResult = { revision: number; folderId?: string; deviceFlow?: { id: string; userCode: string; verificationUri: string; expiresAt: number }; boolean?: boolean };
 
 export type LiveShadowSnapshot = {
   folders: { id: string; items: number; hidden: number; completed: number; status: string | null }[];
@@ -415,20 +409,6 @@ export async function replaceBookmarkDocumentWithRecords(profileId: string, docu
     return revision;
   });
 }
-
-export const liveInitialReplica = (): LiveReplica => {
-  if (!native) throw new Error("native Live Folders unavailable");
-  return native.liveInitialReplica();
-};
-
-export const liveCommand = async (name: string, payload: Record<string, unknown> = {}): Promise<LiveCommandResult> => {
-  if (!native) throw new Error("native Live Folders unavailable");
-  return JSON.parse(await native.liveCommand(name, JSON.stringify(payload))) as LiveCommandResult;
-};
-
-export const joinLiveMeeting = (event: unknown, windowId: string | null, openAll: boolean): Promise<boolean> =>
-  native?.joinLiveMeeting(JSON.stringify(event), windowId, openAll) ?? Promise.resolve(false);
-export const onLiveReplica = (listener: (replica: LiveReplica) => void): EventSubscription | null => native?.addListener?.("onLiveReplica", listener) ?? null;
 
 const libraryCommand = <T>(kind: string, engineProfile: string, payload: Record<string, unknown>): Promise<T> =>
   native?.libraryCommand ? native.libraryCommand(kind, engineProfile, payload) as Promise<T> : Promise.reject(new Error("native library commands unavailable"));

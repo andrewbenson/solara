@@ -103,16 +103,6 @@ public actor LiveEngine {
 
   public var snapshot: LiveSnapshot { LiveSnapshot(revision: revision, live: state, calendar: calendarData, meetingAlert: meetingAlert) }
 
-  public func currentReplica() throws -> (revision: UInt64, calendarJSON: String, meetingAlertJSON: String) {
-    (revision, String(decoding: try LiveJSON.encode(CalendarDataWire(calendarData)), as: UTF8.self),
-      String(decoding: try LiveJSON.encode(meetingAlert), as: UTF8.self))
-  }
-
-  public nonisolated static func initialReplica(documentText: String?) throws -> (revision: UInt64, calendarJSON: String, meetingAlertJSON: String) {
-    if let documentText { _ = try LiveJSON.decode(LiveState.self, from: documentText) }
-    return (0, String(decoding: try LiveJSON.encode(CalendarDataWire(CalendarData())), as: UTF8.self), "null")
-  }
-
   public func setPersistedTextSink(_ sink: (@Sendable (String) -> Void)?) {
     persistedTextSink = sink
   }

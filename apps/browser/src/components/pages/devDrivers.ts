@@ -1,6 +1,4 @@
 import { openImport, openSettings } from "../settings/windows";
-import { useMeetingAlert } from "../../live/alerts";
-import { useCalendar } from "../../live/calendar";
 import { measureRow, setSidebarUi } from "../sidebar/state";
 import { useFolderPanel } from "../sidebar/tileFolderUi";
 import { nativeWrite } from "../../store/nativeStore";
@@ -13,8 +11,6 @@ export const pagesDrivers = {
   openInternalPage,
   openSettings,
   openImport,
-  meetingAlert: useMeetingAlert,
-  calendar: useCalendar,
   setSidebarUi,
   tileFolders: { make: makeTileFolder, panel: useFolderPanel, measure: measureRow },
 };

@@ -11,9 +11,9 @@ const settingsCommands: Record<string, string> = {
   storeFavicon: "ac_favicons_set",
 };
 
-const liveListeners = new Map<string, (value: unknown) => void>();
+const settingsListeners = new Map<string, (value: unknown) => void>();
 
-export const emitBookmarkProjection = () => liveListeners.get("onBookmarkProjectionChanged")?.({});
+export const emitBookmarkProjection = () => settingsListeners.get("onBookmarkProjectionChanged")?.({});
 
 type TestBookmarkWriter = { flushBookmarkJournal?(): Promise<boolean>; cancelBookmarkQuit?(): void; projectionDelta?(token: string | null): unknown; binding?(profileId: string): unknown; submitCompact?(...args: unknown[]): Promise<unknown>; acknowledgeReceipt?(...args: unknown[]): unknown; projection?(): unknown; reload?(): Promise<void>; state(): unknown; snapshot(profileId: string): unknown; replace(...args: unknown[]): unknown; replaceWithRecords(...args: unknown[]): unknown; submit(...args: unknown[]): Promise<unknown>; ackBookmarkFacts(...args: unknown[]): unknown; observeBookmarkRecords(...args: unknown[]): unknown; clearBookmarkFacts(...args: unknown[]): unknown; setBookmarkSyncLinks(...args: unknown[]): unknown };
 const testBookmarkWriter = (): TestBookmarkWriter => {
@@ -29,7 +29,7 @@ const settingsModule = {
     if (value) testPanePopovers[tabId] = value;
     else delete testPanePopovers[tabId];
     const values = { ...testPanePopovers };
-    liveListeners.get("onPanePopoversChanged")?.({ values });
+    settingsListeners.get("onPanePopoversChanged")?.({ values });
     return values;
   },
   get presentStoreUnavailable() {
@@ -60,12 +60,10 @@ const settingsModule = {
     const { document: _document, ...receipt } = await writer.submit(...args) as Record<string, unknown>;
     return receipt;
   },
-  liveInitialReplica: () => ({ revision: 0 }),
   addListener: (name: string, listener: (value: unknown) => void) => {
-    liveListeners.set(name, listener);
-    return { remove: () => { liveListeners.delete(name); } };
+    settingsListeners.set(name, listener);
+    return { remove: () => { settingsListeners.delete(name); } };
   },
-  liveCommand: async () => JSON.stringify({ revision: 0 }),
   libraryCommand: async (kind: string, profile: string, payload: Record<string, unknown>) => {
     const name = settingsCommands[kind];
     if (!name) throw new Error(`unknown library command ${kind}`);

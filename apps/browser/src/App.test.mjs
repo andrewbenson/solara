@@ -42,7 +42,7 @@ test("opening and closing a profile modal updates shell ownership without redraw
     ["./components/onboarding", ["OnboardingOverlay"]],
     ["./components/profiles/CreateProfile", ["CreateProfileHost"]],
     ["./components/sidebar/NativeSidebar", ["NativeSidebar"]],
-    ["./components/layout/ShellBackdrop", ["ShellBackdrop"]], ["./components/sidebar/Overlays", ["SidebarOverlays"]],
+    ["./components/layout/ShellBackdrop", ["ShellBackdrop"]],
   ]) modules[module] = Object.fromEntries(names.map((name) => [name, () => { renders[name] = (renders[name] ?? 0) + 1; return null; }]));
   const { WindowRoot } = load("./App.tsx", modules);
   const renderer = {};
@@ -67,10 +67,13 @@ test("opening and closing a profile modal updates shell ownership without redraw
     assert.deepEqual(errors, []);
     assert.equal(renders.ContentCard, 1);
     assert.equal(renders.NativeSidebar, 1);
-    for (const open of [true, false]) {
+    for (const [index, open] of [true, false].entries()) {
       profileOpen = open;
       for (const listener of [...listeners]) listener();
-      await settle();
+      const deadline = Date.now() + 1000;
+      while (calls.length <= index && Date.now() < deadline && errors.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
       assert.deepEqual(errors, []);
       assert.equal(renders.ContentCard, 1);
       assert.equal(renders.NativeSidebar, 1);

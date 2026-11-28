@@ -17,53 +17,12 @@ private struct NativeLiveDocuments: LiveDocumentStore {
   func write(_ name: String, _ text: String) throws { try DocumentStore.write(name, text) }
 }
 
-final class NativeLiveReplicaBox: @unchecked Sendable {
+final class NativeLiveQuitDocument: @unchecked Sendable {
   private let lock = NSLock()
-  private var revision: UInt64 = 0
-  private var calendarJSON: String
-  private var meetingAlertJSON: String
-  private var error: String?
   private var persistedText: String?
-  private var event: (@Sendable (UInt64, String, String) -> Void)?
 
-  init(text: String?, failure: String?) {
+  init(text: String?) {
     persistedText = text
-    do {
-      let initial = try LiveEngine.initialReplica(documentText: text)
-      calendarJSON = initial.calendarJSON
-      meetingAlertJSON = initial.meetingAlertJSON
-    } catch {
-      let fallback = try? LiveEngine.initialReplica(documentText: nil)
-      calendarJSON = fallback?.calendarJSON ?? "{}"
-      meetingAlertJSON = fallback?.meetingAlertJSON ?? "null"
-      self.error = "Cannot decode live.json: \(error)"
-    }
-    if let failure { error = "Cannot read live.json: \(failure)" }
-  }
-
-  func current() -> [String: Any] {
-    lock.lock()
-    defer { lock.unlock() }
-    var value: [String: Any] = ["revision": revision, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]
-    if let error { value["error"] = error }
-    return value
-  }
-
-  func publish(_ snapshot: (revision: UInt64, calendarJSON: String, meetingAlertJSON: String)) {
-    lock.lock()
-    if snapshot.revision <= revision {
-      lock.unlock()
-      return
-    }
-    revision = snapshot.revision
-    calendarJSON = snapshot.calendarJSON
-    meetingAlertJSON = snapshot.meetingAlertJSON
-    let event = self.event
-    let revision = self.revision
-    let calendarJSON = self.calendarJSON
-    let meetingAlertJSON = self.meetingAlertJSON
-    lock.unlock()
-    event?(revision, calendarJSON, meetingAlertJSON)
   }
 
   func setPersistedText(_ text: String) {
@@ -81,12 +40,6 @@ final class NativeLiveReplicaBox: @unchecked Sendable {
       try? DocumentStore.write("live.json", text)
     }
   }
-
-  func setEvent(_ event: (@Sendable (UInt64, String, String) -> Void)?) {
-    lock.lock()
-    self.event = event
-    lock.unlock()
-  }
 }
 
 private struct NativeLiveAuth: LiveAuthPresenter {
@@ -100,7 +53,6 @@ final class NativeLiveEngine: @unchecked Sendable {
   static let shared = NativeLiveEngine()
 
   let engine: LiveEngine
-  private let box: NativeLiveReplicaBox
   @MainActor private lazy var meetingHost = MeetingWorkspaceHost(store: { WorkspaceWrites.store })
   @MainActor private var meetingWork: Task<Bool, Never>?
   @MainActor private var workspaceGeneration = 0
@@ -115,7 +67,7 @@ final class NativeLiveEngine: @unchecked Sendable {
 
   private init() {
     let result = DocumentStore.readResult("live.json")
-    box = NativeLiveReplicaBox(text: result["contents"], failure: result["failure"])
+    let quitDocument = NativeLiveQuitDocument(text: result["contents"])
     #if DEBUG
     let mockBase = ProcessInfo.processInfo.environment["SOLARA_LIVE_MOCK"]
     let fixture = ProcessInfo.processInfo.environment["SOLARA_CALENDAR_FIXTURE"] == "1"
@@ -139,26 +91,13 @@ final class NativeLiveEngine: @unchecked Sendable {
           try LiveWorkspace.closeFolderTabs(id, in: store)
         }
       }))
-    let box = self.box
-    DocumentStore.registerBeforeQuitFlush { box.flushAtQuit() }
+    DocumentStore.registerBeforeQuitFlush { quitDocument.flushAtQuit() }
     Task {
-      await engine.setPersistedTextSink { box.setPersistedText($0) }
+      await engine.setPersistedTextSink { quitDocument.setPersistedText($0) }
       for await snapshot in await engine.changes() {
         await self.receive(snapshot)
-        if let replica = try? await engine.currentReplica(), replica.revision == snapshot.revision { box.publish(replica) }
       }
     }
-  }
-
-  func initialReplica() -> [String: Any] { box.current() }
-
-  func setEvent(_ event: (@Sendable (UInt64, String, String) -> Void)?) { box.setEvent(event) }
-
-  func command(name: String, payloadJSON: String) async throws -> String {
-    let payload = try JSONSerialization.jsonObject(with: Data(payloadJSON.utf8), options: .fragmentsAllowed)
-    let wire = try JSONSerialization.data(withJSONObject: ["name": name, "payload": payload], options: .fragmentsAllowed)
-    let command = try LiveJSON.decode(LiveCommand.self, from: wire)
-    return String(decoding: try LiveJSON.encode(await perform(command)), as: UTF8.self)
   }
 
   func perform(_ command: LiveCommand) async throws -> LiveCommandResult {
@@ -171,7 +110,6 @@ final class NativeLiveEngine: @unchecked Sendable {
       guard DocumentStore.flush() else { throw LiveError(.other, "Cannot save Live and calendar changes to disk") }
       await engine.acknowledgeDocumentSave(saved)
     }
-    if let replica = try? await engine.currentReplica() { box.publish(replica) }
     return result
   }
 
@@ -207,6 +145,7 @@ final class NativeLiveEngine: @unchecked Sendable {
       }
     }
     NativeSidebarLive.receive(snapshot.live, calendar: snapshot.calendar, revision: snapshot.revision)
+    MeetingAlertHost.receive(snapshot)
   }
 
   @MainActor private func bindWorkspace() {
@@ -220,10 +159,11 @@ final class NativeLiveEngine: @unchecked Sendable {
     meetingWork = nil
     storeListener = nil
     workspace = nil
+    MeetingAlertHost.refresh()
     guard let next else { return }
     storeListener = next.subscribe { [weak self, weak next] commit in
       let changes = commit.changes
-      guard !changes.tabs.upserted.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty else { return }
+      guard !changes.tabs.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty || changes.lists.contains("ui") else { return }
       DispatchQueue.main.async { [weak self, weak next] in
         guard let self, let next else { return }
         self.workspaceChanged(commit, in: next)
@@ -236,6 +176,7 @@ final class NativeLiveEngine: @unchecked Sendable {
   @MainActor private func workspaceChanged(_ commit: Commit, in store: Store) {
     guard WorkspaceWrites.store === store, self.store === store, let previous = workspace, commit.rev > previous.rev else { return }
     workspace = (commit.rev, commit.state)
+    MeetingAlertHost.refresh()
     if !commit.changes.tabs.upserted.isEmpty {
       try? LiveWorkspace.detachItemLinks(in: store, knownFolders: nil, tabIds: commit.changes.tabs.upserted)
       let changes = MeetingWorkspace.changes(from: previous.state, to: commit.state, tabIds: commit.changes.tabs.upserted)
@@ -278,9 +219,10 @@ final class NativeLiveEngine: @unchecked Sendable {
     }
   }
 
-  @MainActor func joinMeeting(_ event: CalendarEvent, windowId: String?, openAll: Bool) async -> Bool {
+  @MainActor func joinMeeting(_ event: CalendarEvent, windowId: String, openAll: Bool, isCurrent: @escaping @MainActor (Store, LiveSnapshot) -> Bool) async -> Bool {
     guard workspaceListener != nil, let store = WorkspaceWrites.store else { return false }
     return await enqueueMeetingWork(in: store) { [engine] store, snapshot in
+      guard isCurrent(store, snapshot) else { return false }
       let known = snapshot.live.meetingGroups.values.sorted { $0.groupId < $1.groupId }
       guard let joined = try? MeetingWorkspace.join(event, windowId: windowId, openAll: openAll, in: store, known: known, now: engine.effects.clock.now())
       else { return false }
@@ -405,17 +347,19 @@ public enum LiveFolderProbes {
   }
 }
 
+@MainActor
 public enum PageCalendarRead {
   public static func snapshot() -> [String: Any] {
-    let replica = NativeLiveEngine.shared.initialReplica()
-    guard let text = replica["calendarJSON"] as? String, let data = text.data(using: .utf8),
-      let calendar = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let events = calendar["events"] as? [[String: Any]] else { return ["count": 0, "eventIds": []] }
-    var ids: [String] = []
-    for event in events.prefix(128) {
-      if let id = event["id"] as? String { ids.append(String(id.prefix(256))) }
-    }
-    return ["count": events.count, "eventIds": ids]
+    let events = MeetingAlertHost.calendar.events
+    return [
+      "count": events.count,
+      "eventIds": events.prefix(128).map { String($0.id.prefix(256)) },
+      "alertPresented": MeetingAlertHost.hasPresentedAlert,
+    ]
+  }
+
+  public static func showMeetingFixture(_ eventId: String) -> Bool {
+    MeetingAlertHost.showFixture(eventId)
   }
 }
 #endif

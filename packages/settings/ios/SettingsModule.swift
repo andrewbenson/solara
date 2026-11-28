@@ -2,7 +2,6 @@ import ExpoModulesCore
 import Foundation
 import SolaraCore
 import SolaraEngine
-import SolaraLive
 import SolaraModel
 import SolaraStore
 import SolaraShell
@@ -25,7 +24,7 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onLiveReplica", "onBookmarkWriterState", "onFaviconInvalidated")
+    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated")
 
     OnCreate {
       NativeBookmarkLaunch.select()
@@ -386,8 +385,6 @@ public class SettingsModule: Module {
       MainActor.assumeIsolated { SettingsJS.shared.reply(id, resultJSON: resultJSON, error: error) }
     }.runOnQueue(.main)
 
-    Function("liveInitialReplica") { () -> [String: Any] in NativeLiveEngine.shared.initialReplica() }
-
     #if DEBUG
     AsyncFunction("devBookmarkFault") { (input: String, promise: Promise) in
       nonisolated(unsafe) let reply = promise
@@ -494,30 +491,6 @@ public class SettingsModule: Module {
       try await NativeBookmarkWriter.bridge { try await NativeBookmarkWriter.replace(profile: profileId, documentJSON: documentJSON, expectedRevision: expectedRevision, engine: engine, generation: generation, requestID: requestId, recordsJSON: recordsJSON, link: link) }
     }
 
-    AsyncFunction("liveCommand") { (name: String, payloadJSON: String, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      MainActor.assumeIsolated {
-        Task { @MainActor in
-          do { reply.resolve(try await NativeLiveEngine.shared.command(name: name, payloadJSON: payloadJSON)) }
-          catch { reply.reject("ERR_LIVE_COMMAND", String(describing: error)) }
-        }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("joinLiveMeeting") { (eventJSON: String, windowId: String?, openAll: Bool, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      MainActor.assumeIsolated {
-        Task { @MainActor in
-          do {
-            let event = try LiveJSON.decode(CalendarEvent.self, from: eventJSON)
-            reply.resolve(await NativeLiveEngine.shared.joinMeeting(event, windowId: windowId, openAll: openAll))
-          } catch {
-            reply.reject("ERR_LIVE_MEETING", String(describing: error))
-          }
-        }
-      }
-    }.runOnQueue(.main)
-
     AsyncFunction("publish") { (topic: String, json: String) in
       MainActor.assumeIsolated { SettingsJS.shared.publish(topic, json: json) }
     }.runOnQueue(.main)
@@ -530,9 +503,6 @@ public class SettingsModule: Module {
           if Task.isCancelled { return }
           sink.module?.sendEvent("onBookmarkWriterState", NativeBookmarkWriter.state())
         }
-      }
-      NativeLiveEngine.shared.setEvent { revision, calendarJSON, meetingAlertJSON in
-        DispatchQueue.main.async { sink.module?.sendEvent("onLiveReplica", ["revision": revision, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]) }
       }
     }
 
@@ -552,7 +522,6 @@ public class SettingsModule: Module {
       self.bookmarkStateTask = nil
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          NativeLiveEngine.shared.setEvent(nil)
           NativeAppStartup.shared.disconnect()
         }
       }

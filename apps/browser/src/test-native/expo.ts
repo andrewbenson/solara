@@ -60,7 +60,7 @@ const settingsModule = {
     const { document: _document, ...receipt } = await writer.submit(...args) as Record<string, unknown>;
     return receipt;
   },
-  liveInitialReplica: () => ({ revision: 0, replicaJSON: "{}" }),
+  liveInitialReplica: () => ({ revision: 0 }),
   addListener: (name: string, listener: (value: unknown) => void) => {
     liveListeners.set(name, listener);
     return { remove: () => { liveListeners.delete(name); } };

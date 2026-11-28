@@ -215,17 +215,6 @@ public struct LiveState: Codable, Sendable, Equatable {
     try LiveJSON.text(self)
   }
 
-  public func replicaJSON() throws -> String {
-    try LiveJSON.text(MeetingReplica(calendar: .init(prompted: calendar.prompted), meetingGroups: meetingGroups))
-  }
-
-  private struct MeetingReplica: Encodable {
-    struct Calendar: Encodable { var prompted: Bool }
-
-    var calendar: Calendar
-    var meetingGroups: [String: MeetingGroup]
-  }
-
   var persistedPart: PersistedPart {
     PersistedPart(
       folders: folders, folderOrder: folderOrder, items: items, known: known, unread: unread, hidden: hidden, completed: completed,

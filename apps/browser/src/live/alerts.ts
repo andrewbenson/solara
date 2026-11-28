@@ -1,7 +1,6 @@
 import { create } from "zustand";
-import { useBrowser } from "../store/browser";
-import { joinMeeting } from "./meetingGroups";
-import { joinLink, type CalendarEvent } from "./meetings";
+import { joinLiveMeeting } from "@solara/settings";
+import type { CalendarEvent } from "./meetings";
 import { onLiveSnapshot, dismissAlert } from "./store";
 
 export const useMeetingAlert = create<{ event: CalendarEvent | null }>()(() => ({ event: null }));
@@ -16,11 +15,10 @@ export function applyMeetingAlertReplica(meetingAlertJSON: string): void {
 
 onLiveSnapshot((replica) => { if (replica.meetingAlertJSON) applyMeetingAlertReplica(replica.meetingAlertJSON); });
 
-export function joinEvent(event: CalendarEvent, openAll = false, windowId = frontWindow()) {
-  const link = joinLink(event);
-  if (!link || !windowId) return;
-  joinMeeting(windowId, event, link.url, openAll);
-  dismiss(event);
+export function joinEvent(event: CalendarEvent, openAll = false, windowId?: string) {
+  void joinLiveMeeting(event, windowId ?? null, openAll).then((joined) => {
+    if (joined) dismiss(event);
+  }).catch(() => {});
 }
 
 export function dismiss(event: CalendarEvent) {
@@ -29,9 +27,3 @@ export function dismiss(event: CalendarEvent) {
     if (useMeetingAlert.getState().event === null) useMeetingAlert.setState({ event });
   });
 }
-
-const frontWindow = () => {
-  const s = useBrowser.getState();
-  const id = s.ui.focusedWindowId;
-  return id && s.windows[id] && !s.windows[id]!.incognito ? id : s.windowOrder.find((w) => !s.windows[w]!.incognito);
-};

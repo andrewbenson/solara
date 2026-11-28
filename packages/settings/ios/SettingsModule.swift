@@ -25,7 +25,7 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onLiveReplica", "onLiveCloseGroup", "onBookmarkWriterState", "onFaviconInvalidated")
+    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onLiveReplica", "onBookmarkWriterState", "onFaviconInvalidated")
 
     OnCreate {
       NativeBookmarkLaunch.select()
@@ -515,12 +515,17 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("liveMeetingBrowser") { (snapshotJSON: String, promise: Promise) in
-      do {
-        try NativeLiveEngine.shared.meetingBrowser(snapshotJSON)
-        promise.resolve(nil)
-      } catch {
-        promise.reject("ERR_LIVE_MEETING_BROWSER", String(describing: error))
+    AsyncFunction("joinLiveMeeting") { (eventJSON: String, windowId: String?, openAll: Bool, promise: Promise) in
+      nonisolated(unsafe) let reply = promise
+      MainActor.assumeIsolated {
+        Task { @MainActor in
+          do {
+            let event = try LiveJSON.decode(CalendarEvent.self, from: eventJSON)
+            reply.resolve(await NativeLiveEngine.shared.joinMeeting(event, windowId: windowId, openAll: openAll))
+          } catch {
+            reply.reject("ERR_LIVE_MEETING", String(describing: error))
+          }
+        }
       }
     }.runOnQueue(.main)
 
@@ -537,11 +542,8 @@ public class SettingsModule: Module {
           sink.module?.sendEvent("onBookmarkWriterState", NativeBookmarkWriter.state())
         }
       }
-      NativeLiveEngine.shared.setEvent { revision, replicaJSON, calendarJSON, meetingAlertJSON in
-        DispatchQueue.main.async { sink.module?.sendEvent("onLiveReplica", ["revision": revision, "replicaJSON": replicaJSON, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]) }
-      }
-      NativeLiveEngine.shared.setCloseGroupEvent { groupId in
-        DispatchQueue.main.async { sink.module?.sendEvent("onLiveCloseGroup", ["groupId": groupId]) }
+      NativeLiveEngine.shared.setEvent { revision, calendarJSON, meetingAlertJSON in
+        DispatchQueue.main.async { sink.module?.sendEvent("onLiveReplica", ["revision": revision, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]) }
       }
     }
 
@@ -562,7 +564,6 @@ public class SettingsModule: Module {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           NativeLiveEngine.shared.setEvent(nil)
-          NativeLiveEngine.shared.setCloseGroupEvent(nil)
           NativeAppStartup.shared.disconnect()
         }
       }

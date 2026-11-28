@@ -71,25 +71,3 @@ import Testing
     await rig.engine.stop()
   }
 }
-
-@Suite struct MeetingBridgeTests {
-  @Test func noSnapshotYetMeansNoCleanup() async {
-    let box = MeetingBrowserSnapshotBox()
-    #expect(await box.meetingSnapshot() == nil)
-    let group = MeetingGroup(groupId: "g", callTabId: "t", occurrence: nil, title: "Call", start: nil, end: nil, endedAt: nil)
-    let rig = Rig()
-    await rig.engine.setMeetingGroup(group)
-    await rig.engine.start(jobs: [.meetings], meetingHost: box)
-    await rig.engine.meetingTick()
-    #expect(await rig.engine.state.meetingGroups["g"] != nil)
-    await rig.engine.stop()
-  }
-
-  @Test func aCloseSentWhileJSIsAwayIsDeliveredWhenItReturns() async {
-    let box = MeetingBrowserSnapshotBox()
-    await box.closeGroup("g")
-    let got = Locked<[String]>([])
-    box.setCloseGroup { id in got.with { $0.append(id) } }
-    #expect(got.current == ["g"])
-  }
-}

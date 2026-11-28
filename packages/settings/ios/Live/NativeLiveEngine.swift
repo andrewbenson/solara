@@ -20,23 +20,20 @@ private struct NativeLiveDocuments: LiveDocumentStore {
 final class NativeLiveReplicaBox: @unchecked Sendable {
   private let lock = NSLock()
   private var revision: UInt64 = 0
-  private var replicaJSON: String
   private var calendarJSON: String
   private var meetingAlertJSON: String
   private var error: String?
   private var persistedText: String?
-  private var event: (@Sendable (UInt64, String, String, String) -> Void)?
+  private var event: (@Sendable (UInt64, String, String) -> Void)?
 
   init(text: String?, failure: String?) {
     persistedText = text
     do {
       let initial = try LiveEngine.initialReplica(documentText: text)
-      replicaJSON = initial.replicaJSON
       calendarJSON = initial.calendarJSON
       meetingAlertJSON = initial.meetingAlertJSON
     } catch {
       let fallback = try? LiveEngine.initialReplica(documentText: nil)
-      replicaJSON = fallback?.replicaJSON ?? "{}"
       calendarJSON = fallback?.calendarJSON ?? "{}"
       meetingAlertJSON = fallback?.meetingAlertJSON ?? "null"
       self.error = "Cannot decode live.json: \(error)"
@@ -47,28 +44,26 @@ final class NativeLiveReplicaBox: @unchecked Sendable {
   func current() -> [String: Any] {
     lock.lock()
     defer { lock.unlock() }
-    var value: [String: Any] = ["revision": revision, "replicaJSON": replicaJSON, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]
+    var value: [String: Any] = ["revision": revision, "calendarJSON": calendarJSON, "meetingAlertJSON": meetingAlertJSON]
     if let error { value["error"] = error }
     return value
   }
 
-  func publish(_ snapshot: (revision: UInt64, replicaJSON: String, calendarJSON: String, meetingAlertJSON: String)) {
+  func publish(_ snapshot: (revision: UInt64, calendarJSON: String, meetingAlertJSON: String)) {
     lock.lock()
     if snapshot.revision <= revision {
       lock.unlock()
       return
     }
     revision = snapshot.revision
-    replicaJSON = snapshot.replicaJSON
     calendarJSON = snapshot.calendarJSON
     meetingAlertJSON = snapshot.meetingAlertJSON
     let event = self.event
     let revision = self.revision
-    let replicaJSON = self.replicaJSON
     let calendarJSON = self.calendarJSON
     let meetingAlertJSON = self.meetingAlertJSON
     lock.unlock()
-    event?(revision, replicaJSON, calendarJSON, meetingAlertJSON)
+    event?(revision, calendarJSON, meetingAlertJSON)
   }
 
   func setPersistedText(_ text: String) {
@@ -87,7 +82,7 @@ final class NativeLiveReplicaBox: @unchecked Sendable {
     }
   }
 
-  func setEvent(_ event: (@Sendable (UInt64, String, String, String) -> Void)?) {
+  func setEvent(_ event: (@Sendable (UInt64, String, String) -> Void)?) {
     lock.lock()
     self.event = event
     lock.unlock()
@@ -106,7 +101,9 @@ final class NativeLiveEngine: @unchecked Sendable {
 
   let engine: LiveEngine
   private let box: NativeLiveReplicaBox
-  private let meetingBox = MeetingBrowserSnapshotBox()
+  @MainActor private lazy var meetingHost = MeetingWorkspaceHost(store: { WorkspaceWrites.store })
+  @MainActor private var meetingWork: Task<Bool, Never>?
+  @MainActor private var workspaceGeneration = 0
   private let calendarProvider: NativeLiveCalendar
   @MainActor private var calendarObserver: NSObjectProtocol?
   @MainActor private var workspaceListener: Int?
@@ -155,13 +152,7 @@ final class NativeLiveEngine: @unchecked Sendable {
 
   func initialReplica() -> [String: Any] { box.current() }
 
-  func setEvent(_ event: (@Sendable (UInt64, String, String, String) -> Void)?) { box.setEvent(event) }
-
-  func setCloseGroupEvent(_ event: (@Sendable (String) -> Void)?) { meetingBox.setCloseGroup(event) }
-
-  func meetingBrowser(_ snapshotJSON: String) throws {
-    meetingBox.replace(try LiveJSON.decode(MeetingBrowserSnapshot.self, from: snapshotJSON))
-  }
+  func setEvent(_ event: (@Sendable (UInt64, String, String) -> Void)?) { box.setEvent(event) }
 
   func command(name: String, payloadJSON: String) async throws -> String {
     let payload = try JSONSerialization.jsonObject(with: Data(payloadJSON.utf8), options: .fragmentsAllowed)
@@ -203,7 +194,7 @@ final class NativeLiveEngine: @unchecked Sendable {
     })
     Task {
       if !NSApp.isActive { await engine.appResignedActive() }
-      await engine.start(jobs: Set(LiveJob.allCases), meetingHost: meetingBox)
+      await engine.start(jobs: Set(LiveJob.allCases), meetingHost: meetingHost)
     }
   }
 
@@ -223,6 +214,10 @@ final class NativeLiveEngine: @unchecked Sendable {
     guard next !== store else { return }
     if let storeListener { store?.unsubscribe(storeListener) }
     store = next
+    meetingHost.bind(next)
+    workspaceGeneration += 1
+    meetingWork?.cancel()
+    meetingWork = nil
     storeListener = nil
     workspace = nil
     guard let next else { return }
@@ -243,6 +238,8 @@ final class NativeLiveEngine: @unchecked Sendable {
     workspace = (commit.rev, commit.state)
     if !commit.changes.tabs.upserted.isEmpty {
       try? LiveWorkspace.detachItemLinks(in: store, knownFolders: nil, tabIds: commit.changes.tabs.upserted)
+      let changes = MeetingWorkspace.changes(from: previous.state, to: commit.state, tabIds: commit.changes.tabs.upserted)
+      if !changes.isEmpty { meetingsChanged(changes, in: store) }
     }
     let deactivated = commit.changes.windows.isEmpty ? [] : LiveWorkspace.deactivatedFolders(from: previous.state, to: commit.state)
     let profilesChanged = !commit.changes.profiles.isEmpty
@@ -255,6 +252,73 @@ final class NativeLiveEngine: @unchecked Sendable {
         await engine.liveTabDeactivated(folderId: id)
       }
     }
+  }
+
+  @MainActor private func meetingsChanged(_ changes: [MeetingWorkspace.TabChange], in store: Store) {
+    enqueueMeetingWork(in: store) { [self] store, snapshot in
+      let now = engine.effects.clock.now()
+      var known = snapshot.live.meetingGroups.values.sorted { $0.groupId < $1.groupId }
+      var created: [MeetingGroup] = []
+      if store.state.settings.bool("autoGroupMeetingTabs") {
+        for change in changes where change.call && store.state.tabs[change.tabId]?.url == change.url {
+          if let group = try? MeetingWorkspace.groupCall(change.tabId, in: store, known: known, events: snapshot.calendar.events, now: now) {
+            known.append(group)
+            created.append(group)
+          }
+        }
+      }
+      for change in changes {
+        if change.inheritsOpener { try? MeetingWorkspace.inheritOpener(change.tabId, in: store, known: known) }
+        if change.calendarPin, !snapshot.live.calendar.prompted {
+          Task { await offerCalendarAlerts(change.tabId, url: change.url, in: store) }
+        }
+      }
+      await engine.rememberMeetingGroups(created)
+      return true
+    }
+  }
+
+  @MainActor func joinMeeting(_ event: CalendarEvent, windowId: String?, openAll: Bool) async -> Bool {
+    guard workspaceListener != nil, let store = WorkspaceWrites.store else { return false }
+    return await enqueueMeetingWork(in: store) { [engine] store, snapshot in
+      let known = snapshot.live.meetingGroups.values.sorted { $0.groupId < $1.groupId }
+      guard let joined = try? MeetingWorkspace.join(event, windowId: windowId, openAll: openAll, in: store, known: known, now: engine.effects.clock.now())
+      else { return false }
+      if let group = joined.group { await engine.rememberMeetingGroups([group]) }
+      return true
+    }.value
+  }
+
+  @MainActor @discardableResult
+  private func enqueueMeetingWork(in store: Store, _ operation: @escaping @MainActor (Store, LiveSnapshot) async -> Bool) -> Task<Bool, Never> {
+    let previous = meetingWork
+    let generation = workspaceGeneration
+    let task = Task { [engine, weak store] in
+      _ = await previous?.value
+      let snapshot = await engine.snapshot
+      guard !Task.isCancelled, self.workspaceGeneration == generation, let store, WorkspaceWrites.store === store else { return false }
+      return await operation(store, snapshot)
+    }
+    meetingWork = task
+    return task
+  }
+
+  @MainActor private func offerCalendarAlerts(_ tabId: String, url: String, in store: Store) async {
+    guard WorkspaceWrites.store === store, let tab = store.state.tabs[tabId], tab.pinned, tab.url == url,
+      let window = ShellDrag.window(tab.windowId) else { return }
+    let generation = workspaceGeneration
+    let offered = try? await perform(.offerAlertsForPinnedTab(.object(["url": .string(url)])))
+    guard offered?.boolean == true, WorkspaceWrites.store === store, workspaceGeneration == generation,
+      ShellDrag.window(tab.windowId) === window else { return }
+    let alert = NSAlert()
+    alert.messageText = "Would you like to see meeting alerts for this calendar?"
+    alert.informativeText = "\(Bundle.main.productName) can alert you when a new meeting is about to begin. You can hide these alerts or manage how close to a meeting start they show up."
+    alert.addButton(withTitle: "Show Alerts")
+    alert.addButton(withTitle: "Don't Show These Alerts")
+    let response = await alert.beginSheetModal(for: window)
+    guard WorkspaceWrites.store === store, workspaceGeneration == generation,
+      ShellDrag.window(tab.windowId) === window else { return }
+    _ = try? await perform(.answerAlertOffer(.object(["confirmed": .bool(response == .alertFirstButtonReturn)])))
   }
 }
 

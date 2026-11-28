@@ -63,6 +63,7 @@ public actor LiveEngine {
   var googleCredentialsGeneration = 0
   var googleDisconnecting = false
   var meetingHost: (any LiveMeetingHost)?
+  private var meetingTickRunning = false
 
   public init(effects: LiveEffects, state: LiveState? = nil) {
     self.effects = effects
@@ -102,14 +103,14 @@ public actor LiveEngine {
 
   public var snapshot: LiveSnapshot { LiveSnapshot(revision: revision, live: state, calendar: calendarData, meetingAlert: meetingAlert) }
 
-  public func currentReplica() throws -> (revision: UInt64, replicaJSON: String, calendarJSON: String, meetingAlertJSON: String) {
-    (revision, try state.replicaJSON(), String(decoding: try LiveJSON.encode(CalendarDataWire(calendarData)), as: UTF8.self),
+  public func currentReplica() throws -> (revision: UInt64, calendarJSON: String, meetingAlertJSON: String) {
+    (revision, String(decoding: try LiveJSON.encode(CalendarDataWire(calendarData)), as: UTF8.self),
       String(decoding: try LiveJSON.encode(meetingAlert), as: UTF8.self))
   }
 
-  public nonisolated static func initialReplica(documentText: String?) throws -> (revision: UInt64, replicaJSON: String, calendarJSON: String, meetingAlertJSON: String) {
-    let state = try documentText.map { try LiveJSON.decode(LiveState.self, from: $0) } ?? LiveState()
-    return (0, try state.replicaJSON(), String(decoding: try LiveJSON.encode(CalendarDataWire(CalendarData())), as: UTF8.self), "null")
+  public nonisolated static func initialReplica(documentText: String?) throws -> (revision: UInt64, calendarJSON: String, meetingAlertJSON: String) {
+    if let documentText { _ = try LiveJSON.decode(LiveState.self, from: documentText) }
+    return (0, String(decoding: try LiveJSON.encode(CalendarDataWire(CalendarData())), as: UTF8.self), "null")
   }
 
   public func setPersistedTextSink(_ sink: (@Sendable (String) -> Void)?) {
@@ -260,6 +261,13 @@ public actor LiveEngine {
   public func updateConfig(_ patch: ConfigPatch) { mutate { $0.updateConfig(patch) } }
   public func updateCalendarSettings(_ patch: CalendarSettingsPatch) { mutate { $0.updateCalendarSettings(patch) } }
   public func setMeetingGroup(_ group: MeetingGroup?, groupId: String? = nil) { mutate { $0.setMeetingGroup(group, groupId: groupId) } }
+
+  public func rememberMeetingGroups(_ groups: [MeetingGroup]) {
+    guard !groups.isEmpty, !effects.environment.safeMode, loadError == nil else { return }
+    mutate { live in
+      for group in groups { live.setMeetingGroup(group) }
+    }
+  }
 
   public func setCalendarHidden(_ id: String, hidden: Bool) {
     let ids = state.calendar.hiddenCalendarIds.filter { $0 != id }
@@ -595,11 +603,25 @@ public actor LiveEngine {
   }
 
   public func meetingTick() async {
-    guard !effects.environment.safeMode else { return }
-    guard let host = meetingHost else { return }
-    guard let browser = await host.meetingSnapshot() else { return }
-    let result = MeetingGroups.tick(state.meetingGroups, browser: browser, now: effects.clock.now())
-    mutate { $0.meetingGroups = result.state }
-    for id in result.close { await host.closeGroup(id) }
+    guard !effects.environment.safeMode, loadError == nil, !meetingTickRunning, let host = meetingHost else { return }
+    meetingTickRunning = true
+    defer { meetingTickRunning = false }
+    let observed = state.meetingGroups
+    guard let browser = await host.meetingSnapshot(for: observed) else { return }
+    let now = effects.clock.now()
+    let result = MeetingGroups.tick(observed, browser: browser, now: now)
+    let closing = Set(result.close)
+    mutate { live in
+      for (id, meeting) in observed where live.meetingGroups[id] == meeting && !closing.contains(id) {
+        live.meetingGroups[id] = result.state[id]
+      }
+    }
+    for id in result.close {
+      guard let meeting = observed[id], state.meetingGroups[id] == meeting,
+        await host.closeMeetingGroup(meeting, observed: browser, now: now) else { continue }
+      mutate { live in
+        if live.meetingGroups[id] == meeting { live.meetingGroups[id] = nil }
+      }
+    }
   }
 }

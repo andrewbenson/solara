@@ -97,13 +97,6 @@ export function currentOrNext(events: CalendarEvent[], now: number): CalendarEve
   return current ?? meetings.sort((a, b) => a.start - b.start)[0] ?? null;
 }
 
-export function eventForCall(events: CalendarEvent[], url: string, now: number): CalendarEvent | null {
-  const key = meetingOf(url)?.key;
-  if (!key) return null;
-  const matches = events.filter((e) => isMeeting(e) && meetingOf(joinLink(e)?.url ?? "")?.key === key);
-  return matches.sort((a, b) => Math.abs(a.start - now) - Math.abs(b.start - now))[0] ?? null;
-}
-
 const MINUTE = 60_000;
 
 export function badgeText(events: CalendarEvent[], now: number, withinMs = 60 * MINUTE): string | null {

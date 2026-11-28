@@ -46,8 +46,8 @@ final class LiveFakes: LiveHTTPClient, LiveSecretStore, LiveClock, LiveCalendarP
   func events(start: Double, end: Double, calendarIds: [String]) async throws -> [CalendarEvent] { [] }
   func authorize(url: String, redirectPrefix: String) async throws -> String { throw LiveError(.other, "unused") }
   func post(_ notification: LiveNotification) async -> Bool { notifications += 1; return true }
-  func meetingSnapshot() async -> MeetingBrowserSnapshot? { meetingReads += 1; return MeetingBrowserSnapshot(groups: [:], tabs: [:], activeTabByWindow: [:]) }
-  func closeGroup(_ groupId: String) async {}
+  func meetingSnapshot(for groups: [String: MeetingGroup]) async -> MeetingBrowserSnapshot? { meetingReads += 1; return MeetingBrowserSnapshot(groups: [:], tabs: [:], activeTabByWindow: [:]) }
+  func closeMeetingGroup(_ meeting: MeetingGroup, observed: MeetingBrowserSnapshot, now: Double) async -> Bool { true }
   func remove(ids: [String]) async {}
   func read(_ name: String) -> String? { fileBacked ? DocumentStore.read(name) : documents[name] }
   func write(_ name: String, _ text: String) throws {

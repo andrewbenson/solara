@@ -6,7 +6,7 @@ import { documentWrites } from "../test-native/shell.ts";
 
 const calls = [];
 const listeners = new Map();
-let current = { revision: 0, replicaJSON: "{}" };
+let current = { revision: 0 };
 globalThis.acTestNativeModules = {
   SolaraSettings: {
     liveInitialReplica: () => current,
@@ -20,37 +20,15 @@ globalThis.acTestNativeModules = {
 
 const store = await import("./store.ts");
 
-test("each persisted store action sends one command and never writes live.json", async () => {
-  const actions = [
-    ["updateCalendarSettings", () => store.updateCalendarSettings({ prompted: true }), { patch: { prompted: true } }],
-    ["setCalendarHidden", () => store.setCalendarHidden("c", true), { id: "c", hidden: true }],
-    ["dismissAlert", () => store.dismissAlert("o"), { occurrence: "o" }],
-    ["setMeetingGroup", () => store.setMeetingGroup(null, "g"), { group: null, groupId: "g" }],
-  ];
-  for (const [name, run, payload] of actions) {
-    const before = calls.length;
-    await run();
-    assert.deepEqual(calls.slice(before), [{ name, payload }]);
-  }
+test("dismiss sends one command and catches up to the command revision", async () => {
+  let latest;
+  const stop = store.onLiveSnapshot((replica) => { latest = replica; });
+  current = { revision: 2, meetingAlertJSON: "null" };
+  await store.dismissAlert("o");
+  assert.deepEqual(calls, [{ name: "dismissAlert", payload: { occurrence: "o" } }]);
+  assert.equal(latest, current);
   assert.equal(documentWrites.includes("live.json"), false);
-});
-
-test("only newer meeting fields replace the replica, and unchanged fields keep their identity", () => {
-  const before = store.live();
-  const calendar = { prompted: true };
-  listeners.get("onLiveReplica")({ revision: 2, replicaJSON: JSON.stringify({ calendar }) });
-  const applied = store.live();
-  assert.deepEqual(applied.calendar, calendar);
-  assert.equal(applied.meetingGroups, before.meetingGroups);
-  listeners.get("onLiveReplica")({ revision: 1, replicaJSON: '{"calendar":{"prompted":false}}' });
-  listeners.get("onLiveReplica")({ revision: 3, replicaJSON: '{"folders":{"f":{}},"calendar":{"prompted":true}}' });
-  assert.equal(store.live(), applied);
-});
-
-test("a command's own change is in the store when it resolves, even before its replica event", async () => {
-  current = { revision: 10, replicaJSON: '{"calendar":{"prompted":false}}' };
-  await store.updateCalendarSettings({ prompted: false });
-  assert.equal(store.live().calendar.prompted, false);
+  stop();
 });
 
 test("source tree has no live.json write through a literal or alias", () => {
@@ -70,25 +48,24 @@ test("calendar and meeting alert replicas update their UI stores without replaci
   const beforeEvents = calendar.useCalendar.getState().events;
   const event = { id: "standup", occurrence: "standup@1", calendarId: "work", color: "#123456", title: "Standup", start: 10, end: 20, allDay: false, location: "", notes: "", url: "", cancelled: false, declined: false, organizer: null, attendees: [] };
   const calendarJSON = JSON.stringify({ access: "fixture", calendars: [], events: [event], loading: false, error: null, lastFetch: 10 });
-  listeners.get("onLiveReplica")({ revision: 11, replicaJSON: "{}", calendarJSON, meetingAlertJSON: JSON.stringify(event) });
+  listeners.get("onLiveReplica")({ revision: 11, calendarJSON, meetingAlertJSON: JSON.stringify(event) });
   assert.notEqual(calendar.useCalendar.getState().events, beforeEvents);
   assert.deepEqual(calendar.useCalendar.getState().events, [event]);
   assert.deepEqual(alerts.useMeetingAlert.getState().event, event);
   const appliedEvents = calendar.useCalendar.getState().events;
   const appliedAlert = alerts.useMeetingAlert.getState().event;
-  listeners.get("onLiveReplica")({ revision: 12, replicaJSON: "{}", calendarJSON, meetingAlertJSON: JSON.stringify(event) });
+  listeners.get("onLiveReplica")({ revision: 12, calendarJSON, meetingAlertJSON: JSON.stringify(event) });
   assert.equal(calendar.useCalendar.getState().events, appliedEvents);
   assert.equal(alerts.useMeetingAlert.getState().event, appliedAlert);
-  listeners.get("onLiveReplica")({ revision: 10, replicaJSON: "{}", calendarJSON: "{}", meetingAlertJSON: "null" });
+  listeners.get("onLiveReplica")({ revision: 10, calendarJSON: "{}", meetingAlertJSON: "null" });
   assert.equal(alerts.useMeetingAlert.getState().event, appliedAlert);
   assert.equal(documentWrites.includes("live.json"), false);
 });
 
 test("live source no longer reads EventKit events or schedules moved polling", () => {
   const root = fileURLToPath(new URL("./", import.meta.url));
-  for (const name of ["calendar.ts", "alerts.ts", "meetingGroups.ts"]) {
+  for (const name of ["calendar.ts", "alerts.ts"]) {
     const source = readFileSync(`${root}/${name}`, "utf8");
     assert.doesNotMatch(source, /\b(?:systemCalendars|systemCalendarEvents|calendarAuthorization|requestCalendarAccess|onCalendarChanged|everySlowly)\b/, name);
   }
-  assert.doesNotMatch(readFileSync(`${root}/meetingGroups.ts`, "utf8"), /export function tick\(/);
 });

@@ -6,9 +6,17 @@ import Testing
 final class FakeMeetingHost: LiveMeetingHost, @unchecked Sendable {
   let browser: Locked<MeetingBrowserSnapshot>
   let closed = Locked<[String]>([])
+  let available = Locked(true)
+  let acceptingClose = Locked(true)
   init(_ browser: MeetingBrowserSnapshot) { self.browser = Locked(browser) }
-  func meetingSnapshot() async -> MeetingBrowserSnapshot? { browser.current }
-  func closeGroup(_ groupId: String) async { closed.with { $0.append(groupId) } }
+  func meetingSnapshot(for groups: [String: MeetingGroup]) async -> MeetingBrowserSnapshot? {
+    available.current ? browser.current : nil
+  }
+  func closeMeetingGroup(_ meeting: MeetingGroup, observed: MeetingBrowserSnapshot, now: Double) async -> Bool {
+    guard acceptingClose.current else { return false }
+    closed.with { $0.append(meeting.groupId) }
+    return true
+  }
 }
 
 @Suite struct EngineTests {
@@ -212,6 +220,28 @@ final class FakeMeetingHost: LiveMeetingHost, @unchecked Sendable {
     await rig.clock.advance(by: ended + MeetingGroups.cleanupIdleMs + 30_000 - rig.clock.now())
     #expect(Set(host.closed.current) == ["g", "lone"])
     #expect(await rig.engine.state.meetingGroups.isEmpty)
+    await rig.engine.stop()
+  }
+
+  @Test func cleanupWaitsForAWorkspaceAndRetriesARefusedClose() async {
+    let rig = Rig()
+    let group = MeetingGroup(groupId: "g", callTabId: "call", occurrence: nil, title: "Call", start: nil, end: nil,
+      endedAt: rig.clock.now() - MeetingGroups.cleanupIdleMs)
+    let host = FakeMeetingHost(.init(groups: ["g": .init(id: "g", windowId: "w", tabIds: ["call"])], tabs: [:], activeTabByWindow: [:]))
+    host.available.with { $0 = false }
+    host.acceptingClose.with { $0 = false }
+    await rig.engine.setMeetingGroup(group)
+    await rig.engine.start(jobs: [.meetings], meetingHost: host)
+    await rig.engine.meetingTick()
+    #expect(await rig.engine.state.meetingGroups["g"] == group)
+    host.available.with { $0 = true }
+    await rig.engine.meetingTick()
+    #expect(await rig.engine.state.meetingGroups["g"] == group)
+    #expect(host.closed.current.isEmpty)
+    host.acceptingClose.with { $0 = true }
+    await rig.engine.meetingTick()
+    #expect(await rig.engine.state.meetingGroups["g"] == nil)
+    #expect(host.closed.current == ["g"])
     await rig.engine.stop()
   }
 

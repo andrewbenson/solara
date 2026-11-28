@@ -22,21 +22,6 @@ import Testing
     #expect(wire.revision == revision)
   }
 
-  @Test func meetingSnapshotBoxReturnsLatestBrowserStateAndSignalsClose() async {
-    let box = MeetingBrowserSnapshotBox()
-    let snapshot = MeetingBrowserSnapshot(groups: ["g": .init(id: "g", windowId: "w", tabIds: ["t"])], tabs: ["t": .init(id: "t", url: "https://meet.google.com/abc-defg-hij")], activeTabByWindow: ["w": "t"])
-    box.replace(snapshot)
-    #expect(await box.meetingSnapshot() == snapshot)
-    let decoded = try! LiveJSON.decode(MeetingBrowserSnapshot.self, from: #"{"groups":{"g":{"id":"g","windowId":"w","tabIds":["t"]}},"tabs":{"t":{"id":"t","url":"https://meet.google.com/abc-defg-hij","lastActiveAt":null,"playingAudio":false}},"activeTabByWindow":{"w":null}}"#)
-    box.replace(decoded)
-    let active = (await box.meetingSnapshot())?.activeTabByWindow["w"] ?? nil
-    #expect(active == nil)
-    let closed = Locked<[String]>([])
-    box.setCloseGroup { groupId in closed.with { $0.append(groupId) } }
-    await box.closeGroup("g")
-    #expect(closed.current == ["g"])
-  }
-
   @Test func fixtureRefreshNeverUsesCalendarProvider() async {
     let rig = Rig(documents: [CalendarFixture.documentName: Fixture.text("calendar-fixture.json")], environment: LiveEnvironment(calendarFixture: true))
     await rig.engine.refreshCalendar().value

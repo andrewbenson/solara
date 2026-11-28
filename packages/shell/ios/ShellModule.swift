@@ -384,10 +384,14 @@ public class ShellModule: Module {
       DispatchQueue.main.async { [weak self] in
         MenuTarget.shared.handler = { command, arg, windowId in
           if command == "closeTab", WindowManager.shared.closeForeignKeyWindow() { return }
+          if let generation = FocusHandoff.shared.takeBegun() {
+            FocusHandoff.shared.cancel(generation, restoringSource: true)
+          }
+          #if DEBUG
           self?.sendEvent("onCommand", [
             "command": command, "arg": arg as Any, "windowId": windowId as Any,
-            "focusGeneration": FocusHandoff.shared.takeBegun() as Any,
           ])
+          #endif
         }
         WindowManager.shared.emit = { name, body in self?.sendEvent(name, body) }
         FocusHandoff.shared.install()

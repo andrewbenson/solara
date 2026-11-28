@@ -232,6 +232,7 @@ final class MenuTarget: NSObject, NSMenuItemValidation {
   func dispatchCommand(_ command: String, arg: String?, windowId: String?) {
     if command == "closeWindow" { return closeWindow(nil) }
     if NativeMenuCommands.argumentHandlers[command]?(arg, windowId) == true { return }
+    if let run = NativeMenuCommands.handlers[command] { return run(windowId) }
     handler?(command, arg, windowId)
   }
 

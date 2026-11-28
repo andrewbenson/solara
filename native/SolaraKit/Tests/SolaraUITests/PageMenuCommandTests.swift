@@ -83,6 +83,20 @@ import Testing
     try #require(PageMenuCommand.plan(command, arg: nil, windowId: windowId, state: state, closing: closing))
   }
 
+  @Test func historyUsesThePeekOrAnExplicitPane() throws {
+    let store = makeUIStore(fixture())
+    try store.dispatch(Command("openPeek", ["a", "https://peek.example/"]), origin: .native)
+    let peek = try #require(store.state.peeks["w"]?.tabId)
+    let back = try plan("back", store.state)
+    #expect(back.tabId == peek)
+    #expect(back.history == .back)
+    let forward = try #require(PageMenuCommand.plan("forward", arg: #"{"tabId":"b"}"#, windowId: nil, state: store.state, closing: []))
+    #expect(forward.tabId == "b")
+    #expect(forward.history == .forward)
+    let closed = try #require(PageMenuCommand.plan("forward", arg: #"{"tabId":"b"}"#, windowId: nil, state: store.state, closing: ["w"]))
+    #expect(closed == PageMenuPlan())
+  }
+
   @Test(arguments: [
     ("reload", PageCommand.reload), ("forceReload", .forceReload), ("stop", .stopLoading), ("print", .print),
     ("printWithSystemDialog", .runPageCommand("systemPrint")), ("savePage", .runPageCommand("savePage")),
@@ -315,7 +329,7 @@ import Testing
   }
 
   @Test func otherCommandsAreNotPageCommands() {
-    for command in ["copyUrl", "copyUrlAsMarkdown", "openBookmark", "findInPage", "back", "toggleSidebar", "newTab"] {
+    for command in ["copyUrl", "copyUrlAsMarkdown", "openBookmark", "findInPage", "toggleSidebar", "newTab"] {
       #expect(PageMenuCommand.plan(command, arg: nil, windowId: "w", state: fixture(), closing: []) == nil)
     }
   }

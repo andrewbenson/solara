@@ -147,6 +147,8 @@ try {
     await step("toolbar back with its JS fallback disabled", () => clickToolbar("back"), (_, s) => s.tabs.a.url === `${base}/a`);
     await step("toolbar forward with its JS fallback disabled", () => clickToolbar("forward"), (_, s) => s.tabs.a.url === `${base}/toolbar-history`);
     await step("toolbar back restores the fixture", () => clickToolbar("back"), (_, s) => s.tabs.a.url === `${base}/a` && !s.live?.a?.isLoading);
+    await step("forward from the command bridge stays native", () => bridge("forward"), (_, s) => s.tabs.a.url === `${base}/toolbar-history`);
+    await step("back from the browser menu stays native", () => menu("w1", "back"), (_, s) => s.tabs.a.url === `${base}/a` && !s.live?.a?.isLoading);
     const splitId = await run('const store = ac.store.getState(); const id = store.createSplit(["a", "b"]); store.activate("b"); return id;');
     const split = await until("inactive split toolbar mounted", async s => s.splits[splitId]?.tabIds.join() === "a,b"
       && s.windows.w1.activeTabIds[s.windows.w1.profileId] === "b"

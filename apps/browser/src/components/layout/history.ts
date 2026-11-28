@@ -194,6 +194,12 @@ type NavigationCompatibilityAction = { kind: "back" | "forward" } | ({ kind: "it
 const nativeNavigationCurrent = (windowId: string, tabId: string, generation: number) => generation > 0 && windowNativeLayoutGeneration(windowId) === generation && store().tabs[tabId]?.windowId === windowId;
 
 addNativeSettingsHandlers({
+  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean) => {
+    const tab = store().tabs[tabId];
+    if (tab?.windowId !== windowId || tab.url !== sourceUrl) return;
+    if (showing) showNewTab(tabId);
+    else hideNewTab(tabId);
+  },
   "pane.navigationCompatibility": (windowId: string, tabId: string, generation: number, registrationGeneration: number, sourceUrl: string, action: NavigationCompatibilityAction) => {
     const facts = nativePageFacts(tabId);
     const pageCurrent = () => {

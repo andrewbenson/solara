@@ -100,6 +100,9 @@ enum NativeWorkspaceCommands {
     return true
   }
 
+  private static let utilityCommands: Set<String> = ["openSettings", "keyboardShortcuts", "importBrowserData"]
+  private static let profileCommands: Set<String> = ["switchProfile", "nextProfile", "previousProfile", "newProfile", "openProfileMenu"]
+
   static func install() {
     ShortcutsAdapter.install()
     if menuLifecycle == nil {
@@ -124,7 +127,7 @@ enum NativeWorkspaceCommands {
     NativeDownloadsPanel.start()
     ToolbarView.commandURLFocusAllowed = { NativeCommandBarFocus.developerAllowed($0, field: $1) }
     ToolbarView.commandURLDidFocus = { NativeCommandBarFocus.developerDidFocus($0, field: $1) }
-    for command in WorkspaceMenuCommand.commands.union(ViewMenuCommand.commands).union(PageMenuCommand.commands).union(FindMenuCommand.commands).union(BookmarkMenuCommand.commands).union(NativeBookmarkCommands.formCommands).union(CopyLinkCommand.commands).union(BrowserServiceCommand.commands).union(TabFocusCommand.commands).union(["togglePageEngine"]).union(PinnedPageCommand.commands).union(NativeSidebarMenus.commands).union(["focusCommandBar", "cast", "restoreArcFolders", "showHistory", "manageBookmarks", "clearBrowsingData", "switchProfile", "nextProfile", "previousProfile", "openProfileMenu"]) {
+    for command in WorkspaceMenuCommand.commands.union(ViewMenuCommand.commands).union(PageMenuCommand.commands).union(FindMenuCommand.commands).union(BookmarkMenuCommand.commands).union(NativeBookmarkCommands.formCommands).union(CopyLinkCommand.commands).union(BrowserServiceCommand.commands).union(TabFocusCommand.commands).union(["togglePageEngine"]).union(PinnedPageCommand.commands).union(NativeSidebarMenus.commands).union(utilityCommands).union(profileCommands).union(["focusCommandBar", "cast", "restoreArcFolders", "showHistory", "manageBookmarks", "clearBrowsingData", "toggleDeveloperMode", "addBookmarkToFolder"]) {
       NativeMenuCommands.argumentHandlers[command] = { arg, windowId in perform(command, arg: arg, windowId: windowId) }
     }
     NativeMenuCommands.keepsMenuDispatch = ViewMenuCommand.commands.union(PageMenuCommand.commands).union(BookmarkMenuCommand.commands).union(NativeBookmarkCommands.formCommands).union(CopyLinkCommand.commands).union(BrowserServiceCommand.commands).union(TabFocusCommand.commands).union(["showHistory", "manageBookmarks"])
@@ -304,6 +307,10 @@ enum NativeWorkspaceCommands {
       do { try store.dispatch(Command("setFocusedWindow", [.string(target)]), origin: .native) } catch { return false }
       ShellScripting.showWindow(target)
     }
+    if let history = plan.history, let tabId = plan.tabId {
+      performHistory(history, tabId: tabId, store: store)
+      return true
+    }
     let live = plan.tabId.flatMap(livePage)
     guard !plan.needsLivePage || live != nil else { return true }
     if !plan.commands.isEmpty {
@@ -317,15 +324,51 @@ enum NativeWorkspaceCommands {
     return true
   }
 
+  private static func performHistory(_ direction: PageMenuHistory, tabId: String, store: Store) {
+    let state = store.state
+    guard let tab = state.tabs[tabId] else { return }
+    let pageId = state.sharedPageHolder(tabId)?.id ?? tabId
+    let facts = store.menuHistoryFacts(pageId)
+    let live = state.live[pageId]
+    let action: PageCommand = direction == .back ? .goBack : .goForward
+    if direction == .back && facts.newTabShown { return }
+    if direction == .back ? live?.canGoBack == true : !facts.newTabShown {
+      issuePage(action, tabId: pageId)
+      return
+    }
+    if direction == .back && NativeEngineCommands.hasBack(pageId) {
+      NativeEngineCommands.request(tabId: pageId, action: "back", options: [:]) { _ in }
+      return
+    }
+    if direction == .forward || facts.backToNewTab {
+      guard let page = state.tabs[pageId] else { return }
+      Task { @MainActor in
+        guard WorkspaceWrites.store === store, store.state.tabs[pageId] == page,
+          store.menuHistoryFacts(pageId).newTabShown == facts.newTabShown else { return }
+        _ = await SettingsAdapters.js("pane.historyPresentation", pageId, page.windowId, page.url, direction == .back)
+      }
+      return
+    }
+    guard facts.historyKnown, live != nil, let openerId = tab.openerId,
+      let opener = state.tabs[openerId], opener.windowId == tab.windowId, opener.profileId == tab.profileId,
+      !tab.pinned, !state.groups.values.contains(where: { $0.pinned && $0.tabIds.contains(tabId) }),
+      state.peeks[tab.windowId]?.tabId != tabId, !state.splits.values.contains(where: { $0.tabIds.contains(tabId) }) else { return }
+    closeFromControl(tabId, successor: openerId, store: store)
+  }
+
   private static func nextFindRequest() -> Int {
     lastFindRequest = FindMenuCommand.nextFocusRequest(after: lastFindRequest, nowMilliseconds: Int(Date().timeIntervalSince1970 * 1000))
     return lastFindRequest
   }
 
   private static func performFind(_ command: String, windowId: String?) -> Bool {
-    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return false }
+    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else {
+      if command == "findInPage", windowId == NativeSettingsWindow.windowId { NativeSettingsWindow.focusSearch() }
+      return true
+    }
     let request = nextFindRequest()
     guard let plan = FindMenuCommand.plan(command, windowId: windowId, state: store.state, closing: store.memory.closingWindows, focusRequest: request) else { return false }
+    if plan.opensSettingsSearch { NativeSettingsWindow.focusSearch(); return true }
     if let target = plan.focusWindow {
       do { try store.dispatch(Command("setFocusedWindow", [.string(target)]), origin: .native) } catch { return false }
       ShellScripting.showWindow(target)
@@ -479,6 +522,27 @@ enum NativeWorkspaceCommands {
     let timing = NewTabMainThreadTiming.begin("command.\(command)", windowId: windowId)
     defer { NewTabMainThreadTiming.end(timing) }
     #endif
+    if utilityCommands.contains(command) {
+      switch command {
+      case "openSettings": NativeSettingsWindow.openFromURL(pane: nil)
+      case "keyboardShortcuts": NativeSettingsWindow.openFromURL(pane: "shortcuts")
+      case "importBrowserData": NativeImportWindow.open()
+      default: break
+      }
+      return true
+    }
+    if NativeAppStartup.shared.perform(command, windowId: windowId) { return true }
+    if AppIntegrationMenuAction(rawValue: command) != nil {
+      NativeAppIntegration.shared.startWhenReady()
+      return NativeAppIntegration.shared.perform(command, windowId: windowId)
+    }
+    if command == "addBookmarkToFolder" {
+      if let store = WorkspaceWrites.store,
+        let filing = BookmarkMenuCommand.filing(arg: arg, windowId: windowId, state: store.state, closing: store.memory.closingWindows) {
+        NativeBookmarkCommands.fileTabs([filing.tabId], folder: filing.folder, windowId: filing.windowId, store: store)
+      }
+      return true
+    }
     if command == "openLibraryPage" {
       if let arg, let options = try? JSONValue.parse(arg), let page = options["page"]?.string {
         SettingsDirectWrites.opening?.openInternalPage(page, windowId: windowId, query: options["query"]?.string,
@@ -543,11 +607,24 @@ enum NativeWorkspaceCommands {
       default: break
       }
     }
+    if profileCommands.contains(command) {
+      if let store = WorkspaceWrites.store {
+        let route = CommandRoute.resolve(command, windowId: windowId, state: store.state, closing: store.memory.closingWindows)
+        if let target = route.windowId {
+          if route.focusWindow == target {
+            _ = try? store.dispatch(Command("setFocusedWindow", [.string(target)]), origin: .native)
+            ShellScripting.showWindow(target)
+          }
+          NativeSidebarMenus.performProfile(command, arg: arg, windowId: target, store: store)
+        }
+      }
+      return true
+    }
     if command == "cast" { return NativeCast.command(windowID: windowId) }
     if command == "togglePageEngine" { return NativeEngineCommands.perform(command, arg: arg, windowId: windowId) }
     if command == "toggleDeveloperMode" { return NativeSiteControls.toggleDeveloperMode(windowId: windowId) }
     if NativeExtensionCommands.perform(command, arg: arg, windowId: windowId) { return true }
-    if PinnedPageCommand.commands.contains(command) { return NativePinnedPageCommands.perform(command, arg: arg, windowId: windowId) }
+    if PinnedPageCommand.commands.contains(command), NativePinnedPageCommands.perform(command, arg: arg, windowId: windowId) { return true }
     if TabFocusCommand.commands.contains(command) { return NativeTabFocusCommands.perform(command, arg: arg, windowId: windowId) }
     if BrowserServiceCommand.commands.contains(command) { return NativeBrowserServiceCommands.perform(command, arg: arg, windowId: windowId) }
     if NativeBookmarkCommands.formCommands.contains(command) { return NativeBookmarkCommands.showForm(command, arg: arg, windowId: windowId) }
@@ -558,7 +635,6 @@ enum NativeWorkspaceCommands {
     if ["newTab", "findInPage", "closeTab", "closeWindow"].contains(command) { NativeCommandBarFocus.cancel(windowId: windowId) }
     if ViewMenuCommand.commands.contains(command) { return performView(command, arg: arg, windowId: windowId) }
     if PageMenuCommand.commands.contains(command) { return performPage(command, arg: arg, windowId: windowId) }
-    if command == "findInPage", windowId == NativeSettingsWindow.windowId { NativeSettingsWindow.focusSearch(); return true }
     if FindMenuCommand.commands.contains(command) { return performFind(command, windowId: windowId) }
     guard WorkspaceMenuCommand.commands.contains(command) else { return false }
     if command == "closeTab", windowId == nil, WindowHost.closeForeignKeyWindow() { return true }
@@ -1008,9 +1084,8 @@ enum NativeWorkspaceCommands {
   static func moveFromSidebar(_ tabId: String, windowId: String, target: String, store: Store) {
     guard let tab = store.state.tabs[tabId], tab.windowId == windowId, !Ids.isIncognitoProfile(tab.profileId) else { return }
     if target == "new" {
-      Task { @MainActor [weak store] in
-        guard let store, let profile = await SettingsAdapters.js("sidebar.profileForm", windowId) as? String,
-          WorkspaceWrites.store === store else { return }
+      NativeSidebarMenus.createProfile(windowId: windowId, store: store) { [weak store] profile in
+        guard let store else { return }
         moveFromSidebar(tabId, windowId: windowId, target: profile, store: store)
       }
       return

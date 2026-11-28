@@ -24,7 +24,6 @@ type NativeSettingsModule = {
   cancelOnboardingReplay(requestId: string): Promise<void>;
   appIntegrationFirstWindow(onboardingActive: boolean): Promise<void>;
   appIntegrationNotification(action: string, tabId: string | null, windowId: string | null): Promise<void>;
-  appIntegrationCommand(command: AppIntegrationCommand, windowId: string | null): Promise<void>;
   installCli?(reason: string): Promise<Record<string, unknown>>;
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
   focusSearch(): Promise<void>;
@@ -123,7 +122,6 @@ export function nativeServicesActive(): boolean {
 export const nativeInstallCli = (reason: string) =>
   native?.installCli ? native.installCli(reason) : Promise.reject(new Error("native services are off"));
 
-export type AppIntegrationCommand = "sendFeedback" | "reportBug" | "copyDiagnostics" | "recordPerformanceIssue" | "taskManager" | "showOnboarding" | "toolTour" | "videoTour" | "releaseNotes";
 
 export type AppIntegrationPresentation = { action: "showOnboarding" | "toolTour" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
 export type AppStartupOptions = { development: boolean; persistenceRefused: boolean; safeMode: boolean; hostedOnboarding: boolean };
@@ -152,8 +150,6 @@ export const nativeAppIntegrationFirstWindow = (onboardingActive: boolean): Prom
 export const nativeAppIntegrationNotification = (response: { action: string; tabId?: string | null; windowId?: string | null }): Promise<void> =>
   native?.appIntegrationNotification(response.action, response.tabId ?? null, response.windowId ?? null) ?? Promise.reject(new Error("native notification routing unavailable"));
 
-export const nativeAppIntegrationCommand = (command: AppIntegrationCommand, windowId?: string | null): Promise<void> =>
-  native?.appIntegrationCommand(command, windowId ?? null) ?? Promise.reject(new Error("native app integration unavailable"));
 
 export function setNativePreferredImportSource(browserId: string | null): void {
   try {

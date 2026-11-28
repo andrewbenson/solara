@@ -42,6 +42,17 @@ import Testing
     #expect(BookmarkFormTarget.resolve(windowId: "w", state: s, closing: []) == nil)
   }
 
+  @Test func filingCapturesThePageAndRejectsMissingDestination() throws {
+    var s = state()
+    s.tabs["a"]?.url = "https://a.example/"
+    let plan = try #require(BookmarkMenuCommand.filing(arg: "new", windowId: "w", state: s, closing: []))
+    #expect(plan.tabId == "a")
+    #expect(plan.windowId == "w")
+    #expect(plan.folder == "new")
+    #expect(BookmarkMenuCommand.filing(arg: "", windowId: "w", state: s, closing: []) == nil)
+    #expect(BookmarkMenuCommand.filing(arg: "bar", windowId: "w", state: s, closing: ["w"]) == nil)
+  }
+
   @Test func urlNavigatesABlankTargetFromAReadOnlyView() throws {
     let p = try #require(plan())
     #expect(p.urls == ["https://bookmark.example/"])

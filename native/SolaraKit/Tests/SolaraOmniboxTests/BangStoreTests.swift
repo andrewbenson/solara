@@ -286,6 +286,24 @@ private func bangFixture(_ name: String) throws -> String {
     #expect(calls.withLock { $0 } == 1)
   }
 
+  @Test func downloadedListPreparationRunsOffTheMainThread() async throws {
+    let directory = try directory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let body = try bangFixture("bangs-http.json")
+    let store = BangStore(directory: directory, fetch: { _ in
+      BangFetchReply(status: 200, body: body, contentType: "application/json")
+    })
+    let prepare = store.prepareFetchedList
+    let preparedOnMainThread = Mutex<Bool?>(nil)
+    store.prepareFetchedList = { body in
+      preparedOnMainThread.withLock { $0 = Thread.isMainThread }
+      return prepare(body)
+    }
+
+    #expect(await store.refresh().result == .updated)
+    #expect(preparedOnMainThread.withLock { $0 } == false)
+  }
+
   @Test func badHTTPOrInvalidListsAndSaveFailuresNeverReplaceAValidTable() async throws {
     let directory = try directory()
     defer { try? FileManager.default.removeItem(at: directory) }

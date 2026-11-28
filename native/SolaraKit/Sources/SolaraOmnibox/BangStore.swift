@@ -58,6 +58,10 @@ public final class BangStore {
   @ObservationIgnored private let writeDocument: WriteDocument
   @ObservationIgnored private let saveDocument: SaveDocument
   @ObservationIgnored private let fetch: Fetch
+  @ObservationIgnored var prepareFetchedList: @Sendable (String) -> (slim: String, table: any BangTable)? = { body in
+    guard let slim = slimBangs(body), let table = checkedBangTable(slim) else { return nil }
+    return (slim, table)
+  }
   @ObservationIgnored private let now: @MainActor () -> Double
   @ObservationIgnored private var pending: Task<BangRefresh, Never>?
   @ObservationIgnored private var once: Task<BangRefresh, Never>?
@@ -141,14 +145,15 @@ public final class BangStore {
     do {
       let reply = try await fetch(requestEtag)
       if reply.status == 304 { return record(at, .http(304), .unchanged) }
+      let prepare = prepareFetchedList
       guard reply.status == 200, let body = reply.body, !body.isEmpty,
         reply.contentType?.range(of: "json", options: .caseInsensitive) != nil,
-        let slim = slimBangs(body), let next = checkedBangTable(slim) else {
+        let prepared = await Task.detached(priority: .utility, operation: { prepare(body) }).value else {
         return record(at, .http(reply.status), .failed)
       }
-      try await saveDocument(Self.listDocument, bangDocument(etag: reply.etag, slim: slim))
+      try await saveDocument(Self.listDocument, bangDocument(etag: reply.etag, slim: prepared.slim))
       etag = reply.etag
-      loaded = next
+      loaded = prepared.table
       source = .fetched
       revision += 1
       return record(at, .http(200), .updated)

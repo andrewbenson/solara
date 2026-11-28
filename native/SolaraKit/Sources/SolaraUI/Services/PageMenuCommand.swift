@@ -138,19 +138,25 @@ public struct BrowserMenuContext {
   }
 }
 
+public enum PageMenuHistory: String, Equatable, Sendable {
+  case back, forward
+}
+
 public struct PageMenuPlan: Equatable, Sendable {
   public var commands: [Command]
   public var tabId: String?
   public var page: PageCommand?
   public var external: String?
+  public var history: PageMenuHistory?
   public var needsLivePage: Bool
   public var focusWindow: String?
 
-  public init(commands: [Command] = [], tabId: String? = nil, page: PageCommand? = nil, external: String? = nil, needsLivePage: Bool = false, focusWindow: String? = nil) {
+  public init(commands: [Command] = [], tabId: String? = nil, page: PageCommand? = nil, external: String? = nil, history: PageMenuHistory? = nil, needsLivePage: Bool = false, focusWindow: String? = nil) {
     self.commands = commands
     self.tabId = tabId
     self.page = page
     self.external = external
+    self.history = history
     self.needsLivePage = needsLivePage
     self.focusWindow = focusWindow
   }
@@ -198,13 +204,21 @@ public enum PageMenuCommand {
 
   public static let commands: Set<String> = [
     "reload", "forceReload", "stop", "print", "printWithSystemDialog", "savePage", "caretBrowsing", "zoomIn", "zoomOut", "zoomReset",
-    "devTools", "toggleDevTools", "inspectElements", "javaScriptConsole", "viewSource", "toggleMute", "emailPageLocation", "jumpToSelection",
+    "devTools", "toggleDevTools", "inspectElements", "javaScriptConsole", "viewSource", "toggleMute", "emailPageLocation", "jumpToSelection", "back", "forward",
   ]
 
   public static func plan(_ command: String, arg: String?, windowId requested: String?, state: BrowserState, closing: Set<String>) -> PageMenuPlan? {
     guard commands.contains(command) else { return nil }
     let route = CommandRoute.resolve(command, windowId: requested, state: state, closing: closing)
     let none = PageMenuPlan(focusWindow: route.focusWindow)
+    if let direction = PageMenuHistory(rawValue: command) {
+      let explicit = arg.flatMap { try? JSONValue.parse($0) }?["tabId"]?.string
+      guard let tabId = explicit ?? route.tabId, let tab = state.tabs[tabId],
+        let window = state.windows[tab.windowId], window.keptOnClose != true,
+        window.profileId == tab.profileId, !closing.contains(window.id),
+        explicit == nil || requested == nil || requested == window.id else { return none }
+      return PageMenuPlan(tabId: tabId, history: direction, focusWindow: route.focusWindow)
+    }
     switch route.kind {
     case .noWindow: return none
     case .main: break

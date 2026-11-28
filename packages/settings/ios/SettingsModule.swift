@@ -219,17 +219,6 @@ public class SettingsModule: Module {
       MainActor.assumeIsolated { NativeAppStartup.shared.notification(action: action, tabId: tabId, windowId: windowId) }
     }.runOnQueue(.main)
 
-    AsyncFunction("appIntegrationCommand") { (command: String, windowId: String?, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      MainActor.assumeIsolated {
-        NativeAppIntegration.shared.startWhenReady()
-        guard NativeAppIntegration.shared.perform(command, windowId: windowId) || NativeAppStartup.shared.perform(command, windowId: windowId) else {
-          return reply.reject("ERR_APP_INTEGRATION", "unknown native app integration command: \(command)")
-        }
-        reply.resolve(nil)
-      }
-    }.runOnQueue(.main)
-
     AsyncFunction("installCli") { (reason: String, promise: Promise) in
       nonisolated(unsafe) let reply = promise
       MainActor.assumeIsolated {

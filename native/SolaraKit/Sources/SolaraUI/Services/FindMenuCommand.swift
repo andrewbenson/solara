@@ -10,8 +10,9 @@ public struct FindMenuPlan: Equatable, Sendable {
   public var readsSelection: Bool
   public var claimsFocus: Bool
   public var focusWindow: String?
+  public var opensSettingsSearch: Bool
 
-  public init(commands: [Command] = [], tabId: String? = nil, windowId: String? = nil, page: PageCommand? = nil, readsSelection: Bool = false, claimsFocus: Bool = false, focusWindow: String? = nil) {
+  public init(commands: [Command] = [], tabId: String? = nil, windowId: String? = nil, page: PageCommand? = nil, readsSelection: Bool = false, claimsFocus: Bool = false, focusWindow: String? = nil, opensSettingsSearch: Bool = false) {
     self.commands = commands
     self.tabId = tabId
     self.windowId = windowId
@@ -19,6 +20,7 @@ public struct FindMenuPlan: Equatable, Sendable {
     self.readsSelection = readsSelection
     self.claimsFocus = claimsFocus
     self.focusWindow = focusWindow
+    self.opensSettingsSearch = opensSettingsSearch
   }
 }
 
@@ -31,6 +33,7 @@ public enum FindMenuCommand {
     let route = CommandRoute.resolve(command, windowId: requested, state: state, closing: closing)
     let none = FindMenuPlan(focusWindow: route.focusWindow)
     switch route.kind {
+    case .settingsSearch: return FindMenuPlan(opensSettingsSearch: true)
     case .noWindow: return none
     case .main: break
     default: return nil

@@ -1,4 +1,4 @@
-import { developerModeOf, isDeveloperMode, NO_DEVELOPER_MODE, withDeveloperMode, developerHostOf, type DeveloperModeState, type DeveloperReload } from "../../lib/developerMode";
+import { developerModeOf, isDeveloperMode, NO_DEVELOPER_MODE, developerHostOf, type DeveloperModeState, type DeveloperReload } from "../../lib/developerMode";
 import { resolveInput } from "@solara/core";
 import { create } from "zustand";
 import { useBrowser } from "../../store/browser";
@@ -35,16 +35,6 @@ function updateProfile(profileId: string, change: (state: DeveloperModeState) =>
   const s = useBrowser.getState();
   const all = s.settings.developerMode ?? {};
   s.updateSettings({ developerMode: { ...all, [profileId]: change(developerModeFor(s.settings, profileId)) } });
-}
-
-export function setDeveloperModeFor(tabId: string, on: boolean) {
-  const tab = tabOf(tabId);
-  if (!tab || !canToggleDeveloperModeFor(tabId)) return;
-  updateProfile(tab.profileId, (state) => withDeveloperMode(state, tab.url, on));
-}
-
-export function toggleDeveloperModeFor(tabId: string | undefined) {
-  if (tabId) setDeveloperModeFor(tabId, !tabInDeveloperMode(tabId));
 }
 
 export function developerReloadFor(tabId: string): DeveloperReload {

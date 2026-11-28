@@ -7,7 +7,6 @@ import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import { applyHoverProbe } from "./hover";
 import { applyNativeRenameState, resetNativeRenames } from "./renameMirror";
 import { setSidebarUi, sidebarUi } from "./state";
-import { requestCreateProfile } from "../profiles/CreateProfile";
 import { useTabDrag } from "../layout/tabDrag";
 import { nativeLayoutFeed, useNativeLayoutFeed } from "../layout/nativeLayoutFeed";
 import { SidebarAddressBarState } from "./AddressBar";
@@ -47,7 +46,6 @@ function publishShellColumn(windowId: string, column: object | null) {
 type ShellEvent = { width?: number | null };
 
 addNativeSettingsHandlers({
-  "sidebar.profileForm": (windowId: string) => requestCreateProfile(windowId),
   [SHELL_TOPIC]: (windowId: string, event: string, extra: ShellEvent) => {
     switch (event) {
       case "liveWidth": {

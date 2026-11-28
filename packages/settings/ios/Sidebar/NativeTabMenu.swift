@@ -6,6 +6,7 @@ import SolaraOmnibox
 import SolaraShell
 import SolaraStore
 import SolaraUI
+import SwiftUI
 
 @MainActor
 enum NativeTabMenu {
@@ -261,12 +262,7 @@ enum NativeSidebarMenus {
         !store.memory.closingWindows.contains(windowId) else { return }
       switch choice {
       case "edit": editProfiles(windowId: windowId)
-      case "new":
-        Task { @MainActor [weak store] in
-          guard let store, let profile = await SettingsAdapters.js("sidebar.profileForm", windowId) as? String,
-            WorkspaceWrites.store === store else { return }
-          switchProfile(profile, windowId: windowId, store: store)
-        }
+      case "new": performProfile("newProfile", arg: nil, windowId: windowId, store: store)
       default:
         if choice.hasPrefix("switch:") { switchProfile(String(choice.dropFirst(7)), windowId: windowId, store: store) }
         else if choice.hasPrefix("window:"), store.state.profiles[String(choice.dropFirst(7))] != nil {
@@ -283,6 +279,72 @@ enum NativeSidebarMenus {
     guard let window = WorkspaceWrites.store?.state.windows[windowId], !window.incognito else { return }
     NativeSettingsWindow.navigate(pane: "profiles", profileId: window.profileId, detail: nil)
     WindowHost.openAuxiliary(id: NativeSettingsWindow.windowId, kind: "settings", title: "Settings")
+  }
+
+  private static var dismissProfileForm: (() -> Void)?
+
+  static func performProfile(_ command: String, arg: String?, windowId: String, store: Store) {
+    guard let window = store.state.windows[windowId], command == "newProfile" || !window.incognito,
+      !store.memory.closingWindows.contains(windowId) else { return }
+    switch command {
+    case "openProfileMenu": profiles(windowId: windowId)
+    case "switchProfile":
+      if let arg { switchProfile(arg, windowId: windowId, store: store) }
+    case "nextProfile", "previousProfile":
+      let delta = command == "nextProfile" ? 1 : -1
+      if let pager = NativeProfilePager.hosts[windowId] {
+        pager.step(delta, wrap: true)
+      } else {
+        let order = store.state.profileOrder
+        if let index = order.firstIndex(of: window.profileId), order.count > 1 {
+          switchProfile(order[(index + delta + order.count) % order.count], windowId: windowId, store: store)
+        }
+      }
+    case "newProfile":
+      createProfile(windowId: windowId, store: store) { [weak store] profile in
+        if let store { switchProfile(profile, windowId: windowId, store: store) }
+      }
+    default: break
+    }
+  }
+
+  static func createProfile(windowId: String, store: Store, created: @escaping (String) -> Void) {
+    guard let window = store.state.windows[windowId], let content = WindowHost.contentView(windowId),
+      let hostWindow = content.window, !store.memory.closingWindows.contains(windowId) else { return }
+    dismissProfileForm?()
+    let shell = NativeWindowShell.host(windowId)?.shell
+    let parent = shell?.overlay ?? content
+    let model = CreateProfileFormModel()
+    model.key = UUID().uuidString
+    model.profiles = store.state.profileOrder.compactMap { id in
+      guard let profile = store.state.profiles[id] else { return nil }
+      return ProfileSummary(id: id, name: profile.name, color: ProfileColorValue(rawValue: profile.color) ?? .plum, dataId: profile.dataId)
+    }
+    model.current = window.incognito ? store.state.settings.string("defaultProfileId") ?? "default" : window.profileId
+    model.dark = parent.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let view = NSHostingView(rootView: CreateProfileFormView(model: model))
+    view.frame = parent.bounds
+    view.autoresizingMask = [.width, .height]
+    let key = model.key
+    let closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: hostWindow, queue: .main) { _ in
+      MainActor.assumeIsolated { dismissProfileForm?() }
+    }
+    dismissProfileForm = { [weak view, weak shell] in
+      NotificationCenter.default.removeObserver(closing)
+      dismissProfileForm = nil
+      view?.removeFromSuperview()
+      shell?.setModal(key, shown: false)
+    }
+    model.onEvent = { [weak view, weak store] event in
+      guard view?.superview != nil else { return }
+      dismissProfileForm?()
+      guard case .create(let name, let color, let shareWith) = event, let store, WorkspaceWrites.store === store,
+        store.state.windows[windowId]?.profileId == window.profileId, !store.memory.closingWindows.contains(windowId) else { return }
+      let options: JSONObject = ["name": .string(name), "color": .string(color), "shareWith": JSONValue(shareWith)]
+      if let id = (try? store.dispatch(Command("createProfile", [.object(options)]), origin: .native))?.result?.string { created(id) }
+    }
+    parent.addSubview(view, positioned: .above, relativeTo: nil)
+    shell?.setModal(key, shown: true)
   }
 
   private static func switchProfile(_ profile: String, windowId: String, store: Store) {

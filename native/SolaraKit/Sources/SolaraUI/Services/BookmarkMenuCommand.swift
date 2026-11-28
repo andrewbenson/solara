@@ -13,8 +13,22 @@ public struct BookmarkOpenPlan: Equatable, Sendable {
   public let mode: String
 }
 
+public struct BookmarkFilingPlan: Equatable, Sendable {
+  public let windowId: String
+  public let tabId: String
+  public let folder: String
+}
+
 public enum BookmarkMenuCommand {
   public static let commands: Set<String> = ["openBookmark", "openBookmarkItems"]
+
+  public static func filing(arg: String?, windowId: String?, state: BrowserState, closing: Set<String>) -> BookmarkFilingPlan? {
+    let route = CommandRoute.resolve("addBookmarkToFolder", windowId: windowId, state: state, closing: closing)
+    guard let folder = arg, !folder.isEmpty, let windowId = route.windowId, let window = state.windows[windowId],
+      let tabId = route.tabId, let tab = state.tabs[tabId], tab.windowId == windowId, tab.profileId == window.profileId,
+      !tab.url.isEmpty, !closing.contains(windowId) else { return nil }
+    return BookmarkFilingPlan(windowId: windowId, tabId: tabId, folder: folder)
+  }
 
   public static func plan(command: String, arg: String?, windowId: String?, state: BrowserState,
     closing: Set<String>, snapshot: BookmarkWriterSnapshot?) -> BookmarkOpenPlan? {

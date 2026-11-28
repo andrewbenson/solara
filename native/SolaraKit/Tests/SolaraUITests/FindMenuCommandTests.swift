@@ -43,6 +43,14 @@ import Testing
     #expect(result == FindMenuPlan(commands: setFind("a", ["open": true, "replace": true, "focusRequest": 42]), tabId: "a", windowId: "w"))
   }
 
+  @Test func settingsSearchHasNoPageOrWorkspaceFocusClaim() throws {
+    let result = try plan("findInPage", windowId: "settings", fixture())
+    #expect(result.opensSettingsSearch)
+    #expect(result.commands.isEmpty)
+    #expect(result.page == nil)
+    #expect(!result.claimsFocus)
+  }
+
   @Test func eachRequestCarriesItsOwnFocusValue() throws {
     let first = try plan("findInPage", fixture(), request: 100)
     let second = try plan("findInPage", fixture(), request: 101)
@@ -126,10 +134,6 @@ import Testing
     let result = try plan("findInPage", windowId: "s", state)
     #expect(result.tabId == "c")
     #expect(result.windowId == "s")
-  }
-
-  @Test func theSettingsWindowsFindStaysWithItsSearch() {
-    #expect(FindMenuCommand.plan("findInPage", windowId: "settings", state: fixture(), closing: [], focusRequest: 1) == nil)
   }
 
   @Test func noWindowDoesNothing() throws {

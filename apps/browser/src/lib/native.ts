@@ -27,7 +27,7 @@ import { openingLightsCenter } from "../components/layout/windowLayout";
 import { openWindow as createWindow } from "./actions";
 import { createWindowSync, type WindowPort } from "./windowSync";
 import { openExternalUrls } from "./linkRoutes";
-import { runCommand } from "./commands";
+import { noteUnhandledCommand } from "./commands";
 import { startShortcutHints } from "./commandShortcuts";
 import { finishAnimatedCloses } from "./closeAnimated";
 import { setFocusSenders } from "./focusClaims";
@@ -61,7 +61,7 @@ export function startNativeSync() {
 
   setFocusSenders(claimFocus, cancelFocusMove);
   cancelAbandonedFocusMoves();
-  onCommand(runCommand);
+  if (__DEV__) onCommand(noteUnhandledCommand);
   startWindowCloseGuard();
   if (!nativeOwnsWorkspace()) onOpenURLs((urls, _pointer, profile) => openExternalUrls(urls, profile));
   if (!nativeOwnsWorkspace()) void lastTabClosesWindow().then((closes) => setLastTabKeepsWindow(!closes));

@@ -1,5 +1,6 @@
 import AppKit
 import SolaraModel
+import SolaraStore
 
 public enum TabDropAim: Equatable, Sendable {
   case split(tabId: String, side: SplitSide)
@@ -66,6 +67,11 @@ public final class TabDragSession {
   public nonisolated static func canTransfer(from source: BrowserWindow?, to target: BrowserWindow?) -> Bool {
     guard let source, let target else { return false }
     return source.id != target.id && !source.incognito && !target.incognito && !target.isSmall
+  }
+
+  public nonisolated static func hasSourceTabs(_ tabIds: [String], from source: String, in state: BrowserState) -> Bool {
+    guard state.windows[source] != nil, !tabIds.isEmpty, Set(tabIds).count == tabIds.count else { return false }
+    return tabIds.allSatisfy { state.tabs[$0]?.windowId == source }
   }
 
   public static func register(_ zone: TabDropZone, windowId: String, priority: TabDropPriority) {

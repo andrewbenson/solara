@@ -118,6 +118,41 @@ private let none: @Sendable (String) -> Bool = { _ in false }
 
 @MainActor
 @Suite struct TabDragPicturesResetTests {
+  @Test func aCaptureAlreadyInFlightCannotRepopulateTheCacheAfterReset() throws {
+    let pictures = TabDragPictures()
+    let state = try pictureState()
+    var finish: (@MainActor (PagePicture?) -> Void)?
+    pictures.current = { state }
+    pictures.after = { _, work in work() }
+    pictures.capture = { _, done in finish = done }
+    pictures.changed(from: try pictureState(active: "b"), to: state, windows: true, tabs: false)
+    #expect(finish != nil)
+    pictures.reset()
+    finish?(PagePicture(data: "old store", frame: [0, 0, 1, 1]))
+    #expect(pictures.picture("a") == nil)
+  }
+
+  @Test func aLateCaptureCannotOverwriteTheNewerNavigationPicture() throws {
+    let pictures = TabDragPictures()
+    var state = try pictureState()
+    var replies: [@MainActor (PagePicture?) -> Void] = []
+    pictures.current = { state }
+    pictures.after = { _, work in work() }
+    pictures.capture = { _, done in replies.append(done) }
+
+    pictures.changed(from: try pictureState(active: "b"), to: state, windows: true, tabs: false)
+    let before = state
+    state = try pictureState(url: "https://a.example/next")
+    pictures.changed(from: before, to: state, windows: false, tabs: true)
+    guard replies.count == 2 else {
+      Issue.record("Expected a capture for each navigation")
+      return
+    }
+    replies[1](PagePicture(data: "next", frame: [0, 0, 1, 1]))
+    replies[0](PagePicture(data: "old", frame: [0, 0, 1, 1]))
+    #expect(pictures.picture("a")?.data == "next")
+  }
+
   @Test func aStoreSwapForgetsPicturesAndCancelsPendingCaptures() throws {
     let pictures = TabDragPictures()
     var queued: [@MainActor () -> Void] = []

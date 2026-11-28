@@ -77,8 +77,7 @@ public final class SplitChromeView: NSView {
   }
 
   public func update(state: BrowserState) {
-    guard let window = state.windows[windowId] else { return }
-    let active = window.activeTabIds[window.profileId]
+    let active = state.activeTabId(windowId)
     let next = Splits.splitOf(state, active)
     guard next != split || active != activeId else { return }
     split = next
@@ -118,6 +117,8 @@ public final class SplitChromeView: NSView {
     notice.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - SplitToastView.noticeLift))
     relayout()
   }
+
+  var canAimSplitDrop: Bool { !stopped && fullscreenTab == nil }
 
   public var panes: [String: CGRect] { SplitSlots.shared.panes(windowId) }
 

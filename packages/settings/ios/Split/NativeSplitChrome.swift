@@ -1,4 +1,5 @@
 import AppKit
+import ExpoModulesCore
 import Foundation
 import SolaraModel
 import SolaraShell
@@ -14,6 +15,7 @@ enum NativeSplitChrome {
   nonisolated static var panesEnabled: Bool { NativeWindowShell.enabled && LaunchSwitches.shared.isOn(.nativePagesPool) }
 
   private static var started = false
+  private static let emptyGuests = NSHashTable<SplitFallbackHost>.weakObjects()
   private static var owners: [String: NativePaneLayoutHost] = [:]
   private static var views: [String: SplitChromeView] = [:]
   private static var panes: [String: SplitPanesView] = [:]
@@ -28,6 +30,7 @@ enum NativeSplitChrome {
     made.loader = { request in try await NativeSidebar.favicon(request) }
     return made
   }()
+  private static weak var boundStore: Store?
   private static var listener: Int?
   private static let commits = SplitChromeCommits()
 
@@ -60,7 +63,7 @@ enum NativeSplitChrome {
   }
 
   static func start() {
-    guard NativeWindowShell.enabled, !started else { return }
+    guard !started else { return }
     started = true
     _ = SettingsJS.shared.observe(themeTopic) { value in applyTheme(value) }
     _ = SettingsJS.shared.observe(toastTopic) { value in applyToast(value) }
@@ -70,26 +73,32 @@ enum NativeSplitChrome {
     #if DEBUG
     _ = SettingsJS.shared.observe("split.dev") { value in SplitChromeDevRun.start(value, views) }
     #endif
-    if !NativeWindowShell.nativeLayout, let store = NativeStoreHandle.store {
-      let sink = commits
-      listener = store.subscribe { commit in sink.receive(commit.state) }
+    if !NativeWindowShell.nativeLayout {
+      _ = NativeStoreHandle.subscribeLifecycle { bindStore() }
     }
     applyTheme(SettingsJS.shared.latestValue(themeTopic))
   }
 
-  private static let renderToken = NSObject()
-  private static var pendingState: BrowserState?
+  private static func bindStore() {
+    let next = NativeStoreHandle.store
+    guard boundStore !== next else { return }
+    if let listener { boundStore?.unsubscribe(listener) }
+    boundStore = next
+    let sink = commits
+    listener = next?.subscribe { _ in sink.receive() }
+    commit()
+  }
 
-  static func commit(_ state: BrowserState) {
-    pendingState = state
+  private static let renderToken = NSObject()
+
+  fileprivate static func commit() {
     FrameUpdates.schedule(renderToken) {
-      guard let state = pendingState else { return }
-      pendingState = nil
-      render(state)
+      if let state = NativeStoreHandle.store?.state { render(state) }
     }
   }
 
   private static func render(_ state: BrowserState) {
+    for guest in emptyGuests.allObjects { guest.updateEmpty(state) }
     for (id, view) in views where owners[id] == nil {
       if view.superview == nil {
         views[id] = nil
@@ -174,8 +183,8 @@ enum NativeSplitChrome {
       let payload = anchors.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
       Task { @MainActor in _ = await SettingsAdapters.js("split.toolbarAnchors", windowId, tabId, payload) }
     }
-    view.onNavigate = { tabId, text in _ = try? NativeStoreHandle.store?.dispatch(Command("navigate", [.string(tabId), .string(text)]), origin: .native) }
-    view.onReplace = { tabId, other in _ = try? NativeStoreHandle.store?.dispatch(Command("replaceSplitPane", [.string(tabId), .string(other)]), origin: .native) }
+    view.onNavigate = { tabId, text in performEmpty("navigate", windowId: windowId, tabId: tabId, argument: text) }
+    view.onReplace = { tabId, other in performEmpty("replaceSplitPane", windowId: windowId, tabId: tabId, argument: other) }
     if let overlay = overlays[windowId], overlay.superview === card { card.addSubview(view, positioned: .below, relativeTo: overlay) } else { card.addSubview(view) }
     view.setToolbarStates(toolbars[windowId] ?? [:])
     if supplied == nil, let state = NativeStoreHandle.store?.state { view.update(state: state) }
@@ -188,33 +197,8 @@ enum NativeSplitChrome {
     if supplied == nil, let view = views[windowId], view.superview != nil { return view }
     views[windowId] = nil
     guard let shell = supplied ?? NativeWindowShell.host(windowId)?.shell else { return nil }
-    let view = SplitChromeView(windowId: windowId)
-    view.onResize = { splitId, sizes, stack in
-      var options: JSONObject = [:]
-      if let sizes { options["sizes"] = .array(sizes.map { .number($0) }) }
-      if let stack { options["stackSizes"] = .array(stack.map { .number($0) }) }
-      _ = try? NativeStoreHandle.store?.dispatch(Command("updateSplit", [.string(splitId), .object(options)]), origin: .native)
-      FrameUpdates.flush()
-    }
-    view.onToastHidden = { [weak shell] id in
-      shell?.coverChanged()
-      toastHidden(id, windowId: windowId)
-    }
-    view.onToastAction = { id in
-      if id < 0 { nativeToastActions.removeValue(forKey: id)?() }
-      else { Task { @MainActor in _ = await SettingsAdapters.js("split.toast", windowId, id, "action") } }
-    }
+    let view = makeChrome(windowId: windowId)
     shell.mount(.splitChrome, view)
-    let zone = SplitDropZone(windowId: windowId, chrome: view)
-    zone.state = { NativeStoreHandle.store?.state }
-    zone.covered = { NativeSidebarDock.peekCovers(windowId, point: $0) }
-    zone.onDrop = { tabId, target, side in
-      let options: JSONObject = ["tabId": .string(tabId), "anchorTabId": .string(target), "side": .string(side.rawValue)]
-      return openPane(windowId: windowId, options: options) != nil
-    }
-    if let old = dropZones[windowId] { TabDragSession.unregister(old) }
-    dropZones[windowId] = zone
-    TabDragSession.register(zone, windowId: windowId, priority: .split)
     let overlay = PaneOverlaysView(windowId: windowId)
     overlay.frame = shell.card.bounds
     overlay.autoresizingMask = [.width, .height]
@@ -229,6 +213,91 @@ enum NativeSplitChrome {
     return view
   }
 
+  private static func makeChrome(windowId: String, peekCovers: @escaping (CGPoint) -> Bool = { _ in false }) -> SplitChromeView {
+    let view = SplitChromeView(windowId: windowId)
+    view.onResize = { splitId, sizes, stack in
+      var options: JSONObject = [:]
+      if let sizes { options["sizes"] = .array(sizes.map { .number($0) }) }
+      if let stack { options["stackSizes"] = .array(stack.map { .number($0) }) }
+      _ = try? WorkspaceWrites.store?.dispatch(Command("updateSplit", [.string(splitId), .object(options)]), origin: .native)
+      FrameUpdates.flush()
+    }
+    view.onToastHidden = { id in
+      NativeWindowShell.host(windowId)?.shell.coverChanged()
+      toastHidden(id, windowId: windowId)
+    }
+    view.onToastAction = { id in
+      if id < 0 { nativeToastActions.removeValue(forKey: id)?() }
+      else { Task { @MainActor in _ = await SettingsAdapters.js("split.toast", windowId, id, "action") } }
+    }
+    let zone = SplitDropZone(windowId: windowId, chrome: view)
+    zone.state = { NativeStoreHandle.store?.state }
+    zone.covered = { peekCovers($0) || NativeSidebarDock.peekCovers(windowId, point: $0) }
+    zone.onDrop = { tabId, target, side in
+      let options: JSONObject = ["tabId": .string(tabId), "anchorTabId": .string(target), "side": .string(side.rawValue)]
+      return openPane(windowId: windowId, options: options) != nil
+    }
+    if let old = dropZones[windowId] { TabDragSession.unregister(old) }
+    dropZones[windowId] = zone
+    TabDragSession.register(zone, windowId: windowId, priority: .split)
+    return view
+  }
+
+  fileprivate static func mountFallback(_ guest: SplitFallbackHost, windowId: String, tabId: String?) -> NSView? {
+    start()
+    if tabId != nil {
+      emptyGuests.add(guest)
+      if let state = NativeStoreHandle.store?.state { guest.updateEmpty(state) }
+      return nil
+    }
+    let view = makeChrome(windowId: windowId) { [weak guest] point in
+      point.x < (guest?.peekRight ?? 0)
+    }
+    views[windowId] = view
+    guest.addSubview(view)
+    applyTheme(SettingsJS.shared.latestValue(themeTopic))
+    if let state = NativeStoreHandle.store?.state { view.update(state: state) }
+    if let toast = jsToasts[windowId] { setToast(toast, windowId: windowId) }
+    if let notice = windows(SettingsJS.shared.latestValue(noticeTopic))?[windowId] { view.setNotice(SplitToastSpec(notice)) }
+    return view
+  }
+
+  fileprivate static func unmountFallback(_ guest: SplitFallbackHost, view: NSView?, windowId: String) {
+    emptyGuests.remove(guest)
+    guard let chrome = view as? SplitChromeView else { return }
+    if views[windowId] === chrome {
+      views[windowId] = nil
+      if let zone = dropZones.removeValue(forKey: windowId) { TabDragSession.unregister(zone) }
+      if let toast = shownToasts.removeValue(forKey: windowId) { nativeToastActions[toast] = nil }
+    }
+    chrome.stop()
+  }
+
+  fileprivate static func emptyView(windowId: String, tabId: String, focused: Bool) -> SplitEmptyStateView {
+    let view = SplitEmptyStateView(focused: focused)
+    view.favicons = favicons
+    view.theme = fallbackTheme(windowId)
+    view.onNavigate = { text in
+      performEmpty("navigate", windowId: windowId, tabId: tabId, argument: text)
+    }
+    view.onReplace = { other in
+      performEmpty("replaceSplitPane", windowId: windowId, tabId: tabId, argument: other)
+    }
+    return view
+  }
+
+  private static func performEmpty(_ command: String, windowId: String, tabId: String, argument: String) {
+    guard let store = WorkspaceWrites.store, !store.memory.closingWindows.contains(windowId),
+      let tab = store.state.tabs[tabId], tab.windowId == windowId, tab.url.isEmpty,
+      store.state.windows[windowId]?.profileId == tab.profileId, Splits.splitOf(store.state, tabId) != nil else { return }
+    _ = try? store.dispatch(Command(command, [.string(tabId), .string(argument)]), origin: .native)
+  }
+
+  fileprivate static func fallbackTheme(_ windowId: String) -> SplitChromeTheme {
+    let entry = windows(SettingsJS.shared.latestValue(themeTopic))?[windowId]
+    return SplitChromeTheme(entry?["theme"] as? [String: Any] ?? [:])
+  }
+
   private static func windows(_ value: Any?) -> [String: [String: Any]]? {
     guard let o = value as? [String: Any], o["v"] as? Int == 1 else { return nil }
     return o["windows"] as? [String: [String: Any]]
@@ -236,6 +305,7 @@ enum NativeSplitChrome {
 
   private static func applyTheme(_ value: Any?) {
     guard let all = windows(value) else { return }
+    for guest in emptyGuests.allObjects { guest.updateTheme() }
     for (windowId, entry) in all {
       guard let view = view(windowId) else { continue }
       let theme = SplitChromeTheme(entry["theme"] as? [String: Any] ?? [:])
@@ -452,6 +522,72 @@ enum NativeSplitChrome {
     if let view = overlays[windowId], view.window != nil { out["overlays"] = view.sample() }
     if let owner = owners[windowId] { out["owner"] = owner.describe() }
     return out
+  }
+}
+
+final class SplitFallbackHost: ExpoView {
+  var peekRight: CGFloat = 0
+  private var windowId = ""
+  private var tabId: String?
+  private var mountedWindow: String?
+  private var content: NSView?
+
+  override var isFlipped: Bool { true }
+
+  func setInput(_ input: String) {
+    guard let data = input.data(using: .utf8), let ids = try? JSONDecoder().decode([String?].self, from: data),
+      ids.count == 2, let windowId = ids[0], windowId != self.windowId || ids[1] != tabId else { return }
+    self.windowId = windowId
+    tabId = ids[1]
+    refresh()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    refresh()
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard !isHidden, frame.contains(point) else { return nil }
+    return content?.hitTest(convert(point, from: superview))
+  }
+
+  private func refresh() {
+    if let mountedWindow {
+      NativeSplitChrome.unmountFallback(self, view: content, windowId: mountedWindow)
+      self.mountedWindow = nil
+    }
+    content?.removeFromSuperview()
+    content = nil
+    guard window != nil, !windowId.isEmpty else { return }
+    mountedWindow = windowId
+    if let chrome = NativeSplitChrome.mountFallback(self, windowId: windowId, tabId: tabId) {
+      install(chrome)
+    }
+  }
+
+  fileprivate func updateEmpty(_ state: BrowserState) {
+    guard let tabId, let tab = state.tabs[tabId], tab.windowId == windowId, tab.url.isEmpty,
+      Splits.splitOf(state, tabId) != nil else {
+      content?.removeFromSuperview()
+      content = nil
+      return
+    }
+    let view = (content as? SplitEmptyStateView) ?? NativeSplitChrome.emptyView(
+      windowId: windowId, tabId: tabId, focused: state.activeTabId(windowId) == tabId)
+    view.update(SplitEmptyState.suggestions(state, tabId: tabId))
+    if content !== view { install(view) }
+  }
+
+  fileprivate func updateTheme() {
+    (content as? SplitEmptyStateView)?.theme = NativeSplitChrome.fallbackTheme(windowId)
+  }
+
+  private func install(_ view: NSView) {
+    content = view
+    view.frame = bounds
+    view.autoresizingMask = [.width, .height]
+    if view.superview !== self { addSubview(view) }
   }
 }
 
@@ -734,32 +870,24 @@ public enum SplitChromeRead {
 }
 #endif
 
-final class SplitChromeCommits: @unchecked Sendable {
+private final class SplitChromeCommits: @unchecked Sendable {
   private let lock = NSLock()
-  private var latest: BrowserState?
   private var scheduled = false
 
-  func receive(_ state: BrowserState) {
+  func receive() {
     if Thread.isMainThread {
-      lock.withLock { latest = nil }
-      MainActor.assumeIsolated { NativeSplitChrome.commit(state) }
+      MainActor.assumeIsolated { NativeSplitChrome.commit() }
       return
     }
     let schedule = lock.withLock { () -> Bool in
-      latest = state
-      if scheduled { return false }
+      guard !scheduled else { return false }
       scheduled = true
       return true
     }
     guard schedule else { return }
     DispatchQueue.main.async { [self] in
-      let state = lock.withLock { () -> BrowserState? in
-        scheduled = false
-        defer { latest = nil }
-        return latest
-      }
-      guard let state else { return }
-      MainActor.assumeIsolated { NativeSplitChrome.commit(state) }
+      lock.withLock { scheduled = false }
+      MainActor.assumeIsolated { NativeSplitChrome.commit() }
     }
   }
 }

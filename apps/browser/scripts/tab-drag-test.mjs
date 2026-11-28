@@ -884,41 +884,32 @@ try {
     assert.equal(after.dragging, 0, "no drag left");
   });
 
-  await check("sidebar: a split drop whose end reply comes late commits once, or not at all", async () => {
-    await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().updateSettings({ tabLayout: "sidebar" });
-      for (let i = 0; i < 3; i++) st().newTab("w1", { url: "data:text/html,late" + i, background: true });
-      return settle(1500);`);
-    const free = await run(`const s = st(); const w = s.windows.w1; const split = new Set(Object.values(s.splits).flatMap((v) => v.tabIds));
-      return w.tabIds.filter((id) => !split.has(id) && id !== w.activeTabIds[w.profileId]);`);
-    const probe = await nativeProbe("w1");
-    const rows = probe.items.filter((i) => i.kind === "row" && i.tabIds.length === 1 && free.includes(i.tabIds[0]));
-    assert.ok(rows.length >= 3, JSON.stringify({ free, rows: rows.map((r) => r.tabIds) }));
-    const dropLate = async (row, delay) => {
-      const before = await live();
-      const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-      const nativePage = await run(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((s) => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);`);
-      const left = Math.round(nativePage[0] + Math.min(140, nativePage[2] / 4));
-      await run(`globalThis.acTabDragEndDelay = ${delay};
-        return postDrag("w1", "${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398").then(() => settle(${Math.max(2800, delay + 1200)})).finally(() => { globalThis.acTabDragEndDelay = 0; });`);
-      const after = await live();
-      const splits = await run(`return Object.values(st().splits).filter((v) => v.tabIds.includes(${JSON.stringify(row.tabIds[0])})).length;`);
-      const lastDrop = (await nativeProbe("w1"))?.lastDrop ?? null;
-      return { id: row.tabIds[0], before, after, splits, lastDrop };
-    };
-    const inTime = await dropLate(rows[0], 1200);
-    assert.equal(inTime.splits, 1, `a reply in time splits once: ${JSON.stringify(inTime)}`);
-    assert.equal(inTime.after.windows.length, inTime.before.windows.length, `and opens no window: ${JSON.stringify(inTime)}`);
-    assert.equal(inTime.after.tabs[inTime.id], "w1");
-    const late = await dropLate(rows[1], 1700);
-    assert.ok(late.splits <= 1, `a late reply splits at most once: ${JSON.stringify(late)}`);
-    assert.equal(late.after.windows.length, late.before.windows.length, `and opens no window: ${JSON.stringify(late)}`);
-    assert.equal(late.after.tabs[late.id], "w1");
-    assert.equal(late.after.dragging, 0, "no drag left");
-    const timedOut = await dropLate(rows[2], 2600);
-    assert.ok(timedOut.splits <= 1, `a reply after native's deadline splits at most once: ${JSON.stringify(timedOut)}`);
-    assert.equal(timedOut.after.windows.length, timedOut.before.windows.length, `and opens no window: ${JSON.stringify(timedOut)}`);
-    assert.equal(timedOut.after.tabs[timedOut.id], "w1");
-    assert.equal(timedOut.after.dragging, 0, "no drag left");
+  await check("sidebar: the native split drop commits once across duplicate releases", async () => {
+    const id = await evaluate(`${HELPERS}
+      for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id);
+      st().updateSettings({ tabLayout: "sidebar" });
+      const s = st(), active = s.windows.w1.activeTabIds[s.windows.w1.profileId];
+      const split = Object.values(s.splits).find((v) => v.tabIds.includes(active));
+      if (split) s.separateSplit(split.id);
+      return s.newTab("w1", { url: "data:text/html,split-release", background: true });`);
+    assert.ok(id, "created a separate tab for the drop");
+    await evaluate(`return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1");`);
+    const rowInSnapshot = (s) => nativeWindow(s, "w1")?.sidebarDrag?.items.find(
+      (item) => item.kind === "row" && item.tabIds.length === 1 && item.tabIds[0] === id);
+    const before = await untilSnapshot("source sidebar row", rowInSnapshot, 5000, {
+      fields: ["windows.sidebarDrag"],
+    });
+    const row = rowInSnapshot(before);
+    const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
+    const nativePage = await evaluate(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((s) => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);`);
+    const left = Math.round(nativePage[0] + Math.min(140, nativePage[2] / 4));
+    await evaluate(`${HELPERS}
+      return postDrag("w1", "${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398")
+        .then(() => settle(1600)).then(() => act("w1", "mouse:up:${left + 6},398"));`);
+    const after = await untilSnapshot("native split after two releases", (s) =>
+      s.tabDrag.tabIds.length === 0 && s.splits.filter((split) => split.tabIds.includes(id)).length === 1);
+    assert.deepEqual(after.windows.map((w) => w.id).sort(), before.windows.map((w) => w.id).sort());
+    assert.equal(after.tabs.find((tab) => tab.id === id)?.windowId, "w1");
   });
 
   await check("sidebar: Esc and the release in the same moment end the drag once, and the next drag still works", async () => {

@@ -64,11 +64,6 @@ export function setPeekShown(windowId: string, shown: boolean, rightEdge = 0, re
   useDockMotion.setState({ peeks: shown ? { ...rest, [windowId]: rightEdge } : rest, coverage: shown && rect ? { ...coverage, [windowId]: rect } : coverage });
 }
 export const peekShown = (windowId: string) => windowId in useDockMotion.getState().peeks;
-export const overPeek = (windowId: string, x: number, y?: number) => {
-  const { peeks, coverage } = useDockMotion.getState();
-  const rect = coverage[windowId];
-  return rect ? x >= rect[0] && x < rect[0] + rect[2] && y !== undefined && y >= rect[1] && y < rect[1] + rect[3] : x < (peeks[windowId] ?? -Infinity);
-};
 export const usePeekEdge = (windowId: string): number | undefined => useDockMotion((m) => m.peeks[windowId]);
 export const devPeeks: Record<string, { show(): void; hide(): void; live?: boolean; trace?(): void; samples?(): number[][] | Promise<number[][]>; pin?(value: number): void }> = {};
 

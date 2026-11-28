@@ -24,21 +24,14 @@ public class SidebarDragModule: Module {
       }
     }
 
-    AsyncFunction("tabDrag") { (onPage: Bool) in
-      FrameUpdates.readOnMain { NativeTabDrag.shared.pageChanged(onPage: onPage) }
-    }.runOnQueue(.main)
-
-    Function("tabPicturesNative") { () -> Bool in
-      NativeTabPictures.available
-    }
-
-    AsyncFunction("lastTabPicture") { (tabId: String) -> String? in
-      MainActor.assumeIsolated {
-        NativeTabPictures.shared.cache.picture(tabId).flatMap { picture in
-          (try? JSONSerialization.data(withJSONObject: ["data": picture.data, "frame": picture.frame])).flatMap { String(data: $0, encoding: .utf8) }
-        }
+    View(SplitFallbackHost.self) {
+      Prop("peekRight") { (view: SplitFallbackHost, right: Double) in
+        MainActor.assumeIsolated { view.peekRight = right }
       }
-    }.runOnQueue(.main)
+      Prop("input") { (view: SplitFallbackHost, input: String) in
+        MainActor.assumeIsolated { view.setInput(input) }
+      }
+    }
 
     AsyncFunction("escape") {
       FrameUpdates.readOnMain { SidebarDragHub.escape() }

@@ -15,21 +15,35 @@ public struct TabDragPagePlan: Equatable, Sendable {
   public static func make(_ state: BrowserState, windowId: String, draggedTabId: String?, hasPicture: (String) -> Bool) -> Self {
     guard let window = state.windows[windowId] else { return Self(liveTabId: nil, fallback: .none) }
     let active = window.activeTabIds[window.profileId]
-    guard let shown = draggedTabId ?? active else { return Self(liveTabId: nil, fallback: .none) }
+    guard let shown = draggedTabId ?? active, let tab = state.tabs[shown],
+      tab.windowId == windowId, tab.profileId == window.profileId else { return Self(liveTabId: nil, fallback: .none) }
     let onScreen = shown == active || (active.flatMap { Splits.splitOf(state, $0) }?.tabIds.contains(shown) ?? false)
-    let tab = state.tabs[shown]
     let fallback: TabDragPageFallback
-    if onScreen && (tab?.url ?? "").isEmpty {
+    if onScreen && tab.url.isEmpty {
       fallback = .none
     } else if hasPicture(shown) {
       fallback = .picture(tabId: shown)
-    } else if let tab {
+    } else {
       let title = [tab.customTitle ?? "", tab.title, tab.url].first { !$0.isEmpty } ?? "New Tab"
       fallback = .placeholder(title: title, favicon: tab.favicon)
-    } else {
-      fallback = .none
     }
     return Self(liveTabId: onScreen ? shown : nil, fallback: fallback)
+  }
+}
+
+public struct TabDragPictureIdentity: Equatable, Sendable {
+  let windowId: String
+  let profileId: String
+  let createdAt: Double
+  let url: String
+  let navigation: Navigation?
+
+  public init(_ tab: Tab) {
+    windowId = tab.windowId
+    profileId = tab.profileId
+    createdAt = tab.createdAt
+    url = tab.url
+    navigation = tab.navigation
   }
 }
 
@@ -44,14 +58,18 @@ public final class TabDragPictures {
   }
   public var current: () -> BrowserState? = { nil }
 
-  private var pictures: [String: PagePicture] = [:]
+  private var pictures: [String: (identity: TabDragPictureIdentity, picture: PagePicture)] = [:]
   private var order: [String] = []
   private var pending: [String: Int] = [:]
   private var generation = 0
 
   public init() {}
 
-  public func picture(_ tabId: String) -> PagePicture? { pictures[tabId] }
+  public func picture(_ tabId: String) -> PagePicture? {
+    guard let entry = pictures[tabId], let state = current(), let tab = state.tabs[tabId],
+      state.windows[tab.windowId]?.incognito == false, entry.identity == TabDragPictureIdentity(tab) else { return nil }
+    return entry.picture
+  }
 
   public func reset() {
     pictures = [:]
@@ -67,36 +85,40 @@ public final class TabDragPictures {
   public func changed(from previous: BrowserState, to state: BrowserState, windows windowsChanged: Bool, tabs tabsChanged: Bool) {
     guard windowsChanged || tabsChanged else { return }
     for id in pending.keys where state.windows[id] == nil { pending[id] = nil }
+    if tabsChanged {
+      for id in order where state.tabs[id].map(TabDragPictureIdentity.init) != pictures[id]?.identity { forget(id) }
+    }
     for window in state.windows.values {
       guard let id = window.activeTabIds[window.profileId], !window.incognito else { continue }
-      if let was = previous.windows[window.id], was.activeTabIds[was.profileId] == id, state.tabs[id]?.url == previous.tabs[id]?.url { continue }
-      if Ids.isIncognitoProfile(state.tabs[id]?.profileId ?? "") { continue }
-      schedule(windowId: window.id, tabId: id)
-    }
-    if tabsChanged {
-      for id in order where state.tabs[id] == nil { forget(id) }
+      guard let tab = state.tabs[id], !Ids.isIncognitoProfile(tab.profileId) else { continue }
+      let identity = TabDragPictureIdentity(tab)
+      if let was = previous.windows[window.id], was.activeTabIds[was.profileId] == id,
+        previous.tabs[id].map(TabDragPictureIdentity.init) == identity { continue }
+      schedule(windowId: window.id, tabId: id, identity: identity)
     }
   }
 
-  private func schedule(windowId: String, tabId: String) {
+  private func schedule(windowId: String, tabId: String, identity: TabDragPictureIdentity) {
     generation += 1
     let mine = generation
     pending[windowId] = mine
-    after(Self.settle) { [weak self] in
-      guard let self, self.pending[windowId] == mine else { return }
-      self.pending[windowId] = nil
-      guard let state = self.current(), let window = state.windows[windowId], window.activeTabIds[window.profileId] == tabId else { return }
-      self.remember(tabId)
+    let isCurrent: @MainActor (TabDragPictures) -> Bool = { cache in
+      guard cache.pending[windowId] == mine, let state = cache.current(),
+        let window = state.windows[windowId], !window.incognito,
+        window.activeTabIds[window.profileId] == tabId else { return false }
+      return state.tabs[tabId].map(TabDragPictureIdentity.init) == identity
     }
-  }
-
-  private func remember(_ tabId: String) {
-    capture(tabId) { [weak self] picture in
-      guard let self, let picture, self.current()?.tabs[tabId] != nil else { return }
-      self.forget(tabId)
-      self.pictures[tabId] = picture
-      self.order.append(tabId)
-      while self.order.count > Self.keep { self.forget(self.order[0]) }
+    after(Self.settle) { [weak self] in
+      guard let self, isCurrent(self) else { return }
+      self.capture(tabId) { [weak self] picture in
+        guard let self, isCurrent(self) else { return }
+        self.pending[windowId] = nil
+        guard let picture else { return }
+        self.forget(tabId)
+        self.pictures[tabId] = (identity, picture)
+        self.order.append(tabId)
+        while self.order.count > Self.keep { self.forget(self.order[0]) }
+      }
     }
   }
 

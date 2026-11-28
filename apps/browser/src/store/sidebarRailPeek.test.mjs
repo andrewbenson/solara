@@ -12,7 +12,7 @@ globalThis.acTestNativeModules = {
 const { useBrowser } = await import("./browser.ts");
 const { sidebarWidthOf } = await import("./sidebarRail.ts");
 const { nativeSidebarShell } = await import("../components/sidebar/sidebarShell.ts");
-const { setPeekShown, peekShown, overPeek, PEEK_ORIGIN } = await import("../components/layout/dockMotion.ts");
+const { setPeekShown, peekShown, useDockMotion, PEEK_ORIGIN } = await import("../components/layout/dockMotion.ts");
 
 const S = () => useBrowser.getState();
 
@@ -31,9 +31,9 @@ test("a hidden native rail gives the edge peek an 84 pt width", () => {
   assert.equal(width, 84);
   setPeekShown(windowId, true, PEEK_ORIGIN[0] + width);
   assert.equal(peekShown(windowId), true);
-  assert.equal(overPeek(windowId, PEEK_ORIGIN[0] + 83), true);
-  assert.equal(overPeek(windowId, PEEK_ORIGIN[0] + 84), false);
+  assert.equal(useDockMotion.getState().peeks[windowId], PEEK_ORIGIN[0] + 84);
   setPeekShown(windowId, false);
+  assert.equal(peekShown(windowId), false);
 });
 
 test("docking an edge peek keeps the rail and the saved full width", () => {

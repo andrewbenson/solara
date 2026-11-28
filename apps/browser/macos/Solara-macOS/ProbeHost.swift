@@ -819,10 +819,9 @@ final class ProbeHost {
 
   private static func dragDrop(_ source: Any?) -> [String: Any] {
     guard let source = source as? [String: Any], !source.isEmpty else { return [:] }
-    var result = dragFields(source, strings: ["over"], flags: ["outside", "zonePage", "jsOnPage", "timedOut", "owned"])
+    var result = dragFields(source, strings: ["over"], flags: ["outside", "zonePage", "owned"])
     result["screen"] = dragNumbers(source["screen"], count: 2)
     result["source"] = dragNumbers(source["source"], count: 4)
-    result["jsPointer"] = dragNumbers(source["jsPointer"], count: 2)
     return result
   }
 

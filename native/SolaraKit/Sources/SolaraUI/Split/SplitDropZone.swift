@@ -24,9 +24,10 @@ public final class SplitDropZone: TabDropZone {
   }
 
   public func aim(_ session: TabDragSession, at windowPoint: CGPoint) -> TabDropAim? {
-    guard let chrome, let window = chrome.window, let dragging = session.tabIds.first else { return hide() }
+    guard let chrome, chrome.canAimSplitDrop, let window = chrome.window, let dragging = session.tabIds.first else { return hide() }
     let height = window.contentView?.bounds.height ?? 0
     let local = chrome.convert(NSPoint(x: windowPoint.x, y: height - windowPoint.y), from: nil)
+    chrome.layoutSubtreeIfNeeded()
     let panes = chrome.panes
     let next = Self.candidates(state(), windowId: windowId, dragging: dragging, panes: panes)
     let overPage = panes.values.contains { $0.contains(local) }

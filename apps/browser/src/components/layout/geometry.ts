@@ -5,7 +5,6 @@ import type { SplitView } from "../../store/types";
 export type Rect = { x: number; y: number; width: number; height: number };
 
 const PANE_GAP = 7;
-const MIN_PANE = 220;
 
 export type Divider = { kind: "root"; index: number; rect: Rect; vertical: boolean } | { kind: "stack"; rect: Rect; vertical: boolean };
 
@@ -56,18 +55,6 @@ export function splitGeometry(split: SplitView, width: number, height: number, g
     }
   });
   return { panes, dividers };
-}
-
-export function resize(sizes: number[], a: number, delta: number, total: number, gap = PANE_GAP): number[] {
-  const free = Math.max(1, total - gap * (sizes.length - 1));
-  const px = sizes.map((f) => f * free);
-  const pair = px[a]! + px[a + 1]!;
-  const min = Math.min(MIN_PANE, px[a]!, px[a + 1]!);
-  const left = Math.min(Math.max(px[a]! + delta, min), pair - min);
-  const next = [...px];
-  next[a] = left;
-  next[a + 1] = pair - left;
-  return next.map((p) => p / free);
 }
 
 export type ToolbarGeometry = {

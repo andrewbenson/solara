@@ -194,6 +194,31 @@ struct SidebarDockTests {
     #expect(rig.watches.last == ShellMetrics.edgeStripWidth)
   }
 
+  @Test(arguments: [SidebarSide.left, .right])
+  func splitDropCoverageTracksTheVisiblePeek(side: SidebarSide) throws {
+    let rig = Rig(SidebarDockState(sidebarPosition: side.rawValue))
+    defer { rig.dock.stop() }
+    rig.set { $0.open = false }
+    rig.settle()
+    #expect(rig.shell.sidebarPeekCoverage == nil)
+
+    rig.dock.edge(over: true)
+    rig.settle()
+    let coverage = try #require(rig.shell.sidebarPeekCoverage)
+    let oppositeX = side == .left ? rig.shell.bounds.maxX - 10 : rig.shell.bounds.minX + 10
+    #expect(coverage.contains(CGPoint(x: coverage.midX, y: coverage.midY)))
+    #expect(coverage.contains(CGPoint(x: coverage.maxX - 0.5, y: coverage.midY)))
+    #expect(!coverage.contains(CGPoint(x: coverage.maxX, y: coverage.midY)))
+    #expect(!coverage.contains(CGPoint(x: oppositeX, y: coverage.midY)))
+    #expect(!coverage.contains(CGPoint(x: coverage.midX, y: coverage.minY - 0.5)))
+    #expect(!coverage.contains(CGPoint(x: coverage.midX, y: coverage.maxY)))
+
+    rig.dock.edge(over: false)
+    rig.fireTimers()
+    rig.settle()
+    #expect(rig.shell.sidebarPeekCoverage == nil)
+  }
+
   @Test func aHeldPeekStaysUntilTheHoldEnds() {
     let rig = Rig()
     rig.set { $0.open = false }

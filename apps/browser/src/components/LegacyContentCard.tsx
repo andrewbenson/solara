@@ -31,8 +31,7 @@ import { patchPage, useFullscreenTab, usePages } from "./layout/pageState";
 import { useTabDrag } from "./layout/tabDrag";
 import { useNativePanePromptsTheme } from "./layout/nativePaneOverlays";
 import { useFormColors } from "./settings/controls";
-import { DropTargets, SplitDividers, SplitToast } from "./layout/SplitChrome";
-import { SplitEmptyState } from "./layout/SplitEmptyState";
+import { SplitFallback } from "./layout/SplitFallback";
 import { useWindowShell } from "./layout/ShellBackdrop";
 import { dropPaneStatusStyle, dropPopoversOverCard, publishPaneStatusStyle, publishPopoversOverCard, usePaneRootDrawn } from "./layout/paneFeed";
 import { nativeSplitPanes, useNativeSplitChrome } from "./layout/nativeSplitChrome";
@@ -87,7 +86,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const [pooled] = useState(() => pagesPooledIn(windowId));
   const cardTheme = useTheme();
   useNativePanePromptsTheme(true, windowId, cardTheme, useFormColors());
-  useNativeSplitChrome(windowId, shell, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
+  useNativeSplitChrome(windowId, true, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
   useEffect(() => {
     if (fullscreenTab && peekId && !peekFullscreen) dismissPeek(windowId);
   }, [fullscreenTab, peekId, peekFullscreen, windowId]);
@@ -127,7 +126,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const kept = pooled ? NO_TABS : mounted;
   const mountedIds = useMemo(() => new Set(kept), [kept]);
 
-  const { panes, dividers } = useMemo(() => {
+  const { panes } = useMemo(() => {
     const full: Rect = { x: 0, y: 0, width: size.width, height: size.height };
     if (fullscreenTab) {
       const under = split?.tabIds.includes(fullscreenTab) ? splitGeometry(split, size.width, size.height).panes : {};
@@ -316,7 +315,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
       )}
       {shell && nativeSplitPanes && split && size.width > 0 &&
         split.tabIds.map((tabId) => <SplitToolbarFeed key={tabId} tabId={tabId} windowId={windowId} geometry={geometryFor(panes[tabId])} focused={tabId === activeId} />)}
-      {split && !fullscreenTab && !shell && <SplitDividers split={split} dividers={dividers} width={size.width} height={size.height} />}
       {size.width > 0 && popoversOverCard && origin && activeRect && peekEdge !== undefined && (
         <BesidePeekPopovers
           tabId={popoversOverCard}
@@ -327,7 +325,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
           origin={origin}
         />
       )}
-      {!shell && !fullscreenTab && <DropTargets panes={panes} origin={origin} windowId={windowId} />}
+      {!shell && <SplitFallback windowId={windowId} peekRight={peekEdge} />}
       {(!fullscreenTab || peekFullscreen) && !small && !pooled && (
         <PeekOverlay
           windowId={windowId}
@@ -338,7 +336,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
           page={(tabId, sourceId, width) => <PeekPage tabId={tabId} sourceId={sourceId} windowId={windowId} width={width} fullscreen={peekFullscreen} pooled={pooled} />}
         />
       )}
-      {!shell && <SplitToast windowId={windowId} />}
     </View>
   );
 }
@@ -466,7 +463,7 @@ const TabPane = memo(function TabPane({
           <View pointerEvents={pooled ? "box-none" : "auto"} style={{ flex: 1 }}>
             {pooled && tabPool && <PooledPageProps pool={tabPool} tabId={tabId} />}
             {!pooled && (mounted || prewarmed) && <TabWebView tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} />}
-            {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitEmptyState tabId={tabId} focused={focused} /> : emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
+            {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
             {visible && <NativePage internalTabId={tabId} style={StyleSheet.absoluteFill} />}
             {visible && overlays && (
               <PageOverlays

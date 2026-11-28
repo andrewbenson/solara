@@ -7,10 +7,8 @@ import SolaraUI
 @MainActor
 final class NativeTabDrag {
   static let shared = NativeTabDrag()
-  static let endDeadline: Double = 2
   static let captureDeadline: TimeInterval = 1
   static let hapticGap: TimeInterval = 0.1
-  static let replyMargin: Double = 0.5
 
   private var chain: Task<Void, Never>?
   private var pendingMove: [Any]?
@@ -19,15 +17,14 @@ final class NativeTabDrag {
   private var lifted: Bool?
   private var outside = false
   private var overWindow: String?
-  private var jsOnPage = false
   private var zoneOnPage = false
-  private var onPage: Bool { jsOnPage || zoneOnPage }
   private var zoneInsert: String??
   private var shape = "hidden"
   private var previewShown = false
   private var previewToken = 0
   private var closing: (() -> Bool)?
-  private var owned = false
+  private var dragGeneration: Int?
+  private weak var dragStore: Store?
   private var draggedTabId: String?
   private var lastTick = -TimeInterval.infinity
   #if DEBUG
@@ -35,30 +32,26 @@ final class NativeTabDrag {
   #endif
   private(set) var lastDrop: [String: Any] = [:]
 
-  func send(_ name: String, _ args: [Any], done: (@MainActor (Any?) -> Void)? = nil) {
+  func send(_ name: String, _ args: [Any]) {
     let previous = chain
     let payload = SidebarPayload(["args": args])
     chain = Task { @MainActor in
       await previous?.value
       let args = payload.value["args"] as? [Any] ?? []
-      let result: Any?
-      do {
-        result = try await SettingsJS.shared.invoke(name, args)
-      } catch {
-        result = nil
-      }
-      done?(result)
+      _ = try? await SettingsJS.shared.invoke(name, args, timeout: 2)
     }
   }
 
   func begin(windowId: String, tabId: String?, tabIds: [String], closing: @escaping () -> Bool) {
-    pendingMove = nil
+    if previewShown { endPreview(previewToken, cancel: true) }
     clearDrag()
     TabDragSession.windowIdOf = { ShellDrag.windowId(of: $0) }
     TabDragSession.windowOf = { ShellDrag.window($0) }
     self.closing = closing
+    pointer = .zero
+    dragGeneration = NativeStoreHandle.ownershipGeneration
+    dragStore = WorkspaceWrites.store
     draggedTabId = tabId
-    owned = Self.ownsDrop(windowId)
     let session = TabDragSession.begin(tabIds: tabIds, from: windowId)
     session.admitsWindow = { [weak self] in $0 == windowId || self?.accepts($0, from: windowId) == true }
     session.sourceClosing = { [weak self] in self?.sourceClosing(windowId) }
@@ -66,7 +59,7 @@ final class NativeTabDrag {
       guard let self else { return }
       self.move(windowId: windowId, at: self.pointer, lifted: self.lifted)
     }
-    send("tabDrag.begin", [windowId, tabId ?? NSNull(), tabIds, owned])
+    send("tabDrag.begin", [windowId, tabId ?? NSNull(), tabIds])
   }
 
   func picture(windowId: String, chip: @escaping () -> NSRect, grab: CGPoint) {
@@ -75,12 +68,13 @@ final class NativeTabDrag {
   }
 
   func move(windowId: String, at point: CGPoint, lifted: Bool? = nil) {
+    guard let session = session(windowId) else { return }
     pointer = point
     self.lifted = lifted
     var over: String?
     var overPoint = CGPoint.zero
     let wasOver = overWindow
-    if let session = session(windowId), let window = ShellDrag.window(windowId) {
+    if let window = ShellDrag.window(windowId) {
       session.lifted = lifted
       session.move(screenPoint: CGPoint(x: window.frame.minX + point.x, y: window.frame.maxY - point.y))
       outside = session.outside
@@ -104,90 +98,55 @@ final class NativeTabDrag {
     let queued = pendingMove != nil
     let zoneBefore: Any = zoneInsert.map { $0.map { $0 as Any } ?? NSNull() } ?? false
     let zoneTarget: Any = TabDragSession.current.flatMap { if case .split(let tabId, let side) = $0.aim { [tabId, side.rawValue] } else { nil } } ?? NSNull()
-    pendingMove = [windowId, point.x, point.y, outside, over ?? NSNull(), overPoint.x, overPoint.y, lifted ?? NSNull(), zoneBefore, owned ? zoneOnPage : NSNull(), zoneTarget]
+    pendingMove = [windowId, point.x, point.y, outside, over ?? NSNull(), overPoint.x, overPoint.y, lifted ?? NSNull(), zoneBefore, zoneOnPage, zoneTarget]
     if queued { return }
     let previous = chain
     chain = Task { @MainActor in
       await previous?.value
-      guard let move = self.pendingMove else { return }
+      guard self.session(windowId) === session, let move = self.pendingMove else { return }
       self.pendingMove = nil
-      _ = try? await SettingsJS.shared.invoke("tabDrag.move", move)
+      _ = try? await SettingsJS.shared.invoke("tabDrag.move", move, timeout: 2)
     }
   }
 
   func end(windowId: String, commit: Bool, done: @escaping @MainActor (Bool) -> Void) {
-    let session = session(windowId)
+    guard let session = session(windowId) else { return done(false) }
     let preview: Int? = previewShown ? previewToken : nil
-    let tabIds = session?.tabIds ?? []
-    let zoned = commit ? session?.end() ?? false : false
-    let bookmarkDrop = commit && session?.endedAim == .bookmarks
-    if !commit { session?.cancel() }
-    let outside = session?.outside ?? self.outside
-    let over = outside ? session?.overWindow : nil
-    let nativeAim = session?.endedAim
-    let zonePage = session?.endedAim.map(Self.onPage) ?? false
-    let liftedPage = !outside && lifted == true
-    let screen = session?.pointer
-    let owned = self.owned
+    let mayCommit = commit && dragGeneration == NativeStoreHandle.ownershipGeneration && canDrop(session)
+    let zoned = mayCommit && session.end()
+    if !mayCommit { session.cancel() }
+    let nativeAim = session.endedAim
+    let outside = session.outside
+    let over = outside ? session.overWindow : nil
+    let zonePage = nativeAim.map(Self.onPage) ?? false
+    let onPage = !outside && (zonePage || lifted == true)
+    let screen = session.pointer
     clearDrag()
-    let generation = NativeStoreHandle.ownershipGeneration
-    let reply = EndReply()
-    let finish: @MainActor (_ end: [String: Any]?) -> Void = { [weak self] end in
-      guard let self else { return done(false) }
-      let unanswered = !owned && end == nil
-      guard commit else {
-        self.endPreview(preview, cancel: true)
-        return done(false)
-      }
-      if zoned || bookmarkDrop || end?["split"] as? Bool == true {
-        self.endPreview(preview)
-        if zoned, let over, self.open(over) { self.focus(over) }
-        return done(true)
-      }
-      let onPage = !outside && (zonePage || liftedPage || end?["onPage"] as? Bool == true)
-      self.lastDrop = [
-        "outside": outside, "over": over ?? NSNull(), "zonePage": zonePage, "jsOnPage": end?["onPage"] ?? NSNull(), "jsPointer": end?["pointer"] ?? NSNull(),
-        "timedOut": unanswered, "owned": owned, "screen": screen.map { [$0.x, $0.y] } ?? NSNull(), "source": ShellDrag.window(windowId).map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? NSNull(),
-      ]
-      let tearOff = outside && (nativeAim == .newWindow || over != nil)
-      guard (tearOff || onPage && !unanswered), let screen else {
-        self.endPreview(preview, cancel: unanswered)
-        return done(outside)
-      }
-      guard WorkspaceWrites.store != nil, NativeStoreHandle.ownershipGeneration == generation else {
-        NSLog("[sidebar] dropOutside refused: ownership changed")
-        self.endPreview(preview)
-        return done(false)
-      }
-      switch nativeAim {
-      case .split, .insert:
-        self.endPreview(preview)
-      default:
-        self.dropOutside(tabIds, from: windowId, at: screen, over: over, preview: preview)
-      }
-      done(true)
+    send("tabDrag.end", [windowId])
+    guard mayCommit else {
+      endPreview(preview, cancel: true)
+      return done(false)
     }
-    if owned {
-      send("tabDrag.end", [windowId, false])
-      return finish(nil)
+    if zoned || nativeAim == .bookmarks {
+      endPreview(preview)
+      if zoned, let over, open(over) { focus(over) }
+      return done(true)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.endDeadline) {
-      MainActor.assumeIsolated {
-        guard reply.open() else { return }
-        finish(nil)
-      }
+    lastDrop = [
+      "outside": outside, "over": over ?? NSNull(), "zonePage": zonePage,
+      "owned": true, "screen": [screen.x, screen.y],
+      "source": ShellDrag.window(windowId).map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? NSNull(),
+    ]
+    let tearOff = outside && (nativeAim == .newWindow || over != nil)
+    guard tearOff || onPage else {
+      endPreview(preview)
+      return done(outside)
     }
-    let deadline = (Date().timeIntervalSince1970 + Self.endDeadline - Self.replyMargin) * 1000
-    send("tabDrag.end", [windowId, commit && !zoned && !bookmarkDrop, deadline]) { result in
-      guard reply.open() else { return }
-      finish(result as? [String: Any])
+    switch nativeAim {
+    case .split, .insert: endPreview(preview)
+    default: dropOutside(session.tabIds, from: windowId, at: screen, over: over, preview: preview)
     }
-  }
-
-  func pageChanged(onPage: Bool) {
-    jsOnPage = onPage
-    publish()
-    if let source = TabDragSession.current?.sourceWindow { syncPreview(source) }
+    done(true)
   }
 
   private func sourceClosing(_ windowId: String) {
@@ -197,7 +156,7 @@ final class NativeTabDrag {
     let preview: Int? = previewShown ? previewToken : nil
     clearDrag()
     endPreview(preview, cancel: true)
-    send("tabDrag.end", [windowId, false])
+    send("tabDrag.end", [windowId])
   }
 
   private static func onPage(_ aim: TabDropAim) -> Bool {
@@ -207,24 +166,20 @@ final class NativeTabDrag {
     }
   }
 
-  private static func ownsDrop(_ windowId: String) -> Bool {
-    guard TabDragSession.hasZone(in: windowId, .split), let state = NativeStoreHandle.store?.state else { return false }
-    let layout = state.settings.string("tabLayout")
-    return state.windows.values.allSatisfy { ($0.tabLayout ?? layout) == "top" ? NativeTopStrip.enabled : true }
-  }
-
   private func session(_ windowId: String) -> TabDragSession? {
     TabDragSession.current.flatMap { $0.sourceWindow == windowId ? $0 : nil }
   }
 
   private func clearDrag() {
     picture = nil
-    owned = false
+    pendingMove = nil
+    closing = nil
+    dragGeneration = nil
+    dragStore = nil
     draggedTabId = nil
     lifted = nil
     outside = false
     overWindow = nil
-    jsOnPage = false
     zoneOnPage = false
     zoneInsert = .none
     shape = "hidden"
@@ -234,8 +189,13 @@ final class NativeTabDrag {
 
   private func publish() {
     let hub = SidebarDragHub.tabDrag
-    guard hub.outside != outside || hub.onPage != onPage else { return }
-    SidebarDragHub.tabDragChanged(outside: outside, onPage: onPage)
+    guard hub.outside != outside || hub.onPage != zoneOnPage else { return }
+    SidebarDragHub.tabDragChanged(outside: outside, onPage: zoneOnPage)
+  }
+
+  private func canDrop(_ session: TabDragSession) -> Bool {
+    guard let store = dragStore, WorkspaceWrites.store === store, !store.memory.closingWindows.contains(session.sourceWindow) else { return false }
+    return TabDragSession.hasSourceTabs(session.tabIds, from: session.sourceWindow, in: store.state)
   }
 
   private func accepts(_ target: String, from source: String) -> Bool {
@@ -250,7 +210,7 @@ final class NativeTabDrag {
 
   private func syncPreview(_ windowId: String) {
     guard session(windowId) != nil else { return }
-    let next = outside ? (overWindow != nil && zoneInsert != nil ? "pill" : "card") : ((lifted ?? onPage) ? "card" : "hidden")
+    let next = outside ? (overWindow != nil && zoneInsert != nil ? "pill" : "card") : ((lifted ?? zoneOnPage) ? "card" : "hidden")
     if next == "hidden" && shape == "hidden" { return }
     if next != "hidden", let picture {
       self.picture = nil
@@ -267,14 +227,14 @@ final class NativeTabDrag {
   private func capturePage(_ windowId: String) {
     let token = previewToken
     let dragged = draggedTabId
+    let generation = dragGeneration
     let pictures = NativeTabPictures.shared.cache
-    let showing: @MainActor () -> Bool = { [weak self] in self?.previewShown == true && self?.previewToken == token }
+    let showing: @MainActor () -> Bool = { [weak self, weak store = dragStore] in
+      guard let store, WorkspaceWrites.store === store, NativeStoreHandle.ownershipGeneration == generation else { return false }
+      return self?.previewShown == true && self?.previewToken == token
+    }
     let plan: @MainActor () -> TabDragPagePlan? = {
       NativeStoreHandle.store.map { TabDragPagePlan.make($0.state, windowId: windowId, draggedTabId: dragged) { pictures.picture($0) != nil } }
-    }
-    let viaJS: @MainActor () -> Void = { [weak self] in
-      guard showing() else { return }
-      self?.send("tabDrag.capture", [windowId])
     }
     let fallback: @MainActor () -> Void = {
       guard showing(), let plan = plan() else { return }
@@ -286,14 +246,13 @@ final class NativeTabDrag {
       }
     }
     guard let first = plan() else { return }
-    guard NativeTabPictures.available else { return viaJS() }
     guard let live = first.liveTabId else { return fallback() }
     NativeTabPictures.capture(live, scale: 0.35, deadline: Self.captureDeadline) { outcome in
       guard showing() else { return }
       switch outcome {
-      case .picture(let picture): ShellDrag.previewPage(base64: picture.data, frame: picture.frame)
-      case .empty: fallback()
-      case .unavailable: fallback()
+      case .picture(let picture):
+        if plan()?.liveTabId == live { ShellDrag.previewPage(base64: picture.data, frame: picture.frame) } else { fallback() }
+      case .empty, .unavailable: fallback()
       }
     }
   }
@@ -341,19 +300,17 @@ final class NativeTabDrag {
   }
 
   func transfer(_ tabIds: [String], from source: String, to target: String, before: String??) -> Bool {
-    guard let store = WorkspaceWrites.store, source != target, accepts(target, from: source),
-      !tabIds.isEmpty, tabIds.allSatisfy({ store.state.tabs[$0]?.windowId == source }) else { return false }
+    guard let store = WorkspaceWrites.store, accepts(target, from: source),
+      !store.memory.closingWindows.contains(source) else { return false }
     let original = store.state
-    do {
-      try store.dispatch(Command("moveTabsToWindow", [JSONValue(tabIds), .string(target)]), origin: .native)
-    } catch {
-      return false
-    }
-    guard tabIds.allSatisfy({ store.state.tabs[$0]?.windowId == target }) else { return false }
+    guard TabDragSession.hasSourceTabs(tabIds, from: source, in: original) else { return false }
+    var commands = [Command("moveTabsToWindow", [JSONValue(tabIds), .string(target)])]
     if let before {
-      let anchor = before.flatMap { store.state.tabs[$0]?.windowId == target ? $0 : nil }
-      _ = try? store.dispatch(Command("placeTabs", [JSONValue(tabIds), ["pinned": false, "beforeId": JSONValue(anchor)]]), origin: .native)
+      let anchor = before.flatMap { original.tabs[$0]?.windowId == target ? $0 : nil }
+      commands.append(Command("placeTabs", [JSONValue(tabIds), ["pinned": false, "beforeId": JSONValue(anchor)]]))
     }
+    guard (try? store.dispatch(commands, origin: .native)) != nil,
+      tabIds.allSatisfy({ store.state.tabs[$0]?.windowId == target }) else { return false }
     NativeWorkspaceCommands.materializeChanges(before: original, after: store.state)
     FrameUpdates.flush()
     return true
@@ -375,6 +332,7 @@ final class NativeTabPictures {
   private var listener: Int?
   private weak var bound: Store?
   private var last: BrowserState?
+  private var ownership: Int?
 
   static func install() { shared.bind() }
 
@@ -384,18 +342,23 @@ final class NativeTabPictures {
     case unavailable
   }
 
-  nonisolated static var available: Bool { TabPoolHost.available }
-
   static func capture(_ tabId: String, scale: Double, deadline: TimeInterval, _ done: @escaping @MainActor (Outcome) -> Void) {
     let reply = EndReply()
     let answer: @MainActor (Outcome) -> Void = { outcome in
       guard reply.open() else { return }
       done(outcome)
     }
-    guard available else { return answer(.unavailable) }
+    guard let issuer = PageIssuer.shared, let binding = issuer.binding(tabId: tabId),
+      let tab = issuer.store.state.tabs[tabId], issuer.isCurrent(binding) else { return answer(.unavailable) }
+    let identity = TabDragPictureIdentity(tab)
+    let ownership = NativeStoreHandle.ownershipGeneration
     DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { MainActor.assumeIsolated { answer(.unavailable) } }
     let request = PageRequest<PagePicture?>.capturePicture(scale)
-    PageRegistry.shared.call(tabID: tabId, command: request.command) { result in
+    issuer.issue(tabId: tabId, identity: binding.identity, command: request.command) { [weak issuer, weak binding] result in
+      guard let issuer, let binding, NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
+        issuer.isCurrent(binding), issuer.store.state.tabs[tabId].map(TabDragPictureIdentity.init) == identity else {
+        return answer(.unavailable)
+      }
       switch result {
       case .success(let value): answer(((try? request.decode(value)) ?? nil).map(Outcome.picture) ?? .empty)
       case .failure: answer(.unavailable)
@@ -416,8 +379,10 @@ final class NativeTabPictures {
   }
 
   private func rebind() {
-    let store = NativeStoreHandle.store
-    guard bound !== store else { return }
+    let store = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store : nil
+    let generation = NativeStoreHandle.ownershipGeneration
+    guard bound !== store || ownership != generation else { return }
+    ownership = generation
     if let listener, let bound { bound.unsubscribe(listener) }
     listener = nil
     bound = store
@@ -431,13 +396,13 @@ final class NativeTabPictures {
       let tabs = !commit.changes.tabs.isEmpty
       guard windows || tabs else { return }
       DispatchQueue.main.async {
-        MainActor.assumeIsolated { NativeTabPictures.shared.receive(state, from: source, windows: windows, tabs: tabs) }
+        MainActor.assumeIsolated { NativeTabPictures.shared.receive(state, from: source, generation: generation, windows: windows, tabs: tabs) }
       }
     }
   }
 
-  private func receive(_ state: BrowserState, from source: ObjectIdentifier, windows: Bool, tabs: Bool) {
-    guard let bound, ObjectIdentifier(bound) == source else { return }
+  private func receive(_ state: BrowserState, from source: ObjectIdentifier, generation: Int, windows: Bool, tabs: Bool) {
+    guard ownership == generation, let bound, ObjectIdentifier(bound) == source else { return }
     guard let previous = last else {
       last = state
       return
@@ -473,7 +438,7 @@ extension NativeTabDrag {
     }
     return ["tabIds": session?.tabIds ?? [], "sourceWindow": session?.sourceWindow as Any? ?? NSNull(),
       "x": pointer.x, "y": pointer.y, "outside": outside, "overWindow": overWindow as Any? ?? NSNull(),
-      "lifted": lifted as Any? ?? NSNull(), "onPage": onPage, "insert": zoneInsert != nil, "target": target,
+      "lifted": lifted as Any? ?? NSNull(), "onPage": zoneOnPage, "insert": zoneInsert != nil, "target": target,
       "lastDrop": lastDrop]
   }
 }

@@ -307,6 +307,36 @@ private func paneToolbar(_ tabId: String) -> String {
   }
 }
 
+@Suite(.serialized) @MainActor struct SplitCompatibilityTests {
+  @Test func aCarriedSelectionLosesAdmissionWhenOneTabMoves() throws {
+    var state = try splitState()
+    #expect(TabDragSession.hasSourceTabs(["a", "b"], from: "w1", in: state))
+    #expect(!TabDragSession.hasSourceTabs(["a", "a"], from: "w1", in: state))
+    #expect(!TabDragSession.hasSourceTabs([], from: "w1", in: state))
+
+    state.windows["w2"] = BrowserWindow(id: "w2", profileId: "p", incognito: false, frame: nil, createdAt: 1)
+    state.tabs["b"]?.windowId = "w2"
+    #expect(!TabDragSession.hasSourceTabs(["a", "b"], from: "w1", in: state))
+    #expect(TabDragSession.hasSourceTabs(["b"], from: "w2", in: state))
+  }
+
+  @Test func detachingTheWorkspaceClearsPublishedSplitPanes() throws {
+    let chrome = SplitChromeView(windowId: "w1")
+    defer { chrome.stop() }
+    let state = try splitState()
+    chrome.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    chrome.update(state: state)
+    chrome.layout()
+    #expect(Set(chrome.panes.keys) == ["a", "b"])
+
+    var closed = state
+    closed.windows["w1"] = nil
+    chrome.update(state: closed)
+    chrome.layout()
+    #expect(chrome.panes.isEmpty)
+  }
+}
+
 @Suite(.serialized) @MainActor struct SplitDropZoneTests {
   @Test func candidatesAreTheOtherPanesOrTheRecentTabForASinglePage() throws {
     var state = try splitState()

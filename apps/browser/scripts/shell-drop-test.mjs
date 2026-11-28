@@ -108,6 +108,23 @@ if (args.includes("--guest-only")) {
       });
       return state.tabs.filter((tab) => urls.includes(tab.url)).map((tab) => tab.id);
     });
+    await rep.check("the compatibility window mounts native split chrome and the blank pane", async () => {
+      const window = JSON.stringify(guest.windowId);
+      const blank = await guest.app.eval(`return globalThis.expo.modules.SolaraSettings.openSplitPane(${window}, "{}");`);
+      assert.ok(blank, "opened a blank split pane");
+      await guest.untilSnapshot("compatibility split", {
+        tabDrag: true,
+        fields: ["root.splits", "windows.selectedTabId", "windows.viewFrames"],
+        viewFrames: ["SplitChromeView"],
+      }, async (window, snapshot) => {
+        const split = snapshot.splits.find((item) => item.tabIds.includes(blank));
+        const chrome = window?.viewFrames?.SplitChromeView;
+        if (window?.selectedTabId !== blank || split?.tabIds.length !== 2 || !chrome?.found) return false;
+        const empty = JSON.parse(await guest.read(
+          `return globalThis.expo.modules.SolaraPages.devViewFrame(${guest.win}, "SplitEmptyStateView");`));
+        return empty.found && empty.width > 0 && chrome.width > empty.width;
+      });
+    });
   } finally {
     await guest?.app.quit();
     if (!keep) rmSync(join(scratch, "guest-data"), { recursive: true, force: true });

@@ -90,6 +90,7 @@ final class NativeCommandBarFocus {
   private let receipt: CommandBarFocusReceipt
   private let source: ObjectIdentifier?
   private let delegate: ObjectIdentifier?
+  private let sourceWasDeveloperEditor: Bool
   private var restorePageFocus: FocusMoves.PageFocus?
   private var finished = false
   private var presentedDeveloper = false
@@ -97,7 +98,7 @@ final class NativeCommandBarFocus {
   private let page: PageIdentity?
   private weak var issuer: PageIssuer?
 
-  private init(_ plan: CommandBarFocusPlan, store: Store, window: NSWindow, generation: Int?) {
+  private init(_ plan: CommandBarFocusPlan, store: Store, window: NSWindow, generation: Int?, sourceWasDeveloperEditor: Bool) {
     let issuer = PageIssuer.shared
     self.issuer = issuer
     page = issuer?.store.sequence { issuer?.binding(tabId: plan.tabId)?.identity }
@@ -108,6 +109,7 @@ final class NativeCommandBarFocus {
     self.store = store
     self.window = window
     self.generation = generation
+    self.sourceWasDeveloperEditor = sourceWasDeveloperEditor
     if let view = TabPoolHost.shared.pageView(plan.tabId) { restorePageFocus = FocusMoves.preparePageFocus?(view) }
     source = window.firstResponder.map(ObjectIdentifier.init)
     delegate = (window.firstResponder as? NSTextView)?.delegate.map { ObjectIdentifier($0) }
@@ -143,11 +145,13 @@ final class NativeCommandBarFocus {
       return true
     }
     let previous = requests.removeValue(forKey: plan.windowId)
-    let generation = WindowHost.beginCommandFocus("focusCommandBar", windowId: plan.windowId)
+    let sourceWasDeveloperEditor = plan.destination == .developer && ToolbarView.hasFocusedDeveloperURLEditor(in: window)
+    let generation = WindowHost.beginCommandFocus("focusCommandBar", windowId: plan.windowId, allowTextField: sourceWasDeveloperEditor)
     previous?.retire()
     NativeWorkspaceCommands.cancelPendingFindFocus(windowId: plan.windowId)
     NativeWorkspaceCommands.cancelNewTabFocus(windowId: plan.windowId, restoring: true)
-    let request = NativeCommandBarFocus(plan, store: store, window: window, generation: generation)
+    let request = NativeCommandBarFocus(plan, store: store, window: window, generation: generation,
+      sourceWasDeveloperEditor: sourceWasDeveloperEditor)
     requests[plan.windowId] = request
     request.listener = store.subscribe { [weak request] commit in
       let valid = plan.isCurrent(state: commit.state, closing: [], gateLive: true)
@@ -174,7 +178,7 @@ final class NativeCommandBarFocus {
         #endif
         return request.finish(restoring: true)
       }
-      guard request.sourceUnchanged else {
+      guard request.sourceUnchanged || request.developerPageHandoff else {
         #if DEBUG
         request.trace("present: source changed")
         #endif
@@ -268,7 +272,7 @@ final class NativeCommandBarFocus {
       #endif
       return finish(restoring: true)
     }
-    guard sourceUnchanged else {
+    guard sourceUnchanged || developerPageHandoff else {
       #if DEBUG
       trace("attempt: source changed")
       #endif
@@ -320,7 +324,8 @@ final class NativeCommandBarFocus {
 
   private var developerPageHandoff: Bool {
     guard generation != nil, let window else { return false }
-    return plan.allowsPageHandoff(from: source, to: window.firstResponder, page: TabPoolHost.shared.pageView(plan.tabId), in: window)
+    return plan.allowsPageHandoff(from: source, to: window.firstResponder, page: TabPoolHost.shared.pageView(plan.tabId), in: window,
+      fromDeveloperEditor: sourceWasDeveloperEditor)
   }
 
   static func developerDidFocus(_ token: Int, field: NSView) {

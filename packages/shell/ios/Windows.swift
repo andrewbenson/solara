@@ -18,7 +18,7 @@ public enum WindowHost {
   @MainActor public static var littleWindowEvent: ((String, LittleWindowEvent) -> Void)?
   @MainActor public static var closeRequest: ((String) -> Bool)?
   @MainActor public static var publishesWindowTeardown: Bool { WindowManager.shared.publishesWindowTeardown }
-  @MainActor public static func beginCommandFocus(_ command: String, windowId: String) -> Int? {
+  @MainActor public static func beginCommandFocus(_ command: String, windowId: String, allowTextField: Bool = false) -> Int? {
     guard let window = WindowManager.shared.windows[windowId] else { return nil }
     defer {
       NotificationCenter.default.post(name: Notification.Name("SolaraCommandWillDispatch"), object: window, userInfo: ["command": command])
@@ -26,7 +26,7 @@ public enum WindowHost {
     let closesPanel = command == "closePanel"
     guard closesPanel || command == "newTab" || command == "findInPage" || command == "focusCommandBar" else { return nil }
     _ = FocusHandoff.shared.takeBegun()
-    let generation = FocusHandoff.shared.begin(in: window, allowUnfocused: closesPanel || command == "focusCommandBar", allowTextField: closesPanel)
+    let generation = FocusHandoff.shared.begin(in: window, allowUnfocused: closesPanel || command == "focusCommandBar", allowTextField: closesPanel || allowTextField)
     _ = FocusHandoff.shared.takeBegun()
     return generation
   }

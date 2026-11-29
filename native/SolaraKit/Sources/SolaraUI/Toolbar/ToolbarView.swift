@@ -329,6 +329,12 @@ public final class ToolbarView: NSView {
     return image
   }
 
+  public static func hasFocusedDeveloperURLEditor(in window: NSWindow) -> Bool {
+    guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+      let field = editor.delegate as? DeveloperUrlField else { return false }
+    return field.window === window && field.currentEditor() === editor
+  }
+
   public var urlEditView: NSView? { url.editorView }
 
   public var layoutAnchors: [String: CGRect] {

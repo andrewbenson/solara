@@ -81,6 +81,15 @@ const key = (spec) => run(`return ac.shell.devKeyEquivalent("w1",${JSON.stringif
 async function focusPage() {
   await key({ key: "\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 20 });
 }
+async function focusedAddress(tabId) {
+  return until(`focused address field for ${tabId}`, async () => {
+    const snapshot = await app.snapshot({ windowId: "w1", shortcuts: true });
+    const window = snapshot.windows.find((entry) => entry.id === "w1");
+    return snapshot.consistent && window?.selectedTabId === tabId && window.firstResponder === "NSTextView"
+      ? window.shortcutFields?.find((field) => field.value === `${base}/${tabId}`)
+      : null;
+  }, Boolean, 2000);
+}
 async function closeFields() {
   await run('const s=ac.store.getState();s.closePanel("w1");for(const id of ["a","b"])if(s.tabs[id])s.setFind(id,{open:false});return true;');
   await key({ key: "\u001b", keyCode: 53, modifiers: [], asKey: true, wait: 50 });
@@ -111,7 +120,7 @@ try {
     data: join(output, "data"), onboarded: true, probe: true, keepData: true,
     session: session({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
       tabs: [{ id: "a", url: `${base}/a`, title: "A" }, { id: "b", url: `${base}/b`, title: "B" }],
-      settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always", warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false } }),
+      settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always", warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false, developerMode: { default: { on: ["127.0.0.1"], off: [], reload: "reload" } } } }),
     env: { SOLARA_NATIVE_WINDOW_LAYOUT: nativeLayout ? "1" : "0", SOLARA_FAKE_FULLSCREEN_MS: "400" },
     ready: 'return !!ac.store.getState().windows.w1 && !!globalThis.expo.modules.SolaraWindowShell',
   });
@@ -139,6 +148,15 @@ try {
     assert.ok(hideResizes.length <= 1, `hide resized the renderer ${hideResizes.length} times: ${JSON.stringify(hideResizes)}`);
     assert.ok(showResizes.length <= 1, `show resized the renderer ${showResizes.length} times: ${JSON.stringify(showResizes)}`);
   });
+  await check("⌘L focuses the address field of the scrolled page", async () => {
+    await focusPage();
+    await scroll(a, "down");
+    await sample("toolbar collapsed before address focus", (layout) => layout.toolbarModes.a === "collapsed");
+    await key({ key: "l", keyCode: 37, modifiers: ["command"], asKey: true, wait: 20 });
+    await sample("address focus reveals the toolbar", (layout) => layout.toolbarModes.a === "shown");
+    evidence.scrolledAddressFocus = await focusedAddress("a");
+  });
+  await closeFields();
   await run('const s=ac.store.getState();s.activate("b");return true;');
   const b = await page("/b");
   await readyPage(b);
@@ -159,6 +177,8 @@ try {
       await sample("new command target", (layout) => layout.selectedTabId === "b" && layout.toolbarModes.b === "shown");
       await sleep(450);
       const responder = await key({ key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });
+      if (spec.key === "l") evidence.commandBarFocusTrace = await run('return expo.modules.SolaraApp.devFocusHandoffTrace();');
+      if (spec.key === "l") evidence.switchedAddressFocus = await focusedAddress("b");
       assert.ok(responder.firstResponder && !["RenderWidgetHostViewCocoa", "NSWindow", "SolaraCoreNSWindow"].includes(responder.firstResponder), JSON.stringify(responder));
       await closeFields();
     });

@@ -52,6 +52,10 @@ import Testing
     #expect(developer.allowsPageHandoff(from: ObjectIdentifier(window), to: renderer, page: page, in: window))
     #expect(!developer.allowsPageHandoff(from: ObjectIdentifier(window), to: sibling, page: page, in: window))
     #expect(!developer.allowsPageHandoff(from: ObjectIdentifier(sibling), to: renderer, page: page, in: window))
+    #expect(developer.allowsPageHandoff(from: ObjectIdentifier(sibling), to: renderer, page: page, in: window, fromDeveloperEditor: true))
+    #expect(developer.allowsPageHandoff(from: ObjectIdentifier(sibling), to: window, page: page, in: window, fromDeveloperEditor: true))
+    #expect(!developer.allowsPageHandoff(from: ObjectIdentifier(sibling), to: sibling, page: page, in: window, fromDeveloperEditor: true))
+    #expect(!panel.allowsPageHandoff(from: ObjectIdentifier(sibling), to: renderer, page: page, in: window, fromDeveloperEditor: true))
     #expect(!developer.allowsPageHandoff(from: ObjectIdentifier(window), to: renderer, page: NSView(), in: window))
     #expect(!panel.allowsPageHandoff(from: ObjectIdentifier(window), to: renderer, page: page, in: window))
   }

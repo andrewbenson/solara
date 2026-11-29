@@ -17,8 +17,11 @@ public struct CommandBarFocusPlan: Equatable, Sendable {
   }
 
   @MainActor
-  public func allowsPageHandoff(from source: ObjectIdentifier?, to responder: NSResponder?, page: NSView?, in window: NSWindow) -> Bool {
-    guard destination == .developer, source == ObjectIdentifier(window), let page, page.window === window,
+  public func allowsPageHandoff(from source: ObjectIdentifier?, to responder: NSResponder?, page: NSView?, in window: NSWindow,
+                                fromDeveloperEditor: Bool = false) -> Bool {
+    guard destination == .developer else { return false }
+    if fromDeveloperEditor, responder == nil || responder === window { return true }
+    guard source == ObjectIdentifier(window) || fromDeveloperEditor, let page, page.window === window,
       let view = responder as? NSView else { return false }
     return view.isDescendant(of: page)
   }

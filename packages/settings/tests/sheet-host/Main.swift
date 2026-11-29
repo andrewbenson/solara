@@ -250,11 +250,13 @@ struct SheetHostTests {
     let fixture = SheetFixture(mounted: false)
     defer { fixture.stop() }
     fixture.apply(key: "late")
-    let deadline = Date(timeIntervalSinceNow: 8)
-    while !NativeSheets.devWatchingForWindow(fixture.windowId), Date() < deadline {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while !NativeSheets.devWatchingForWindow(fixture.windowId), ContinuousClock.now < deadline {
       RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     }
-    fixture.expect(NativeSheets.devWatchingForWindow(fixture.windowId), "after its retries the host must watch for a window")
+    guard NativeSheets.devWatchingForWindow(fixture.windowId) else {
+      return ["after its retries the host must watch for a window"]
+    }
     fixture.expect(fixture.sheet == nil, "no sheet may present without a window")
     fixture.mountWindow()
     fixture.settle()

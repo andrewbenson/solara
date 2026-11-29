@@ -2,6 +2,14 @@ import SolaraModel
 import SolaraStore
 
 @MainActor
+func waitForNotice(_ completed: () -> Bool) async {
+  let deadline = ContinuousClock.now + .seconds(2)
+  while !completed() && ContinuousClock.now < deadline {
+    try? await Task.sleep(for: .milliseconds(10))
+  }
+}
+
+@MainActor
 enum NoticeHostFixture {
   private static var state = BrowserState()
 

@@ -2,6 +2,27 @@ import AppKit
 import Foundation
 import SolaraUI
 
+@MainActor
+enum NativePinnedPageCommands {
+  static let changed = Notification.Name("NativePinnedPageCommands.changed")
+  static var presentations: [String: [String: Any]] = [:]
+  private(set) static var paints: [(windowId: String, tabId: String, copyId: String, token: Int)] = []
+  private(set) static var requests: [(command: String, tabId: String)] = []
+
+  static func presentation(windowId: String, tabId: String) -> [String: Any]? {
+    guard windowId == "w" else { return nil }
+    return presentations[tabId]
+  }
+
+  static func didPaint(windowId: String, tabId: String, copyId: String, token: Int) {
+    paints.append((windowId, tabId, copyId, token))
+  }
+
+  static func request(_ command: String, tabId: String) {
+    requests.append((command, tabId))
+  }
+}
+
 @main
 struct FrozenPageHostTests {
   @MainActor
@@ -12,54 +33,63 @@ struct FrozenPageHostTests {
     func expect(_ value: @autoclosure () -> Bool, _ message: String) {
       if !value() { failures.append(message) }
     }
-    var events: [[String: Any]] = []
-    HostedViews.emit = { events.append($0) }
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     let uri = "data:image/png;base64," + bitmap.representation(using: .png, properties: [:])!.base64EncodedString()
-    func state(_ token: Int, copyId: String = "copy", uri: String?, dark: Bool = false) -> String {
-      let value: [String: Any] = ["token": token, "tabId": "frozen", "copyId": copyId, "uri": uri.map { $0 as Any } ?? NSNull(), "dark": dark]
-      return String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8)!
+    func present(_ token: Int, copyId: String = "copy", uri: String?) {
+      NativePinnedPageCommands.presentations["copy"] = ["token": token, "copyId": copyId, "uri": uri.map { $0 as Any } ?? NSNull()]
+      NotificationCenter.default.post(name: NativePinnedPageCommands.changed, object: nil)
+    }
+    func state(_ tabId: String) -> String {
+      "{\"tabId\":\"\(tabId)\"}"
     }
     let content = HostedViews.make("frozenPage", windowId: "w")!
     let view = content.view as! FrozenPageView
     view.frame = CGRect(x: 0, y: 0, width: 600, height: 400)
     expect(!content.takesFocus, "the frozen cover must preserve page focus")
     expect(view.acceptsFirstMouse(for: nil), "a frozen page in the inactive source window must accept its pullback click")
-    content.onState?(state(1, uri: uri))
+    view.appearance = NSAppearance(named: .aqua)
+    present(1, uri: uri)
+    content.onState?(state("copy"))
     let firstImage = view.image
     expect(firstImage != nil && !view.isHidden, "the captured data URI must reach the existing native picture")
     expect(view.washColor == NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.4), "light wash must match the React surface")
-    expect(events.count == 1 && events[0]["name"] as? String == "painted", "first decoded image must acknowledge once")
-    expect((events[0]["payload"] as? [String: Any])?["token"] as? Int == 1, "painted must carry the identity assigned before show")
-    content.onState?(state(1, uri: uri, dark: true))
-    expect(view.image === firstImage && events.count == 1, "theme updates must retain the bitmap and avoid repeated acknowledgements")
+    expect(NativePinnedPageCommands.paints.count == 1 && NativePinnedPageCommands.paints.last?.token == 1,
+      "first decoded image must acknowledge its receipt exactly once")
+    view.appearance = NSAppearance(named: .darkAqua)
+    content.onState?(state("copy"))
+    expect(view.image === firstImage && NativePinnedPageCommands.paints.count == 1, "theme updates must retain the bitmap and avoid repeated acknowledgements")
     expect(view.washColor == NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.25), "dark wash must match the React surface")
-    content.onState?(state(2, uri: uri, dark: true))
-    expect(view.image === firstImage && events.count == 2, "a new bridge using the installed bitmap must acknowledge its new receipt once")
-    expect((events.last?["payload"] as? [String: Any])?["token"] as? Int == 2, "a reused bitmap must acknowledge the latest receipt")
+    present(2, uri: uri)
+    let receipt = NativePinnedPageCommands.paints.last
+    expect(view.image === firstImage && NativePinnedPageCommands.paints.count == 2 && receipt?.token == 2,
+      "a new bridge using the installed bitmap must acknowledge its latest receipt once")
+    expect(receipt?.windowId == "w" && receipt?.tabId == "copy" && receipt?.copyId == "copy", "paint must retain the window and copy identity")
     _ = view.accessibilityPerformPress()
-    expect(events.last?["name"] as? String == "press" && events.last?["windowId"] as? String == "w", "press must preserve its window and event kind")
-    expect((events.last?["payload"] as? [String: Any])?["copyId"] as? String == "copy", "press must preserve the frozen-copy identity")
-    let count = events.count
-    content.onState?(state(3, copyId: "replacement", uri: uri))
-    expect(view.image !== firstImage && events.count == count + 1, "a different copy must establish its own picture identity even with identical bytes")
-    expect((events.last?["payload"] as? [String: Any])?["copyId"] as? String == "replacement", "replacement painting must never acknowledge the previous copy")
-    content.onState?(state(4, uri: nil))
+    expect(NativePinnedPageCommands.requests.count == 1 && NativePinnedPageCommands.requests.last?.command == "handOffPin"
+      && NativePinnedPageCommands.requests.last?.tabId == "copy", "press must request handoff for the frozen copy")
+    present(3, copyId: "replacement", uri: uri)
+    expect(view.image !== firstImage && NativePinnedPageCommands.paints.count == 3, "a different copy must establish its own picture identity even with identical bytes")
+    expect(NativePinnedPageCommands.paints.last?.copyId == "replacement", "replacement painting must never acknowledge the previous copy")
+    _ = view.accessibilityPerformPress()
+    expect(NativePinnedPageCommands.requests.count == 1, "the bridge in the source tab must not request handoff")
+    present(4, uri: nil)
     expect(view.image == nil && !view.isHidden, "a frozen page with no capture must retain its native wash and hit surface")
-    let beforeMissing = events.count
-    content.onState?(state(5, uri: "https://example.invalid/image.png"))
-    expect(view.image == nil && events.count == beforeMissing, "the host must not load network images or acknowledge an undecoded capture")
+    present(5, uri: "https://example.invalid/image.png")
+    expect(view.image == nil && NativePinnedPageCommands.paints.count == 3, "the host must not load network images or acknowledge an undecoded capture")
     content.onState?("invalid")
     _ = view.accessibilityPerformPress()
-    expect(view.isHidden && events.count == beforeMissing, "invalid state must hide and disarm the cover")
-    content.onState?(state(6, uri: uri))
+    expect(view.isHidden && NativePinnedPageCommands.requests.count == 1, "invalid state must hide and disarm the cover")
+    present(6, uri: uri)
+    content.onState?(state("copy"))
     let replacement = HostedViews.make("frozenPage", windowId: "w")!
-    replacement.onState?(state(7, uri: uri))
+    replacement.onState?(state("copy"))
     content.onUnmount?()
-    let beforeEnded = events.count
-    content.onState?(state(8, uri: uri))
+    let beforeEnded = NativePinnedPageCommands.paints.count
+    present(7, uri: uri)
+    content.onState?(state("copy"))
     _ = view.accessibilityPerformPress()
-    expect(view.image == nil && events.count == beforeEnded, "an ended host must ignore stale state and actions")
+    expect(view.image == nil && NativePinnedPageCommands.paints.count == beforeEnded + 1
+      && NativePinnedPageCommands.requests.count == 1, "only the mounted cover may acknowledge the new receipt or act on it")
     expect(HostedFrozenPage.describe("w") != nil, "a stale unmount must preserve another mounted cover")
     replacement.onUnmount?()
     expect(HostedFrozenPage.describe("w") == nil, "unmount must release inspection entries")

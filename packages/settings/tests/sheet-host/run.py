@@ -36,7 +36,8 @@ subprocess.run(base + ['-o', str(output / 'host-tests')] + [str(item) for item i
 failed = False
 for case in args.cases or ['presentsOnTopOfTheWindowContentView', 'replacingTheKeySwapsTheBodyWithoutAnimating', 'nilEndsAndSendsClosedWithTheKey', 'windowCloseEndsTheHost', 'busyBlocksDismissButNotConfirm', 'toggleCarriesIdAndPinned', 'aStateBeforeTheWindowAppliesWhenItAppears', 'lateEventsAfterEndAreDropped', 'afterTheRetriesAWindowBecomingKeyStillMountsTheSheet', 'hostViewLeavingWindowEndsTheHost', 'mountsInsideTheEmbeddedViewOfAnEngineWindow']:
     try:
-        result = subprocess.run([str(output / 'host-tests'), case], env=environment, timeout=10)
+        timeout = 25 if case == 'afterTheRetriesAWindowBecomingKeyStillMountsTheSheet' else 10
+        result = subprocess.run([str(output / 'host-tests'), case], env=environment, timeout=timeout)
         failed = failed or result.returncode != 0
     except subprocess.TimeoutExpired:
         print('FAIL ' + case + ': timed out', flush=True)

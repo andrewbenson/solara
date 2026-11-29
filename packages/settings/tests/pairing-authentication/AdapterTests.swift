@@ -139,6 +139,11 @@ import SolaraSyncAdapter
 @Suite(.serialized) @MainActor struct AdapterPollingTests {
   func spin(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
+  func spin(until ready: () -> Bool) {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !ready() && ContinuousClock.now < deadline { spin(0.05) }
+  }
+
   func fresh() -> PairingAdapter {
     NSApplication.shared.setActivationPolicy(.prohibited)
     PairingServices.shared = PairingServices()
@@ -165,7 +170,7 @@ import SolaraSyncAdapter
     var count = 0
     let subscription = adapter.observe(on: surface) { _ in count += 1 }
     defer { subscription.cancel() }
-    spin(0.45)
+    spin(until: { count >= 3 })
     #expect(count >= 3)
     #expect(PairingServices.shared.demanded)
     window.fixtureVisible = false
@@ -184,7 +189,7 @@ import SolaraSyncAdapter
     var count = 0
     let subscription = adapter.observe(on: surface) { _ in count += 1 }
     defer { subscription.cancel() }
-    spin(0.3)
+    spin(until: { count >= 2 })
     #expect(count >= 2)
     window.exposed = false
     spin(0.25)
@@ -207,7 +212,7 @@ import SolaraSyncAdapter
     window.fixtureVisible = true
     NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
     #expect(count == 2)
-    spin(0.45)
+    spin(until: { count >= 5 })
     #expect(count >= 5)
   }
 
@@ -222,7 +227,7 @@ import SolaraSyncAdapter
     _ = try adapter.arm(on: surface, reviewing: nil, options: .init())
     window.fixtureVisible = false
     let before = count
-    spin(0.45)
+    spin(until: { count >= before + 3 })
     #expect(count >= before + 3)
   }
 }

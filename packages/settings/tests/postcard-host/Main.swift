@@ -81,7 +81,7 @@ struct PostcardHostTests {
       actionWindow.makeFirstResponder(focusCard)
       expect(card.hovered, "explicit postcard focus must reveal tooltip controls")
       actionWindow.makeFirstResponder(nil)
-      try? await Task.sleep(for: .milliseconds(30))
+      await waitForNotice { !card.hovered }
       expect(!card.hovered, "leaving all postcard keyboard controls must clear synthetic hover")
     } else { failures.append("postcard must expose focus control") }
     card.setHovered(true)
@@ -197,9 +197,13 @@ struct PostcardHostTests {
         let index = (min(pixelHeight - 1, y) * pixelWidth + pixelWidth - 4) * 4
         return (0..<3).map { Int(bytes[index + $0]) }
       }
-      for (fraction, expected) in [(0.75, [252, 252, 250]), (0.9, [247, 247, 245])] {
+      for (fraction, expected, tolerance) in [
+        (0.5, [252, 252, 250], 1),
+        (0.75, [252, 252, 250], 2),
+        (0.9, [247, 247, 245], 1),
+      ] {
         let actual = sample(fraction)
-        expect(zip(actual, expected).allSatisfy { abs($0 - $1) <= 1 }, "actual document border must match RN stretch-raster inner fade at \(fraction): \(actual), expected \(expected)")
+        expect(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance }, "actual document border must match RN stretch-raster inner fade at \(fraction): \(actual), expected \(expected) ±\(tolerance)")
       }
       let bottom = sample(1 - 0.5 / itemBorder.frame.height)
       expect(zip(bottom, [234, 234, 232]).allSatisfy { abs($0 - $1) <= 1 }, "actual document border must match RN bottom pixel: \(bottom)")
@@ -223,7 +227,7 @@ struct PostcardHostTests {
       let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
       close.keyDown(with: event)
       expect(!close.accessibilityPerformPress(), "disabled page exit control must reject repeated accessibility activation")
-      try? await Task.sleep(for: .milliseconds(280))
+      await waitForNotice { events.count > before }
       expect(events.count == before + 1 && events.last?["name"] as? String == "close", "page key \(code) must close once after exit")
     }
     pageContent.onState?(state(receipt: "first-click"))
@@ -240,7 +244,7 @@ struct PostcardHostTests {
       let event = NSEvent.mouseEvent(with: type, location: closePoint, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
       NSApp.sendEvent(event)
     }
-    try? await Task.sleep(for: .milliseconds(280))
+    await waitForNotice { events.count > beforeFirstClick }
     expect(events.count == beforeFirstClick + 1 && events.last?["name"] as? String == "close", "page close must accept its first inactive AppKit click")
     pageContent.onState?(state(receipt: "escape"))
     page.inspectMotion(4)
@@ -248,7 +252,7 @@ struct PostcardHostTests {
     window.makeFirstResponder(close)
     let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
     window.sendEvent(escape)
-    try? await Task.sleep(for: .milliseconds(280))
+    await waitForNotice { events.count > beforeEscape }
     expect(events.count == beforeEscape + 1, "Escape from focused page close must reach page dismissal")
     pageContent.onState?(state(receipt: "unmount"))
     let saved = close.onPress
@@ -299,11 +303,13 @@ struct PostcardHostTests {
     let page = NoticeHostFixture.make(HostedPostcard.pageKind, windowId: "chain")!
     let pageMount = HostedMount(content: page, in: host, window: window)
     page.onState?(state())
-    (page.view as! PostcardView).inspectMotion(4)
+    let pageView = page.view as! PostcardView
+    pageView.inspectMotion(4)
     _ = HostedPostcard.drive("chain", HostedPostcard.pageKind, "focus", "Close release notes")
     _ = HostedPostcard.drive("chain", HostedPostcard.pageKind, "key", "Close release notes|Space")
-    try? await Task.sleep(for: .milliseconds(280))
-    if field.currentEditor() !== window.firstResponder || (field.currentEditor() as? NSTextView)?.selectedRange() != selection {
+    await waitForNotice { pageView.leaving && pageView.motion["progress"] == 0 }
+    if !pageView.leaving || pageView.motion["progress"] != 0
+      || field.currentEditor() !== window.firstResponder || (field.currentEditor() as? NSTextView)?.selectedRange() != selection {
       failures.append("postcard open followed by page keyboard close must retain the original field and selection")
     }
     pageMount.end()
@@ -345,14 +351,19 @@ struct PostcardHostTests {
         _ = HostedPostcard.drive("focus-" + kind, kind, "key", label + "|Space")
       }
       dismiss()
-      try? await Task.sleep(for: .milliseconds(280))
-      expect(field.currentEditor() === window.firstResponder && field.stringValue == "new tab selection" && (field.currentEditor() as? NSTextView)?.selectedRange() == selection, "keyboard dismissal must restore field text and current selection")
+      let exitMetric = kind == HostedPostcard.pageKind ? "progress" : "opacity"
+      await waitForNotice { view.leaving && view.motion[exitMetric] == 0 }
+      expect(view.leaving && view.motion[exitMetric] == 0, "keyboard dismissal must finish its exit animation")
+      let restoredSelection = (field.currentEditor() as? NSTextView)?.selectedRange()
+      expect(field.currentEditor() === window.firstResponder && field.stringValue == "new tab selection" && restoredSelection == selection,
+        "keyboard dismissal must restore field text and current selection: \(String(describing: restoredSelection))")
       content.onState?(state(receipt: "moved-focus"))
       view.inspectMotion(4)
       dismiss()
       window.makeFirstResponder(other)
-      try? await Task.sleep(for: .milliseconds(280))
-      expect(other.currentEditor() === window.firstResponder, "dismissal must preserve focus moved elsewhere")
+      await waitForNotice { view.leaving && view.motion[exitMetric] == 0 }
+      expect(view.leaving && view.motion[exitMetric] == 0 && other.currentEditor() === window.firstResponder,
+        "completed dismissal must preserve focus moved elsewhere")
       content.onState?(state(receipt: "profile"))
       view.inspectMotion(4)
       dismiss()

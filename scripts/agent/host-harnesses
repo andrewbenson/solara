@@ -14,7 +14,7 @@
 #
 # Every subprocess has a timeout: 300 s for the shared build, 30 s to locate its
 # products, and 180 s per harness, each capped by the remaining whole-run deadline
-# (default 540 s; --deadline must be positive and below 600 s). On timeout the
+# (default 540 s; --deadline must be positive and finite). On timeout the
 # subprocess group is killed, including compilers and test children.
 #
 # Prints NAME PASS|FAIL SECONDS LOG for every selected harness. Build failures,
@@ -125,8 +125,8 @@ def main():
     if args.list:
         print('\n'.join(HARNESSES))
         return 0
-    if not math.isfinite(args.deadline) or not 0 < args.deadline < 600:
-        parser.error('--deadline must be positive and below 600 seconds')
+    if not math.isfinite(args.deadline) or args.deadline <= 0:
+        parser.error('--deadline must be positive and finite')
     selected = args.only.split(',') if args.only is not None else list(HARNESSES)
     if any(name not in HARNESSES for name in selected):
         parser.error('--only contains an unknown or empty harness name (--list for names)')

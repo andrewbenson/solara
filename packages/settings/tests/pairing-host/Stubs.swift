@@ -57,6 +57,7 @@ typealias CalendarPaneModel = StubPane
   func setWebsiteEngine(_ site: String, _ engine: String?) {}
   func resetDeveloperModeSites() {}
   func disableExtension(profile: String, extensionId: String) async {}
+  func stats(profileId: String) -> ProfileStats { ProfileStats(historyPages: 0, bookmarks: 0) }
 }
 typealias GeneralAdapter = StubAdapter
 typealias AppearanceAdapter = StubAdapter

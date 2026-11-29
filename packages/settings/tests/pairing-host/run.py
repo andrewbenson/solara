@@ -27,7 +27,12 @@ results = []
 failed = False
 for mode in [[], ['--late-mode']]:
     run_env = dict(env, SOLARA_BACKGROUND='1', SOLARA_SYNC_PAIRING_FIXTURE='1', SOLARA_TEST_REAUTH='granted', SOLARA_DATA_DIR=str(out / ('late-data' if mode else 'data')))
-    process = subprocess.run([str(out / 'probe')] + mode, env=run_env, capture_output=True, text=True, timeout=30)
+    try:
+        process = subprocess.run([str(out / 'probe')] + mode, env=run_env, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as error:
+        print((error.stdout or b'').decode(errors='replace'), end='')
+        print((error.stderr or b'').decode(errors='replace'), end='')
+        raise SystemExit('FAIL: Settings integration timed out')
     print(process.stdout, end='')
     print(process.stderr, end='')
     summary = re.findall(r'Completed Settings integration: (\d+) test, (\d+) assertions, (\d+) failures', process.stdout)

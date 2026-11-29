@@ -45,7 +45,7 @@ struct CheckInHostTests {
     content.onState?(state())
     view.devHover(true)
     _ = view.close.accessibilityPerformPress()
-    try? await Task.sleep(for: .milliseconds(260))
+    await waitForNotice { !events.isEmpty }
     expect(events.count == 1 && (events.last?["payload"] as? [String: Any])?["action"] as? String == "dismiss", "dismiss must emit once after exit")
     expect(view.state?.profileId == "profile" && (events.last?["payload"] as? [String: Any])?["token"] as? String == "token", "events must retain profile and presentation identity")
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -84,13 +84,13 @@ struct CheckInHostTests {
           window.sendEvent(event)
         }
         expect(!control.accessibilityPerformPress(), "disabled exit controls must reject repeated accessibility activation")
-        try? await Task.sleep(for: .milliseconds(260))
+        await waitForNotice { events.count > before }
         expect(events.count == before + 1, "Space, Return and keypad Enter must each activate once after exit")
       }
       reset()
       let beforeAX = events.count
       expect(control.accessibilityPerformPress(), "each control must expose VoiceOver press")
-      try? await Task.sleep(for: .milliseconds(260))
+      await waitForNotice { events.count > beforeAX }
       expect(events.count == beforeAX + 1, "VoiceOver must activate once")
       reset()
       window.makeFirstResponder(page)
@@ -103,7 +103,11 @@ struct CheckInHostTests {
         let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
         NSApp.sendEvent(event)
       }
-      try? await Task.sleep(for: .milliseconds(260))
+      if control === view.card {
+        try? await Task.sleep(for: .milliseconds(260))
+      } else {
+        await waitForNotice { events.count > beforeMouse }
+      }
       expect(events.count == beforeMouse + (control === view.card ? 0 : 1), "inactive feedback must emit nothing while dismissal remains available")
       if control === view.card {
         expect(view.motion?.leaving == false, "first activation click must not begin feedback completion")
@@ -112,14 +116,17 @@ struct CheckInHostTests {
           let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
           if type == .leftMouseDown { control.mouseDown(with: event) } else { control.mouseUp(with: event) }
         }
-        try? await Task.sleep(for: .milliseconds(260))
+        await waitForNotice { events.count > beforeDeliberate }
         expect(events.count == beforeDeliberate + 1 && (events.last?["payload"] as? [String: Any])?["action"] as? String == "feedback", "deliberate feedback click must complete once")
       }
     }
     reset()
+    window.makeFirstResponder(page)
     view.devHover(false)
-    try? await Task.sleep(for: .milliseconds(650))
-    expect(window.makeFirstResponder(view.close) && view.close.alphaValue > 0.99, "keyboard focus must reveal the dismiss control without pointer hover")
+    expect(view.close.alphaValue == 0, "dismiss control must start hidden without pointer or keyboard focus")
+    expect(window.makeFirstResponder(view.close), "hidden dismiss control must accept explicit keyboard focus")
+    await waitForNotice { view.close.alphaValue > 0.99 }
+    expect(view.close.alphaValue > 0.99, "keyboard focus must reveal the dismiss control without pointer hover")
     reset()
     window.recalculateKeyViewLoop()
     window.makeFirstResponder(page)
@@ -173,14 +180,15 @@ struct CheckInHostTests {
       view.close.keyDown(with: key)
     }
     dismiss()
-    try? await Task.sleep(for: .milliseconds(260))
+    await waitForNotice { view.motion?.leaving == true && view.motion?.finished == true }
     expect(field.currentEditor() === window.firstResponder && field.stringValue == "new tab selection" && (field.currentEditor() as? NSTextView)?.selectedRange() == selection, "keyboard banner dismissal must restore field text and selection: responder=\(String(describing: window.firstResponder)) editor=\(String(describing: field.currentEditor())) selected=\(String(describing: (field.currentEditor() as? NSTextView)?.selectedRange()))")
     content.onState?(state(visible: false))
     content.onState?(state())
     dismiss()
     window.makeFirstResponder(other)
-    try? await Task.sleep(for: .milliseconds(260))
-    expect(window.firstResponder === other, "banner dismissal must preserve focus moved elsewhere")
+    await waitForNotice { view.motion?.leaving == true && view.motion?.finished == true }
+    expect(view.motion?.leaving == true && view.motion?.finished == true && window.firstResponder === other,
+      "completed banner dismissal must preserve focus moved elsewhere")
     content.onState?(state(visible: false))
     content.onState?(state())
     dismiss()

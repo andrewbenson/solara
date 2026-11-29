@@ -65,6 +65,9 @@ const sync = async (...names) => {
   for (const n of names) await ev(n, "return acSync.syncNow()");
 };
 
+const syncedDevicesMenu = (name) =>
+  ev(name, "return expo.modules.SolaraSidebarDrag.devSyncedDevicesMenu(ac.store.getState().windowOrder[0])");
+
 const EXT = "hkgfoiooedgoejojocmhlaklaeopbecg";
 const engine = (name, call, args = null) =>
   ev(name, `return globalThis.expo.modules.SolaraCEF.engineCall(${JSON.stringify(call)}, "", ${JSON.stringify(args === null ? null : JSON.stringify(args))}).then(JSON.parse)`);
@@ -102,7 +105,6 @@ async function state(name) {
       chromePasswords: ((list && list.passwords) || []).map((p) => p.origin + " " + p.username).sort(),
       devices: u.devices.map((d) => d.id),
       remoteTabs: (u.remoteTabs.default || []).map((d) => ({ id: d.deviceId, urls: d.tabs.map((t) => t.url) })),
-      menu: acSync.menu.syncedDevicesMenuItem("default"),
       deviceId: acSync.doc().deviceId,
     }));
   `,
@@ -200,7 +202,8 @@ try {
   check("synced pinned tabs arrive unloaded", b.unloadedPins === 1);
   check("A and B converge", same(a, b), text({ a: data(a), b: data(b) }));
   check("A sees B's open tabs (not its pinned tabs)", a.remoteTabs.length === 1 && text(a.remoteTabs).includes("tabB") && !text(a.remoteTabs).includes("pin1"), text(a.remoteTabs));
-  check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(b.menu?.title ?? "") && b.menu.children[0].title === "Recent Tabs" && text(b.menu).includes("ACE2E open page"), text(b.menu));
+  const bMenu = await syncedDevicesMenu("B");
+  check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") && bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
 
   await ev(
     "B",
@@ -384,7 +387,8 @@ try {
     );
   } catch {}
   check("C converges with A", same(a, c), text({ a: data(a), c: data(c) }));
-  check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && (await ev("A", "return acSync.menu.syncedDevicesMenuItem('default')")).title === "Your Devices");
+  const aMenu = await syncedDevicesMenu("A");
+  check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
 
   b = await state("B");
   await ev("B", "return acSync.stopSync({ deleteData: false })");

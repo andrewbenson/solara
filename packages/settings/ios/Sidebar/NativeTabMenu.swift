@@ -443,6 +443,13 @@ enum NativeSidebarMenus {
     (SettingsJS.shared.latestValue("sidebar.syncedDevices") as? [String: [[String: Any]]])?[profile] ?? []
   }
 
+  #if DEBUG
+  static func devSyncedDevicesMenu(_ windowId: String) -> JSONValue? {
+    guard let window = WorkspaceWrites.store?.state.windows[windowId], !window.incognito else { return nil }
+    return syncedDevices(syncRoutes(window.profileId))?.json
+  }
+  #endif
+
   private static func syncedDevices(_ devices: [[String: Any]]) -> TabMenuItem? {
     guard !devices.isEmpty else { return nil }
     func tabs(_ index: Int, _ device: [String: Any]) -> [TabMenuItem] {

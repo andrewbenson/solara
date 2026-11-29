@@ -96,6 +96,11 @@ public class SidebarDragModule: Module {
     AsyncFunction("devRevealHeld") { (windowId: String) -> Bool? in
       FrameUpdates.readOnMain { NativeLayoutChrome.devRevealHeld(windowId) }
     }.runOnQueue(.main)
+
+    AsyncFunction("devSyncedDevicesMenu") { (windowId: String) -> [String: Any]? in
+      let snapshot = FrameUpdates.readOnMain { NativeSidebarMenus.devSyncedDevicesMenu(windowId) }
+      return snapshot?.foundation as? [String: Any]
+    }.runOnQueue(.main)
     #endif
 
     AsyncFunction("traceSamples") { () -> String in

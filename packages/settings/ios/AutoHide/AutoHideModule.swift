@@ -4,6 +4,7 @@ import SolaraCore
 import SolaraModel
 import SolaraStore
 import SolaraUI
+import Synchronization
 
 public class AutoHideModule: Module {
   public func definition() -> ModuleDefinition {
@@ -31,8 +32,7 @@ public class AutoHideModule: Module {
     }
 
     Function("sidebarToggleVisible") { (windowId: String) -> Bool in
-      if Thread.isMainThread { return MainActor.assumeIsolated { AutoHideHost.sidebarToggleVisible(windowId) } }
-      return DispatchQueue.main.sync { AutoHideHost.sidebarToggleVisible(windowId) }
+      AutoHideHost.sidebarToggleVisible(windowId)
     }
 
     Events("onToolbarScrollChanged", "onToolbarLayoutChanged")
@@ -161,7 +161,7 @@ enum AutoHideHost {
   private static var pending: Set<String> = []
   static var scrolled: (String) -> Void = { _ in }
   static var layoutChanged: () -> Void = {}
-  private static var sidebarToggles: [String: Bool] = [:]
+  private nonisolated static let sidebarToggles = Mutex<[String: Bool]>([:])
 
   private static func entry(_ id: String) -> Window {
     if let value = windows[id] { return value }
@@ -244,25 +244,25 @@ enum AutoHideHost {
   }
 
   private static func refreshSidebarToggles() {
-    guard let state = store?.state else {
-      if !sidebarToggles.isEmpty {
-        sidebarToggles = [:]
-        layoutChanged()
-      }
-      return
+    let next: [String: Bool] = store.map { store in
+      let state = store.state
+      let show = state.settings["showSidebarButton"]?.bool != false
+      let defaultLayout = state.settings.string("tabLayout") ?? "sidebar"
+      return Dictionary(uniqueKeysWithValues: state.windows.values.map {
+        ($0.id, show && ($0.tabLayout ?? defaultLayout) == "sidebar")
+      })
+    } ?? [:]
+    let changed = sidebarToggles.withLock {
+      guard $0 != next else { return false }
+      $0 = next
+      return true
     }
-    let show = state.settings["showSidebarButton"]?.bool != false
-    let defaultLayout = state.settings.string("tabLayout") ?? "sidebar"
-    let next = Dictionary(uniqueKeysWithValues: state.windows.values.map {
-      ($0.id, show && ($0.tabLayout ?? defaultLayout) == "sidebar")
-    })
-    if next != sidebarToggles {
-      sidebarToggles = next
-      layoutChanged()
-    }
+    if changed { layoutChanged() }
   }
 
-  static func sidebarToggleVisible(_ windowId: String) -> Bool { sidebarToggles[windowId] ?? true }
+  nonisolated static func sidebarToggleVisible(_ windowId: String) -> Bool {
+    sidebarToggles.withLock { $0[windowId] ?? true }
+  }
 
   static func mount(_ view: LegacyToolbarGeometryView, windowId: String, tabId: String) {
     let value = entry(windowId)

@@ -187,6 +187,14 @@ final class ToolbarButtonView: NSView {
     }
   }
 
+  func cancelPress() {
+    longPressTimer?.invalidate()
+    longPressTimer = nil
+    guard pressed else { return }
+    pressed = false
+    apply()
+  }
+
   override func mouseUp(with event: NSEvent) {
     longPressTimer?.invalidate()
     longPressTimer = nil

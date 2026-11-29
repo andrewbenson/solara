@@ -27,6 +27,31 @@ struct ToolbarViewTests {
     #expect(toolbar.extensionAnchor("a", fallback: false) == exact)
   }
 
+  @Test func switchingTabsReusesNavigationButtonsAndInvalidatesOldActions() throws {
+    let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 300, height: 42))
+    var state = ToolbarWebKitPillTests.state(extensions:
+      #"{"id":"back","icon":"chevron.left"},{"id":"ext:a","icon":"puzzlepiece","anchor":"a"}"#)
+    state.left = Array((state.extensions ?? []).prefix(1))
+    state.extensions = Array((state.extensions ?? []).dropFirst())
+    var targets: [String] = []
+    toolbar.onClick = { [weak toolbar] _ in targets.append(toolbar?.state?.tabId ?? "") }
+    toolbar.update(state)
+    let buttons = { toolbar.subviews.flatMap(\.subviews).compactMap { $0 as? ToolbarButtonView } }
+    let back = try #require(buttons().first { $0.state.id == "back" })
+    let oldBackClick = back.onClick
+    let oldExtension = try #require(buttons().first { $0.state.id == "ext:a" })
+
+    state.tabId = "replacement"
+    toolbar.update(state)
+
+    #expect(buttons().first { $0.state.id == "back" } === back)
+    #expect(oldExtension.superview == nil)
+    oldBackClick(ToolbarClick(id: "back", kind: .press))
+    oldExtension.onClick(ToolbarClick(id: "ext:a", kind: .menu))
+    back.onClick(ToolbarClick(id: "back", kind: .press))
+    #expect(targets == ["replacement"])
+  }
+
   @Test func reboundButtonsActOnTheNewTabAndRetiredButtonsDoNothing() throws {
     let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 300, height: 42))
     var state = ToolbarWebKitPillTests.state(extensions: #"{"id":"ext:a","icon":"puzzlepiece","anchor":"a"}"#)

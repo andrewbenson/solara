@@ -334,7 +334,6 @@ final class NativeToolbarHostView: ExpoView {
       toolbar.clearPresentation()
       return
     }
-    if toolbar.state?.tabId != state.tabId { toolbar.clearPresentation() }
     toolbar.update(state)
     toolbar.isHidden = false
     syncToolbarShell()

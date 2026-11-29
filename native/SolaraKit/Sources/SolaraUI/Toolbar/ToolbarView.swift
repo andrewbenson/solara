@@ -110,19 +110,28 @@ public final class ToolbarView: NSView {
     if let anchor = ToolbarInfoPopover.current?.anchorView, anchor.isDescendant(of: self) { ToolbarInfoPopover.close() }
   }
 
-  private func resetPresentation() {
+  private func resetPresentation(reusingNavigationButtons: Bool = false) {
     state = nil
     reportedAnchors = nil
     reportedLayoutAnchors = [:]
     extensionAnchorRects = [:]
     reportedFullScreenOffset = 0
-    for button in left + right + extensions {
+    let retired = reusingNavigationButtons ? extensions : left + right + extensions
+    for button in retired {
+      button.cancelPress()
       button.onClick = { _ in }
       button.removeFromSuperview()
     }
-    left = []
-    right = []
     extensions = []
+    if reusingNavigationButtons {
+      for button in left + right {
+        button.cancelPress()
+        bindButton(button)
+      }
+    } else {
+      left = []
+      right = []
+    }
     updatePill.isHidden = true
     replaceURLField()
     stripes.show(nil)
@@ -132,7 +141,11 @@ public final class ToolbarView: NSView {
     shownProgress = nil
     autoHideBackdrop = false
     setAutoHide(opacity: 1, scale: 1, lift: 0, interactive: true)
-    isHidden = true
+    if reusingNavigationButtons {
+      if !isHiddenOrHasHiddenAncestor { onHiddenOrDetached() }
+    } else {
+      isHidden = true
+    }
     needsLayout = true
   }
 
@@ -187,14 +200,19 @@ public final class ToolbarView: NSView {
   }
 
   public func clearPresentation() {
+    retirePresentation(reusingNavigationButtons: false)
+  }
+
+  private func retirePresentation(reusingNavigationButtons: Bool) {
     guard state != nil else { return }
     state = nil
     url.retireEditing()
     invalidateBinding()
-    resetPresentation()
+    resetPresentation(reusingNavigationButtons: reusingNavigationButtons)
   }
 
   public func update(_ next: ToolbarState) {
+    if let state, state.tabId != next.tabId { retirePresentation(reusingNavigationButtons: true) }
     let previous = state
     state = next
     left = sync(left, next.left, next.palette)
@@ -232,24 +250,32 @@ public final class ToolbarView: NSView {
         out.append(views[i])
       } else {
         let made = ToolbarButtonView(state: spec, palette: palette)
-        let generation = bindingGeneration
-        made.onClick = { [weak self, weak made] click in
-          guard let self, self.bindingGeneration == generation else { return }
-          if click.kind == .press, let made, let info = made.state.info {
-            ToolbarInfoPopover.show(info, relativeTo: made) { [weak self] in
-              guard let self, self.bindingGeneration == generation else { return }
-              self.onClick(ToolbarClick(id: info.actionId, kind: .press))
-            }
-            return
-          }
-          self.onClick(click)
-        }
+        bindButton(made)
         content.addSubview(made)
         out.append(made)
       }
     }
-    for v in views where !out.contains(where: { $0 === v }) { v.removeFromSuperview() }
+    for button in views where !out.contains(where: { $0 === button }) {
+      button.cancelPress()
+      button.onClick = { _ in }
+      button.removeFromSuperview()
+    }
     return out
+  }
+
+  private func bindButton(_ button: ToolbarButtonView) {
+    let generation = bindingGeneration
+    button.onClick = { [weak self, weak button] click in
+      guard let self, self.bindingGeneration == generation else { return }
+      if click.kind == .press, let button, let info = button.state.info {
+        ToolbarInfoPopover.show(info, relativeTo: button) { [weak self] in
+          guard let self, self.bindingGeneration == generation else { return }
+          self.onClick(ToolbarClick(id: info.actionId, kind: .press))
+        }
+        return
+      }
+      self.onClick(click)
+    }
   }
 
   private func applySurface(animated: Bool) {

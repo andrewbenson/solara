@@ -7,17 +7,34 @@ import { create } from "zustand";
 import { switchOn } from "../../lib/killSwitches";
 import { LIGHTS_CENTER, TOP_STRIP_LIGHTS_CENTER } from "./dockMotion";
 import { layout } from "../../lib/theme";
-import { useBrowser, type BrowserState } from "../../store/browser";
+import { batchStoreUpdates, useBrowser, type BrowserState } from "../../store/browser";
 import { useWindowId } from "../../store/hooks";
+import { activeTabId } from "../../store/model";
 import { shallowEqual } from "../../store/tabWatch";
-import { nativeOwnsWorkspace } from "../../store/nativeStore";
+import { nativeOwnsWorkspace, nativeStoreRev } from "../../store/nativeStore";
 import { sidebarUsesIconRail, sidebarWidthOf } from "../../store/sidebarRail";
 
 type PreferenceReceipt = WindowLayoutPreferences | { generation: number; ended: true };
 const useNativePreferences = create<Record<string, PreferenceReceipt>>()(() => ({}));
 
 export function applyWindowLayoutPreferences(windowId: string, json: string) {
-  const next = JSON.parse(json) as WindowLayoutPreferences;
+  acceptWindowLayoutPreferences(windowId, JSON.parse(json) as WindowLayoutPreferences);
+}
+
+export function adoptSelectedWindowPreferences(state: BrowserState, previous: BrowserState) {
+  if (!nativeOwnsWorkspace() || state.windows === previous.windows) return;
+  const revision = nativeStoreRev();
+  for (const [windowId, window] of Object.entries(state.windows)) {
+    const before = previous.windows[windowId];
+    if (!before || before === window) continue;
+    const selected = activeTabId(state, windowId) ?? null;
+    if (selected === (activeTabId(previous, windowId) ?? null)) continue;
+    const value = windowLayoutPreferences(windowId);
+    if (value?.revision === revision && value.activeTabId === selected) acceptWindowLayoutPreferences(windowId, value);
+  }
+}
+
+function acceptWindowLayoutPreferences(windowId: string, next: WindowLayoutPreferences) {
   const previous = useNativePreferences.getState()[windowId];
   if (!previous || next.generation > previous.generation || next.generation === previous.generation && !("ended" in previous) && next.revision > previous.revision) {
     if (previous && !("ended" in previous) && previous.generation === next.generation) {
@@ -25,7 +42,7 @@ export function applyWindowLayoutPreferences(windowId: string, json: string) {
       if (previous.split && next.split && JSON.stringify(previous.split) === JSON.stringify(next.split)) next.split = previous.split;
       if (samePageMounts(previous.pageMounts, next.pageMounts)) next.pageMounts = previous.pageMounts;
     }
-    useNativePreferences.setState({ [windowId]: next });
+    batchStoreUpdates(() => useNativePreferences.setState({ [windowId]: next }));
   }
 }
 
@@ -46,11 +63,9 @@ function samePageMounts(before: WindowPageMounts | null, after: WindowPageMounts
 
 export function endWindowLayoutPreferences(windowId: string, generation: number) {
   const previous = useNativePreferences.getState()[windowId];
-  if (!previous || previous.generation <= generation) useNativePreferences.setState({ [windowId]: { generation, ended: true } });
-}
-
-export function useTabLayout(): "sidebar" | "top" {
-  return useWindowLayoutPreferences().topTabs ? "top" : "sidebar";
+  if (!previous || previous.generation <= generation) {
+    batchStoreUpdates(() => useNativePreferences.setState({ [windowId]: { generation, ended: true } }));
+  }
 }
 
 const noWindowPreferenceSubscription = () => () => {};
@@ -62,7 +77,7 @@ export function useWindowLayoutPreferences() {
     sidebarOpen: value.sidebarOpen,
     sidebarWidth: value.sidebarWidth,
     savedSidebarWidth: value.savedSidebarWidth,
-    addressBar: value.addressBar && (value.sidebarOpen || switchOn("sidebarSlide")),
+    addressBar: nativeAddressBarInSidebar(value),
   }));
   const fallback = useWindowReplicaFallback((s) => ({
     topTabs: (s.windows[windowId]?.tabLayout ?? s.settings.tabLayout) === "top",
@@ -105,7 +120,14 @@ export function addressBarInSidebar(s: BrowserState, windowId: string): boolean 
 }
 
 export function useAddressBarInSidebar(): boolean {
-  return useWindowLayoutPreferences().addressBar;
+  const windowId = useWindowId();
+  const native = useNativeWindowPreferences(windowId, (value) => value ? nativeAddressBarInSidebar(value) : undefined);
+  const fallback = useWindowReplicaFallback((s) => addressBarInSidebar(s, windowId));
+  return native ?? fallback ?? false;
+}
+
+export function nativeAddressBarInSidebar(value: WindowLayoutPreferences): boolean {
+  return value.addressBar && (value.sidebarOpen || switchOn("sidebarSlide"));
 }
 
 export function openingLightsCenter(s: BrowserState, windowId: string): [number, number] | null {

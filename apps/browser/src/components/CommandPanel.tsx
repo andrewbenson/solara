@@ -58,7 +58,7 @@ export const CommandPanel = memo(function CommandPanel({ windowWidth }: { window
       {nativeOmniboxAvailable() && anchor && (anchor.sidebar ? sidebarAddressBarAvailable() : !!panel.url) ? (
         <NativePanelHost windowWidth={windowWidth} panel={panel} anchor={anchor} />
       ) : null}
-      <CommandPanelBody windowId={windowId} windowWidth={windowWidth} panel={panel} />
+      {open && <CommandPanelBody windowId={windowId} windowWidth={windowWidth} panel={panel} />}
     </>
   );
 });
@@ -111,10 +111,9 @@ const CommandPanelBody = memo(function CommandPanelBody({ windowId, windowWidth,
   const theme = useTheme();
   const { tabId: activeId, newTabKind, centred } = panel;
   const hasField = !!panel.url;
-  const insecure = usePage(panel.open ? activeId : undefined, (p) => !!insecureLevel(p));
-  const anchor = useUrlAnchors((s) => (panel.open ? s[windowId] : undefined));
-  const card = useCardAnchors((s) => (panel.open && (newTabKind !== null || centred) ? s[windowId] : undefined));
-  if (!panel.open) return null;
+  const insecure = usePage(activeId, (p) => !!insecureLevel(p));
+  const anchor = useUrlAnchors((s) => s[windowId]);
+  const card = useCardAnchors((s) => (newTabKind !== null || centred ? s[windowId] : undefined));
   if (newTabKind !== null) return card ? <CentredBar windowId={windowId} tabId={activeId} kind={newTabKind} card={card} /> : null;
 
   const onCancel = () => dismissNativePanel(windowId, activeId);

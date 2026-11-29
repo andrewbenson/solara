@@ -71,8 +71,7 @@ async function fixture() {
     "../store/small": { isSmallWindow: () => false },
     "./layout/pageState": { useFullscreenTab: () => useStore((s) => s.fullscreen), usePages: (select) => useStore(select), patchPage() {} },
     "./layout/windowLayout": {
-      useTabLayout: () => "sidebar",
-      useAddressBarInSidebar: () => false,
+      nativeAddressBarInSidebar: () => false,
       useWindowReplicaFallback: () => null,
       useNativeWindowPreferences: (_, select) => useStore((s) => select({
         activeTabId: s.focused,
@@ -135,7 +134,9 @@ test("focus and layout parent renders do not redraw unchanged native page guests
     const guests = ["NewTabPage"];
     const before = Object.fromEntries(guests.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
+    const overlaysBefore = f.renders.StatusBubble;
     await f.update({ focused: "b" });
+    assert.equal(f.renders.StatusBubble, overlaysBefore);
     await f.render();
     assert.deepEqual(Object.fromEntries(guests.map((name) => [name, f.renders[name]])), before);
     await f.update({ fullscreen: "a" });

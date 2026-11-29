@@ -4,6 +4,7 @@ import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraUI
+import Synchronization
 
 @MainActor
 enum NativeEngineCommands {
@@ -109,7 +110,14 @@ enum NativeEngineCommands {
   private static var requests: [String: UUID] = [:]
   private static var siteMoves = EngineOfferThrottle()
   private static var trackedSiteMoves: Set<String> = []
-  private static var backs: [String: Back] = [:] { didSet { backChanged?() } }
+  private nonisolated static let backCandidates = Mutex<Set<String>>([])
+  private static var backs: [String: Back] = [:] {
+    didSet {
+      let candidates = Set(backs.keys)
+      backCandidates.withLock { $0 = candidates }
+      backChanged?()
+    }
+  }
   #if DEBUG
   static var consent: Bool?
   static var confirmations = 0
@@ -157,11 +165,16 @@ enum NativeEngineCommands {
     try store.dispatch(Command("updateSettings", [.object(["websiteEngines": .object(rules)])]), origin: .native)
   }
 
+  nonisolated static func mayHaveBack(_ tabId: String) -> Bool {
+    backCandidates.withLock { $0.contains(tabId) }
+  }
+
   static func hasBack(_ tabId: String) -> Bool {
-    guard let store = NativeStoreHandle.store, let tab = store.state.tabs[tabId], let back = backs[tabId],
+    guard let back = backs[tabId] else { return false }
+    guard let store = NativeStoreHandle.store, let tab = store.state.tabs[tabId],
       NativeStoreHandle.ownsWorkspace, back.ownership == NativeStoreHandle.ownershipGeneration,
       tab.windowId == back.window, tab.profileId == back.profile, tab.navigation == back.navigation,
-      store.pageEngine(tabId, in: store.state) == back.destination else { if backs[tabId] != nil { backs[tabId] = nil }; return false }
+      store.pageEngine(tabId, in: store.state) == back.destination else { backs[tabId] = nil; return false }
     guard let identity = back.identity, let issuer = PageIssuer.shared else { return false }
     return issuer.store.sequence { issuer.binding(tabId: tabId).map { $0.identity == identity && issuer.isCurrent($0) } == true }
   }

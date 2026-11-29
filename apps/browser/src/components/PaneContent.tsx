@@ -15,7 +15,7 @@ import { patchPage, useFullscreenTab, usePages } from "./layout/pageState";
 import { SadTab, StatusBubble } from "./layout/PaneOverlays";
 import { useNativePanePromptsPane } from "./layout/nativePaneOverlays";
 import { markPaneRootDrawn, usePaneStatusStyle, usePopoversOverCard } from "./layout/paneFeed";
-import { useAddressBarInSidebar, useNativeWindowPreferences, useTabLayout, useWindowReplicaFallback } from "./layout/windowLayout";
+import { addressBarInSidebar, nativeAddressBarInSidebar, useNativeWindowPreferences, useWindowReplicaFallback } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
 import { AutofillPrompt, PasswordPrompt } from "./site/Prompts";
 import { SiteControls } from "./site/SitePanelHost";
@@ -92,24 +92,38 @@ export function PageOverlays({
 
 export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: { windowId: string; tabId: string; shown: boolean; nativeFallback?: boolean }) {
   const width = useRef(0);
-  const native = useNativeWindowPreferences(windowId, (value) => value?.pageMounts && ({
-    split: value.split?.tabIds.includes(tabId) ? value.split : undefined,
-    focused: value.activeTabId === tabId,
-    small: value.pageMounts.small,
-    showSidebarButton: value.pageMounts.showSidebarButton,
-    peekShown: value.peekTabId != null,
-  }));
-  const replica = useWindowReplicaFallback((state) => ({
-    split: splitOf(state, tabId),
-    focused: activeTabId(state, windowId) === tabId,
-    small: isSmallWindow(state.windows[windowId]),
-    showSidebarButton: state.settings.showSidebarButton !== false,
-    peekShown: !!state.peeks[windowId]?.tabId,
-  }));
-  const { split, focused, small, showSidebarButton, peekShown } = native ?? replica ?? {};
+  const native = useNativeWindowPreferences(windowId, (value) => {
+    if (!shown || !value) return null;
+    const mounts = value.pageMounts;
+    const split = mounts && value.split?.tabIds.includes(tabId) ? value.split : undefined;
+    return {
+      hasMounts: !!mounts,
+      split,
+      focused: !!split && value.activeTabId === tabId,
+      small: mounts?.small,
+      showSidebarButton: mounts?.showSidebarButton,
+      peekShown: value.peekTabId != null,
+      topTabs: value.topTabs,
+      addressBar: nativeAddressBarInSidebar(value),
+    };
+  });
+  const replica = useWindowReplicaFallback((state) => {
+    if (!shown) return null;
+    const split = splitOf(state, tabId);
+    return {
+      split,
+      focused: !!split && activeTabId(state, windowId) === tabId,
+      small: isSmallWindow(state.windows[windowId]),
+      showSidebarButton: state.settings.showSidebarButton !== false,
+      peekShown: !!state.peeks[windowId]?.tabId,
+      topTabs: (state.windows[windowId]?.tabLayout ?? state.settings.tabLayout) === "top",
+      addressBar: addressBarInSidebar(state, windowId),
+    };
+  });
+  const { split, focused, small, showSidebarButton, peekShown } = (native?.hasMounts ? native : replica) ?? {};
   const fullscreenTab = useFullscreenTab(windowId);
-  const tabLayout = useTabLayout();
-  const addressInSidebar = useAddressBarInSidebar();
+  const topTabs = native?.topTabs ?? replica?.topTabs ?? false;
+  const addressInSidebar = native?.addressBar ?? replica?.addressBar ?? false;
   const [nativePrompts] = useState(() => panePromptsNativeIn(windowId));
   const [nativeLayout] = useState(() => windowNativeLayout(windowId));
   const statusStyle = usePaneStatusStyle(tabId);
@@ -131,7 +145,7 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
     return !!rect && rect.x === 0 && rect.y === 0;
   }, [split, fullscreen, tabId, nativeLayout]);
   const toolbar = !addressInSidebar && !small;
-  const sidebarButton = leading && tabLayout === "sidebar" && showSidebarButton !== false;
+  const sidebarButton = leading && !topTabs && showSidebarButton !== false;
   const geometry = useMemo(() => (!toolbar ? NO_TOOLBAR : toolbarGeometry({ sidebarButton })), [toolbar, sidebarButton]);
   return (
     <View pointerEvents="box-none" style={{ flex: 1 }} onLayout={(e) => {

@@ -25,9 +25,11 @@ import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
 import { startNotifications } from "./lib/notifications";
 import { startNativeSettings } from "./components/settings/nativeSettings";
+import { adoptSelectedWindowPreferences } from "./components/layout/windowLayout";
 
 probeStore("browser", useBrowser);
 setStoreBatching(unstable_batchedUpdates);
+useBrowser.subscribe(adoptSelectedWindowPreferences);
 installAfterFirstWindowScheduler(scheduleAfterChrome);
 if (perfProbeEnabled) afterFirstWindow(() => {
   void launchChromeCommittedAt().then((at) => {

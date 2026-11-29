@@ -103,6 +103,7 @@ public class SettingsModule: Module {
     }.runOnQueue(.main)
 
     Function("engineBackAvailable") { (tabId: String) -> Bool in
+      guard NativeEngineCommands.mayHaveBack(tabId) else { return false }
       if Thread.isMainThread { return MainActor.assumeIsolated { NativeEngineCommands.hasBack(tabId) } }
       return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeEngineCommands.hasBack(tabId) } }
     }

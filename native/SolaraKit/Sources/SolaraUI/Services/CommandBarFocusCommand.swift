@@ -43,6 +43,14 @@ public struct CommandBarFocusReceipt: Sendable {
 }
 
 public enum CommandBarFocusCommand {
+  public static func emptyCardPanel(windowId: String, state: BrowserState, shown: inout Set<String>) -> Command? {
+    guard state.settings.string("newTabOpens") == "commandBar", state.windows[windowId]?.isSmall == false,
+      state.peeks[windowId] == nil,
+      let plan = plan(windowId: windowId, state: state, closing: []), plan.destination == .newTab,
+      shown.insert(plan.tabId).inserted, state.windowUi[windowId]?.panelOpen != true else { return nil }
+    return plan.commands.first
+  }
+
   public static func plan(windowId: String?, state s: BrowserState, closing: Set<String>) -> CommandBarFocusPlan? {
     let route = CommandRoute.resolve("focusCommandBar", windowId: windowId, state: s, closing: closing)
     guard let id = route.windowId, !closing.contains(id), let w = s.windows[id],

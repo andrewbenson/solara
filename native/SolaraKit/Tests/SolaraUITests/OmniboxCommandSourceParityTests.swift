@@ -79,3 +79,46 @@ func capturedCommandShortcuts(_ fixture: JSONValue) -> CommandShortcutSnapshot {
   } ?? []
   return CommandShortcutSnapshot(resolvedHints: Dictionary(uniqueKeysWithValues: hints))
 }
+
+extension OmniboxCommandSourceParityTests {
+  @Test @MainActor func workspaceFeedPublishesAndReplacesNativeCommandRows() throws {
+    let input = try #require(fixture()["cases"]?.array?.first { $0["bookmarked"] == .bool(true) && $0["output"]?["actions"]?.array?.contains(where: { $0["id"] == "bookmarkPage" }) == true })
+    let windowId = try #require(input["windowId"]?.string)
+    let store = Store(state: try state(input["input"]!), checksInvariants: false)
+    let sources = NewTabSources()
+    var bookmarked = true
+    var shortcuts = capturedCommandShortcuts(input)
+    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { true }, resolve: { store },
+      bookmarked: { _, _ in bookmarked }, commandShortcuts: { shortcuts })
+    feed.reconcile()
+    #expect(json(sources.actions(windowId)?.actions ?? []) == input["output"]?["actions"])
+    let revision = sources.revision
+    feed.refreshCommandRows()
+    #expect(sources.revision == revision)
+    bookmarked = false
+    shortcuts = CommandShortcutSnapshot(resolvedHints: [JSKey("newTab"): "⌃T"])
+    feed.refreshCommandRows()
+    #expect(sources.actions(windowId)?.actions.first { $0.id == "bookmarkPage" }?.title == "Bookmark This Page")
+    #expect(sources.actions(windowId)?.actions.first { $0.id == "newTab" }?.hint == "⌃T")
+    feed.stop()
+    #expect(sources.actions(windowId) == nil)
+  }
+}
+
+extension OmniboxCommandSourceParityTests {
+  @Test func organizationPlansRevalidateSplitAndProfileState() throws {
+    let cases = try #require(fixture()["cases"]?.array)
+    let split = try #require(cases.first { $0["output"]?["actions"]?.array?.contains(where: { $0["id"] == "split:flip" }) == true })
+    let state = try state(split["input"]!)
+    let window = try #require(split["windowId"]?.string)
+    let tab = try #require(state.activeTabId(window))
+    let splitID = try #require(Splits.splitOf(state, tab)?.id)
+    #expect(OmniboxCommandSources.organizationCommand("split:flip", state: state, windowId: window) == Command("flipSplit", [.string(splitID)]))
+    #expect(OmniboxCommandSources.organizationCommand("split:remove", state: state, windowId: window) == Command("removeTabFromSplit", [.string(tab)]))
+    var changed = state
+    changed.splits[splitID] = nil
+    #expect(OmniboxCommandSources.organizationCommand("split:flip", state: changed, windowId: window) == nil)
+    changed.windows[window]?.incognito = true
+    #expect(OmniboxCommandSources.organizationCommand("moveTabToProfile:work", state: changed, windowId: window) == nil)
+  }
+}

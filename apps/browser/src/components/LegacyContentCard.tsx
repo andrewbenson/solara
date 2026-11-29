@@ -42,7 +42,6 @@ import { holderOf } from "../store/pinShare";
 import { setCardAnchor, setUrlAnchor, useCardAnchors, useNativePopoverAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths, useWindowReplicaFallback } from "./layout/windowLayout";
 import { acceptPageReport, currentPageContext, followNavigation, newPageSession, pageEventHandlers, releasePageSession } from "./pageEvents";
 import { NewTabPage } from "./NewTabPage";
-import { EmptyCard } from "./EmptyCard";
 import { SmallWindowCard } from "./SmallWindowCard";
 import { NativeDisplayShareBand } from "./media/NativeDisplayShareBand";
 import { Toolbar, ToolbarBackdrop, urlFieldRight } from "./Toolbar";
@@ -463,7 +462,7 @@ const TabPane = memo(function TabPane({
           <View pointerEvents={pooled ? "box-none" : "auto"} style={{ flex: 1 }}>
             {pooled && tabPool && <PooledPageProps pool={tabPool} tabId={tabId} />}
             {!pooled && (mounted || prewarmed) && <TabWebView tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} />}
-            {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
+            {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? null : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
             {visible && <NativePage internalTabId={tabId} style={StyleSheet.absoluteFill} />}
             {visible && overlays && (
               <PageOverlays

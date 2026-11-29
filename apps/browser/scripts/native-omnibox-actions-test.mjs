@@ -323,6 +323,34 @@ try {
     await native("Downloads overlay presented", (_, window) => window?.overlays?.some((overlay) => overlay.kind === "downloads"));
     await clean(base);
   });
+  if (!baseline) {
+    await check("Command Bar profile rows follow a rename and switch the window", async () => {
+      const profile = await run('return ac.store.getState().createProfile({name:"Command Fixture"});');
+      await open("panel");
+      const command = `switchProfile:${profile}`;
+      await type("Switch to Command Fixture", (value) => value.items.some((row) => row.kind === "action" && row.id === command && row.title === "Switch to Command Fixture"));
+      await run(`ac.store.getState().updateProfile(${JSON.stringify(profile)}, {name:"Renamed Fixture"}); return true;`);
+      await commandRow("Switch to Renamed Fixture", command);
+      const current = () => run('return ac.store.getState().windows.w1.profileId;');
+      await until("profile command switched the source window", current, (id) => id === profile);
+      await run('ac.store.getState().switchProfile("w1", "default"); return true;');
+      await until("source profile restored", current, (id) => id === "default");
+      await clean(base);
+    });
+    await check("Command Bar flips and exits a split through native organization commands", async () => {
+      const split = await run('return ac.store.getState().createSplit(["a","b"]);');
+      const panes = () => run(`return ac.store.getState().splits[${JSON.stringify(split)}]?.tabIds ?? null;`);
+      const initial = await panes();
+      assert.deepEqual(initial, ["a", "b"]);
+      await open("panel");
+      await commandRow("Flip Split View", "split:flip");
+      await until("split flipped in place", panes, (ids) => ids?.join() === "b,a");
+      await open("panel");
+      await commandRow("Exit Split View", "split:exit");
+      await until("split separated", panes, (ids) => ids === null);
+      await clean(base);
+    });
+  }
   await check("New Tab Command Bar Return navigates its into target in place", async () => {
     const id = await run(`const s = ac.store.getState(); s.closePanel("w1"); s.updateSettings({newTabOpens:"commandBar"});
       const id = s.newTab("w1",{newTabCommand:true}); s.openPanel("w1","",{kind:"into",tabId:id}); return id;`);

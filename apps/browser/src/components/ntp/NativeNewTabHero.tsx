@@ -1,12 +1,9 @@
 import { NativeNewTab, type NativeNewTabHandle } from "@solara/settings";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import { heroBarFocus } from "../../lib/focusClaims";
 import type { Theme } from "../../lib/theme";
-import { journeyNavigate } from "../../lib/perfMarks";
-import { registerHeroBar } from "../omnibox/barState";
-import { openFromBar, useNativeBar, useThemeTokens } from "../omnibox/nativeBar";
-import type { Disposition } from "../omnibox/open";
+import { useNativeBar, useThemeTokens } from "../omnibox/nativeBar";
 
 export type HeroLayout = { height: number; headingHeight: number };
 
@@ -32,20 +29,7 @@ export function NativeNewTabHero({
   const ref = useRef<NativeNewTabHandle>(null);
   const [profileId, setProfileId] = useState("");
   const themeProps = useThemeTokens(theme);
-  const go = (url: string, disposition: Disposition = "current") => {
-    if (!url) return;
-    if (disposition === "current") journeyNavigate(tabId);
-    openFromBar(url, tabId, disposition);
-  };
-  const { props, claim } = useNativeBar({ ref, windowId, tabId, profileId, driverId: `${windowId}:hero`, focusTag: heroBarFocus(tabId), go });
-
-  useEffect(() => {
-    const focus = () => {
-      void ref.current?.focus();
-      claim();
-    };
-    return registerHeroBar(windowId, tabId, focus);
-  }, [windowId, tabId]);
+  const props = useNativeBar({ ref, windowId, tabId, profileId, driverId: `${windowId}:hero`, focusTag: heroBarFocus(tabId) });
 
   return (
     <NativeNewTab

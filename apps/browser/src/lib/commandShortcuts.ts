@@ -20,7 +20,6 @@ export function startShortcutHints() {
   }, () => {});
 }
 
-export const watchShortcutHints = (listener: () => void) => useHints.subscribe(listener);
 export const menuBarRevision = () => useHints.getState().revision;
 export const shortcutHint = (id: string) => useHints.getState().hints.get(id);
 

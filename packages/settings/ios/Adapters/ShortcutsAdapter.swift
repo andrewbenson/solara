@@ -19,6 +19,7 @@ final class ShortcutsAdapter: ShortcutsServices {
     menuObserver = NotificationCenter.default.addObserver(forName: .init("SolaraMenuShortcutsChanged"), object: nil, queue: .main) { _ in
       guard MainActor.assumeIsolated({ captureHints() }) else { return }
       Task { @MainActor in
+        NativeOmniboxSources.shared.refreshCommandRows()
         NativeToolbarPresenter.refreshContributions()
         NativeSidebar.refreshShortcutHints()
         NativeTopStrip.refreshShortcutHints()

@@ -134,3 +134,22 @@ import Testing
     #expect(!p.isCurrent(state: s, closing: ["w"], gateLive: true))
   }
 }
+
+extension CommandBarFocusCommandTests {
+  @Test func newEmptyCardsPresentOnceWithoutReplacingOpenPanels() throws {
+    var state = fixture("")
+    var shown: Set<String> = []
+    state.settings["newTabOpens"] = "commandBar"
+    #expect(CommandBarFocusCommand.emptyCardPanel(windowId: "w", state: state, shown: &shown) ==
+      Command("openPanel", ["w", "", ["kind": "into", "tabId": "a"]]))
+    #expect(CommandBarFocusCommand.emptyCardPanel(windowId: "w", state: state, shown: &shown) == nil)
+    shown.removeAll()
+    state.windowUi["w"] = WindowUi(json: ["panel": ["open": true, "initialText": "typing"]])
+    #expect(CommandBarFocusCommand.emptyCardPanel(windowId: "w", state: state, shown: &shown) == nil)
+    state.windowUi["w"] = nil
+    #expect(CommandBarFocusCommand.emptyCardPanel(windowId: "w", state: state, shown: &shown) == nil)
+    shown.removeAll()
+    state.windows["w"]?.kind = "small"
+    #expect(CommandBarFocusCommand.emptyCardPanel(windowId: "w", state: state, shown: &shown) == nil)
+  }
+}

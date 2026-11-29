@@ -9,7 +9,7 @@ import SolaraUI
 final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
   static let events = [
     "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
-    "onLatency", "onBarLayout", "onDriverState", "onDone", "onCancel", "onSiteControls",
+    "onLatency", "onBarLayout", "onDriverState", "onDone", "onCancel",
   ]
 
   let onOpen = EventDispatcher()
@@ -27,7 +27,6 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
   let onDriverState = EventDispatcher()
   let onDone = EventDispatcher()
   let onCancel = EventDispatcher()
-  let onSiteControls = EventDispatcher()
 
   let bar = OmniboxBarView(frame: .zero)
   private lazy var actions = NativeOmniboxActions.controller(view: { [weak self] in self?.bar })
@@ -395,7 +394,12 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: self.windowId)
       if !preserved { self.onCancel(["nativeActions": false]) }
     }
-    e.siteControls = { [weak self] in self?.onSiteControls([:]) }
+    e.siteControls = { [weak self] in
+      guard let self, let model = self.bar.model, self.actions.ownsActions,
+        NativeStoreHandle.store?.state.activeTabId(model.windowId) == model.tabId else { return }
+      self.actions.dismiss(model)
+      _ = NativeSelectionTools.setPopover(model.tabId, value: "siteControls")
+    }
     e.changed = { [weak self] in
       guard let self, self.driven else { return }
       self.onDriverState(["json": self.driverStateJSON()])

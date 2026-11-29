@@ -11,12 +11,10 @@ import { dismissHover } from "./sidebar/hover";
 import { commandBarCentred, useCardAnchors, useUrlAnchors } from "./layout/windowLayout";
 import { barWidth } from "./NewTabPage";
 import { markPanelFrame } from "../lib/perfMarks";
-import { closeNewTabBar } from "./omnibox/newTabBar";
 import type { NewTabTarget } from "../store/types";
 import { breadcrumb } from "@solara/core";
-import { nativeOmniboxAvailable, nativeUrlPrefixWidth, showNativePanel, sidebarAddressBarAvailable } from "@solara/settings";
+import { dismissNativePanel, nativeOmniboxAvailable, nativeUrlPrefixWidth, showNativePanel, sidebarAddressBarAvailable } from "@solara/settings";
 import { NativeOmniboxBar } from "./omnibox/NativeOmniboxBar";
-import { closePanelToHeroBar, type BarDismissal } from "./omnibox/barState";
 import { insecureLevel, URL_FIELD, urlTextLeft } from "./Toolbar";
 import { peekTabId } from "../store/peek";
 import { useTabDeveloperMode } from "./site/developerMode";
@@ -128,9 +126,7 @@ function NativePanelHost({ windowId, windowWidth }: { windowId: string; windowWi
   const ready = !panel.open && !centred && !peeking && !developer;
   const geometry = nativePanelGeometry(anchor, insecure, windowWidth, text);
   const json = JSON.stringify({ open, ready, tabId, text, ...panelStyles.get(windowId), ...geometry });
-  const onCancel = () => useBrowser.getState().closePanel(windowId);
-  const onDone = (reason?: BarDismissal) => closePanelToHeroBar(windowId, tabId, reason);
-  return <NativeOmniboxBar variant={anchor.sidebar ? "sidebar" : "panel"} tabId={tabId} initialText={text} panel={json} idle={!open} onCancel={onCancel} onDone={onDone} />;
+  return <NativeOmniboxBar variant={anchor.sidebar ? "sidebar" : "panel"} tabId={tabId} initialText={text} panel={json} idle={!open} />;
 }
 
 function CommandPanelBody({ windowWidth }: { windowWidth: number }) {
@@ -149,15 +145,14 @@ function CommandPanelBody({ windowWidth }: { windowWidth: number }) {
   if (!panel.open || !activeId) return null;
   if (panel.newTab) return card ? <CentredBar windowId={windowId} tabId={activeId} target={panel.newTab} card={card} /> : null;
 
-  const onCancel = () => useBrowser.getState().closePanel(windowId);
-  const onDone = (reason?: BarDismissal) => closePanelToHeroBar(windowId, activeId, reason);
+  const onCancel = () => dismissNativePanel(windowId, activeId);
   const surface = (radius: number) => panelSurface(theme, radius);
 
   if (centred && card) {
     return (
       <Grow from={null} frame={centredFrame(card)} openHeight={PANEL_OPEN_HEIGHT} radius={PANEL_RADIUS} surface={surface(PANEL_RADIUS)}>
         <OutsidePressArea onOutsidePress={onCancel}>
-          <NativeOmniboxBar key={activeId} variant="panel" floating tabId={activeId} initialText={panel.initialText} onCancel={onCancel} onDone={onDone} />
+          <NativeOmniboxBar key={activeId} variant="panel" floating tabId={activeId} initialText={panel.initialText} />
         </OutsidePressArea>
       </Grow>
     );
@@ -170,7 +165,7 @@ function CommandPanelBody({ windowWidth }: { windowWidth: number }) {
     return (
       <Grow from={from} frame={{ left, top: anchor.top, width }} openHeight={anchor.sidebar.height} radius={DROPDOWN_RADIUS} surface={surface(DROPDOWN_RADIUS)}>
         <OutsidePressArea onOutsidePress={onCancel}>
-          <NativeOmniboxBar key={activeId} variant="sidebar" tabId={activeId} initialText={panel.initialText} onCancel={onCancel} onDone={onDone} />
+          <NativeOmniboxBar key={activeId} variant="sidebar" tabId={activeId} initialText={panel.initialText} />
         </OutsidePressArea>
       </Grow>
     );
@@ -182,7 +177,7 @@ function CommandPanelBody({ windowWidth }: { windowWidth: number }) {
   return (
     <Grow from={from} frame={{ left, top, width }} openHeight={PANEL_OPEN_HEIGHT} radius={PANEL_RADIUS} surface={surface(PANEL_RADIUS)}>
       <OutsidePressArea onOutsidePress={onCancel}>
-        <NativeOmniboxBar key={activeId} variant="panel" tabId={activeId} initialText={panel.initialText} onCancel={onCancel} onDone={onDone} />
+        <NativeOmniboxBar key={activeId} variant="panel" tabId={activeId} initialText={panel.initialText} />
       </OutsidePressArea>
     </Grow>
   );
@@ -217,8 +212,7 @@ function centredFrame(card: Box) {
 
 function CentredBar({ windowId, tabId, target, card }: { windowId: string; tabId: string; target: NewTabTarget; card: Box }) {
   const theme = useTheme();
-  const onCancel = () => useBrowser.getState().closePanel(windowId);
-  const onDone = () => closeNewTabBar(windowId);
+  const onCancel = () => dismissNativePanel(windowId, tabId);
   return (
     <Grow
       from={null}
@@ -228,7 +222,7 @@ function CentredBar({ windowId, tabId, target, card }: { windowId: string; tabId
       surface={panelSurface(theme, PANEL_RADIUS)}
     >
       <OutsidePressArea onOutsidePress={onCancel}>
-        <NativeOmniboxBar key={`newTab:${target.kind}`} variant="panel" floating tabId={tabId} opensTab={target} onCancel={onCancel} onDone={onDone} />
+        <NativeOmniboxBar key={`newTab:${target.kind}`} variant="panel" floating tabId={tabId} opensTab />
       </OutsidePressArea>
     </Grow>
   );

@@ -228,6 +228,7 @@ public final class NewTabSources {
 
   public func resetWorkspace() {
     _ = replaceIdleTabs(OmniboxIdleTabSources(tabs: [], peeks: [:], shared: false))
+    actions.removeAll()
     workspaceProfileIds = []
     for profileId in Array(profiles.keys) {
       let icons = profiles[profileId]?.bookmarkIconsByEngine ?? [:]
@@ -345,8 +346,16 @@ public final class NewTabSources {
     revision += 1
   }
 
-  public func setActions(_ list: [CommandAction], windowId: String) {
+  func setActions(_ list: [CommandAction], windowId: String) {
+    guard actions[windowId]?.actions != list else { return }
     actions[windowId] = ActionIndex(list)
+    revision += 1
+  }
+
+  func removeCommandRows(except windows: Set<String>) {
+    let removed = Set(actions.keys).subtracting(windows)
+    guard !removed.isEmpty else { return }
+    for window in removed { actions.removeValue(forKey: window) }
     revision += 1
   }
 

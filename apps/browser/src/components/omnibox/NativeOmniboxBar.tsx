@@ -5,20 +5,13 @@ import { commandBarFocus } from "../../lib/focusClaims";
 import { useTheme } from "../../lib/theme";
 import { useBrowser } from "../../store/browser";
 import { useWindowId, useWindowProfileId } from "../../store/hooks";
-import type { NewTabTarget } from "../../store/types";
-import { setPopover } from "../layout/pageState";
-import type { BarDismissal } from "./barState";
-import { openFromBar, useNativeBar, useThemeTokens } from "./nativeBar";
-import { openFromNewTabBar } from "./newTabBar";
-import type { Disposition } from "./open";
-import { runOmniboxFallback } from "./nativeActions";
+import { useNativeBar, useThemeTokens } from "./nativeBar";
+import { recordOmniboxFallback } from "./nativeActions";
 
 export function NativeOmniboxBar({
   variant,
   tabId,
   initialText = "",
-  onCancel,
-  onDone = onCancel,
   opensTab,
   floating = false,
   panel,
@@ -30,9 +23,7 @@ export function NativeOmniboxBar({
   floating?: boolean;
   tabId: string;
   initialText?: string;
-  opensTab?: NewTabTarget;
-  onCancel?(): void;
-  onDone?(reason?: BarDismissal): void;
+  opensTab?: boolean;
 }) {
   const theme = useTheme();
   const windowId = useWindowId();
@@ -43,12 +34,11 @@ export function NativeOmniboxBar({
   const ref = useRef<NativeOmniboxHandle>(null);
   const [height, setHeight] = useState<number | null>(null);
 
-  const go = (url: string, disposition: Disposition = "current") => {
-    if (!url) return;
-    if (opensTab && (disposition === "current" || disposition === "newTab")) return openFromNewTabBar(windowId, opensTab, url);
-    openFromBar(url, tabId, disposition);
-  };
-  const { props } = useNativeBar({ ref, windowId, tabId, profileId, driverId: idle ? "" : `${windowId}:${variant}`, focusTag: commandBarFocus, go });
+  const props = useNativeBar({ ref, windowId, tabId, profileId, driverId: idle ? "" : `${windowId}:${variant}`, focusTag: commandBarFocus });
+  const fallbackProbes = __DEV__ ? {
+    onDone: (e: { nativeEvent: { nativeActions?: boolean } }) => recordOmniboxFallback("done", e.nativeEvent),
+    onCancel: (e: { nativeEvent: { nativeActions?: boolean } }) => recordOmniboxFallback("cancel", e.nativeEvent),
+  } : {};
 
   return (
     <View style={panel === undefined ? { height: height ?? undefined } : StyleSheet.absoluteFill} pointerEvents={panel === undefined ? "auto" : "box-none"}>
@@ -68,12 +58,7 @@ export function NativeOmniboxBar({
         dark={!!theme.dark}
         theme={themeProps}
         {...props}
-        onDone={(e) => runOmniboxFallback("done", e.nativeEvent, () => onDone?.(e.nativeEvent.reason ?? undefined))}
-        onCancel={(e) => runOmniboxFallback("cancel", e.nativeEvent, () => onCancel?.())}
-        onSiteControls={(e) => runOmniboxFallback("siteControls", e.nativeEvent, () => {
-          onCancel?.();
-          setPopover(tabId, "siteControls");
-        })}
+        {...fallbackProbes}
         onBarLayout={(e) => setHeight(e.nativeEvent.height)}
       />
     </View>

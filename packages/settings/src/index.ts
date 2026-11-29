@@ -51,7 +51,6 @@ type NativeSettingsModule = {
   libraryCommand?(kind: string, engineProfile: string, payload: Record<string, unknown>): Promise<unknown>;
   faviconURI?(page: string, source: string | null, profileId: string, dark: boolean): Promise<string | null>;
   cachedFaviconURIs?(tabIds: string[]): Record<string, string>;
-  isBookmarked?(url: string, windowId: string): boolean;
   reply(id: number, resultJSON: string | null, error: string | null): Promise<void>;
   publish(topic: string, json: string): Promise<void>;
   addListener(event: "onEngineBackChanged", listener: () => void): EventSubscription;
@@ -166,7 +165,6 @@ export const nativeCachedFaviconURIs = (tabIds: string[]) => native?.cachedFavic
 export const onNativeFaviconInvalidated = (listener: () => void) =>
   native?.addListener("onFaviconInvalidated", listener);
 
-export const nativeIsBookmarked = (url: string, windowId: string) => native?.isBookmarked?.(url, windowId);
 
 const unavailableBookmarks = (reason: string): BookmarkWriterState => ({ state: "read-only-unavailable", reason });
 

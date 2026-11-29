@@ -395,3 +395,16 @@ import Testing
     #expect(store.state.splits == before.splits)
   }
 }
+
+extension OmniboxActionTests {
+  @Test func aDismissedNewTabPanelRejectsItsLateReturn() throws {
+    var state = fixture()
+    state.tabs["source"]?.url = ""
+    let store = store(state)
+    try store.dispatch(Command("openPanel", ["w", "", ["kind": "into", "tabId": "source"]]))
+    #expect(try open(store, target: true).result?["tabId"]?.string == "source")
+    let committed = store.state
+    #expect(try open(store, "newTab", target: true).result == .null)
+    #expect(store.state == committed)
+  }
+}

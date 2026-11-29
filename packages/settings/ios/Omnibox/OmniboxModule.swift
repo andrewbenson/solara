@@ -49,6 +49,10 @@ public class OmniboxModule: Module {
       }
     }.runOnQueue(.main)
 
+    AsyncFunction("dismissPanel") { (windowId: String, tabId: String) in
+      MainActor.assumeIsolated { NativeNewTabBar.dismissPanel(windowId: windowId, tabId: tabId) }
+    }.runOnQueue(.main)
+
     Function("prefixWidth") { (prefix: String, text: String) -> Double in
       URLPrefixWidths.width(prefix: prefix, in: text, size: Double(OmniboxBarMetrics.panelTextSize))
     }

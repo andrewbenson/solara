@@ -3,13 +3,6 @@ import { closesWindow, hasPinnedTiles, inPinnedContainer, tabsClosingWithWindow 
 import { splitOf } from "./splits";
 import type { Tab } from "./types";
 
-export const NEW_TAB_BAR_POLICY = {
-  closeTabKeyOnlyDismissesBar: true,
-  dismissOnWindowDeactivation: true,
-  showOnceOverNewEmptyWindow: true,
-  showOnLaunch: false,
-};
-
 export const newTabOpensBar = (s: Pick<BrowserState, "settings">) => s.settings.newTabOpens === "commandBar";
 
 export function isEmptyCardTab(s: Pick<BrowserState, "splits">, tab: Tab | undefined): tab is Tab {

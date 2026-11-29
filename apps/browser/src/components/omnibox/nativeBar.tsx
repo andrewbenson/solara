@@ -1,29 +1,18 @@
-import { displayUrl, type Suggestion } from "@solara/core";
-import { onBookmarkProjectionChanged, newTabSources, type NewTabMenuChoice } from "@solara/settings";
-import { pickFiles, readDocument, showMenu, startDictation } from "@solara/shell";
+import { newTabSources, type NewTabMenuChoice } from "@solara/settings";
+import { readDocument } from "@solara/shell";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { findNodeHandle } from "react-native";
-import { watchShortcutHints } from "../../lib/commandShortcuts";
 import { claimFocusTag } from "../../lib/focusClaims";
 import { perfProbeEnabled } from "../../lib/perfProbe";
 import type { Theme } from "../../lib/theme";
 import { useBrowser } from "../../store/browser";
-import { activeTabId, viewTabIds } from "../../store/model";
 import { journeyBarCommitted, journeyBarFocused, journeyKeystroke, journeyNavigate, journeySuggestions, journeyQueryInvalidated } from "../../lib/perfMarks";
 import { sampleOmniboxLatency } from "../../lib/perfMarks";
-import { currentBarActions } from "./actions";
 import { useOmniboxDriver } from "./devDriver";
-import { runOmniboxFallback, type NativeActionOwnership } from "./nativeActions";
-import { openFromBar, switchFromBar, type Disposition } from "./open";
-import { clipboardPasteAction, pasteMenuItem, pasteTarget } from "./paste";
-import { runBarAction, runBarExtension } from "./runBar";
+import { recordOmniboxFallback, type NativeActionOwnership } from "./nativeActions";
 import { startWorkspaceSources } from "./workspaceSources";
 
-export { openFromBar };
-
 const benchOffline = readDocument("bench-offline") !== null;
-
-const PUBLISH_DELAY_MS = 50;
 
 export function themeTokens(theme: Theme): Record<string, string> {
   const out: Record<string, string> = {};
@@ -31,39 +20,10 @@ export function themeTokens(theme: Theme): Record<string, string> {
   return out;
 }
 
-function debounced(run: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return {
-    schedule: () => {
-      clearTimeout(timer);
-      timer = setTimeout(run, PUBLISH_DELAY_MS);
-    },
-    cancel: () => clearTimeout(timer),
-  };
-}
-
-export function usePublishSources(windowId: string, profileId: string) {
+function usePublishSources(windowId: string, profileId: string) {
   useEffect(() => {
     if (!profileId) return;
-    let actions = "";
-    const offWorkspace = startWorkspaceSources(windowId, profileId, useBrowser, newTabSources);
-    const publishActions = debounced(() => {
-      const next = JSON.stringify(currentBarActions(windowId));
-      if (next === actions) return;
-      actions = next;
-      void newTabSources.setActions(windowId, JSON.parse(next) as unknown[]);
-    });
-    publishActions.schedule();
-    const off = useBrowser.subscribe(publishActions.schedule);
-    const bookmarks = onBookmarkProjectionChanged(publishActions.schedule);
-    const offHints = watchShortcutHints(publishActions.schedule);
-    return () => {
-      off();
-      offWorkspace();
-      bookmarks.remove();
-      offHints();
-      publishActions.cancel();
-    };
+    return startWorkspaceSources(windowId, profileId, useBrowser, newTabSources);
   }, [windowId, profileId]);
 }
 
@@ -95,8 +55,6 @@ export function useNativeBar({
   profileId,
   driverId,
   focusTag,
-  go,
-  switchTo = (target, url, disposition) => switchFromBar(target, url, tabId, disposition),
 }: {
   ref: RefObject<NativeBarHandle | null>;
   windowId: string;
@@ -104,8 +62,6 @@ export function useNativeBar({
   profileId: string;
   driverId: string;
   focusTag: string;
-  go(url: string, disposition?: Disposition): void;
-  switchTo?(tabId: string, url: string, disposition: Disposition): void;
 }) {
   usePublishSources(windowId, profileId);
   const claim = () => claimFocusTag(windowId, focusTag, () => findNodeHandle(ref.current as never));
@@ -123,53 +79,23 @@ export function useNativeBar({
     state: () => driverState.current,
   });
 
-  const openChip = async () => {
-    const s = useBrowser.getState();
-    const active = activeTabId(s, windowId);
-    const others = viewTabIds(s, windowId)
-      .map((id) => s.tabs[id]!)
-      .filter((t) => t.id !== active && t.url)
-      .slice(0, 12);
-    const choice = await showMenu([
-      ...others.map((t) => ({ id: `tab:${t.id}`, title: t.title || displayUrl(t.url) })),
-      ...(others.length ? [{ separator: true as const }] : []),
-      { id: "files", title: "Open File…", symbol: "doc" },
-    ]);
-    if (choice?.startsWith("tab:")) switchFromBar(choice.slice(4), "", tabId, "current");
-    if (choice === "files") {
-      const [file] = await pickFiles();
-      if (file) go(file);
-    }
-  };
-
-  const contextMenu = async (hasSelection: boolean, hasValue: boolean) => {
-    const paste = await clipboardPasteAction();
-    const choice = await showMenu([
-      ...pasteMenuItem(paste),
-      ...(paste ? [{ separator: true as const }] : []),
-      { id: "cut", title: "Cut", enabled: hasSelection },
-      { id: "copy", title: "Copy", enabled: hasSelection },
-      { id: "paste", title: "Paste", enabled: !!paste },
-      { separator: true },
-      { id: "selectAll", title: "Select All", enabled: hasValue },
-    ]);
-    if (choice === "pasteAndGo" && paste) return go(pasteTarget(paste));
-    if (choice === "cut" || choice === "copy" || choice === "paste" || choice === "selectAll") void ref.current?.applyMenu(choice as NewTabMenuChoice);
-    else void ref.current?.focus();
-  };
+  const fallback = (name: string) => (e: Event<object>) => recordOmniboxFallback(name, e.nativeEvent);
+  const fallbackProbes = __DEV__ ? {
+    onOpen: fallback("open"),
+    onSwitch: fallback("switch"),
+    onAction: fallback("action"),
+    onExtension: fallback("extension"),
+    onRemoveHistory: fallback("removeHistory"),
+    onOpenChip: fallback("openChip"),
+    onDictate: fallback("dictate"),
+    onContextMenu: fallback("contextMenu"),
+  } : {};
 
   const props = {
     driven: __DEV__ || perfProbeEnabled,
     offline: benchOffline,
     onDriverState: (e: Event<{ json: string }>) => (driverState.current = JSON.parse(e.nativeEvent.json) as Record<string, unknown>),
-    onOpen: (e: Event<{ url: string; disposition: Disposition }>) => runOmniboxFallback("open", e.nativeEvent, () => go(e.nativeEvent.url, e.nativeEvent.disposition)),
-    onSwitch: (e: Event<{ tabId: string; url: string; disposition: Disposition }>) => runOmniboxFallback("switch", e.nativeEvent, () => switchTo(e.nativeEvent.tabId, e.nativeEvent.url, e.nativeEvent.disposition)),
-    onAction: (e: Event<{ id: string }>) => runOmniboxFallback("action", e.nativeEvent, () => runBarAction(e.nativeEvent.id, windowId)),
-    onExtension: (e: Event<{ suggestion: unknown }>) => runOmniboxFallback("extension", e.nativeEvent, () => runBarExtension(e.nativeEvent.suggestion as Extract<Suggestion, { kind: "extension" }>, windowId)),
-    onRemoveHistory: (e: Event<{ url: string }>) => runOmniboxFallback("removeHistory", e.nativeEvent, () => useBrowser.getState().removeHistory(profileId, [e.nativeEvent.url])),
-    onOpenChip: (e: Event<Record<string, unknown>>) => runOmniboxFallback("openChip", e.nativeEvent, () => void openChip()),
-    onDictate: (e: Event<Record<string, unknown>>) => runOmniboxFallback("dictate", e.nativeEvent, () => startDictation()),
-    onContextMenu: (e: Event<{ hasSelection: boolean; hasValue: boolean }>) => runOmniboxFallback("contextMenu", e.nativeEvent, () => void contextMenu(e.nativeEvent.hasSelection, e.nativeEvent.hasValue)),
+    ...fallbackProbes,
     onJourney: (e: Event<{ mark: string; tabId?: string; query?: string; generation?: string; at?: number }>) => {
       const mark = e.nativeEvent.mark;
       if (mark === "committed") journeyBarCommitted(tabId);
@@ -183,5 +109,5 @@ export function useNativeBar({
     },
     onLatency: (e: Event<{ ms: number; query?: string; generation?: string }>) => sampleOmniboxLatency(e.nativeEvent.ms, e.nativeEvent.query, e.nativeEvent.generation),
   };
-  return { props, claim };
+  return props;
 }

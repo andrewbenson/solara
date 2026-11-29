@@ -37,15 +37,18 @@ export type NativeOmniboxProps = ViewProps & {
   onDriverState?(e: Event<{ json: string }>): void;
   onDone?(e: Event<{ reason: "escape" | "closeKey" | null }>): void;
   onCancel?(e: Event<Record<string, never>>): void;
-  onSiteControls?(e: Event<Record<string, never>>): void;
 };
 
 export type NativeOmniboxHandle = NativeNewTabHandle;
 
-const native = requireOptionalNativeModule<{ available(): boolean; prefixWidth(prefix: string, text: string): number; showPanel(windowId: string, json: string): Promise<void> }>("SolaraOmniboxBar");
+const native = requireOptionalNativeModule<{ available(): boolean; prefixWidth(prefix: string, text: string): number; showPanel(windowId: string, json: string): Promise<void>; dismissPanel(windowId: string, tabId: string): Promise<void> }>("SolaraOmniboxBar");
 
 export function showNativePanel(windowId: string, json: string): void {
   native?.showPanel(windowId, json).catch(() => {});
+}
+
+export function dismissNativePanel(windowId: string, tabId: string): void {
+  native?.dismissPanel(windowId, tabId).catch(() => {});
 }
 
 export function nativeUrlPrefixWidth(prefix: string, text: string): number {

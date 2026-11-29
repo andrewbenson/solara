@@ -5,6 +5,75 @@ import SolaraStore
 import SolaraUI
 
 @MainActor
+enum NativeNewTabBar {
+  private static var lifecycle: Int?
+  private static var observations: [NSObjectProtocol] = []
+  private static weak var store: Store?
+  private static var subscription: Int?
+  private static var shown: Set<String> = []
+
+  static func start() {
+    guard lifecycle == nil else { return }
+    lifecycle = NativeStoreHandle.subscribeLifecycle { bind() }
+    observations = [
+      NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        MainActor.assumeIsolated { dismissOnDeactivation() }
+      },
+      DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+        MainActor.assumeIsolated { dismissOnDeactivation() }
+      },
+    ]
+  }
+
+  private static func bind() {
+    let next = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store : nil
+    guard next !== store else { return }
+    if let subscription { store?.unsubscribe(subscription) }
+    store = next
+    shown = Set(next?.state.tabs.keys ?? [])
+    subscription = next?.subscribe { [weak next] commit in
+      let changes = commit.changes
+      guard !changes.windows.isEmpty || !changes.tabs.isEmpty || !changes.splits.isEmpty || !changes.peeks.isEmpty ||
+        changes.settingsChanged.contains("newTabOpens") || changes.settingsRemoved.contains("newTabOpens") else { return }
+      Task { @MainActor in
+        guard let next, store === next, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen else { return }
+        presentEmptyCards(in: next)
+      }
+    }
+  }
+
+  private static func presentEmptyCards(in store: Store) {
+    let state = store.state
+    shown.formIntersection(state.tabs.keys)
+    guard state.settings.string("newTabOpens") == "commandBar" else { return }
+    for id in state.windowOrder where !store.memory.closingWindows.contains(id) {
+      guard let open = CommandBarFocusCommand.emptyCardPanel(windowId: id, state: state, shown: &shown) else { continue }
+      _ = try? store.dispatch(open, origin: .native)
+    }
+  }
+
+  static func dismissPanel(windowId: String, tabId: String) {
+    guard let store, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen,
+      store.state.activeTabId(windowId) == tabId, store.state.windowUi[windowId]?.panelOpen == true else { return }
+    _ = try? store.dispatch(Command("closePanel", [.string(windowId)]), origin: .native)
+  }
+
+  private static func dismissOnDeactivation() {
+    guard NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil || $0.isSheet && $0.isVisible }) else { return }
+    dismissNewTabPanels()
+  }
+
+  static func dismissNewTabPanels(except windowId: String? = nil) {
+    guard let store, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen else { return }
+    let commands = store.state.windowUi.keys.compactMap { id -> Command? in
+      guard id != windowId, store.state.windowUi[id]?.json["panel"]?["newTab"]?.object != nil else { return nil }
+      return Command("closePanel", [.string(id)])
+    }
+    if !commands.isEmpty { _ = try? store.dispatch(commands, origin: .native) }
+  }
+}
+
+@MainActor
 final class NativeCommandBarFocus {
   #if DEBUG
   static var presentationDelays: [String: TimeInterval] = [:]

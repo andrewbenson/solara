@@ -18,7 +18,6 @@ import { useNativePanePromptsPane } from "./layout/nativePaneOverlays";
 import { markPaneRootDrawn, usePaneStatusStyle, usePopoversOverCard } from "./layout/paneFeed";
 import { useAddressBarInSidebar, useTabLayout } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
-import { EmptyCard } from "./EmptyCard";
 import { AutofillPrompt, PasswordPrompt } from "./site/Prompts";
 import { SiteControls } from "./site/SitePanelHost";
 import { ZOOM_POPOVER_WIDTH, ZoomPopover } from "./site/ZoomHost";
@@ -155,7 +154,7 @@ const NativePageContent = memo(function NativePageContent({ windowId, tabId, inS
   return (
     <>
       {tabPool && <PooledPageProps pool={tabPool} tabId={tabId} />}
-      {!own.url && !inSplit && (emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
+      {!own.url && !inSplit && !emptyCard && <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />}
     </>
   );
 });

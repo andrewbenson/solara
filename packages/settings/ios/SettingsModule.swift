@@ -86,10 +86,6 @@ public class SettingsModule: Module {
       return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeHistoryCatalog.cachedFaviconURIs(tabIds) } }
     }
 
-    Function("isBookmarked") { (url: String, windowId: String) -> Bool in
-      if Thread.isMainThread { return MainActor.assumeIsolated { NativeBookmarkCommands.isBookmarked(url, windowId: windowId) } }
-      return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeBookmarkCommands.isBookmarked(url, windowId: windowId) } }
-    }
 
     Function("available") { () -> Bool in
       NativeSettingsWindow.enabled

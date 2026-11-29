@@ -19,6 +19,8 @@ public final class OmniboxWorkspaceFeed {
   private let ownsWorkspace: () -> Bool
   private let resolve: () -> Store?
   private let clock: () -> TimeInterval
+  private let bookmarked: (String?, String) -> Bool
+  private let commandShortcuts: () -> CommandShortcutSnapshot
   private let currentOwnershipGeneration: () -> Int
   private var ownershipGeneration: Int
   private var store: Store?
@@ -36,13 +38,17 @@ public final class OmniboxWorkspaceFeed {
 
   public init(sources: NewTabSources, ownsWorkspace: @escaping () -> Bool,
     ownershipGeneration: @escaping () -> Int = { NativeStoreHandle.ownershipGeneration },
-    resolve: @escaping () -> Store?, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    resolve: @escaping () -> Store?, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    bookmarked: @escaping (String?, String) -> Bool = { _, _ in false },
+    commandShortcuts: @escaping () -> CommandShortcutSnapshot = { CommandShortcutSnapshot(resolvedHints: [:]) }) {
     self.sources = sources
     self.ownsWorkspace = ownsWorkspace
     currentOwnershipGeneration = ownershipGeneration
     self.ownershipGeneration = ownershipGeneration()
     self.resolve = resolve
     self.clock = clock
+    self.bookmarked = bookmarked
+    self.commandShortcuts = commandShortcuts
   }
 
   public func observeStatus(_ handler: @escaping (OmniboxSourceStatus) -> Void) {
@@ -118,7 +124,7 @@ public final class OmniboxWorkspaceFeed {
     revision = -1
     listener = resolved.subscribe { [weak self] commit in
       Task { @MainActor [weak self] in
-        self?.receive(state: commit.state, revision: commit.rev, generation: ticket)
+        self?.receive(state: commit.state, revision: commit.rev, generation: ticket, changes: commit.changes)
       }
     }
     didSubscribe?(resolved)
@@ -126,22 +132,47 @@ public final class OmniboxWorkspaceFeed {
     receive(state: snapshot.state, revision: snapshot.rev, generation: ticket)
   }
 
-  func receive(state: BrowserState, revision nextRevision: Int, generation ticket: Int) {
+  func receive(state: BrowserState, revision nextRevision: Int, generation ticket: Int, changes: ChangeSet? = nil) {
     guard ticket == generation, let store else { return }
     guard ownershipGeneration == currentOwnershipGeneration(), ownsWorkspace(), resolve() === store else {
       reconcile()
       return
     }
     guard nextRevision > revision else { return }
+    let skippedRevisions = nextRevision > revision + 1
     revision = nextRevision
     let next = OmniboxWorkspaceSources(state)
     if projection != next {
       projection = next
       sources.applyWorkspace(next)
     }
+    if skippedRevisions || changes.map(Self.affectsCommandRows) != false {
+      publishCommandRows(state)
+    }
     if !status.ready || status.mode != "native-store" {
       publish(mode: "native-store", ready: true)
     }
+  }
+
+  public func refreshCommandRows() {
+    guard let store, ownsWorkspace(), ownershipGeneration == currentOwnershipGeneration(), resolve() === store else { return }
+    publishCommandRows(store.state)
+  }
+
+  private func publishCommandRows(_ state: BrowserState) {
+    let shortcuts = commandShortcuts()
+    sources.removeCommandRows(except: Set(state.windows.keys))
+    for window in state.windows.values {
+      let url = state.activeTabId(window.id).flatMap { state.tabs[$0]?.url }
+      sources.setActions(OmniboxCommandSources.actions(state: state, windowId: window.id,
+        bookmarked: bookmarked(url, window.id), shortcuts: shortcuts), windowId: window.id)
+    }
+  }
+
+  private static func affectsCommandRows(_ changes: ChangeSet) -> Bool {
+    !changes.windows.isEmpty || !changes.tabs.isEmpty || !changes.profiles.isEmpty
+      || !changes.groups.isEmpty || !changes.splits.isEmpty || !changes.parkedPins.isEmpty
+      || changes.lists.contains("profileOrder") || !changes.settingsChanged.isEmpty || !changes.settingsRemoved.isEmpty
   }
 
   public func setIdleTabs(_ rows: OmniboxIdleTabSources, epoch: Int, revision: Int) {

@@ -19,7 +19,10 @@ extension Session {
   public func omniboxOpen(_ windowId: String, _ tabId: String, _ input: String, _ disposition: OmniboxOpenDisposition, _ opensTab: JSONValue? = nil) -> JSONValue {
     guard !input.jsTrim().isEmpty, let (window, tab) = omniboxSource(windowId, tabId) else { return .null }
     let target: JSONValue?
-    if opensTab == .bool(true) { target = state.windowUi[windowId]?.json["panel"]?["newTab"] ?? ["kind": "list"] }
+    if opensTab == .bool(true) {
+      guard let panel = state.windowUi[windowId], panel.panelOpen, let currentTarget = panel.json["panel"]?["newTab"], currentTarget.object != nil else { return .null }
+      target = currentTarget
+    }
     else if let object = opensTab?.object { target = .object(object) }
     else { target = nil }
     var destination: JSONValue = .null

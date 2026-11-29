@@ -19,7 +19,10 @@ enum NativeBookmarkCommands {
     guard menuObserver == nil else { return }
     ShellMenus.setBookmarkMenuSource { menu() }
     menuObserver = NotificationCenter.default.addObserver(forName: NativeBookmarkOwner.projectionChanged, object: nil, queue: .main) { _ in
-      MainActor.assumeIsolated { ShellMenus.refreshBookmarkMenus() }
+      MainActor.assumeIsolated {
+        ShellMenus.refreshBookmarkMenus()
+        NativeOmniboxSources.shared.refreshCommandRows()
+      }
     }
   }
 

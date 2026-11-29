@@ -19,14 +19,20 @@ enum NativeOmniboxActions {
       contextMenu(model, in: anchor)
     }
     controller.didSwitch = { windowId in ShellScripting.showWindow(windowId) }
-    controller.didDismiss = { model, _ in
+    controller.didDismiss = { model, reason in
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: model.windowId)
       if model.field?.hasFocus == true, let window = view()?.window {
         NotificationCenter.default.post(name: Notification.Name("SolaraBarRemovedWithFocus"), object: window)
       }
       model.field?.releaseFocus()
-      guard let store = NativeStoreHandle.store, store.state.tabs[model.tabId]?.url.isEmpty == true else { return }
+      guard let store = NativeStoreHandle.store else { return }
       let generation = NativeStoreHandle.ownershipGeneration
+      if reason != nil, store.state.tabs[model.tabId]?.url.isEmpty == false {
+        guard current(model, store: store, generation: generation) else { return }
+        NativeWorkspaceCommands.restoreContentFocus(windowId: model.windowId, store: store, tabId: model.tabId)
+        return
+      }
+      guard store.state.tabs[model.tabId]?.url.isEmpty == true else { return }
       DispatchQueue.main.async {
         guard current(model, store: store, generation: generation), store.state.windowUi[model.windowId]?.panelOpen != true else { return }
         _ = NativeNewTabView.focusHero(windowId: model.windowId, tabId: model.tabId)
@@ -213,6 +219,17 @@ enum NativeOmniboxActions {
 
   static func perform(_ id: String, windowId: String, view: NSView?) -> Bool {
     guard ownsActions, !id.isEmpty, let store = NativeStoreHandle.store else { return false }
+    let state = store.state
+    guard state.windows[windowId] != nil, !store.memory.closingWindows.contains(windowId),
+      let tabId = state.activeTabId(windowId) else { return true }
+    let url = state.tabs[tabId]?.url
+    let rows = OmniboxCommandSources.actions(state: state, windowId: windowId,
+      bookmarked: NativeBookmarkCommands.isBookmarked(url, windowId: windowId), shortcuts: CommandShortcutSnapshot(resolvedHints: [:]))
+    guard rows.contains(where: { $0.id == id }) else { return true }
+    if let plan = OmniboxCommandSources.organizationCommand(id, state: state, windowId: windowId), plan.name != "moveTabToProfile" {
+      _ = try? store.dispatch(plan, origin: .native)
+      return true
+    }
     let parts = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
     let command = parts[0]
     let argument = id == "newTab" ? "create" : parts.count > 1 ? parts[1] : nil
@@ -254,22 +271,51 @@ enum NativeOmniboxActions {
       return NativeTabFocusCommands.perform("searchTabs", arg: nil, windowId: windowId)
     case "split:withTab":
       return chooseSplitTab(windowId: windowId, view: view)
+    case "profile:moveTab":
+      return chooseProfile(windowId: windowId, tabId: tabId, store: store, view: view)
+    case "profile:rename":
+      return renameProfile(windowId: windowId, tabId: tabId, store: store)
     default: return false
     }
   }
 
   private static func chooseSplitTab(windowId: String, view: NSView?) -> Bool {
     guard let store = NativeStoreHandle.store, let tabId = store.state.activeTabId(windowId) else { return true }
-    let split = store.state.splits.values.first { $0.tabIds.contains(tabId) }
-    let side = split?.orientation == "vertical" ? "bottom" : "right"
     guard let view else { return true }
-    let tabs = store.state.viewTabIds(windowId).compactMap { store.state.tabs[$0] }
-      .filter { $0.id != tabId && !$0.url.isEmpty && !(split?.tabIds.contains($0.id) ?? false) }
+    let tabs = OmniboxCommandSources.splitCandidates(state: store.state, windowId: windowId)
     let generation = NativeStoreHandle.ownershipGeneration
     menu(tabs.map { ($0.id, $0.title.isEmpty ? displayUrl($0.url) : $0.title, true) }, in: view) { target in
       guard ownsActions, NativeStoreHandle.store === store, NativeStoreHandle.ownershipGeneration == generation,
-        store.state.activeTabId(windowId) == tabId else { return }
-      _ = try? store.dispatch(Command("openSplitPane", [.string(windowId), ["anchorTabId": .string(tabId), "tabId": .string(target), "side": .string(side)]]), origin: .native)
+        store.state.activeTabId(windowId) == tabId,
+        let command = OmniboxCommandSources.organizationCommand("split:withTab", state: store.state, windowId: windowId, splitTabId: target) else { return }
+      _ = try? store.dispatch(command, origin: .native)
+    }
+    return true
+  }
+
+  private static func chooseProfile(windowId: String, tabId: String, store: Store, view: NSView?) -> Bool {
+    guard let view, let window = store.state.windows[windowId] else { return true }
+    let state = store.state
+    let generation = NativeStoreHandle.ownershipGeneration
+    var choices = state.profileOrder.map { ($0, state.profiles[$0]?.name ?? "", $0 != window.profileId) }
+    choices += [("", "", true), ("new", "New Profile…", true)]
+    menu(choices, in: view) { profile in
+      guard ownsActions, NativeStoreHandle.store === store, NativeStoreHandle.ownershipGeneration == generation,
+        store.state.activeTabId(windowId) == tabId,
+        let move = OmniboxCommandSources.organizationCommand("moveTabToProfile:(profile)", state: store.state, windowId: windowId) else { return }
+      _ = NativeWorkspaceCommands.perform(move.name, arg: profile, windowId: windowId)
+    }
+    return true
+  }
+
+  private static func renameProfile(windowId: String, tabId: String, store: Store) -> Bool {
+    guard let profileId = store.state.windows[windowId]?.profileId, let profile = store.state.profiles[profileId] else { return true }
+    let generation = NativeStoreHandle.ownershipGeneration
+    NativeWorkspaceRename.prompt("Rename Profile", value: profile.name, placeholder: "Profile name", windowId: windowId, store: store, confirmTitle: "Rename") { name in
+      guard ownsActions, NativeStoreHandle.store === store, NativeStoreHandle.ownershipGeneration == generation,
+        store.state.activeTabId(windowId) == tabId, store.state.windows[windowId]?.profileId == profileId,
+        store.state.profiles[profileId] != nil else { return }
+      _ = try? store.dispatch(SettingsWrites.updateProfile(profileId, ["name": .string(name)]), origin: .native)
     }
     return true
   }

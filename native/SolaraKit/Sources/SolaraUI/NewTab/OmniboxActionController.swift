@@ -48,6 +48,10 @@ public final class OmniboxActionController {
     events.open = { [self] url, disposition in
       guard let store = ownedStore else { return fallback.open(url, disposition) }
       guard let model = model(), sourceMatches(model, store: store) else { return }
+      if model.opensTab {
+        guard let panel = store.state.windowUi[model.windowId], panel.panelOpen,
+          panel.json["panel"]?["newTab"]?.object != nil else { return }
+      }
       if openAppURL(url, disposition: disposition, model: model, store: store) { return }
       let result = try? store.dispatch(Command("omniboxOpen", [
         .string(model.windowId), .string(model.tabId), .string(url), .string(disposition.rawValue), .bool(model.opensTab),

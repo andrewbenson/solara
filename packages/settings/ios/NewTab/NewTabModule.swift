@@ -101,10 +101,6 @@ public class NewTabModule: Module {
     }
 
 
-    AsyncFunction("setActions") { (windowId: String, json: String) in
-      let rows = NewTabRows.actions(json)
-      await MainActor.run { NewTabSources.shared.setActions(rows, windowId: windowId) }
-    }
 
     AsyncFunction("setExtensions") { (windowId: String, json: String) in
       let rows = NewTabRows.extensions(json)
@@ -176,11 +172,6 @@ enum NewTabRows {
   }
 
 
-  static func actions(_ json: String) -> [CommandAction] {
-    objects(json).map {
-      CommandAction(id: string($0, "id"), title: string($0, "title"), keywords: $0["keywords"] as? [String], icon: optional($0, "icon"), hint: optional($0, "hint"))
-    }
-  }
 
   static func extensions(_ json: String) -> [ExtensionCandidate] {
     objects(json).map {

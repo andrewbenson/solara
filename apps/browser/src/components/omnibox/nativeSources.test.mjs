@@ -10,7 +10,7 @@ const native = {
   available: () => true,
   sourceStatus: () => readStatus(),
   addListener: events.addListener,
-  ...Object.fromEntries(["setIdleTabs", "setTabs", "setEngineProfile", "setBookmarkIcons", "setActions", "setExtensions", "forgetWindow"].map((name) => [name, async (...args) => { calls.push({ name, args }); }])),
+  ...Object.fromEntries(["setIdleTabs", "setTabs", "setEngineProfile", "setBookmarkIcons", "setExtensions", "forgetWindow"].map((name) => [name, async (...args) => { calls.push({ name, args }); }])),
 };
 globalThis.acTestNativeModules = { SolaraNewTab: native };
 const { newTabSources } = await import("../../../../../packages/settings/src/newTab.tsx");

@@ -66,6 +66,40 @@ public enum OmniboxCommandSources {
     developerHost(url).map { developerEnabled($0, settings: settings, profileId: profileId) } ?? false
   }
 
+  public static func organizationCommand(_ id: String, state: BrowserState, windowId: String, splitTabId: String? = nil) -> Command? {
+    let context = CommandContext(state: state, windowId: windowId, env: CommandAddressing())
+    guard let tab = context.activeTab, organize(state: state, windowId: windowId, context: context).contains(where: { $0.id == id }) else { return nil }
+    let split = Splits.splitOf(state, tab.id)
+    switch id {
+    case "split:flip", "split:convert", "split:exit":
+      guard let split else { return nil }
+      let name = id == "split:flip" ? "flipSplit" : id == "split:convert" ? "toggleSplitOrientation" : "separateSplit"
+      return Command(name, [.string(split.id)])
+    case "split:remove":
+      return Command("removeTabFromSplit", [.string(tab.id)])
+    case "split:withTab":
+      guard let splitTabId, splitCandidates(state: state, context: context, tab: tab, split: split).contains(where: { JSKey($0.id) == JSKey(splitTabId) }) else { return nil }
+      let side = split?.orientation == "vertical" ? "bottom" : "right"
+      return Command("openSplitPane", [.string(windowId), ["anchorTabId": .string(tab.id), "tabId": .string(splitTabId), "side": .string(side)]])
+    default:
+      guard id.hasPrefix("moveTabToProfile:") else { return nil }
+      let profile = String(id.dropFirst("moveTabToProfile:".count))
+      guard profile == "new" || state.profiles[profile] != nil else { return nil }
+      return Command("moveTabToProfile", [.string(tab.id), .string(profile)])
+    }
+  }
+
+  public static func splitCandidates(state: BrowserState, windowId: String) -> [Tab] {
+    let context = CommandContext(state: state, windowId: windowId, env: CommandAddressing())
+    guard let tab = context.activeTab else { return [] }
+    return splitCandidates(state: state, context: context, tab: tab, split: Splits.splitOf(state, tab.id))
+  }
+
+  private static func splitCandidates(state: BrowserState, context: CommandContext, tab: Tab, split: SplitView?) -> [Tab] {
+    let excluded = Set((split?.tabIds ?? [tab.id]).map(JSKey.init))
+    return context.viewTabIds.compactMap { state.tabs[$0] }.filter { !$0.url.isEmpty && !excluded.contains(JSKey($0.id)) }
+  }
+
   private static func developerHost(_ url: String) -> String? {
     guard let parsed = WhatwgURL(url), parsed.protocol == "http:" || parsed.protocol == "https:" else { return nil }
     let host = parsed.hostname.lowercased()
@@ -97,9 +131,7 @@ public enum OmniboxCommandSources {
     let horizontal = split?.orientation == "horizontal"
     let stacked = split.map { Splits.slotsOf($0).contains { $0.count == 2 && $0.contains { JSKey($0) == JSKey(tab.id) } } } ?? false
     let inProfiles = !w.incognito && !Ids.isIncognitoProfile(tab.profileId)
-    let otherTab = context.viewTabIds.contains { id in
-      JSKey(id) != JSKey(tab.id) && s.tabs[id]?.url.isEmpty == false && !(split?.tabIds.contains { JSKey($0) == JSKey(id) } ?? false)
-    }
+    let otherTab = room && !splitCandidates(state: s, context: context, tab: tab, split: split).isEmpty
     var out: [CommandAction] = []
     func add(_ id: String, _ title: String, _ icon: String, _ keywords: [String], _ shows: Bool) {
       if shows { out.append(CommandAction(id: id, title: title, keywords: keywords, icon: icon)) }

@@ -2,14 +2,8 @@ export type NativeActionOwnership = { nativeActions?: boolean };
 
 let disabled = false;
 let received: Record<string, number> = {};
-let executed: Record<string, number> = {};
-
-export function runOmniboxFallback(name: string, ownership: NativeActionOwnership | undefined, run: () => void): void {
-  if (ownership?.nativeActions) return;
-  if (__DEV__) received[name] = (received[name] ?? 0) + 1;
-  if (__DEV__ && disabled) return;
-  if (__DEV__) executed[name] = (executed[name] ?? 0) + 1;
-  run();
+export function recordOmniboxFallback(name: string, ownership: NativeActionOwnership | undefined): void {
+  if (__DEV__ && !ownership?.nativeActions) received[name] = (received[name] ?? 0) + 1;
 }
 
 export const omniboxActionDriver = {
@@ -18,7 +12,6 @@ export const omniboxActionDriver = {
   },
   reset() {
     received = {};
-    executed = {};
   },
-  state: () => ({ disabled, received: { ...received }, executed: { ...executed } }),
+  state: () => ({ disabled, received: { ...received }, executed: {} }),
 };

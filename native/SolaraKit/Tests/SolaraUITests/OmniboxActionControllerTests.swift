@@ -485,4 +485,14 @@ struct OmniboxActionControllerTests {
     #expect(fixture.store.state == before)
     #expect(fixture.fallback.isEmpty)
   }
+
+  @Test func aDismissedNewTabPanelCannotOpenAnApplicationURL() throws {
+    let fixture = Fixture(opensTab: true)
+    try fixture.store.dispatch(Command("closePanel", ["w"]))
+    let before = fixture.store.state
+    fixture.model.events.open("solara://settings", .current)
+    fixture.model.events.open("solara://newtab", .current)
+    #expect(fixture.settingsPanes.isEmpty)
+    #expect(fixture.store.state == before)
+  }
 }

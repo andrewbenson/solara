@@ -105,6 +105,7 @@ enum NativeWorkspaceCommands {
 
   static func install() {
     ShortcutsAdapter.install()
+    NativeNewTabBar.start()
     if menuLifecycle == nil {
       menuLifecycle = NativeStoreHandle.subscribeLifecycle { bindMenus() }
     }
@@ -164,7 +165,9 @@ enum NativeWorkspaceCommands {
       let window = JSONValue.string(id)
       let command: Command
       switch event {
-      case .focused: command = Command("setFocusedWindow", [window])
+      case .focused:
+        NativeNewTabBar.dismissNewTabPanels(except: id)
+        command = Command("setFocusedWindow", [window])
       case .frame(let frame): command = Command("setWindowFrame", [window, .array(frame.map(JSONValue.number))])
       case .fullScreen(let on): command = Command("setWindowFullScreen", [window, .bool(on)])
       case .closed: command = Command("closeWindow", [window])

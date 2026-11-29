@@ -11,7 +11,7 @@ const listeners = new Set<() => void>();
 const changed = () => {
   for (const listener of listeners) listener();
 };
-const subscribe = (listener: () => void) => {
+export const subscribePaneFeed = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
@@ -62,8 +62,8 @@ export const popoversOverCard = (windowId: string) => overCard.get(windowId)?.va
 
 export const paneRootDrawn = (tabId: string) => !!drawn.get(tabId)?.size;
 
-export const usePaneStatusStyle = (tabId: string) => useSyncExternalStore(subscribe, () => paneStatusStyle(tabId));
+export const usePaneStatusStyle = (tabId: string) => useSyncExternalStore(subscribePaneFeed, () => paneStatusStyle(tabId));
 
-export const usePopoversOverCard = (windowId: string) => useSyncExternalStore(subscribe, () => popoversOverCard(windowId));
+export const usePopoversOverCard = (windowId: string) => useSyncExternalStore(subscribePaneFeed, () => popoversOverCard(windowId));
 
-export const usePaneRootDrawn = (tabId: string) => useSyncExternalStore(subscribe, () => paneRootDrawn(tabId));
+export const usePaneRootDrawn = (tabId: string) => useSyncExternalStore(subscribePaneFeed, () => paneRootDrawn(tabId));

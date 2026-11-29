@@ -1,6 +1,6 @@
 import { WebView, type PageEngine } from "@solara/solaracore";
 import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor, type WindowPageMounts } from "@solara/settings";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 import { isQuitting } from "../lib/native";
@@ -32,7 +32,7 @@ import { useNativePanePromptsTheme } from "./layout/nativePaneOverlays";
 import { useFormColors } from "./settings/controls";
 import { SplitFallback } from "./layout/SplitFallback";
 import { useWindowShell } from "./layout/ShellBackdrop";
-import { dropPaneStatusStyle, dropPopoversOverCard, publishPaneStatusStyle, publishPopoversOverCard, usePaneRootDrawn } from "./layout/paneFeed";
+import { dropPaneStatusStyle, dropPopoversOverCard, paneRootDrawn, publishPaneStatusStyle, publishPopoversOverCard, subscribePaneFeed } from "./layout/paneFeed";
 import { nativeSplitPanes } from "./layout/nativeSplitChrome";
 import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { dockMoving, useDockMotion, usePeekEdge } from "./layout/dockMotion";
@@ -487,14 +487,24 @@ const TabPane = memo(function TabPane({
   );
 });
 
+function subscribeLegacyPaneOverlays(listener: () => void) {
+  const stopBrowser = useBrowser.subscribe(listener);
+  const stopPane = subscribePaneFeed(listener);
+  return () => {
+    stopBrowser();
+    stopPane();
+  };
+}
+
 const LegacyPaneOverlays = memo(function LegacyPaneOverlays(props: ComponentProps<typeof PageOverlays>) {
-  const paneRootDrawn = usePaneRootDrawn(props.tabId);
-  const visible = useBrowser((state) => {
+  const show = useSyncExternalStore(subscribeLegacyPaneOverlays, () => {
+    const state = useBrowser.getState();
     if (state.tabs[props.tabId]?.windowId !== props.windowId) return false;
     const active = activeTabId(state, props.windowId);
-    return props.fullscreen || active === props.tabId || splitOf(state, active)?.tabIds.includes(props.tabId) === true;
+    const visible = props.fullscreen || active === props.tabId || splitOf(state, active)?.tabIds.includes(props.tabId) === true;
+    return visible && !paneRootDrawn(props.tabId);
   });
-  return visible && !paneRootDrawn ? <PageOverlays {...props} /> : null;
+  return show ? <PageOverlays {...props} /> : null;
 });
 
 const pageGroupFrame = { position: "absolute", left: 0, right: 0 } as const;

@@ -7,6 +7,7 @@ type NativeSettingsModule = {
   replacePageField(tabId: string, query: string, replacement: string, all: boolean): Promise<{ field: boolean; count: number }>;
   servicesActive?(): boolean;
   popupCounts?(): Record<string, number>;
+  paneOverlayAnchors?(): PaneOverlayAnchors;
   panePopovers?(): Record<string, PanePopoverKind>;
   setPanePopover?(tabId: string, value: PanePopoverKind | null): Record<string, PanePopoverKind>;
   setPreferredImportSource?(browserId: string | null): void;
@@ -55,6 +56,7 @@ type NativeSettingsModule = {
   publish(topic: string, json: string): Promise<void>;
   addListener(event: "onEngineBackChanged", listener: () => void): EventSubscription;
   addListener(event: "onPopupCountsChanged", listener: (event: { values: Record<string, number> }) => void): EventSubscription;
+  addListener(event: "onPaneOverlayAnchorsChanged", listener: (event: { values: PaneOverlayAnchors }) => void): EventSubscription;
   addListener(event: "onPanePopoversChanged", listener: (event: { values: Record<string, PanePopoverKind> }) => void): EventSubscription;
   addListener(event: "onAppIntegrationPresentation", listener: (event: AppIntegrationPresentation) => void): EventSubscription;
   addListener(event: "onBookmarkProjectionChanged", listener: (event: Record<string, never>) => void): EventSubscription;
@@ -503,6 +505,14 @@ export type PanePopoverKind = "zoom" | "siteControls" | "popups";
 export const popupCounts = () => native?.popupCounts?.() ?? {};
 export const onPopupCountsChanged = (listener: (values: Record<string, number>) => void) =>
   native?.addListener("onPopupCountsChanged", ({ values }) => listener(values)) ?? null;
+
+export type PaneOverlayAnchorKind = "panePrompts" | "media.sharePicker";
+export type PaneOverlayAnchors = Partial<Record<PaneOverlayAnchorKind, Record<string, string[]>>>;
+
+export const paneOverlayAnchors = () => native?.paneOverlayAnchors?.() ?? {};
+
+export const onPaneOverlayAnchorsChanged = (listener: (values: PaneOverlayAnchors) => void) =>
+  native?.addListener("onPaneOverlayAnchorsChanged", ({ values }) => listener(values)) ?? null;
 
 export const panePopovers = () => native?.panePopovers?.() ?? {};
 export const setPanePopover = (tabId: string, value: PanePopoverKind | null) => native?.setPanePopover?.(tabId, value) ?? {};

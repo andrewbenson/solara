@@ -11,6 +11,16 @@ async function fixture() {
   const renders = {};
   const errors = [];
   const listeners = new Set();
+  let announceAnchors;
+  let overlayMounts = 0;
+  let overlayUnmounts = 0;
+  const OverlayAnchor = () => {
+    react.useEffect(() => {
+      overlayMounts++;
+      return () => { overlayUnmounts++; };
+    }, []);
+    return null;
+  };
   let state = { tabs: { a: { url: "https://one.invalid" } }, focused: "a", fullscreen: null, pages: {}, settings: {}, windows: { w: {} }, peeks: {} };
   const leaf = (name) => () => { renders[name] = (renders[name] ?? 0) + 1; return null; };
   const useStore = (select, same = Object.is) => {
@@ -41,11 +51,19 @@ async function fixture() {
     if (name.endsWith("ReactNativePrivateInterface")) return native;
     return require(name);
   }, renderer, true);
+  const CastHost = leaf("CastHost");
   const modules = {
     react,
     "react/jsx-runtime": require("react/jsx-runtime"),
+    zustand: require("zustand"),
     "react-native": { View, Animated: { View }, StyleSheet: { absoluteFill: {} } },
-    "@solara/settings": { SolaraHostedView: ({ kind }) => leaf(kind === "media.sharePicker" ? "CaptureAnchor" : "CastHost")(), windowNativeLayout: () => true, windowShellActive: () => false },
+    "@solara/settings": {
+      SolaraHostedView: ({ kind }) => react.createElement(kind === "media.castPicker" ? CastHost : OverlayAnchor),
+      paneOverlayAnchors: () => ({}),
+      onPaneOverlayAnchorsChanged: (listener) => { announceAnchors = listener; },
+      windowNativeLayout: () => true,
+      windowShellActive: () => false,
+    },
     "../lib/pagesPool": { panePromptsNativeIn: () => true },
     "../lib/engines": { useEngineOffers: () => null },
     "../store/tabWatch": { useTabValue: (tabId, select, same) => useStore((s) => select(s.tabs[tabId]), same), shallowEqual: (a, b) => !!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((key) => a[key] === b[key]) },
@@ -89,13 +107,18 @@ async function fixture() {
     assert.deepEqual(errors, []);
   };
   await render();
-  return { renders, render, update, stop: () => renderer.unmountComponentAtNode(1) };
+  const announce = async (anchors) => {
+    announceAnchors(anchors);
+    await settle();
+    assert.deepEqual(errors, []);
+  };
+  return { renders, render, update, announce, overlayCounts: () => [overlayMounts, overlayUnmounts], stop: () => renderer.unmountComponentAtNode(1) };
 }
 
 test("navigation updates the native page guest without redrawing sibling overlays", async () => {
   const f = await fixture();
   try {
-    const overlays = ["StatusBubble", "SiteControls", "CaptureAnchor", "CastHost"];
+    const overlays = ["StatusBubble", "SiteControls", "CastHost"];
     const before = Object.fromEntries(overlays.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
     await f.update({ tabs: { a: { url: "https://two.invalid" } } });
@@ -119,5 +142,36 @@ test("focus and layout parent renders do not redraw unchanged native page guests
     assert.equal(f.renders.NewTabPage, before.NewTabPage);
     await f.update({ fullscreen: null });
     assert.equal(f.renders.NewTabPage, before.NewTabPage);
+  } finally { f.stop(); }
+});
+
+test("the compatibility overlay anchor mounts only for demand on its pane", async () => {
+  const f = await fixture();
+  try {
+    assert.deepEqual(f.overlayCounts(), [0, 0]);
+    await f.announce({ panePrompts: { other: ["a"], w: ["b"] } });
+    assert.deepEqual(f.overlayCounts(), [0, 0]);
+    await f.announce({ panePrompts: { w: ["a"] } });
+    assert.deepEqual(f.overlayCounts(), [1, 0]);
+    await f.render();
+    await f.announce({ panePrompts: { w: ["a", "b"] } });
+    assert.deepEqual(f.overlayCounts(), [1, 0]);
+    await f.announce({});
+    assert.deepEqual(f.overlayCounts(), [1, 1]);
+    await f.announce({ "media.sharePicker": { w: ["a"] } });
+    assert.deepEqual(f.overlayCounts(), [2, 1]);
+    await f.announce({});
+    assert.deepEqual(f.overlayCounts(), [2, 2]);
+  } finally { f.stop(); }
+});
+
+test("a hidden pane guest waits to mount its overlays until it is shown", async () => {
+  const f = await fixture();
+  try {
+    await f.render(false);
+    await f.announce({ panePrompts: { w: ["a"] } });
+    assert.deepEqual(f.overlayCounts(), [0, 0]);
+    await f.render();
+    assert.deepEqual(f.overlayCounts(), [1, 0]);
   } finally { f.stop(); }
 });

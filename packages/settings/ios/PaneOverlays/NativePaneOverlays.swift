@@ -4,6 +4,7 @@ import SolaraUI
 import SolaraModel
 import SolaraShell
 import SolaraStore
+import Synchronization
 
 @MainActor
 enum NativePaneOverlays {
@@ -11,6 +12,36 @@ enum NativePaneOverlays {
   private static var started = false
   private static var hosts: [String: PaneOverlayHost] = [:]
   private static var inline: [UUID: InlineAnchor] = [:]
+  private static var promptDemand: [String: Set<String>] = [:]
+  private static var shareDemand: [String: Set<String>] = [:]
+  private nonisolated static let anchorDemand = Mutex<[String: [String: [String]]]>([:])
+  static var anchorDemandChanged: (([String: [String: [String]]]) -> Void)?
+
+  nonisolated static func anchorDemandSnapshot() -> [String: [String: [String]]] { anchorDemand.withLock { $0 } }
+
+  static func updatePromptDemand(_ windowId: String, tabs: Set<String>) {
+    guard (promptDemand[windowId] ?? []) != tabs else { return }
+    promptDemand[windowId] = tabs.isEmpty ? nil : tabs
+    publishAnchorDemand()
+  }
+
+  static func updateShareDemand(_ windows: [String: Set<String>]) {
+    guard shareDemand != windows else { return }
+    shareDemand = windows
+    publishAnchorDemand()
+  }
+
+  private static func publishAnchorDemand() {
+    var next: [String: [String: [String]]] = [:]
+    if !promptDemand.isEmpty { next[PanePrompts.kind] = promptDemand.mapValues { $0.sorted() } }
+    if !shareDemand.isEmpty { next[NativeMedia.sharePicker] = shareDemand.mapValues { $0.sorted() } }
+    let changed = anchorDemand.withLock { current in
+      guard current != next else { return false }
+      current = next
+      return true
+    }
+    if changed { anchorDemandChanged?(next) }
+  }
 
   private struct InlineAnchor {
     let windowId: String
@@ -36,13 +67,19 @@ enum NativePaneOverlays {
     }
   }
 
-  static func promptSlot(_ windowId: String, _ tabId: String) -> NSView? {
+  static func nativePromptSlot(_ windowId: String, _ tabId: String) -> NSView? {
     guard let window = ShellDrag.window(windowId) else { return nil }
     if NativeStoreHandle.store?.state.peeks[windowId]?.tabId == tabId,
       let peek = TabSlots.shared.container(for: .peek(windowId)), peek.window === window,
       !peek.isHiddenOrHasHiddenAncestor { return peek }
     if let pane = PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native),
       pane.window === window, !pane.isHiddenOrHasHiddenAncestor { return pane }
+    return nil
+  }
+
+  static func promptSlot(_ windowId: String, _ tabId: String) -> NSView? {
+    if let native = nativePromptSlot(windowId, tabId) { return native }
+    guard let window = ShellDrag.window(windowId) else { return nil }
     return inline.values.lazy.filter { $0.windowId == windowId && $0.tabId == tabId }
       .compactMap(\.view).first { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
   }
@@ -109,8 +146,7 @@ enum NativePaneOverlays {
   static func refresh(_ windowId: String) {
     guard started else { return }
     if let host = hosts[windowId] { return host.refresh() }
-    guard PanePrompts.draws(windowId),
-      NativeWindowShell.host(windowId) != nil || inline.values.contains(where: { $0.windowId == windowId }) else { return }
+    guard PanePrompts.draws(windowId), ShellDrag.window(windowId) != nil else { return }
     let host = PaneOverlayHost(windowId: windowId)
     hosts[windowId] = host
     host.refresh()
@@ -126,7 +162,10 @@ enum NativePaneOverlays {
     let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
     for (windowId, host) in hosts where windows[windowId] == nil {
       host.apply([:])
-      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId) { hosts[windowId] = nil }
+      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId) {
+        hosts[windowId] = nil
+        host.stop()
+      }
     }
     for (windowId, tabs) in windows {
       guard let tabs = tabs as? [String: Any] else { continue }
@@ -648,6 +687,7 @@ final class PaneOverlayHost {
     prompts = [:]
     choosers = [:]
     fromJS = [:]
+    NativePaneOverlays.updatePromptDemand(windowId, tabs: [])
   }
 
   func relayout() {
@@ -658,6 +698,8 @@ final class PaneOverlayHost {
       view.isHidden = view.superview == nil || view.showing == nil
     }
     for (tabId, zoom) in zooms { zoom.place(in: slot(tabId)) }
+    let prompting = Set(prompts.values.map(\.tabId)).union(choosers.keys)
+    NativePaneOverlays.updatePromptDemand(windowId, tabs: prompting.filter { NativePaneOverlays.nativePromptSlot(windowId, $0) == nil })
     for entry in prompts.values {
       entry.place(in: promptSlot(entry.tabId))
     }

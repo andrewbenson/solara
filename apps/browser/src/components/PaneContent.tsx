@@ -1,5 +1,6 @@
-import { SolaraHostedView, windowNativeLayout, windowShellActive } from "@solara/settings";
-import { memo, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { onPaneOverlayAnchorsChanged, paneOverlayAnchors, type PaneOverlayAnchors, SolaraHostedView, windowNativeLayout, windowShellActive } from "@solara/settings";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { create } from "zustand";
 import { Animated, StyleSheet, View, type ViewStyle } from "react-native";
 import { layout } from "../lib/theme";
 import { panePromptsNativeIn } from "../lib/pagesPool";
@@ -23,6 +24,10 @@ import { SelectionHost } from "./site/SelectionHost";
 import { NavigationOverlays } from "./layout/SwipeOverlay";
 import { isSmallWindow } from "../store/small";
 
+
+const usePaneOverlayAnchors = create<PaneOverlayAnchors>(() => ({}));
+onPaneOverlayAnchorsChanged((values) => usePaneOverlayAnchors.setState(values, true));
+usePaneOverlayAnchors.setState(paneOverlayAnchors(), true);
 
 export function PageOverlays({
   tabId,
@@ -51,6 +56,8 @@ export function PageOverlays({
 }) {
   const popover = usePages((s) => s.popover[tabId] ?? null);
   const zoom = useTabValue(tabId, (t) => t?.zoom ?? 1);
+  const promptAnchor = usePaneOverlayAnchors((s) => s.panePrompts?.[windowId]?.includes(tabId) === true);
+  const shareAnchor = usePaneOverlayAnchors((s) => s["media.sharePicker"]?.[windowId]?.includes(tabId) === true);
   const popoverSide = toolbar ? { right: POPOVER_MARGIN } : { left: POPOVER_MARGIN };
   const nativeCli = nativePrompts;
   useNativePanePromptsPane(windowId, tabId, nativePrompts, {
@@ -74,8 +81,8 @@ export function PageOverlays({
       {popovers && popover === "zoom" && <ZoomPopover tabId={tabId} {...popoverSide} top={POPOVER_MARGIN} nativeAllowed={!peek} />}
       {!nativePrompts && <PasswordPrompt tabId={tabId} right={POPOVER_MARGIN} top={POPOVER_MARGIN} />}
       {!nativePrompts && <AutofillPrompt tabId={tabId} right={POPOVER_MARGIN} top={POPOVER_MARGIN} />}
-      <SolaraHostedView kind="panePrompts" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />
-      <SolaraHostedView kind="media.sharePicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />
+      {promptAnchor && <SolaraHostedView kind="panePrompts" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
+      {shareAnchor && <SolaraHostedView kind="media.sharePicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       {(peek || !windowShellActive(windowId)) && <SolaraHostedView kind="media.castPicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       <NavigationOverlays tabId={tabId} windowId={windowId} geometry={geometry} peek={peek} />
       {!nativePrompts && <SelectionHost tabId={tabId} nativeAllowed={!peek} />}
@@ -84,7 +91,7 @@ export function PageOverlays({
 }
 
 export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: { windowId: string; tabId: string; shown: boolean; nativeFallback?: boolean }) {
-  const [width, setWidth] = useState(0);
+  const width = useRef(0);
   const native = useNativeWindowPreferences(windowId, (value) => value?.pageMounts && ({
     split: value.split?.tabIds.includes(tabId) ? value.split : undefined,
     focused: value.activeTabId === tabId,
@@ -108,10 +115,10 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
   const statusStyle = usePaneStatusStyle(tabId);
   const overCard = usePopoversOverCard(windowId);
   const [feedOwner] = useState(() => ({}));
-  const drawing = shown && width > 0 && !nativeFallback;
+  const drawing = shown && !nativeFallback;
   useLayoutEffect(() => {
     if (!drawing) return;
-    markPaneRootDrawn(tabId, feedOwner, true);
+    if (width.current > 0) markPaneRootDrawn(tabId, feedOwner, true);
     return () => markPaneRootDrawn(tabId, feedOwner, false);
   }, [tabId, drawing]);
   const newTabShown = usePages((s) => !!s.pages[tabId]?.newTabShown);
@@ -127,11 +134,14 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
   const sidebarButton = leading && tabLayout === "sidebar" && showSidebarButton !== false;
   const geometry = useMemo(() => (!toolbar ? NO_TOOLBAR : toolbarGeometry({ sidebarButton })), [toolbar, sidebarButton]);
   return (
-    <View pointerEvents="box-none" style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <View pointerEvents="box-none" style={{ flex: 1 }} onLayout={(e) => {
+      width.current = e.nativeEvent.layout.width;
+      if (drawing) markPaneRootDrawn(tabId, feedOwner, width.current > 0);
+    }}>
       {nativeLayout && shown && (
         <NativePageContent windowId={windowId} tabId={tabId} inSplit={inSplit} toolbar={toolbar} />
       )}
-      {width > 0 && (
+      {shown && (
         <PageOverlays
           tabId={tabId}
           windowId={windowId}

@@ -342,10 +342,16 @@ enum NativeDisplayCapture {
       picker.place(nil)
       pickers[id] = nil
     }
+    var demand: [String: Set<String>] = [:]
+    defer { NativePaneOverlays.updateShareDemand(demand) }
     guard let snapshot = store?.state else { return }
     for (id, offer) in offers {
-      guard let windowID = snapshot.tabs[id]?.windowId, let window = snapshot.windows[windowID],
-        let pane = container(id, windowID: windowID), pane.bounds.width > 24 else {
+      guard let windowID = snapshot.tabs[id]?.windowId, let window = snapshot.windows[windowID] else {
+        pickers[id]?.place(nil)
+        continue
+      }
+      if NativePaneOverlays.nativePromptSlot(windowID, id) == nil { demand[windowID, default: []].insert(id) }
+      guard let pane = container(id, windowID: windowID), pane.bounds.width > 24 else {
         pickers[id]?.place(nil)
         continue
       }

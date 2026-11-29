@@ -24,7 +24,7 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated")
+    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated")
 
     OnCreate {
       NativeBookmarkLaunch.select()
@@ -47,6 +47,9 @@ public class SettingsModule: Module {
         NativeExtensionSheets.install()
         NativeSelectionTools.popoversChanged = { values in
           projectionSink.module?.sendEvent("onPanePopoversChanged", ["values": values])
+        }
+        NativePaneOverlays.anchorDemandChanged = { values in
+          projectionSink.module?.sendEvent("onPaneOverlayAnchorsChanged", ["values": values])
         }
         PanePrompts.popupCountsChanged = { counts in
           DispatchQueue.main.async { projectionSink.module?.sendEvent("onPopupCountsChanged", ["values": counts]) }
@@ -139,6 +142,10 @@ public class SettingsModule: Module {
 
     Function("popupCounts") { () -> [String: Int] in
       PanePrompts.popupCounts()
+    }
+
+    Function("paneOverlayAnchors") { () -> [String: [String: [String]]] in
+      NativePaneOverlays.anchorDemandSnapshot()
     }
 
     Function("panePopovers") { () -> [String: String] in

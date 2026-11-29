@@ -184,6 +184,7 @@ const scenarios = {
         await sleep(Math.max(0, gapMs - (P.now() - start)));
       }
       const stats = P.read();
+      P.reset();
       const state = JSON.parse(await driver.driverState());
       if (state.typed !== query || !state.focused || state.fieldValue !== state.value) {
         throw new Error("native Command Bar did not receive the full query");

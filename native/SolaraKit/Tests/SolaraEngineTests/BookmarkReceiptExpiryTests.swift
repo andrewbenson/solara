@@ -275,32 +275,36 @@ extension BookmarkReceiptExpiryTests {
     #expect(owner.recoveryNotice?.kind == .unreadableJournal)
   }
 
-  @Test func settledReceiptsArePrunedWhileTheCallerIsIdle() async throws {
+  @Test(.timeLimit(.minutes(1))) func settledReceiptsArePrunedWhileTheCallerIsIdle() async throws {
     let dir = try directory()
     defer { try? FileManager.default.removeItem(at: dir) }
-    let clock = ReceiptExpiryClock()
-    let owner = coordinator(clock, directory: dir)
-    try history(owner)
+    try history(coordinator(ReceiptExpiryClock(), directory: dir))
     let setup = DispatchQueue(label: "BookmarkReceiptExpiryTests.setup")
     let setupClock = DispatchSpecificKey<Double>()
     setup.setSpecific(key: setupClock, value: 299_990)
-    let advancing = setup.sync {
+    let checkpoint = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    defer { checkpoint.continuation.finish() }
+    var operations = BookmarkPendingFileOperations.live
+    let syncDirectory = operations.syncDirectory
+    operations.syncDirectory = { directory in
+      try syncDirectory(directory)
+      if DispatchQueue.getSpecific(key: setupClock) == nil {
+        checkpoint.continuation.yield(())
+      }
+    }
+    let advancing = try setup.sync {
       let advancing = BookmarkCoordinator(profiles: ["p": ""], defaultProfile: "p",
         now: { DispatchQueue.getSpecific(key: setupClock) ?? 300_000 }, stampsEnabled: true,
-        pendingStore: BookmarkPendingStore(directory: dir))
+        pendingStore: BookmarkPendingStore(directory: dir, fileOperations: operations))
       let view = advancing.desiredView(engine: "")
-      #expect(advancing.completeRead(engine: "", document: view.document, capturedRevision: view.revision))
+      try #require(advancing.completeRead(engine: "", document: view.document, capturedRevision: view.revision))
       return advancing
     }
-    let deadline = ContinuousClock.now + .seconds(2)
-    var count = 34
-    while ContinuousClock.now < deadline {
-      count = BookmarkPendingStore(directory: dir).load().payload?["requests"]?.array?.count ?? 0
-      if count == 32 { break }
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    defer { withExtendedLifetime(advancing) {} }
+    var checkpoints = checkpoint.stream.makeAsyncIterator()
+    try #require(await checkpoints.next() != nil)
+    let count = BookmarkPendingStore(directory: dir, readOnly: true).load().payload?["requests"]?.array?.count
     #expect(count == 32)
-    withExtendedLifetime(advancing) {}
   }
 }
 

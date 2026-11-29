@@ -226,6 +226,12 @@ enum SettingsDev {
     case "sendFeedback":
       NativeAppIntegration.shared.sendFeedback(argument)
     #if DEBUG
+    case "profileStats":
+      let env = ProcessInfo.processInfo.environment
+      guard env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false,
+            let model = NativeSettingsHandle.model, let argument else { return #"{"error":"test instance and profile required"}"# }
+      let stats = ProfilesAdapter(store: StoreSettingsSource(model: model)).stats(profileId: argument)
+      return json(["historyPages": stats.historyPages, "bookmarks": stats.bookmarks])
     case "liveControl":
       let env = ProcessInfo.processInfo.environment
       guard env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false,

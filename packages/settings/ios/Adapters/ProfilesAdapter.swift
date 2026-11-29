@@ -14,20 +14,14 @@ import SwiftUI
 @MainActor
 @Observable
 final class ProfilesAdapter: ProfilesServices {
-  private(set) var appDark: Bool
-  private var statsByProfile: [String: ProfileStats]
   private var pending: (base: [SolaraStore.SettingsProfile], profiles: [ProfileSummary])?
   @ObservationIgnored private let store: StoreSettingsSource
-  @ObservationIgnored private var observers: [(String, UUID)] = []
 
   init(store: StoreSettingsSource) {
     self.store = store
-    let js = SettingsJS.shared
-    appDark = js.latestValue("profiles.appDark") as? Bool ?? true
-    statsByProfile = Self.stats(js.latestValue("profiles.stats"))
-    observers.append(("profiles.appDark", js.observe("profiles.appDark") { [weak self] in self?.appDark = $0 as? Bool ?? true }))
-    observers.append(("profiles.stats", js.observe("profiles.stats") { [weak self] in self?.statsByProfile = Self.stats($0) }))
   }
+
+  var appDark: Bool { store.model.appDark }
 
   var profiles: [ProfileSummary] {
     get {
@@ -39,9 +33,7 @@ final class ProfilesAdapter: ProfilesServices {
   }
 
   func stats(profileId: String) -> ProfileStats {
-    let engine = NativeStoreHandle.store?.displayState.engineProfile(profileId) ?? (profileId == "default" ? "" : profileId)
-    return ProfileStats(historyPages: statsByProfile[profileId]?.historyPages ?? 0,
-      bookmarks: NativeHistoryCatalog.catalog.bookmarks(engineProfile: engine).urlCount)
+    ProfileStats(profileId: profileId, profiles: store.profiles, catalog: NativeHistoryCatalog.catalog)
   }
 
   func createProfile(name: String, color: ProfileColorValue, shareWith: String?) -> String {
@@ -185,17 +177,6 @@ final class ProfilesAdapter: ProfilesServices {
       theme: profile.theme.flatMap { try? JSONDecoder().decode(ProfileThemeValue.self, from: Data($0.text().utf8)) }
     )
   }
-
-  static func stats(_ value: Any?) -> [String: ProfileStats] {
-    guard let dict = value as? [String: Any] else { return [:] }
-    var result: [String: ProfileStats] = [:]
-    for (id, entry) in dict {
-      guard let entry = entry as? [String: Any] else { continue }
-      result[id] = ProfileStats(historyPages: entry.int("historyPages") ?? 0, bookmarks: 0)
-    }
-    return result
-  }
-
 }
 
 @MainActor

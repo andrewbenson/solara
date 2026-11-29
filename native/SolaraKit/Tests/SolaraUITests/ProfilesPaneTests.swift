@@ -3,6 +3,7 @@ import Observation
 import SolaraModel
 import SwiftUI
 import Testing
+@testable import SolaraEngine
 @testable import SolaraUI
 
 @MainActor
@@ -124,6 +125,43 @@ struct ProfilesPaneTests {
     let store = FakeSettingsStore()
     let services = FakeProfilesServices(store: store, profiles: profiles)
     return (ProfilesPaneModel(services: services, store: store), services, store)
+  }
+
+  @Test(.timeLimit(.minutes(2))) func statsShareEngineDataAndIncludePendingBookmarks() async throws {
+    let profiles = [
+      SettingsProfile(id: "default", name: "Personal", engineProfile: ""),
+      SettingsProfile(id: "alias", name: "Work", engineProfile: ""),
+      SettingsProfile(id: "cold", name: "Cold", engineProfile: "cold")
+    ]
+    let client = ProfileStatsClient()
+    let catalog = LibraryCatalog(client: client, bookmarkSelection: { true })
+    let owner = BookmarkCoordinator(profiles: ["default": "", "alias": "", "cold": "cold"], defaultProfile: "default")
+    let pump = BookmarkPump(coordinator: owner, client: BookmarkEngineClient(client), clock: .init(wallTimeMs: { 0 }, monotonicTimeMs: { 0 }), scheduler: .init(schedule: { _, _ in {} }))
+    defer { pump.stop() }
+    owner.seed(engine: "", document: ["nodes": [
+      "bar@default": ["id": "bar@default", "kind": "folder", "title": "Bar", "children": []],
+      "other@default": ["id": "other@default", "kind": "folder", "title": "Other", "children": []]
+    ], "roots": ["default": ["bar": "bar@default", "other": "other@default"]]], ready: true)
+    try catalog.claimBookmarks(coordinator: owner, pump: pump)
+
+    func stats(_ id: String) -> ProfileStats { ProfileStats(profileId: id, profiles: profiles, catalog: catalog) }
+    let empty = ProfileStats(historyPages: 0, bookmarks: 0)
+    #expect(stats("default") == empty)
+    #expect(stats("cold") == empty)
+    #expect(stats("missing") == empty)
+    #expect(client.historyQueries.isEmpty)
+
+    await catalog.start(engineProfiles: [""])
+    #expect(stats("alias") == ProfileStats(historyPages: 1, bookmarks: 0))
+    let receipt = try owner.submit(profile: "alias", mutations: [.init(method: "addBookmark", args: [["profileId": "alias", "url": "https://pending.test", "title": "Pending"]])])
+    let revision = Int(clamping: receipt.view.revision)
+    for await snapshot in catalog.observeBookmarks(engineProfile: "") where snapshot.revision >= revision {
+      break
+    }
+    #expect(stats("default") == ProfileStats(historyPages: 1, bookmarks: 1))
+    #expect(stats("alias") == stats("default"))
+    #expect(stats("cold") == empty)
+    #expect(client.historyQueries == [""])
   }
 
   @Test func rowDescriptionsShowDefaultAndSharing() {
@@ -363,5 +401,17 @@ struct ProfilesPaneTests {
         to: directory.appendingPathComponent("profiles-clear-\(scheme).png")
       )
     }
+  }
+}
+
+@MainActor
+private final class ProfileStatsClient: EngineClient {
+  var historyQueries: [String] = []
+
+  func observeHistory(_ handler: @escaping @MainActor @Sendable (HistoryChange) -> Void) {}
+  func watchHistory(engineProfile: String) async throws {}
+  func queryHistory(engineProfile: String, maxUrls: Int, maxVisits: Int) async throws -> [EngineHistoryRow] {
+    historyQueries.append(engineProfile)
+    return [EngineHistoryRow(url: "https://history.test", title: "History", visits: 2, visitTimes: [2, 1])]
   }
 }

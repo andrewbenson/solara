@@ -18,6 +18,7 @@ public struct SettingsProfile: Sendable, Equatable, Identifiable {
 public final class SettingsModel {
   public private(set) var settings: Settings
   public private(set) var profiles: [SettingsProfile]
+  public private(set) var appDark: Bool
   @ObservationIgnored private let store: Store
   @ObservationIgnored private var subscription: Int?
   @ObservationIgnored private var adoptedRev: Int
@@ -28,10 +29,11 @@ public final class SettingsModel {
     adoptedRev = snapshot.rev
     settings = snapshot.state.settings
     profiles = Self.profiles(snapshot.state)
+    appDark = snapshot.state.ui.appDark
     store.sequence {
       subscription = store.subscribe { [weak self] commit in
         guard !commit.changes.settingsChanged.isEmpty || !commit.changes.settingsRemoved.isEmpty || !commit.changes.profiles.isEmpty
-          || commit.changes.lists.contains("profileOrder")
+          || commit.changes.lists.contains("profileOrder") || commit.changes.lists.contains("ui")
         else { return }
         Task { @MainActor [weak self] in self?.adopt(commit) }
       }
@@ -62,6 +64,7 @@ public final class SettingsModel {
     guard rev > adoptedRev else { return }
     adoptedRev = rev
     if state.settings != settings { settings = state.settings }
+    if state.ui.appDark != appDark { appDark = state.ui.appDark }
     let next = Self.profiles(state)
     if next != profiles { profiles = next }
   }

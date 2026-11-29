@@ -1,5 +1,7 @@
 import AppKit
 import Observation
+import SolaraEngine
+import SolaraModel
 import SwiftUI
 
 public struct ProfileSummary: Hashable, Sendable, Identifiable {
@@ -42,6 +44,17 @@ public struct ProfileStats: Hashable, Sendable {
   public init(historyPages: Int, bookmarks: Int) {
     self.historyPages = historyPages
     self.bookmarks = bookmarks
+  }
+
+  @MainActor
+  public init(profileId: String, profiles: [SettingsProfile], catalog: LibraryCatalog) {
+    guard let engine = profiles.first(where: { $0.id.jsEquals(profileId) })?.engineProfile else {
+      self.init(historyPages: 0, bookmarks: 0)
+      return
+    }
+    let history = catalog.history(engineProfile: engine)
+    let bookmarks = catalog.bookmarks(engineProfile: engine)
+    self.init(historyPages: history.ready ? history.entries.count : 0, bookmarks: bookmarks.hasView ? bookmarks.urlCount : 0)
   }
 
   var text: String { "\(ProfileNames.plural(historyPages, "page")) in history · \(ProfileNames.plural(bookmarks, "bookmark"))" }

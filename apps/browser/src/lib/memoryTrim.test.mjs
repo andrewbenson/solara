@@ -15,7 +15,7 @@ const unrelated = {
   "./native/autofill": ["autofillHandlers"],
   "./native/replica": ["replicaHandlers"], "./native/live": ["liveHandlers"],
   "./native/onboarding": ["onboardingHandlers", "publishOnboarding"], "./native/passwords": ["passwordsHandlers", "publishPasswords"],
-  "./native/privacy": ["privacyHandlers", "publishPrivacy"], "./native/profiles": ["profilesHandlers", "publishProfiles"],
+  "./native/privacy": ["privacyHandlers", "publishPrivacy"], "./native/profiles": ["profilesHandlers"],
   "./native/sync": ["syncHandlers", "publishSync"],
 };
 registerHooks({

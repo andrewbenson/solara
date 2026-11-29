@@ -4,6 +4,17 @@ import Testing
 
 @MainActor
 @Suite struct SettingsModelTests {
+  @Test func appearanceFollowsNativeStoreCommits() async throws {
+    let store = Store(checksInvariants: true)
+    let model = SettingsModel(store: store)
+    let initial = store.state.ui.appDark
+    #expect(model.appDark == initial)
+
+    try store.dispatch(Command("setAppDark", [.bool(!initial)]), origin: .native)
+    for _ in 0..<100 where model.appDark == initial { await Task.yield() }
+    #expect(model.appDark == !initial)
+  }
+
   @Test func updatesDispatchTheCommandAndCommitsFromElsewhereArrive() async throws {
     let store = Store(checksInvariants: true)
     let model = SettingsModel(store: store)

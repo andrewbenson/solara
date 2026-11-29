@@ -130,6 +130,12 @@ try {
   await reopen();
   await settleRestoration(accepted);
   ok(true, "restored group and removed holder persist across relaunch after closing Import");
+  const profileStats = await run(`
+    const settings = expo.modules.SolaraSettings;
+    return settings.devSettings("profileStats", "default").then(JSON.parse);
+  `);
+  assert.equal(profileStats.bookmarks, 1, "Profile Details counts the imported HTML bookmark after relaunch");
+  ok(true, "Profile Details shows the imported bookmark count");
   const log = fs.readFileSync(path.join(DATA, "app.out.log"), "utf8");
   ok(!/LogBox|Unhandled JS Exception|RedBox/i.test(log), "no LogBox or JS exception in the log");
 } catch (error) {

@@ -345,7 +345,9 @@ async function checks(from) {
     await evaluate(`ac.pages.openInternalPage("bookmarks", "w1"); return true;`);
     await sleep(settle);
     assert.equal(library.bookmark, true, "the unloaded profile's bookmark is in the native projection");
-    return { library, favicons, loaded: await expectOnly("after passive reads") };
+    const profileStats = await evaluate(`return globalThis.expo.modules.SolaraSettings.devSettings("profileStats", ${JSON.stringify(target)}).then(JSON.parse);`);
+    assert.deepEqual(profileStats, { historyPages: 0, bookmarks: 1 });
+    return { library, favicons, profileStats, loaded: await expectOnly("after passive reads") };
   });
 
   const switchTimed = async (profileId, tabId, title) => {

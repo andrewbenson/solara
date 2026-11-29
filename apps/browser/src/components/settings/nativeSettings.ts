@@ -6,7 +6,7 @@ import { replicaHandlers } from "./native/replica";
 import { onboardingHandlers, publishOnboarding } from "./native/onboarding";
 import { passwordsHandlers, publishPasswords } from "./native/passwords";
 import { privacyHandlers, publishPrivacy } from "./native/privacy";
-import { profilesHandlers, publishProfiles } from "./native/profiles";
+import { profilesHandlers } from "./native/profiles";
 import { publishSync, syncHandlers } from "./native/sync";
 
 const handlers: Record<string, SettingsHandler> = {};
@@ -63,6 +63,6 @@ export function startNativeSettings(): boolean {
   publishSettingsTopic("advanced.cli", cliTopic());
   publishSettingsTopic("about.updateChecksNote", updateChecksNote());
   useCli.subscribe(() => publishSettingsTopic("advanced.cli", cliTopic()));
-  for (const publish of [publishPrivacy, publishPasswords, publishProfiles, publishSync, publishOnboarding, ...publishers]) publish();
+  for (const publish of [publishPrivacy, publishPasswords, publishSync, publishOnboarding, ...publishers]) publish();
   return true;
 }

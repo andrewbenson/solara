@@ -90,6 +90,16 @@ async function snapshot(inst, testCase) {
       return { profileOrder: s.profileOrder, profiles: s.profiles, windowOrder: s.windowOrder, windows: s.windows, tabs: s.tabs, groups: s.groups, splits: s.splits, parkedPins: s.parkedPins, bookmarks, history, nativeIcons, cache, adoption };
     });
   `);
+  for (const id of raw.profileOrder) {
+    const expected = { historyPages: raw.history[id].length, bookmarks: raw.bookmarks[id].length };
+    await bounded(
+      inst,
+      () => inst.eval(`return expo.modules.SolaraSettings.devSettings("profileStats", ${JSON.stringify(id)}).then(JSON.parse)`),
+      (stats) => stats.historyPages === expected.historyPages && stats.bookmarks === expected.bookmarks,
+      `Profile Details counts for ${id} (${JSON.stringify(expected)})`,
+      10000,
+    );
+  }
   const { folders } = await inst.probe("live.snapshot");
   raw.live = folders.map(({ profileId, kind, sources }) => ({ profile: profileId, kind, sources })).sort((a, b) => a.profile.localeCompare(b.profile));
   return canonical(raw);

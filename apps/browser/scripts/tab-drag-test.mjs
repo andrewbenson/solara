@@ -105,6 +105,9 @@ const untilSnapshot = async (what, accept, ms = 5000, args = {}) => {
   }
   throw new Error(`${what}: ${JSON.stringify(last)}`);
 };
+const waitForPreviewToDisappear = () => untilSnapshot("gone after the drop",
+  ({ dragPreview }) => dragPreview.visible === false && dragPreview.alpha === 0,
+  undefined, { fields: ["root.dragPreview"] });
 const readDrag = async () => {
   const state = await untilSnapshot("consistent live drag state", () => true);
   return { drag: state.tabDrag, preview: state.dragPreview };
@@ -970,7 +973,7 @@ try {
     assert.ok(outside.length, "a card outside the window");
     assert.ok(outside.some((p) => p.frame[1] + p.frame[3] / 2 > frame[1] + frame[3]), JSON.stringify(outside.at(-1)));
     assert.ok(seen.some((p) => p.visible && p.frame[2] === frame[2] && p.frame[3] === frame[3]), "grew to the new window");
-    assert.equal(seen.at(-1).visible, false, "gone after the drop");
+    await waitForPreviewToDisappear();
     const after = await run(`return Object.keys(st().windows).map(loose);`);
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === row.id), JSON.stringify({ row, after }));
@@ -986,7 +989,7 @@ try {
     const px = Math.round(sidebarPosition === "right" ? row.x - 160 : row.x + row.w + 160);
     const seen = await watch("w1", `${sx},${sy};${sx + 10},${sy + 6};${px},560;${px},740`, 1400);
     assert.ok(seen.some((p) => p.shape === "card" && p.frame[2] === 209 && p.frame[3] === 110), `a 209 × 110 card: ${JSON.stringify(seen.at(-1))}`);
-    assert.equal(seen.at(-1).visible, false, "gone after the drop");
+    await waitForPreviewToDisappear();
     const after = await run(`return Object.keys(st().windows).map(loose);`);
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === row.id), JSON.stringify({ row, after }));

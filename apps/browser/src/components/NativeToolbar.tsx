@@ -7,6 +7,7 @@ import { findNodeHandle, Image, StyleSheet, View, type NativeSyntheticEvent } fr
 import { layout, useTheme } from "../lib/theme";
 import { webviews } from "../lib/webviews";
 import { usePageProgress } from "../store/pageProgress";
+import { useTabValue } from "../store/tabWatch";
 import { type ToolbarGeometry } from "./layout/geometry";
 import { closeHistoryMenu, goBack, goForward, openHistoryMenu, useHistoryMenu } from "./layout/history";
 import { usePage, usePages } from "./layout/pageState";
@@ -71,7 +72,8 @@ export function useToolbarPageFacts(tabId: string) {
   const capture = usePage(tabId, (p) => p.mediaAccess);
   const newTabShown = usePage(tabId, (p) => !!p.newTabShown);
   const backToNewTab = usePage(tabId, (p) => p.backToNewTab);
-  const historyKnown = usePage(tabId, (p) => p.historyKnown);
+  const hasOpener = useTabValue(tabId, (tab) => !!tab?.openerId);
+  const historyKnown = usePage(tabId, (p) => hasOpener && p.historyKnown);
   const popover = usePages((p) => p.popover[tabId] ?? null);
   const progress = usePageProgress(tabId);
   return { fullscreenTabs, historyHeld, insecure, editing, editRequest, popups, capture, popover, progress, newTabShown, backToNewTab, historyKnown };

@@ -47,7 +47,7 @@ async function bounded(inst, work, predicate, label, milliseconds = 45000) {
   throw new Error(`${label} timed out: ${JSON.stringify(value)}`);
 }
 
-async function snapshot(inst, testCase) {
+async function snapshot(inst) {
   const raw = await inst.eval(`
     const s = ac.store.getState();
     const settings = expo.modules.SolaraSettings;
@@ -82,7 +82,11 @@ async function snapshot(inst, testCase) {
           if (!book?.ready || !book.hasView) throw new Error("bookmark owner did not become ready");
           const document = JSON.parse(book.document);
           bookmarks[id] = Object.values(document.nodes).filter(function(n) { return n.kind === "url"; }).map(function(n) { return { title: n.title, url: n.url }; }).sort(function(a, b) { return a.url.localeCompare(b.url); });
-          cache[id] = Object.fromEntries(Object.entries(ac.favicons.useFavicons.getState().profiles[engine]?.pages ?? {}).filter(function(entry) { return wanted.includes(entry[0]) && entry[1]; }));
+          return Promise.all(wanted.map(function(page) {
+            return settings.faviconURI(page, null, id, false).then(function(uri) { return [page, uri]; });
+          })).then(function(entries) {
+            cache[id] = Object.fromEntries(entries.filter(function(entry) { return entry[1]; }));
+          });
         });
       });
     }, Promise.resolve()).then(function() {
@@ -133,7 +137,23 @@ async function acceptance(testCase) {
     await drive("profiles", testCase.request.profiles.join(","));
     await drive("spaces", testCase.request.spaces.join(","));
     await drive("target", testCase.request.target);
-    if (testCase.initial.cache) await inst.eval(`ac.favicons.adoptFaviconCache("default", ${JSON.stringify(testCase.initial.cache)}); return true;`);
+    const seededIcons = testCase.initial.cache ? await inst.eval(`
+      const settings = expo.modules.SolaraSettings;
+      const core = expo.modules.SolaraCEF;
+      const icons = ${JSON.stringify(testCase.initial.cache)};
+      return core.ensureProfile("").then(async function(loaded) {
+        if (!loaded) throw new Error("default profile did not load");
+        const entries = [];
+        for (const icon of icons) {
+          const result = JSON.parse(await core.engineCall("ac_favicons_set", "", JSON.stringify(icon)));
+          if (result.stored !== true) throw new Error("could not seed favicon: " + JSON.stringify(result));
+          const uri = await settings.faviconURI(icon.page, null, "default", false);
+          if (!uri) throw new Error("seeded favicon did not resolve");
+          entries.push([icon.page, uri]);
+        }
+        return Object.fromEntries(entries);
+      });
+    `) : {};
     const run = () => inst.eval(`
       globalThis.__sidebarParityRun = { settled: false };
       Promise.resolve().then(function() {
@@ -170,11 +190,9 @@ async function acceptance(testCase) {
     assert.equal(state.route, "swift");
     outcome = state.outcome;
     fs.writeFileSync(path.join(directory, "outcome.json"), JSON.stringify(state, null, 2));
-    before = await snapshot(inst, testCase);
+    before = await snapshot(inst);
     fs.writeFileSync(path.join(directory, "before.json"), JSON.stringify({ outcome, state: before, facts: facts(before) }, null, 2));
-    if (testCase.initial.cache) {
-      for (const icon of testCase.initial.cache) assert.equal(before.cache[0][icon.page], `data:image/png;base64,${icon.png}`, "preexisting cache takes precedence");
-    }
+    for (const [page, uri] of Object.entries(seededIcons)) assert.equal(before.cache[0][page], uri, "preexisting cache takes precedence");
     compare(outcome, testCase.expected[route].outcome, `${testCase.name}.${route}.outcome`);
     compare(facts(before), testCase.expected[route].state, `${testCase.name}.${route}.state`);
     if (testCase.repeat) {
@@ -188,15 +206,13 @@ async function acceptance(testCase) {
       const repeated = await bounded(inst, () => drive("state"), (s) => Object.keys(s.outcome ?? {}).length > 0 && s.pendingWrites === 0, "repeat");
       repeatOutcome = repeated.outcome;
       compare(repeatOutcome, testCase.expected[route].repeat, "dedupe outcome");
-      compare(await snapshot(inst, testCase), before, "dedupe state");
+      compare(await snapshot(inst), before, "dedupe state");
     }
     await inst.quit();
     inst = await launch(app, { data, probe: true, onboarded: true, env });
-    after = await snapshot(inst, testCase);
+    after = await snapshot(inst);
     fs.writeFileSync(path.join(directory, "after.json"), JSON.stringify({ state: after, facts: facts(after) }, null, 2));
-    if (testCase.initial.cache) {
-      for (const icon of testCase.initial.cache) assert.equal(after.cache[0][icon.page], `data:image/png;base64,${icon.png}`, "cache precedence survives relaunch");
-    }
+    for (const [page, uri] of Object.entries(seededIcons)) assert.equal(after.cache[0][page], uri, "cache precedence survives relaunch");
     compare(facts(after), testCase.expected[route].relaunch ?? testCase.expected[route].state, "persisted oracle");
     compare(after.profiles, before.profiles, "persisted profiles and themes");
     compare(after.groups, before.groups, "persisted folder hierarchy");

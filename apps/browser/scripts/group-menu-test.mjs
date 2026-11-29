@@ -98,6 +98,33 @@ try {
     assert.equal(model.items.find((r) => r.id === "newTab").title, "New Tab in Group");
   });
 
+  await rep.check("while the menu is up the peek is held, and released after", async () => {
+    const held = async () => {
+      const native = await run(`return revealHeld("w1");`);
+      const js = await run(`return ac.shell.menuShown();`);
+      return { native, js };
+    };
+    if (!swiftOwned) return "the delay hook is Swift-only: skipped on this build";
+    const idle = await held();
+    assert.equal(idle.js, false, "no JavaScript menu is open before tracking");
+    if (idle.native !== null) assert.equal(idle.native, false, "no native reveal hold before tracking");
+    const opening = onHeader(work, null, 1500);
+    await new Promise((r) => setTimeout(r, 900));
+    const during = await held();
+    await opening;
+    await run(`return settle(300);`);
+    const after = await held();
+    rep.log(`peek holds idle ${JSON.stringify(idle)} during ${JSON.stringify(during)} after ${JSON.stringify(after)}`);
+    console.log(`peek holds idle ${JSON.stringify(idle)} during ${JSON.stringify(during)} after ${JSON.stringify(after)}`);
+    if (during.native === null) {
+      assert.equal(during.js, true, "JS layout: menuShown while the menu is up");
+      assert.equal(after.js, false, "JS layout: released after");
+    } else {
+      assert.equal(during.native, true, "native layout: reveal hold while the menu is up");
+      assert.equal(after.native, false, "native layout: released after");
+    }
+  });
+
   await rep.check("Color › Red, Collapse, Expand, Pin and Unpin change the group as JavaScript did", async () => {
     await onHeader(work, "color:red");
     assert.equal((await g(work)).color, "red");
@@ -152,31 +179,6 @@ try {
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline && (await g(marked))) await new Promise((r) => setTimeout(r, 150));
     assert.equal(await g(marked), null);
-  });
-
-  await rep.check("while the menu is up the peek is held, and released after", async () => {
-    const held = async () => {
-      const native = await run(`return revealHeld("w1");`);
-      const js = await run(`return ac.shell.menuShown();`);
-      return { native, js };
-    };
-    if (!swiftOwned) return "the delay hook is Swift-only: skipped on this build";
-    const idle = await held();
-    const opening = onHeader(work, null, 1500);
-    await new Promise((r) => setTimeout(r, 900));
-    const during = await held();
-    await opening;
-    await run(`return settle(300);`);
-    const after = await held();
-    rep.log(`peek holds idle ${JSON.stringify(idle)} during ${JSON.stringify(during)} after ${JSON.stringify(after)}`);
-    console.log(`peek holds idle ${JSON.stringify(idle)} during ${JSON.stringify(during)} after ${JSON.stringify(after)}`);
-    if (during.native === null) {
-      assert.equal(during.js, true, "JS layout: menuShown while the menu is up");
-      assert.equal(after.js, false, "JS layout: released after");
-    } else {
-      assert.equal(during.native, true, "native layout: reveal hold while the menu is up");
-      assert.equal(after.native, false, "native layout: released after");
-    }
   });
 
   await rep.check("a right click on a strip chip opens the same menu, and Color › Blue applies", async () => {

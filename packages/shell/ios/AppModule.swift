@@ -249,16 +249,25 @@ public class AppModule: Module {
     AsyncFunction("devPostKeys") { (windowId: String, presses: [[String: Any]], promise: Promise) in
       #if DEBUG
       guard let window = WindowManager.shared.windows[windowId] else { return promise.resolve([]) }
+      let precise = presses.first?["precise"] as? Bool == true
+      let queue = precise ? DispatchQueue(label: "solara.devPostKeys", qos: .userInteractive) : DispatchQueue.main
+      let windowNumber = window.windowNumber
+      let app = NSApp!
       let names: [String: NSEvent.ModifierFlags] = [
         "command": .command, "shift": .shift, "option": .option, "control": .control, "function": .function,
       ]
       var postedAt: [Double] = []
       func post(_ index: Int) {
         guard index < presses.count else {
-          #if SOLARA_PROBES
-          KeyEquivalents.probePostTimes[windowId] = postedAt
-          #endif
-          return promise.resolve(postedAt)
+          let times = postedAt
+          let finish = {
+            #if SOLARA_PROBES
+            KeyEquivalents.probePostTimes[windowId] = times
+            #endif
+            promise.resolve(times)
+          }
+          if precise { DispatchQueue.main.async(execute: finish) } else { finish() }
+          return
         }
         let press = presses[index]
         let after = press["after"] as? Int ?? 0
@@ -270,17 +279,17 @@ public class AppModule: Module {
           for type in types {
             if let event = NSEvent.keyEvent(
               with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
-              windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+              windowNumber: windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
               isARepeat: false, keyCode: UInt16(press["keyCode"] as? Int ?? 0)) {
-              NSApp.postEvent(event, atStart: false)
+              app.postEvent(event, atStart: false)
             }
           }
           postedAt.append(ProcessInfo.processInfo.systemUptime * 1000)
           post(index + 1)
         }
-        if after > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(after), execute: send) } else { send() }
+        if after > 0 { queue.asyncAfter(deadline: .now() + .milliseconds(after), execute: send) } else { send() }
       }
-      post(0)
+      if precise { queue.async { post(0) } } else { post(0) }
       #else
       promise.resolve([])
       #endif

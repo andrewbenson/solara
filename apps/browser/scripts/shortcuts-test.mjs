@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isAlive, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { shortcutPage } from "../../../scripts/lib/fixture-html.mjs";
+import { sampleShortcutHandoff } from "./lib/shortcut-handoff-timing.mjs";
 
 const [appArg, part, port] = process.argv.slice(2);
 const appPath = appArg && resolve(appArg);
@@ -814,33 +815,36 @@ for (const busy of [0, 120]) {
     for (const gap of [0, 20, 40, 80]) {
       const label = `${name} then +${gap} ms${busy ? `, JS busy ${busy} ms` : ""}`;
       const pasted = `paste-${++token}`;
-      await resetToPageField("", [0, 0]);
-      await clipboard.set(pasted);
-      if (name === "⌘T" && process.env.SOLARA_NEW_TAB_TIMING === "1") {
-        await ac(`return globalThis.expo.modules.SolaraNewTab.mainThreadTiming(true);`);
-      }
-      if (busy) await busyJsOnce(busy);
-      const postedAt = await postKeys([keyPress(key, code), keyPress("v", 9, gap)]);
-      await sleep(900);
-      const inPage = await pageField("f.value");
-      const inHero = name === "⌘T" && await ac(`return String(ac.omnibox.get("w1:hero")?.state().value ?? "").includes(${JSON.stringify(pasted)});`);
-      const inDestination = inHero || (name === "⌘L" ? (await barValue()).includes(pasted) : await fieldInAx(pasted));
-      if (inHero) {
-        const nativeHero = await untilSnapshot("native new tab destination field", (s) => nativeWindow(s)?.shortcutFields.some((f) => String(f.value).includes(pasted)));
-        assert.ok(nativeWindow(nativeHero).shortcutFields.some((f) => String(f.value).includes(pasted)));
-      }
-      const held = postedAt[1] - postedAt[0];
-      if (name === "⌘T" && process.env.SOLARA_NEW_TAB_TIMING === "1") {
-        const timing = await ac(`return globalThis.expo.modules.SolaraNewTab.mainThreadTiming(true);`);
-        assert.equal(timing.available, true, "main-thread timing requires SOLARA_PROBES");
-        assert.equal(timing.dropped, 0, "main-thread timing capture is complete");
-        assert.ok(timing.spans.some((span) => span.phase === "command.newTab"), "the native New Tab command was measured");
-        const path = join(scratch, `newtab-main-thread-${busy}-${gap}.json`);
-        writeFileSync(path, JSON.stringify({ busy, gap, postedAt, timing }, null, 2));
-        rep.log(`New Tab main-thread timing: ${path}`);
-      }
-      check(`${label} ⌘V pastes into the new field, not the page`, inDestination && !String(inPage).includes(pasted) && held >= gap - 1 && held < gap + 30,
-        `page "${inPage}", destination ${inDestination}, keys ${held.toFixed(1)} ms apart`);
+      const sample = await sampleShortcutHandoff(gap, pasted, async () => {
+        await resetToPageField("", [0, 0]);
+        await clipboard.set(pasted);
+        if (name === "⌘T" && process.env.SOLARA_NEW_TAB_TIMING === "1") {
+          await ac(`return globalThis.expo.modules.SolaraNewTab.mainThreadTiming(true);`);
+        }
+        if (busy) await busyJsOnce(busy);
+        const postedAt = await postKeys([{ ...keyPress(key, code), precise: true }, keyPress("v", 9, gap)]);
+        await sleep(900);
+        const inPage = await pageField("f.value");
+        const inHero = name === "⌘T" && await ac(`return String(ac.omnibox.get("w1:hero")?.state().value ?? "").includes(${JSON.stringify(pasted)});`);
+        const inDestination = inHero || (name === "⌘L" ? (await barValue()).includes(pasted) : await fieldInAx(pasted));
+        if (inHero) {
+          const nativeHero = await untilSnapshot("native new tab destination field", (s) => nativeWindow(s)?.shortcutFields.some((f) => String(f.value).includes(pasted)));
+          assert.ok(nativeWindow(nativeHero).shortcutFields.some((f) => String(f.value).includes(pasted)));
+        }
+        const held = postedAt[1] - postedAt[0];
+        if (name === "⌘T" && process.env.SOLARA_NEW_TAB_TIMING === "1") {
+          const timing = await ac(`return globalThis.expo.modules.SolaraNewTab.mainThreadTiming(true);`);
+          assert.equal(timing.available, true, "main-thread timing requires SOLARA_PROBES");
+          assert.equal(timing.dropped, 0, "main-thread timing capture is complete");
+          assert.ok(timing.spans.some((span) => span.phase === "command.newTab"), "the native New Tab command was measured");
+          const path = join(scratch, `newtab-main-thread-${busy}-${gap}.json`);
+          writeFileSync(path, JSON.stringify({ busy, gap, postedAt, timing }, null, 2));
+          rep.log(`New Tab main-thread timing: ${path}`);
+        }
+        return { held, inDestination, inPage };
+      }, ({ held }) => rep.log(`${label} ⌘V sample retried: keys posted ${held.toFixed(1)} ms apart`));
+      check(`${label} ⌘V pastes into the new field, not the page`, sample.passed,
+        `page "${sample.inPage}", destination ${sample.inDestination}, keys ${sample.held.toFixed(1)} ms apart`);
 
       await resetToPageField("page-text", [0, 9]);
       await clipboard.set(`sentinel-${token}`);

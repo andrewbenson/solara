@@ -1,6 +1,6 @@
 import type { useWindowLayoutPreferences } from "./windowLayout";
 import { onWindowEvent, setTrafficLightsCenter, Surface, watchLeftEdge, WindowDragRegion } from "@solara/shell";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, View } from "react-native";
 import { switchOn } from "../../lib/killSwitches";
 import { pagesPooledIn } from "../../lib/pagesPool";
@@ -128,19 +128,26 @@ function useTopStripLights(windowId: string, dock: Animated.Value, on: boolean, 
 type Inset = { top: number; right: number; bottom: number; left: number };
 type Edge = number | Animated.AnimatedInterpolation<number>;
 
-function DragGutters({ top, left, inset, nativeColumn }: { top: Edge; left: Edge; inset: Inset; nativeColumn: number }) {
-  const gutters = [
-    { left: nativeColumn, right: 0, top: 0, height: top },
-    { left: nativeColumn, right: 0, bottom: 0, height: inset.bottom },
-    ...(nativeColumn ? [] : [{ left: 0, top: 0, bottom: 0, width: left }]),
-    { right: 0, top: 0, bottom: 0, width: inset.right },
-  ];
-  return gutters.map((edge, i) => (
-    <Animated.View key={i} style={[{ position: "absolute" }, edge]}>
-      <WindowDragRegion style={StyleSheet.absoluteFill} />
-    </Animated.View>
-  ));
-}
+const DragGutters = memo(function DragGutters({ top, left, right, bottom, nativeColumn }: { top: Edge; left: Edge; right: number; bottom: number; nativeColumn: number }) {
+  return (
+    <>
+      <Animated.View style={{ position: "absolute", left: nativeColumn, right: 0, top: 0, height: top }}>
+        <WindowDragRegion style={StyleSheet.absoluteFill} />
+      </Animated.View>
+      <View collapsable={false} style={{ position: "absolute", left: nativeColumn, right: 0, bottom: 0, height: bottom }}>
+        <WindowDragRegion style={StyleSheet.absoluteFill} />
+      </View>
+      {!nativeColumn && (
+        <Animated.View style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: left }}>
+          <WindowDragRegion style={StyleSheet.absoluteFill} />
+        </Animated.View>
+      )}
+      <View collapsable={false} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: right }}>
+        <WindowDragRegion style={StyleSheet.absoluteFill} />
+      </View>
+    </>
+  );
+});
 
 export function DockedLayout({
   fullscreen,
@@ -203,7 +210,7 @@ export function DockedLayout({
       >
         {!fullscreen &&
           (pooled ? (
-            <DragGutters top={topTabs ? top : cardTop} left={topTabs ? inset.left : left} inset={inset} nativeColumn={nativeDock && !topTabs && open ? width : 0} />
+            <DragGutters top={topTabs ? top : cardTop} left={topTabs ? inset.left : left} right={inset.right} bottom={inset.bottom} nativeColumn={nativeDock && !topTabs && open ? width : 0} />
           ) : (
             <WindowDragRegion style={StyleSheet.absoluteFill} />
           ))}

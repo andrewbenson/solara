@@ -13,6 +13,7 @@ public enum NativeStoreHandle {
 
   nonisolated(unsafe) public static var opened = false
   nonisolated(unsafe) public static var ownedWorkspaceAtLaunch = false
+  @MainActor public static var hadSessionAtLaunch: Bool?
   @MainActor public static var ownsWorkspace = false {
     didSet {
       guard ownsWorkspace != oldValue else { return }

@@ -27,7 +27,12 @@ function load(path, imports) {
 function fixture() {
   const browser = { windows: { B: { kind: "main" } }, ui: { focusOrder: ["B"] }, windowOrder: ["B"], settings: {} };
   const model = load("../../store/model.ts", { "@solara/core": {}, "./settings": { DEFAULT_PROFILE_ID: "default" } });
-  const settings = { hostedKinds: () => ["onboarding"], SolaraHostedView: () => null };
+  let event;
+  const settings = {
+    hostedKinds: () => ["onboarding"],
+    SolaraHostedView: () => null,
+    onHostedEvent: (kind, windowId, listener) => { event = { kind, windowId, listener }; },
+  };
   const state = load("./state.ts", {
     "@solara/settings": settings,
     "@solara/shell": { readDocument: () => null, writeDocument: () => {} },
@@ -45,24 +50,23 @@ function fixture() {
   });
   const overlay = load("./OnboardingOverlay.tsx", {
     "react/jsx-runtime": require("react/jsx-runtime"),
+    react: { useLayoutEffect: (effect) => effect() },
     "@solara/settings": settings,
     "react-native": { StyleSheet: { absoluteFill: {} } },
     "../../store/hooks": { useWindowId: () => "B" },
     "./state": state,
     "./tour/ToolTour": { ToolTour: () => null },
   });
-  const handlers = load("../settings/native/onboarding.ts", {
-    "@solara/shell": {},
-    "@solara/settings": settings,
-    "../../../store/browser": { useBrowser: { getState: () => browser } },
-    "../../../store/model": model,
-    "../../import/module": {},
-    "../../onboarding/sites": {},
-    "../../onboarding/state": state,
-    "../../onboarding/tour/state": { endToolTour: () => {} },
-    "../windows": {},
-  }).onboardingHandlers;
-  return { ...state, dismissed: handlers["onboarding.dismissed"], props: () => overlay.OnboardingOverlay().props.children[0].props };
+  const render = () => overlay.OnboardingOverlay();
+  render();
+  return {
+    ...state,
+    dismissed: (windowId, session) => {
+      assert.equal(event.kind, "onboarding");
+      if (event.windowId === windowId) event.listener("dismissed", { session }, windowId);
+    },
+    props: () => render().props.children[0].props,
+  };
 }
 
 test("closed-window replay keeps its request ID through resolution and the hosted overlay", () => {
@@ -70,91 +74,37 @@ test("closed-window replay keeps its request ID through resolution and the hoste
   f.startOnboarding("A", "intro", "presentation-1");
   assert.equal(f.useOnboarding.getState().windowId, "B");
   assert.equal(f.props().windowId, "B");
-  assert.equal(f.props().state, "presentation-1");
+  assert.deepEqual(JSON.parse(f.props().state), { requestId: "presentation-1", session: 1 });
 });
 
-test("an automatic start cannot reuse an earlier presentation ID", () => {
-  const f = fixture();
-  f.startOnboarding("B", "intro", "presentation-1");
-  f.startOnboarding("B");
-  assert.equal(f.useOnboarding.getState().requestId, null);
-  assert.equal(f.props().state, "");
-});
-
-test("an automatic resume cannot reuse an earlier presentation ID", () => {
-  const f = fixture();
-  f.startOnboarding("B", "intro", "presentation-1");
-  f.resumeOnboarding({ startedAt: 1, completedAt: null, step: "tabs" });
-  assert.equal(f.useOnboarding.getState().requestId, null);
-  assert.equal(f.props().state, "");
-});
-
-test("a delayed dismissal from request 1 preserves request 2 in the same window", () => {
-  const f = fixture();
-  f.startOnboarding("B", "intro", "presentation-1");
-  f.startOnboarding("B", "tabs", "presentation-2");
-  const active = f.useOnboarding.getState();
-  f.dismissed("B", "presentation-1");
-  assert.equal(f.useOnboarding.getState(), active);
-  assert.equal(f.props().state, "presentation-2");
-});
-
-for (const requestId of [undefined, null, ""]) {
-  test(`an explicit presentation rejects a dismissal without an ID (${String(requestId)})`, () => {
+for (const resume of [false, true]) {
+  test(`automatic ${resume ? "resume" : "start"} cannot reuse an earlier request or mount`, () => {
     const f = fixture();
-    f.startOnboarding("B", "tabs", "presentation-2");
-    const active = f.useOnboarding.getState();
-    f.dismissed("B", requestId);
-    assert.equal(f.useOnboarding.getState(), active);
+    f.startOnboarding("B", "intro", "presentation-1");
+    if (resume) f.resumeOnboarding({ startedAt: 1, completedAt: null, step: "tabs" });
+    else f.startOnboarding("B");
+    assert.deepEqual(JSON.parse(f.props().state), { requestId: null, session: 2 });
+    f.dismissed("B", 1);
+    assert.equal(f.useOnboarding.getState().windowId, "B");
   });
 }
 
-test("a presentation started with an empty ID closes on its own empty-ID dismissal", () => {
+test("only the matching window and mount can dismiss onboarding", () => {
   const f = fixture();
-  f.startOnboarding("B", "intro", "");
-  assert.equal(f.useOnboarding.getState().requestId, null);
-  f.dismissed("B", "");
-  assert.equal(f.useOnboarding.getState().windowId, null);
-});
-
-test("a matching presentation ID cannot dismiss another window", () => {
-  const f = fixture();
-  f.startOnboarding("B", "tabs", "presentation-2");
-  const active = f.useOnboarding.getState();
-  f.dismissed("A", "presentation-2");
-  assert.equal(f.useOnboarding.getState(), active);
-});
-
-test("an accepted dismissal clears its presentation ID and leaving state", () => {
-  const f = fixture();
+  f.startOnboarding("B", "intro", "presentation-1");
   f.startOnboarding("B", "tabs", "presentation-2");
   f.useOnboarding.setState({ leaving: true, tourAfter: true });
-  const session = f.useOnboarding.getState().session;
-  f.dismissed("B", "presentation-2");
+  const active = f.useOnboarding.getState();
+  f.dismissed("B", 1);
+  f.dismissed("A", 2);
+  f.dismissed("B", undefined);
+  assert.equal(f.useOnboarding.getState(), active);
+  f.dismissed("B", 2);
   const current = f.useOnboarding.getState();
   assert.equal(current.windowId, null);
   assert.equal(current.requestId, null);
   assert.equal(current.step, "intro");
   assert.equal(current.leaving, false);
   assert.equal(current.tourAfter, false);
-  assert.equal(current.session, session);
-});
-
-for (const requestId of [undefined, null, ""]) {
-  test(`automatic onboarding accepts a legacy dismissal without an ID (${String(requestId)})`, () => {
-    const f = fixture();
-    f.startOnboarding("B", "tabs");
-    f.dismissed("B", requestId);
-    assert.equal(f.useOnboarding.getState().windowId, null);
-    assert.equal(f.useOnboarding.getState().requestId, null);
-    assert.equal(f.useOnboarding.getState().step, "intro");
-  });
-}
-
-test("automatic onboarding rejects a stale explicit presentation dismissal", () => {
-  const f = fixture();
-  f.startOnboarding("B", "tabs");
-  const active = f.useOnboarding.getState();
-  f.dismissed("B", "presentation-1");
-  assert.equal(f.useOnboarding.getState(), active);
+  assert.equal(current.session, 2);
 });

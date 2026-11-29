@@ -497,9 +497,8 @@ public final class OnboardingModel {
     invalidateDiscovery()
     joinedBrowserRequested = false
     joinedBrowserRetryable = false
-    windowId = nil
-    leaving = false
     if joinedCommitted, !joinedInstalled {
+      windowId = nil
       _ = resumeCommittedJoin()
       pairingCallback?.retainedModel = nil
       pairingCallback = nil
@@ -509,6 +508,8 @@ public final class OnboardingModel {
     } else {
       if cancelPairingWork(), !joinedInstalled { clearSetupPreviews() }
     }
+    windowId = nil
+    leaving = false
   }
 
   public func keepWaitingForSync() {}

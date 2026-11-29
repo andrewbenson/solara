@@ -7,6 +7,10 @@ import SolaraUI
 enum NativeToolTour {
   nonisolated static let kind = "toolTour"
 
+  static func start(windowId: String) { _ = NativeAppStartup.shared.perform("toolTour", windowId: windowId) }
+
+  static func end() { _ = NativeAppStartup.shared.perform("endToolTour", windowId: nil) }
+
   static func register() {
     HostedViews.register(kind) { windowId in
       let host = ToolTourHost()

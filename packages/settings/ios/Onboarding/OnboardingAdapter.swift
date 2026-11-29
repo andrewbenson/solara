@@ -1,5 +1,6 @@
 import AppKit
 import SolaraShell
+import SolaraEngine
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -8,7 +9,6 @@ import SwiftUI
 
 @MainActor
 final class OnboardingAdapter: OnboardingServices {
-  static let topic = "onboarding.window"
   static let document = "onboarding.json"
   private static let joinedWriter = OnboardingJoinedWriter()
   var onboardingJoinedWriter: OnboardingJoinedWriter? { Self.joinedWriter }
@@ -16,8 +16,29 @@ final class OnboardingAdapter: OnboardingServices {
   let windowId: String
   let settings: SettingsModel
   var onWindowChange: (() -> Void)?
-  private var window: [String: Any]
-  private var observer: UUID?
+  private weak var observedStore: Store?
+  private weak var sessionStore: Store?
+  private var disposed = false
+  private var storeObserver: Int?
+  private var lifecycleObserver: Int?
+  private var historyObserver: Task<Void, Never>?
+  private var historyEngine: String?
+  private var facts: WindowFacts?
+  private var publishedPins: Set<String> = []
+  private var identity: WindowIdentity?
+
+  private struct WindowIdentity: Equatable {
+    let createdAt: Double
+    let profileId: String
+    let incognito: Bool
+  }
+
+  private struct WindowFacts: Equatable {
+    let identity: WindowIdentity
+    let layout: String
+    let color: ProfileColorValue?
+    let engine: String?
+  }
   private let previewWrites = OnboardingPreviewQueue()
   private var recoverySheet: NSWindow?
   private var recoveryGeneration = 0
@@ -69,14 +90,11 @@ final class OnboardingAdapter: OnboardingServices {
     try await previewWrites.drain()
   }
 
-  private func enqueuePreview(_ name: String, _ arguments: [Any]) {
-    previewWrites.enqueue {
-      let deadline = ContinuousClock.now + Self.connectWait
-      while !SettingsJS.shared.connected, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(100))
-      }
-      guard SettingsJS.shared.connected else { throw CocoaError(.fileWriteUnknown) }
-      _ = try await SettingsJS.shared.invoke(name, arguments)
+  private func writePreview(_ command: Command, in store: Store) {
+    do {
+      _ = try store.dispatch(command, origin: .native)
+    } catch {
+      previewWrites.enqueue { throw error }
     }
   }
 
@@ -117,17 +135,96 @@ final class OnboardingAdapter: OnboardingServices {
   init(windowId: String, settings: SettingsModel) {
     self.windowId = windowId
     self.settings = settings
-    window = Self.entry(SettingsJS.shared.latestValue(Self.topic), for: windowId) ?? [:]
-    observer = SettingsJS.shared.observe(Self.topic) { [weak self] value in
-      guard let self, let next = Self.entry(value, for: self.windowId) else { return }
-      self.window = next
-      self.onWindowChange?()
+    lifecycleObserver = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.bindStore() }
+  }
+
+  private var workspace: Store? {
+    guard !disposed, NativeStoreHandle.opened, NativeStoreHandle.ownedWorkspaceAtLaunch, NativeStoreHandle.ownsWorkspace,
+      !NativeStoreHandle.frozen, let store = NativeStoreHandle.store, !store.config.safeMode else { return nil }
+    return store
+  }
+
+  private func bindStore() {
+    let store = workspace
+    if observedStore !== store {
+      if let storeObserver { observedStore?.unsubscribe(storeObserver) }
+      observedStore = store
+      storeObserver = store?.subscribe { [weak self] commit in
+        let changes = commit.changes
+        guard !changes.windows.isEmpty || !changes.profiles.isEmpty || !changes.tabs.isEmpty ||
+          !changes.groups.isEmpty || !changes.parkedPins.isEmpty ||
+          changes.settingsChanged.contains("tabLayout") || changes.settingsRemoved.contains("tabLayout") else { return }
+        Task { @MainActor in self?.refreshWindow() }
+      }
     }
+    refreshWindow()
+  }
+
+  private func currentWindow(in store: Store, state: BrowserState) -> (BrowserWindow, WindowIdentity)? {
+    guard let window = state.windows[windowId] else { return nil }
+    guard window.incognito || state.profiles[window.profileId] != nil else { return nil }
+    let current = WindowIdentity(createdAt: window.createdAt, profileId: window.profileId, incognito: window.incognito)
+    if let identity, sessionStore !== store || identity != current { return nil }
+    return (window, current)
+  }
+
+  private func readFacts() -> WindowFacts? {
+    guard let store = workspace else { return nil }
+    let state = store.displayState
+    guard let (window, identity) = currentWindow(in: store, state: state) else { return nil }
+    let profile = window.profileId
+    let privateWindow = window.incognito || Ids.isIncognitoProfile(profile)
+    return WindowFacts(identity: identity, layout: window.tabLayout ?? state.settings.string("tabLayout") ?? "sidebar",
+      color: state.profiles[profile].flatMap { ProfileColorValue(rawValue: $0.color) },
+      engine: privateWindow ? nil : state.engineProfile(profile))
+  }
+
+  private func pinnedHosts(in state: BrowserState, profile: String) -> Set<String> {
+    let grouped = Set(state.groups.values.filter { $0.profileId == profile && $0.pinned }.flatMap(\.tabIds))
+    let pinned = state.tabs.values.filter { $0.profileId == profile && ($0.pinned || grouped.contains($0.id)) }
+    let parked = state.parkedPins[profile]?.tabs.map(\.snapshot) ?? []
+    let urls = pinned.map { Self.pinAddress($0.pinnedUrl, $0.url) } + parked.map { Self.pinAddress($0.pinnedUrl, $0.url) }
+    return Set(urls.map(PinnableSite.host).filter { !$0.isEmpty })
+  }
+
+  private static func pinAddress(_ pinned: String?, _ url: String) -> String {
+    pinned.flatMap { $0.isEmpty ? nil : $0 } ?? url
+  }
+
+  private func refreshWindow() {
+    let next = readFacts()
+    if let next, identity == nil {
+      sessionStore = observedStore
+      identity = next.identity
+    }
+    if historyEngine != next?.engine {
+      historyObserver?.cancel()
+      historyEngine = next?.engine
+      historyObserver = next?.engine.map { engine in
+        Task { [weak self] in
+          for await _ in NativeHistoryCatalog.catalog.observe(engineProfile: engine) {
+            guard !Task.isCancelled, let self, self.readFacts()?.engine == engine else { return }
+            self.onWindowChange?()
+          }
+        }
+      }
+    }
+    let pins = pinnedHosts(windowId)
+    guard facts != next || publishedPins != pins else { return }
+    facts = next
+    publishedPins = pins
+    onWindowChange?()
   }
 
   func dispose() {
-    if let observer { SettingsJS.shared.stopObserving(Self.topic, observer) }
-    observer = nil
+    disposed = true
+    if let lifecycleObserver { NativeStoreHandle.unsubscribeLifecycle(lifecycleObserver) }
+    lifecycleObserver = nil
+    if let storeObserver { observedStore?.unsubscribe(storeObserver) }
+    storeObserver = nil
+    observedStore = nil
+    historyObserver?.cancel()
+    historyObserver = nil
     onWindowChange = nil
     onRecoveryPhraseConnected = nil
     onboardingSession = nil
@@ -135,11 +232,6 @@ final class OnboardingAdapter: OnboardingServices {
     onboardingWindow = nil
     if let sheet = recoverySheet { sheet.sheetParent?.endSheet(sheet) }
     recoverySheet = nil
-  }
-
-  static func entry(_ value: Any?, for windowId: String) -> [String: Any]? {
-    guard let dict = value as? [String: Any], dict.string("windowId") == windowId else { return nil }
-    return dict
   }
 
   var savedDocument: [String: Any]? {
@@ -162,7 +254,11 @@ final class OnboardingAdapter: OnboardingServices {
     }
   }
 
-  func hasSessionDocument() -> Bool { DocumentStore.read("session.json") != nil }
+  static var hadSessionAtLaunch: Bool {
+    NativeStoreHandle.hadSessionAtLaunch ?? !(DocumentStore.read("session.json") ?? "").isEmpty
+  }
+
+  func hasSessionDocument() -> Bool { Self.hadSessionAtLaunch }
 
   var startsOnFirstLaunch: Bool {
     #if DEBUG
@@ -174,35 +270,44 @@ final class OnboardingAdapter: OnboardingServices {
 
   func now() -> Double { (Date().timeIntervalSince1970 * 1000).rounded() }
 
-  func resolveWindowId(_ windowId: String?) -> String? { windowId ?? self.windowId }
+  func resolveWindowId(_ windowId: String?) -> String? {
+    guard windowId == nil || windowId == self.windowId, readFacts() != nil else { return nil }
+    return self.windowId
+  }
 
   func windowTabLayout(_ windowId: String?) -> String {
-    if windowId ?? self.windowId == self.windowId, let layout = window.string("tabLayout") { return layout }
+    if windowId == nil || windowId == self.windowId, let layout = readFacts()?.layout { return layout }
     return settings.value("tabLayout")?.string ?? "sidebar"
   }
 
   func setWindowTabLayout(_ windowId: String, _ layout: String) {
-    if windowId == self.windowId { window["tabLayout"] = layout }
-    enqueuePreview("onboarding.setWindowLayout", [windowId, layout])
+    guard windowId == self.windowId, let store = workspace,
+      currentWindow(in: store, state: store.displayState) != nil else { return }
+    writePreview(Command("setWindowLayout", [.string(windowId), .string(layout)]), in: store)
   }
 
   func previewSettings(_ patch: JSONObject) { settings.update(patch, fromSync: true) }
 
   func profileColor(_ windowId: String) -> ProfileColorValue? {
     guard windowId == self.windowId else { return nil }
-    return window.string("color").flatMap(ProfileColorValue.init(rawValue:))
+    return readFacts()?.color
   }
 
-  func isIncognito(_ windowId: String) -> Bool { windowId == self.windowId && window.bool("incognito") == true }
+  func isIncognito(_ windowId: String) -> Bool {
+    guard windowId == self.windowId else { return true }
+    return readFacts()?.engine == nil
+  }
 
   func setProfileColor(_ windowId: String, _ color: ProfileColorValue) {
-    if windowId == self.windowId { window["color"] = color.rawValue }
-    enqueuePreview("onboarding.setProfileColor", [windowId, color.rawValue])
+    guard windowId == self.windowId, let store = workspace,
+      let (window, _) = currentWindow(in: store, state: store.displayState), !window.incognito,
+      !Ids.isIncognitoProfile(window.profileId) else { return }
+    writePreview(Command("updateProfile", [.string(window.profileId), ["color": .string(color.rawValue)]]), in: store)
   }
 
-  func endToolTour() { Self.fire("onboarding.endToolTour") }
+  func endToolTour() { NativeToolTour.end() }
 
-  func startToolTour(_ windowId: String) { Self.fire("onboarding.startToolTour", windowId) }
+  func startToolTour(_ windowId: String) { NativeToolTour.start(windowId: windowId) }
 
   func playIntroMusic(_ cues: IntroMusicCues, muted: Bool) {
     let arg: [String: Double] = [
@@ -226,9 +331,15 @@ final class OnboardingAdapter: OnboardingServices {
     return icon
   }
 
-  var importAvailable: Bool { window.bool("importAvailable") ?? false }
+  var importAvailable: Bool {
+    readFacts()?.engine != nil && NativeImportWindow.available
+  }
 
-  func openImport(_ browserId: String) { Self.fire("onboarding.openImport", browserId) }
+  func openImport(_ browserId: String) -> Bool {
+    guard importAvailable, NativeImportWindow.current == nil else { return false }
+    NativeImportWindow.open(preferredSource: browserId)
+    return true
+  }
 
   func cancelOnboardingImport() {
     NativeImportWindow.current?.dispose()
@@ -266,47 +377,47 @@ final class OnboardingAdapter: OnboardingServices {
   func setAppIcon(_ id: String) async { SystemServices.setAppIcon(id) }
 
   func pinnedHosts(_ windowId: String) -> Set<String> {
-    guard windowId == self.windowId else { return [] }
-    return Set(window.strings("pinnedHosts"))
+    guard windowId == self.windowId, let store = workspace else { return [] }
+    let state = store.displayState
+    guard let (window, _) = currentWindow(in: store, state: state) else { return [] }
+    return pinnedHosts(in: state, profile: window.profileId)
   }
 
   func history(_ windowId: String) -> [OnboardingHistoryVisit] {
-    guard windowId == self.windowId else { return [] }
-    return window.list("history").compactMap { entry in
-      guard let url = entry.string("url") else { return nil }
-      return OnboardingHistoryVisit(url: url, visits: entry.int("visits") ?? 0)
+    guard windowId == self.windowId, let engine = readFacts()?.engine else { return [] }
+    let sites = PinnableSite.all
+    var visits = Dictionary(uniqueKeysWithValues: sites.map { (PinnableSite.host($0.url), 0) })
+    for entry in NativeHistoryCatalog.catalog.history(engineProfile: engine).entries {
+      let host = PinnableSite.host(entry.url)
+      if let count = visits[host] { visits[host] = count + entry.visits }
     }
+    return sites.map { OnboardingHistoryVisit(url: $0.url, visits: visits[PinnableSite.host($0.url)] ?? 0) }
   }
 
   func openPinnedTabs(_ windowId: String, _ sites: [PinnableSite]) {
-    Self.fire("onboarding.pinSites", windowId, sites.map(\.id))
+    guard windowId == self.windowId, let store = workspace,
+      let (window, _) = currentWindow(in: store, state: store.displayState) else { return }
+    var pinned = pinnedHosts(in: store.displayState, profile: window.profileId)
+    let commands = sites.compactMap { site -> Command? in
+      guard pinned.insert(PinnableSite.host(site.url)).inserted else { return nil }
+      return Command("newTab", [.string(windowId), [
+        "url": .string(site.url), "pinned": true, "background": true, "snapshot": ["title": .string(site.title)],
+      ]])
+    }
+    guard !commands.isEmpty else { return }
+    do {
+      _ = try store.dispatch(commands, origin: .native)
+    } catch {
+      NSLog("[onboarding] pinning sites failed: %@", String(describing: error))
+    }
   }
 
   func favicon(_ url: String) async -> NSImage? {
-    await NativeHistoryCatalog.favicon(page: url, profileId: window.string("profileId") ?? "default", dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    guard let facts = readFacts(), facts.engine != nil else { return nil }
+    let image = await NativeHistoryCatalog.favicon(page: url, profileId: facts.identity.profileId,
+      dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    guard let current = readFacts(), current.identity == facts.identity, current.engine == facts.engine else { return nil }
+    return image
   }
 
-  static let connectWait = Duration.seconds(5)
-
-  static func fire(_ name: String, _ args: Any...) {
-    Task { _ = await invoke(name, args) }
-  }
-
-  @discardableResult
-  static func call(_ name: String, _ args: Any...) async -> Any? {
-    await invoke(name, args)
-  }
-
-  private static func invoke(_ name: String, _ args: [Any]) async -> Any? {
-    let deadline = ContinuousClock.now + connectWait
-    while !SettingsJS.shared.connected, ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(100))
-    }
-    do {
-      return try await SettingsJS.shared.invoke(name, args)
-    } catch {
-      NSLog("[onboarding] %@ failed: %@", name, String(describing: error))
-      return nil
-    }
-  }
 }

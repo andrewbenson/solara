@@ -139,14 +139,16 @@ public final class NativeStore: Sendable {
     let addressing = OmniboxAddressing()
     var storeConfig = Self.config(folder)
     let context = LoadContext(env: addressing, config: storeConfig, memory: memory, now: clock())
+    let data = DataFolder(url: folder)
+    let legacySessionBytes = (try? data.session.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
     let launch: SafeLaunch
     do {
       #if DEBUG
       if storeOpenTestFailure == (safeMode ? "safeOpenFailed" : "openFailed") { throw StoreOpenTestFailure(folder: folder) }
       #endif
       launch = try safeMode
-        ? Launcher.openSafe(DataFolder(url: folder), appVersion: version, now: now, context: context)
-        : SafeLaunch(Launcher.open(DataFolder(url: folder), appVersion: version, now: now, context: context))
+        ? Launcher.openSafe(data, appVersion: version, now: now, context: context)
+        : SafeLaunch(Launcher.open(data, appVersion: version, now: now, context: context))
     } catch {
       return storeUnavailable(error, folder: folder, offersSafeMode: true)
     }
@@ -217,6 +219,7 @@ public final class NativeStore: Sendable {
       }
       shared = NativeStore(host: host, launch: launch, folder: folder)
       NativeSettingsHandle.active = true
+      NativeStoreHandle.hadSessionAtLaunch = legacySessionBytes > 0 || launch.report.source == .database
       NativeStoreHandle.ownsWorkspace = ownsWorkspace
       NativeStoreHandle.ownedWorkspaceAtLaunch = ownsWorkspace
       NativeStoreHandle.opened = true

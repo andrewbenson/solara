@@ -24,13 +24,29 @@ enum NativeOnboarding {
   static func register() {
     guard enabled else { return }
     OnboardingProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
-    HostedViews.register(kind) { windowId, requestId in
+    HostedViews.register(kind) { windowId, state in
+      let presentation = (try? JSONValue.parse(state))?.object
+      let requestId = presentation?["requestId"]?.string ?? ""
+      let mount = presentation?["session"]?.number
       guard let settings = NativeSettingsHandle.model else {
         NativeAppStartup.shared.cancelOnboardingReplay(requestId)
+        if let mount { HostedViews.send(kind, windowId: windowId, "dismissed", ["session": mount]) }
         return nil
       }
-      let session = OnboardingSession(windowId: windowId, settings: settings, replayRequestId: requestId)
+      let session = OnboardingSession(windowId: windowId, settings: settings, replayRequestId: requestId,
+        activate: { current, request in
+          guard sessions.last === current else { return nil }
+          let replay = NativeAppStartup.shared.takeOnboardingReplay(request)
+          guard request == nil || replay else { return nil }
+          for previous in sessions where previous !== current { previous.end() }
+          return replay
+        },
+        onDismiss: { current in
+          guard sessions.last === current, let mount else { return }
+          HostedViews.send(kind, windowId: windowId, "dismissed", ["session": mount])
+        })
       sessions.append(session)
+      session.refreshWindow()
       return HostedContent(view: session.view, onUnmount: {
         session.end()
         sessions.removeAll { $0 === session }
@@ -159,22 +175,53 @@ final class OnboardingSession {
   let model: OnboardingModel
   private(set) var view: NSView = NSView()
   private var ended = false
+  private var started = false
+  private var didDismiss = false
   private let replayRequestId: String?
+  private let activate: ((OnboardingSession, String?) -> Bool?)?
+  private let onDismiss: ((OnboardingSession) -> Void)?
 
-  init(windowId: String, settings: SettingsModel, replayRequestId: String? = nil) {
+  init(windowId: String, settings: SettingsModel, replayRequestId: String? = nil,
+    activate: ((OnboardingSession, String?) -> Bool?)? = nil, onDismiss: ((OnboardingSession) -> Void)? = nil) {
     self.windowId = windowId
-    self.replayRequestId = replayRequestId
+    self.replayRequestId = replayRequestId.flatMap { $0.isEmpty ? nil : $0 }
+    self.activate = activate
+    self.onDismiss = onDismiss
     adapter = OnboardingAdapter(windowId: windowId, settings: settings)
     model = OnboardingModel(
       services: adapter, store: StoreSettingsSource(model: settings),
       appName: Bundle.main.productName, appIcon: NSApp.applicationIconImage)
     model.powerUpView = { spec in AnyView(OnboardingPowerUp(spec: spec)) }
-    adapter.onWindowChange = { [weak model] in model?.refreshSettings() }
+    adapter.onWindowChange = { [weak self] in self?.refreshWindow() }
     let hosting = NSHostingView(rootView: OnboardingHostedRoot(model: model, windowId: windowId) { [weak self] in self?.dismissed() })
     hosting.safeAreaRegions = []
     view = hosting
     adapter.onboardingWindow = { [weak self] in self?.view.window }
-    begin(replayRequested: NativeAppStartup.shared.takeOnboardingReplay(replayRequestId))
+    if activate == nil { refreshWindow() }
+  }
+
+  func refreshWindow() {
+    guard !ended else { return }
+    guard adapter.resolveWindowId(windowId) != nil else {
+      if started { dismissed(); end() }
+      return
+    }
+    model.refreshSettings()
+    guard !started else { return }
+    let replay: Bool
+    if let activate {
+      guard let accepted = activate(self, replayRequestId) else {
+        dismissed()
+        end()
+        return
+      }
+      replay = accepted
+    } else {
+      replay = NativeAppStartup.shared.takeOnboardingReplay(replayRequestId)
+      guard replayRequestId == nil || replay else { return end() }
+    }
+    started = true
+    begin(replayRequested: replay)
   }
 
   private func begin(replayRequested: Bool) {
@@ -189,8 +236,11 @@ final class OnboardingSession {
     let entered = saved?["joinedEnteredBrowser"] as? Bool == true
     let step = saved?.string("step").flatMap(OnboardingStep.init(rawValue:))
     let finishedJoin = token != nil && entered && committed == token
-    if replayRequested, saved?["completedAt"] is NSNumber, finishedJoin {
+    if replayRequested, (finishedJoin || committed == nil), saved?["completedAt"] is NSNumber {
       model.start(windowId: windowId, step: .intro)
+    } else if replayRequested, committed == nil {
+      model.start(windowId: windowId, isFirstRunOnboarding: saved?["startedAt"] is NSNumber || !adapter.hasSessionDocument())
+      model.discoverSync()
     } else if model.startCommittedJoin(windowId: windowId) {
       return
     } else if saved?["completedAt"] is NSNumber, committed == nil {
@@ -207,13 +257,16 @@ final class OnboardingSession {
   }
 
   private func dismissed() {
-    guard !ended else { return }
-    OnboardingAdapter.fire("onboarding.dismissed", windowId, replayRequestId ?? "")
+    guard !ended, !didDismiss else { return }
+    didDismiss = true
+    onDismiss?(self)
   }
 
   func end() {
     guard !ended else { return }
     ended = true
+    if !started, let replayRequestId { NativeAppStartup.shared.cancelOnboardingReplay(replayRequestId) }
+    guard started else { return adapter.dispose() }
     model.leaveSetup()
     adapter.stopIntroMusic(fade: 0.2)
     adapter.dispose()

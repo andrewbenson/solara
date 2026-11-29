@@ -326,7 +326,7 @@ export function startOnboarding(windowId?: string | null, step: OnboardingStep =
   if (!id) return;
   endToolTour();
   useOnboarding.setState((s) => ({ ...FRESH, windowId: id, requestId: requestId || null, step, sub: 0, leaving: false, tourAfter: false, session: s.session + 1 }));
-  save({ step, sub: 0, source: null, preset: "dia", picked: {} });
+  if (!hostedKinds().includes("onboarding")) save({ step, sub: 0, source: null, preset: "dia", picked: {} });
 }
 
 export function resumeOnboarding(saved: Saved) {

@@ -48,7 +48,7 @@ final class NativeAppStartup {
     let refused = options["persistenceRefused"] as? Bool ?? true
     let safeMode = options["safeMode"] as? Bool ?? true
     let version = AppModule.systemInfo["appVersion"] as? String ?? ""
-    let hasSession = !refused && !(DocumentStore.read("session.json") ?? "").isEmpty
+    let hasSession = !refused && OnboardingAdapter.hadSessionAtLaunch
     let hosted = options["hostedOnboarding"] as? Bool ?? false
     if result == nil, !refused, !safeMode, hosted { NativeOnboarding.resumeCommittedJoinAtLaunch() }
     if !hosted { NSLog("[appIntegration] automatic onboarding unavailable: native onboarding host is off") }
@@ -137,7 +137,7 @@ final class NativeAppStartup {
         self?.cancelOnboardingReplay(requestId)
       }
       emit(["action": command, "windowId": windowId as Any? ?? NSNull(), "requestId": requestId])
-    case "toolTour":
+    case "toolTour", "endToolTour":
       emit(["action": command, "windowId": windowId as Any? ?? NSNull()])
     case "videoTour":
       if let url = AppStartupPolicy.videoURL(page: AppModule.systemInfo["videoTourURL"] as? String) { open(url, windowId: windowId) }

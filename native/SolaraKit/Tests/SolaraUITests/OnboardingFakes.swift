@@ -143,7 +143,7 @@ final class OnboardingFakeServices: OnboardingServices {
   func stopIntroMusic(fade: Double) { music.append("stop \(fade)") }
   func fileExists(_ path: String) -> Bool { installed.contains(path) }
   func fileIcon(_ path: String, size: Int) async -> NSImage? { nil }
-  func openImport(_ browserId: String) { imports.append(browserId); importCancelled = false }
+  func openImport(_ browserId: String) -> Bool { imports.append(browserId); importCancelled = false; return true }
   func cancelOnboardingImport() { importCancelled = true }
   func completeImport() { if !importCancelled { importedWrites += 1 } }
   func isDefaultBrowser() async -> Bool { isDefault }

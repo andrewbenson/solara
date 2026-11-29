@@ -3,7 +3,6 @@ import { useCli } from "../../lib/cliControl";
 import { compactMemory } from "../../lib/memoryTrim";
 import { autofillHandlers } from "./native/autofill";
 import { replicaHandlers } from "./native/replica";
-import { onboardingHandlers, publishOnboarding } from "./native/onboarding";
 import { passwordsHandlers, publishPasswords } from "./native/passwords";
 import { privacyHandlers, publishPrivacy } from "./native/privacy";
 import { profilesHandlers } from "./native/profiles";
@@ -53,7 +52,6 @@ export function startNativeSettings(): boolean {
       profilesHandlers,
       syncHandlers,
       replicaHandlers,
-      onboardingHandlers,
     );
     serveNativeSettings(handlers);
   }
@@ -63,6 +61,6 @@ export function startNativeSettings(): boolean {
   publishSettingsTopic("advanced.cli", cliTopic());
   publishSettingsTopic("about.updateChecksNote", updateChecksNote());
   useCli.subscribe(() => publishSettingsTopic("advanced.cli", cliTopic()));
-  for (const publish of [publishPrivacy, publishPasswords, publishSync, publishOnboarding, ...publishers]) publish();
+  for (const publish of [publishPrivacy, publishPasswords, publishSync, ...publishers]) publish();
   return true;
 }

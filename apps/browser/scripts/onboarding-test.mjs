@@ -8,7 +8,7 @@ import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node onboarding-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data]\n\nNo text field sits behind the onboarding card, where its I-beam and clicks would come through the rows, the first row's checkbox toggles on a click, another window keeps its New Tab field meanwhile, and the New Tab field is back and focused once onboarding ends, in a bar that keeps its height.");
+  console.error("usage: node onboarding-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data] [--first-run]\n\nNo text field sits behind the onboarding card, where its I-beam and clicks would come through the rows, the first row's checkbox toggles on a click, another window keeps its New Tab field meanwhile, and the New Tab field is back and focused once onboarding ends, in a bar that keeps its height.");
   process.exit(2);
 }
 const appPath = resolve(appArg);
@@ -17,6 +17,7 @@ const defaultBrowserRow = `Set ${product} as default browser`;
 const defaultBrowserAx = new RegExp(`AXCheckBox: ${defaultBrowserRow}`);
 const port = args.find((a) => a.startsWith("--port="))?.slice(7);
 const keep = args.includes("--keep-data");
+const firstRun = args.includes("--first-run");
 const extraEnv = Object.fromEntries(args.filter((a) => a.startsWith("--env=")).map((a) => a.slice(6).split("=")));
 const overlay = {};
 const scratch = mkdtempSync(join(tmpdir(), "ac-onboarding-"));
@@ -92,13 +93,22 @@ const untilSnapshot = async (what, accept, args = {}, ms = 5000) => {
 
 try {
   rep.log(`bundle: built by Metro on :${metroPort} in ${await warmBundle()} ms`);
-  app = await launch(appPath, { data, port, probe: true, files: { "onboarding.json": JSON.stringify({ version: 1, startedAt: 1, step: "intro" }) }, env: { SOLARA_ONBOARDING: "1", ...overlay, ...extraEnv } });
+  app = await launch(appPath, { data, port, probe: true, files: firstRun ? {} : { "onboarding.json": JSON.stringify({ version: 1, startedAt: 1, step: "intro" }) }, env: { SOLARA_ONBOARDING: "1", ...overlay, ...extraEnv } });
   rep.log(`instance: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
   await app.ready({ test: "const S = globalThis.expo?.modules?.SolaraSettings; return S?.devOnboarding ? S.devOnboarding(\"state\").then((t) => JSON.parse(t).active === true) : false" }).catch(async (error) => {
     const state = await run("return S.devOnboarding ? S.devOnboarding(\"state\") : \"no devOnboarding\";").catch((e) => e.message);
     const lines = readFileSync(app.log, "utf8").split("\n").filter((line) => /onboarding|appIntegration|bundle/i.test(line)).slice(-12);
     throw new Error(`${error.message}\nonboarding state: ${state}\n${lines.join("\n")}`);
   });
+  if (firstRun) {
+    await rep.check("fresh launch starts on the native intro in its own window", async () => {
+      const state = (await app.snapshot()).onboarding.state;
+      assert.equal(state.step, "intro");
+      assert.ok(state.windowId);
+      const saved = JSON.parse(readFileSync(join(data, "onboarding.json"), "utf8"));
+      assert.ok(saved.startedAt > 1);
+    });
+  }
   rep.log(`overlay: ${(await run("return nativeOverlay();")) ? "native" : "RN"}`);
 
   const native = await run("return nativeOverlay();");

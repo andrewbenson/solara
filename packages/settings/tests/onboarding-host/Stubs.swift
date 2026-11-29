@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SolaraEngine
 import SolaraModel
 import SolaraStore
 import SolaraUI
@@ -72,15 +73,6 @@ enum NativeSettingsHandle {
 }
 
 @MainActor
-enum NativeStoreHandle {
-  static var opened = false
-  static var ownedWorkspaceAtLaunch = false
-  static var ownsWorkspace = false
-  static var frozen = false
-  static var store: Store?
-}
-
-@MainActor
 enum NativeMenuCommands {
   static var handlers: [String: (String?) -> Void] = [:]
 }
@@ -124,23 +116,27 @@ enum SystemServices {
 
 @MainActor
 enum NativeHistoryCatalog {
+  static let client = HostHistoryClient()
+  static let catalog = LibraryCatalog(client: client, bookmarkSelection: { false })
   static func favicon(page: String, profileId: String, dark: Bool) async -> NSImage? { nil }
 }
 
 @MainActor
-final class SettingsJS {
-  static let shared = SettingsJS()
-  var connected = true
-  var calls: [String] = []
-  var invocations: [(name: String, arguments: [Any])] = []
-  func latestValue(_ topic: String) -> Any? { nil }
-  func observe(_ topic: String, _ callback: @escaping (Any?) -> Void) -> UUID { UUID() }
-  func stopObserving(_ topic: String, _ id: UUID) {}
-  func invoke(_ name: String, _ arguments: [Any]) async throws -> Any? {
-    calls.append(name)
-    invocations.append((name, arguments))
-    return nil
-  }
+final class HostHistoryClient: EngineClient {
+  var rows: [EngineHistoryRow] = []
+  func observeHistory(_ handler: @escaping @MainActor @Sendable (HistoryChange) -> Void) {}
+  func watchHistory(engineProfile: String) async throws {}
+  func queryHistory(engineProfile: String, maxUrls: Int, maxVisits: Int) async throws -> [EngineHistoryRow] { rows }
+  func observeBookmarks(_ handler: @escaping @MainActor @Sendable (String) -> Void) {}
+  func watchBookmarks(engineProfile: String) async throws {}
+  func readBookmarks(engineProfile: String) async throws -> EngineBookmarkTree { throw BookmarkReadUnavailable.unsupported }
+}
+
+@MainActor
+enum NativeToolTour {
+  static var ends = 0
+  static func start(windowId: String) {}
+  static func end() { ends += 1 }
 }
 
 @MainActor
@@ -205,8 +201,14 @@ enum HostedViews {
   static func register(_ kind: String, _ make: @escaping (String, String) -> HostedContent?) {
     makers[kind] = make
   }
+  static var mount = 0
+  static var events: [(windowId: String, name: String, session: Double?)] = []
+  static func send(_ kind: String, windowId: String, _ name: String, _ payload: [String: Any]) {
+    events.append((windowId, name, payload["session"] as? Double))
+  }
   static func make(_ kind: String, windowId: String, state: String = "") -> HostedContent? {
-    makers[kind]?(windowId, state)
+    mount += 1
+    return makers[kind]?(windowId, JSONValue.object(["requestId": .string(state), "session": .number(Double(mount))]).text())
   }
 }
 
@@ -223,6 +225,12 @@ enum ShellScripting {
 @MainActor
 final class NativeImportWindow {
   static var current: NativeImportWindow?
+  static var available = true
+  static var sources: [String] = []
+  static func open(preferredSource: String) {
+    sources.append(preferredSource)
+    current = NativeImportWindow()
+  }
   var disposed = false
   func dispose() { disposed = true }
 }

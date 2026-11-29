@@ -9,7 +9,7 @@ import {
 } from "@solara/settings";
 import { onNotificationResponse, setScriptLoading } from "@solara/shell";
 import { startOnboarding, resumeOnboarding, useOnboarding } from "../components/onboarding/state";
-import { startToolTour } from "../components/onboarding/tour/state";
+import { endToolTour, startToolTour } from "../components/onboarding/tour/state";
 import { useBrowser } from "../store/browser";
 import { nativeSafeMode } from "../store/nativeStore";
 import { resolveWindowId } from "../store/model";
@@ -38,6 +38,8 @@ export function startAppIntegrationPresentation() {
             return void console.warn("[appIntegration] no window for onboarding");
           }
           return startOnboarding(windowId, "intro", requestId);
+        case "endToolTour":
+          return endToolTour();
         case "toolTour":
           if (!resolveWindowId(useBrowser.getState(), windowId)) return void console.warn("[appIntegration] no window for tool tour");
           return void startToolTour(windowId).catch((error) => console.warn("[appIntegration] tool tour failed", error));

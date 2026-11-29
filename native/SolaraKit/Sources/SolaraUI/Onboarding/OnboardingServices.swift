@@ -41,7 +41,7 @@ public protocol OnboardingServices: AnyObject {
   func fileExists(_ path: String) -> Bool
   func fileIcon(_ path: String, size: Int) async -> NSImage?
   var importAvailable: Bool { get }
-  func openImport(_ browserId: String)
+  func openImport(_ browserId: String) -> Bool
 
   var backgroundInstance: Bool { get }
   func isDefaultBrowser() async -> Bool

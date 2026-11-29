@@ -333,6 +333,7 @@ struct OnboardingModelTests {
     model.chooseSource(.brave)
     #expect(model.canImport)
     model.startImport()
+    model.startImport()
     #expect(services.imports == ["braveBeta"])
     #expect(model.importing == .brave)
     model.confirmCurrent()

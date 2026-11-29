@@ -15,8 +15,10 @@ enum NativeImportWindow {
     NativeSettingsWindow.enabled
   }
 
-  static func open() {
-    ImportPreferredSource.shared.set(nil)
+  static var available: Bool { enabled && !ImportRunEngine.shared.safeMode && ImportRuns.shared.canOpen }
+
+  static func open(preferredSource: String? = nil) {
+    ImportPreferredSource.shared.set(preferredSource)
     WindowHost.openAuxiliary(id: kind, kind: kind, title: "Import from Another Browser")
   }
 

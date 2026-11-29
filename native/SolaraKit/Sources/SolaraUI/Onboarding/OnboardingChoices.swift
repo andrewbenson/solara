@@ -335,6 +335,7 @@ public extension OnboardingModel {
   }
 
   var selectedPins: [String] {
+    _ = settingsRevision
     if let pins = extras.pins { return pins }
     guard let windowId else { return [] }
     return PinnableSite.preselected(history: services.history(windowId), alreadyPinned: services.pinnedHosts(windowId))
@@ -357,12 +358,14 @@ public extension OnboardingModel {
   }
 
   var chosenTile: BrowserSourceTile? { sourceTiles.first { $0.id == source } }
-  var canImport: Bool { chosenTile?.app != nil && services.importAvailable }
+  var canImport: Bool {
+    _ = settingsRevision
+    return chosenTile?.app != nil && services.importAvailable
+  }
 
   func startImport() {
-    guard syncRoute == .setup, isActive else { return }
-    guard let tile = chosenTile else { return }
-    services.openImport(tile.importId ?? tile.id.rawValue)
+    guard syncRoute == .setup, isActive, importing == nil, canImport, let tile = chosenTile else { return }
+    guard services.openImport(tile.importId ?? tile.id.rawValue) else { return }
     importing = tile.id
   }
 

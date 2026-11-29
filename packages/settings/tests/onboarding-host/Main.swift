@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SolaraEngine
 import SolaraModel
 import SolaraStore
 import SolaraUI
@@ -75,7 +76,88 @@ struct HostRegressionTests {
       if !condition() { failures.append(message) }
     }
     let settings = SettingsModel(store: Store())
+    if !["nativeWindowFacts", "waitingHostUsesItsOwnWindow"].contains(test) {
+      var state = BrowserState()
+      for id in ["A", "B", "w1", "launch-window", "intro-window", "join-window", "requested-window"] {
+        state.windows[id] = BrowserWindow(id: id, profileId: "default", incognito: false, frame: nil, createdAt: 0)
+      }
+      let workspace = Store(state: state)
+      NativeStoreHandle.opened = true
+      NativeStoreHandle.ownedWorkspaceAtLaunch = true
+      NativeStoreHandle.ownsWorkspace = true
+      NativeStoreHandle.resolve = { workspace }
+    }
     switch test {
+    case "waitingHostUsesItsOwnWindow":
+      let host = OnboardingSession(windowId: "w1", settings: settings)
+      expect(!host.model.isActive && DocumentStore.read("onboarding.json") == nil, "the host must not start before readiness")
+      var state = BrowserState()
+      state.windows["other"] = BrowserWindow(id: "other", profileId: "default", incognito: false, frame: nil, createdAt: 0)
+      let waiting = Store(state: state)
+      NativeStoreHandle.opened = true
+      NativeStoreHandle.ownedWorkspaceAtLaunch = true
+      NativeStoreHandle.ownsWorkspace = true
+      NativeStoreHandle.resolve = { waiting }
+      expect(!host.model.isActive && DocumentStore.read("onboarding.json") == nil, "an unrelated window must not start onboarding")
+      state.windows["w1"] = BrowserWindow(id: "w1", profileId: "default", incognito: false, frame: nil, createdAt: 0)
+      let ready = Store(state: state)
+      NativeStoreHandle.resolve = { ready }
+      expect(host.model.isActive(in: "w1") && host.model.session > 0, "the matching window starts onboarding")
+      let session = host.model.session
+      for _ in 0..<30 { await Task.yield() }
+      expect(host.model.session == session, "a subsequent catalog update must not start the session again")
+      let replacement = Store(state: state)
+      NativeStoreHandle.resolve = { replacement }
+      expect(!host.model.isActive, "the old onboarding session must end when Store is replaced")
+      host.end()
+    case "nativeWindowFacts":
+      let store = Store()
+      let adapter = OnboardingAdapter(windowId: "onboarding-window", settings: settings)
+      expect(adapter.resolveWindowId(nil) == nil, "onboarding must wait for its own window")
+      expect(!adapter.openImport("chrome"), "import must wait for readiness")
+      NativeStoreHandle.opened = true
+      NativeStoreHandle.ownedWorkspaceAtLaunch = true
+      NativeStoreHandle.ownsWorkspace = true
+      NativeStoreHandle.resolve = { store }
+      var state = store.state
+      var window = BrowserWindow(id: "onboarding-window", profileId: "default", incognito: false, frame: nil, createdAt: 0)
+      window.tabLayout = "top"
+      state.windows["onboarding-window"] = window
+      state.windows["private"] = BrowserWindow(id: "private", profileId: "default", incognito: true, frame: nil, createdAt: 0)
+      let pin = try! Tab(json: ["id": "pinned", "windowId": "elsewhere", "profileId": "default",
+        "url": "https://github.com/live", "pinnedUrl": "https://WWW.Notion.so/saved", "pinned": true])
+      state.tabs[pin.id] = pin
+      let grouped = Tab(id: "grouped", windowId: "another-window", profileId: "default", url: "https://www.figma.com/file", now: 0)
+      state.tabs[grouped.id] = grouped
+      state.groups["group"] = TabGroup(id: "group", windowId: grouped.windowId, profileId: grouped.profileId, name: "Pinned",
+        icon: nil, color: nil, collapsed: false, pinned: true, tabIds: [grouped.id], createdAt: 0)
+      let parked = try! ParkedTab(json: ["id": "parked", "url": "https://www.youtube.com/watch?v=1"])
+      state.parkedPins["default"] = ParkedPins(tabs: [parked], groups: [], splits: nil)
+      let ready = Store(state: state)
+      NativeStoreHandle.resolve = { ready }
+      expect(adapter.resolveWindowId(nil) == "onboarding-window", "the mounted host must bind when its window arrives")
+      expect(adapter.resolveWindowId("other") == nil, "a different window must never resolve")
+      expect(adapter.windowTabLayout(nil) == "top", "window layout overrides settings")
+      expect(adapter.profileColor("onboarding-window") == .plum, "profile color comes from Store")
+      expect(adapter.pinnedHosts("onboarding-window") == ["notion.so", "figma.com", "youtube.com"],
+        "standalone, grouped and parked pins use normalized hosts")
+      NativeHistoryCatalog.client.rows = [
+        .init(url: "https://www.github.com/one", title: "", visits: 2, visitTimes: [100]),
+        .init(url: "https://github.com/two", title: "", visits: 3, visitTimes: [200]),
+      ]
+      await NativeHistoryCatalog.catalog.start(engineProfiles: [""])
+      expect(adapter.history("onboarding-window").first { $0.url == "https://github.com/" }?.visits == 5, "history sums URLs by host")
+      let privateAdapter = OnboardingAdapter(windowId: "private", settings: settings)
+      expect(privateAdapter.history("private").isEmpty, "private windows must not read the regular profile's history")
+      expect(!privateAdapter.openImport("chrome"), "private windows must not open import")
+      privateAdapter.dispose()
+      expect(adapter.openImport("chrome") && !adapter.openImport("firefox"), "a second import must not replace the first source")
+      expect(NativeImportWindow.sources == ["chrome"], "import receives the chosen source once")
+      NativeStoreHandle.resolve = { Store(state: state) }
+      expect(adapter.resolveWindowId(nil) == nil, "the old session cannot bind to a replacement Store")
+      adapter.dispose()
+      NativeStoreHandle.resolve = { ready }
+      expect(adapter.resolveWindowId(nil) == nil, "a disposed adapter cannot reacquire facts")
     case "dismissalKeepsOwnPresentationId":
       NativeSettingsHandle.model = settings
       NativeOnboarding.register()
@@ -99,31 +181,24 @@ struct HostRegressionTests {
       for _ in 0..<80 { await Task.yield() }
       secondRoot?.onDismiss()
       for _ in 0..<80 { await Task.yield() }
-      let dismissals = SettingsJS.shared.invocations.filter { $0.name == "onboarding.dismissed" }
-      expect(dismissals.count == 2, "both production session callbacks must reach the JS transport")
-      if dismissals.count == 2 {
-        expect(dismissals[0].arguments.first as? String == "B", "the old dismissal must preserve its host window")
-        expect(dismissals[0].arguments.count == 2 && dismissals[0].arguments[1] as? String == firstId, "request 1 dismissal must carry its own ID after request 2 mounts")
-        expect(dismissals[1].arguments.count == 2 && dismissals[1].arguments[1] as? String == secondId, "request 2 dismissal must carry its own ID")
-      }
+      let dismissals = HostedViews.events
+      expect(dismissals.count == 1, "a superseded host must not emit dismissal")
+      expect(dismissals.first?.windowId == "B" && dismissals.first?.session == 2, "dismissal belongs to the replacement mount")
       first?.onUnmount()
       second?.onUnmount()
-      firstRoot?.onDismiss()
-      for _ in 0..<40 { await Task.yield() }
-      expect(SettingsJS.shared.invocations.filter { $0.name == "onboarding.dismissed" }.count == 2, "an ended session must not emit another dismissal")
+      secondRoot?.onDismiss()
+      expect(HostedViews.events.count == 1, "an ended session must not emit another dismissal")
     case "automaticDismissalHasNoPresentationId":
-      let host = OnboardingSession(windowId: "B", settings: settings)
-      let root = (host.view as? NSHostingView<OnboardingHostedRoot>)?.rootView
+      NativeSettingsHandle.model = settings
+      NativeOnboarding.register()
+      let host = HostedViews.make("onboarding", windowId: "B")
+      let root = (host?.view as? NSHostingView<OnboardingHostedRoot>)?.rootView
       expect(root != nil, "the automatic production session must supply a hosted dismissal callback")
       root?.onDismiss()
-      for _ in 0..<80 { await Task.yield() }
-      let dismissals = SettingsJS.shared.invocations.filter { $0.name == "onboarding.dismissed" }
-      expect(dismissals.count == 1, "automatic session dismissal must reach the JS transport")
-      if let dismissal = dismissals.first {
-        expect(dismissal.arguments.first as? String == "B", "automatic dismissal must preserve its host window")
-        expect(dismissal.arguments.count == 1 || (dismissal.arguments.count == 2 && (dismissal.arguments[1] is NSNull || dismissal.arguments[1] as? String == "")), "automatic dismissal must preserve the legacy absent presentation ID")
-      }
-      host.end()
+      root?.onDismiss()
+      expect(HostedViews.events.count == 1 && HostedViews.events.first?.windowId == "B" && HostedViews.events.first?.session == 1,
+        "automatic dismissal must carry its mount identity once")
+      host?.onUnmount()
     case "pendingBrowserEntryRemount", "failedBrowserEntryRemount", "pendingBrowserEntryReload", "failedBrowserEntryReload",
       "pendingInstallRemount", "failedInstallRemount", "pendingInstallReload", "failedInstallReload":
       let browserEntry = test.contains("BrowserEntry")
@@ -376,6 +451,8 @@ struct HostRegressionTests {
       expect(!subsequent.model.isActive, "explicit replay request must be consumed by its first host mount")
       subsequent.end()
     case "firstLaunchStartupKeepsIntroAndHostWindow":
+      NativeStoreHandle.hadSessionAtLaunch = false
+      DocumentStore.documents["session.json"] = "{}"
       let raw = NativeAppStartup.shared.start([
         "development": false, "persistenceRefused": false,
         "safeMode": false, "hostedOnboarding": true,
@@ -390,7 +467,7 @@ struct HostRegressionTests {
       expect(host.model.step == .intro, "first launch should reveal intro, got \(host.model.step)")
       expect(host.model.windowId == "launch-window", "intro must target mounting window")
       await Task.yield()
-      expect(SettingsJS.shared.calls.contains("onboarding.endToolTour"), "forced start must end the previous tool tour")
+      expect(NativeToolTour.ends > 0, "forced start must end the previous tool tour")
       host.end()
     case "showOnboardingWithOnlySessionForcesIntro":
       DocumentStore.documents["session.json"] = "{}"
@@ -412,7 +489,7 @@ struct HostRegressionTests {
       expect(host.model.step == .intro, "saved intro must retain intro")
       expect(host.model.windowId == "intro-window", "saved intro must honor mounting window")
       await Task.yield()
-      expect(SettingsJS.shared.calls.contains("onboarding.endToolTour"), "saved intro forced start must end tool tour")
+      expect(NativeToolTour.ends > 0, "saved intro forced start must end tool tour")
       host.end()
     case "folderAdapterAdmitsChangeAfterSelection":
       let adapter = OnboardingAdapter(windowId: "w1", settings: settings)

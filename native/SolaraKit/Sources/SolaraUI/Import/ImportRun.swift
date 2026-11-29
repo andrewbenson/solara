@@ -318,6 +318,8 @@ public final class ImportRuns {
     return session
   }
 
+  public var canOpen: Bool { drains == 0 }
+
   public func admitted(_ id: Int?) -> Bool {
     if drains > 0 { return false }
     guard let id else { return generation == 0 }

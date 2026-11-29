@@ -32,7 +32,7 @@ const sources = {
     export const resumeOnboarding = (saved) => { f.startup.push(["resume", saved]); f.active = true; };
     export const useOnboarding = { getState: () => ({ windowId: f.active ? "w" : null }) };
   `,
-  "../components/onboarding/tour/state": `export const startToolTour = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
+  "../components/onboarding/tour/state": `export const endToolTour = () => {}; export const startToolTour = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
   "../store/browser": `export const useBrowser = { getState: () => globalThis.appIntegrationTest.state, subscribe: (fn) => { globalThis.appIntegrationTest.subscriptions.push(fn); } };`,
   "../store/model": `export const resolveWindowId = () => globalThis.appIntegrationTest.noWindow ? null : "w";`,
   "../store/nativeStore": `export const nativeSafeMode = () => true;`,

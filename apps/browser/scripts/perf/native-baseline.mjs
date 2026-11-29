@@ -127,7 +127,7 @@ const acperf = (...args) => {
   return { code: r.status, out: (r.stdout ?? "").trim() };
 };
 
-const plist = (app, key) => execFileSync("defaults", ["read", join(resolve(app), "Contents/Info.plist"), key], { encoding: "utf8" }).trim();
+const plist = (app, key) => execFileSync("plutil", ["-extract", key, "raw", join(resolve(app), "Contents/Info.plist")], { encoding: "utf8" }).trim();
 
 function loadState() {
   if (!existsSync(stateFile)) return { meta: {}, phases: {} };

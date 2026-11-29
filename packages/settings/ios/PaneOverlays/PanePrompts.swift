@@ -321,9 +321,11 @@ enum PanePrompts {
   static func selections(in windowId: String) -> [(tabId: String, state: SelectionBarState)] {
     guard let window = windows[windowId], let theme = window["theme"] as? [String: Any],
       let store = NativeStoreHandle.store else { return [] }
-    return store.state.tabs.values.compactMap { tab in
-      guard owns(tab.id), tab.windowId == windowId, let state = NativeSelectionTools.state(tab.id, theme: theme) else { return nil }
-      return (tab.id, state)
+    let tabs = store.state.tabs
+    return NativeSelectionTools.shownSelectionTabIds.compactMap { tabId in
+      guard tabs[tabId]?.windowId == windowId, owns(tabId),
+        let state = NativeSelectionTools.state(tabId, theme: theme) else { return nil }
+      return (tabId, state)
     }
   }
 

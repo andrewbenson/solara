@@ -171,6 +171,10 @@ enum NativeSelectionTools {
     }
   }
 
+  static var shownSelectionTabIds: [String] {
+    entries.compactMap { tabId, entry in entry.shown != nil ? tabId : nil }
+  }
+
   static func state(_ tabId: String, theme: [String: Any]) -> SelectionBarState? {
     guard let store = observed, NativeStoreHandle.ownsWorkspace, let entry = entries[tabId],
       let selection = entry.shown, let issuer = PageIssuer.shared, let binding = issuer.binding(identity: entry.identity),

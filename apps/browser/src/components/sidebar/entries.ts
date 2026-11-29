@@ -33,15 +33,21 @@ function computeEntries(s: BrowserState, windowId: string, profileId?: string): 
   const tiles: string[] = [];
   const pinned: string[] = [];
   const list: string[] = [];
-  const groupOf = new Map<string, string>();
-  for (const g of Object.values(s.groups)) if (g.windowId === windowId && !g.parentId) g.tabIds.forEach((id) => groupOf.set(id, g.id));
-  const grouped = new Set<string>();
-  for (const g of Object.values(s.groups)) if (g.windowId === windowId) g.tabIds.forEach((id) => grouped.add(id));
+  const groupOf = new Map<string, string | null>();
+  for (const g of Object.values(s.groups)) {
+    if (g.windowId !== windowId) continue;
+    if (g.parentId) {
+      for (const id of g.tabIds) if (!groupOf.has(id)) groupOf.set(id, null);
+    } else {
+      for (const id of g.tabIds) groupOf.set(id, g.id);
+    }
+  }
   const splits = splitIndex(s.splits);
   const seen = new Set<string>();
   for (const id of viewTabIds(s, windowId, profileId)) {
     const tab = s.tabs[id]!;
-    if ((tab.liveItem && !tab.pinned && !grouped.has(id)) || hiddenEmptyCard(s, tab)) continue;
+    const groupId = tab.pinned ? undefined : groupOf.get(id);
+    if ((tab.liveItem && !tab.pinned && groupId === undefined) || hiddenEmptyCard(s, tab)) continue;
     if (tab.pinned) {
       if (!tab.pinnedAsRow) tiles.push(id);
       else {
@@ -51,7 +57,6 @@ function computeEntries(s: BrowserState, windowId: string, profileId?: string): 
       }
       continue;
     }
-    const groupId = groupOf.get(id);
     const entry = groupId ? `g:${groupId}` : splitEntry(s, id, splits);
     if (seen.has(entry)) continue;
     seen.add(entry);

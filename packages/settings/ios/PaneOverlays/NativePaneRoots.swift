@@ -175,8 +175,8 @@ final class PaneRootsHost {
     roots.onShown = { tabId, root, shown in Self.setProps(root, Self.props(windowId, tabId, shown: shown)) }
     roots.onEnd = { [weak self] tabId, root in
       self?.forget(root)
-      Self.setProps(root, Self.props(windowId, tabId, shown: false))
       guard NativePaneRoots.lateTeardown > 0 else { return Self.unmount(root) }
+      Self.setProps(root, Self.props(windowId, tabId, shown: false))
       DispatchQueue.main.asyncAfter(deadline: .now() + NativePaneRoots.lateTeardown) { MainActor.assumeIsolated { Self.unmount(root) } }
     }
   }

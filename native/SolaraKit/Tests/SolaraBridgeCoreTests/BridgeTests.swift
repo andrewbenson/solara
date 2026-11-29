@@ -84,6 +84,23 @@ import Testing
     #expect(event["effects"] == .array(commit.effects.map(\.json)))
   }
 
+  @Test func nativeCacheOnlyCommitsDoNotNotifyTheReplica() throws {
+    let bridge = bridge()
+    let events = Events()
+    bridge.observeForeignCommits { events.append($0) }
+    let cacheCommit = try bridge.store.transact(origin: .engine) { session in
+      session.update { $0.caches.playingAudio.insert("a") }
+    }
+    #expect(cacheCommit.rev == 1)
+    #expect(events.values.isEmpty)
+    try bridge.store.dispatch(Command("updateSettings", [["appearance": "light"]]), origin: .native)
+    #expect(events.values.count == 1)
+    #expect(try JSONValue.parse(events.values[0])["rev"] == 2)
+    let caughtUp = bridge.catchUp(sinceRev: 0)
+    #expect(caughtUp["patches"]?.array?.count == 2)
+    #expect(caughtUp["patches"]?.array?.last?["settings"]?["set"]?["appearance"] == "light")
+  }
+
   @Test func foreignJavaScriptEffectsRemainVisibleWithAndWithoutStripEffects() throws {
     for includeStrip in [false, true] {
       let bridge = bridge()

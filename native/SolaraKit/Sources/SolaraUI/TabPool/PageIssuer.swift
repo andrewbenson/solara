@@ -516,6 +516,13 @@ public final class PageIssuer {
     }
   }
 
+  public nonisolated static func pooledGuestNeedsEvent(_ name: String) -> Bool {
+    switch name {
+    case "onDocumentCommitted", "onFavicon", "onFindResult", "onPageFocus", "onPagePress", "onTabStrip", "onZoom": false
+    default: true
+    }
+  }
+
   public func reserveEvent(_ binding: PageHostBinding, name: String, payload: JSONValue) -> Int? {
     if name == "onNowPlaying" || name == "onPictureInPicture" {
       store.sequence {

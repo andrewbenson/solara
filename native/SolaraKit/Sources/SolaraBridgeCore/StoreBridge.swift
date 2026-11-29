@@ -74,8 +74,8 @@ public final class StoreBridge: Sendable {
   @discardableResult
   public func observeForeignCommits(_ handler: @escaping @Sendable (String) -> Void) -> Int {
     store.subscribe { commit in
-      guard commit.origin != .bridge, !commit.changes.isEmpty || !commit.effects.isEmpty else { return }
-      if commit.changes.isEmpty && commit.effects.allSatisfy({ effect in
+      guard commit.origin != .bridge else { return }
+      if !commit.patch.hasReplicaChanges && commit.effects.allSatisfy({ effect in
         if case .stripCommand = effect { return true }
         return false
       }) { return }

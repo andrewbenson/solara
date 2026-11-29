@@ -5,6 +5,7 @@ import { useBrowser } from "../../store/browser";
 import { activeTabId } from "../../store/model";
 import { peekTabId } from "../../store/peek";
 import { splitOf } from "../../store/splits";
+import { shallowEqual } from "../../store/tabWatch";
 import { useNativeWindowPreferences, useWindowReplicaFallback } from "./windowLayout";
 
 export type PageState = {
@@ -50,7 +51,12 @@ type Store = {
 };
 
 export const usePages = create<Store>()(() => ({ pages: {}, browsers: {}, popover: panePopovers() }));
-onPanePopoversChanged((popover) => usePages.setState({ popover }));
+
+function applyPopoverSnapshot(popover: Store["popover"]) {
+  usePages.setState((state) => shallowEqual(state.popover, popover) ? state : { popover });
+}
+
+onPanePopoversChanged(applyPopoverSnapshot);
 
 
 export function patchPage(tabId: string, patch: Partial<PageState>) {
@@ -84,7 +90,7 @@ export function setBrowserId(tabId: string, browserId: number) {
 export const tabForBrowser = (browserId: number): string | undefined => usePages.getState().browsers[browserId];
 
 export function setPopover(tabId: string, popover: Store["popover"][string]) {
-  usePages.setState({ popover: setPanePopover(tabId, popover) });
+  applyPopoverSnapshot(setPanePopover(tabId, popover));
 }
 
 export function useFullscreenTab(windowId: string): string | undefined {

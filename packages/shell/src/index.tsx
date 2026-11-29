@@ -304,8 +304,10 @@ const menusChanged = (by: number) => {
   for (const watcher of menuWatchers) watcher();
 };
 export const menuShown = () => menusShown > 0;
-Shell.addListener?.("onAppEvent", (e: AppEvent) => {
-  if (e.type === "nativeMenu") menusChanged(e.open ? 1 : -1);
+const appEventListeners = new Set<(event: AppEvent) => void>();
+Shell.addListener?.("onAppEvent", (event: AppEvent) => {
+  if (event.type === "nativeMenu") menusChanged(event.open ? 1 : -1);
+  for (const listener of [...appEventListeners]) listener(event);
 });
 export function watchMenus(watcher: () => void): () => void {
   menuWatchers.add(watcher);
@@ -361,7 +363,10 @@ export const prompt = (options: PromptOptions) => Shell.prompt(options);
 
 export const onCommand = (listener: (e: CommandEvent) => void) => Shell.addListener("onCommand", listener);
 export const onWindowEvent = (listener: (e: WindowEvent) => void) => Shell.addListener("onWindowEvent", listener);
-export const onAppEvent = (listener: (e: AppEvent) => void) => Shell.addListener("onAppEvent", listener);
+export function onAppEvent(listener: (event: AppEvent) => void): EventSubscription {
+  appEventListeners.add(listener);
+  return { remove: () => void appEventListeners.delete(listener) };
+}
 export const onOpenURLs = (listener: (urls: string[], pointer?: [number, number], profile?: string) => void) =>
   Shell.addListener("onOpenURLs", ({ urls, pointer, profile }) => listener(urls, pointer, profile ?? undefined));
 

@@ -5,6 +5,12 @@ import Synchronization
 import Testing
 @testable import SolaraUI
 
+@Test func pooledGuestDeliveryKeepsOnlyEventsWithGuestConsumers() {
+  let events = ["onPageCreated", "onTabStrip", "onReady", "onNavigationChange", "onZoom", "onSecurity", "onFavicon",
+    "onPageFocus", "onPagePress", "onDocumentCommitted", "onFindResult", "onProgress", "onPageGone"]
+  #expect(events.filter(PageIssuer.pooledGuestNeedsEvent) == ["onPageCreated", "onReady", "onNavigationChange", "onSecurity", "onProgress", "onPageGone"])
+}
+
 @MainActor
 final class IssuerProducer {
   var commands: [PageCommand] = []

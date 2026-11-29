@@ -236,6 +236,10 @@ public struct Patch: @unchecked Sendable {
     return nil
   }
 
+  public var hasReplicaChanges: Bool {
+    !tables.isEmpty || !lists.isEmpty || settings != nil || !settingsRemoved.isEmpty
+  }
+
   public var json: JSONValue {
     var out: JSONObject = ["rev": JSONValue(rev)]
     if fromBridge { out["bridge"] = true }

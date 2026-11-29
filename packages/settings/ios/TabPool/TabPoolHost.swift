@@ -592,6 +592,10 @@ final class TabPoolHost {
 
   private func emitEvent(_ binding: PageHostBinding, name: String, payload: [String: Any], eventSeq: Int? = nil) {
     guard name == "onPageGone" || PageIssuer.shared?.isCurrent(binding) == true else { return }
+    guard PageIssuer.pooledGuestNeedsEvent(name) else {
+      pageEventObservers.forEach { $0(binding.tabId, name, payload) }
+      return
+    }
     var envelope: [String: Any] = ["tabId": binding.tabId, "name": name, "payload": payload,
       "generation": binding.sessionGeneration, "sessionGeneration": binding.sessionGeneration,
       "registrationGeneration": binding.registrationGeneration, "contextRevision": binding.context.contextRevision, "factsOwner": "native", "navigationOwner": "native"]

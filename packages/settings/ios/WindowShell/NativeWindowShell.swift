@@ -32,6 +32,7 @@ enum NativeWindowShell {
   private static let commits = ShellStoreCommits()
   private static var nextGeneration: UInt64 = 0
   private static var latestRevision = -1
+  private static var pendingPreferenceSends: Set<String> = []
   nonisolated private static let activeIds = Mutex<Set<String>>([])
   nonisolated fileprivate static let layoutPreferences = Mutex<[String: (generation: UInt64, json: String)]>([:])
   nonisolated private static let nativeLayoutGenerations = Mutex<[String: UInt64]>([:])
@@ -81,7 +82,7 @@ enum NativeWindowShell {
     }
     NativeSplitChrome.start()
     SettingsJS.shared.onConnect {
-      for id in lifetimes.ids { lifetimes.host(id)?.sendPreferences() }
+      for id in lifetimes.ids { lifetimes.host(id)?.connectGuest() }
     }
     if !nativeLayout, let store = NativeStoreHandle.store {
       let sink = commits
@@ -211,9 +212,10 @@ enum NativeWindowShell {
   }
 
   static func sendPreferences(_ windowId: String) {
-    guard SettingsJS.shared.connected, let entry = layoutPreferences.withLock({ $0[windowId] }) else { return }
+    guard SettingsJS.shared.connected, pendingPreferenceSends.insert(windowId).inserted else { return }
     Task { @MainActor in
-      guard layoutPreferences.withLock({ $0[windowId]?.generation }) == entry.generation else { return }
+      pendingPreferenceSends.remove(windowId)
+      guard SettingsJS.shared.connected, let entry = layoutPreferences.withLock({ $0[windowId] }) else { return }
       _ = await SettingsAdapters.js("window.layoutPreferences", windowId, entry.json)
     }
   }
@@ -316,6 +318,12 @@ final class ShellHost {
 
   func sendPreferences() {
     NativeWindowShell.sendPreferences(shell.windowId)
+  }
+
+  func connectGuest() {
+    sendPreferences()
+    lastSentLayoutAnchors = nil
+    sendLayoutAnchors(toolbarReady: layoutToolbarReady)
   }
 
   func projectSplitToolbars() {
@@ -772,8 +780,9 @@ extension ShellHost {
     AutoHideHost.install(snapshot)
     NativePeek.presentationChanged(shell.windowId, fullscreenTabId: snapshot.fullscreenTabId)
     if let state = layoutState { NativePeek.install(state, shell: shell, fullscreenTabId: snapshot.fullscreenTabId) }
-    let toolbar = input.selectedTabId.flatMap { NativeSplitChrome.toolbar(windowId: shell.windowId, tabId: $0) }
-    let toolbarReady = !ownsNativeLayout || toolbar?.state != nil && toolbar?.window != nil && toolbar?.window === shell.window
+    let toolbar = input.selectedTabId.flatMap { NativeToolbarHostView.toolbar(windowId: shell.windowId, tabId: $0) }
+    let toolbarReady = input.presentation.chromeNavigationRow
+      || toolbar?.state?.tabId == input.selectedTabId && toolbar?.window != nil && toolbar?.window === shell.window
     let toolbarBecameReady = toolbarReady && !layoutToolbarReady
     layoutToolbarReady = toolbarReady
     #if DEBUG || SOLARA_PERF_TRACE
@@ -922,7 +931,7 @@ extension ShellHost {
     let reader = layoutReader
     Task { @MainActor [weak self] in
       guard let self, !self.layoutStopped, let reader, self.layoutReader == reader, self.layoutGeneration == generation,
-        let batch = self.layoutAnchors.current, let payload = self.anchorPayload() else { return }
+        SettingsJS.shared.connected, let batch = self.layoutAnchors.current, let payload = self.anchorPayload() else { return }
       guard batch.shouldSendGuestProjection(after: self.lastSentLayoutAnchors, toolbarReady: toolbarReady) else { return }
       self.lastSentLayoutAnchors = batch
       _ = await SettingsAdapters.js("window.layoutAnchors", self.shell.windowId, payload)

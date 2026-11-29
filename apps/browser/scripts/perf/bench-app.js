@@ -137,24 +137,63 @@ const scenarios = {
   async typing({ query = "github.com/facebook/react/pull", gapMs = 60 } = {}) {
     const w = windowId();
     await quiet();
+    const tab = activeId();
+    const profile = S().windows[w].profileId;
+    const { commandBarPlacement, developerMode } = S().settings;
+    const previous = developerMode[profile] ?? { on: [], off: [], reload: "reload" };
     S().closePanel(w);
-    await sleep(200);
-    S().openPanel(w);
-    const id = `${w}:panel`;
-    if (!(await until(() => ac.omnibox.get(id), 3000))) throw new Error("omnibox driver missing");
-    await sleep(500);
-    const driver = ac.omnibox.get(id);
-    P.reset();
-    const keys = [];
-    for (let i = 1; i <= query.length; i++) {
-      keys.push(timed(() => driver.type(query.slice(0, i))));
-      await sleep(gapMs);
+    S().updateSettings({
+      commandBarPlacement: "centred",
+      developerMode: { ...developerMode, [profile]: { ...previous, off: [...previous.off, "127.0.0.1"] } },
+    });
+    try {
+      const shell = globalThis.expo.modules.SolaraWindowShell;
+      const ready = await until(() => {
+        const panel = JSON.parse(shell?.layoutPreferences?.(w) ?? "{}")?.commandPanel;
+        return panel ? panel.centred && !panel.developer && !panel.open : S().settings.commandBarPlacement === "centred";
+      }, 3000);
+      if (!ready) throw new Error("native Command Bar settings did not apply");
+      ac.runCommand({ command: "focusCommandBar", arg: null, windowId: w });
+      let driver;
+      const deadline = Date.now() + 3000;
+      while (!driver && Date.now() < deadline) {
+        for (const fiber of P.findFibers("NativeOmniboxBar")) {
+          for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+            const handle = hook.memoizedState?.current;
+            if (typeof handle?.driverState !== "function") continue;
+            const state = JSON.parse(await handle.driverState());
+            if (state.windowId === w && state.tabId === tab && !state.opensTab && state.mounted && state.fieldAttached && state.focused) driver = handle;
+            break;
+          }
+          if (driver) break;
+        }
+        if (!driver) await sleep(25);
+      }
+      if (!driver) throw new Error("focused native Command Bar driver missing");
+      await driver.clear();
+      await settled(1200);
+      P.reset();
+      const keys = [];
+      let prefix = "";
+      for (const character of query) {
+        prefix += character;
+        const start = P.now();
+        let pending;
+        keys.push(timed(() => (pending = driver.type(prefix))));
+        await pending;
+        await sleep(Math.max(0, gapMs - (P.now() - start)));
+      }
+      const stats = P.read();
+      const state = JSON.parse(await driver.driverState());
+      if (state.typed !== query || !state.focused || state.fieldValue !== state.value) {
+        throw new Error("native Command Bar did not receive the full query");
+      }
+      return { keys, items: state.items.length, stats };
+    } finally {
+      S().closePanel(w);
+      S().updateSettings({ commandBarPlacement, developerMode });
+      await sleep(200);
     }
-    const stats = P.read();
-    const items = driver.state().items.length;
-    S().closePanel(w);
-    await sleep(200);
-    return { keys, items, stats };
   },
 
   async switchTabs({ count = 12 } = {}) {

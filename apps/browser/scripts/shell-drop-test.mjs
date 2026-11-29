@@ -175,6 +175,7 @@ try {
 
   const windowId = shell.windowId;
   const card = async () => JSON.parse(await shell.read(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard(${JSON.stringify(windowId)})`));
+  const point = (point) => shell.app.eval(`return ac.shell.devSetPointer(${JSON.stringify(windowId)}, ${JSON.stringify(point)})`);
   const region = (png, x, y, w, h) => execFileSync("ffmpeg", ["-v", "error", "-i", png, "-vf", `crop=${w}:${h}:${x}:${y}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 64 << 20 });
   const pixel = (png, x, y) => [...region(png, x, y, 1, 1)];
   const snapshot = async (label) => {
@@ -187,6 +188,7 @@ try {
   const cardOnScreen = async (label) => {
     let c = await card();
     assert.equal(c?.kind, "tab", `${label}: the native tab card is mounted (${JSON.stringify(c)})`);
+    assert.equal(c.target, shell.tab, `${label}: the card belongs to the hovered tab`);
     assert.equal(c.phase, "shown", `${label}: phase`);
     assert.ok(c.opacity > 0.99 && Math.abs(c.scale - 1) < 0.001, `${label}: fully faded in (${c.opacity}, ${c.scale})`);
     assert.ok(c.onScreen && c.inWindow, `${label}: on screen inside the window`);
@@ -198,11 +200,14 @@ try {
         native.frame?.every((value, index) => Math.abs(value - c.frame[index]) <= 0.5);
     });
     assert.ok((await shell.frameOf("SidebarTabCardView")).found, `${label}: the card view is in the window`);
-    const at = [Math.round((c.frame[0] + 8) * 2), Math.round((c.frame[1] + 10) * 2)];
     const shot = await snapshot(label);
+    const png = readFileSync(shot);
+    const scale = png.readUInt32BE(16) / w;
+    assert.ok(scale > 0 && Math.abs(png.readUInt32BE(20) - h * scale) <= 1, `${label}: snapshot matches the window's scale`);
+    const at = [Math.round((c.frame[0] + 8) * scale), Math.round((c.frame[1] + 10) * scale)];
     const inside = pixel(shot, ...at);
     const fill = c.fill.match(/[0-9a-f]{2}/gi).slice(0, 3).map((h) => parseInt(h, 16));
-    const rect = c.frame.map((v) => Math.round(v * 2));
+    const rect = c.frame.map((v) => Math.round(v * scale));
     const [withCard, without] = [region(shot, ...rect), region(bare, ...rect)];
     let changed = 0;
     for (let i = 0; i < withCard.length; i += 3) if (!near([...withCard.subarray(i, i + 3)], [...without.subarray(i, i + 3)], 20)) changed++;
@@ -216,18 +221,22 @@ try {
   await rep.check("with the native hover card on screen, a drop on the page still reaches it", async () => {
     bare = await snapshot("without the card");
     const anchor = await shell.app.eval(`return globalThis.expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, "t:" + ${JSON.stringify(shell.tab)});`);
-    assert.ok(anchor && anchor.width > 0, "the card anchor is an actual native sidebar row");
-    await shell.app.eval(`const w = ${JSON.stringify(windowId)}; ac.pages.setSidebarUi({ hover: { windowId: w, kind: "tab", id: ${JSON.stringify(shell.tab)}, anchor: ${JSON.stringify(anchor)} } }); return true`);
-    await sleep(800);
-    const before = await cardOnScreen("before the drops");
-    await pageGoesToWeb("with a hover card");
-    const after = await cardOnScreen("after the drops");
-    assert.deepEqual(after.frame, before.frame, "the card stayed put through the drops");
-    await shell.app.eval(`ac.pages.setSidebarUi({ hover: null }); return true`);
-    await sleep(400);
-    assert.equal((await card())?.phase ?? "hidden", "hidden", "the card leaves once the hover clears");
-    await shell.untilSnapshot("hover card hidden", {}, (window) =>
-      !window?.hoverCard || window.hoverCard.phase === "hidden");
+    assert.ok(anchor && anchor.width > 0 && anchor.height > 0, "the card anchor is an actual native sidebar row");
+    try {
+      assert.ok(await point({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }), "pointer moved onto the native sidebar row");
+      await sleep(800);
+      const before = await cardOnScreen("before the drops");
+      await pageGoesToWeb("with a hover card");
+      const after = await cardOnScreen("after the drops");
+      assert.deepEqual(after.frame, before.frame, "the card stayed put through the drops");
+      assert.ok(await point({ x: page[0], y: page[1] }), "pointer moved back to the page");
+      await sleep(400);
+      assert.equal((await card())?.phase ?? "hidden", "hidden", "the card leaves once the hover clears");
+      await shell.untilSnapshot("hover card hidden", {}, (window) =>
+        !window?.hoverCard || window.hoverCard.phase === "hidden");
+    } finally {
+      await point(null);
+    }
   });
 
   await rep.check("with two tabs in a split, a drop on either pane reaches the web contents", async () => {

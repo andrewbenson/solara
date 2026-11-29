@@ -95,6 +95,54 @@ try {
     await app?.quit();
     app = null;
   }
+  await rep.check("pinned-split-handoff-keeps-one-page", async () => {
+    const sourceURL = `${url}/split-source`;
+    app = await launch(resolve(appArg), {
+      data: join(scratch, "split"), fresh: true, onboarded: true, probe: true,
+      env: { SOLARA_NATIVE_WINDOW_LAYOUT: process.env.SOLARA_NATIVE_WINDOW_LAYOUT ?? "1" },
+      session: session({
+        windows: [{ id: "w1", activeTabIds: { default: "source" } }],
+        tabs: [{ id: "source", url: sourceURL, title: "PIN" }, { id: "previous", url: `${url}/previous`, title: "PIN" }],
+        settings: { shareTabsAcrossWindows: true, sleepInactiveTabs: false, warnBeforeClosingWindow: false },
+      }),
+    });
+    page = await app.page(sourceURL);
+    for (let attempt = 0; attempt < 20 && !await page.eval('!!document.querySelector("input")'); attempt++) await sleep(100);
+    assert.equal(await page.eval('document.querySelector("input")?.value'), "kept", "the source document committed");
+    await page.eval('globalThis.splitHandoffMarker = "same-document"; true');
+    const original = await app.pageTarget(sourceURL);
+    const { windowId, second } = await app.eval(`
+      const state = () => ac.store.getState();
+      state().activate("previous");
+      state().activate("source");
+      const windowId = state().createWindow({ url: ${JSON.stringify(`${url}/anchor`)} });
+      const first = state().windows[windowId].activeTabIds.default;
+      const second = state().newTab(windowId, { url: ${JSON.stringify(`${url}/first`)}, background: true });
+      state().groupTabs([first, second], { pinned: true, name: "Pin" });
+      return { windowId, second };
+    `);
+    const third = await app.eval(`
+      const state = () => ac.store.getState();
+      const id = state().newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(`${url}/second`)}, background: true });
+      state().createSplit([${JSON.stringify(second)}, id]);
+      return id;
+    `);
+    const copy = await until("unvisited mirror and shared live page", `
+      const tabs = Object.values(ac.store.getState().tabs);
+      const mirror = tabs.find(tab => tab.windowId === "w1" && tab.pinKey === ${JSON.stringify(third)} && tab.unloaded);
+      return mirror && tabs.find(tab => tab.windowId === ${JSON.stringify(windowId)} && tab.pageIn === "source")?.id;
+    `);
+    await app.eval(`ac.store.getState().replaceSplitPane(${JSON.stringify(third)}, ${JSON.stringify(copy)}); return true;`);
+    await until("source page moved into the split", `
+      const s = ac.store.getState();
+      return s.tabs.source.windowId === ${JSON.stringify(windowId)} && Object.values(s.splits).some(split => split.tabIds.includes("source"));
+    `);
+    assert.equal(await app.eval('return ac.store.getState().windows.w1.activeTabIds.default;'), "previous");
+    const matching = (await app.targets()).filter(target => target.type === "page" && target.url === sourceURL);
+    assert.deepEqual(matching.map(target => target.id), [original.id], "Chrome retained exactly one page for the handed-off document");
+    assert.equal(await page.eval("globalThis.splitHandoffMarker"), "same-document");
+    return { windowId, sourceTarget: original.id };
+  });
 } catch (error) {
   rep.record("run", { error });
 } finally {

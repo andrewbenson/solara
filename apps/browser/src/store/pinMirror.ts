@@ -230,7 +230,7 @@ function conform(s: BrowserState, windowId: string, profileId: string, spec: Sec
     let t = same.find(hasPage) ?? same[0];
     if (!t && tile) t = mine.find((m) => m.pinned && !used.has(m.id) && !wantedKeys.has(pinKeyOf(m)) && samePage(homeOf(m), homeOf(src)));
     if (!t) {
-      const copy = copyOf(src, windowId, tile);
+      const copy = { ...copyOf(src, windowId, tile), shownAt: 0 };
       tabs[copy.id] = copy;
       live[copy.id] = IDLE_LIVE;
       used.add(copy.id);

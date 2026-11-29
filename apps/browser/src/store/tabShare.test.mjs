@@ -217,7 +217,7 @@ for (const where of ["pinned split", "split in a pinned group"]) {
   for (const how of ["openSplitPane", "replaceSplitPane"]) {
     test(`${how} into a ${where} with a shared tab live in another window brings its page into the split`, () => {
       reset();
-      const { b, a1, b1 } = twoWindows();
+      const { a, b, a1, a2, b1 } = twoWindows();
       share(true);
       const b2 = S().newTab(b, { url: "https://b2.com", background: true });
       const b3 = S().newTab(b, { url: "https://b3.com", background: true });
@@ -228,6 +228,15 @@ for (const where of ["pinned split", "split in a pinned group"]) {
       const copy = rowOf(b, "https://a1.com");
       assert.equal(S().tabs[copy].pageIn, a1);
       const seq = S().tabs[a1].navigation.seq;
+      const mirrored = Object.values(S().tabs).filter((tab) => tab.windowId === a && tab.id !== a1 && tab.id !== a2);
+      assert.ok(mirrored.some((tab) => pinKeyOf(tab) === b3), "A has a lazy copy of the other pane");
+      useBrowser.setState((s) => ({
+        tabs: {
+          ...s.tabs,
+          [a2]: { ...s.tabs[a2], shownAt: 1 },
+          ...Object.fromEntries(mirrored.map((tab) => [tab.id, { ...tab, lastActiveAt: pinKeyOf(tab) === b3 ? 2 : 1 }])),
+        },
+      }));
       if (how === "openSplitPane") S().openSplitPane(b, { anchorTabId: b2, tabId: copy });
       else S().replaceSplitPane(b3, copy);
       assert.ok(S().tabs[a1], "the live tab is still there");
@@ -236,6 +245,7 @@ for (const where of ["pinned split", "split in a pinned group"]) {
       assert.equal(model.inPinnedContainer(S(), a1), true, "pinned with the split");
       assert.equal(S().tabs[copy], undefined, "in place of the frozen copy");
       assert.equal(pages("https://a1.com").length, 1, "no second page loaded");
+      assert.equal(shown(a), a2, "A returns to the last tab it showed");
       assert.equal(S().tabs[a1].navigation.seq, seq, "the page itself, not a reload");
     });
   }

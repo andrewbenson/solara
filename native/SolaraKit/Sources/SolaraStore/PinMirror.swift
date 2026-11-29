@@ -304,7 +304,8 @@ extension Session {
         t = mine.first { m in m.pinned && !used.contains(m.id) && !wantedKeys.contains(m.pinKeyOrId) && samePage(homeOf(m), homeOf(src)) }
       }
       guard var t else {
-        let copy = copyOf(src, windowId, tile)
+        var copy = copyOf(src, windowId, tile)
+        copy.shownAt = 0
         tabs[copy.id] = copy
         used.insert(copy.id)
         return copy.id

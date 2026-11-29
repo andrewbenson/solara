@@ -63,6 +63,27 @@ import Testing
     #expect(shown(window) == ids[0])
   }
 
+  @Test func pinnedSplitHandoffDoesNotShowAnUnvisitedMirroredPane() throws {
+    let (source, tabs) = try setup("a1", "a2")
+    try use(tabs[1])
+    try use(tabs[0])
+    let (destination, pinned) = try setup("b1", "b2", "b3")
+    try run("updateSettings", ["shareTabsAcrossWindows": true])
+    try run("groupTabs", .array(pinned.prefix(2).map(JSONValue.string)), ["pinned": true, "name": "P"])
+    try run("createSplit", .array(pinned.suffix(2).map(JSONValue.string)))
+    let copy = try #require(store.state.tabs.values.first { $0.windowId == destination && $0.pageIn == tabs[0] })
+    let mirrored = try #require(store.state.tabs.values.first { $0.windowId == source && $0.pinKey == pinned[2] })
+    let unvisited = store.state.tabs.values.filter { $0.windowId == source && $0.unloaded == true }
+    try edit {
+      $0.tabs[tabs[1]]?.shownAt = 1
+      for tab in unvisited { $0.tabs[tab.id]?.lastActiveAt = tab.id == mirrored.id ? 2 : 1 }
+    }
+    try run("replaceSplitPane", .string(pinned[2]), .string(copy.id))
+    #expect(shown(source) == tabs[1])
+    #expect(store.state.tabs[tabs[0]]?.windowId == destination)
+    #expect(store.state.tabs.values.filter { $0.url == "https://a1.com/" && $0.navigation != nil }.map(\.id) == [tabs[0]])
+  }
+
   @Test func tabsTheClosedPageOpenedBehindDontTakeOver() throws {
     let (window, ids) = try setup("a", "b")
     try use(ids[1])

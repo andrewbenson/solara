@@ -8,7 +8,12 @@ final class PairingSessionTests: XCTestCase {
   typealias C = PairingCrypto
 
   final class Time {
-    var now: UInt64 = 1000
+    private let lock = NSLock()
+    private var value: UInt64 = 1000
+    var now: UInt64 {
+      get { lock.lock(); defer { lock.unlock() }; return value }
+      set { lock.lock(); value = newValue; lock.unlock() }
+    }
     func read() -> UInt64 { now }
   }
 

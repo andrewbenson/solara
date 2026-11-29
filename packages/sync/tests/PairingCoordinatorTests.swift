@@ -251,7 +251,13 @@ final class PairingCoordinatorTests: XCTestCase {
       if let scheduleAuthentication = self.scheduleAuthentication { scheduleAuthentication(work) }
       else { work() }
     })
-    lazy var coordinator = PairingCoordinator(configuration: .init(cid: SyncKeys(entropy: Data(count: 32)).chainTag, environment: .init(folderIdentity: Data([9]), entropyHandle: Data([8]), clockEpoch: clockEpoch), localName: "Fixture Mac", entropy: Data(count: 32), trustedDevice: Data(repeating: 6, count: 16)), mailbox: mailbox, store: durableStore ?? store, authenticator: auth, keyStore: keys, host: host, clock: time.read, wall: { 1793552400000 }, random: rng.take, eligibility: { [eligibilityHandoff] in eligibilityHandoff.value() })
+    private let scheduleTimer: PairingPeriodicTimer.Schedule
+
+    init(scheduleTimer: @escaping PairingPeriodicTimer.Schedule = PairingPeriodicTimer.dispatch) {
+      self.scheduleTimer = scheduleTimer
+    }
+
+    lazy var coordinator = PairingCoordinator(configuration: .init(cid: SyncKeys(entropy: Data(count: 32)).chainTag, environment: .init(folderIdentity: Data([9]), entropyHandle: Data([8]), clockEpoch: clockEpoch), localName: "Fixture Mac", entropy: Data(count: 32), trustedDevice: Data(repeating: 6, count: 16)), mailbox: mailbox, store: durableStore ?? store, authenticator: auth, keyStore: keys, host: host, clock: time.read, wall: { 1793552400000 }, random: rng.take, eligibility: { [eligibilityHandoff] in eligibilityHandoff.value() }, scheduleTimer: scheduleTimer)
     func start() -> PairingJoinHandle {
       coordinator.start(cid: SyncKeys(entropy: Data(count: 32)).chainTag) { [weak self] state in
         self?.allCallbacksOnMain = (self?.allCallbacksOnMain ?? false) && Thread.isMainThread
@@ -1096,20 +1102,34 @@ final class PairingCoordinatorTests: XCTestCase {
 
   func testRevealGateAfterDurableAcknowledgmentKeepsReservationCharged() throws {
     for stop in [false, true] {
-      let rig = Rig(), _ = rig.start(), arm = try rig.coordinator.armTrusted()
+      let rig = Rig(scheduleTimer: { _, _, _, _ in {} })
+      let reached = Handoff(false)
+      rig.mailbox.hold = .reveal
+      rig.mailbox.reached = { reached.value = true }
+      _ = rig.start()
+      let arm = try rig.coordinator.armTrusted()
       try wait { rig.mailbox.externallyVisible.contains { $0.kind == .request } }
-      rig.coordinator.poll()
-      try wait { ((try? rig.coordinator.requests(arm)) ?? []).count == 1 }
+      try wait {
+        if ((try? rig.coordinator.requests(arm)) ?? []).count == 1 { return true }
+        rig.coordinator.poll()
+        return false
+      }
       try rig.coordinator.pin(XCTUnwrap(rig.coordinator.requests(arm).first), handle: arm)
-      let reached = expectation(description: "reveal waiting")
-      rig.mailbox.hold = .reveal; rig.mailbox.reached = { reached.fulfill() }
-      for _ in 0..<4 { rig.coordinator.poll(); RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
-      wait(for: [reached], timeout: 3)
+      try wait {
+        if reached.value { return true }
+        rig.coordinator.poll()
+        return false
+      }
+
       XCTAssertEqual(rig.store.ledger?.reveals.count, 1)
       if stop { rig.coordinator.invalidate(reason: .lock) } else { rig.time.now += 120000 }
       rig.mailbox.release.signal()
-      rig.coordinator.poll()
-      try wait { !rig.coordinator.snapshot.trusted }
+      try wait { rig.mailbox.finishedPublications.contains { $0.kind == .reveal } }
+      try wait {
+        if !rig.coordinator.snapshot.trusted { return true }
+        rig.coordinator.poll()
+        return false
+      }
       XCTAssertFalse(rig.mailbox.everVisible.contains { $0.kind == .reveal })
       XCTAssertEqual(rig.store.ledger?.reveals.count, 1)
     }

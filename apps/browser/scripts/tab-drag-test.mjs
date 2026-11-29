@@ -78,6 +78,10 @@ const items = (id) => win(id).then((n) => { const xs = []; for (let x = 70; x < 
   return Promise.all(xs.map((x) => C.devWindow(n, "hit:" + x + ",21"))).then((hits) => { const runs = []; let cur = null;
     hits.forEach((h, i) => { const on = /ContextMenuArea|ImageView|Symbol|FadeLabel|Strip(TabChip|PinnedCell|GroupHeader|FolderChip|SplitChip)/.test(h); if (on && !cur) cur = [xs[i], xs[i]]; else if (on) cur[1] = xs[i]; else if (cur) { runs.push(cur); cur = null; } });
     if (cur) runs.push(cur); return runs; }); });
+const sidebar = (id) => globalThis.expo.modules.SolaraSidebarDrag.startProbe(id).then(JSON.parse);
+const visibleItems = (probe) => probe.items.filter((item) => item.w > 0 && item.h > 0);
+const measuredRows = (probe) => visibleItems(probe).filter((i) => i.kind === "row" && !i.parentGroup)
+  .map((i) => ({ ...i, id: i.tabIds[0], ids: i.tabIds }));
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 const loose = (id) => st().windows[id].tabIds.filter((t) => !st().tabs[t].pinned);
 const tabItems = (id) => items(id).then((xs) => xs.slice(st().windows[id].tabIds.length - loose(id).length));
@@ -100,6 +104,27 @@ const untilSnapshot = async (what, accept, ms = 5000, args = {}) => {
     await sleep(40);
   }
   throw new Error(`${what}: ${JSON.stringify(last)}`);
+};
+const readDrag = async () => {
+  const state = await untilSnapshot("consistent live drag state", () => true);
+  return { drag: state.tabDrag, preview: state.dragPreview };
+};
+const sampleDrag = async (body) => {
+  const samples = [];
+  const evaluation = evaluate(`${HELPERS}\n${body}`);
+  let finished = false, result, error;
+  const completion = evaluation.then((value) => { result = value; finished = true; }, (failure) => { error = failure; finished = true; });
+  try {
+    while (!finished) {
+      const state = await nativeSnapshot({ fields: ["root.tabDrag", "root.dragPreview"] });
+      if (state.consistent) samples.push({ ...state.tabDrag, shape: state.dragPreview.shape, at: performance.now() });
+      await sleep(30);
+    }
+  } finally {
+    await completion;
+  }
+  if (error) throw error;
+  return { samples, result };
 };
 const nativeWindow = (s, id) => s.windows.find((w) => w.id === id);
 const normalizeURL = (raw) => {
@@ -342,6 +367,18 @@ try {
     assert.deepEqual(await run(`return st().windows.w1.frame;`), frame);
   });
 
+  const mouse = (type, x, y, delay = 60) => evaluate(`${HELPERS}
+    return act("w1", "mouse:${type}:${x},${y}").then(() => settle(${delay}));`);
+  const liftStripTab = async (x) => {
+    await mouse("moved", x, 21);
+    await mouse("down", x, 21, 100);
+    await mouse("dragged", x + 6, 21);
+    await mouse("dragged", x + 14, 21);
+    await mouse("dragged", x + 14, 120);
+    await mouse("dragged", 640, 400, 300);
+    return readDrag();
+  };
+
   await check("Escape cancels a lifted strip drag without reordering, detaching or splitting, and the app stays responsive", async () => {
     const before = await order("w1");
     const windows = await run(`return Object.keys(st().windows).sort();`);
@@ -349,28 +386,19 @@ try {
     const groups = await run(`return st().groups;`);
     const now = await run(`return items("w1");`);
     const sx = Math.round((now[2][0] + now[2][1]) / 2);
-    const result = await run(`${PREVIEW}
-      const result = {};
-      const drag = () => { const d = globalThis.acTabDrag.getState(); return { ids: d.tabIds, lifted: !!d.lifted }; };
-      const post = (a, ms) => act("w1", a).then(() => settle(ms));
-      return post("mouse:moved:${sx},21", 60)
-        .then(() => post("mouse:down:${sx},21", 100))
-        .then(() => post("mouse:dragged:${sx + 6},21", 60))
-        .then(() => post("mouse:dragged:${sx + 14},21", 60))
-        .then(() => post("mouse:dragged:${sx + 14},120", 60))
-        .then(() => post("mouse:dragged:640,400", 300))
-        .then(() => preview().then((p) => { result.held = { ...drag(), order: st().windows.w1.tabIds, visible: p.visible }; }))
-        .then(() => act("w1", "sendKey:" + String.fromCharCode(27) + ":53"))
-        .then((sent) => { result.posted = sent === "sent"; return settle(300); })
-        .then(() => preview().then((p) => { result.cancelled = { ids: drag().ids, visible: p.visible }; }))
-        .then(() => post("mouse:dragged:640,420", 60))
-        .then(() => post("mouse:dragged:${sx + 200},21", 60))
-        .then(() => post("mouse:up:${sx + 200},21", 1200))
-        .then(() => preview().then((p) => { result.finished = { ids: drag().ids, visible: p.visible }; return result; }));`);
-    assert.deepEqual(result.held, { ids: [before[2]], lifted: true, order: before, visible: true }, "Escape is pressed during the live lifted drag");
-    assert.equal(result.posted, true, "Escape entered the app event queue");
-    assert.deepEqual(result.cancelled, { ids: [], visible: false }, "Escape immediately ends the session and cancels the preview");
-    assert.deepEqual(result.finished, { ids: [], visible: false }, "remaining drag events and mouse-up cannot drop the tab");
+    const held = await liftStripTab(sx);
+    const heldOrder = await order("w1");
+    const sent = await evaluate(`${HELPERS} return act("w1", "sendKey:" + String.fromCharCode(27) + ":53").then((sent) => settle(300).then(() => sent));`);
+    const cancelled = await readDrag();
+    await mouse("dragged", 640, 420);
+    await mouse("dragged", sx + 200, 21);
+    await mouse("up", sx + 200, 21, 1200);
+    const finished = await readDrag();
+    assert.deepEqual({ ids: held.drag.tabIds, lifted: held.drag.lifted, order: heldOrder, visible: held.preview.visible },
+      { ids: [before[2]], lifted: true, order: before, visible: true }, "Escape is pressed during the live lifted drag");
+    assert.equal(sent, "sent", "Escape entered the app event queue");
+    assert.deepEqual({ ids: cancelled.drag.tabIds, visible: cancelled.preview.visible }, { ids: [], visible: false }, "Escape immediately ends the session and cancels the preview");
+    assert.deepEqual({ ids: finished.drag.tabIds, visible: finished.preview.visible }, { ids: [], visible: false }, "remaining drag events and mouse-up cannot drop the tab");
     assert.deepEqual(await order("w1"), before, "the tab returns to its original index");
     assert.deepEqual(await run(`return Object.keys(st().windows).sort();`), windows, "no new window");
     assert.deepEqual(await run(`return st().splits;`), splits, "no split");
@@ -389,21 +417,12 @@ try {
     const sx = Math.round((now[2][0] + now[2][1]) / 2);
     const releaseX = now.at(-1)[1] - 4;
     try {
-      const result = await run(`${PREVIEW}
-        const result = {};
-        const drag = () => { const d = globalThis.acTabDrag.getState(); return { ids: d.tabIds, lifted: !!d.lifted, onPage: !!d.onPage }; };
-        const post = (a, ms) => act("w1", a).then(() => settle(ms));
-        return post("mouse:moved:${sx},21", 60)
-          .then(() => post("mouse:down:${sx},21", 100))
-          .then(() => post("mouse:dragged:${sx + 6},21", 60))
-          .then(() => post("mouse:dragged:${sx + 14},21", 60))
-          .then(() => post("mouse:dragged:${sx + 14},120", 60))
-          .then(() => post("mouse:dragged:640,400", 300))
-          .then(() => preview().then((p) => { result.held = { ...drag(), visible: p.visible, shape: p.shape }; }))
-          .then(() => post("mouse:up:${releaseX},21", 2200))
-          .then(() => preview().then((p) => { result.finished = { ids: drag().ids, visible: p.visible }; return result; }));`);
-      assert.deepEqual(result.held, { ids: [before[2]], lifted: true, onPage: true, visible: true, shape: "card" }, "the last drag event lifts the tab onto the page");
-      assert.deepEqual(result.finished, { ids: [], visible: false }, "the mouse-up ends the drag and the preview is gone");
+      const held = await liftStripTab(sx);
+      await mouse("up", releaseX, 21, 2200);
+      const finished = await readDrag();
+      assert.deepEqual({ ids: held.drag.tabIds, lifted: held.drag.lifted, onPage: held.drag.onPage, visible: held.preview.visible, shape: held.preview.shape },
+        { ids: [before[2]], lifted: true, onPage: true, visible: true, shape: "card" }, "the last drag event lifts the tab onto the page");
+      assert.deepEqual({ ids: finished.drag.tabIds, visible: finished.preview.visible }, { ids: [], visible: false }, "the mouse-up ends the drag and the preview is gone");
       assert.deepEqual(await order("w1"), [...before.slice(0, 2), ...before.slice(3), before[2]], "the mouse-up reorders at the strip's last index");
       assert.deepEqual(await run(`return Object.keys(st().windows).sort();`), windows, "no detached window from the stale page point");
       assert.deepEqual(await run(`return st().splits;`), splits, "no split at the stale page point");
@@ -428,39 +447,39 @@ try {
         const wait = (n) => ready().then((ok) => ok || !n ? ok : settle(100).then(() => wait(n - 1)));
         return wait(100);`), true, "both tabs have live Chrome strips");
       const path = [[at(2), 21], [at(2) + 20, 21], [at(3), 21], [at(3) + 75, 21]];
-      const seen = await run(`
+      const previewBefore = (await readDrag()).preview.sequence;
+      const { samples, result } = await sampleDrag(`
         const cef = globalThis.expo.modules.SolaraCEF;
         const adapter = globalThis.expo.modules.SolaraStoreAdapter;
         const status = adapter.status();
         const native = status.active === true && status.frozen === false;
         const send = cef.tabStripCommand;
         const t0 = performance.now();
-        const log = { commands: [], windows: [], drag: [], picture: [] };
+        const log = { commands: [], windows: [] };
         const probe = () => native ? adapter.devStripCommandProbe().then(JSON.parse) : Promise.resolve({ sent: log.commands.length, held: 0 });
         cef.tabStripCommand = (...a) => { log.commands.push(performance.now() - t0); return send.apply(cef, a); };
         const unsubscribe = ac.store.subscribe((s, p) => { if (s.windows !== p.windows) log.windows.push(performance.now() - t0); });
-        const begin = ac.shell.dragPreview.begin;
-        ac.shell.dragPreview.begin = (...a) => { log.picture.push(performance.now() - t0); return begin(...a); };
-        const stop = globalThis.acTabDrag.subscribe((d, was) => { if (!d.tabIds.length !== !was.tabIds.length) log.drag.push([d.tabIds.length > 0, performance.now() - t0]); });
-        let initial;
+        let initial, held;
         return Promise.resolve().then(probe).then((n) => {
           initial = n;
-          return postDrag("w1", "${path.map((p) => p.join(",")).join(";")}").then(() => settle(${path.length * 12 * 16 + 1200}));
+          return postDrag("w1", "${path.map((p) => p.join(",")).join(";")}", 800).then(() => settle(${150 + 36 * 16 + 300}));
         }).then(probe).then((n) => {
-          log.sentCommands = n.sent - initial.sent;
-          log.sentWhileHeld = n.held - initial.held;
-          log.native = native;
-          return log;
-        }).finally(() => { stop(); unsubscribe(); cef.tabStripCommand = send; ac.shell.dragPreview.begin = begin; });`);
-      const start = seen.drag.find(([on]) => on)?.[1];
-      const drop = seen.drag.find(([on]) => !on)?.[1];
-      assert.ok(start !== undefined && drop !== undefined, JSON.stringify(seen.drag));
-      assert.equal(seen.sentWhileHeld, 0, "no native strip command before the actual drop");
-      if (!seen.native) assert.deepEqual(seen.commands.filter((t) => t < drop), [], "no JS strip command before drop");
-      assert.deepEqual(seen.windows.filter((t) => t < drop), [], "no store update before drop");
-      assert.equal(seen.windows.length, 1, `one store update on drop: ${JSON.stringify(seen.windows)}`);
-      assert.equal(seen.sentCommands, 1, `one strip command on drop: ${seen.sentCommands}`);
-      assert.deepEqual(seen.picture, [], "no drag picture for a reorder");
+          held = n;
+          log.windowsWhileHeld = log.windows.length;
+          return settle(1300);
+        }).then(probe).then((n) => ({
+          windows: log.windows.length, windowsWhileHeld: log.windowsWhileHeld,
+          sentCommands: n.sent - initial.sent, sentBeforeRelease: held.sent - initial.sent, sentWhileHeld: n.held - initial.held,
+        })).finally(() => { unsubscribe(); cef.tabStripCommand = send; });`);
+      const start = samples.findIndex((s) => s.sourceWindow === "w1" && isDeepStrictEqual(s.tabIds, [before[2]]));
+      assert.ok(start >= 0 && samples.slice(start + 1).some((s) => s.tabIds.length === 0), "a live Swift strip drag starts and ends");
+      assert.equal(result.sentBeforeRelease, 0, "no strip command before the actual drop");
+      assert.equal(result.sentWhileHeld, 0, "no native strip command while held");
+      assert.equal(result.windowsWhileHeld, 0, "no store update before drop");
+      assert.equal(result.windows, 1, `one store update on drop: ${result.windows}`);
+      assert.equal(result.sentCommands, 1, `one strip command on drop: ${result.sentCommands}`);
+      assert.ok(samples.every((s) => s.shape === "hidden"), "no drag picture for a reorder");
+      assert.equal((await readDrag()).preview.sequence, previewBefore, "the reorder never starts a drag picture");
       assert.notDeepEqual(await order("w1"), before, "it moved");
     } finally {
       await run(`const id = ${JSON.stringify(before[2])}; const ids = ${JSON.stringify(before)}.filter((t) => !st().tabs[t].pinned); st().moveTab(id, ids.indexOf(id)); return settle(300);`);
@@ -588,13 +607,10 @@ try {
       const dx = 600;
       const a1 = Math.round((from[0][0] + from[0][1]) / 2);
       const between = dx + Math.round((into[0][1] + into[1][1]) / 2);
-      const seen = await run(`${PREVIEW}
-        const seen = [];
-        const iv = setInterval(() => preview().then((p) => { const d = globalThis.acTabDrag.getState(); seen.push({ shape: p.shape, insert: d.insert, over: d.overWindow }); }), 30);
-        return postDrag("w5", "${a1},21;${a1},-20;${dx - 30},-20;${between - 3},21;${between - 1},22;${between},21").then(() => settle(1400)).then(() => { clearInterval(iv); return seen; });`);
-      const overW6 = seen.filter((s) => s.over === "w6");
-      assert.ok(seen.some((s) => s.over === "w6" && s.insert?.windowId === "w6" && s.insert.beforeId === "b2"), JSON.stringify({ overW6: overW6.slice(-4), samples: seen.length, w6: await tabsOf("w6") }));
-      assert.ok(seen.some((s) => s.insert && s.shape === "pill"), "the pill over the strip");
+      const { samples: seen } = await sampleDrag(`return postDrag("w5", "${a1},21;${a1},-20;${dx - 30},-20;${between - 3},21;${between - 1},22;${between},21").then(() => settle(1400));`);
+      const overW6 = seen.filter((s) => s.overWindow === "w6");
+      assert.ok(overW6.some((s) => s.insert && s.target?.beforeId === "b2"), JSON.stringify({ overW6: overW6.slice(-4), samples: seen.length, w6: await tabsOf("w6") }));
+      assert.ok(overW6.some((s) => s.insert && s.shape === "pill"), "the pill over the strip");
       assert.deepEqual(await tabsOf("w6"), ["b1", "a1", "b2", "b3"]);
       assert.deepEqual(await tabsOf("w5"), ["a2"]);
     } finally {
@@ -629,10 +645,7 @@ try {
     const ids = await order("w1");
     const x = Math.round((now[3][0] + now[3][1]) / 2);
     assert.equal(ids[3], "t3");
-    const state = await run(`
-      const seen = [];
-      const iv = setInterval(() => { const d = globalThis.acTabDrag.getState(); seen.push({ lifted: d.lifted, onPage: d.onPage, target: d.target }); }, 60);
-      return postDrag("w1", "${x},21;${x},120;${width - 260},380;${width - 255},390;${width - 250},400;${width - 250},402").then(() => settle(1700)).then(() => { clearInterval(iv); return seen; });`);
+    const { samples: state } = await sampleDrag(`return postDrag("w1", "${x},21;${x},120;${width - 260},380;${width - 255},390;${width - 250},400;${width - 250},402").then(() => settle(1700));`);
     assert.ok(state.some((s) => s.lifted && s.onPage), "lifted onto the page");
     assert.ok(state.some((s) => s.target?.side === "right"), `right target ${JSON.stringify(state.slice(-6))}`);
     const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
@@ -726,8 +739,7 @@ try {
       st().newTab(wb, { url: page("xb3"), background: true });
       return settle(2000).then(() => [wa, wb, id]);`);
     try {
-      const rows = await run(`const c = globalThis.sidebarDrags?.[${JSON.stringify(wb)}];
-        return Promise.all([...c.items.values()].filter((i) => i.kind === "row" && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], x, y, w, h })))));`);
+      const rows = await run(`return sidebar(${JSON.stringify(wb)}).then(measuredRows);`);
       const row = rows.find((r) => r.id === id);
       assert.ok(row && row.w > 0, `a row for ${id}: ${JSON.stringify(rows)}`);
       const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
@@ -754,7 +766,7 @@ try {
       const after = await run(`return [st().windows[${JSON.stringify(wa)}]?.tabIds ?? [], st().windows[${JSON.stringify(wb)}]?.tabIds ?? []];`);
       assert.ok(after[0].includes(id), `${id} moved: ${JSON.stringify(after)}`);
       assert.ok(!after[1].includes(id), `${id} left its window: ${JSON.stringify(after)}`);
-      const shown = await run(`return [...globalThis.sidebarDrags[${JSON.stringify(wb)}].items.values()].filter((i) => i.kind === "row").map((i) => i.tabIds[0]);`);
+      const shown = await run(`return sidebar(${JSON.stringify(wb)}).then((p) => measuredRows(p).map((i) => i.id));`);
       assert.ok(!shown.includes(id), `its old sidebar dropped the row: ${JSON.stringify(shown)}`);
     } finally {
       await run(`st().closeWindow(${JSON.stringify(wa)}); st().closeWindow(${JSON.stringify(wb)}); return settle(900);`);
@@ -868,7 +880,7 @@ try {
 
   await check("sidebar: a drag pulled back from the page and let go at once in the sidebar opens no window", async () => {
     await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().updateSettings({ tabLayout: "sidebar" }); return settle(1200);`);
-    const rows = await run(`return Promise.all([...globalThis.sidebarDrags.w1.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], ids: i.tabIds, x, y, w, h })))));`);
+    const rows = await run(`return sidebar("w1").then(measuredRows);`);
     const row = rows.filter((r) => r.ids.length === 1).sort((a, b) => a.y - b.y).at(-1);
     assert.ok(row, JSON.stringify(rows));
     const before = await live();
@@ -914,7 +926,7 @@ try {
 
   await check("sidebar: Esc and the release in the same moment end the drag once, and the next drag still works", async () => {
     await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); for (let i = 0; i < 3; i++) st().newTab("w1", { background: true }); return settle(1500);`);
-    const rows = await run(`return Promise.all([...globalThis.sidebarDrags.w1.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], ids: i.tabIds, x, y, w, h })))));`);
+    const rows = await run(`return sidebar("w1").then(measuredRows);`);
     const loose = rows.filter((r) => r.ids.length === 1).sort((a, b) => a.y - b.y);
     assert.ok(loose.length >= 3, JSON.stringify(rows));
     const [a, b] = loose;
@@ -932,14 +944,14 @@ try {
       assert.equal(probe?.active, false, "the sidebar isn't dragging");
     }
     const order = await run(`return st().windows.w1.tabIds;`);
-    const fresh = await run(`return Promise.all([...globalThis.sidebarDrags.w1.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], ids: i.tabIds, x, y, w, h })))));`);
+    const fresh = await run(`return sidebar("w1").then(measuredRows);`);
     const [c, d] = fresh.filter((r) => r.ids.length === 1).sort((x, y) => x.y - y.y);
     const cx = Math.round(c.x + c.w / 2), cy = Math.round(c.y + c.h / 2);
     await run(`return postDrag("w1", "${cx},${cy};${cx},${cy + 10};${cx},${Math.round(d.y + d.h * 0.8)}").then(() => settle(1600));`);
     assert.notDeepEqual(await run(`return st().windows.w1.tabIds;`), order, "the next drag reordered");
   });
 
-  const sidebarRows = () => run(`return Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], ids: i.tabIds, x, y, w, h })))));`);
+  const sidebarRows = () => run(`return sidebar("w1").then(measuredRows);`);
   const looseRow = () => run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id);
     for (const v of Object.values(st().splits)) st().separateSplit(v.id);
     st().newTab("w1", { url: "data:text/html,<title>xo</title>xo", background: true }); st().newTab("w1", { url: "data:text/html,<title>xp</title>xp", background: true });
@@ -983,23 +995,19 @@ try {
 
   await check("sidebar: a row dragged onto the page's left target splits", async () => {
     await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().updateSettings({ tabLayout: "sidebar" }); return settle(1500);`);
-    const rows = await run(`const c = globalThis.sidebarDrag; const out = [];
-      return Promise.all([...c.items.values()].filter((i) => i.kind === "row" && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], x, y, w, h })))));`);
+    const rows = await sidebarRows();
     const row = rows.find((r) => r.id === "t2") ?? rows[0];
     assert.ok(row, "a sidebar row");
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const nativePage = await run(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((s) => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);`);
     const left = Math.round(nativePage[0] + Math.min(140, nativePage[2] / 4));
-    const state = await run(`
-      const seen = [];
-      const iv = setInterval(() => { const d = globalThis.acTabDrag.getState(); seen.push(d.target); }, 60);
-      return postDrag("w1", "${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398").then(() => settle(1700)).then(() => { clearInterval(iv); return seen; });`);
-    assert.ok(state.some((t) => t?.side === "left"), `left target ${JSON.stringify(state.slice(-5))}`);
+    const { samples: state } = await sampleDrag(`return postDrag("w1", "${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398").then(() => settle(1700));`);
+    assert.ok(state.some((d) => d.target?.side === "left"), `left target ${JSON.stringify(state.filter((d) => d.tabIds.length).slice(-5))}`);
     const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
     assert.ok(splits.some((ids) => ids[0] === row.id), JSON.stringify(splits));
   });
   await check("sidebar: nothing moves as a drag starts or ends (the pin target takes no room)", async () => {
-    const rows = () => run(`return Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => (i.kind === "row" || i.kind === "group") && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r([i.key, x, y, w, h])))));`);
+    const rows = () => run(`return sidebar("w1").then((p) => visibleItems(p).filter((i) => i.kind === "row" || i.kind === "group").map((i) => [i.key, i.x, i.y, i.w, i.h]));`);
     await run(`const pinned = st().windows.w1.tabIds.filter((id) => st().tabs[id].pinned); if (pinned.length) st().placeTabs(pinned, { pinned: false, beforeId: null }); return settle(800);`);
     const start = (await rows()).sort((a, b) => a[2] - b[2]);
     const top = start.find(([key]) => key.startsWith("t:"));
@@ -1007,14 +1015,16 @@ try {
     const [key, x, y, w, h] = top;
     const sx = Math.round(x + w / 2), sy = Math.round(y + h / 2);
     const during = await run(`postDrag("w1", "${sx},${sy};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8}");
-      return settle(150 + 12 * 16 * 2 + 150).then(() => Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => (i.kind === "row" || i.kind === "group") && i.view && i.key !== ${JSON.stringify(key)}).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r([i.key, x, y, w, h]))))))
-        .then((rows) => ({ rows, ghost: !!globalThis.sidebarDrag.active, zone: !!globalThis.sidebarDrag.regions.get("tiles") }));`);
+      return settle(150 + 12 * 16 * 2 + 150).then(() => sidebar("w1")).then((p) => ({
+        rows: visibleItems(p).filter((i) => (i.kind === "row" || i.kind === "group") && i.key !== ${JSON.stringify(key)}).map((i) => [i.key, i.x, i.y, i.w, i.h]),
+        ghost: p.active, zone: !!p.regions.tiles }));`);
     await run(`return settle(1500);`);
     const end = await rows();
     const at = (list) => Object.fromEntries(list.map(([k, x, y]) => [k, [x, y]]));
     const [s0, s1, s2] = [at(start), at(during.rows), at(end)];
     assert.ok(during.ghost, "dragging when measured");
     assert.ok(during.zone, "the pin target showed");
+    assert.deepEqual(Object.keys(s1).sort(), Object.keys(s0).filter((k) => k !== key).sort(), "the other rows stay visible");
     for (const k of Object.keys(s1)) {
       assert.ok(Math.abs(s1[k][1] - s0[k][1]) < 0.5 && Math.abs(s1[k][0] - s0[k][0]) < 0.5, `${k} moved during the drag: ${s0[k]} -> ${s1[k]}`);
     }
@@ -1025,18 +1035,17 @@ try {
 
   await check("sidebar: a row let go between two others settles into its place, where the row then is", async () => {
     await run(`st().newTab("w1"); st().newTab("w1"); st().newTab("w1"); return settle(1200);`);
-    const rows = await run(`return Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], x, y, w, h })))));`);
+    const rows = await sidebarRows();
     rows.sort((a, b) => a.y - b.y);
     assert.ok(rows.length >= 3, JSON.stringify(rows));
     const row = rows[0];
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const to = Math.round(rows[1].y + rows[1].h * 0.8);
-    const out = await run(`const c = globalThis.sidebarDrag; c.landed = null;
-      return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to}").then(() => settle(1500)).then(() => {
-        const l = c.landed; const it = l && c.items.get(l.key);
-        return new Promise((r) => (it ? it.view.measureInWindow((x, y) => r({ landed: l, row: { x, y } })) : r({ landed: l })));
-      });`);
-    assert.equal(out.landed?.key, `t:${row.id}`, JSON.stringify({ out, row, rows, probe: await nativeProbe("w1").then((p) => p && { active: p.active, escaping: p.escaping, landed: p.landed, n: p.items.length }), live: await live(), keys: await run(`return Object.keys(globalThis.sidebarDrags ?? {});`) }));
+    await run(`return globalThis.expo.modules.SolaraSidebarDrag.clearLanded("w1")
+      .then(() => postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to}")).then(() => settle(1500));`);
+    const { landed, items } = await nativeProbe("w1");
+    const out = { landed, row: items.find((item) => item.key === landed?.key) };
+    assert.equal(out.landed?.key, `t:${row.id}`, JSON.stringify({ out, row, rows }));
     assert.ok(Math.abs(out.landed.x - out.row.x) < 0.5 && Math.abs(out.landed.y - out.row.y) < 0.5, JSON.stringify(out));
   });
 
@@ -1048,28 +1057,29 @@ try {
       const windowWidth = await run(`return st().windows.w1.frame[2];`);
       await edge({ x: sidebarEdgeX(windowWidth, -4), y: 300 });
       assert.equal(await edge({ x: sidebarEdgeX(windowWidth, 120), y: 300 }), true, "the sidebar peeks");
-      const rows = (await run(`return Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => i.kind === "row" && !i.parentGroup && i.section === "list" && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], x, y, w, h })))));`))
-        .filter((r) => r.x > 0).sort((a, b) => a.y - b.y);
+      const rows = (await sidebarRows()).filter((r) => r.section === "list" && r.x > 0).sort((a, b) => a.y - b.y);
       assert.ok(rows.length >= 3, JSON.stringify(rows));
       const [a, , c] = rows;
       const sx = Math.round(a.x + a.w / 2), sy = Math.round(a.y + a.h / 2), to = Math.round(c.y + c.h * 0.85);
       await assertSidebarPeekCoverage(app, "w1", [sx, sy]);
       await assertSidebarPeekCoverage(app, "w1", [sx, to]);
       const before = await order("w1");
-      const seen = await run(`const seen = []; const iv = setInterval(() => { const d = globalThis.acTabDrag.getState(); if (d.tabIds.length) seen.push([d.onPage, d.target]); }, 40);
-        return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${sx},${to}").then(() => settle(1600)).then(() => { clearInterval(iv); return seen; });`);
+      const { samples } = await sampleDrag(`return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${sx},${to}").then(() => settle(1600));`);
+      const seen = samples.filter((d) => d.sourceWindow === "w1" && d.tabIds.includes(a.id));
+      assert.ok(seen.length, "a live drag in the peeking sidebar");
       assert.deepEqual(await run(`return Object.values(st().splits).map((v) => v.tabIds);`), [], "no split");
-      assert.ok(seen.every(([onPage, target]) => !onPage && !target), `no page target under the sidebar: ${JSON.stringify(seen.slice(-3))}`);
+      assert.ok(seen.every((d) => !d.onPage && !d.target?.side), `no page target under the sidebar: ${JSON.stringify(seen.slice(-3))}`);
       const after = await order("w1");
       assert.ok(after.indexOf(a.id) > after.indexOf(c.id), `${a.id} moved below ${c.id}: ${before} -> ${after}`);
       assert.equal(await run(`return ${PEEKING};`), true, "the sidebar stayed out");
       const hold = Array.from({ length: 6 }, () => `${sx},${to}`).join(";");
-      const cancelled = await run(`setTimeout(() => ac.shell.devTypeKeys("key", "\\u001b", 0), ${150 + 16 * 12 * 2 + 200});
-        let ended = null; const t0 = performance.now();
-        const stop = globalThis.acTabDrag.subscribe((d, was) => { if (was.tabIds.length && !d.tabIds.length && ended === null) ended = performance.now() - t0; });
-        return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${hold}").then(() => settle(${150 + 16 * 12 * 8 + 600})).then(() => { stop(); return { ended, order: st().windows.w1.tabIds }; });`);
-      assert.deepEqual(cancelled.order, after, "Esc: nothing moved");
-      assert.ok(cancelled.ended !== null && cancelled.ended < 150 + 16 * 12 * 7, `Esc ended the drag before the release: ${cancelled.ended}`);
+      const start = performance.now();
+      const { samples: cancelSamples, result: cancelledOrder } = await sampleDrag(`setTimeout(() => ac.shell.devTypeKeys("key", "\\u001b", 0), ${150 + 16 * 12 * 2 + 200});
+        return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${hold}").then(() => settle(${150 + 16 * 12 * 8 + 600})).then(() => st().windows.w1.tabIds);`);
+      const began = cancelSamples.findIndex((d) => d.sourceWindow === "w1" && d.tabIds.length > 0);
+      const ended = began < 0 ? undefined : cancelSamples.slice(began + 1).find((d) => d.tabIds.length === 0)?.at;
+      assert.deepEqual(cancelledOrder, after, "Esc: nothing moved");
+      assert.ok(ended !== undefined && ended - start < 150 + 16 * 12 * 7, `Esc ended the drag before the release: ${ended === undefined ? "unobserved" : ended - start}`);
       assert.equal(await edge({ x: 800, y: 400 }), false, "it hides once the pointer leaves");
     } finally {
       await run(`return ac.shell.devLeftEdgePointer("w1", null).then(() => { if (!st().windows.w1.sidebarOpen) st().toggleSidebar("w1"); return settle(900); });`);
@@ -1101,10 +1111,11 @@ try {
     assert.equal(result.after, result.before, "and doesn't zoom the window");
   });
 
-  const SIDEBAR_ROWS = `return Promise.all([...globalThis.sidebarDrag.items.values()].filter((i) => i.kind === "row" && i.section === "list" && !i.parentGroup && i.view).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ id: i.tabIds[0], x, y, w, h }))))).then((l) => l.filter((i) => i.w > 0).sort((a, b) => a.y - b.y));`;
-  const FOLDERS = `const c = globalThis.sidebarDrag;
-    const cells = () => Promise.all([...c.items.values()].filter((i) => i.view && (i.kind === "tile" || i.section === "folder")).map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ key: i.key, section: i.section, folder: i.folderId ?? null, id: i.tabIds[0], x, y, w, h }))))).then((l) => l.filter((i) => i.w > 0).sort((a, b) => a.y - b.y || a.x - b.x));
-    const folderOf = (id) => st().tabs[id]?.tileFolder?.id ?? null;`;
+  const byPosition = (a, b) => a.y - b.y || a.x - b.x;
+  const cells = async () => (await nativeProbe("w1")).items
+    .filter((i) => i.w > 0 && (i.kind === "tile" || i.section === "folder"))
+    .map((i) => ({ ...i, folder: i.folderId, id: i.tabIds[0] })).sort(byPosition);
+  const FOLDERS = `const folderOf = (id) => st().tabs[id]?.tileFolder?.id ?? null;`;
   const centre = (cell) => [Math.round(cell.x + cell.w / 2), Math.round(cell.y + cell.h / 2)];
   const panelRows = () => nativeProbe("w1").then((p) => p.items.filter((i) => i.section === "folder" && i.kind === "row").map((i) => ({ id: i.tabIds[0], x: i.x, y: i.y, w: i.w, h: i.h })));
   const panelOpen = () => nativeProbe("w1").then((p) => p.folderPanel != null);
@@ -1114,18 +1125,18 @@ try {
   await check("sidebar: a tile held over another tile's centre makes a folder of the two there, as on iOS", async () => {
     folderTabs = await run(`const ids = ["fa", "fb", "fc"].map((n) => st().newTab("w1", { url: "data:text/html,<title>" + n + "</title>" + n, background: true })); st().pinTabs(ids, true); return settle(1000).then(() => ids);`);
     const [a, , cc] = folderTabs;
-    const tiles = await run(`${FOLDERS} return cells();`);
+    const tiles = await cells();
     const from = tiles.find((t) => t.id === a);
     const onto = tiles.find((t) => t.id === cc);
     assert.ok(from && onto, JSON.stringify(tiles));
     const order = tiles.filter((t) => t.id !== a).map((t) => (t.id === cc ? "folder" : t.key));
-    const passing = await run(`${FOLDERS} const seen = []; const iv = setInterval(() => seen.push(c.marks.getState().folderTarget), 40);
+    const passing = await run(`const seen = []; const iv = setInterval(() => sidebar("w1").then((p) => seen.push(p.marks.folderTarget)), 40);
       return act("w1", "windowDrags").then(() => postDrag("w1", "${held([centre(from), [centre(from)[0] + 10, centre(from)[1]], [centre(onto)[0] - 14, centre(onto)[1]], centre(onto)], 5).map((p) => p.join(",")).join(";")}"))
         .then(() => settle(2400)).then(() => { clearInterval(iv); return seen; });`);
     assert.ok(passing.includes(`t:${cc}`), `the target is marked while held: ${JSON.stringify([...new Set(passing)])}`);
     const [fa, fc] = await run(`${FOLDERS} return [folderOf(${JSON.stringify(a)}), folderOf(${JSON.stringify(cc)})];`);
     assert.ok(fa && fa === fc, `one folder: ${fa} ${fc}`);
-    const after = await run(`${FOLDERS} return cells();`);
+    const after = await cells();
     const folder = after.find((t) => t.folder === fa);
     assert.ok(folder, "a folder tile");
     assert.deepEqual(after.filter((t) => t.section === "tiles").map((t) => (t.folder ? "folder" : t.key)), order, "in the target's place");
@@ -1135,7 +1146,7 @@ try {
 
   await check("sidebar: a tile let go on a folder joins it at once; passing over a tile's edge only reorders", async () => {
     const [a, b] = folderTabs;
-    const tiles = await run(`${FOLDERS} return cells();`);
+    const tiles = await cells();
     const from = tiles.find((t) => t.id === b);
     const folder = tiles.find((t) => t.folder && t.folder === tiles.find((x) => x.folder)?.folder);
     assert.ok(from && folder, JSON.stringify(tiles));
@@ -1148,13 +1159,13 @@ try {
     const [a, b, cc] = folderTabs;
     const folderId = await run(`${FOLDERS} return folderOf(${JSON.stringify(cc)});`);
     for (const id of [a, b]) {
-      const tile = (await run(`${FOLDERS} return cells();`)).find((t) => t.folder === folderId);
+      const tile = (await cells()).find((t) => t.folder === folderId);
       await run(`return act("w1", "click:${centre(tile).join(",")}").then(() => settle(700));`);
       const rows = await panelRows();
       const member = rows.find((r) => r.id === id);
       assert.ok(member, `the panel lists it: ${JSON.stringify(rows.map((r) => r.id))}`);
       const below = Math.max(...rows.map((r) => r.y + r.h)) + 24;
-      const second = (await run(`${SIDEBAR_ROWS}`)).find((r) => r.y > below);
+      const second = (await sidebarRows()).filter((r) => r.section === "list").sort(byPosition).find((r) => r.y > below);
       assert.ok(second, "a list row below the panel");
       await drag("w1", [[member.x + 60, member.y + 17], [member.x + 60, member.y + 26], [second.x + 60, second.y + 30], [second.x + 60, second.y + 8], [second.x + 60, second.y + 3]]);
       const state = await run(`${FOLDERS} const id = ${JSON.stringify(id)}; const w = st().windows.w1.tabIds; return { folder: folderOf(id), pinned: st().tabs[id].pinned, grouped: Object.values(st().groups).some((g) => g.tabIds.includes(id)), next: w[w.indexOf(id) + 1], order: w.map((x) => [x, st().tabs[x].pinned, st().tabs[x].url.slice(0, 30)]) };`);
@@ -1172,13 +1183,13 @@ try {
       st().pinTabs(ids, true); st().placeTabs(ids.slice(0, 3), { pinned: true, row: false, beforeId: ids[3], tileFolder: { id: "tf-drag", name: "Drag" } });
       return settle(1000).then(() => ({ ids, others }));`);
     try {
-      const tiles = (await run(`${FOLDERS} return cells();`)).filter((t) => t.section === "tiles");
+      const tiles = (await cells()).filter((t) => t.section === "tiles");
       assert.equal(tiles.length, 3, JSON.stringify(tiles));
       assert.ok(tiles.every((t) => t.y === tiles[0].y), "one row");
       const folder = tiles.find((t) => t.folder === "tf-drag");
       const last = tiles.at(-1);
-      const seen = await run(`${FOLDERS} const seen = []; const grid = () => new Promise((r) => c.regions.get("tiles").measureInWindow((x, y, w, h) => r(h)));
-        const iv = setInterval(() => Promise.all([cells(), grid()]).then(([l, h]) => seen.push({ count: c.marks.getState().pinCount, h, ys: l.filter((t) => t.section === "tiles" && !c.marks.getState().sources.has(t.key)).map((t) => t.y) })), 30);
+      const seen = await run(`const seen = [];
+        const iv = setInterval(() => sidebar("w1").then((p) => seen.push({ count: p.marks.pinCount, h: p.regions.tiles.h, ys: visibleItems(p).filter((t) => t.kind === "tile" && t.section === "tiles" && !p.marks.sources.includes(t.key)).map((t) => t.y) })), 30);
         return act("w1", "windowDrags").then(() => postDrag("w1", "${[centre(folder), [centre(folder)[0] + 8, centre(folder)[1]], [last.x + last.w - 4, centre(folder)[1]], [last.x + last.w - 3, centre(folder)[1]]].map((p) => p.join(",")).join(";")}"))
           .then(() => settle(1400)).then(() => { clearInterval(iv); return seen; });`);
       const during = seen.filter((x) => x.count > 0);
@@ -1186,7 +1197,7 @@ try {
       assert.deepEqual([...new Set(during.map((x) => x.count))], [1], "one slot for the folder");
       assert.deepEqual([...new Set(seen.flatMap((x) => x.ys))], [tiles[0].y], `no tile leaves the row: ${JSON.stringify(seen.slice(-3))}`);
       assert.deepEqual([...new Set(seen.map((x) => x.h))], [tiles[0].h], "the grid keeps its height");
-      const after = (await run(`${FOLDERS} return cells();`)).filter((t) => t.section === "tiles");
+      const after = (await cells()).filter((t) => t.section === "tiles");
       assert.equal(after.at(-1).folder, "tf-drag", "the folder went to the end, still a folder");
     } finally {
       await run(`st().pinTabs(${JSON.stringify(made.ids)}, false); st().closeTabs(${JSON.stringify(made.ids)}); st().pinTabs(${JSON.stringify(made.others)}, true); return settle(900);`);
@@ -1208,21 +1219,20 @@ try {
   const download = file("downloaded.pdf", readFileSync(pdf));
   const fileUrl = (path) => "file://" + path.split("/").map(encodeURIComponent).join("/");
 
-  const SIDEBAR = `const c = globalThis.sidebarDrag;
-    const measured = () => Promise.all([...c.items.values()].filter((i) => i.view && i.kind !== "tail").map((i) => new Promise((r) => i.view.measureInWindow((x, y, w, h) => r({ key: i.key, kind: i.kind, id: i.tabIds[0], group: i.parentGroup ?? null, section: i.section, x, y, w, h }))))).then((l) => l.filter((i) => i.w > 0).sort((a, b) => a.y - b.y || a.x - b.x));`;
-  const listRows = () => run(`${SIDEBAR} return measured().then((l) => l.filter((i) => i.kind === "row" && i.section === "list" && !i.group));`);
+  const measured = async () => (await nativeProbe("w1")).items.filter((i) => i.w > 0 && i.kind !== "tail")
+    .map((i) => ({ ...i, id: i.tabIds[0], group: i.parentGroup })).sort(byPosition);
+  const listRows = () => measured().then((l) => l.filter((i) => i.kind === "row" && i.section === "list" && !i.group));
   const columnDrops = () => run(`return globalThis.expo.modules.SolaraHosted.sidebarShell("w1").then((d) => JSON.parse(d)?.nativeDrops ?? null);`);
   const stripDropsOf = (w) => run(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(w)}).then(JSON.parse).then((s) => s.nativeLayoutChrome?.stripNativeDrops ?? null);`);
-  const fileDrop = (points, payload) => run(`${SIDEBAR}
-    const FD = ac.shell.devFileDrag; const log = []; let during = null;
+  const fileDrop = (points, payload) => run(`const FD = ac.shell.devFileDrag; const log = []; let during = null;
     const pts = ${JSON.stringify(points)};
     const before = new Set(Object.keys(st().tabs));
-    const step = (i) => i >= pts.length ? Promise.resolve() : (i === pts.length - 1 ? Promise.resolve(during = { gapKey: c.gapKey, pitch: c.pitch, external: c.external, pins: c.marks.getState().pins, dropInto: c.marks.getState().dropInto }) : Promise.resolve())
+    const step = (i) => i >= pts.length ? Promise.resolve() : (i === pts.length - 1 ? sidebar("w1").then((p) => { during = { gapKey: p.gapKey, pitch: p.pitch, external: p.external, pins: p.marks.pins, dropInto: p.marks.dropInto }; }) : Promise.resolve())
       .then(() => FD.drag("w1", i === pts.length - 1 ? "drop" : "move", pts[i][0], pts[i][1], i === 0 ? ${JSON.stringify(payload)} : undefined))
       .then((r) => { log.push(r); return settle(i === 0 ? 500 : 150); }).then(() => step(i + 1));
-    return step(0).then(() => settle(900)).then(() => {
+    return step(0).then(() => settle(900)).then(() => sidebar("w1")).then((p) => {
       const w = st().windows.w1;
-      return { log, during, active: w.activeTabIds[w.profileId], order: w.tabIds, after: c.external,
+      return { log, during, active: w.activeTabIds[w.profileId], order: w.tabIds, after: p.external,
         added: w.tabIds.filter((id) => !before.has(id)).map((id) => ({ id, url: st().tabs[id].url, pinned: !!st().tabs[id].pinned, group: Object.values(st().groups).find((g) => g.tabIds.includes(id))?.id ?? null })) };
     });`);
   const closeAdded = (out) => run(`st().closeTabs(${JSON.stringify(out.added.map((a) => a.id))}); return settle(700);`);
@@ -1311,7 +1321,7 @@ try {
     const rows = await listRows();
     const ids = rows.slice(0, 2).map((r) => r.id);
     const group = await run(`const g = st().groupTabs(${JSON.stringify(ids)}, { pinned: false }); return settle(900).then(() => g);`);
-    const members = await run(`${SIDEBAR} return measured().then((l) => l.filter((i) => i.kind === "row" && i.group === ${JSON.stringify(group)}));`);
+    const members = (await measured()).filter((i) => i.kind === "row" && i.group === group);
     assert.equal(members.length, 2, JSON.stringify(members));
     const second = members[1];
     const x = Math.round(second.x + second.w / 2);
@@ -1327,7 +1337,7 @@ try {
   await check("file drop: onto the pinned tiles pins it", async () => {
     const rows = await listRows();
     await run(`st().pinTabs(${JSON.stringify(rows.slice(-2).map((r) => r.id))}, true, false); return settle(1000);`);
-    const tiles = await run(`${SIDEBAR} return measured().then((l) => l.filter((i) => i.kind === "tile"));`);
+    const tiles = (await measured()).filter((i) => i.kind === "tile");
     assert.ok(tiles.length >= 2, JSON.stringify(tiles));
     const t = tiles[1];
     const x = Math.round(t.x + 4), y = Math.round(t.y + t.h / 2);
@@ -1368,9 +1378,9 @@ try {
     const rows = await listRows();
     const b = rows[1];
     const x = Math.round(b.x + b.w / 2);
-    const out = await run(`${SIDEBAR} const FD = ac.shell.devFileDrag; const before = st().windows.w1.tabIds.length;
+    const out = await run(`const FD = ac.shell.devFileDrag; const before = st().windows.w1.tabIds.length;
       return FD.drag("w1", "move", ${x}, ${Math.round(b.y + 3)}, { files: [${JSON.stringify(pdf)}] }).then(() => settle(500))
-        .then(() => { const open = c.gapKey; return FD.drag("w1", "move", 700, 400).then((r) => settle(300).then(() => ({ open, r, gap: c.gapKey, external: c.external }))); })
+        .then(() => sidebar("w1")).then(({ gapKey: open }) => FD.drag("w1", "move", 700, 400).then((r) => settle(300).then(() => sidebar("w1")).then((p) => ({ open, r, gap: p.gapKey, external: p.external }))))
         .then((o) => FD.drag("w1", "cancel", 700, 400).then(() => settle(300)).then(() => ({ ...o, opened: st().windows.w1.tabIds.length - before })));`);
     assert.equal(out.open, b.key, JSON.stringify(out));
     assert.equal(out.gap, null, JSON.stringify(out));
@@ -1382,9 +1392,9 @@ try {
     const rows = await listRows();
     const b = rows[1];
     const x = Math.round(b.x + b.w / 2);
-    const out = await run(`${SIDEBAR} const FD = ac.shell.devFileDrag;
+    const out = await run(`const FD = ac.shell.devFileDrag;
       return FD.drag("w1", "move", ${x}, ${Math.round(b.y + 3)}, { files: [${JSON.stringify(pdf)}] }).then(() => settle(500))
-        .then(() => { const open = c.gapKey; return FD.drag("w1", "end", ${x}, ${Math.round(b.y + 3)}).then((r) => settle(400).then(() => ({ open, r, gap: c.gapKey, external: c.external, active: c.active }))); });`);
+        .then(() => sidebar("w1")).then(({ gapKey: open }) => FD.drag("w1", "end", ${x}, ${Math.round(b.y + 3)}).then((r) => settle(400).then(() => sidebar("w1")).then((p) => ({ open, r, gap: p.gapKey, external: p.external, active: p.active }))));`);
     assert.equal(out.open, b.key, JSON.stringify(out));
     assert.deepEqual([out.r, out.gap, out.external, out.active], ["ended", null, 0, false], JSON.stringify(out));
   });

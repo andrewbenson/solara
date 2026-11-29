@@ -571,7 +571,7 @@ class Instance {
     }
   }
   async acquire() {
-    const exe = join(realpathSync(this.app), "Contents/MacOS", execFileSync("defaults", ["read", join(this.app, "Contents/Info.plist"), "CFBundleExecutable"], { encoding: "utf8" }).trim());
+    const exe = join(realpathSync(this.app), "Contents/MacOS", execFileSync("plutil", ["-extract", "CFBundleExecutable", "raw", join(this.app, "Contents/Info.plist")], { encoding: "utf8" }).trim());
     const main = `^${exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
     if (spawnSync("pgrep", ["-f", main]).status === 0) throw new Error("a bench instance is still running");
     const extra = [...opt.env, ...this.side.env, ...this.env].filter((e) => !e.startsWith("DYLD_INSERT_LIBRARIES="));
@@ -702,7 +702,7 @@ const WINDOW = `(() => { const s = ac.store.getState(); return s.ui.focusedWindo
 
 function writeBigSeed(side) {
   const dir = side.template;
-  const version = execFileSync("defaults", ["read", join(side.src, "Contents/Info.plist"), "CFBundleShortVersionString"], { encoding: "utf8" }).trim();
+  const version = execFileSync("plutil", ["-extract", "CFBundleShortVersionString", "raw", join(side.src, "Contents/Info.plist")], { encoding: "utf8" }).trim();
   const files = buildSeed(base(), version);
   delete files["perf-probe"];
   const session = files["session.json"];

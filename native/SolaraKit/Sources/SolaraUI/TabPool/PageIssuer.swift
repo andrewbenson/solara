@@ -74,12 +74,15 @@ public final class PageHostBinding {
   fileprivate var protectionHistoryLost = false
   public fileprivate(set) var navigation: JSONValue?
   public fileprivate(set) var establishmentSerial = 0
+  fileprivate let mountedWindowId: String
+  fileprivate var transferPrepared = false
   fileprivate var windowId: String?
   fileprivate var movedNavigationSeq: Int?
   fileprivate var sameProfileMove = false
   fileprivate var associatedNativePage = false
   fileprivate var runtimeState = PageRuntimeState()
   fileprivate var reportedMedia: Set<NowPlayingStore.Field> = []
+  fileprivate let onTransfer: (@MainActor () -> Void)?
   fileprivate let perform: PageRegistry.Perform
   fileprivate let onCreated: @MainActor (PageHostBinding, Bool) -> Void
   fileprivate let onClearNewTabShown: @MainActor (PageHostBinding, PageIssueGuard) -> Void
@@ -94,10 +97,10 @@ public final class PageHostBinding {
   }
 
   fileprivate init(tabId: String, engine: PageEngine, host: PageHost, profile: String, owner: AnyObject,
-    runtimeID: UUID?, nativeTag: Int?, context: PageHostContext, executedNavigationSeq: Int?, perform: @escaping PageRegistry.Perform,
+    runtimeID: UUID?, nativeTag: Int?, context: PageHostContext, executedNavigationSeq: Int?, mountedWindowId: String, perform: @escaping PageRegistry.Perform,
     onCreated: @escaping @MainActor (PageHostBinding, Bool) -> Void,
     onClearNewTabShown: @escaping @MainActor (PageHostBinding, PageIssueGuard) -> Void,
-    onNeedsFollow: @escaping @MainActor (PageHostBinding) -> Void) {
+    onNeedsFollow: @escaping @MainActor (PageHostBinding) -> Void, onTransfer: (@MainActor () -> Void)?) {
     self.tabId = tabId
     self.engine = engine
     self.host = host
@@ -111,6 +114,8 @@ public final class PageHostBinding {
     self.onCreated = onCreated
     self.onClearNewTabShown = onClearNewTabShown
     self.onNeedsFollow = onNeedsFollow
+    self.onTransfer = onTransfer
+    self.mountedWindowId = mountedWindowId
     sessionGeneration = UUID().uuidString
   }
 
@@ -359,6 +364,7 @@ public final class PageIssuer {
     onCreated: @escaping @MainActor (PageHostBinding, Bool) -> Void = { _, _ in },
     onClearNewTabShown: @escaping @MainActor (PageHostBinding, PageIssueGuard) -> Void = { _, _ in },
     onNeedsFollow: @escaping @MainActor (PageHostBinding) -> Void = { _ in },
+    onTransfer: (@MainActor () -> Void)? = nil,
     perform: @escaping PageRegistry.Perform) -> PageHostBinding? {
     store.sequence {
       guard deliveryConfigured else { return nil }
@@ -371,8 +377,8 @@ public final class PageIssuer {
       }
       if let old = bindings[tabId] { retireInScope(old) }
       let binding = PageHostBinding(tabId: tabId, engine: engine, host: host, profile: state.engineProfile(tab.profileId),
-        owner: owner, runtimeID: runtimeID, nativeTag: nativeTag, context: context, executedNavigationSeq: executedNavigationSeq,
-        perform: perform, onCreated: onCreated, onClearNewTabShown: onClearNewTabShown, onNeedsFollow: onNeedsFollow)
+        owner: owner, runtimeID: runtimeID, nativeTag: nativeTag, context: context, executedNavigationSeq: executedNavigationSeq, mountedWindowId: tab.windowId,
+        perform: perform, onCreated: onCreated, onClearNewTabShown: onClearNewTabShown, onNeedsFollow: onNeedsFollow, onTransfer: onTransfer)
       let registration = registry.register(tabID: tabId, engine: engine, host: host, nativeTag: nativeTag, sessionGeneration: binding.sessionGeneration) { [weak self, weak binding] command, finish in
         guard let self, let binding else { finish(.failure(.noPage(tabId))); return }
         _ = self.ensurePageEstablished(binding)
@@ -391,11 +397,31 @@ public final class PageIssuer {
     }
   }
 
+  public func prepareWindowTransfers(_ windowId: String) {
+    store.sequence {
+      let state = store.state
+      for binding in bindings.values where binding.host == .reactNative && binding.mountedWindowId == windowId {
+        guard let tab = state.tabs[binding.tabId], tab.windowId != windowId else { continue }
+        prepareTransfer(binding, tab: tab, state: state)
+      }
+    }
+  }
+
+  private func prepareTransfer(_ binding: PageHostBinding, tab: Tab, state: BrowserState) {
+    guard let onTransfer = binding.onTransfer, !binding.transferPrepared, binding.owner != nil,
+      eligible(tab, state: state, engine: binding.engine), state.engineProfile(tab.profileId) == binding.profile,
+      PageMountProjection.retains(tab), state.windows[tab.windowId]?.tabIds.contains(tab.id) == true else { return }
+    binding.transferPrepared = true
+    onTransfer()
+  }
+
   public func retire(_ binding: PageHostBinding) { store.sequence { retireInScope(binding) } }
 
   private func retireInScope(_ binding: PageHostBinding) {
     guard !binding.retired else { return }
     binding.retired = true
+    let state = store.state
+    if let tab = state.tabs[binding.tabId] { prepareTransfer(binding, tab: tab, state: state) }
     if rnFollowRequests.removeValue(forKey: binding.identity) != nil, rnFollowRequests.isEmpty,
       let subscription = rnFollowSubscription {
       store.unsubscribe(subscription)

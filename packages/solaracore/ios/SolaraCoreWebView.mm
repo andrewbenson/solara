@@ -883,6 +883,12 @@ static void (^gPageLoadHook)(NSDictionary<NSString *, id> *);
   __weak NSWindow *_focusActivatedIn;
 }
 
+- (BOOL)prepareHostTransfer {
+  if (!_tab || _tab.closed || !_transferKey.length) return NO;
+  _handingOff = YES;
+  return YES;
+}
+
 + (void)prepareTransfer:(NSString *)transferKey {
   if (!transferKey.length) return;
   NSString *key = [transferKey copy];

@@ -117,6 +117,19 @@ public enum Splits {
   }
 }
 
+public extension Store {
+  func pageMountSuccessor(windowId: String, leaving: [String]) -> (String, SplitView?)? {
+    sequence {
+      let before = state
+      guard let active = before.activeTabId(windowId), leaving.contains(active) else { return nil }
+      let session = Session(state: before, memory: StoreMemory(), env: env, config: config, now: 0)
+      let after = session.removeTabs(before, leaving, record: false)
+      guard let successor = after.activeTabId(windowId), before.tabs[successor]?.windowId == windowId else { return nil }
+      return (successor, Splits.splitOf(before, successor))
+    }
+  }
+}
+
 extension Session {
   func activateVisiblePane(_ windowId: String, tabId: String) {
     let current = state

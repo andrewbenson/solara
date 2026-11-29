@@ -1,9 +1,8 @@
 import { WebView, type PageEngine } from "@solara/solaracore";
-import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive } from "@solara/settings";
+import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor, type WindowPageMounts } from "@solara/settings";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
-import { useShallow } from "zustand/react/shallow";
 import { isQuitting } from "../lib/native";
 import { layout, useTheme } from "../lib/theme";
 import { opaqueCard } from "../lib/opaqueCard";
@@ -14,7 +13,7 @@ import { pagesPooledIn } from "../lib/pagesPool";
 import { persistEngine } from "../lib/engines";
 import { tabEngine } from "../store/engines";
 import { webviewRef } from "../lib/webviews";
-import { useBrowser } from "../store/browser";
+import { useBrowser, type BrowserState } from "../store/browser";
 import { nativeOwnsWorkspace, nativeWrite } from "../store/nativeStore";
 import { setPageProgress } from "../store/pageProgress";
 import { shallowEqual, useProfilesValue, useStoreWhile, useTabValue } from "../store/tabWatch";
@@ -23,7 +22,7 @@ import { activeTabId, engineProfile, isIncognitoProfile, wake } from "../store/m
 import { needsPage } from "../store/pageSession";
 import { removeTabs } from "../store/tabs";
 import { splitOf } from "../store/splits";
-import type { SplitView, Tab } from "../store/types";
+import type { Tab } from "../store/types";
 import { NativeBookmarksBar } from "./bookmarks/NativeBookmarksBar";
 import { POPOVER_MARGIN } from "./layout/controls";
 import { NO_TOOLBAR, splitGeometry, toolbarGeometry, type Rect, type ToolbarGeometry } from "./layout/geometry";
@@ -52,7 +51,7 @@ import { PeekOverlay } from "./peek/PeekOverlay";
 import { PooledPageProps } from "./PooledPageProps";
 import { dismissPeek } from "./peek/actions";
 import { useContentServices } from "./ContentServices";
-import { PageOverlays, BesidePeekPopovers, paneTab } from "./PaneContent";
+import { PageOverlays, BesidePeekPopovers } from "./PaneContent";
 
 
 export function LegacyContentCard({ small }: { small: boolean }) {
@@ -61,12 +60,17 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     activeId: value.activeTabId ?? undefined,
     split: value.split ?? undefined,
     peekId: value.peekTabId ?? undefined,
+    visibleTabIds: value.paneTabIds,
+    mounts: value.pageMounts,
   }));
   const fallback = useWindowReplicaFallback((state) => {
     const activeId = activeTabId(state, windowId);
-    return { activeId, split: splitOf(state, activeId), peekId: state.peeks[windowId]?.tabId };
+    const split = splitOf(state, activeId);
+    return { activeId, split, peekId: state.peeks[windowId]?.tabId };
   });
   const { activeId, split, peekId } = selection ?? fallback ?? {};
+  const replicaMounts = useReplicaPageMounts(windowId, small);
+  const mounts = selection?.mounts ?? replicaMounts;
   const fullscreenTab = useFullscreenTab(windowId);
   const addressInSidebar = useAddressBarInSidebar();
   const showSidebarButton = useToolbarSidebarToggle(windowId);
@@ -90,41 +94,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     if (fullscreenTab && peekId && !peekFullscreen) dismissPeek(windowId);
   }, [fullscreenTab, peekId, peekFullscreen, windowId]);
 
-  const mountedMemo = useRef<{ tabIds?: string[]; tabs?: object; ids: string[]; seen: (Tab | undefined)[]; wants: boolean[] }>({ ids: [], seen: [], wants: [] });
-  const mounted = useBrowser(
-    useShallow((s) => {
-      if (pooled) return NO_TABS;
-      const tabIds = s.windows[windowId]?.tabIds;
-      const memo = mountedMemo.current;
-      if (memo.tabIds === tabIds && memo.tabs === s.tabs) return memo.ids;
-      if (tabIds && memo.tabIds === tabIds) {
-        let same = true;
-        const seen = memo.seen.slice();
-        const wants = memo.wants.slice();
-        for (let i = 0; i < tabIds.length; i++) {
-          const t = s.tabs[tabIds[i]!];
-          if (t === seen[i]) continue;
-          seen[i] = t;
-          const want = wantsPage(t);
-          if (want !== wants[i]) same = false;
-          wants[i] = want;
-        }
-        if (same) {
-          mountedMemo.current = { ...memo, tabs: s.tabs, seen, wants };
-          return memo.ids;
-        }
-      }
-      const seen = (tabIds ?? []).map((id) => s.tabs[id]);
-      const wants = seen.map((t) => wantsPage(t));
-      const ids = (tabIds ?? []).filter((_, i) => wants[i]);
-      mountedMemo.current = { tabIds, tabs: s.tabs, ids, seen, wants };
-      return ids;
-    }),
-  );
-
-  const kept = pooled ? NO_TABS : mounted;
-  const mountedIds = useMemo(() => new Set(kept), [kept]);
-
   const { panes } = useMemo(() => {
     const full: Rect = { x: 0, y: 0, width: size.width, height: size.height };
     if (fullscreenTab) {
@@ -132,15 +101,12 @@ export function LegacyContentCard({ small }: { small: boolean }) {
       return { panes: { ...under, [fullscreenTab]: full }, dividers: [] };
     }
     if (split) return splitGeometry(split, size.width, size.height);
-    return { panes: activeId ? { [activeId]: full } : {}, dividers: [] };
-  }, [split, activeId, fullscreenTab, size.width, size.height]);
+    const visible = selection ? selection.visibleTabIds[0] : activeId;
+    return { panes: visible ? { [visible]: full } : {}, dividers: [] };
+  }, [split, selection?.visibleTabIds, activeId, fullscreenTab, size.width, size.height]);
 
   useEffect(() => {
-    if (pooled) return;
-    if (nativeOwnsWorkspace()) {
-      nativeWrite({ name: "prepareVisiblePanePages", args: [[windowId]] });
-      return;
-    }
+    if (pooled || nativeOwnsWorkspace()) return;
     const s = useBrowser.getState();
     for (const id of Object.keys(panes)) {
       const t = s.tabs[id];
@@ -151,64 +117,39 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   }, [panes, pooled, windowId]);
 
   const leaving = useTabDrag((d) => (!pooled && d.windowId === windowId && d.tabIds.length && (d.outside || !!(d.lifted ?? d.onPage)) ? d.tabIds : null));
-  const successor = useMemo(() => {
-    if (!leaving) return undefined;
-    const s = useBrowser.getState();
-    const next = activeTabId(removeTabs(s, leaving, false), windowId);
-    return next && next !== activeTabId(s, windowId) ? next : undefined;
+  const [nativeSuccessor, setNativeSuccessor] = useState<{
+    leaving: string[];
+    value: Awaited<ReturnType<typeof pageMountSuccessor>>;
+  } | null>(null);
+  useEffect(() => {
+    if (!leaving || !nativeOwnsWorkspace()) return;
+    let mounted = true;
+    void pageMountSuccessor(windowId, leaving).then((value) => {
+      if (mounted) setNativeSuccessor({ leaving, value });
+    }, () => {});
+    return () => { mounted = false; };
   }, [leaving, windowId]);
-  const warm = useBrowser(
-    useShallow((s) => {
-      const w = s.windows[windowId];
-      if (pooled || !w) return [];
-      const index = w.incognito ? -1 : s.profileOrder.indexOf(w.profileId);
-      const ids = index < 0 ? [] : [s.profileOrder[index - 1], s.profileOrder[index + 1]]
-        .flatMap((profile) => profile && w.activeTabIds[profile] ? [w.activeTabIds[profile]!] : []);
-      return successor && s.tabs[successor]?.windowId === windowId && !ids.includes(successor) ? [...ids, successor] : ids;
-    }),
-  );
-  const warmSplits = useBrowser(useShallow((s) => warm.map((id) => splitOf(s, id)).filter((v): v is SplitView => !!v)));
+  const replicaSuccessor = useMemo(() => {
+    if (!leaving || nativeOwnsWorkspace()) return null;
+    const state = useBrowser.getState();
+    const tabId = activeTabId(removeTabs(state, leaving, false), windowId);
+    return tabId && tabId !== activeTabId(state, windowId) ? { tabId, split: splitOf(state, tabId) ?? null } : null;
+  }, [leaving, windowId]);
+  const successor = nativeSuccessor?.leaving === leaving ? nativeSuccessor.value : replicaSuccessor;
+  const warmSplits = useMemo(() => {
+    const splits = mounts?.warmSplits ?? [];
+    return successor?.split && !splits.some((split) => split.id === successor.split?.id) ? [...splits, successor.split] : splits;
+  }, [mounts, successor]);
   const warmPanes = useMemo(() => {
     const out: Record<string, Rect> = {};
     if (pooled) return out;
-    for (const id of warm) out[id] = { x: 0, y: 0, width: size.width, height: size.height };
-    for (const v of warmSplits) Object.assign(out, splitGeometry(v, size.width, size.height).panes);
+    const warmIds = mounts?.warmTabIds ?? NO_TABS;
+    const ids = successor && mounts?.entries[successor.tabId] ? [...warmIds, successor.tabId] : warmIds;
+    for (const id of ids) out[id] = { x: 0, y: 0, width: size.width, height: size.height };
+    for (const split of warmSplits) Object.assign(out, splitGeometry(split, size.width, size.height).panes);
     return out;
-  }, [pooled, warm, warmSplits, size.width, size.height]);
-
-  const shownMemo = useRef<{ mounted?: string[]; panes?: object; tabs?: object; keys: string[]; ids: string[]; found: (Tab | undefined)[] }>({ keys: [], ids: [], found: [] });
-  const shown = useBrowser(
-    useShallow((s) => {
-      const memo = shownMemo.current;
-      if (memo.mounted === kept && memo.panes === panes) {
-        if (memo.tabs === s.tabs) return memo.keys;
-        let same = true;
-        let found = memo.found;
-        for (let i = 0; i < memo.ids.length && same; i++) {
-          const t = s.tabs[memo.ids[i]!];
-          const was = found[i];
-          if (t === was) continue;
-          if (!t || !was || t.createdAt !== was.createdAt || t.profileId !== was.profileId) same = false;
-          else {
-            if (found === memo.found) found = found.slice();
-            found[i] = t;
-          }
-        }
-        if (same) {
-          shownMemo.current = { ...memo, tabs: s.tabs, found };
-          return memo.keys;
-        }
-      }
-      const ids = [...new Set([...kept, ...Object.keys(panes)])];
-      const found = ids.map((id) => s.tabs[id]);
-      const keys = found
-        .filter((t): t is Tab => !!t)
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .map((t) => `${t.id}|${t.profileId}`);
-      shownMemo.current = { mounted: kept, panes, tabs: s.tabs, keys, ids, found };
-      return keys;
-    }),
-  );
+  }, [pooled, mounts, successor, warmSplits, size.width, size.height]);
+  const shown = (mounts?.orderedTabIds ?? NO_TABS).filter((id) => panes[id] || !pooled && mounts?.entries[id]?.retained);
 
   const geometryFor = (rect: Rect | undefined): ToolbarGeometry => {
     if (addressInSidebar || small) return NO_TOOLBAR;
@@ -275,12 +216,13 @@ export function LegacyContentCard({ small }: { small: boolean }) {
       }}
     >
       {size.width > 0 &&
-        shown.map((key) => {
-          const tabId = key.slice(0, key.indexOf("|"));
+        shown.map((tabId) => {
+          const page = mounts?.entries[tabId];
+          if (!page) return null;
           const rect = panes[tabId];
           return (
             <TabPane
-              key={key}
+              key={`${tabId}|${page.profileId}`}
               tabId={tabId}
               windowId={windowId}
               rect={rect}
@@ -294,8 +236,12 @@ export function LegacyContentCard({ small }: { small: boolean }) {
               geometry={geometryFor(rect)}
               toolbar={!addressInSidebar && !small}
               small={small}
-              mounted={mountedIds.has(tabId)}
+              mounted={!pooled && page.retained}
+              blank={page.blank}
+              emptyCard={page.blank && mounts?.newTabOpensBar === true}
               warm={warmPanes[tabId]}
+              warmInSplit={warmSplits.some((split) => split.tabIds.includes(tabId))}
+              neighbour={page.neighbour}
               setFrozenBar={setFrozenBar}
               windowToolbar={windowToolbar}
               popovers={tabId !== popoversOverCard}
@@ -339,6 +285,36 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   );
 }
 
+function useReplicaPageMounts(windowId: string, small: boolean): WindowPageMounts | null {
+  const select = useMemo(() => {
+    let previous: BrowserState | undefined;
+    let mounts: WindowPageMounts | null = null;
+    return (state: BrowserState) => {
+      if (previous === state) return mounts;
+      previous = state;
+      const window = state.windows[windowId];
+      if (!window) return mounts = null;
+      const tabs = window.tabIds.flatMap((id) => state.tabs[id] ? [state.tabs[id]!] : []);
+      const index = window.incognito ? -1 : state.profileOrder.indexOf(window.profileId);
+      const warmTabIds = index < 0 ? NO_TABS : [state.profileOrder[index - 1], state.profileOrder[index + 1]]
+        .flatMap((profile) => profile && window.activeTabIds[profile] ? [window.activeTabIds[profile]!] : []);
+      mounts = {
+        orderedTabIds: tabs.sort((a, b) => a.createdAt - b.createdAt).map((tab) => tab.id),
+        entries: Object.fromEntries(tabs.map((tab) => [tab.id, {
+          profileId: tab.profileId, blank: !tab.url, retained: wantsPage(tab), neighbour: tab.profileId !== window.profileId,
+        }])),
+        warmTabIds,
+        warmSplits: warmTabIds.flatMap((id) => splitOf(state, id) ?? []),
+        newTabOpensBar: state.settings.newTabOpens === "commandBar",
+        small,
+        showSidebarButton: state.settings.showSidebarButton !== false,
+      };
+      return mounts;
+    };
+  }, [windowId, small]);
+  return useWindowReplicaFallback(select);
+}
+
 const TabPane = memo(function TabPane({
   tabId,
   windowId,
@@ -354,7 +330,11 @@ const TabPane = memo(function TabPane({
   toolbar,
   small,
   mounted,
+  blank: isNewTab,
+  emptyCard,
   warm,
+  warmInSplit,
+  neighbour,
   setFrozenBar,
   windowToolbar,
   popovers,
@@ -377,7 +357,11 @@ const TabPane = memo(function TabPane({
   toolbar: boolean;
   small: boolean;
   mounted: boolean;
+  blank: boolean;
+  emptyCard: boolean;
   warm: Rect | undefined;
+  warmInSplit: boolean;
+  neighbour: boolean;
   setFrozenBar: (update: (old: { tabId: string; height: number } | null) => { tabId: string; height: number }) => void;
   windowToolbar: boolean;
   popovers: boolean;
@@ -391,12 +375,8 @@ const TabPane = memo(function TabPane({
   const live = visible || !!warm;
   const overlays = !paneRoots || !usePaneRootDrawn(tabId);
   const [feedOwner] = useState(() => ({}));
-  const own = useTabValue(tabId, paneTab, shallowEqual);
-  const isNewTab = !own.url;
-  const emptyCard = useBrowser((s) => isNewTab && s.settings.newTabOpens === "commandBar");
   const newTabShown = useStoreWhile(usePages, live, (s) => !!s.pages[tabId]?.newTabShown);
-  const inSomeSplit = useStoreWhile(useBrowser, !!warm, (s) => !!warm && !!splitOf(s, tabId));
-  const inSplit = visible ? inActiveSplit : inSomeSplit;
+  const inSplit = visible ? inActiveSplit : !!warm && warmInSplit;
   const frame = rect ?? warm ?? { x: 0, y: 0, width: fullWidth, height: fullHeight };
   useEffect(() => {
     if (visible && isNewTab && !mounted) patchPage(tabId, { wasNewTab: true });
@@ -461,7 +441,7 @@ const TabPane = memo(function TabPane({
           {visible && !fullscreen && !(nativeSplitPanes && pooled) && <NativeDisplayShareBand windowId={windowId} tabId={tabId} />}
           <View pointerEvents={pooled ? "box-none" : "auto"} style={{ flex: 1 }}>
             {pooled && tabPool && <PooledPageProps pool={tabPool} tabId={tabId} />}
-            {!pooled && (mounted || prewarmed) && <TabWebView tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} />}
+            {!pooled && (mounted || prewarmed) && <TabWebView windowId={windowId} tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} neighbour={neighbour} />}
             {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? null : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
             {visible && <NativePage internalTabId={tabId} style={StyleSheet.absoluteFill} />}
             {visible && overlays && (
@@ -498,7 +478,7 @@ const LegacyToolbarGeometry = requireNativeViewManager<ViewProps & {
 function PeekPage({ tabId, sourceId, windowId, width, fullscreen, pooled }: { tabId: string; sourceId: string; windowId: string; width: number; fullscreen: boolean; pooled: boolean }) {
   return (
     <>
-      {!pooled && <TabWebView tabId={tabId} visible warm={false} peekOf={sourceId} />}
+      {!pooled && <TabWebView windowId={windowId} tabId={tabId} visible warm={false} neighbour={false} peekOf={sourceId} />}
       <PageOverlays tabId={tabId} windowId={windowId} width={width} geometry={NO_TOOLBAR} toolbar={false} fullscreen={fullscreen} newTabShown={false} cliPill peek />
     </>
   );
@@ -508,16 +488,15 @@ const NO_TABS: string[] = [];
 const webViewTab = (t: Tab | undefined) => ({ navigation: t?.navigation, adoptId: t?.adoptId, profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
 
 
-type TabWebViewProps = { tabId: string; visible: boolean; warm: boolean; peekOf?: string };
+type TabWebViewProps = { windowId: string; tabId: string; visible: boolean; warm: boolean; neighbour: boolean; peekOf?: string };
 
 const TabWebView = memo(function TabWebView(props: TabWebViewProps) {
   const engine = useBrowser((s) => tabEngine(s, props.tabId));
   return <EngineWebView key={engine} engine={engine} {...props} />;
 });
 
-function EngineWebView({ tabId, visible, warm, peekOf, engine }: TabWebViewProps & { engine: PageEngine }) {
+function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engine }: TabWebViewProps & { engine: PageEngine }) {
   const { navigation, adoptId, profileId, shownUrl } = useTabValue(tabId, webViewTab, shallowEqual);
-  const neighbour = useStoreWhile(useBrowser, warm, (s) => warm && s.windows[s.tabs[tabId]?.windowId ?? ""]?.profileId !== profileId);
   const tab = () => useBrowser.getState().tabs[tabId];
   const store = () => useBrowser.getState();
   const ref = useMemo(() => webviewRef(tabId), [tabId]);
@@ -525,14 +504,14 @@ function EngineWebView({ tabId, visible, warm, peekOf, engine }: TabWebViewProps
   const theme = useTheme();
   const backdrop = useMemo(() => opaqueCard(theme), [theme.card, theme.windowTint[0], theme.windowTint[1]]);
 
-  const [session] = useState(() => newPageSession(tabId, engine, takeHandOff(tabId, engine)));
+  const [session] = useState(() => newPageSession(tabId, engine, nativeOwnsWorkspace() ? null : takeHandOff(tabId, engine)));
   const handlers = useMemo(() => pageEventHandlers(session), [session]);
 
   const contextKey = usePages((s) => {
     const page = s.pages[tabId];
     return `${!!page?.wasNewTab}|${page?.newTabShown?.url ?? ""}`;
   });
-  const pageContext = useMemo(() => currentPageContext(tabId), [navigation?.seq, contextKey]);
+  const pageContext = useMemo(() => ({ ...currentPageContext(tabId), windowId }), [windowId, tabId, navigation?.seq, contextKey]);
   const seq = navigation?.seq;
   useEffect(() => {
     if (session.factsOwner === "js") followNavigation(session, navigation);
@@ -547,6 +526,7 @@ function EngineWebView({ tabId, visible, warm, peekOf, engine }: TabWebViewProps
   const mountedProfile = useRef(profileId);
   useLayoutEffect(
     () => () => {
+      if (session.factsOwner === "native") return;
       const t = tab();
       const sameEngine = tabEngine(store(), tabId) === engine;
       if (wantsPage(t) && sameEngine && engineProfile(t.profileId) === engineProfile(mountedProfile.current) && !isQuitting()) handOff(tabId, engineProfile(t.profileId), engine);
@@ -569,7 +549,7 @@ function EngineWebView({ tabId, visible, warm, peekOf, engine }: TabWebViewProps
       temporarySource={peekOf}
       visible={visible}
       warm={warm}
-      neighbour={neighbour}
+      neighbour={warm && neighbour}
       pageColor={pageColor}
       contentsBackgroundColor={backdrop}
       shownUrl={shownUrl}

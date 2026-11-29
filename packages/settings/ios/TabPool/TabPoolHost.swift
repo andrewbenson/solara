@@ -478,7 +478,10 @@ final class TabPoolHost {
               "contextRevision": consumed.contextRevision,
               "navigation": PageValue(json: consumed.json["navigation"] ?? .null).foundation])
           }, onNeedsFollow: { [weak self] binding in self?.scheduleFollow(binding) },
-          perform: { [weak token] command, finish in
+          onTransfer: { [weak token] in
+            guard let page = token?.page else { return }
+            PageCalls.prepareHostTransfer(page.view, tabId: tabId, engine: spec.engine, profile: profile)
+          }, perform: { [weak token] command, finish in
             guard let token, let page = token.page else { return finish(.failure(.noPage(tabId))) }
             if case .loadUrl(let url, let userInitiated) = command {
               let current = token.binding.flatMap { binding in
@@ -494,6 +497,7 @@ final class TabPoolHost {
               catch { finish(.failure(.invalidValue)) }
             }, reject: { code, message in finish(.failure(.failed("\(code): \(message)"))) })
           }) else { return nil }
+      PageCalls.admitHostTransfer(tabId, engine: spec.engine, profile: profile)
       token.binding = binding
       making = token
       defer { if making === token { making = nil } }

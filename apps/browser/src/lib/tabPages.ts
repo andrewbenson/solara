@@ -1,6 +1,7 @@
 import { claimLaunchTab, prepareTabTransfer, releaseTabTransfer, type PageEngine } from "@solara/solaracore";
 import { isInternalTab } from "../components/pages/urls";
 import { useBrowser } from "../store/browser";
+import { nativeOwnsWorkspace } from "../store/nativeStore";
 import { changedIds } from "../store/changes";
 import { earlyLaunchTabOn, launchTab } from "../store/launchTab";
 import { engineProfile } from "../store/model";
@@ -36,8 +37,9 @@ export function handOff(tabId: string, profile: string, engine: PageEngine) {
 
 export function startTabPages() {
   claimLaunch();
+  if (nativeOwnsWorkspace()) return;
   useBrowser.subscribe((s, prev) => {
-    if (s.tabs === prev.tabs) return;
+    if (nativeOwnsWorkspace() || s.tabs === prev.tabs) return;
     for (const id of changedIds(s.tabs, prev.tabs)) {
       const tab = s.tabs[id];
       const before = prev.tabs[id];
@@ -58,7 +60,7 @@ function claimLaunch() {
   const launch = earlyLaunchTabOn() ? launchTab(s, s.ui.focusedWindowId) : null;
   const tab = launch ? s.tabs[launch.id] : undefined;
   const kept = launch && wantsPage(tab) && tab.navigation?.url === launch.url && tabEngine(s, launch.id) === "chromium" ? launch : null;
-  if (kept) {
+  if (kept && !nativeOwnsWorkspace()) {
     handedOff.set(kept.id, kept.profile);
     handoffs.set(kept.id, { seq: tab?.navigation?.seq, engine: "chromium" });
   }

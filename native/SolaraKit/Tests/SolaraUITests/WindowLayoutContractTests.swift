@@ -82,6 +82,53 @@ struct WindowLayoutContractTests {
     #expect(single.toolbarTabIds(windowToolbar: true) == ["c"])
   }
 
+  @Test func pageMountProjectionUpdatesRetentionWithoutChangingSelection() throws {
+    var state = try projectionState()
+    state.tabs["b"]?.url = "https://restored.example/"
+    state.tabs["b"]?.unloaded = true
+    let store = Store(state: state)
+    try store.dispatch(Command("createSplit", [["a", "b"]]))
+    var restored = store.state
+    restored.tabs["b"]?.navigation = nil
+    restored.tabs["b"]?.adoptId = nil
+    restored.tabs["b"]?.unloaded = true
+    let prepared = try #require(PageMountProjection(state: restored, windowId: "w"))
+    #expect(prepared.visibleTabIds == ["a", "b"])
+    #expect(prepared.entries["a"]?.blank == true)
+    #expect(prepared.entries["b"]?.blank == false)
+    #expect(prepared.entries["b"]?.retained == false)
+    #expect(prepared.needsPreparation)
+
+    restored.tabs["b"]?.unloaded = nil
+    restored.tabs["b"]?.adoptId = "tab:restored"
+    let updated = try #require(PageMountProjection(state: restored, windowId: "w"))
+    #expect(updated.visibleTabIds == prepared.visibleTabIds)
+    #expect(updated.entries["b"]?.retained == true)
+    #expect(!updated.needsPreparation)
+
+    restored.tabs["b"]?.profileId = "work"
+    #expect(PageMountProjection(state: restored, windowId: "w")?.entries["b"]?.profileId == "work")
+    restored.tabs["b"]?.windowId = "other"
+    #expect(PageMountProjection(state: restored, windowId: "w")?.entries["b"] == nil)
+  }
+
+  @Test func pageMountProjectionWarmsOnlyAdjacentProfiles() throws {
+    var state = try projectionState()
+    state.profileOrder = ["default", "work", "personal"]
+    state.windows["w"]?.activeTabIds["work"] = "b"
+    state.windows["w"]?.activeTabIds["personal"] = "c"
+    state.tabs["b"]?.profileId = "work"
+    state.tabs["c"]?.profileId = "personal"
+    state.settings["newTabOpens"] = "commandBar"
+    let projection = try #require(PageMountProjection(state: state, windowId: "w"))
+    #expect(projection.visibleTabIds == ["a"])
+    #expect(projection.warmTabIds == ["b"])
+    #expect(projection.entries["b"]?.neighbour == true)
+    #expect(projection.entries["c"]?.neighbour == true)
+    #expect(projection.newTabOpensBar)
+    #expect(PageMountProjection(state: state, windowId: "missing") == nil)
+  }
+
   @Test func legacyGuestWidthAndNativeRailAgreeAboutAddressPlacement() throws {
     var state = try projectionState()
     state.settings["addressBar"] = "sidebar"

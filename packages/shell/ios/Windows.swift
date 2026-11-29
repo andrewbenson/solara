@@ -16,6 +16,7 @@ public enum WindowHost {
   @MainActor public static var workspaceEvent: ((String, WorkspaceWindowEvent) -> Void)?
   public static var makeWindow: (() -> NSWindow)?
   @MainActor public static var littleWindowEvent: ((String, LittleWindowEvent) -> Void)?
+  @MainActor public static var preparePageTransfers: ((String) -> Void)?
   @MainActor public static var closeRequest: ((String) -> Bool)?
   @MainActor public static var publishesWindowTeardown: Bool { WindowManager.shared.publishesWindowTeardown }
   @MainActor public static func beginCommandFocus(_ command: String, windowId: String, allowTextField: Bool = false) -> Int? {
@@ -828,6 +829,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if let observer = firstContentObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(observer) }
     guard let window = windows[id] else { return }
     if ChromeWindows.root(of: window) != nil {
+      MainActor.assumeIsolated { WindowHost.preparePageTransfers?(id) }
       NotificationCenter.default.removeObserver(self, name: nil, object: window)
       windows[id] = nil
       window.animationBehavior = .none

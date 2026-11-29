@@ -1,4 +1,4 @@
-import { windowNativeLayout } from "@solara/settings";
+import { tabPool, windowNativeLayout } from "@solara/settings";
 import { useState } from "react";
 import { useTheme } from "../lib/theme";
 import { useWindowId } from "../store/hooks";
@@ -9,6 +9,7 @@ import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolb
 import { FrozenPage } from "./layout/frozenPage";
 import { NativePaneFallback, useNativePaneFallbacks } from "./layout/NativePaneFallback";
 import { useContentServices } from "./ContentServices";
+import { PooledPageProps } from "./PooledPageProps";
 import { PaneContent } from "./PaneContent";
 import "./layout/devExpose";
 
@@ -30,6 +31,7 @@ function NativeContentGuests() {
   useSplitToolbarTheme(windowId, theme);
   const fallbacks = useNativePaneFallbacks(windowId);
   const tabIds = panes ?? [];
+  const pool = tabPool;
   return (
     <>
       {Object.entries(fallbacks).map(([tabId, target]) => (
@@ -37,6 +39,7 @@ function NativeContentGuests() {
           <PaneContent windowId={windowId} tabId={tabId} shown nativeFallback />
         </NativePaneFallback>
       ))}
+      {pool && tabIds.map((tabId) => <PooledPageProps key={tabId} pool={pool} tabId={tabId} />)}
       {tabIds.map((tabId) => <SplitToolbarPageFacts key={tabId} tabId={tabId} />)}
       {tabIds.map((tabId) => <FrozenPage key={tabId} windowId={windowId} tabId={tabId} headless />)}
     </>

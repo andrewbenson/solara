@@ -8,6 +8,7 @@ type WindowShellModule = {
   layoutAnchors?(windowId: string): Promise<string>;
   observeLayoutAnchors?(windowId: string, enabled: boolean, generation: number | null, reader: string): Promise<string>;
   layoutPreferences?(windowId: string): string | null;
+  pageMountSuccessor?(windowId: string, leaving: string[]): Promise<string | null>;
   pagesPool?(): boolean;
   paneRoots?(windowId: string): boolean;
   mainOnTop?(windowId: string): boolean;
@@ -46,6 +47,21 @@ export type WindowPaneSplit = {
   stack?: { index: number; sizes: [number, number] };
 };
 
+export type WindowPageMounts = {
+  orderedTabIds: string[];
+  entries: Record<string, { profileId: string; blank: boolean; retained: boolean; neighbour: boolean } | undefined>;
+  warmTabIds: string[];
+  warmSplits: WindowPaneSplit[];
+  newTabOpensBar: boolean;
+  small: boolean;
+  showSidebarButton: boolean;
+};
+
+export async function pageMountSuccessor(windowId: string, leaving: string[]): Promise<{ tabId: string; split: WindowPaneSplit | null } | null> {
+  const json = await native?.pageMountSuccessor?.(windowId, leaving);
+  return json ? JSON.parse(json) : null;
+}
+
 export type WindowLayoutPreferences = {
   generation: number;
   revision: number;
@@ -59,6 +75,7 @@ export type WindowLayoutPreferences = {
   paneTabIds: string[];
   split: WindowPaneSplit | null;
   peekTabId: string | null;
+  pageMounts: WindowPageMounts | null;
 };
 
 export function windowLayoutPreferences(windowId: string): WindowLayoutPreferences | null {

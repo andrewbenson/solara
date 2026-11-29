@@ -16,6 +16,11 @@ enum NativeWorkspaceWindows {
   static func start(focusedFirst: Bool) {
     guard lifecycle == nil else { return }
     self.focusedFirst = focusedFirst
+    WindowHost.preparePageTransfers = { windowId in
+      guard NativeStoreHandle.ownsWorkspace, let issuer = PageIssuer.shared,
+        NativeStoreHandle.store === issuer.store else { return }
+      issuer.prepareWindowTransfers(windowId)
+    }
     lifecycle = NativeStoreHandle.subscribeLifecycle { bind() }
     _ = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraCoreQuitCancelled"), object: nil, queue: .main) { _ in
       MainActor.assumeIsolated {

@@ -22,7 +22,6 @@ async function fixture() {
     };
     return react.useSyncExternalStore((listener) => { listeners.add(listener); return () => listeners.delete(listener); }, read);
   };
-  const useBrowser = Object.assign(useStore, { getState: () => state });
   const View = ({ onLayout, children }) => {
     react.useLayoutEffect(() => onLayout?.({ nativeEvent: { layout: { width: 800 } } }), []);
     return react.createElement("RCTView", null, children);
@@ -46,16 +45,22 @@ async function fixture() {
     react,
     "react/jsx-runtime": require("react/jsx-runtime"),
     "react-native": { View, Animated: { View }, StyleSheet: { absoluteFill: {} } },
-    "@solara/settings": { SolaraHostedView: ({ kind }) => leaf(kind === "media.sharePicker" ? "CaptureAnchor" : "CastHost")(), tabPool: {}, windowNativeLayout: () => true, windowShellActive: () => false },
+    "@solara/settings": { SolaraHostedView: ({ kind }) => leaf(kind === "media.sharePicker" ? "CaptureAnchor" : "CastHost")(), windowNativeLayout: () => true, windowShellActive: () => false },
     "../lib/pagesPool": { panePromptsNativeIn: () => true },
     "../lib/engines": { useEngineOffers: () => null },
-    "../store/browser": { useBrowser },
     "../store/tabWatch": { useTabValue: (tabId, select, same) => useStore((s) => select(s.tabs[tabId]), same), shallowEqual: (a, b) => !!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((key) => a[key] === b[key]) },
-    "../store/hooks": { useActiveTabId: () => useStore((s) => s.focused) },
     "../store/splits": { splitOf: () => null },
     "../store/small": { isSmallWindow: () => false },
     "./layout/pageState": { useFullscreenTab: () => useStore((s) => s.fullscreen), usePages: (select) => useStore(select), patchPage() {} },
-    "./layout/windowLayout": { useTabLayout: () => "sidebar", useAddressBarInSidebar: () => false },
+    "./layout/windowLayout": {
+      useTabLayout: () => "sidebar",
+      useAddressBarInSidebar: () => false,
+      useWindowReplicaFallback: () => null,
+      useNativeWindowPreferences: (_, select) => useStore((s) => select({
+        activeTabId: s.focused,
+        pageMounts: { entries: { a: { blank: !s.tabs.a.url } }, showSidebarButton: true },
+      }), (a, b) => !!a && !!b && Object.keys(a).every((key) => a[key] === b[key])),
+    },
     "./layout/geometry": { NO_TOOLBAR: {}, toolbarGeometry: () => ({ urlLeft: 100 }) },
     "./layout/paneFeed": { usePaneStatusStyle() {}, usePopoversOverCard() {}, markPaneRootDrawn() {} },
     "./layout/nativePaneOverlays": { useNativePaneHint() {}, useNativePanePopups() {}, useNativePanePromptsPane() {} },
@@ -63,7 +68,6 @@ async function fixture() {
   };
   state.popover = {};
   for (const [module, names] of [
-    ["./PooledPageProps", ["PooledPageProps"]],
     ["./NewTabPage", ["NewTabPage"]], ["./EmptyCard", ["EmptyCard"]], ["./FindBar", ["FindBar"]],
     ["./layout/PaneOverlays", ["StatusBubble", "SadTab"]], ["./site/SitePanelHost", ["SiteControls"]],
     ["./layout/SwipeOverlay", ["NavigationOverlays"]],
@@ -104,15 +108,16 @@ test("navigation updates the native page guest without redrawing sibling overlay
 test("focus and layout parent renders do not redraw unchanged native page guests", async () => {
   const f = await fixture();
   try {
-    const guests = ["PooledPageProps"];
+    await f.update({ tabs: { a: { url: "" } } });
+    const guests = ["NewTabPage"];
     const before = Object.fromEntries(guests.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
     await f.update({ focused: "b" });
     await f.render();
     assert.deepEqual(Object.fromEntries(guests.map((name) => [name, f.renders[name]])), before);
     await f.update({ fullscreen: "a" });
-    assert.equal(f.renders.PooledPageProps, before.PooledPageProps);
+    assert.equal(f.renders.NewTabPage, before.NewTabPage);
     await f.update({ fullscreen: null });
-    assert.equal(f.renders.PooledPageProps, before.PooledPageProps);
+    assert.equal(f.renders.NewTabPage, before.NewTabPage);
   } finally { f.stop(); }
 });

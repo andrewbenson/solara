@@ -41,20 +41,84 @@ public struct WindowLayoutPreferences: Equatable, Sendable {
   }
 }
 
+public struct PageMountProjection: Equatable, Sendable {
+  public struct Entry: Equatable, Sendable {
+    public let profileId: String
+    public let blank: Bool
+    public let retained: Bool
+    public let neighbour: Bool
+
+    public var json: JSONObject {
+      ["profileId": .string(profileId), "blank": .bool(blank), "retained": .bool(retained), "neighbour": .bool(neighbour)]
+    }
+  }
+
+  public let visibleTabIds: [String]
+  public let orderedTabIds: [String]
+  public let entries: [String: Entry]
+  public let warmTabIds: [String]
+  public let warmSplits: [SplitView]
+  public let newTabOpensBar: Bool
+  public let small: Bool
+  public let showSidebarButton: Bool
+  public let needsPreparation: Bool
+
+  public init?(state: BrowserState, windowId: String) {
+    guard let window = state.windows[windowId] else { return nil }
+    let tabs = window.tabIds.compactMap { state.tabs[$0] }.filter { $0.windowId == windowId }
+    let visible = Splits.visiblePaneIds(state, windowId: windowId)
+    visibleTabIds = visible
+    orderedTabIds = tabs.sorted { $0.createdAt < $1.createdAt }.map(\.id)
+    entries = Dictionary(tabs.map { tab in
+      (tab.id, Entry(profileId: tab.profileId, blank: tab.url.isEmpty, retained: Self.retains(tab),
+        neighbour: tab.profileId != window.profileId))
+    }, uniquingKeysWith: { first, _ in first })
+    let warm: [String]
+    if !window.incognito, let index = state.profileOrder.firstIndex(of: window.profileId) {
+      warm = [index - 1, index + 1].compactMap { offset in
+        guard state.profileOrder.indices.contains(offset), let id = window.activeTabIds[state.profileOrder[offset]],
+          state.tabs[id]?.windowId == windowId else { return nil }
+        return id
+      }
+    } else {
+      warm = []
+    }
+    warmTabIds = warm
+    warmSplits = warm.compactMap { Splits.splitOf(state, $0) }.filter { $0.windowId == windowId }
+    newTabOpensBar = state.settings.string("newTabOpens") == "commandBar"
+    small = window.isSmall
+    showSidebarButton = state.settings["showSidebarButton"]?.bool ?? true
+    needsPreparation = visible.contains { state.tabs[$0].map(needsPage) == true }
+  }
+
+  public static func retains(_ tab: Tab) -> Bool {
+    hasPage(tab) && InternalPageDestination(tab: tab) == nil
+  }
+
+  public var json: JSONObject {
+    let entries = JSONObject(orderedTabIds.compactMap { id in self.entries[id].map { (id, .object($0.json)) } })
+    return ["orderedTabIds": JSONValue(orderedTabIds), "entries": .object(entries),
+      "warmTabIds": JSONValue(warmTabIds), "warmSplits": .array(warmSplits.map { .object($0.json) }),
+      "newTabOpensBar": .bool(newTabOpensBar), "small": .bool(small), "showSidebarButton": .bool(showSidebarButton)]
+  }
+}
+
 public struct WindowGuestProjection: Equatable, Sendable {
   public let preferences: WindowLayoutPreferences
   public let activeTabId: String?
   public let paneTabIds: [String]
   public let split: SplitView?
   public let peekTabId: String?
+  public let pageMounts: PageMountProjection?
 
-  public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool) {
+  public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool, includePageMounts: Bool = false) {
     guard let window = state.windows[windowId] else { return nil }
     preferences = WindowLayoutPreferences(window: window, settings: state.settings, nativeRail: nativeRail, legacyGuest: legacyGuest)
     let selected = state.activeTabId(windowId)
     activeTabId = selected
     split = Splits.splitOf(state, selected).flatMap { $0.windowId == windowId ? $0 : nil }
-    paneTabIds = Splits.visiblePaneIds(state, windowId: windowId)
+    pageMounts = includePageMounts ? PageMountProjection(state: state, windowId: windowId) : nil
+    paneTabIds = pageMounts?.visibleTabIds ?? Splits.visiblePaneIds(state, windowId: windowId)
     peekTabId = state.peeks[windowId].flatMap { state.tabs[$0.tabId]?.windowId == windowId ? $0.tabId : nil }
   }
 

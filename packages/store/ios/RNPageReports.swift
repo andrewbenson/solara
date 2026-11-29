@@ -80,10 +80,10 @@ enum RNPageReports {
       let suppliedContext = (try? JSONSerialization.data(withJSONObject: initialContext)).flatMap { data in
         (try? JSONValue.parse(data)).flatMap { Self.context($0) }
       }
-      if let previous, let attachment = previous.value as? Attachment {
+      if let previous, let attachment = previous.value as? Attachment, let binding = attachment.binding {
         guard attachment.owner === owner, attachment.page === page, attachment.tabId == tabId,
           attachment.engine == engine, attachment.profile == profile, attachment.runtimeID == runtimeID,
-          !attachment.detached, let binding = attachment.binding else { return previous }
+          !attachment.detached else { return previous }
         _ = issuer.ensurePageEstablished(binding)
         if let suppliedContext { _ = issuer.updateContext(binding, context: suppliedContext) }
         return previous
@@ -91,9 +91,10 @@ enum RNPageReports {
       let attachment = Attachment(owner: owner, page: page, tabId: tabId, engine: engine, profile: profile,
         runtimeID: runtimeID, emit: emit)
       let handle = RNPageAttachment(attachment, allowsStart: false)
+      let state = issuer.store.state
+      guard runtimeID != nil, let tab = state.tabs[tabId], state.engineProfile(tab.profileId) == profile,
+        initialContext["windowId"].map({ $0 as? String == tab.windowId }) ?? true else { return handle }
       attachments[ObjectIdentifier(owner)] = attachment
-      guard runtimeID != nil, let tab = issuer.store.state.tabs[tabId],
-        issuer.store.state.engineProfile(tab.profileId) == profile else { return handle }
       attachment.execution = PageExecutionMemory(initial: navigation(tab.navigation))
       let navigationSeq = tab.navigation.flatMap { Int(exactly: $0.seq) }
       let context = PageHostContext.initial(navigationSeq: navigationSeq, wasNewTab: tab.url.isEmpty,
@@ -114,6 +115,9 @@ enum RNPageReports {
           payload["contextRevision"] = consumed.contextRevision
           payload["navigation"] = PageValue(json: consumed.json["navigation"] ?? .null).foundation
           emit("onPageIssue", payload)
+        }, onTransfer: { [weak page] in
+          guard let page else { return }
+          PageCalls.prepareHostTransfer(page, tabId: tabId, engine: engine.rawValue, profile: profile)
         },
         perform: { [weak attachment] command, finish in
           guard let attachment, let page = attachment.page else { finish(.failure(.noPage(tabId))); return }
@@ -133,6 +137,7 @@ enum RNPageReports {
             catch { finish(.failure(.invalidValue)) }
           }, reject: { code, message in finish(.failure(.failed("\(code): \(message)"))) })
         })
+      if attachment.binding != nil { PageCalls.admitHostTransfer(tabId, engine: engine.rawValue, profile: profile) }
       handle.allowsStart = attachment.binding != nil
       return handle
     }

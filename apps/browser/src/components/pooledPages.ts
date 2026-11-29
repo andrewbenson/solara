@@ -21,10 +21,14 @@ function pageIdentity({ tabId, sessionGeneration, registrationGeneration }: Pool
 function pageCreated(pool: TabPool, engine: PageEngine, seq: number, identity: PooledPageIdentity, contextRevision?: number) {
   const { tabId, registrationGeneration, sessionGeneration } = identity;
   if (!isPageCurrent(identity)) return;
-  const previous = pooled.get(tabId)?.session.identity;
-  const sameIdentity = previous?.sessionGeneration === sessionGeneration && previous.registrationGeneration === registrationGeneration;
+  const existing = pooled.get(tabId)?.session;
+  const previous = existing?.identity;
+  if (existing && previous?.sessionGeneration === sessionGeneration && previous.registrationGeneration === registrationGeneration) {
+    if (observePageIdentity(existing, identity, contextRevision)) publishPageContext(tabId);
+    return;
+  }
   pageGone(tabId);
-  if (previous && !sameIdentity) clearTransientPageFacts(tabId);
+  if (previous) clearTransientPageFacts(tabId);
   const session = newPageSession(tabId, engine, seq < 0 ? null : { seq });
   if (!observePageIdentity(session, identity, contextRevision)) return;
   const register = webviewRef(tabId);

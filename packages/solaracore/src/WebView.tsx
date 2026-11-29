@@ -143,7 +143,7 @@ export type WebViewProps = ViewProps & {
   profile?: string;
   adoptId?: string;
   transferKey?: string;
-  pageContext?: { navigationSeq: number | null; contextRevision: number; wasNewTab: boolean; newTabShownUrl: string | null };
+  pageContext?: { windowId?: string; navigationSeq: number | null; contextRevision: number; wasNewTab: boolean; newTabShownUrl: string | null };
   temporary?: boolean;
   temporarySource?: string;
   standalone?: boolean;

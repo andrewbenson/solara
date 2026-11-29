@@ -169,8 +169,13 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   private func begin() {
     guard !closed else { return }
     if let key = transferKey {
-      let handedOver = WebKitHub.shared.isPrepared(key) ? WebKitHub.shared.liveTab(key).flatMap { $0 === self ? nil : $0.relinquish() } : nil
-      let parked = WebKitHub.shared.claimParked(key) as? SolaraWKWebView
+      let hub = WebKitHub.shared
+      let handedOver = hub.isPrepared(key) ? hub.liveTab(key).flatMap { $0 !== self && $0.profile == profile ? $0.relinquish() : nil } : nil
+      var parked = hub.claimParked(key) as? SolaraWKWebView
+      if let candidate = parked, candidate.configuration.websiteDataStore !== hub.dataStore(for: profile) {
+        WebKitHub.close(candidate)
+        parked = nil
+      }
       WebKitHub.shared.noteLive(self, key: key)
       if let view = handedOver ?? parked {
         if let parked, parked !== view { WebKitHub.close(parked) }

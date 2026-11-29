@@ -41,6 +41,7 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 @property (nonatomic) BOOL owned;
 @property (nonatomic, readonly) int browserId;
 
+- (BOOL)prepareHostTransfer;
 + (void)prepareTransfer:(NSString *)transferKey;
 + (void)releaseTransfer:(NSString *)transferKey;
 + (void)startLaunchTab:(NSString *)transferKey url:(NSString *)url profile:(NSString *)profile;

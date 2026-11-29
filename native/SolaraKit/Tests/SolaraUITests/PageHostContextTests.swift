@@ -56,6 +56,67 @@ import Testing
 
 @MainActor
 @Suite struct PageHostInitialContextTests {
+  @Test func compatibleHostHandoffRetiresOnceAndReplacementStaysCurrent() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
+    let result = try store.dispatch(Command("createWindow", [["url": "https://page.example/"]]))
+    let window = try #require(result.result?.string)
+    let id = try #require(store.state.windows[window]?.tabIds.first)
+    let owner = NSObject()
+    let replacement = NSObject()
+    let sequence = store.state.tabs[id]?.navigation.flatMap { Int(exactly: $0.seq) }
+    let context = PageHostContext.initial(navigationSeq: sequence, wasNewTab: false, cached: nil)
+    let issuer = PageIssuer(store: store, registry: PageRegistry())
+    var transfers = 0
+    let source = issuer.attach(tabId: id, engine: .chromium, host: .reactNative, owner: owner,
+      context: context, onTransfer: { transfers += 1 }, perform: { _, finish in finish(.success(.null)) })
+    let first = try #require(source)
+    let destination = issuer.attach(tabId: id, engine: .chromium, host: .pooled, owner: replacement,
+      context: context, onTransfer: { transfers += 1 }, perform: { _, finish in finish(.success(.null)) })
+    let second = try #require(destination)
+    issuer.retire(first)
+    #expect(transfers == 1)
+    #expect(first.retired)
+    #expect(issuer.binding(identity: first.identity) == nil)
+    #expect(issuer.binding(identity: second.identity) === second)
+
+    try store.dispatch(Command("updateTab", [.string(id), ["engine": "webkit"]]))
+    issuer.retire(second)
+    issuer.retire(second)
+    #expect(transfers == 1)
+    #expect(second.retired)
+    #expect(issuer.binding(identity: second.identity) == nil)
+  }
+
+  @Test func movingLastPageArmsTransferBeforeItsWindowCloses() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
+    let first = try store.dispatch(Command("createWindow", [["url": "https://page.example/"]]))
+    let source = try #require(first.result?.string)
+    let id = try #require(store.state.windows[source]?.tabIds.first)
+    let second = try store.dispatch(Command("createWindow", []))
+    let destination = try #require(second.result?.string)
+    let sequence = store.state.tabs[id]?.navigation.flatMap { Int(exactly: $0.seq) }
+    let context = PageHostContext.initial(navigationSeq: sequence, wasNewTab: false, cached: nil)
+    let issuer = PageIssuer(store: store, registry: PageRegistry())
+    let owner = NSObject()
+    var preparations = 0
+    let attached = issuer.attach(tabId: id, engine: .chromium, host: .reactNative, owner: owner,
+      context: context, onTransfer: { preparations += 1 }, perform: { _, finish in finish(.success(.null)) })
+    let binding = try #require(attached)
+    issuer.prepareWindowTransfers(source)
+    #expect(preparations == 0)
+
+    try store.dispatch(Command("moveTabsToWindow", [[.string(id)], .string(destination)]))
+    #expect(store.state.windows[source] == nil)
+    #expect(store.state.tabs[id]?.windowId == destination)
+    issuer.prepareWindowTransfers(source)
+    issuer.prepareWindowTransfers(source)
+    #expect(preparations == 1)
+    #expect(!binding.retired)
+    issuer.retire(binding)
+    #expect(preparations == 1)
+    #expect(binding.retired)
+  }
+
   @Test func cachedOverlayReachesFirstNativeIssueOnBothEngines() throws {
     for engine in [PageEngine.chromium, .webKit] {
       let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)

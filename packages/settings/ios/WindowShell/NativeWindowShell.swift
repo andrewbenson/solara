@@ -165,7 +165,7 @@ enum NativeWindowShell {
     guard revision >= latestFallbackRevision else { return }
     latestFallbackRevision = revision
     for (id, generation) in fallbackGenerations {
-      guard let projection = WindowGuestProjection(state: state, windowId: id, nativeRail: false, legacyGuest: true) else {
+      guard let projection = WindowGuestProjection(state: state, windowId: id, nativeRail: false, legacyGuest: true, includePageMounts: true) else {
         if fallbackProjections[id] != nil { endFallbackPreferences(id) }
         continue
       }
@@ -188,10 +188,22 @@ enum NativeWindowShell {
       "savedSidebarWidth": preferences.savedSidebarWidth, "sidebarPosition": preferences.sidebarPosition,
       "addressBar": preferences.addressBarInSidebar, "activeTabId": projection.activeTabId as Any? ?? NSNull(),
       "paneTabIds": projection.paneTabIds, "split": projection.split.map { JSONValue.object($0.json).foundation } ?? NSNull(),
-      "peekTabId": projection.peekTabId as Any? ?? NSNull()]
+      "peekTabId": projection.peekTabId as Any? ?? NSNull(),
+      "pageMounts": projection.pageMounts.map { JSONValue.object($0.json).foundation } ?? NSNull()]
     guard let json = NativeTopStrip.json(values) else { return }
     layoutPreferences.withLock { $0[windowId] = (generation, json) }
     sendPreferences(windowId)
+    if projection.pageMounts?.needsPreparation == true, let store = NativeStoreHandle.store {
+      DispatchQueue.main.async {
+        guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store,
+          layoutPreferences.withLock({ $0[windowId]?.generation == generation }) else { return }
+        store.sequence {
+          let state = store.state
+          guard Splits.visiblePaneIds(state, windowId: windowId).contains(where: { state.tabs[$0].map(needsPage) == true }) else { return }
+          _ = try? store.dispatch(Command("prepareVisiblePanePages", [JSONValue([windowId])]), origin: .native)
+        }
+      }
+    }
   }
 
   static func sendPreferences(_ windowId: String) {
@@ -292,7 +304,7 @@ final class ShellHost {
 
   private func publishPreferences(_ state: BrowserState) {
     guard let next = WindowGuestProjection(state: state, windowId: shell.windowId,
-      nativeRail: ownsNativeLayout || profilePager != nil, legacyGuest: !ownsNativeLayout),
+      nativeRail: ownsNativeLayout || profilePager != nil, legacyGuest: !ownsNativeLayout, includePageMounts: true),
       guestProjection != next else { return }
     guestProjection = next
     NativeWindowShell.publishPreferences(next, windowId: shell.windowId, generation: windowGeneration, revision: layoutRevision)
@@ -1157,6 +1169,14 @@ public class WindowShellModule: Module {
     Function("layoutPreferences") { (windowId: String) -> String? in
       NativeWindowShell.layoutPreferences.withLock { $0[windowId]?.json }
     }
+
+    AsyncFunction("pageMountSuccessor") { (windowId: String, leaving: [String]) -> String? in
+      FrameUpdates.readOnMain {
+        guard NativeStoreHandle.ownsWorkspace,
+          let (tabId, split) = NativeStoreHandle.store?.pageMountSuccessor(windowId: windowId, leaving: leaving) else { return nil }
+        return NativeTopStrip.json(["tabId": tabId, "split": split.map { JSONValue.object($0.json).foundation } ?? NSNull()])
+      }
+    }.runOnQueue(.main)
 
     Function("pagesPool") { () -> Bool in NativeSplitChrome.panesEnabled }
     Function("paneRoots") { (windowId: String) -> Bool in NativePaneRoots.active(windowId) }

@@ -96,6 +96,42 @@ public enum PageCalls {
     if WebKitHub.shared.liveTab(tabId) != nil { WebKitHub.shared.prepareTransfer(tabId) }
   }
 
+  private struct HostTransfer {
+    let generation = UUID()
+    let engine: String
+    let profile: String
+  }
+
+  private static var hostTransfers: [String: HostTransfer] = [:]
+
+  public static func prepareHostTransfer(_ page: NSView, tabId: String, engine: String, profile: String) {
+    if let browser = page as? SolaraCoreWebView {
+      guard browser.prepareHostTransfer() else { return }
+    } else if let tab = page as? WebKitTab {
+      guard tab.webView != nil else { return }
+      WebKitHub.shared.prepareTransfer(tabId)
+    } else {
+      return
+    }
+    let pending = HostTransfer(engine: engine, profile: profile)
+    hostTransfers[tabId] = pending
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      guard hostTransfers[tabId]?.generation == pending.generation else { return }
+      releaseHostTransfer(tabId)
+    }
+  }
+
+  public static func admitHostTransfer(_ tabId: String, engine: String, profile: String) {
+    guard let pending = hostTransfers[tabId], pending.engine != engine || pending.profile != profile else { return }
+    releaseHostTransfer(tabId)
+  }
+
+  private static func releaseHostTransfer(_ tabId: String) {
+    guard let pending = hostTransfers.removeValue(forKey: tabId) else { return }
+    if pending.engine == "webkit" { WebKitHub.shared.releaseTransfer(tabId) }
+    else { SolaraCoreWebView.releaseTransfer(tabId) }
+  }
+
   public static let methods: Set<String> = [
     "loadUrl", "goBack", "goForward", "goToOffset", "reload", "forceReload", "stopLoading", "focus", "setMuted",
     "zoomStep", "find", "stopFinding", "print", "runPageCommand", "showDevTools", "executeJavaScript", "evaluate",

@@ -27,15 +27,15 @@ else:
     subprocess.run(build_command, env=environment, check=True, timeout=540)
     build = Path(subprocess.check_output(build_command + ['--show-bin-path'], env=environment, text=True, timeout=120).strip())
 base = ['swiftc', '-swift-version', '6', '-parse-as-library', '-D', 'DEBUG', '-target', platform.machine() + '-apple-macosx26.0', '-I', str(build), '-I', str(modules)]
-for name in ['SolaraCore', 'SolaraShell']:
+for name in ['SolaraCore', 'SolaraShell', 'React', 'ExpoModulesCore']:
     command = base + ['-emit-module', '-emit-object', '-module-name', name, str(here / (name + '.swift')), '-emit-module-path', str(modules / (name + '.swiftmodule')), '-o', str(output / (name + '.o'))]
     subprocess.run(command, env=environment, check=True, timeout=120)
 objects = [build / (name + '.o') for name in ['SolaraUI', 'SolaraModel', 'SolaraStore', 'SolaraOmnibox', 'SolaraEngine', 'SolaraLive', 'SolaraProbes']]
-objects += [output / 'SolaraCore.o', output / 'SolaraShell.o']
-files = [source / 'packages/settings/ios/SidePanel/NativeExtensionSidePanel.swift', source / 'packages/settings/ios/SidePanel/NativeExtensionPageNavigation.swift', here / 'Stubs.swift', here / 'Main.swift']
+objects += [output / (name + '.o') for name in ['SolaraCore', 'SolaraShell', 'React', 'ExpoModulesCore']]
+files = [source / 'packages/settings/ios/SidePanel/NativeExtensionSidePanel.swift', source / 'packages/settings/ios/SidePanel/NativeExtensionPageNavigation.swift', source / 'packages/settings/ios/SidePanel/NativeSidePanelSpacer.swift', here / 'Stubs.swift', here / 'Main.swift']
 subprocess.run(base + ['-o', str(output / 'host-tests')] + [str(item) for item in files + objects], env=environment, check=True, timeout=120)
 failed = False
-for case in args.cases or ['settleWithoutEchoFinishes', 'staleEchoDoesNotCancelSettle', 'outsideWidthWinsOverDrag', 'droppedEchoFallsBack', 'echoQueueIsBounded', 'keyChangeClearsQueue', 'closeClearsQueue', 'resetWidthEchoes', 'nativeResizeAndCloseAvoidJavaScript', 'nativeOwnershipLossClosesAndUnsubscribes', 'nativeOpenWindowUsesStore', 'nativeHostStopReleasesOwnership', 'nativeProfileSwitchReplacesSameExtensionBeforeQueuedTeardown', 'nativePageSurvivesWidthAndThemeChanges', 'replacementClosesTheOldPageAndRejectsItsEvents', 'closingWaitsForNativeExitAndReleasesThePage', 'emptyPageKeepsNativeControlsAndCurrentIdentity']:
+for case in args.cases or ['settleWithoutEchoFinishes', 'staleEchoDoesNotCancelSettle', 'outsideWidthWinsOverDrag', 'droppedEchoFallsBack', 'echoQueueIsBounded', 'keyChangeClearsQueue', 'closeClearsQueue', 'resetWidthEchoes', 'nativeResizeAndCloseAvoidJavaScript', 'nativeOwnershipLossClosesAndUnsubscribes', 'nativeOpenWindowUsesStore', 'nativeHostStopReleasesOwnership', 'nativeProfileSwitchReplacesSameExtensionBeforeQueuedTeardown', 'nativePageSurvivesWidthAndThemeChanges', 'replacementClosesTheOldPageAndRejectsItsEvents', 'closingWaitsForNativeExitAndReleasesThePage', 'emptyPageKeepsNativeControlsAndCurrentIdentity', 'spacerSurvivesMissingUIManager']:
     try:
         result = subprocess.run([str(output / 'host-tests'), case], env=environment, timeout=10)
         failed = failed or result.returncode != 0

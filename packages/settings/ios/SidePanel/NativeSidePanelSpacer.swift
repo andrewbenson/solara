@@ -24,8 +24,8 @@ final class NativeSidePanelSpacer: ExpoView {
   }
 
   private func updateRoom() {
-    guard reactTag != nil else { return }
+    guard reactTag != nil, let manager = appContext?.reactBridge?.uiManager else { return }
     let room = NativeExtensionSidePanel.room(windowId)
-    appContext?.reactBridge?.uiManager.setIntrinsicContentSize(CGSize(width: room, height: NSView.noIntrinsicMetric), for: self)
+    manager.setIntrinsicContentSize(CGSize(width: room, height: NSView.noIntrinsicMetric), for: self)
   }
 }

@@ -1,4 +1,6 @@
 import AppKit
+import ExpoModulesCore
+import React
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -87,6 +89,23 @@ final class NativeSidePanelFixture {
     NativeStoreHandle.resolve = previousResolver
     NativeStoreHandle.ownsWorkspace = previousOwnership
   }
+}
+
+@MainActor
+func spacerSurvivesMissingUIManager() -> [String] {
+  let context = AppContext()
+  let bridge = context.reactBridge!
+  let manager = TestUIManager()
+  bridge.uiManager = manager
+  let spacer = NativeSidePanelSpacer(appContext: context)
+  spacer.windowId = "spacer"
+  guard manager.lastSize == CGSize(width: 0, height: NSView.noIntrinsicMetric) else { return ["missing initial room"] }
+  bridge.uiManager = nil
+  spacer.viewDidMoveToWindow()
+  bridge.uiManager = manager
+  manager.lastSize = nil
+  spacer.viewDidMoveToWindow()
+  return manager.lastSize == CGSize(width: 0, height: NSView.noIntrinsicMetric) ? [] : ["missing room after remount"]
 }
 
 @main
@@ -377,6 +396,7 @@ struct SidePanelHostTests {
     case "nativePageSurvivesWidthAndThemeChanges": run = nativePageSurvivesWidthAndThemeChanges
     case "replacementClosesTheOldPageAndRejectsItsEvents": run = replacementClosesTheOldPageAndRejectsItsEvents
     case "closingWaitsForNativeExitAndReleasesThePage": run = closingWaitsForNativeExitAndReleasesThePage
+    case "spacerSurvivesMissingUIManager": run = spacerSurvivesMissingUIManager
     case "emptyPageKeepsNativeControlsAndCurrentIdentity": run = emptyPageKeepsNativeControlsAndCurrentIdentity
     case "settleWithoutEchoFinishes": run = settleWithoutEchoFinishes
     case "staleEchoDoesNotCancelSettle": run = staleEchoDoesNotCancelSettle
@@ -390,7 +410,7 @@ struct SidePanelHostTests {
       print("FAIL \(test): unknown test")
       exit(1)
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if test != "spacerSurvivesMissingUIManager" && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       print("SKIP \(test): Reduce Motion must be off")
       exit(0)
     }

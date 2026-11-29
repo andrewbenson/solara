@@ -109,6 +109,7 @@ final class NativeNewTabView: ExpoView {
   var dark = false
   var marks: [String: String] = [:]
   private var loadedMarks: [String: String] = [:]
+  private var markLoad: Task<Void, Never>?
 
   override var isFlipped: Bool { true }
 
@@ -144,11 +145,23 @@ final class NativeNewTabView: ExpoView {
 
   func propsDidUpdate() {
     hero.theme = NewTabTheme(dark: dark, tokens: themeTokens)
-    if marks != loadedMarks {
-      loadedMarks = marks
-      hero.markImages = NewTabNetwork.markImages(marks)
-    }
+    if marks != loadedMarks { updateMarkImages() }
     bindContext()
+  }
+
+  private func updateMarkImages() {
+    markLoad?.cancel()
+    markLoad = nil
+    loadedMarks = marks
+    let (images, remote) = NewTabNetwork.prepareMarkImages(marks)
+    hero.markImages = images
+    guard !remote.isEmpty else { return }
+    markLoad = Task { [weak self] in
+      let loaded = await NewTabNetwork.loadRemoteMarks(remote)
+      guard !Task.isCancelled, let self else { return }
+      self.hero.markImages = images.merging(loaded) { _, image in image }
+      self.markLoad = nil
+    }
   }
 
   override func viewDidMoveToWindow() {
@@ -310,26 +323,47 @@ enum NewTabNetwork {
     return await NativeHistoryCatalog.favicon(page: url, source: favicon, profileId: profile, dark: dark)
   }
 
-  private static var markCache: [String: NSImage] = [:]
+  private static var markCache: [URL: NSImage] = [:]
+  private static var markRequests: [URL: Task<Void, Never>] = [:]
 
-  static func markImages(_ uris: [String: String]) -> [MarkLayer.Name: NSImage] {
-    var out: [MarkLayer.Name: NSImage] = [:]
+  static func prepareMarkImages(_ uris: [String: String]) -> ([MarkLayer.Name: NSImage], [MarkLayer.Name: URL]) {
+    var images: [MarkLayer.Name: NSImage] = [:]
+    var remote: [MarkLayer.Name: URL] = [:]
     for name in MarkLayer.Name.allCases {
-      guard let uri = uris[name.rawValue] else { continue }
-      if let cached = markCache[uri] {
-        out[name] = cached
-        continue
+      guard let uri = uris[name.rawValue], let url = uri.hasPrefix("/") ? URL(fileURLWithPath: uri) : URL(string: uri) else { continue }
+      if let cached = markCache[url] {
+        images[name] = cached
+      } else if url.scheme == "http" || url.scheme == "https" {
+        remote[name] = url
+      } else if url.isFileURL || url.scheme == "data", let data = try? Data(contentsOf: url) {
+        images[name] = cacheMark(data, at: url)
       }
-      guard let url = uri.hasPrefix("/") ? URL(fileURLWithPath: uri) : URL(string: uri), let image = loadImage(url) else { continue }
-      markCache[uri] = image
-      out[name] = image
     }
-    return out
+    return (images, remote)
   }
 
-  private static func loadImage(_ url: URL) -> NSImage? {
-    guard let data = try? Data(contentsOf: url), let image = NSImage(data: data) else { return nil }
+  static func loadRemoteMarks(_ urls: [MarkLayer.Name: URL]) async -> [MarkLayer.Name: NSImage] {
+    let requests = urls.values.filter { markCache[$0] == nil }.map { requestMark($0) }
+    for request in requests { await request.value }
+    return urls.compactMapValues { markCache[$0] }
+  }
+
+  private static func requestMark(_ url: URL) -> Task<Void, Never> {
+    if let request = markRequests[url] { return request }
+    let request = Task {
+      defer { markRequests[url] = nil }
+      guard let (data, response) = try? await URLSession.shared.data(from: url),
+        let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+      _ = cacheMark(data, at: url)
+    }
+    markRequests[url] = request
+    return request
+  }
+
+  private static func cacheMark(_ data: Data, at url: URL) -> NSImage? {
+    guard let image = NSImage(data: data) else { return nil }
     image.size = NSSize(width: NewTabLayout.markSize, height: NewTabLayout.markSize)
+    markCache[url] = image
     return image
   }
 }

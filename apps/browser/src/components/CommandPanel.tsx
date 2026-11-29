@@ -2,22 +2,16 @@ import { OutsidePressArea, Surface } from "@solara/shell";
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, View, type LayoutChangeEvent } from "react-native";
 import { hex, useTheme } from "../lib/theme";
-import { useBrowser } from "../store/browser";
-import { useWindowId, useWindowUi } from "../store/hooks";
-import { activeTabId } from "../store/model";
-import { useStoreWhile } from "../store/tabWatch";
+import { useWindowId } from "../store/hooks";
 import { usePage } from "./layout/pageState";
 import { dismissHover } from "./sidebar/hover";
-import { commandBarCentred, useCardAnchors, useUrlAnchors } from "./layout/windowLayout";
+import { useCardAnchors, useNativeWindowPreferences, useUrlAnchors } from "./layout/windowLayout";
 import { barWidth } from "./NewTabPage";
 import { markPanelFrame } from "../lib/perfMarks";
-import type { NewTabTarget } from "../store/types";
 import { breadcrumb } from "@solara/core";
-import { dismissNativePanel, nativeOmniboxAvailable, nativeUrlPrefixWidth, sidebarAddressBarAvailable } from "@solara/settings";
+import { dismissNativePanel, nativeOmniboxAvailable, nativeUrlPrefixWidth, sidebarAddressBarAvailable, type WindowCommandPanel } from "@solara/settings";
 import { NativeOmniboxBar } from "./omnibox/NativeOmniboxBar";
 import { insecureLevel, URL_FIELD, urlTextLeft } from "./Toolbar";
-import { peekTabId } from "../store/peek";
-import { useTabDeveloperMode } from "./site/developerMode";
 
 const RIGHT_OF_URL = 40;
 const ABOVE_PANE = 5.5;
@@ -45,16 +39,23 @@ AccessibilityInfo.addEventListener("reduceMotionChanged", (on) => (reduceMotion 
 
 type Box = { left: number; top: number; width: number; height: number };
 
-const windowWidths = new Map<string, number>();
-const panelStyles = new Map<string, { fill: string; border: string; shadowOpacity: number; radius: number }>();
+type Panel = WindowCommandPanel & { tabId: string; peeking: boolean };
+type PanelProps = { windowId: string; windowWidth: number; panel: Panel };
 
 export function CommandPanel({ windowWidth }: { windowWidth: number }) {
   const windowId = useWindowId();
-  windowWidths.set(windowId, windowWidth);
+  const panel = useNativeWindowPreferences(windowId, (value) => value?.activeTabId ? {
+    ...value.commandPanel, tabId: value.activeTabId, peeking: value.peekTabId !== null,
+  } : null);
+  const open = panel?.open === true;
+  useEffect(() => {
+    if (open) dismissHover();
+  }, [open]);
+  if (!panel) return null;
   return (
     <>
-      {nativeOmniboxAvailable() ? <NativePanelHost windowId={windowId} windowWidth={windowWidth} /> : null}
-      <CommandPanelBody windowWidth={windowWidth} />
+      {nativeOmniboxAvailable() ? <NativePanelHost windowId={windowId} windowWidth={windowWidth} panel={panel} /> : null}
+      <CommandPanelBody windowId={windowId} windowWidth={windowWidth} panel={panel} />
     </>
   );
 }
@@ -90,42 +91,30 @@ function nativePanelGeometry(anchor: UrlAnchor, insecure: boolean, windowWidth: 
   return sidebarAddressBarAvailable() ? { ...dropdownGeometry(anchor, windowWidth), radius: DROPDOWN_RADIUS, variant: "sidebar" } : null;
 }
 
-function NativePanelHost({ windowId, windowWidth }: { windowId: string; windowWidth: number }) {
+function NativePanelHost({ windowId, windowWidth, panel }: PanelProps) {
   const theme = useTheme();
-  const { panel } = useWindowUi();
-  const tabId = useBrowser((s) => activeTabId(s, windowId));
-  const url = useBrowser((s) => (tabId ? (s.tabs[tabId]?.url ?? "") : ""));
+  const { tabId, url, centred, peeking, developer } = panel;
   const insecure = usePage(tabId, (p) => !!insecureLevel(p));
   const anchor = useUrlAnchors((s) => s[windowId]);
-  const centred = useBrowser((s) => commandBarCentred(s, windowId));
-  const peeking = useBrowser((s) => !!peekTabId(s, windowId));
-  const developer = useTabDeveloperMode(tabId);
-  const dropdown = sidebarAddressBarAvailable();
-  panelStyles.set(windowId, { fill: theme.panel, border: theme.panelBorder, shadowOpacity: theme.panelShadowOpacity, radius: PANEL_RADIUS });
-  if (!tabId || !anchor || (anchor.sidebar ? !dropdown : !url)) return null;
-  const open = panel.open && !panel.newTab && !centred;
+  if (!anchor || (anchor.sidebar ? !sidebarAddressBarAvailable() : !url)) return null;
+  const open = panel.open && panel.newTabKind === null && !centred;
   const text = open ? panel.initialText : url;
   const ready = !panel.open && !centred && !peeking && !developer;
   const geometry = nativePanelGeometry(anchor, insecure, windowWidth, text);
-  const json = JSON.stringify({ open, ready, tabId, text, ...panelStyles.get(windowId), ...geometry });
+  const json = JSON.stringify({ open, ready, tabId, text, fill: theme.panel, border: theme.panelBorder,
+    shadowOpacity: theme.panelShadowOpacity, radius: PANEL_RADIUS, ...geometry });
   return <NativeOmniboxBar variant={anchor.sidebar ? "sidebar" : "panel"} tabId={tabId} initialText={text} panel={json} idle={!open} />;
 }
 
-function CommandPanelBody({ windowWidth }: { windowWidth: number }) {
+function CommandPanelBody({ windowId, windowWidth, panel }: PanelProps) {
   const theme = useTheme();
-  const windowId = useWindowId();
-  const { panel } = useWindowUi();
-  const activeId = useBrowser((s) => (panel.open ? activeTabId(s, windowId) : undefined));
-  const hasField = useStoreWhile(useBrowser, panel.open, (s) => !!(activeId && s.tabs[activeId]?.url));
-  const insecure = usePage(activeId, (p) => !!insecureLevel(p));
+  const { tabId: activeId, newTabKind, centred } = panel;
+  const hasField = !!panel.url;
+  const insecure = usePage(panel.open ? activeId : undefined, (p) => !!insecureLevel(p));
   const anchor = useUrlAnchors((s) => (panel.open ? s[windowId] : undefined));
-  const centred = useBrowser((s) => panel.open && !panel.newTab && commandBarCentred(s, windowId));
-  const card = useCardAnchors((s) => (panel.newTab || centred ? s[windowId] : undefined));
-  useEffect(() => {
-    if (panel.open) dismissHover();
-  }, [panel.open]);
-  if (!panel.open || !activeId) return null;
-  if (panel.newTab) return card ? <CentredBar windowId={windowId} tabId={activeId} target={panel.newTab} card={card} /> : null;
+  const card = useCardAnchors((s) => (panel.open && (newTabKind !== null || centred) ? s[windowId] : undefined));
+  if (!panel.open) return null;
+  if (newTabKind !== null) return card ? <CentredBar windowId={windowId} tabId={activeId} kind={newTabKind} card={card} /> : null;
 
   const onCancel = () => dismissNativePanel(windowId, activeId);
   const surface = (radius: number) => panelSurface(theme, radius);
@@ -192,7 +181,7 @@ function centredFrame(card: Box) {
   return { left, top, width };
 }
 
-function CentredBar({ windowId, tabId, target, card }: { windowId: string; tabId: string; target: NewTabTarget; card: Box }) {
+function CentredBar({ windowId, tabId, kind, card }: { windowId: string; tabId: string; kind: string; card: Box }) {
   const theme = useTheme();
   const onCancel = () => dismissNativePanel(windowId, tabId);
   return (
@@ -204,7 +193,7 @@ function CentredBar({ windowId, tabId, target, card }: { windowId: string; tabId
       surface={panelSurface(theme, PANEL_RADIUS)}
     >
       <OutsidePressArea onOutsidePress={onCancel}>
-        <NativeOmniboxBar key={`newTab:${target.kind}`} variant="panel" floating tabId={tabId} opensTab />
+        <NativeOmniboxBar key={`newTab:${kind}`} variant="panel" floating tabId={tabId} opensTab />
       </OutsidePressArea>
     </Grow>
   );

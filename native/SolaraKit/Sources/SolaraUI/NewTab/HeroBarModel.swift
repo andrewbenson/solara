@@ -287,9 +287,16 @@ public final class HeroBarModel {
     listAway = false
   }
 
+  func retireEditingSession() {
+    editingSession = UUID()
+    editing = false
+    invalidateQueryProbe()
+  }
+
   public func didBlur(session: UUID) {
     guard session == editingSession else { return }
     invalidateQueryProbe()
+    guard editing else { return }
     editing = false
     if !hero { events.cancel(session) }
   }

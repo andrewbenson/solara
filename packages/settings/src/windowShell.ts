@@ -52,7 +52,6 @@ export type WindowPageMounts = {
   entries: Record<string, { profileId: string; blank: boolean; retained: boolean; neighbour: boolean } | undefined>;
   warmTabIds: string[];
   warmSplits: WindowPaneSplit[];
-  newTabOpensBar: boolean;
   small: boolean;
   showSidebarButton: boolean;
 };
@@ -61,6 +60,15 @@ export async function pageMountSuccessor(windowId: string, leaving: string[]): P
   const json = await native?.pageMountSuccessor?.(windowId, leaving);
   return json ? JSON.parse(json) : null;
 }
+
+export type WindowCommandPanel = {
+  url: string;
+  open: boolean;
+  initialText: string;
+  newTabKind: string | null;
+  centred: boolean;
+  developer: boolean;
+};
 
 export type WindowLayoutPreferences = {
   generation: number;
@@ -72,6 +80,8 @@ export type WindowLayoutPreferences = {
   sidebarPosition: "left" | "right";
   addressBar: boolean;
   activeTabId: string | null;
+  newTabOpensCommandBar: boolean;
+  commandPanel: WindowCommandPanel;
   paneTabIds: string[];
   split: WindowPaneSplit | null;
   peekTabId: string | null;

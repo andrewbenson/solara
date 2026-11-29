@@ -138,6 +138,7 @@ public final class OmniboxPanelHostView: NSView {
     identity = nil
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
+    bar.model?.retireEditingSession()
     if bar.model?.field?.hasFocus == true, let window {
       NotificationCenter.default.post(name: Notification.Name("SolaraBarRemovedWithFocus"), object: window)
       window.makeFirstResponder(nil)

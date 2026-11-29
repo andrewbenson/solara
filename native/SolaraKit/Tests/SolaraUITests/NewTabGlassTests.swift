@@ -57,6 +57,32 @@ struct NewTabGlassTests {
     #expect(bar.convert(bar.bounds, to: host) == glass.frame)
   }
 
+  @Test func hidingThePanelRetiresFocusBeforeItsDeferredBlur() throws {
+    let bar = OmniboxBarView(frame: .zero)
+    var events = HeroBarEvents()
+    var cancelled: [UUID] = []
+    events.cancel = { cancelled.append($0) }
+    bar.events = events
+    let host = OmniboxPanelHostView(bar: bar)
+    let placement = OmniboxPanelPlacement(left: 6, top: 46, width: 350, from: nil)
+    let identity = OmniboxBarIdentity(windowId: "w", tabId: "a", profileId: "default", variant: .sidebar, opensTab: false, initialText: "")
+    host.show(placement, identity: identity)
+    let first = try #require(bar.model)
+    first.didFocus()
+    let endedSession = first.editingSession
+    host.hide()
+    first.didBlur(session: endedSession)
+    #expect(cancelled.isEmpty)
+
+    host.show(placement, identity: identity)
+    defer { host.hide() }
+    let reopened = try #require(bar.model)
+    reopened.didFocus()
+    let currentSession = reopened.editingSession
+    reopened.didBlur(session: currentSession)
+    #expect(cancelled == [currentSession])
+  }
+
   private func settle(_ view: NSView, until ready: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(2)
     repeat {

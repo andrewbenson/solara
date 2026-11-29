@@ -84,7 +84,21 @@ const acquire = async (variant, tabId, focus = true) => {
       if (typeof handle?.driverState === "function") { globalThis.__nativeActionBar = handle; return true; }
     }
     return false;
-  `));
+  `)).catch(async (error) => {
+    const projection = await run(`
+      const state = ac.store.getState();
+      return {
+        panel: state.windowUi.w1?.panel,
+        native: JSON.parse(expo.modules.SolaraWindowShell.layoutPreferences("w1")),
+        bars: acPerf.findFibers("NativeOmniboxBar", 200).map(({ memoizedProps: p }) => ({
+          tabId: p.tabId, variant: p.variant, idle: p.idle, panel: p.panel,
+        })),
+      };
+    `).catch((failure) => ({ error: failure.message }));
+    const frame = await snapshot().catch((failure) => ({ error: failure.message }));
+    evidence.push({ name: "failed bar attachment", variant, tabId, projection, snapshot: frame });
+    throw error;
+  });
   if (focus) await run("return globalThis.__nativeActionBar.focus().then(() => true);");
   const value = await until(`${variant} native ownership`, bar, (state) => state.tabId === tabId && state.variant === variant && state.focused && state.fieldAttached && state.nativeActions === true);
   evidence.push({ name: `${variant} ownership`, bar: value });
@@ -385,16 +399,16 @@ try {
       (state) => state.consistent && state.windows.find((w) => w.id === "w1")?.shortcutFields?.some((field) => String(field.value).includes(`${base}/`)));
     const draft = "outgoing A field-editor draft";
     const routed = await run(`return globalThis.expo.modules.SolaraOmniboxBar.devRetireDeveloperURL("w1","a","b",${JSON.stringify(draft)}).then(JSON.parse);`);
+    evidence.push({ name: "developer retirement production route", routed });
     assert.equal(routed.accepted, true, JSON.stringify(routed));
     assert.equal(routed.activeBeforeProjection, "b");
     assert.equal(routed.activeAfterProjection, "b", "retirement never reactivates A");
-    assert.equal(routed.replaced, true, "the real pane projection retires A's editor");
+    assert.equal(routed.retired, true, "the real pane projection detaches A's editor and mounts B's toolbar");
     assert.deepEqual(routed.sent, [{ windowId: "w1", tabId: "a", id: "urlEdit", kind: "blur", text: draft, activeTabId: "b" }],
       "the real onToolbarClick/router reaches the tab-id-capturing send exactly once, including repeated detach/held-blur flush");
     await native("retirement preserves B selection and both URLs", (state, window) => window?.selectedTabId === "b"
       && state.tabs.some((tab) => tab.id === "a" && tab.url === `${base}/start?utm_source=fixture&keep=yes`)
       && state.tabs.some((tab) => tab.id === "b" && tab.url === `${base}/switch`));
-    evidence.push({ name: "developer retirement production route", routed });
     await run('ac.store.getState().updateSettings({developerMode:{default:{on:[],off:["127.0.0.1"],reload:"reload"}}}); return true;');
     await clean(base);
   });

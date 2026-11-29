@@ -183,10 +183,14 @@ enum NativeWindowShell {
 
   static func publishPreferences(_ projection: WindowGuestProjection, windowId: String, generation: UInt64, revision: Int) {
     let preferences = projection.preferences
+    let panel = projection.commandPanel
+    let commandPanel: [String: Any] = ["url": panel.url, "open": panel.open, "initialText": panel.initialText,
+      "newTabKind": panel.newTabKind as Any? ?? NSNull(), "centred": panel.centred, "developer": panel.developer]
     let values: [String: Any] = ["generation": generation, "revision": revision, "topTabs": preferences.topTabs,
       "sidebarOpen": preferences.sidebarOpen, "sidebarWidth": preferences.sidebarWidth,
       "savedSidebarWidth": preferences.savedSidebarWidth, "sidebarPosition": preferences.sidebarPosition,
       "addressBar": preferences.addressBarInSidebar, "activeTabId": projection.activeTabId as Any? ?? NSNull(),
+      "newTabOpensCommandBar": preferences.newTabOpensCommandBar, "commandPanel": commandPanel,
       "paneTabIds": projection.paneTabIds, "split": projection.split.map { JSONValue.object($0.json).foundation } ?? NSNull(),
       "peekTabId": projection.peekTabId as Any? ?? NSNull(),
       "pageMounts": projection.pageMounts.map { JSONValue.object($0.json).foundation } ?? NSNull()]

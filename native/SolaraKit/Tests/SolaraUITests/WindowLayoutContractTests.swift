@@ -64,6 +64,65 @@ struct WindowLayoutContractTests {
     #expect(!WindowGuestProjection.needsFallbackPreferences(windowKind: nil, shellEnabled: shellEnabled))
   }
 
+  @Test(arguments: [false, true])
+  func commandPanelProjectsTheSelectedTabAndPresentation(legacyGuest: Bool) throws {
+    var state = try projectionState()
+    state.tabs["a"]?.url = "http://localhost:3000/"
+    state.tabs["b"]?.url = "https://example.com/"
+    state.settings["commandBarPlacement"] = "centred"
+    state.settings["newTabOpens"] = "commandBar"
+    let store = Store(state: state)
+    func projection() throws -> WindowGuestProjection {
+      try #require(WindowGuestProjection(state: store.state, windowId: "w", nativeRail: !legacyGuest, legacyGuest: legacyGuest))
+    }
+
+    let idle = try projection()
+    #expect(idle.activeTabId == "a")
+    #expect(idle.commandPanel.url == "http://localhost:3000/")
+    #expect(idle.commandPanel.developer)
+    #expect(idle.commandPanel.centred)
+    #expect(!idle.commandPanel.open)
+    #expect(idle.preferences.newTabOpensCommandBar)
+
+    let openedPeek = try store.dispatch(Command("openPeek", ["a", "https://peek.example/"]))
+    let peekId = try #require(openedPeek.result?.string)
+    #expect(!peekId.isEmpty)
+    let peeking = try projection()
+    #expect(peeking.peekTabId == peekId)
+    #expect(peeking.activeTabId == "a")
+    #expect(peeking.commandPanel.url == idle.commandPanel.url)
+    try store.dispatch(Command("closePeek", ["w"]))
+    #expect(try projection().peekTabId == nil)
+
+    try store.dispatch(Command("openPanel", ["w", "typed text"]))
+    let opened = try projection()
+    #expect(opened.commandPanel.open)
+    #expect(opened.commandPanel.initialText == "typed text")
+    #expect(opened.commandPanel.newTabKind == nil)
+
+    try store.dispatch(Command("activate", ["b"]))
+    let switched = try projection()
+    #expect(switched.activeTabId == "b")
+    #expect(switched.commandPanel.url == "https://example.com/")
+    #expect(!switched.commandPanel.open)
+    #expect(!switched.commandPanel.developer)
+
+    try store.dispatch(Command("openPanel", ["w", "", ["kind": "list"]]))
+    let newTab = try projection()
+    #expect(newTab.commandPanel.open)
+    #expect(newTab.commandPanel.newTabKind == "list")
+  }
+
+  @Test func smallWindowProjectsPanelWithoutCentredPlacement() throws {
+    var state = try projectionState()
+    state.settings["commandBarPlacement"] = "centred"
+    state.windows["w"]?.kind = "small"
+    let guest = try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true))
+    #expect(!guest.commandPanel.centred)
+    #expect(guest.commandPanel.url.isEmpty)
+    #expect(!guest.preferences.newTabOpensCommandBar)
+  }
+
   @Test func restoredSplitUsesSameOrderedToolbarTargetsInBothLayouts() throws {
     let store = Store(state: try projectionState())
     try store.dispatch(Command("createSplit", [["a", "b"]]))
@@ -120,12 +179,13 @@ struct WindowLayoutContractTests {
     state.tabs["b"]?.profileId = "work"
     state.tabs["c"]?.profileId = "personal"
     state.settings["newTabOpens"] = "commandBar"
-    let projection = try #require(PageMountProjection(state: state, windowId: "w"))
+    let guest = try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: true, legacyGuest: false, includePageMounts: true))
+    let projection = try #require(guest.pageMounts)
     #expect(projection.visibleTabIds == ["a"])
     #expect(projection.warmTabIds == ["b"])
     #expect(projection.entries["b"]?.neighbour == true)
     #expect(projection.entries["c"]?.neighbour == true)
-    #expect(projection.newTabOpensBar)
+    #expect(guest.preferences.newTabOpensCommandBar)
     #expect(PageMountProjection(state: state, windowId: "missing") == nil)
   }
 

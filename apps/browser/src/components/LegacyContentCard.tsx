@@ -62,13 +62,15 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     peekId: value.peekTabId ?? undefined,
     visibleTabIds: value.paneTabIds,
     mounts: value.pageMounts,
+    newTabOpensCommandBar: value.newTabOpensCommandBar,
   }));
   const fallback = useWindowReplicaFallback((state) => {
     const activeId = activeTabId(state, windowId);
     const split = splitOf(state, activeId);
-    return { activeId, split, peekId: state.peeks[windowId]?.tabId };
+    return { activeId, split, peekId: state.peeks[windowId]?.tabId,
+      newTabOpensCommandBar: state.settings.newTabOpens === "commandBar" };
   });
-  const { activeId, split, peekId } = selection ?? fallback ?? {};
+  const { activeId, split, peekId, newTabOpensCommandBar } = selection ?? fallback ?? {};
   const replicaMounts = useReplicaPageMounts(windowId, small);
   const mounts = selection?.mounts ?? replicaMounts;
   const fullscreenTab = useFullscreenTab(windowId);
@@ -238,7 +240,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
               small={small}
               mounted={!pooled && page.retained}
               blank={page.blank}
-              emptyCard={page.blank && mounts?.newTabOpensBar === true}
+              emptyCard={page.blank && newTabOpensCommandBar === true}
               warm={warmPanes[tabId]}
               warmInSplit={warmSplits.some((split) => split.tabIds.includes(tabId))}
               neighbour={page.neighbour}
@@ -305,7 +307,6 @@ function useReplicaPageMounts(windowId: string, small: boolean): WindowPageMount
         }])),
         warmTabIds,
         warmSplits: warmTabIds.flatMap((id) => splitOf(state, id) ?? []),
-        newTabOpensBar: state.settings.newTabOpens === "commandBar",
         small,
         showSidebarButton: state.settings.showSidebarButton !== false,
       };

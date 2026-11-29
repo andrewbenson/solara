@@ -155,7 +155,7 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
 const NativePageContent = memo(function NativePageContent({ windowId, tabId, inSplit, toolbar }: { windowId: string; tabId: string; inSplit: boolean; toolbar: boolean }) {
   const native = useNativeWindowPreferences(windowId, (value) => value?.pageMounts && ({
     blank: value.pageMounts.entries[tabId]?.blank === true,
-    emptyCard: value.pageMounts.newTabOpensBar,
+    emptyCard: value.newTabOpensCommandBar,
   }));
   const replica = useWindowReplicaFallback((state) => ({
     blank: !state.tabs[tabId]?.url,

@@ -434,16 +434,19 @@ enum NativeSplitChrome {
     defer { didSendToolbarClick = nil }
     do { _ = try store.dispatch(Command("activate", [.string(nextId)]), origin: .native) }
     catch { result["error"] = String(describing: error); return encoded() }
-    result["activeBeforeProjection"] = store.state.activeTabId(windowId)
-    host.scheduleLayoutProjection()
+    let snapshot = store.snapshot
+    result["activeBeforeProjection"] = snapshot.state.activeTabId(windowId)
+    host.queuePagePlacement(snapshot.state, revision: snapshot.rev)
     FrameUpdates.flush()
+    let incoming = owner.panes.toolbar(nextId)
+    result["retired"] = field.window == nil && field.currentEditor() == nil && owner.panes.toolbar(tabId) == nil
+      && incoming?.state?.tabId == nextId && incoming?.window === window
     toolbar.onHiddenOrDetached()
     NativeExtensionActionPopup.flushHeldFieldBlur(from: toolbar)
     NativeExtensionActionPopup.flushHeldFieldBlur(from: toolbar)
     result["accepted"] = true
     result["sent"] = sent
     result["activeAfterProjection"] = store.state.activeTabId(windowId)
-    result["replaced"] = owner.panes.toolbar(nextId) != nil && owner.panes.toolbar(nextId) !== toolbar
     return encoded()
   }
 

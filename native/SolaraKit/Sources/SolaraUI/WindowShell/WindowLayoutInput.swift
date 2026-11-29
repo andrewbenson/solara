@@ -28,8 +28,10 @@ public struct WindowLayoutPreferences: Equatable, Sendable {
   public let sidebarRail: Bool
   public let sidebarPosition: String
   public let addressBarInSidebar: Bool
+  public let newTabOpensCommandBar: Bool
 
   public init(window: BrowserWindow, settings: Settings, nativeRail: Bool = true, legacyGuest: Bool = false) {
+    newTabOpensCommandBar = settings.string("newTabOpens") == "commandBar"
     topTabs = (window.tabLayout ?? settings.string("tabLayout")) == "top"
     sidebarOpen = window.sidebarOpen
     sidebarPosition = window.effectiveSidebarPosition(settings)
@@ -58,7 +60,6 @@ public struct PageMountProjection: Equatable, Sendable {
   public let entries: [String: Entry]
   public let warmTabIds: [String]
   public let warmSplits: [SplitView]
-  public let newTabOpensBar: Bool
   public let small: Bool
   public let showSidebarButton: Bool
   public let needsPreparation: Bool
@@ -85,7 +86,6 @@ public struct PageMountProjection: Equatable, Sendable {
     }
     warmTabIds = warm
     warmSplits = warm.compactMap { Splits.splitOf(state, $0) }.filter { $0.windowId == windowId }
-    newTabOpensBar = state.settings.string("newTabOpens") == "commandBar"
     small = window.isSmall
     showSidebarButton = state.settings["showSidebarButton"]?.bool ?? true
     needsPreparation = visible.contains { state.tabs[$0].map(needsPage) == true }
@@ -99,12 +99,33 @@ public struct PageMountProjection: Equatable, Sendable {
     let entries = JSONObject(orderedTabIds.compactMap { id in self.entries[id].map { (id, .object($0.json)) } })
     return ["orderedTabIds": JSONValue(orderedTabIds), "entries": .object(entries),
       "warmTabIds": JSONValue(warmTabIds), "warmSplits": .array(warmSplits.map { .object($0.json) }),
-      "newTabOpensBar": .bool(newTabOpensBar), "small": .bool(small), "showSidebarButton": .bool(showSidebarButton)]
+      "small": .bool(small), "showSidebarButton": .bool(showSidebarButton)]
+  }
+}
+
+public struct CommandPanelProjection: Equatable, Sendable {
+  public let url: String
+  public let open: Bool
+  public let initialText: String
+  public let newTabKind: String?
+  public let centred: Bool
+  public let developer: Bool
+
+  init(window: BrowserWindow, tab: Tab?, settings: Settings, ui: WindowUi?) {
+    let panel = ui?.json["panel"]
+    let target = panel?["newTab"]
+    url = tab?.url ?? ""
+    open = ui?.panelOpen == true
+    initialText = panel?["initialText"]?.string ?? ""
+    newTabKind = target?.object == nil ? nil : target?["kind"]?.string ?? ""
+    centred = !window.isSmall && settings.string("commandBarPlacement") == "centred"
+    developer = tab.map { OmniboxCommandSources.isDeveloperURL($0.url, settings: settings, profileId: $0.profileId) } ?? false
   }
 }
 
 public struct WindowGuestProjection: Equatable, Sendable {
   public let preferences: WindowLayoutPreferences
+  public let commandPanel: CommandPanelProjection
   public let activeTabId: String?
   public let paneTabIds: [String]
   public let split: SplitView?
@@ -116,6 +137,8 @@ public struct WindowGuestProjection: Equatable, Sendable {
     preferences = WindowLayoutPreferences(window: window, settings: state.settings, nativeRail: nativeRail, legacyGuest: legacyGuest)
     let selected = state.activeTabId(windowId)
     activeTabId = selected
+    commandPanel = CommandPanelProjection(window: window, tab: selected.flatMap { state.tabs[$0] },
+      settings: state.settings, ui: state.windowUi[windowId])
     split = Splits.splitOf(state, selected).flatMap { $0.windowId == windowId ? $0 : nil }
     pageMounts = includePageMounts ? PageMountProjection(state: state, windowId: windowId) : nil
     paneTabIds = pageMounts?.visibleTabIds ?? Splits.visiblePaneIds(state, windowId: windowId)

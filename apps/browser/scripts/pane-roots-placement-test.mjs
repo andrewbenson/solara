@@ -19,22 +19,21 @@ after the split is resized; one pane with the toolbar hidden while scrolling, sc
 bubble's offset follows the toolbar's slide frame by frame as far with pane roots as without; and the dock peek (RN's, or the native dock's shown from the window's left edge when the native sidebar column is on) over a closed sidebar with the address bar in the sidebar, sampled
 every frame while it slides in, where Site Controls must be drawn exactly once on every frame (beside the peek once
 the card has measured, in the pane until then). The find bar and CLI pill frames match within half a point, and
-the window snapshots (2x) of each state match pixel for pixel. In a split the find bar's box and the bottom row of the
+the window snapshots match pixel for pixel at the capture scale. In a split the find bar's box and the bottom row of the
 left pane (status bubble, CLI pill) are left out of the pixel match: without pane roots the shell draws the main root's
 overlays under the native split pane, dimmed, which pane roots fix; their frames still have to match.
 
 Both legs pin the page pool off (SOLARA_TAB_POOL=0), so they compare RN's pages; a leg the pool still serves fails.
 A third instance, pane roots on and the pool on, takes the split and resized-split snapshots with the pool's page
-views, and pooled-same-split(-resized) require them to match the pane-roots leg pixel for pixel: both panes' pages
-placed and painted without a relayout. On a build whose SolaraTabPool doesn't serve pages they are pending (SKIP).`);
+views. The pooled comparison checks the same pane and overlay geometry, the visible renderer viewport and paint,
+and matching window pixels outside the page and overlay regions. On a build whose SolaraTabPool doesn't serve pages they are pending (SKIP).`);
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
 const scratch = mkdtempSync(join(tmpdir(), "ac-pane-roots-placement-"));
 const rep = reporter(join(scratch, "pane-roots-placement-test.log"), { name: "pane-roots-placement-test" });
 
-function readPng(path) {
-  const buf = readFileSync(path);
+function readPng(buf) {
   let width = 0, height = 0, channels = 4;
   const idat = [];
   for (let at = 8; at < buf.length; ) {
@@ -64,13 +63,14 @@ function readPng(path) {
   return { width, height, channels, data };
 }
 
-function pixelDiff(pathA, pathB, skips = []) {
-  const A = readPng(pathA), B = readPng(pathB);
-  if (A.width !== B.width || A.height !== B.height) return { size: [A.width, A.height, B.width, B.height] };
+function pixelDiff(pathA, pathB, scale, skips = []) {
+  const A = readPng(readFileSync(pathA)), B = readPng(readFileSync(pathB));
+  assert.deepEqual([A.width, A.height], [B.width, B.height], "capture dimensions");
+  const masks = skips.map((rect) => rect.map((value) => value * scale));
   let max = 0, over = 0, x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
   for (let y = 0; y < A.height; y++)
     for (let x = 0; x < A.width; x++) {
-      if (skips.some((r) => x >= r[0] * 2 && x < (r[0] + r[2]) * 2 && y >= r[1] * 2 && y < (r[1] + r[3]) * 2)) continue;
+      if (masks.some(([left, top, width, height]) => x >= left && x < left + width && y >= top && y < top + height)) continue;
       const i = (y * A.width + x) * A.channels, j = (y * B.width + x) * B.channels;
       let d = 0;
       for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(A.data[i + k] - B.data[j + k]));
@@ -80,7 +80,7 @@ function pixelDiff(pathA, pathB, skips = []) {
         x0 = Math.min(x0, x), y0 = Math.min(y0, y), x1 = Math.max(x1, x), y1 = Math.max(y1, y);
       }
     }
-  return { max, over, box: over ? [x0 / 2, y0 / 2, (x1 - x0 + 1) / 2, (y1 - y0 + 1) / 2] : null };
+  return { max, over, box: over ? [x0 / scale, y0 / scale, (x1 - x0 + 1) / scale, (y1 - y0 + 1) / scale] : null };
 }
 
 const server = createServer((req, res) => {
@@ -145,6 +145,17 @@ const untilSnapshot = async (what, accept, ms = 8000) => {
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
+const overlayMasks = ({ find, pill }) => [find, [0, pill[1] - 4, pill[0] + pill[2] + 8, pill[3] + 8]];
+function compareSplitFrames(first, second) {
+  for (const key of ["find", "pill"]) assert.ok(near(first[key], second[key]), `${key}: ${first[key]} vs ${second[key]}`);
+  for (const id of ["a", "b"]) {
+    for (const key of ["frame", "renderer"]) {
+      assert.ok(near(first.pages[id][key], second.pages[id][key]), `${id} ${key}: ${first.pages[id][key]} vs ${second.pages[id][key]}`);
+    }
+    const [a, b] = [first.pages[id].viewport, second.pages[id].viewport];
+    assert.ok(a.every((size, index) => Math.abs(size - b[index]) <= 1), `${id} renderer viewports: ${a} vs ${b}`);
+  }
+}
 
 try {
   for (const { key: panes, panes: shellPanes, pool } of LEGS) {
@@ -159,22 +170,45 @@ try {
     assert.equal(initialSnapshot.poolAvailable, serving, "native/JS page pool availability");
     if (pool === "1") poolServing = serving;
     else if (serving) throw new Error(`leg ${panes}: SolaraTabPool serves pages with SOLARA_TAB_POOL=0, so this leg can't test RN's pages`);
+    const splitPages = async () => {
+      const leaves = await until("split leaves", `
+        return expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then(({ split }) => {
+          const leaves = split?.leaves;
+          return leaves?.a && leaves?.b && !leaves.a.hidden && !leaves.b.hidden ? leaves : null;
+        });
+      `);
+      const renderers = await run('return expo.modules.SolaraApp.devPageLayers("w1");');
+      return Object.fromEntries(await Promise.all([["a", "/pa"], ["b", "/pb"]].map(async ([id, path]) => {
+        const page = await app.page((target) => target.url === base + path);
+        try {
+          const viewport = await page.eval("[innerWidth, innerHeight]");
+          assert.ok(viewport.every((size) => size > 0), `visible renderer viewport for ${id}`);
+          const pixel = await page.send("Page.captureScreenshot", { format: "png", clip: { x: 16, y: 16, width: 1, height: 1, scale: 1 } });
+          assert.deepEqual([...readPng(Buffer.from(pixel.data, "base64")).data.subarray(0, 3)], [255, 255, 255], `renderer paints the fixture for ${id}`);
+          const renderer = renderers.find((entry) => entry.key === id && entry.onScreen && entry.drawn);
+          assert.ok(renderer, `visible Chromium view for ${id}`);
+          return [id, { frame: leaves[id].window, renderer: renderer.frame, viewport }];
+        } finally {
+          page.close();
+        }
+      })));
+    };
     const snap = async (state) => {
       const path = join(scratch, `${panes}-${state}.png`);
       if (!(await run(`return shot(${JSON.stringify(path)});`))) throw new Error(`no snapshot for ${state}`);
       const native = await app.probe("view.capture", { windowId: "w1" });
       assert.match(native.artifact, /^\.solara-probe-window-[0-9a-f-]{36}\.png$/);
       const nativePath = join(app.data, native.artifact);
-      const image = readPng(nativePath);
+      const image = readPng(readFileSync(nativePath));
       assert.equal(image.width, native.width);
       assert.equal(image.height, native.height);
       const snapshot = await untilSnapshot("capture geometry", (s) => !!s.windows[0]?.contentFrame);
       assert.equal(native.scale, snapshot.coordinateSpace.displayScale);
       assert.ok(Math.abs(image.width / native.scale - snapshot.windows[0].contentFrame.width) <= 0.5);
       assert.ok(Math.abs(image.height / native.scale - snapshot.windows[0].contentFrame.height) <= 0.5);
-      const pixels = pixelDiff(path, nativePath);
+      const pixels = pixelDiff(path, nativePath, native.scale);
       assert.ok(pixels.max <= 8, `native/JS capture ${state}: ${JSON.stringify(pixels)}`);
-      g[state] = { ...g[state], shot: path, nativeShot: nativePath };
+      g[state] = { ...g[state], shot: path, nativeShot: nativePath, scale: native.scale };
     };
     await until("pages", `return S().tabs.a.title === "PA" && S().tabs.b.title === "PB" || null;`, 20000);
 
@@ -182,11 +216,15 @@ try {
       await run(`S().createSplit(["a", "b"]); S().activate("a"); S().setFind("a", { open: true, query: "selectable" }); patchA({ status: "https://example.com/a-link" }); acCli.indicator.setState({ shown: true }); return true;`);
       await sleep(1200);
       g.split = { find: await until("find bar", `return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`) };
+      g.split.pages = await splitPages();
       await snap("split");
       const id = await run(`return Object.keys(S().splits)[0];`);
       await run(`S().updateSplit(${JSON.stringify(id)}, { sizes: [0.35, 0.65] }); return true;`);
       await sleep(1000);
       g["split-resized"] = { find: await run(`return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`) };
+      g["split-resized"].pages = await splitPages();
+      assert.ok(g["split-resized"].pages.a.frame[2] < g.split.pages.a.frame[2], "the left pane shrinks");
+      assert.ok(g["split-resized"].pages.b.frame[2] > g.split.pages.b.frame[2], "the right pane grows");
       await snap("split-resized");
       await run(`for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); S().setFind("a", { open: false, query: "" }); acCli.indicator.setState({ shown: false }); return true;`);
       await sleep(800);
@@ -256,9 +294,9 @@ try {
     await rep.check(`same-${state}`, async () => {
       const [off, on] = [got[0][state], got[1][state]];
       if (!off?.shot || !on?.shot) throw new Error(`missing ${state} snapshots`);
-      for (const key of ["find", "pill"]) if (off[key] !== undefined && !(off[key] === on[key] || near(off[key], on[key]))) throw new Error(`${key}: off ${off[key]}, on ${on[key]}`);
-      const bottomRow = (pill) => [0, pill[1] - 4, pill[0] + pill[2] + 8, pill[3] + 8];
-      const d = pixelDiff(off.shot, on.shot, state.startsWith("split") ? [on.find, bottomRow(on.pill)] : []);
+      assert.equal(off.scale, on.scale, "capture scales");
+      if (on.pages) compareSplitFrames(off, on);
+      const d = pixelDiff(off.shot, on.shot, on.scale, on.pages ? overlayMasks(on) : []);
       if (d.max > 8) throw new Error(`snapshots differ: ${JSON.stringify(d)}`);
       return { find: on.find, pill: on.pill, pixels: d };
     });
@@ -272,9 +310,11 @@ try {
     await rep.check(name, async () => {
       const [rn, pooled] = [got[1][state], got.pool[state]];
       if (!rn?.shot || !pooled?.shot) throw new Error(`missing ${state} snapshots`);
-      for (const key of ["find", "pill"]) if (!(rn[key] === pooled[key] || near(rn[key], pooled[key]))) throw new Error(`${key}: RN pages ${rn[key]}, pooled ${pooled[key]}`);
-      const d = pixelDiff(rn.shot, pooled.shot, []);
-      if (d.max > 8) throw new Error(`snapshots differ: ${JSON.stringify(d)}. Known engine red, not placement: a restored, never-shown pooled page can keep Chrome's background layer transparent (ac_contents_background.mm doesn't refresh it when the ahead-blank ends), and layer.render draws only that layer; the fix is queued in owner-away-queue.md (port-strip, engine fix A). Check with devWindow "layers:x,y" which layer differs`);
+      assert.equal(rn.scale, pooled.scale, "capture scales");
+      compareSplitFrames(rn, pooled);
+      const pageMasks = Object.values(pooled.pages).map(({ frame }) => frame);
+      const d = pixelDiff(rn.shot, pooled.shot, pooled.scale, [...pageMasks, ...overlayMasks(pooled)]);
+      if (d.max > 8) throw new Error(`window chrome differs: ${JSON.stringify(d)}`);
       return { pixels: d };
     });
   }

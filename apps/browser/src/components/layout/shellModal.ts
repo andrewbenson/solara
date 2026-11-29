@@ -9,7 +9,7 @@ const MAIN_ROOT = "mainRoot";
 export function useMainRootModal(windowId: string): boolean {
   const profile = useCreateProfileOpen(windowId);
   const onboarding = useOnboarding((o) => o.windowId === windowId);
-  const fallbackPanel = useWindowReplicaFallback(windowId, (state) => !!state.windowUi[windowId]?.panel.open);
+  const fallbackPanel = useWindowReplicaFallback((state) => !!state.windowUi[windowId]?.panel.open);
   return profile || onboarding || fallbackPanel === true;
 }
 

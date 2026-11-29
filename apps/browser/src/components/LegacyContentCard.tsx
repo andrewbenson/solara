@@ -34,8 +34,8 @@ import { useFormColors } from "./settings/controls";
 import { SplitFallback } from "./layout/SplitFallback";
 import { useWindowShell } from "./layout/ShellBackdrop";
 import { dropPaneStatusStyle, dropPopoversOverCard, publishPaneStatusStyle, publishPopoversOverCard, usePaneRootDrawn } from "./layout/paneFeed";
-import { nativeSplitPanes, useNativeSplitChrome } from "./layout/nativeSplitChrome";
-import { SplitToolbarFeed } from "./layout/NativeSplitToolbars";
+import { nativeSplitPanes } from "./layout/nativeSplitChrome";
+import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { dockMoving, useDockMotion, usePeekEdge } from "./layout/dockMotion";
 import { FrozenPage } from "./layout/frozenPage";
 import { holderOf } from "../store/pinShare";
@@ -62,7 +62,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     split: value.split ?? undefined,
     peekId: value.peekTabId ?? undefined,
   }));
-  const fallback = useWindowReplicaFallback(windowId, (state) => {
+  const fallback = useWindowReplicaFallback((state) => {
     const activeId = activeTabId(state, windowId);
     return { activeId, split: splitOf(state, activeId), peekId: state.peeks[windowId]?.tabId };
   });
@@ -85,7 +85,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const [pooled] = useState(() => pagesPooledIn(windowId));
   const cardTheme = useTheme();
   useNativePanePromptsTheme(true, windowId, cardTheme, useFormColors());
-  useNativeSplitChrome(windowId, true, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
+  useSplitToolbarTheme(windowId, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
   useEffect(() => {
     if (fullscreenTab && peekId && !peekFullscreen) dismissPeek(windowId);
   }, [fullscreenTab, peekId, peekFullscreen, windowId]);
@@ -313,7 +313,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
         <FrozenPage windowId={windowId} tabId={activeId} top={(!addressInSidebar && !small ? layout.toolbarHeight : 0) + (frozenBar?.tabId === activeId ? frozenBar?.height ?? 0 : 0)} />
       )}
       {shell && nativeSplitPanes && split && size.width > 0 &&
-        split.tabIds.map((tabId) => <SplitToolbarFeed key={tabId} tabId={tabId} windowId={windowId} geometry={geometryFor(panes[tabId])} focused={tabId === activeId} />)}
+        split.tabIds.map((tabId) => <SplitToolbarPageFacts key={tabId} tabId={tabId} />)}
       {size.width > 0 && popoversOverCard && origin && activeRect && peekEdge !== undefined && (
         <BesidePeekPopovers
           tabId={popoversOverCard}

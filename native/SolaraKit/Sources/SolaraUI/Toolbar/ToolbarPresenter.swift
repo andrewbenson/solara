@@ -4,7 +4,7 @@ import SolaraOmnibox
 import SolaraStore
 
 public struct ToolbarPresenter {
-  public struct Input: Decodable, Sendable {
+  public struct Input: Decodable, Equatable, Sendable {
     public var windowId: String
     public var tabId: String
     public var bare: Bool
@@ -33,7 +33,7 @@ public struct ToolbarPresenter {
     public var historyHeld: Bool?
     public var card: String?
 
-    public struct Geometry: Decodable, Sendable {
+    public struct Geometry: Decodable, Equatable, Sendable {
       var sidebarButton: Double?
       var back: Double
       var forward: Double
@@ -41,12 +41,50 @@ public struct ToolbarPresenter {
       var urlLeft: Double
     }
 
-    public struct Capture: Decodable, Sendable {
+    public struct Capture: Decodable, Equatable, Sendable {
       var camera: Bool?
       var microphone: Bool?
       var screen: Bool?
     }
 
+  }
+
+  public struct Style: Decodable, Sendable {
+    let palette: ToolbarPaletteState
+    let accent: String
+    let dark: Bool
+    let lightStripes: String?
+    let darkStripes: String?
+    let update: ToolbarUpdateState?
+    let card: String?
+  }
+
+  public struct PageFacts: Decodable, Sendable {
+    let fullscreenTabs: [String]
+    let historyHeld: Bool?
+    let insecure: String?
+    let editing: Bool
+    let editRequest: Int
+    let popups: Int
+    let capture: Input.Capture?
+    let popover: String?
+    let progress: Double?
+    let newTabShown: Bool
+    let backToNewTab: Bool
+    let historyKnown: Bool
+  }
+
+  public static func windowInput(windowId: String, tabId: String, windowToolbar: Bool, toolbarHidden: Bool, style: Style, facts: PageFacts?) -> Input {
+    let bounds = toolbarHidden ? ToolbarGeometry.none : .of(sidebarButton: false)
+    let geometry = Input.Geometry(sidebarButton: nil, back: Double(bounds.back), forward: Double(bounds.forward),
+      reload: Double(bounds.reload), urlLeft: Double(bounds.urlLeft))
+    return Input(windowId: windowId, tabId: tabId, bare: false, windowToolbar: windowToolbar,
+      fullscreenTabs: facts?.fullscreenTabs ?? [], geometry: geometry, palette: style.palette, accent: style.accent,
+      dark: style.dark, lightStripes: style.lightStripes, darkStripes: style.darkStripes, sidebar: nil, extensionLimit: nil,
+      hints: [:], update: style.update, insecure: facts?.insecure, editing: facts?.editing ?? false,
+      editRequest: facts?.editRequest ?? 0, popups: facts?.popups ?? 0, capture: facts?.capture, popover: facts?.popover,
+      progress: facts?.progress, newTabShown: facts?.newTabShown ?? false, backToNewTab: facts?.backToNewTab ?? false,
+      historyKnown: facts?.historyKnown ?? false, historyHeld: facts?.historyHeld, card: style.card)
   }
 
   public struct Translation: Sendable {

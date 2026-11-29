@@ -1,4 +1,4 @@
-import { useWindowLayoutPreferences } from "./windowLayout";
+import type { useWindowLayoutPreferences } from "./windowLayout";
 import { onWindowEvent, setTrafficLightsCenter, Surface, watchLeftEdge, WindowDragRegion } from "@solara/shell";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, View } from "react-native";
@@ -144,20 +144,20 @@ function DragGutters({ top, left, inset, nativeColumn }: { top: Edge; left: Edge
 
 export function DockedLayout({
   fullscreen,
-  topTabs,
+  preferences,
   inset,
   topStrip,
   children,
 }: {
   fullscreen: boolean;
-  topTabs: boolean;
+  preferences: ReturnType<typeof useWindowLayoutPreferences>;
   inset: Inset;
   topStrip?: { strip: ReactNode; peek: ReactNode };
   children: ReactNode;
 }) {
   const windowId = useWindowId();
   const [pooled] = useState(() => pagesPooledIn(windowId));
-  const { sidebarOpen: open, sidebarWidth: savedWidth, addressBar } = useWindowLayoutPreferences();
+  const { sidebarOpen: open, sidebarWidth: savedWidth, addressBar, topTabs } = preferences;
   const width = useSidebarUi((u) => u.dragWidth[windowId]) ?? savedWidth;
   const cardTop = inset.top + (addressBar && !topTabs && !open ? layout.toolbarHeight : 0);
   const arc = addressBar && !topTabs && switchOn("sidebarSlide");

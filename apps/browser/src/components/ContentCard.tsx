@@ -3,11 +3,9 @@ import { useState } from "react";
 import { useTheme } from "../lib/theme";
 import { useWindowId } from "../store/hooks";
 import { useNativeWindowPreferences } from "./layout/windowLayout";
-import { toolbarGeometry } from "./layout/geometry";
 import { useNativePanePromptsTheme } from "./layout/nativePaneOverlays";
 import { useFormColors } from "./settings/controls";
-import { useNativeSplitChrome } from "./layout/nativeSplitChrome";
-import { SplitToolbarFeed } from "./layout/NativeSplitToolbars";
+import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { FrozenPage } from "./layout/frozenPage";
 import { NativePaneFallback, useNativePaneFallbacks } from "./layout/NativePaneFallback";
 import { useContentServices } from "./ContentServices";
@@ -25,16 +23,13 @@ export function ContentCard({ small = false }: { small?: boolean }) {
 
 function NativeContentGuests() {
   const windowId = useWindowId();
-  const panes = useNativeWindowPreferences(windowId, (value) => value && ({
-    activeTabId: value.activeTabId,
-    tabIds: value.paneTabIds,
-  }));
+  const panes = useNativeWindowPreferences(windowId, (value) => value?.paneTabIds);
   const theme = useTheme();
   useContentServices();
   useNativePanePromptsTheme(true, windowId, theme, useFormColors());
-  useNativeSplitChrome(windowId, true, theme);
+  useSplitToolbarTheme(windowId, theme);
   const fallbacks = useNativePaneFallbacks(windowId);
-  const tabIds = panes?.tabIds ?? [];
+  const tabIds = panes ?? [];
   return (
     <>
       {Object.entries(fallbacks).map(([tabId, target]) => (
@@ -42,7 +37,7 @@ function NativeContentGuests() {
           <PaneContent windowId={windowId} tabId={tabId} shown nativeFallback />
         </NativePaneFallback>
       ))}
-      {tabIds.map((tabId) => <SplitToolbarFeed key={tabId} windowId={windowId} tabId={tabId} geometry={toolbarGeometry({ sidebarButton: false })} focused={tabId === panes?.activeTabId} inSplit={tabIds.length > 1} />)}
+      {tabIds.map((tabId) => <SplitToolbarPageFacts key={tabId} tabId={tabId} />)}
       {tabIds.map((tabId) => <FrozenPage key={tabId} windowId={windowId} tabId={tabId} headless />)}
     </>
   );

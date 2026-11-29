@@ -10,7 +10,7 @@ import { OnboardingOverlay } from "./components/onboarding";
 import { CreateProfileHost } from "./components/profiles/CreateProfile";
 import { useFullscreenTab } from "./components/layout/pageState";
 import { TOP_CARD_INSET, TOP_STRIP_HEIGHT, TopStripPeek, TopTabStrip } from "./components/layout/TopTabStrip";
-import { useTabLayout } from "./components/layout/windowLayout";
+import { useWindowLayoutPreferences } from "./components/layout/windowLayout";
 import { WindowProfile } from "./components/layout/WindowProfile";
 import { DockedLayout } from "./components/layout/SidebarDock";
 import { ShellBackdrop, useWindowShell } from "./components/layout/ShellBackdrop";
@@ -23,7 +23,8 @@ const SidePanelSpacer = requireNativeViewManager<{ windowId: string; pointerEven
 export function LegacyWindow() {
   const theme = useTheme();
   const windowId = useWindowId();
-  const topTabs = useTabLayout() === "top";
+  const preferences = useWindowLayoutPreferences();
+  const { topTabs } = preferences;
   const fullscreen = !!useFullscreenTab(windowId);
   const [width, setWidth] = useState(0);
   const shell = useWindowShell();
@@ -34,7 +35,7 @@ export function LegacyWindow() {
       <WindowProfile />
       {<DockedLayout
         fullscreen={fullscreen}
-        topTabs={topTabs}
+        preferences={preferences}
         inset={topTabs ? { top: TOP_STRIP_HEIGHT, right: TOP_CARD_INSET, bottom: TOP_CARD_INSET, left: TOP_CARD_INSET } : { top: layout.cardTop, right: layout.cardInset, bottom: layout.cardInset, left: layout.cardInset }}
         topStrip={
           topTabs

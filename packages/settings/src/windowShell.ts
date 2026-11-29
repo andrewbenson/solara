@@ -53,6 +53,7 @@ export type WindowLayoutPreferences = {
   sidebarOpen: boolean;
   sidebarWidth: number;
   savedSidebarWidth: number;
+  sidebarPosition: "left" | "right";
   addressBar: boolean;
   activeTabId: string | null;
   paneTabIds: string[];

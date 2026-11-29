@@ -11,7 +11,11 @@ import SolaraUI
 @MainActor
 enum NativeWindowShell {
   private static var installed = false
-  private static var storeListener: Int?
+  private static var fallbackStoreListener: Int?
+  private static weak var fallbackStore: Store?
+  private static var latestFallbackRevision = -1
+  private static var fallbackGenerations: [String: UInt64] = [:]
+  private static var fallbackProjections: [String: WindowGuestProjection] = [:]
   private static let lifetimes: ShellLifetimes<ShellHost> = {
     let lifetimes = ShellLifetimes<ShellHost> { host in
       host.stop()
@@ -62,8 +66,10 @@ enum NativeWindowShell {
   }
 
   static func install() {
-    guard enabled, !installed, let make = WindowHost.makeContentView else { return }
+    guard !installed, let make = WindowHost.makeContentView else { return }
     installed = true
+    installFallbackPreferences(make)
+    guard enabled, let makeWithFallback = WindowHost.makeContentView else { return }
     NativeLaunchWork.install()
     let prepare = WindowHost.prepareContent
     WindowHost.prepareContent = { windowId, root, committed in
@@ -82,13 +88,13 @@ enum NativeWindowShell {
       #if SOLARA_PROBES
       NativeWorkCounters.shellStoreSubscriptions = 1
       #endif
-      storeListener = store.subscribe { commit in
+      _ = store.subscribe { commit in
         sink.receive(commit.state, revision: commit.rev)
         NativePaneRoots.storeChanged()
       }
     }
     WindowHost.makeContentView = { windowId in
-      guard isBrowserWindow(windowId) else { return make(windowId) }
+      guard isBrowserWindow(windowId) else { return makeWithFallback(windowId) }
       activeIds.withLock { _ = $0.insert(windowId) }
       nextGeneration += 1
       let ownsNativeLayout = nativeLayout
@@ -97,7 +103,7 @@ enum NativeWindowShell {
       #if DEBUG || SOLARA_PERF_TRACE
       let rootTrace = LayoutTrace.begin("windowRoot", windowId)
       #endif
-      let root = make(windowId)
+      let root = makeWithFallback(windowId)
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(rootTrace)
       let shellTrace = LayoutTrace.begin("windowShell", windowId)
@@ -115,6 +121,94 @@ enum NativeWindowShell {
     }
   }
 
+  private static func installFallbackPreferences(_ make: @escaping (String) -> NSView) {
+    WindowHost.makeContentView = { windowId in
+      if WindowGuestProjection.needsFallbackPreferences(windowKind: windowKind(windowId), shellEnabled: enabled),
+        NativeStoreHandle.ownsWorkspace {
+        nextGeneration += 1
+        fallbackGenerations[windowId] = nextGeneration
+        fallbackProjections[windowId] = nil
+        if let store = NativeStoreHandle.store {
+          store.sequence { updateFallbackPreferences(store.state, revision: store.rev) }
+        }
+      }
+      return make(windowId)
+    }
+    _ = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPrivateWindowClosed"), object: nil, queue: .main) { note in
+      guard let id = note.userInfo?["id"] as? String else { return }
+      MainActor.assumeIsolated { endFallbackPreferences(id) }
+    }
+    _ = NativeStoreHandle.subscribeLifecycle {
+      let store = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store : nil
+      guard fallbackStore !== store else { return }
+      if let fallbackStoreListener { fallbackStore?.unsubscribe(fallbackStoreListener) }
+      fallbackStore = store
+      latestFallbackRevision = -1
+      fallbackStoreListener = store?.subscribe { [weak store] commit in
+        Task { @MainActor [weak store] in
+          guard let store, fallbackStore === store else { return }
+          updateFallbackPreferences(commit.state, revision: commit.rev)
+        }
+      }
+      if let store {
+        store.sequence { updateFallbackPreferences(store.state, revision: store.rev) }
+      } else {
+        for id in Array(fallbackGenerations.keys) { endFallbackPreferences(id) }
+      }
+    }
+    SettingsJS.shared.onConnect {
+      for id in fallbackGenerations.keys { sendPreferences(id) }
+    }
+  }
+
+  private static func updateFallbackPreferences(_ state: BrowserState, revision: Int) {
+    guard revision >= latestFallbackRevision else { return }
+    latestFallbackRevision = revision
+    for (id, generation) in fallbackGenerations {
+      guard let projection = WindowGuestProjection(state: state, windowId: id, nativeRail: false, legacyGuest: true) else {
+        if fallbackProjections[id] != nil { endFallbackPreferences(id) }
+        continue
+      }
+      guard fallbackProjections[id] != projection else { continue }
+      fallbackProjections[id] = projection
+      publishPreferences(projection, windowId: id, generation: generation, revision: revision)
+    }
+  }
+
+  private static func endFallbackPreferences(_ id: String) {
+    guard let generation = fallbackGenerations.removeValue(forKey: id) else { return }
+    fallbackProjections[id] = nil
+    endPreferences(id, generation: generation)
+  }
+
+  static func publishPreferences(_ projection: WindowGuestProjection, windowId: String, generation: UInt64, revision: Int) {
+    let preferences = projection.preferences
+    let values: [String: Any] = ["generation": generation, "revision": revision, "topTabs": preferences.topTabs,
+      "sidebarOpen": preferences.sidebarOpen, "sidebarWidth": preferences.sidebarWidth,
+      "savedSidebarWidth": preferences.savedSidebarWidth, "sidebarPosition": preferences.sidebarPosition,
+      "addressBar": preferences.addressBarInSidebar, "activeTabId": projection.activeTabId as Any? ?? NSNull(),
+      "paneTabIds": projection.paneTabIds, "split": projection.split.map { JSONValue.object($0.json).foundation } ?? NSNull(),
+      "peekTabId": projection.peekTabId as Any? ?? NSNull()]
+    guard let json = NativeTopStrip.json(values) else { return }
+    layoutPreferences.withLock { $0[windowId] = (generation, json) }
+    sendPreferences(windowId)
+  }
+
+  static func sendPreferences(_ windowId: String) {
+    guard SettingsJS.shared.connected, let entry = layoutPreferences.withLock({ $0[windowId] }) else { return }
+    Task { @MainActor in
+      guard layoutPreferences.withLock({ $0[windowId]?.generation }) == entry.generation else { return }
+      _ = await SettingsAdapters.js("window.layoutPreferences", windowId, entry.json)
+    }
+  }
+
+  static func endPreferences(_ windowId: String, generation: UInt64) {
+    layoutPreferences.withLock {
+      if $0[windowId]?.generation == generation { $0[windowId] = nil }
+    }
+    if SettingsJS.shared.connected { SettingsJS.shared.fire("window.layoutPreferencesEnded", windowId, generation) }
+  }
+
   static func windowsChanged(_ state: BrowserState, revision: Int) {
     guard revision >= latestRevision else { return }
     latestRevision = revision
@@ -123,9 +217,11 @@ enum NativeWindowShell {
   }
 
   static func isBrowserWindow(_ windowId: String) -> Bool {
-    if let kind = WindowHost.openingKinds[windowId] { return kind == "browser" }
-    guard let window = NativeStoreHandle.store?.state.windows[windowId] else { return false }
-    return window.kind == nil || window.kind == "browser"
+    windowKind(windowId) == "browser"
+  }
+
+  private static func windowKind(_ windowId: String) -> String? {
+    WindowHost.openingKinds[windowId] ?? NativeStoreHandle.store?.state.windows[windowId].map { $0.kind ?? "browser" }
   }
 
   static func host(_ windowId: String) -> ShellHost? { lifetimes.host(windowId) }
@@ -192,48 +288,26 @@ final class ShellHost {
   private var layoutAnchors: WindowAnchors { layoutController?.anchors ?? legacyLayoutAnchors }
   private let windowGeneration: UInt64
   private var layoutState: BrowserState?
-  private var sentPreferences: WindowLayoutPreferences?
-  private var sentActiveTab: String?
-  private var sentPaneTabs: [String] = []
-  private var sentSplit: JSONValue = .null
-  private var sentPeekTab: String?
-
-  private func preferencesJSON(_ preferences: WindowLayoutPreferences, activeTabId: String?, paneTabIds: [String], split: JSONValue, peekTabId: String?) -> String? {
-    NativeTopStrip.json(["generation": windowGeneration, "revision": layoutRevision, "topTabs": preferences.topTabs,
-      "sidebarOpen": preferences.sidebarOpen, "sidebarWidth": preferences.sidebarWidth,
-      "savedSidebarWidth": preferences.savedSidebarWidth, "addressBar": preferences.addressBarInSidebar,
-      "activeTabId": activeTabId.map { $0 as Any } ?? NSNull(), "paneTabIds": paneTabIds,
-      "split": split.foundation, "peekTabId": peekTabId.map { $0 as Any } ?? NSNull()])
-  }
+  private var guestProjection: WindowGuestProjection?
 
   private func publishPreferences(_ state: BrowserState) {
-    guard let window = state.windows[shell.windowId] else { return }
-    let next = WindowLayoutPreferences(window: window, settings: state.settings,
-      nativeRail: ownsNativeLayout || profilePager != nil, legacyGuest: !ownsNativeLayout)
-    let activeTabId = state.activeTabId(shell.windowId)
-    let paneTabIds = Splits.visiblePaneIds(state, windowId: shell.windowId)
-    let split = Splits.splitOf(state, activeTabId).flatMap { $0.windowId == window.id ? JSONValue.object($0.json) : nil } ?? .null
-    let peekTabId = state.peeks[window.id]?.tabId
-    guard next != sentPreferences || activeTabId != sentActiveTab || paneTabIds != sentPaneTabs || split != sentSplit || peekTabId != sentPeekTab,
-      let json = preferencesJSON(next, activeTabId: activeTabId, paneTabIds: paneTabIds, split: split, peekTabId: peekTabId) else { return }
-    sentPreferences = next
-    sentActiveTab = activeTabId
-    sentPaneTabs = paneTabIds
-    sentSplit = split
-    sentPeekTab = peekTabId
-    NativeWindowShell.layoutPreferences.withLock { $0[shell.windowId] = (windowGeneration, json) }
-    sendPreferences()
+    guard let next = WindowGuestProjection(state: state, windowId: shell.windowId,
+      nativeRail: ownsNativeLayout || profilePager != nil, legacyGuest: !ownsNativeLayout),
+      guestProjection != next else { return }
+    guestProjection = next
+    NativeWindowShell.publishPreferences(next, windowId: shell.windowId, generation: windowGeneration, revision: layoutRevision)
   }
 
   func sendPreferences() {
-    guard SettingsJS.shared.connected else { return }
-    Task { @MainActor [weak self] in
-      guard let self, !self.layoutStopped,
-        let entry = NativeWindowShell.layoutPreferences.withLock({ $0[self.shell.windowId] }),
-        entry.generation == self.windowGeneration else { return }
-      _ = await SettingsAdapters.js("window.layoutPreferences", self.shell.windowId, entry.json)
-    }
+    NativeWindowShell.sendPreferences(shell.windowId)
   }
+
+  func projectSplitToolbars() {
+    guard !layoutStopped, let guestProjection else { return }
+    NativeSplitChrome.projectToolbars(windowId: shell.windowId, projection: guestProjection,
+      windowToolbar: ownsNativeLayout, toolbarHidden: !ownsNativeLayout && shell.input.addressBarInSidebar)
+  }
+
   private var layoutRevision = -1
   private var layoutGeneration: UInt64 = 0
   private var lastLayoutInput: WindowLayoutInput?
@@ -387,10 +461,8 @@ final class ShellHost {
     layoutStopped = true
     let windowId = shell.windowId
     let generation = windowGeneration
-    NativeWindowShell.layoutPreferences.withLock {
-      if $0[windowId]?.generation == generation { $0[windowId] = nil }
-    }
-    if SettingsJS.shared.connected { SettingsJS.shared.fire("window.layoutPreferencesEnded", windowId, generation) }
+    NativeWindowShell.endPreferences(windowId, generation: generation)
+    NativeSplitChrome.endToolbars(windowId)
     MeetingAlertHost.windowEnded(windowId, in: shell.overlay)
     NativeTabPickers.windowEnded(shell.windowId, in: shell.overlay)
     NativeSidebarHoverCard.windowEnded(shell.windowId)
@@ -599,7 +671,8 @@ extension ShellHost {
     let updateHeight: CGFloat = update == nil ? 0 : shell.railFraction > 0 ? SidebarUpdatePillMetrics.railBand : SidebarUpdatePillMetrics.band
     guard let base = WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
-      sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout) else { return nil }
+      sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
+      addressBarInSidebar: ownsNativeLayout ? nil : shell.input.addressBarInSidebar) else { return nil }
     var ids = base.split?.tabIds ?? base.selectedTabId.map { [$0] } ?? []
     if let peek = state.peeks[shell.windowId]?.tabId { ids.append(peek) }
     if let held = commandHold {
@@ -621,7 +694,8 @@ extension ShellHost {
     }
     return WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
-      sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout, pageFacts: facts, windowFullscreen: spacesFullscreen, windowTransitioning: spacesTransitioning,
+      sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
+      addressBarInSidebar: ownsNativeLayout ? nil : shell.input.addressBarInSidebar, pageFacts: facts, windowFullscreen: spacesFullscreen, windowTransitioning: spacesTransitioning,
       toolbarHolds: AutoHideHost.holds(windowId: shell.windowId, tabIds: ids).union(commandHold.map { [$0] } ?? []))
   }
 
@@ -666,6 +740,7 @@ extension ShellHost {
     #endif
     guard let input = madeInput else { return }
     if !ownsNativeLayout { NativeSplitChrome.applyLegacyPresentation(input) }
+    projectSplitToolbars()
     if input.presentation.chromeNavigationRow {
       SidebarAddressBridge.install()
       let navigation = SidebarAddressBars.shared.navigationView(shell.windowId)
@@ -711,6 +786,7 @@ extension ShellHost {
     }
     if let lastLayoutInput, lastLayoutInput.hasSameLayout(as: input), children == lastChildAnchors {
       _ = layoutAnchors.restamp(input)
+      if toolbarBecameReady, layoutReader != nil { sendLayoutAnchors(toolbarReady: toolbarReady) }
       return
     }
     layoutGeneration += 1
@@ -1351,7 +1427,7 @@ public class WindowShellModule: Module {
     #endif
 
     Function("layoutAnchorsAvailable") { (windowId: String) -> Bool in
-      NativeWindowShell.active(windowId) && NativeStoreHandle.ownedWorkspaceAtLaunch
+      NativeWindowShell.active(windowId) && TabPoolHost.available
     }
 
     AsyncFunction("observeLayoutAnchors") { (windowId: String, enabled: Bool, generation: Int?, reader: String) -> String in

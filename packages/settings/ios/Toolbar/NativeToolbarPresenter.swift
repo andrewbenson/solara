@@ -44,12 +44,17 @@ final class NativeToolbarPresenter {
       end()
       return
     }
+    rawInput = json
+    update(next)
+  }
+
+  func update(_ next: ToolbarPresenter.Input) {
+    guard input != next else { return }
     if input?.windowId != next.windowId || input?.tabId != next.tabId {
       releaseExtensionHost()
       resetTarget()
       invalidated = false
     }
-    rawInput = json
     input = next
     if lifecycle == nil {
       lifecycle = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.reconcileStore() }

@@ -26,16 +26,44 @@ public struct WindowLayoutPreferences: Equatable, Sendable {
   public let sidebarWidth: Double
   public let savedSidebarWidth: Double
   public let sidebarRail: Bool
+  public let sidebarPosition: String
   public let addressBarInSidebar: Bool
 
   public init(window: BrowserWindow, settings: Settings, nativeRail: Bool = true, legacyGuest: Bool = false) {
     topTabs = (window.tabLayout ?? settings.string("tabLayout")) == "top"
     sidebarOpen = window.sidebarOpen
+    sidebarPosition = window.effectiveSidebarPosition(settings)
     savedSidebarWidth = window.effectiveSidebarWidth(settings)
     let iconsOnly = nativeRail && window.effectiveSidebarIconsOnly(settings)
     sidebarRail = !topTabs && nativeRail && (iconsOnly || SidebarRail.contains(width: savedSidebarWidth))
     sidebarWidth = legacyGuest ? (iconsOnly ? 84 : savedSidebarWidth) : (sidebarRail ? SidebarRail.width : savedSidebarWidth)
     addressBarInSidebar = !topTabs && (!sidebarRail || !sidebarOpen) && settings.string("addressBar") == "sidebar"
+  }
+}
+
+public struct WindowGuestProjection: Equatable, Sendable {
+  public let preferences: WindowLayoutPreferences
+  public let activeTabId: String?
+  public let paneTabIds: [String]
+  public let split: SplitView?
+  public let peekTabId: String?
+
+  public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool) {
+    guard let window = state.windows[windowId] else { return nil }
+    preferences = WindowLayoutPreferences(window: window, settings: state.settings, nativeRail: nativeRail, legacyGuest: legacyGuest)
+    let selected = state.activeTabId(windowId)
+    activeTabId = selected
+    split = Splits.splitOf(state, selected).flatMap { $0.windowId == windowId ? $0 : nil }
+    paneTabIds = Splits.visiblePaneIds(state, windowId: windowId)
+    peekTabId = state.peeks[windowId].flatMap { state.tabs[$0.tabId]?.windowId == windowId ? $0.tabId : nil }
+  }
+
+  public func toolbarTabIds(windowToolbar: Bool) -> [String] {
+    split != nil || windowToolbar ? paneTabIds : []
+  }
+
+  public static func needsFallbackPreferences(windowKind: String?, shellEnabled: Bool) -> Bool {
+    windowKind == "small" || (windowKind == "browser" && !shellEnabled)
   }
 }
 
@@ -73,11 +101,12 @@ public struct WindowLayoutInput: Equatable, Sendable {
   public init?(
     state: BrowserState, windowId: String, windowGeneration: UInt64 = 1, storeRevision: Int = 0,
     bounds: CGRect, backingScale: CGFloat = 1, presentation: DockedLayoutInput? = nil,
-    sidebarUpdateHeight: CGFloat = 0, stripProfileWidth: CGFloat? = nil, sidebarPositionAllowed: Bool = true,
+    sidebarUpdateHeight: CGFloat = 0, stripProfileWidth: CGFloat? = nil, sidebarPositionAllowed: Bool = true, addressBarInSidebar: Bool? = nil,
     pageFacts: [String: WindowLayoutPageFacts] = [:], windowFullscreen: Bool? = nil, windowTransitioning: Bool = false,
     toolbarHolds: Set<String> = []
   ) {
-    guard let window = state.windows[windowId] else { return nil }
+    guard let window = state.windows[windowId],
+      let guest = WindowGuestProjection(state: state, windowId: windowId, nativeRail: true, legacyGuest: false) else { return nil }
     self.windowId = windowId
     self.windowGeneration = windowGeneration
     self.storeRevision = storeRevision
@@ -87,10 +116,10 @@ public struct WindowLayoutInput: Equatable, Sendable {
     profileTitle = window.incognito ? "Incognito" : state.profiles[window.profileId]?.name ?? BrowserState.defaultProfile.name
     profileNameWidth = max(0, stripProfileWidth ?? StripControlsLayout.nameWidth(profileTitle))
     profileCount = state.profileOrder.count
-    selectedTabId = state.activeTabId(windowId)
-    split = selectedTabId.flatMap { selected in state.splits.values.first { $0.windowId == windowId && $0.tabIds.contains(selected) } }
-    peekTabId = state.peeks[windowId].flatMap { peek in state.tabs[peek.tabId]?.windowId == windowId ? peek.tabId : nil }
-    let ordered = (peekTabId.map { [$0] } ?? []) + (split?.tabIds ?? selectedTabId.map { [$0] } ?? [])
+    selectedTabId = guest.activeTabId
+    split = guest.split
+    peekTabId = guest.peekTabId
+    let ordered = (peekTabId.map { [$0] } ?? []) + guest.paneTabIds
     let visible = Set(ordered.filter { state.tabs[$0]?.windowId == windowId })
     self.pageFacts = pageFacts.filter { visible.contains($0.key) }
     fullscreenTabId = ordered.first { visible.contains($0) && pageFacts[$0]?.fullscreen == true }
@@ -100,10 +129,10 @@ public struct WindowLayoutInput: Equatable, Sendable {
     showSidebarButton = state.settings["showSidebarButton"]?.bool ?? true
     hideToolbarWhileScrolling = state.settings.bool("hideToolbarWhileScrolling")
     let bookmarksBar = state.settings.string("bookmarksBar") ?? "newTab"
-    let preferences = WindowLayoutPreferences(window: window, settings: state.settings)
+    let preferences = guest.preferences
     let topTabs = preferences.topTabs
     let rail = preferences.sidebarRail
-    let address = preferences.addressBarInSidebar
+    let address = addressBarInSidebar ?? preferences.addressBarInSidebar
     let fullscreen = fullscreenTabId != nil
     var modes: [String: ToolbarAutoHideMode] = [:]
     var tops: [String: CGFloat] = [:]
@@ -127,7 +156,7 @@ public struct WindowLayoutInput: Equatable, Sendable {
       size: self.bounds.size, dock: window.sidebarOpen ? 1 : 0,
       sidebarWidth: CGFloat(preferences.sidebarWidth),
       topTabs: topTabs, fullscreen: fullscreen, addressBarInSidebar: address,
-      sidebarSide: !topTabs && sidebarPositionAllowed ? SidebarSide(position: window.effectiveSidebarPosition(state.settings)) : .left,
+      sidebarSide: !topTabs && sidebarPositionAllowed ? SidebarSide(position: preferences.sidebarPosition) : .left,
       windowFullscreen: self.windowFullscreen)
     var sample = presentation ?? layout
     sample.size = self.bounds.size

@@ -1,6 +1,6 @@
 import { startUrlEdit, useUrlEdit } from "../site/developerMode";
-import { publishSettingsTopic, windowPagesPoolActive, type ToolbarClick } from "@solara/settings";
-import { useEffect, type RefObject } from "react";
+import { publishSettingsTopic, windowPagesPoolActive } from "@solara/settings";
+import { useEffect } from "react";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import type { Theme } from "../../lib/theme";
 import { hideToast, useToasts } from "./splitActions";
@@ -21,18 +21,20 @@ function publishThemes() {
   });
 }
 
+type ToolbarStyle = { palette: object; accent: string; dark: boolean; card: string; lightStripes: string | null; darkStripes: string | null; update: object | null };
+
 type FallbackPresentation = { fullscreenTab: string | null; covered: boolean; toolbar: boolean; small: boolean };
 
-export function useNativeSplitChrome(windowId: string, shell: boolean, theme: Theme, fallback?: FallbackPresentation) {
+export function useNativeSplitChrome(windowId: string, shell: boolean, theme: Theme, fallback?: FallbackPresentation, style?: ToolbarStyle) {
   const { fullscreenTab, covered, toolbar, small } = fallback ?? {};
   const { dark, accent, textPrimary, textSecondary, textTertiary, icon, toolbarHover, toolbarPressed, urlPill, rowHover, rowSelected, placeholder, selection, ntpBarBorder, card } = theme;
   useEffect(() => {
     if (!shell) return;
     startToasts();
     const tokens = { accent, textPrimary, textSecondary, textTertiary, icon, toolbarHover, toolbarPressed, urlPill, rowHover, rowSelected, placeholder, selection, ntpBarBorder, card };
-    themes[windowId] = { theme: { dark, ...tokens }, fullscreenTab, covered, toolbar, small };
+    themes[windowId] = { theme: { dark, ...tokens }, fullscreenTab, covered, toolbar, small, style };
     publishThemes();
-  }, [shell, windowId, dark, accent, textPrimary, textSecondary, textTertiary, icon, toolbarHover, toolbarPressed, urlPill, rowHover, rowSelected, placeholder, selection, ntpBarBorder, card, fullscreenTab, covered, toolbar, small]);
+  }, [shell, windowId, dark, accent, textPrimary, textSecondary, textTertiary, icon, toolbarHover, toolbarPressed, urlPill, rowHover, rowSelected, placeholder, selection, ntpBarBorder, card, fullscreenTab, covered, toolbar, small, style]);
   useEffect(
     () => () => {
       if (!shell) return;
@@ -71,37 +73,27 @@ function startToasts() {
   publishNotices(useToasts.getState().notices);
 }
 
-export type SplitToolbarHandlers = { onClick: (c: ToolbarClick) => Promise<unknown> | unknown; onAnchors: (anchors: Record<string, [number, number, number, number]>) => void };
+const pageFacts = new Map<string, { json: string; owner: object }>();
+let pageFactsQueued = false;
 
-const toolbars: Record<string, Record<string, string>> = {};
-const toolbarHandlers = new Map<string, RefObject<SplitToolbarHandlers>>();
-let toolbarsQueued = false;
-
-function publishToolbars() {
-  if (toolbarsQueued) return;
-  toolbarsQueued = true;
+function publishPageFacts() {
+  if (pageFactsQueued) return;
+  pageFactsQueued = true;
   queueMicrotask(() => {
-    toolbarsQueued = false;
-    publishSettingsTopic("split.toolbar", { v: VERSION, windows: toolbars });
+    pageFactsQueued = false;
+    publishSettingsTopic("split.toolbarPageFacts", Object.fromEntries([...pageFacts].map(([tabId, { json }]) => [tabId, json])));
   });
 }
 
-export function feedSplitToolbar(windowId: string, tabId: string, json: string | null, handlers: RefObject<SplitToolbarHandlers>) {
-  toolbarHandlers.set(`${windowId}:${tabId}`, handlers);
-  const panes = (toolbars[windowId] ??= {});
-  if (json === null) delete panes[tabId];
-  else panes[tabId] = json;
-  publishToolbars();
+export function feedSplitToolbarPage(tabId: string, json: string, owner: object) {
+  pageFacts.set(tabId, { json, owner });
+  publishPageFacts();
 }
 
-export function dropSplitToolbar(windowId: string, tabId: string, handlers: RefObject<SplitToolbarHandlers>) {
-  if (toolbarHandlers.get(`${windowId}:${tabId}`) !== handlers) return;
-  toolbarHandlers.delete(`${windowId}:${tabId}`);
-  const panes = toolbars[windowId];
-  if (!panes) return;
-  delete panes[tabId];
-  if (Object.keys(panes).length === 0) delete toolbars[windowId];
-  publishToolbars();
+export function dropSplitToolbarPage(tabId: string, owner: object) {
+  if (pageFacts.get(tabId)?.owner !== owner) return;
+  pageFacts.delete(tabId);
+  publishPageFacts();
 }
 
 addNativeSettingsHandlers({
@@ -110,12 +102,6 @@ addNativeSettingsHandlers({
   "toolbar.endEdit": (tabId: string, request: number) => {
     const edit = useUrlEdit.getState();
     if (edit.tabId === tabId && edit.request === request) useUrlEdit.setState({ tabId: null });
-  },
-  "split.toolbarClick": (windowId: string, tabId: string, click: ToolbarClick) => {
-    void toolbarHandlers.get(`${windowId}:${tabId}`)?.current?.onClick(click);
-  },
-  "split.toolbarAnchors": (windowId: string, tabId: string, anchors: Record<string, [number, number, number, number]>) => {
-    toolbarHandlers.get(`${windowId}:${tabId}`)?.current?.onAnchors(anchors);
   },
   "split.toast": (windowId: string, id: number, event: string) => {
     if (event === "action") actions.get(`${windowId}:${id}`)?.();

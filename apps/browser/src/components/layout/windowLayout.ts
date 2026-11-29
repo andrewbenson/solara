@@ -1,5 +1,5 @@
 import { dropNativeMeasuredWidth, setNativeMeasuredWidths } from "./measuredWidths";
-import { WindowLayoutAnchorFeed, windowLayoutPreferences, windowShellActive, type WindowLayoutAnchors, type WindowLayoutPreferences } from "@solara/settings";
+import { WindowLayoutAnchorFeed, windowLayoutPreferences, type WindowLayoutAnchors, type WindowLayoutPreferences } from "@solara/settings";
 import { nativeSidebarShell } from "../sidebar/sidebarShell";
 import { useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -12,27 +12,24 @@ import { useWindowId } from "../../store/hooks";
 import { nativeOwnsWorkspace } from "../../store/nativeStore";
 import { sidebarUsesIconRail, sidebarWidthOf } from "../../store/sidebarRail";
 
-const useNativePreferences = create<Record<string, WindowLayoutPreferences>>()(() => ({}));
+type PreferenceReceipt = WindowLayoutPreferences | { generation: number; ended: true };
+const useNativePreferences = create<Record<string, PreferenceReceipt>>()(() => ({}));
 
 export function applyWindowLayoutPreferences(windowId: string, json: string) {
   const next = JSON.parse(json) as WindowLayoutPreferences;
   const previous = useNativePreferences.getState()[windowId];
-  if (!previous || next.generation > previous.generation || next.generation === previous.generation && next.revision > previous.revision) {
-    if (previous?.generation === next.generation && previous.paneTabIds.length === next.paneTabIds.length
+  if (!previous || next.generation > previous.generation || next.generation === previous.generation && !("ended" in previous) && next.revision > previous.revision) {
+    if (previous && !("ended" in previous) && previous.generation === next.generation && previous.paneTabIds.length === next.paneTabIds.length
       && previous.paneTabIds.every((id, index) => id === next.paneTabIds[index])) next.paneTabIds = previous.paneTabIds;
-    if (previous?.generation === next.generation && previous.split && next.split
+    if (previous && !("ended" in previous) && previous.generation === next.generation && previous.split && next.split
       && JSON.stringify(previous.split) === JSON.stringify(next.split)) next.split = previous.split;
     useNativePreferences.setState({ [windowId]: next });
   }
 }
 
 export function endWindowLayoutPreferences(windowId: string, generation: number) {
-  if (useNativePreferences.getState()[windowId]?.generation !== generation) return;
-  useNativePreferences.setState((state) => {
-    const next = { ...state };
-    delete next[windowId];
-    return next;
-  }, true);
+  const previous = useNativePreferences.getState()[windowId];
+  if (!previous || previous.generation <= generation) useNativePreferences.setState({ [windowId]: { generation, ended: true } });
 }
 
 export function useTabLayout(): "sidebar" | "top" {
@@ -50,7 +47,7 @@ export function useWindowLayoutPreferences() {
     savedSidebarWidth: value.savedSidebarWidth,
     addressBar: value.addressBar && (value.sidebarOpen || switchOn("sidebarSlide")),
   }));
-  const fallback = useWindowReplicaFallback(windowId, (s) => ({
+  const fallback = useWindowReplicaFallback((s) => ({
     topTabs: (s.windows[windowId]?.tabLayout ?? s.settings.tabLayout) === "top",
     sidebarOpen: s.windows[windowId]?.sidebarOpen ?? true,
     sidebarWidth: sidebarWidthOf(s.windows[windowId], s.settings, nativeSidebarShell(windowId)),
@@ -60,9 +57,8 @@ export function useWindowLayoutPreferences() {
   return native ?? fallback ?? { topTabs: false, sidebarOpen: true, sidebarWidth: layout.sidebarWidth, savedSidebarWidth: layout.sidebarWidth, addressBar: false };
 }
 
-export function useWindowReplicaFallback<T>(windowId: string, select: (state: BrowserState) => T): T | null {
-  const [hasShell] = useState(() => windowShellActive(windowId));
-  const readsReplica = !hasShell || !nativeOwnsWorkspace();
+export function useWindowReplicaFallback<T>(select: (state: BrowserState) => T): T | null {
+  const readsReplica = !nativeOwnsWorkspace();
   const selectFallback = useShallow(select);
   return useSyncExternalStore(
     readsReplica ? useBrowser.subscribe : noWindowPreferenceSubscription,
@@ -74,9 +70,9 @@ export function useNativeWindowPreferences<T>(windowId: string, select: (value: 
   const [initial] = useState(() => windowLayoutPreferences(windowId));
   return useNativePreferences(useShallow((state) => {
     const latest = state[windowId];
-    const current = latest && (!initial || latest.generation > initial.generation
-      || latest.generation === initial.generation && latest.revision >= initial.revision) ? latest : initial;
-    return select(current);
+    if (!latest || initial && initial.generation > latest.generation) return select(initial);
+    if ("ended" in latest) return select(null);
+    return select(initial && initial.generation === latest.generation && initial.revision > latest.revision ? initial : latest);
   }));
 }
 

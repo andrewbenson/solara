@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { NativeToolbarView, onPopupCountsChanged, popupCounts, type ToolbarClick } from "@solara/settings";
 import { WindowDragRegion } from "@solara/shell";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { findNodeHandle, Image, StyleSheet, View } from "react-native";
 import { layout, useTheme } from "../lib/theme";
@@ -54,11 +54,9 @@ export function NativeToolbar(props: NativeToolbarProps) {
   );
 }
 
-export function useNativeToolbarModel({ tabId, geometry, windowId, focused, bare, windowToolbar, sidebar }: NativeToolbarProps, focusHandle: () => number | null) {
-  const theme = useTheme();
+export function useToolbarPageFacts(tabId: string) {
   const fullscreenTabs = usePages(useShallow((s) => Object.keys(s.pages).filter((id) => s.pages[id]?.fullscreen)));
   const historyHeld = useHistoryMenu((s) => s.menu?.tabId === tabId);
-  const pending = usePendingUpdate();
   const insecure = usePage(tabId, insecureLevel);
   const editing = useUrlEdit((u) => u.tabId === tabId);
   const editRequest = useUrlEdit((u) => u.tabId === tabId ? u.request : 0);
@@ -70,38 +68,52 @@ export function useNativeToolbarModel({ tabId, geometry, windowId, focused, bare
   const historyKnown = usePage(tabId, (p) => p.historyKnown);
   const popover = usePages((p) => p.popover[tabId] ?? null);
   const progress = usePageProgress(tabId);
-  const json = JSON.stringify({
-    windowId, tabId, geometry, bare: !!bare, windowToolbar: !!windowToolbar, fullscreenTabs, historyHeld, card: theme.card,
-    palette: toolbarPalette(theme, null), accent: theme.accent, dark: !!theme.dark,
+  return { fullscreenTabs, historyHeld, insecure, editing, editRequest, popups, capture, popover, progress, newTabShown, backToNewTab, historyKnown };
+}
+
+export function useToolbarUpdate() {
+  const pending = usePendingUpdate();
+  return useMemo(() => pending ? { text: UPDATE_PILL_TEXT, short: UPDATE_PILL_SHORT_TEXT, tooltip: updatePillTooltip(pending) } : null, [pending]);
+}
+
+export function toolbarStyle(theme: ReturnType<typeof useTheme>) {
+  return {
+    card: theme.card, palette: toolbarPalette(theme, null), accent: theme.accent, dark: !!theme.dark,
     lightStripes: Image.resolveAssetSource(LIGHT_STRIPES)?.uri ?? null,
     darkStripes: Image.resolveAssetSource(DARK_STRIPES)?.uri ?? null,
-    sidebar: sidebar?.look, extensionLimit: sidebar?.extensionLimit,
-    hints: {}, insecure, editing, editRequest, popups, capture, popover, progress,
-    newTabShown, backToNewTab, historyKnown,
-    update: pending ? { text: UPDATE_PILL_TEXT, short: UPDATE_PILL_SHORT_TEXT, tooltip: updatePillTooltip(pending) } : null,
-  });
-
-  const onClick = async (c: ToolbarClick) => {
-    if (c.tabId !== undefined && c.tabId !== tabId) return;
-    if (c.id === "urlEdit") {
-      if (c.kind === "focus") return claimFocusTag(windowId, urlEditFocus(tabId), focusHandle);
-      endUrlEdit(tabId);
-      if (c.kind !== "blur") void webviews.get(tabId)?.focus();
-      return;
-    }
-    if (c.id === "back" || c.id === "forward") {
-      const direction = c.id === "back" ? -1 : 1;
-      if (c.kind === "menu") {
-        const open = useHistoryMenu.getState().menu;
-        if (open?.tabId === tabId && open.direction === direction) return closeHistoryMenu();
-        return void openHistoryMenu(tabId, direction);
-      }
-      closeHistoryMenu();
-      if (!c.meta && c.kind !== "middle" && !c.shift) return direction < 0 ? goBack(tabId) : goForward(tabId);
-      return;
-    }
   };
+}
 
+export async function toolbarFallbackClick(windowId: string, tabId: string, c: ToolbarClick, focusHandle: () => number | null) {
+  if (c.tabId !== undefined && c.tabId !== tabId) return;
+  if (c.id === "urlEdit") {
+    if (c.kind === "focus") return claimFocusTag(windowId, urlEditFocus(tabId), focusHandle);
+    endUrlEdit(tabId);
+    if (c.kind !== "blur") void webviews.get(tabId)?.focus();
+    return;
+  }
+  if (c.id === "back" || c.id === "forward") {
+    const direction = c.id === "back" ? -1 : 1;
+    if (c.kind === "menu") {
+      const open = useHistoryMenu.getState().menu;
+      if (open?.tabId === tabId && open.direction === direction) return closeHistoryMenu();
+      return void openHistoryMenu(tabId, direction);
+    }
+    closeHistoryMenu();
+    if (!c.meta && c.kind !== "middle" && !c.shift) return direction < 0 ? goBack(tabId) : goForward(tabId);
+    return;
+  }
+}
+
+export function useNativeToolbarModel({ tabId, geometry, windowId, focused, bare, windowToolbar, sidebar }: NativeToolbarProps, focusHandle: () => number | null) {
+  const theme = useTheme();
+  const facts = useToolbarPageFacts(tabId);
+  const update = useToolbarUpdate();
+  const json = JSON.stringify({
+    windowId, tabId, geometry, bare: !!bare, windowToolbar: !!windowToolbar,
+    ...toolbarStyle(theme), ...facts, sidebar: sidebar?.look, extensionLimit: sidebar?.extensionLimit, hints: {}, update,
+  });
+  const onClick = (click: ToolbarClick) => toolbarFallbackClick(windowId, tabId, click, focusHandle);
   const onAnchors = ({ toolbarExtensionsWidth }: Record<string, [number, number, number, number]>) => {
     if (toolbarExtensionsWidth && !sidebar && focused) setToolbarExtensionsWidth(windowId, toolbarExtensionsWidth[2]);
   };

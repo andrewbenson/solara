@@ -44,7 +44,7 @@ export function SidebarAddressBarState({ width }: { width: number }) {
 function usePublishedSidebarAddressBar(width: number): string {
   const windowId = useWindowId();
   const selected = useNativeWindowPreferences(windowId, (value) => value?.activeTabId);
-  const fallback = useWindowReplicaFallback(windowId, (state) => activeTabId(state, windowId));
+  const fallback = useWindowReplicaFallback((state) => activeTabId(state, windowId));
   const tabId = selected ?? fallback ?? "";
   const inSidebar = useAddressBarInSidebar();
   const theme = useTheme();

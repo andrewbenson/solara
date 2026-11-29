@@ -11,7 +11,7 @@ enum NativeSplitChrome {
   static let themeTopic = "split.theme"
   static let toastTopic = "split.toast"
   static let noticeTopic = "split.notice"
-  static let toolbarTopic = "split.toolbar"
+  static let toolbarFactsTopic = "split.toolbarPageFacts"
   nonisolated static var panesEnabled: Bool { NativeWindowShell.enabled && LaunchSwitches.shared.isOn(.nativePagesPool) }
 
   private static var started = false
@@ -23,6 +23,9 @@ enum NativeSplitChrome {
   private static var dropZones: [String: SplitDropZone] = [:]
   private static var shownToasts: [String: Int] = [:]
   private static var jsToasts: [String: SplitToastSpec] = [:]
+  private static var toolbarStyles: [String: ToolbarPresenter.Style] = [:]
+  private static var toolbarPageFacts: [String: ToolbarPresenter.PageFacts] = [:]
+  private static var lastToolbarPageFacts: [String: String] = [:]
   private static var toolbars: [String: [String: ToolbarState]] = [:]
   private static var toolbarPresenters: [String: [String: NativeToolbarPresenter]] = [:]
   private static let favicons: SidebarFavicons = {
@@ -69,13 +72,14 @@ enum NativeSplitChrome {
     _ = SettingsJS.shared.observe(toastTopic) { value in applyToast(value) }
     _ = SettingsJS.shared.observe(noticeTopic) { value in applyNotice(value) }
 
-    if panesEnabled { _ = SettingsJS.shared.observe(toolbarTopic) { value in applyToolbars(value) } }
+    if panesEnabled { _ = SettingsJS.shared.observe(toolbarFactsTopic) { value in applyToolbarPageFacts(value) } }
     #if DEBUG
     _ = SettingsJS.shared.observe("split.dev") { value in SplitChromeDevRun.start(value, views) }
     #endif
     if !NativeWindowShell.nativeLayout {
       _ = NativeStoreHandle.subscribeLifecycle { bindStore() }
     }
+    applyToolbarPageFacts(SettingsJS.shared.latestValue(toolbarFactsTopic))
     applyTheme(SettingsJS.shared.latestValue(themeTopic))
   }
 
@@ -180,8 +184,12 @@ enum NativeSplitChrome {
     view.onToolbarGeometryChange = { _ in NativeWindowShell.host(windowId)?.layoutGeometryChanged() }
     view.onToolbarAnchors = { tabId, anchors in
       NativeExtensionActionPopup.anchorsChanged(window: ShellDrag.window(windowId), tabId: tabId, anchors: anchors)
-      let payload = anchors.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
-      Task { @MainActor in _ = await SettingsAdapters.js("split.toolbarAnchors", windowId, tabId, payload) }
+      guard !TabPoolHost.available, let width = anchors["toolbarExtensionsWidth"]?.width,
+        NativeStoreHandle.store?.state.activeTabId(windowId) == tabId else { return }
+      Task { @MainActor in
+        guard NativeStoreHandle.store?.state.activeTabId(windowId) == tabId else { return }
+        _ = await SettingsAdapters.js("split.toolbarExtensionWidth", windowId, width)
+      }
     }
     view.onNavigate = { tabId, text in performEmpty("navigate", windowId: windowId, tabId: tabId, argument: text) }
     view.onReplace = { tabId, other in performEmpty("replaceSplitPane", windowId: windowId, tabId: tabId, argument: other) }
@@ -305,8 +313,10 @@ enum NativeSplitChrome {
 
   private static func applyTheme(_ value: Any?) {
     guard let all = windows(value) else { return }
+    toolbarStyles = all.compactMapValues { decode($0["style"], as: ToolbarPresenter.Style.self) }
     for guest in emptyGuests.allObjects { guest.updateTheme() }
     for (windowId, entry) in all {
+      defer { NativeWindowShell.host(windowId)?.projectSplitToolbars() }
       guard let view = view(windowId) else { continue }
       let theme = SplitChromeTheme(entry["theme"] as? [String: Any] ?? [:])
       if let owner = owners[windowId] {
@@ -488,32 +498,57 @@ enum NativeSplitChrome {
     for (id, view) in views where all[id] == nil { view.setNotice(nil) }
   }
 
-  private static func applyToolbars(_ value: Any?) {
-    guard let o = value as? [String: Any], o["v"] as? Int == 1, let all = o["windows"] as? [String: [String: String]] else { return }
-    for (windowId, presenters) in toolbarPresenters {
-      for (tabId, presenter) in presenters where all[windowId]?[tabId] == nil {
-        presenter.end()
-        toolbarPresenters[windowId]?[tabId] = nil
+  private static func decode<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
+    guard let value, JSONSerialization.isValidJSONObject(value),
+      let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+    return try? JSONDecoder().decode(type, from: data)
+  }
+
+  private static func applyToolbarPageFacts(_ value: Any?) {
+    guard let next = value as? [String: String] else { return }
+    let changed = Set(next.keys).union(lastToolbarPageFacts.keys).filter { lastToolbarPageFacts[$0] != next[$0] }
+    lastToolbarPageFacts = next
+    for tabId in changed {
+      toolbarPageFacts[tabId] = next[tabId].flatMap {
+        try? JSONDecoder().decode(ToolbarPresenter.PageFacts.self, from: Data($0.utf8))
       }
-      if toolbarPresenters[windowId]?.isEmpty == true { toolbarPresenters[windowId] = nil }
     }
-    for (windowId, feeds) in all {
-      for (tabId, input) in feeds {
-        if toolbarPresenters[windowId]?[tabId] == nil {
-          toolbarPresenters[windowId, default: [:]][tabId] = NativeToolbarPresenter { state, _ in
-            toolbars[windowId, default: [:]][tabId] = state
-            if toolbars[windowId]?.isEmpty == true { toolbars[windowId] = nil }
-            if let view = panes[windowId] {
-              view.setToolbarStates(toolbars[windowId] ?? [:])
-              if state != nil {
-                AutoHideHost.toolbarReady(windowId: windowId, tabId: tabId, toolbar: view.toolbar(tabId))
-              }
-            }
+    for (id, presenters) in toolbarPresenters where presenters.keys.contains(where: { changed.contains($0) }) {
+      NativeWindowShell.host(id)?.projectSplitToolbars()
+    }
+  }
+
+  static func projectToolbars(windowId: String, projection: WindowGuestProjection, windowToolbar: Bool, toolbarHidden: Bool) {
+    guard panesEnabled, let style = toolbarStyles[windowId] else { return }
+    let tabIds = projection.toolbarTabIds(windowToolbar: windowToolbar)
+    for (tabId, presenter) in toolbarPresenters[windowId] ?? [:] where !tabIds.contains(tabId) {
+      toolbarPresenters[windowId]?[tabId] = nil
+      presenter.end()
+    }
+    if tabIds.isEmpty { toolbarPresenters[windowId] = nil }
+    for tabId in tabIds {
+      let presenter: NativeToolbarPresenter
+      if let existing = toolbarPresenters[windowId]?[tabId] {
+        presenter = existing
+      } else {
+        presenter = NativeToolbarPresenter { state, _ in
+          toolbars[windowId, default: [:]][tabId] = state
+          if toolbars[windowId]?.isEmpty == true { toolbars[windowId] = nil }
+          if let view = panes[windowId] {
+            view.setToolbarStates(toolbars[windowId] ?? [:])
+            if state != nil { AutoHideHost.toolbarReady(windowId: windowId, tabId: tabId, toolbar: view.toolbar(tabId)) }
           }
         }
-        toolbarPresenters[windowId]?[tabId]?.update(input)
+        toolbarPresenters[windowId, default: [:]][tabId] = presenter
       }
+      presenter.update(ToolbarPresenter.windowInput(windowId: windowId, tabId: tabId,
+        windowToolbar: projection.split == nil, toolbarHidden: toolbarHidden, style: style, facts: toolbarPageFacts[tabId]))
     }
+  }
+
+  static func endToolbars(_ windowId: String) {
+    guard let presenters = toolbarPresenters.removeValue(forKey: windowId) else { return }
+    for presenter in presenters.values { presenter.end() }
   }
 
   static func sample(_ windowId: String) -> [String: Any]? {

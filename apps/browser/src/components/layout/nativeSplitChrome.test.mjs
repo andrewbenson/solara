@@ -19,7 +19,7 @@ globalThis.acTestNativeModules = {
   SolaraSettings: { publish: async (topic, json) => published.push([topic, JSON.parse(json)]) },
   SolaraWindowShell: { nativeLayout: (windowId) => windowId === "native" },
 };
-const { useNativeSplitChrome, feedSplitToolbar, dropSplitToolbar } = await import("./nativeSplitChrome.ts");
+const { useNativeSplitChrome, feedSplitToolbarPage, dropSplitToolbarPage } = await import("./nativeSplitChrome.ts");
 
 test("headless native theme updates omit JavaScript presentation policy", async () => {
   published.length = 0;
@@ -35,15 +35,15 @@ test("headless native theme updates omit JavaScript presentation policy", async 
   assert.equal(value.windows.fallback.covered, true);
 });
 
-test("a retired toolbar publisher cannot remove its replacement pane model", async () => {
+test("a retired page cannot clear its replacement toolbar facts", async () => {
   published.length = 0;
-  const old = { current: { onClick() {}, onAnchors() {} } };
-  const fresh = { current: { onClick() {}, onAnchors() {} } };
-  feedSplitToolbar("native", "a", "old", old);
-  feedSplitToolbar("native", "a", "fresh", fresh);
-  dropSplitToolbar("native", "a", old);
+  const old = {};
+  const fresh = {};
+  feedSplitToolbarPage("a", "old", old);
+  feedSplitToolbarPage("a", "fresh", fresh);
+  dropSplitToolbarPage("a", old);
   await Promise.resolve();
-  const value = published.findLast(([topic]) => topic === "split.toolbar")?.[1];
-  assert.equal(value.windows.native?.a, "fresh");
-  dropSplitToolbar("native", "a", fresh);
+  const value = published.findLast(([topic]) => topic === "split.toolbarPageFacts")?.[1];
+  assert.equal(value.a, "fresh");
+  dropSplitToolbarPage("a", fresh);
 });

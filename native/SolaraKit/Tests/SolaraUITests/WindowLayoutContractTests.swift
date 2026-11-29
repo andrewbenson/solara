@@ -1,5 +1,6 @@
 import AppKit
 import SolaraModel
+import SolaraStore
 import Testing
 @testable import SolaraUI
 
@@ -34,6 +35,51 @@ struct WindowLayoutContractTests {
     state.profiles["default"] = BrowserState.defaultProfile
     state.profileOrder = ["default"]
     return state
+  }
+
+  @Test func guestProjectionAdmitsOnlyCurrentWindowAndPreservesSavedPreferences() throws {
+    var state = try projectionState()
+    state.settings["addressBar"] = "sidebar"
+    state.windows["w"]?.sidebarOpen = false
+    state.windows["w"]?.sidebarPosition = "right"
+    state.windows["w"]?.sidebarWidth = 215
+    #expect(WindowGuestProjection(state: state, windowId: "pending", nativeRail: false, legacyGuest: true) == nil)
+    let guest = try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true))
+    #expect(guest.preferences.savedSidebarWidth == 215)
+    #expect(guest.preferences.sidebarPosition == "right")
+    #expect(guest.preferences.addressBarInSidebar)
+    #expect(guest.activeTabId == "a")
+  }
+
+  @Test(arguments: [false, true])
+  func littleSolaraReceivesItsSelectedPaneWithEitherBrowserShellSetting(shellEnabled: Bool) throws {
+    var state = try projectionState()
+    state.windows["w"]?.kind = "small"
+    let kind = try #require(state.windows["w"]?.kind)
+    #expect(WindowGuestProjection.needsFallbackPreferences(windowKind: kind, shellEnabled: shellEnabled))
+    let guest = try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true))
+    #expect(guest.activeTabId == "a")
+    #expect(guest.paneTabIds == ["a"])
+    #expect(WindowGuestProjection.needsFallbackPreferences(windowKind: "browser", shellEnabled: shellEnabled) == !shellEnabled)
+    #expect(!WindowGuestProjection.needsFallbackPreferences(windowKind: nil, shellEnabled: shellEnabled))
+  }
+
+  @Test func restoredSplitUsesSameOrderedToolbarTargetsInBothLayouts() throws {
+    let store = Store(state: try projectionState())
+    try store.dispatch(Command("createSplit", [["a", "b"]]))
+    try store.dispatch(Command("activate", ["b"]))
+    let native = try #require(WindowGuestProjection(state: store.state, windowId: "w", nativeRail: true, legacyGuest: false))
+    let guest = try #require(WindowGuestProjection(state: store.state, windowId: "w", nativeRail: true, legacyGuest: true))
+    #expect(native.activeTabId == "b" && guest.activeTabId == "b")
+    #expect(native.split == guest.split)
+    #expect(native.toolbarTabIds(windowToolbar: true) == ["a", "b"])
+    #expect(guest.toolbarTabIds(windowToolbar: false) == ["a", "b"])
+    #expect(store.state.tabs["a"]?.url == "")
+
+    try store.dispatch(Command("activate", ["c"]))
+    let single = try #require(WindowGuestProjection(state: store.state, windowId: "w", nativeRail: true, legacyGuest: false))
+    #expect(single.toolbarTabIds(windowToolbar: false).isEmpty)
+    #expect(single.toolbarTabIds(windowToolbar: true) == ["c"])
   }
 
   @Test func legacyGuestWidthAndNativeRailAgreeAboutAddressPlacement() throws {

@@ -99,7 +99,7 @@ export function useFullscreenTab(windowId: string): string | undefined {
     if (value.peekTabId && ids.includes(value.peekTabId)) return value.peekTabId;
     return value.paneTabIds.find((id) => ids.includes(id));
   });
-  const fallback = useWindowReplicaFallback(windowId, (state) => {
+  const fallback = useWindowReplicaFallback((state) => {
     if (!fullscreen) return undefined;
     const active = activeTabId(state, windowId);
     const peek = peekTabId(state, windowId);

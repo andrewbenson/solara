@@ -7,7 +7,7 @@ import * as layout from "./windowLayout.ts";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
-function mount(windowId, nativeLayout, available) {
+function mount(windowId, available) {
   const effects = [];
   const cleanups = [];
   const observations = [];
@@ -15,7 +15,6 @@ function mount(windowId, nativeLayout, available) {
   const batch = { windowId, windowGeneration: 1, generation: 1, storeRevision: 1, anchors: { content: [10, 6, 500, 700], url: [200, 6, 300, 41] }, sidebar: false, profileTitle: "Personal", profileNameWidth: 52, stripAvailableWidth: 900 };
   const modules = {
     "@solara/settings": {
-      windowNativeLayout: () => nativeLayout,
       windowLayoutAnchorsAvailable: () => available,
       observeWindowLayoutAnchors: async (...args) => {
         observations.push(args);
@@ -38,32 +37,30 @@ function mount(windowId, nativeLayout, available) {
   return { native, observations, handlers, batch, unmount: () => cleanups.forEach((cleanup) => cleanup()) };
 }
 
-for (const [name, nativeLayout, available] of [["legacy shell", false, true], ["unavailable native anchors", true, false]]) {
-  test(`${name} keeps measured card and URL producers available to the command panel`, async () => {
-    const windowId = `measured-${name}`;
-    const host = mount(windowId, nativeLayout, available);
-    try {
-      await Promise.resolve();
-      assert.equal(host.native, false);
-      assert.deepEqual(host.observations, []);
-      assert.equal(layout.nativeWindowAnchorFeed.active(windowId), false);
-      const card = { left: 20, top: 8, width: 640, height: 480 };
-      const url = { left: 220, top: 8, width: 360 };
-      layout.setCardAnchor(windowId, card);
-      layout.setUrlAnchor(windowId, url);
-      host.handlers["window.layoutAnchors"](windowId, host.batch);
-      assert.deepEqual(layout.useCardAnchors.getState()[windowId], card);
-      assert.deepEqual(layout.useUrlAnchors.getState()[windowId], url);
-    } finally {
-      host.unmount();
-      layout.dropNativeWindowAnchors(windowId);
-    }
-  });
-}
+test("unavailable native anchors leave measured card and URL producers available to the command panel", async () => {
+  const windowId = "measured-without-native";
+  const host = mount(windowId, false);
+  try {
+    await Promise.resolve();
+    assert.equal(host.native, false);
+    assert.deepEqual(host.observations, []);
+    assert.equal(layout.nativeWindowAnchorFeed.active(windowId), false);
+    const card = { left: 20, top: 8, width: 640, height: 480 };
+    const url = { left: 220, top: 8, width: 360 };
+    layout.setCardAnchor(windowId, card);
+    layout.setUrlAnchor(windowId, url);
+    host.handlers["window.layoutAnchors"](windowId, host.batch);
+    assert.deepEqual(layout.useCardAnchors.getState()[windowId], card);
+    assert.deepEqual(layout.useUrlAnchors.getState()[windowId], url);
+  } finally {
+    host.unmount();
+    layout.dropNativeWindowAnchors(windowId);
+  }
+});
 
-test("native layout owns command panel anchors until its reader unmounts", async () => {
+test("a native anchor host owns command panel anchors until its reader unmounts", async () => {
   const windowId = "native-panel-anchors";
-  const host = mount(windowId, true, true);
+  const host = mount(windowId, true);
   try {
     assert.equal(host.native, true);
     assert.equal(layout.nativeWindowAnchorFeed.active(windowId), true);

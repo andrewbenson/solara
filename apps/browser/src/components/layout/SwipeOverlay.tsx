@@ -1,7 +1,7 @@
 import { SwipeArea, swipeHaptic, type SwipeAreaHandle, type SwipeEvent } from "@solara/solaracore";
 import { SolaraHostedView, sendPaneSwipe, windowShellActive, windowNativeLayout, publishSettingsTopic } from "@solara/settings";
 import { memo, useEffect, useRef, useState } from "react";
-import { Image, StyleSheet, View } from "react-native";
+import { Image, StyleSheet } from "react-native";
 import { useTheme } from "../../lib/theme";
 import { useBrowser } from "../../store/browser";
 import { NEW_TAB_MARK } from "../primitives";
@@ -9,7 +9,6 @@ import { HistoryPopover } from "./HistoryPopover";
 import { goBack, goForward, goToHistoryItem, historyItems, openHistoryMenu, useHistoryAvailability, useHistoryMenu, type HistoryItem } from "./history";
 import { NativeLayoutFeed, nativePaneWindows, useNativeLayoutFeed, type NativePanePresentation } from "./nativeLayoutFeed";
 import type { ToolbarGeometry } from "./geometry";
-import type { PageFrame } from "./nativePaneOverlays";
 import {
   CAPSULE_INSET,
   CAPSULE_SIZE,
@@ -56,9 +55,6 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
   const theme = useTheme();
   const newTabMark = Image.resolveAssetSource(NEW_TAB_MARK)?.uri ?? null;
   const [inShell] = useState(() => nativeAllowed && windowShellActive(windowId));
-  const pageView = useRef<View>(null);
-  const pageFrame = useRef<PageFrame | null>(null);
-  const measurePage = () => pageView.current?.measureInWindow((x, y, width, height) => (pageFrame.current = [x, y, width, height]));
   const send = (message: object) => sendPaneSwipe(windowId, tabId, message);
   const history = useHistoryAvailability(tabId);
   const sizeRef = useRef({ width: 0, height: 0 });
@@ -79,7 +75,7 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
   const resetValues = (direction: "back" | "forward") => {
     clearTimeout(g.idle);
     Object.assign(g, { active: true, direction, confirmed: false, width: SIZE, list: null, listY: 0, selected: 0 });
-    if (!inShell || pageFrame.current) send({ op: "show", direction, ...(inShell ? { frame: pageFrame.current } : {}), theme: { dark: !!theme.dark, textPrimary: theme.textPrimary, textSecondary: theme.textSecondary }, profileId: useBrowser.getState().tabs[tabId]?.profileId ?? "", newTabMark });
+    send({ op: "show", direction, theme: { dark: !!theme.dark, textPrimary: theme.textPrimary, textSecondary: theme.textSecondary }, profileId: useBrowser.getState().tabs[tabId]?.profileId ?? "", newTabMark });
   };
 
   const setConfirmed = (confirmed: boolean) => {
@@ -181,7 +177,6 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
         onSwipe={onSwipe}
         onLayout={(e) => void (sizeRef.current = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
       />
-      {inShell && <View ref={pageView} pointerEvents="none" collapsable={false} onLayout={measurePage} style={StyleSheet.absoluteFill} />}
       {!inShell && <SolaraHostedView kind="swipeCapsule" windowId={windowId} state={JSON.stringify({ tabId, newTabMark })} pointerEvents="none" style={StyleSheet.absoluteFill} />}
     </>
   );

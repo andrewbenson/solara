@@ -116,11 +116,12 @@ test("cancelling prevents a late list and discrete swipes preserve the 120ms dis
   assert.deepEqual(plain(h.messages.at(-1)[2]), { op: "dismiss", delay: 0.12 });
 });
 
-test("browser shell uses its native overlay container without a second hosted capsule", () => {
+test("browser shell shows the native capsule without a React layout measurement", () => {
   const h = harness(true);
   const children = h.render().props.children;
-  assert.equal(children.some((child) => child?.props?.kind === "swipeCapsule"), false);
-  assert.ok(children.some((child) => child?.type === "View"));
+  assert.deepEqual(plain(children.filter(Boolean).map((child) => child.type)), ["SwipeArea"]);
+  h.swipe("began");
+  assert.deepEqual(plain(h.messages[0]), ["little", "a", { op: "show", direction: "back", theme: { dark: false, textPrimary: "#111111", textSecondary: "#777777" }, profileId: "work", newTabMark: "fixture://mark" }]);
 });
 
 test("an unmounted gesture cannot deliver a delayed destination list to its replacement", async () => {

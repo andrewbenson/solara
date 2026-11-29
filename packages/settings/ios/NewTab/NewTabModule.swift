@@ -10,46 +10,6 @@ public class NewTabModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraNewTab")
 
-    Events("onSourceStatus")
-
-    OnCreate {
-      DispatchQueue.main.async { MainActor.assumeIsolated { NativeOmniboxSources.shared.start() } }
-    }
-
-    OnDestroy {
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          NativeOmniboxSources.shared.onStatus = nil
-          NativeOmniboxSources.shared.stop()
-        }
-      }
-    }
-
-    OnStartObserving {
-      let sink = NewTabSourceEventSink(module: self)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          NativeOmniboxSources.shared.observeStatus { status in
-            sink.module?.sendEvent("onSourceStatus", status.dictionary)
-          }
-        }
-      }
-    }
-
-    OnStopObserving {
-      DispatchQueue.main.async { MainActor.assumeIsolated { NativeOmniboxSources.shared.onStatus = nil } }
-    }
-
-    AsyncFunction("sourceStatus") { () -> [String: Any] in
-      nonisolated(unsafe) var status: [String: Any] = [:]
-      MainActor.assumeIsolated {
-        NativeOmniboxSources.shared.start()
-        NativeOmniboxSources.shared.reconcile()
-        status = NativeOmniboxSources.shared.status.dictionary
-      }
-      return status
-    }.runOnQueue(.main)
-
     #if SOLARA_PROBES
     AsyncFunction("mainThreadTiming") { (reset: Bool) -> [String: Any] in
       nonisolated(unsafe) var result: [String: Any] = ["spans": [], "available": false]
@@ -85,31 +45,6 @@ public class NewTabModule: Module {
         ])
       }
     }.runOnQueue(.main)
-
-    AsyncFunction("setIdleTabs") { (json: String, epoch: Int, revision: Int) in
-      guard let rows = OmniboxIdleTabSources.decode(json) else { return }
-      await MainActor.run { NativeOmniboxSources.shared.setIdleTabs(rows, epoch: epoch, revision: revision) }
-    }
-
-    AsyncFunction("setTabs") { (profileId: String, json: String, epoch: Int) in
-      let rows = NewTabRows.tabs(json)
-      await MainActor.run { NativeOmniboxSources.shared.setTabs(rows, profileId: profileId, epoch: epoch) }
-    }
-
-    AsyncFunction("setEngineProfile") { (profileId: String, engineProfile: String, bookmarkEngineProfile: String, epoch: Int) in
-      await MainActor.run { NativeOmniboxSources.shared.setEngineProfile(engineProfile, bookmarkEngineProfile: bookmarkEngineProfile, profileId: profileId, epoch: epoch) }
-    }
-
-
-
-    AsyncFunction("setExtensions") { (windowId: String, json: String) in
-      let rows = NewTabRows.extensions(json)
-      await MainActor.run { NewTabSources.shared.setExtensions(rows, windowId: windowId) }
-    }
-
-    AsyncFunction("forgetWindow") { (windowId: String) in
-      await MainActor.run { NativeOmniboxSources.shared.forget(windowId: windowId) }
-    }
 
     View(NativeNewTabView.self) {
       Events(NativeNewTabView.events)
@@ -157,37 +92,8 @@ public class NewTabModule: Module {
   }
 }
 
-enum NewTabRows {
-  private static func objects(_ json: String) -> [[String: Any]] {
-    guard let data = json.data(using: .utf8), let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
-    return list
-  }
-
-  private static func string(_ o: [String: Any], _ key: String) -> String { o[key] as? String ?? "" }
-
-  private static func optional(_ o: [String: Any], _ key: String) -> String? { o[key] as? String }
-
-  static func tabs(_ json: String) -> [TabRow] {
-    objects(json).map { TabRow(id: string($0, "id"), url: string($0, "url"), title: string($0, "title"), favicon: optional($0, "favicon")) }
-  }
-
-
-
-  static func extensions(_ json: String) -> [ExtensionCandidate] {
-    objects(json).map {
-      ExtensionCandidate(id: string($0, "id"), title: string($0, "title"), icon: optional($0, "icon"), action: ($0["action"] as? Bool) ?? false, options: ($0["options"] as? Bool) ?? false)
-    }
-  }
-}
-
 #if SOLARA_PROBES
 public enum NewTabRead {
   public static var available: Bool { NativeSettingsHandle.active }
 }
 #endif
-
-private final class NewTabSourceEventSink: @unchecked Sendable {
-  weak var module: NewTabModule?
-
-  init(module: NewTabModule) { self.module = module }
-}

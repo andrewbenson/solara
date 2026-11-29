@@ -19,6 +19,12 @@ public struct OmniboxWorkspaceSources: Sendable, Equatable {
 
   public let profiles: [Profile]
   public let idleTabs: OmniboxIdleTabSources
+  private let querySettings: [JSONValue?]
+
+  private static let querySettingKeys = [
+    "commandBarPreference", "searchSuggestions", "searchEngine", "customSearchUrl",
+    "customSearchEngines", "extensionSearchEngines",
+  ]
 
   static func rawStringsEqual(_ lhs: String?, _ rhs: String?) -> Bool {
     switch (lhs, rhs) {
@@ -36,6 +42,7 @@ public struct OmniboxWorkspaceSources: Sendable, Equatable {
   }
 
   public init(_ state: BrowserState) {
+    querySettings = Self.querySettingKeys.map { state.settings[$0] }
     idleTabs = OmniboxIdleTabSources(state)
     let windows = state.windows.values
     let tabs = state.tabs.values

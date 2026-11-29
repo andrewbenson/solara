@@ -10,13 +10,10 @@ export type NativeOmniboxVariant = "panel" | "sidebar";
 export type NativeOmniboxProps = ViewProps & {
   windowId: string;
   tabId: string;
-  profileId: string;
   variant: NativeOmniboxVariant;
   floating?: boolean;
   opensTab?: boolean;
   initialText?: string;
-  incognito: boolean;
-  currentUrl: string;
   dark: boolean;
   theme: Record<string, string>;
   offline?: boolean;
@@ -41,11 +38,7 @@ export type NativeOmniboxProps = ViewProps & {
 
 export type NativeOmniboxHandle = NativeNewTabHandle;
 
-const native = requireOptionalNativeModule<{ available(): boolean; prefixWidth(prefix: string, text: string): number; showPanel(windowId: string, json: string): Promise<void>; dismissPanel(windowId: string, tabId: string): Promise<void> }>("SolaraOmniboxBar");
-
-export function showNativePanel(windowId: string, json: string): void {
-  native?.showPanel(windowId, json).catch(() => {});
-}
+const native = requireOptionalNativeModule<{ available(): boolean; prefixWidth(prefix: string, text: string): number; dismissPanel(windowId: string, tabId: string): Promise<void> }>("SolaraOmniboxBar");
 
 export function dismissNativePanel(windowId: string, tabId: string): void {
   native?.dismissPanel(windowId, tabId).catch(() => {});

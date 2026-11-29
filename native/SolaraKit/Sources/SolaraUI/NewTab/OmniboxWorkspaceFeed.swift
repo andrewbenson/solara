@@ -1,24 +1,11 @@
-import Foundation
 import SolaraModel
-import SolaraOmnibox
 import SolaraStore
-
-public struct OmniboxSourceStatus: Sendable, Equatable {
-  public let mode: String
-  public let ready: Bool
-  public let epoch: Int
-
-  public var dictionary: [String: Any] { ["mode": mode, "ready": ready, "epoch": epoch] }
-}
 
 @MainActor
 public final class OmniboxWorkspaceFeed {
-  public private(set) var status = OmniboxSourceStatus(mode: "js-feed", ready: false, epoch: 0)
-  public var onStatus: ((OmniboxSourceStatus) -> Void)?
   private let sources: NewTabSources
   private let ownsWorkspace: () -> Bool
   private let resolve: () -> Store?
-  private let clock: () -> TimeInterval
   private let bookmarked: (String?, String) -> Bool
   private let commandShortcuts: () -> CommandShortcutSnapshot
   private let currentOwnershipGeneration: () -> Int
@@ -28,17 +15,13 @@ public final class OmniboxWorkspaceFeed {
   private(set) var generation = 0
   private var projection: OmniboxWorkspaceSources?
   private var revision = -1
-  private var idleSnapshotRevision = -1
-  private var waitingSince: TimeInterval?
-  private var timedOut = false
   private var started = false
   private var lifecycleListener: Int?
-  private var deadline: Task<Void, Never>?
   var didSubscribe: ((Store) -> Void)?
 
   public init(sources: NewTabSources, ownsWorkspace: @escaping () -> Bool,
     ownershipGeneration: @escaping () -> Int = { NativeStoreHandle.ownershipGeneration },
-    resolve: @escaping () -> Store?, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    resolve: @escaping () -> Store?,
     bookmarked: @escaping (String?, String) -> Bool = { _, _ in false },
     commandShortcuts: @escaping () -> CommandShortcutSnapshot = { CommandShortcutSnapshot(resolvedHints: [:]) }) {
     self.sources = sources
@@ -46,16 +29,8 @@ public final class OmniboxWorkspaceFeed {
     currentOwnershipGeneration = ownershipGeneration
     self.ownershipGeneration = ownershipGeneration()
     self.resolve = resolve
-    self.clock = clock
     self.bookmarked = bookmarked
     self.commandShortcuts = commandShortcuts
-  }
-
-  public func observeStatus(_ handler: @escaping (OmniboxSourceStatus) -> Void) {
-    onStatus = handler
-    start()
-    reconcile()
-    handler(status)
   }
 
   public func start() {
@@ -76,46 +51,19 @@ public final class OmniboxWorkspaceFeed {
     started = false
     if let lifecycleListener { NativeStoreHandle.unsubscribeLifecycle(lifecycleListener) }
     lifecycleListener = nil
-    cancelDeadline()
     detach()
-    timedOut = false
   }
 
-  public func reconcile(now suppliedNow: TimeInterval? = nil) {
-    let now = suppliedNow ?? clock()
+  public func reconcile() {
     let nextOwnershipGeneration = currentOwnershipGeneration()
     if ownershipGeneration != nextOwnershipGeneration {
       ownershipGeneration = nextOwnershipGeneration
       if store != nil { detach() }
     }
-    guard ownsWorkspace() else {
-      cancelDeadline()
-      timedOut = false
+    guard ownsWorkspace(), let resolved = resolve() else {
       if store != nil { detach() }
       return
     }
-    guard let resolved = resolve() else {
-      guard !timedOut else { return }
-      if store != nil { detach() }
-      let since = waitingSince ?? now
-      waitingSince = since
-      if now - since >= 2 {
-        timedOut = true
-        cancelDeadline()
-        fallback()
-      } else if deadline == nil {
-        let remaining = 2 - (now - since)
-        deadline = Task { [weak self] in
-          do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-          guard !Task.isCancelled, let self else { return }
-          self.deadline = nil
-          self.reconcile(now: since + 2)
-        }
-      }
-      return
-    }
-    cancelDeadline()
-    timedOut = false
     guard store !== resolved else { return }
     if store != nil { detach() }
     generation += 1
@@ -149,9 +97,6 @@ public final class OmniboxWorkspaceFeed {
     if skippedRevisions || changes.map(Self.affectsCommandRows) != false {
       publishCommandRows(state)
     }
-    if !status.ready || status.mode != "native-store" {
-      publish(mode: "native-store", ready: true)
-    }
   }
 
   public func refreshCommandRows() {
@@ -175,40 +120,6 @@ public final class OmniboxWorkspaceFeed {
       || changes.lists.contains("profileOrder") || !changes.settingsChanged.isEmpty || !changes.settingsRemoved.isEmpty
   }
 
-  public func setIdleTabs(_ rows: OmniboxIdleTabSources, epoch: Int, revision: Int) {
-    reconcile()
-    guard acceptsFallback(epoch), revision > idleSnapshotRevision else { return }
-    idleSnapshotRevision = revision
-    sources.setIdleTabs(rows)
-  }
-
-  public func setTabs(_ rows: [TabRow], profileId: String, epoch: Int) {
-    reconcile()
-    guard acceptsFallback(epoch) else { return }
-    sources.setTabs(rows, profileId: profileId)
-  }
-
-  public func setEngineProfile(_ engineProfile: String, bookmarkEngineProfile: String, profileId: String, epoch: Int) {
-    reconcile()
-    guard acceptsFallback(epoch) else { return }
-    sources.setEngineProfile(engineProfile, bookmarkEngineProfile: bookmarkEngineProfile, profileId: profileId)
-  }
-
-  public func forget(windowId: String) {
-    reconcile()
-    sources.forget(windowId: windowId)
-  }
-
-  private func cancelDeadline() {
-    deadline?.cancel()
-    deadline = nil
-    waitingSince = nil
-  }
-
-  private func acceptsFallback(_ epoch: Int) -> Bool {
-    epoch == status.epoch && !(status.mode == "native-store" && status.ready)
-  }
-
   private func detach() {
     generation += 1
     if let listener { store?.unsubscribe(listener) }
@@ -217,16 +128,5 @@ public final class OmniboxWorkspaceFeed {
     revision = -1
     projection = nil
     sources.resetWorkspace()
-    fallback()
-  }
-
-  private func fallback() {
-    publish(mode: "js-feed", ready: false)
-  }
-
-  private func publish(mode: String, ready: Bool) {
-    idleSnapshotRevision = -1
-    status = OmniboxSourceStatus(mode: mode, ready: ready, epoch: status.epoch + 1)
-    onStatus?(status)
   }
 }

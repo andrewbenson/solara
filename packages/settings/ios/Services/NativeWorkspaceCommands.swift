@@ -106,6 +106,7 @@ enum NativeWorkspaceCommands {
   static func install() {
     ShortcutsAdapter.install()
     NativeNewTabBar.start()
+    NativeOmniboxSources.shared.start()
     if menuLifecycle == nil {
       menuLifecycle = NativeStoreHandle.subscribeLifecycle { bindMenus() }
     }

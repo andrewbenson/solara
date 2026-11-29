@@ -1,4 +1,4 @@
-import { requireNativeViewManager, requireOptionalNativeModule, type EventSubscription } from "expo-modules-core";
+import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { forwardRef, type ComponentType, type Ref } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
@@ -31,7 +31,6 @@ export type NativeNewTabProps = ViewProps & {
   onContextMenu?(e: Event<{ hasSelection: boolean; hasValue: boolean }>): void;
   onJourney?(e: Event<{ mark: NewTabJourneyMark; tabId?: string; query?: string; generation?: string; at?: number }>): void;
   onLatency?(e: Event<{ ms: number; query?: string; generation?: string }>): void;
-  onProfile?(e: Event<{ profileId: string }>): void;
   onIntro?(e: Event<Record<string, never>>): void;
   onBarLayout?(e: Event<{ height: number; headingHeight: number }>): void;
 };
@@ -48,20 +47,7 @@ export type NativeNewTabHandle = {
   measure(): Promise<{ x: number; y: number; width: number; height: number }>;
 };
 
-export type NewTabSourceStatus = { mode: "native-store" | "js-feed"; ready: boolean; epoch: number };
-
-type NewTabModule = {
-  sourceStatus(): Promise<NewTabSourceStatus>;
-  addListener(event: "onSourceStatus", listener: (status: NewTabSourceStatus) => void): EventSubscription;
-  available(): boolean;
-  setIdleTabs(json: string, epoch: number, revision: number): Promise<void>;
-  setTabs(profileId: string, json: string, epoch: number): Promise<void>;
-  setEngineProfile(profileId: string, engineProfile: string, bookmarkEngineProfile: string, epoch: number): Promise<void>;
-  setExtensions(windowId: string, json: string): Promise<void>;
-  forgetWindow(windowId: string): Promise<void>;
-};
-
-const native = requireOptionalNativeModule<NewTabModule>("SolaraNewTab");
+const native = requireOptionalNativeModule<{ available(): boolean }>("SolaraNewTab");
 
 let availability: boolean | null = null;
 
@@ -81,29 +67,3 @@ export const NativeNewTab = forwardRef<NativeNewTabHandle, NativeNewTabProps>(fu
   View ??= requireNativeViewManager<NativeNewTabProps>("SolaraNewTab") as unknown as ComponentType<NativeNewTabProps & { ref?: Ref<NativeNewTabHandle> }>;
   return <View ref={ref} {...props} />;
 });
-
-const ignore = () => {};
-
-export const newTabSources = {
-  sourceStatus: (): Promise<NewTabSourceStatus> => native?.sourceStatus() ?? Promise.resolve({ mode: "js-feed", ready: true, epoch: 0 }),
-  onSourceStatus: (listener: (status: NewTabSourceStatus) => void): (() => void) => {
-    let active = true;
-    let epoch = -1;
-    const receive = (status: NewTabSourceStatus) => {
-      if (!active || status.epoch <= epoch) return;
-      epoch = status.epoch;
-      listener(status);
-    };
-    const subscription = native?.addListener("onSourceStatus", receive);
-    void native?.sourceStatus().then(receive).catch(ignore);
-    return () => {
-      active = false;
-      subscription?.remove();
-    };
-  },
-  setIdleTabs: (snapshot: unknown, epoch: number, revision: number) => native?.setIdleTabs(JSON.stringify(snapshot), epoch, revision).catch(ignore),
-  setTabs: (profileId: string, rows: unknown[], epoch: number) => native?.setTabs(profileId, JSON.stringify(rows), epoch).catch(ignore),
-  setEngineProfile: (profileId: string, engineProfile: string, bookmarkEngineProfile: string, epoch: number) => native?.setEngineProfile(profileId, engineProfile, bookmarkEngineProfile, epoch).catch(ignore),
-  setExtensions: (windowId: string, rows: unknown[]) => native?.setExtensions(windowId, JSON.stringify(rows)).catch(ignore),
-  forgetWindow: (windowId: string) => native?.forgetWindow(windowId).catch(ignore),
-};

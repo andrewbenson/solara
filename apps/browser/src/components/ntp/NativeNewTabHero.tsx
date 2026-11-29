@@ -1,5 +1,5 @@
 import { NativeNewTab, type NativeNewTabHandle } from "@solara/settings";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { StyleSheet } from "react-native";
 import { heroBarFocus } from "../../lib/focusClaims";
 import type { Theme } from "../../lib/theme";
@@ -27,9 +27,8 @@ export function NativeNewTabHero({
   onLayout(layout: HeroLayout): void;
 }) {
   const ref = useRef<NativeNewTabHandle>(null);
-  const [profileId, setProfileId] = useState("");
   const themeProps = useThemeTokens(theme);
-  const props = useNativeBar({ ref, windowId, tabId, profileId, driverId: `${windowId}:hero`, focusTag: heroBarFocus(tabId) });
+  const props = useNativeBar({ ref, windowId, tabId, driverId: `${windowId}:hero`, focusTag: heroBarFocus(tabId) });
 
   return (
     <NativeNewTab
@@ -38,7 +37,6 @@ export function NativeNewTabHero({
       windowId={windowId}
       tabId={tabId}
       onboarding={onboarding}
-      onProfile={(e) => setProfileId(e.nativeEvent.profileId)}
       onIntro={onIntro}
       under={under}
       dark={!!theme.dark}

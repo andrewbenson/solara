@@ -1,16 +1,14 @@
-import { newTabSources, type NewTabMenuChoice } from "@solara/settings";
+import type { NewTabMenuChoice } from "@solara/settings";
 import { readDocument } from "@solara/shell";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { findNodeHandle } from "react-native";
 import { claimFocusTag } from "../../lib/focusClaims";
 import { perfProbeEnabled } from "../../lib/perfProbe";
 import type { Theme } from "../../lib/theme";
-import { useBrowser } from "../../store/browser";
 import { journeyBarCommitted, journeyBarFocused, journeyKeystroke, journeyNavigate, journeySuggestions, journeyQueryInvalidated } from "../../lib/perfMarks";
 import { sampleOmniboxLatency } from "../../lib/perfMarks";
 import { useOmniboxDriver } from "./devDriver";
 import { recordOmniboxFallback, type NativeActionOwnership } from "./nativeActions";
-import { startWorkspaceSources } from "./workspaceSources";
 
 const benchOffline = readDocument("bench-offline") !== null;
 
@@ -18,13 +16,6 @@ export function themeTokens(theme: Theme): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(theme)) if (typeof value === "string") out[key] = value;
   return out;
-}
-
-function usePublishSources(windowId: string, profileId: string) {
-  useEffect(() => {
-    if (!profileId) return;
-    return startWorkspaceSources(windowId, profileId, useBrowser, newTabSources);
-  }, [windowId, profileId]);
 }
 
 export function useThemeTokens(theme: Theme): Record<string, string> {
@@ -52,18 +43,15 @@ export function useNativeBar({
   ref,
   windowId,
   tabId,
-  profileId,
   driverId,
   focusTag,
 }: {
   ref: RefObject<NativeBarHandle | null>;
   windowId: string;
   tabId: string;
-  profileId: string;
   driverId: string;
   focusTag: string;
 }) {
-  usePublishSources(windowId, profileId);
   const claim = () => claimFocusTag(windowId, focusTag, () => findNodeHandle(ref.current as never));
 
   const driverState = useRef<Record<string, unknown>>({ items: [] });

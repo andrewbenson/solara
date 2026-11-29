@@ -24,15 +24,11 @@ struct OmniboxWorkspaceFeedTests {
     let sources = NewTabSources()
     let store = Store(state: state(), checksInvariants: false)
     let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { true }, resolve: { store })
-    var atReady: [String] = []
-    feed.onStatus = { status in
-      if status.ready { atReady = sources.tabs("default").map(\.title) }
-    }
     feed.didSubscribe = { store in
       _ = try! store.dispatch(Command("updateTab", [.string("tab"), .object(["title": .string("During subscribe")])]))
     }
     feed.reconcile()
-    #expect(atReady == ["During subscribe"])
+    #expect(sources.tabs("default").map(\.title) == ["During subscribe"])
     #expect(sources.omniboxBenchSnapshot(profileId: "default")["sourceMode"] as? String == "native-store")
     feed.receive(state: state("Stale"), revision: 0, generation: feed.generation)
     await Task.yield()
@@ -55,10 +51,9 @@ struct OmniboxWorkspaceFeedTests {
     owned = false
     _ = try store.dispatch(Command("updateTab", [.string("tab"), .object(["title": .string("Closed ownership")])]))
     for _ in 0..<20 {
-      if !feed.status.ready { break }
+      if sources.tabs("default").isEmpty { break }
       await Task.yield()
     }
-    #expect(feed.status.mode == "js-feed" && !feed.status.ready)
     #expect(sources.tabs("default").isEmpty)
     feed.stop()
   }
@@ -78,143 +73,42 @@ struct OmniboxWorkspaceFeedTests {
     feed.stop()
   }
 
-  @Test func unresolvedHandleFallsBackWithinTwoSecondsAndKeepsJSInCharge() {
-    let sources = NewTabSources()
-    var resolutions = 0
-    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { true }, resolve: { resolutions += 1; return nil }, clock: { 10 })
-    feed.reconcile(now: 10)
-    #expect(feed.status.mode == "js-feed" && !feed.status.ready)
-    feed.setTabs([TabRow(id: "fallback", url: "", title: "JS", favicon: nil)], profileId: "default", epoch: 0)
-    feed.reconcile(now: 12)
-    #expect(feed.status.epoch == 1)
-    #expect(sources.tabs("default").map(\.title) == ["JS"])
-    let epoch = feed.status.epoch
-    feed.reconcile(now: 100)
-    #expect(feed.status.epoch == epoch)
-    #expect(resolutions >= 3)
-    feed.stop()
-  }
-
-  @Test func resolverCanBecomeReadyAfterTimeoutWithoutDiscardingFallbackEarly() {
-    let sources = NewTabSources()
-    var store: Store?
-    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { true }, resolve: { store }, clock: { 10 })
-    feed.reconcile(now: 10)
-    feed.reconcile(now: 12)
-    let fallbackEpoch = feed.status.epoch
-    feed.setTabs([TabRow(id: "fallback", url: "", title: "Fallback", favicon: nil)], profileId: "default", epoch: fallbackEpoch)
-    #expect(sources.tabs("default").map(\.title) == ["Fallback"])
-    store = Store(state: state("Resolved late"), checksInvariants: false)
-    feed.reconcile(now: 20)
-    #expect(feed.status.mode == "native-store" && feed.status.ready)
-    #expect(feed.status.epoch > fallbackEpoch)
-    #expect(sources.tabs("default").map(\.title) == ["Resolved late"])
-    feed.stop()
-  }
-
-  @Test func ownershipLossRequiresFreshJSPublicationAndRejectsOldNativeDelivery() {
+  @Test func ownershipLossClearsOpenTabsAndFencesQueuedOldSnapshots() {
     let sources = NewTabSources()
     let store = Store(state: state(), checksInvariants: false)
     var owned = true
     let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { owned }, resolve: { store })
     feed.reconcile()
-    let nativeTicket = feed.generation
-    let nativeEpoch = feed.status.epoch
-    feed.setTabs([TabRow(id: "late", url: "", title: "Late JS", favicon: nil)], profileId: "default", epoch: nativeEpoch)
-    #expect(sources.tabs("default").map(\.title) == ["Initial"])
-    owned = false
-    feed.reconcile()
-    #expect(sources.tabs("default").isEmpty)
-    #expect(sources.omniboxBenchSnapshot(profileId: "default")["sourceMode"] as? String == "js-feed")
-    feed.setTabs([TabRow(id: "stale", url: "", title: "Stale JS", favicon: nil)], profileId: "default", epoch: nativeEpoch)
-    feed.receive(state: state("Late native"), revision: 99, generation: nativeTicket)
-    #expect(sources.tabs("default").isEmpty)
-    feed.setTabs([TabRow(id: "fresh", url: "", title: "Fresh JS", favicon: nil)], profileId: "default", epoch: feed.status.epoch)
-    #expect(sources.tabs("default").map(\.title) == ["Fresh JS"])
-    owned = true
-    feed.reconcile()
-    #expect(sources.tabs("default").map(\.title) == ["Initial"])
-    feed.stop()
-  }
-
-  @Test func olderOrDuplicateIdleSnapshotCannotRestoreClosedRowsOrRollBackMetadata() {
-    let sources = NewTabSources()
-    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { false }, resolve: { nil })
-    let epoch = feed.status.epoch
-    let beforeClose = OmniboxIdleTabSources(state("Before close"))
-    let closed = OmniboxIdleTabSources(BrowserState())
-    feed.setIdleTabs(closed, epoch: epoch, revision: 2)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).isEmpty)
-    let closedRevision = sources.revision
-    feed.setIdleTabs(beforeClose, epoch: epoch, revision: 1)
-    feed.setIdleTabs(beforeClose, epoch: epoch, revision: 2)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).isEmpty)
-    #expect(sources.revision == closedRevision)
-    var latest = state("Latest")
-    latest.tabs["tab"]!.lastActiveAt = 200
-    latest.tabs["tab"]!.customTitle = "Latest custom"
-    feed.setIdleTabs(OmniboxIdleTabSources(latest), epoch: epoch, revision: 3)
-    feed.setIdleTabs(beforeClose, epoch: epoch, revision: 1)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil) == [
-      .page(url: "https://example.com/", title: "Latest custom", favicon: nil, tabId: "tab"),
-    ])
-  }
-
-  @Test func idleFallbackRequiresTheCurrentEpochAndNativeOwnershipReplacesIt() {
-    let sources = NewTabSources()
-    let store = Store(state: state(), checksInvariants: false)
-    var owned = false
-    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { owned }, resolve: { store })
-    var fallback = state("Fallback")
-    fallback.tabs["tab"]!.customTitle = "Custom fallback"
-    let rows = OmniboxIdleTabSources(fallback)
-    feed.setIdleTabs(rows, epoch: feed.status.epoch, revision: 1)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil) == [
-      .page(url: "https://example.com/", title: "Custom fallback", favicon: nil, tabId: "tab"),
-    ])
-    owned = true
-    feed.reconcile()
-    let nativeEpoch = feed.status.epoch
-    feed.setIdleTabs(rows, epoch: nativeEpoch, revision: 99)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil) == [
-      .page(url: "https://example.com/", title: "Initial", favicon: nil, tabId: "tab"),
-    ])
-    owned = false
-    feed.reconcile()
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).isEmpty)
-    feed.setIdleTabs(rows, epoch: nativeEpoch, revision: 99)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).isEmpty)
-    feed.setIdleTabs(rows, epoch: feed.status.epoch, revision: 1)
+    let oldGeneration = feed.generation
+    #expect(sources.tabs("default").count == 1)
     #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).count == 1)
+    owned = false
+    feed.reconcile()
+    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil).isEmpty)
     owned = true
     feed.reconcile()
-    var changed = state()
-    changed.tabs["tab"]!.customTitle = "MRU update"
-    changed.tabs["tab"]!.lastActiveAt = 200
-    feed.receive(state: changed, revision: 10, generation: feed.generation)
-    #expect(sources.openTabs(windowId: "window", profileId: "default", excluding: nil) == [
-      .page(url: "https://example.com/", title: "MRU update", favicon: nil, tabId: "tab"),
-    ])
-    #expect(sources.tabs("default").first?.title == "Initial")
+    let revision = sources.revision
+    feed.receive(state: state("Obsolete"), revision: 99, generation: oldGeneration)
+    #expect(sources.revision == revision)
+    #expect(sources.tabs("default").map(\.title) == ["Initial"])
     feed.stop()
   }
 
-  @Test func delayedObserverInstallationReplaysTheCurrentFallbackEpoch() {
+  @Test func searchSettingsInvalidateSourcesAndRejectOlderSettingsSnapshots() {
     let sources = NewTabSources()
-    let store = Store(state: state(), checksInvariants: false)
-    var owned = true
-    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { owned }, resolve: { store })
+    let initial = state()
+    let store = Store(state: initial, checksInvariants: false)
+    let feed = OmniboxWorkspaceFeed(sources: sources, ownsWorkspace: { true }, resolve: { store })
     feed.reconcile()
-    let missedNative = feed.status
-    owned = false
-    feed.reconcile()
-    let fallback = feed.status
-    var received: [OmniboxSourceStatus] = []
-    feed.observeStatus { received.append($0) }
-    #expect(missedNative.mode == "native-store" && missedNative.ready)
-    #expect(fallback.mode == "js-feed" && !fallback.ready)
-    #expect(received.last == fallback)
-    #expect(fallback.epoch > missedNative.epoch)
+    let initialRevision = sources.revision
+    var changed = initial
+    changed.settings.values["commandBarPreference"] = "search"
+    changed.settings.values["searchSuggestions"] = false
+    feed.receive(state: changed, revision: 2, generation: feed.generation)
+    #expect(sources.revision > initialRevision)
+    let revision = sources.revision
+    feed.receive(state: initial, revision: 1, generation: feed.generation)
+    #expect(sources.revision == revision)
     feed.stop()
   }
 
@@ -243,33 +137,25 @@ struct OmniboxWorkspaceFeedTests {
     feed.receive(state: BrowserState(), revision: 1, generation: feed.generation)
     #expect(sources.tabs(profileId).isEmpty)
     #expect(sources.omniboxBenchSnapshot(profileId: profileId)["sourceMode"] as? String == "unpublished")
-    feed.forget(windowId: "window")
     feed.stop()
   }
 
-  @Test func stableReadyStoreStillPollsWithoutAnyCommits() async throws {
+  @Test func stableStoreDoesNotPollWithoutCommits() async throws {
     let sources = NewTabSources()
     let store = Store(state: state(), checksInvariants: false)
     var resolutions = 0
-    var wakeups = 0
     let feed = OmniboxWorkspaceFeed(
-      sources: sources, ownsWorkspace: { true }, resolve: { resolutions += 1; return store },
-      clock: { wakeups += 1; return ProcessInfo.processInfo.systemUptime })
+      sources: sources, ownsWorkspace: { true }, resolve: { resolutions += 1; return store })
     feed.start()
     defer { feed.stop() }
     let initial = resolutions
-    let initialWakeups = wakeups
-    let epoch = feed.status.epoch
     let revision = sources.revision
     try await Task.sleep(for: .milliseconds(1200))
     #expect(resolutions == initial)
-    #expect(wakeups == initialWakeups)
-    #expect(feed.status.epoch == epoch)
     #expect(sources.revision == revision)
-    print("stable idle: resolutions=\(initial)->\(resolutions), reconciliations=\(initialWakeups)->\(wakeups)")
   }
 
-  @Test func lifecycleNotifiesLateResolutionImmediatelyAfterDeadline() async throws {
+  @Test func lifecycleNotifiesLateResolutionWithoutPolling() async throws {
     let previousResolver = NativeStoreHandle.resolve
     let previousOwnership = NativeStoreHandle.ownsWorkspace
     NativeStoreHandle.resolve = nil
@@ -283,12 +169,9 @@ struct OmniboxWorkspaceFeedTests {
       NativeStoreHandle.ownsWorkspace = previousOwnership
     }
     feed.start()
-    for _ in 0..<100 where feed.status.epoch == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(feed.status.mode == "js-feed" && !feed.status.ready)
-    #expect(feed.status.epoch == 1)
+    #expect(sources.tabs("default").isEmpty)
     let store = Store(state: state("Late lifecycle"), checksInvariants: false)
     NativeStoreHandle.resolve = { store }
-    #expect(feed.status.mode == "native-store" && feed.status.ready)
     #expect(sources.tabs("default").map(\.title) == ["Late lifecycle"])
   }
 
@@ -331,10 +214,7 @@ struct OmniboxWorkspaceFeedTests {
       NativeStoreHandle.ownsWorkspace = previousOwnership
     }
     feed.start()
-    let epoch = feed.status.epoch
     NativeStoreHandle.ownsWorkspace = false
-    #expect(feed.status.mode == "js-feed" && !feed.status.ready)
-    #expect(feed.status.epoch > epoch)
     #expect(sources.tabs("default").isEmpty)
     NativeStoreHandle.ownsWorkspace = true
     #expect(sources.tabs("default").map(\.title) == ["Owned lifecycle"])
@@ -346,11 +226,8 @@ struct OmniboxWorkspaceFeedTests {
     var resolutions = 0
     let feed = OmniboxWorkspaceFeed(
       sources: NewTabSources(), ownsWorkspace: { true }, resolve: { resolutions += 1; return store })
-    feed.onStatus = { [weak feed] status in
-      if status.ready { feed?.stop() }
-    }
+    feed.didSubscribe = { [weak feed] _ in feed?.stop() }
     defer {
-      feed.onStatus = nil
       feed.stop()
       NativeStoreHandle.resolve = previousResolver
     }

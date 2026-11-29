@@ -124,6 +124,13 @@ public final class OmniboxPanelHostView: NSView {
     }
   }
 
+  public func clearContext() {
+    hide()
+    prepared = nil
+    preparing += 1
+    bar.clearContext()
+  }
+
   public func hide() {
     guard shown else { return }
     shown = false

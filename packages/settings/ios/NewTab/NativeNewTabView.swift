@@ -51,7 +51,7 @@ final class NativeNewTabView: ExpoView {
 
   static let events = [
     "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
-    "onLatency", "onBarLayout", "onDriverState", "onProfile", "onIntro",
+    "onLatency", "onBarLayout", "onDriverState", "onIntro",
   ]
 
   let onOpen = EventDispatcher()
@@ -67,7 +67,6 @@ final class NativeNewTabView: ExpoView {
   let onLatency = EventDispatcher()
   let onBarLayout = EventDispatcher()
   let onDriverState = EventDispatcher()
-  let onProfile = EventDispatcher()
   let onIntro = EventDispatcher()
   var driven = false
 
@@ -118,7 +117,7 @@ final class NativeNewTabView: ExpoView {
     Self.live.add(self)
     hero.autoresizingMask = [.width, .height]
     hero.frame = bounds
-    hero.settings = { NativeSettingsHandle.model?.settings ?? SolaraModel.Settings(values: [:]) }
+    hero.settings = { NativeStoreHandle.store?.state.settings ?? SolaraModel.Settings(values: [:]) }
     hero.fetcher = NewTabNetwork.fetcher
     hero.bangStore = NativeBangs.shared
     hero.favicons = NewTabNetwork.favicons
@@ -189,10 +188,7 @@ final class NativeNewTabView: ExpoView {
     let context = observedStore.flatMap { NewTabContext.resolve($0.state, windowId: windowId, tabId: tabId) }
     hero.isHidden = context == nil
     let nextProfile = context?.identity.profileId ?? ""
-    if profileId != nextProfile {
-      profileId = nextProfile
-      if window != nil { onProfile(["profileId": profileId]) }
-    }
+    profileId = nextProfile
     guard let context else { return }
     if hero.incognito != context.incognito { hero.incognito = context.incognito }
     if hero.panelOpen != context.panelOpen { hero.panelOpen = context.panelOpen }

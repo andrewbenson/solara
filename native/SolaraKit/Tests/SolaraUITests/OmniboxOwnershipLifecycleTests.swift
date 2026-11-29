@@ -17,20 +17,15 @@ extension OmniboxWorkspaceFeedTests {
       NativeStoreHandle.ownsWorkspace = previousOwnership
     }
     for _ in 0..<3 {
-      let epoch = feed.status.epoch
       let generation = feed.generation
       NativeStoreHandle.ownsWorkspace = false
-      #expect(feed.status.mode == "js-feed" && !feed.status.ready)
-      #expect(feed.status.epoch == epoch + 1)
       #expect(feed.generation == generation + 1)
       NativeStoreHandle.ownsWorkspace = true
-      #expect(feed.status.mode == "native-store" && feed.status.ready)
-      #expect(feed.status.epoch == epoch + 2)
       #expect(feed.generation == generation + 2)
     }
   }
 
-  @Test func reentrantOwnershipRestorationStillInvalidatesEveryEpoch() {
+  @Test func reentrantOwnershipRestorationStillInvalidatesEveryGeneration() {
     let previousResolver = NativeStoreHandle.resolve
     let previousOwnership = NativeStoreHandle.ownsWorkspace
     let store = Store(checksInvariants: false)
@@ -50,12 +45,10 @@ extension OmniboxWorkspaceFeedTests {
       listeners.append(NativeStoreHandle.subscribeLifecycle {
         if !NativeStoreHandle.ownsWorkspace { NativeStoreHandle.ownsWorkspace = true }
       })
-      let epoch = feed.status.epoch
       let generation = feed.generation
       NativeStoreHandle.ownsWorkspace = false
       #expect(NativeStoreHandle.ownsWorkspace)
-      #expect(feed.status.mode == "native-store" && feed.status.ready)
-      if feed.status.epoch != epoch + 2 || feed.generation != generation + 2 { missed += 1 }
+      if feed.generation != generation + 2 { missed += 1 }
     }
     print("reentrant ownership restorations: 32, missed invalidations: \(missed)")
     #expect(missed == 0)

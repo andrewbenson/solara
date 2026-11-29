@@ -41,14 +41,6 @@ public class OmniboxModule: Module {
     }.runOnQueue(.main)
     #endif
 
-    AsyncFunction("showPanel") { (windowId: String, json: String) in
-      MainActor.assumeIsolated {
-        guard let view = NativeOmniboxView.hosts[windowId]?.view else { return }
-        view.panelJSON = json
-        view.showPanel(json)
-      }
-    }.runOnQueue(.main)
-
     AsyncFunction("dismissPanel") { (windowId: String, tabId: String) in
       MainActor.assumeIsolated { NativeNewTabBar.dismissPanel(windowId: windowId, tabId: tabId) }
     }.runOnQueue(.main)
@@ -66,13 +58,10 @@ public class OmniboxModule: Module {
 
       Prop("windowId") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.windowId = v } }
       Prop("tabId") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.tabId = v } }
-      Prop("profileId") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.profileId = v } }
       Prop("variant") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.variant = BarVariant(rawValue: v) ?? .panel } }
       Prop("opensTab") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.opensTab = v ?? false } }
       Prop("initialText") { (view: NativeOmniboxView, v: String?) in MainActor.assumeIsolated { view.initialText = v ?? "" } }
       Prop("floating") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.bar.floating = v ?? false } }
-      Prop("incognito") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.bar.incognito = v ?? false } }
-      Prop("currentUrl") { (view: NativeOmniboxView, v: String?) in MainActor.assumeIsolated { view.bar.currentUrl = v ?? "" } }
       Prop("dark") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.dark = v ?? false } }
       Prop("theme") { (view: NativeOmniboxView, v: [String: String]?) in MainActor.assumeIsolated { view.themeTokens = v ?? [:] } }
       Prop("offline") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.bar.fetcher = v == true ? nil : NewTabNetwork.fetcher } }

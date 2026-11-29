@@ -31,9 +31,8 @@ public final class OmniboxBarView: NSView {
   public var bangStore: BangStore?
   public var favicons: NewTabFavicons? { didSet { rebuild() } }
   public var theme = NewTabTheme.fallbackLight { didSet { if theme != oldValue { rebuild() } } }
-  public var incognito = false { didSet { model?.incognito = incognito } }
   public var floating = false { didSet { if floating != oldValue { rebuild() } } }
-  public var currentUrl = "" { didSet { if let model, !model.opensTab { model.currentUrl = currentUrl } } }
+  private var inputs: OmniboxBarContext?
 
   public private(set) var model: HeroBarModel?
   private var identity: OmniboxBarIdentity?
@@ -57,15 +56,31 @@ public final class OmniboxBarView: NSView {
     model?.invalidateQueryProbe()
     identity = next
     let made = HeroBarModel(
-      windowId: next.windowId, tabId: next.tabId, profileId: next.profileId, incognito: incognito,
+      windowId: next.windowId, tabId: next.tabId, profileId: next.profileId, incognito: inputs?.incognito ?? false,
       settings: { [weak self] in self?.settings() ?? SolaraModel.Settings(values: [:]) }, fetcher: fetcher, bangStore: bangStore, variant: next.variant,
-      opensTab: next.opensTab, initialText: next.initialText, currentUrl: currentUrl)
+      opensTab: next.opensTab, initialText: next.initialText, currentUrl: inputs?.currentUrl ?? "")
     made.events = events
     model = made
     focusedOnce = false
     rebuild()
     watchSources()
     if window != nil && activatesOnWindow { focusSoon() }
+  }
+
+  public func updateInputs(_ inputs: OmniboxBarContext, tabId: String) {
+    self.inputs = inputs
+    guard let model, model.tabId == tabId, model.profileId == inputs.profileId else { return }
+    if model.incognito != inputs.incognito { model.incognito = inputs.incognito }
+    model.updateCurrentURL(model.opensTab ? "" : inputs.currentUrl)
+  }
+
+  public func clearContext() {
+    model?.invalidateQueryProbe()
+    model = nil
+    identity = nil
+    content?.removeFromSuperview()
+    content = nil
+    inputs = nil
   }
 
   public func activate() {

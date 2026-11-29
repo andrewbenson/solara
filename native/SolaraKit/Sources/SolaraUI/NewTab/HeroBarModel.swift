@@ -139,7 +139,7 @@ public final class HeroBarModel {
   public private(set) var listAway = false
   @ObservationIgnored public private(set) var selection: TextSelection
   @ObservationIgnored private var remote: (text: String, list: [String]) = ("", [])
-  @ObservationIgnored private var fetching: String?
+  @ObservationIgnored private var fetching: (engine: SearchEngine, query: String, ticket: UUID)?
   @ObservationIgnored private var keyAt: ContinuousClock.Instant?
   @ObservationIgnored private var queryEpoch: String?
   @ObservationIgnored private var queryGeneration = 0
@@ -292,6 +292,13 @@ public final class HeroBarModel {
     invalidateQueryProbe()
     editing = false
     if !hero { events.cancel(session) }
+  }
+
+  func updateCurrentURL(_ url: String) {
+    guard !currentUrl.utf16.elementsEqual(url.utf16) else { return }
+    currentUrl = url
+    recompute()
+    writeField()
   }
 
   var sourcesRevision: NewTabSources.Revision { sources.revision(for: profileId) }
@@ -809,6 +816,7 @@ public final class HeroBarModel {
 
   func delivered(_ found: SuggestionResult, generation: Int) {
     guard generation == suggestGeneration, let request = pending, request.typed == typed else { return }
+    guard sourcesSeen == sourcesRevision else { return sourcesChanged() }
     pending = nil
     apply(found)
     writeField()
@@ -818,6 +826,7 @@ public final class HeroBarModel {
   public var settled: Bool { pending == nil }
 
   public func settle() {
+    sourcesChanged()
     guard let request = pending else { return }
     supersedePending()
     let found = sources.worker.suggestIfPrepared(request)
@@ -871,15 +880,17 @@ public final class HeroBarModel {
     if blocked {
       if fetching != nil { fetcher.cancel() }
       fetching = nil
+      remote = ("", [])
       return
     }
     let engine = scope?.kind == .engine ? engineById(searchEngines(s), scope?.engineId) : defaultSearchEngine(s)
-    let key = "\(engine.id)\u{1}\(q)"
-    if fetching == key { return }
-    fetching = key
+    if let fetching, fetching.engine == engine, fetching.query == q { return }
+    if fetching?.engine != engine { remote = ("", []) }
+    let ticket = UUID()
+    fetching = (engine, q, ticket)
     fetcher.request(engine, q) { [weak self, weak fetcher] list in
         Task { @MainActor in
-        guard let self, let fetcher, self.fetcher === fetcher, self.fetching == key else { return }
+        guard let self, let fetcher, self.fetcher === fetcher, self.fetching?.ticket == ticket else { return }
         self.remote = (query, list)
         self.recompute()
         self.writeField()

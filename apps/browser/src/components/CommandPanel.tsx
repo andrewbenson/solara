@@ -6,14 +6,14 @@ import { useBrowser } from "../store/browser";
 import { useWindowId, useWindowUi } from "../store/hooks";
 import { activeTabId } from "../store/model";
 import { useStoreWhile } from "../store/tabWatch";
-import { pageOf, usePage } from "./layout/pageState";
+import { usePage } from "./layout/pageState";
 import { dismissHover } from "./sidebar/hover";
 import { commandBarCentred, useCardAnchors, useUrlAnchors } from "./layout/windowLayout";
 import { barWidth } from "./NewTabPage";
 import { markPanelFrame } from "../lib/perfMarks";
 import type { NewTabTarget } from "../store/types";
 import { breadcrumb } from "@solara/core";
-import { dismissNativePanel, nativeOmniboxAvailable, nativeUrlPrefixWidth, showNativePanel, sidebarAddressBarAvailable } from "@solara/settings";
+import { dismissNativePanel, nativeOmniboxAvailable, nativeUrlPrefixWidth, sidebarAddressBarAvailable } from "@solara/settings";
 import { NativeOmniboxBar } from "./omnibox/NativeOmniboxBar";
 import { insecureLevel, URL_FIELD, urlTextLeft } from "./Toolbar";
 import { peekTabId } from "../store/peek";
@@ -88,24 +88,6 @@ function dropdownGeometry(anchor: UrlAnchor, windowWidth: number): PanelGeometry
 function nativePanelGeometry(anchor: UrlAnchor, insecure: boolean, windowWidth: number, text: string) {
   if (!anchor.sidebar) return toolbarPanelGeometry(anchor, insecure, true, windowWidth, text, true);
   return sidebarAddressBarAvailable() ? { ...dropdownGeometry(anchor, windowWidth), radius: DROPDOWN_RADIUS, variant: "sidebar" } : null;
-}
-
-function nativePanelJson(windowId: string, tabId: string, text: string, open: boolean): string | null {
-  const anchor = useUrlAnchors.getState()[windowId];
-  const tab = useBrowser.getState().tabs[tabId];
-  const style = panelStyles.get(windowId);
-  if (!anchor || !tab?.url || !style) return null;
-  const geometry = nativePanelGeometry(anchor, !!insecureLevel(pageOf(tabId)), windowWidths.get(windowId) ?? 0, text);
-  return geometry ? JSON.stringify({ open, tabId, text, ...style, ...geometry }) : null;
-}
-
-export function showNativePanelNow(windowId: string, text: string) {
-  if (!nativeOmniboxAvailable()) return;
-  const s = useBrowser.getState();
-  const tabId = activeTabId(s, windowId);
-  if (!tabId || commandBarCentred(s, windowId)) return;
-  const json = nativePanelJson(windowId, tabId, text, true);
-  if (json) showNativePanel(windowId, json);
 }
 
 function NativePanelHost({ windowId, windowWidth }: { windowId: string; windowWidth: number }) {

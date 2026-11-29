@@ -1,5 +1,5 @@
 import { OutsidePressArea, Surface } from "@solara/shell";
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, View, type LayoutChangeEvent } from "react-native";
 import { hex, useTheme } from "../lib/theme";
 import { useWindowId } from "../store/hooks";
@@ -42,11 +42,12 @@ type Box = { left: number; top: number; width: number; height: number };
 type Panel = WindowCommandPanel & { tabId: string; peeking: boolean };
 type PanelProps = { windowId: string; windowWidth: number; panel: Panel };
 
-export function CommandPanel({ windowWidth }: { windowWidth: number }) {
+export const CommandPanel = memo(function CommandPanel({ windowWidth }: { windowWidth: number }) {
   const windowId = useWindowId();
   const panel = useNativeWindowPreferences(windowId, (value) => value?.activeTabId ? {
     ...value.commandPanel, tabId: value.activeTabId, peeking: value.peekTabId !== null,
   } : null);
+  const anchor = useUrlAnchors((s) => s[windowId]);
   const open = panel?.open === true;
   useEffect(() => {
     if (open) dismissHover();
@@ -54,11 +55,13 @@ export function CommandPanel({ windowWidth }: { windowWidth: number }) {
   if (!panel) return null;
   return (
     <>
-      {nativeOmniboxAvailable() ? <NativePanelHost windowId={windowId} windowWidth={windowWidth} panel={panel} /> : null}
+      {nativeOmniboxAvailable() && anchor && (anchor.sidebar ? sidebarAddressBarAvailable() : !!panel.url) ? (
+        <NativePanelHost windowWidth={windowWidth} panel={panel} anchor={anchor} />
+      ) : null}
       <CommandPanelBody windowId={windowId} windowWidth={windowWidth} panel={panel} />
     </>
   );
-}
+});
 
 type PanelGeometry = { left: number; top: number; width: number; from: Box | null };
 
@@ -91,12 +94,10 @@ function nativePanelGeometry(anchor: UrlAnchor, insecure: boolean, windowWidth: 
   return sidebarAddressBarAvailable() ? { ...dropdownGeometry(anchor, windowWidth), radius: DROPDOWN_RADIUS, variant: "sidebar" } : null;
 }
 
-function NativePanelHost({ windowId, windowWidth, panel }: PanelProps) {
+const NativePanelHost = memo(function NativePanelHost({ windowWidth, panel, anchor }: Omit<PanelProps, "windowId"> & { anchor: UrlAnchor }) {
   const theme = useTheme();
   const { tabId, url, centred, peeking, developer } = panel;
   const insecure = usePage(tabId, (p) => !!insecureLevel(p));
-  const anchor = useUrlAnchors((s) => s[windowId]);
-  if (!anchor || (anchor.sidebar ? !sidebarAddressBarAvailable() : !url)) return null;
   const open = panel.open && panel.newTabKind === null && !centred;
   const text = open ? panel.initialText : url;
   const ready = !panel.open && !centred && !peeking && !developer;
@@ -104,9 +105,9 @@ function NativePanelHost({ windowId, windowWidth, panel }: PanelProps) {
   const json = JSON.stringify({ open, ready, tabId, text, fill: theme.panel, border: theme.panelBorder,
     shadowOpacity: theme.panelShadowOpacity, radius: PANEL_RADIUS, ...geometry });
   return <NativeOmniboxBar variant={anchor.sidebar ? "sidebar" : "panel"} tabId={tabId} initialText={text} panel={json} idle={!open} />;
-}
+});
 
-function CommandPanelBody({ windowId, windowWidth, panel }: PanelProps) {
+const CommandPanelBody = memo(function CommandPanelBody({ windowId, windowWidth, panel }: PanelProps) {
   const theme = useTheme();
   const { tabId: activeId, newTabKind, centred } = panel;
   const hasField = !!panel.url;
@@ -152,7 +153,7 @@ function CommandPanelBody({ windowId, windowWidth, panel }: PanelProps) {
       </OutsidePressArea>
     </Grow>
   );
-}
+});
 
 function schemeLead(text: string) {
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return 0;

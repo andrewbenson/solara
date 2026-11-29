@@ -1,5 +1,5 @@
 import { dropNativeMeasuredWidth, setNativeMeasuredWidths } from "./measuredWidths";
-import { WindowLayoutAnchorFeed, windowLayoutPreferences, type WindowLayoutAnchors, type WindowLayoutPreferences } from "@solara/settings";
+import { WindowLayoutAnchorFeed, windowLayoutPreferences, type WindowLayoutAnchors, type WindowLayoutPreferences, type WindowPageMounts } from "@solara/settings";
 import { nativeSidebarShell } from "../sidebar/sidebarShell";
 import { useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -9,6 +9,7 @@ import { LIGHTS_CENTER, TOP_STRIP_LIGHTS_CENTER } from "./dockMotion";
 import { layout } from "../../lib/theme";
 import { useBrowser, type BrowserState } from "../../store/browser";
 import { useWindowId } from "../../store/hooks";
+import { shallowEqual } from "../../store/tabWatch";
 import { nativeOwnsWorkspace } from "../../store/nativeStore";
 import { sidebarUsesIconRail, sidebarWidthOf } from "../../store/sidebarRail";
 
@@ -19,12 +20,28 @@ export function applyWindowLayoutPreferences(windowId: string, json: string) {
   const next = JSON.parse(json) as WindowLayoutPreferences;
   const previous = useNativePreferences.getState()[windowId];
   if (!previous || next.generation > previous.generation || next.generation === previous.generation && !("ended" in previous) && next.revision > previous.revision) {
-    if (previous && !("ended" in previous) && previous.generation === next.generation && previous.paneTabIds.length === next.paneTabIds.length
-      && previous.paneTabIds.every((id, index) => id === next.paneTabIds[index])) next.paneTabIds = previous.paneTabIds;
-    if (previous && !("ended" in previous) && previous.generation === next.generation && previous.split && next.split
-      && JSON.stringify(previous.split) === JSON.stringify(next.split)) next.split = previous.split;
+    if (previous && !("ended" in previous) && previous.generation === next.generation) {
+      if (sameTabIds(previous.paneTabIds, next.paneTabIds)) next.paneTabIds = previous.paneTabIds;
+      if (previous.split && next.split && JSON.stringify(previous.split) === JSON.stringify(next.split)) next.split = previous.split;
+      if (samePageMounts(previous.pageMounts, next.pageMounts)) next.pageMounts = previous.pageMounts;
+    }
     useNativePreferences.setState({ [windowId]: next });
   }
+}
+
+function sameTabIds(before: string[], after: string[]) {
+  return before.length === after.length && before.every((id, index) => id === after[index]);
+}
+
+function samePageMounts(before: WindowPageMounts | null, after: WindowPageMounts | null) {
+  return before === after || !!before && !!after && before.small === after.small && before.showSidebarButton === after.showSidebarButton
+    && sameTabIds(before.warmTabIds, after.warmTabIds)
+    && JSON.stringify(before.warmSplits) === JSON.stringify(after.warmSplits)
+    && sameTabIds(before.orderedTabIds, after.orderedTabIds)
+    && before.orderedTabIds.every((id) => {
+      const a = before.entries[id], b = after.entries[id];
+      return a === b || !!a && !!b && shallowEqual(a, b);
+    });
 }
 
 export function endWindowLayoutPreferences(windowId: string, generation: number) {

@@ -6,7 +6,7 @@ const componentURL = new URL("./frozenPage.tsx", import.meta.url).href;
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const sources = {
   "@solara/settings": `export const SolaraHostedView = "HostedView";`,
-  react: `export const useEffect = () => {};`,
+  react: `export const memo = (component) => component; export const useEffect = () => {};`,
   "react-native": `export const StyleSheet = { absoluteFill: { position: "absolute" } };`,
   "./pinHandoff": `export const startPinHandoff = () => {};`,
 };

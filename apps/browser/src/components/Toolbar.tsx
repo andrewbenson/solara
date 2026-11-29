@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { SolaraHostedView } from "@solara/settings";
 import { layout, useTheme } from "../lib/theme";
 import type { ToolbarGeometry } from "./layout/geometry";
@@ -26,9 +27,9 @@ type ToolbarProps = {
   windowToolbar?: boolean;
 };
 
-export function Toolbar(props: ToolbarProps) {
+export const Toolbar = memo(function Toolbar(props: ToolbarProps) {
   return <NativeToolbar {...props} />;
-}
+});
 
 export function ToolbarBackdrop({ tabId, windowId }: { tabId: string; windowId: string }) {
   const { dark } = useTheme();

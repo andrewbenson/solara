@@ -1,6 +1,6 @@
 import { WebView, type PageEngine } from "@solara/solaracore";
 import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor, type WindowPageMounts } from "@solara/settings";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 import { isQuitting } from "../lib/native";
@@ -77,6 +77,14 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const addressInSidebar = useAddressBarInSidebar();
   const showSidebarButton = useToolbarSidebarToggle(windowId);
   const [frozenBar, setFrozenBar] = useState<{ tabId: string; height: number } | null>(null);
+  const frozenBarRef = useRef(frozenBar);
+  const updateFrozenBar = useCallback((tabId: string, height: number) => {
+    const old = frozenBarRef.current;
+    if (height === 0 ? old === null : old?.tabId === tabId && old.height === height) return;
+    const next = height === 0 ? null : { tabId, height };
+    frozenBarRef.current = next;
+    setFrozenBar(next);
+  }, []);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [measuredOrigin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   const nativeAnchors = useNativeWindowAnchors(windowId);
@@ -244,7 +252,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
               warm={warmPanes[tabId]}
               warmInSplit={warmSplits.some((split) => split.tabIds.includes(tabId))}
               neighbour={page.neighbour}
-              setFrozenBar={setFrozenBar}
+              updateFrozenBar={updateFrozenBar}
               windowToolbar={windowToolbar}
               popovers={tabId !== popoversOverCard}
               peekShown={!!peekId}
@@ -280,7 +288,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
           height={size.height}
           origin={origin}
           fullscreen={peekFullscreen}
-          page={(tabId, sourceId, width) => <PeekPage tabId={tabId} sourceId={sourceId} windowId={windowId} width={width} fullscreen={peekFullscreen} pooled={pooled} />}
+          page={(tabId, sourceId) => <PeekPage tabId={tabId} sourceId={sourceId} windowId={windowId} fullscreen={peekFullscreen} pooled={pooled} />}
         />
       )}
     </View>
@@ -336,7 +344,7 @@ const TabPane = memo(function TabPane({
   warm,
   warmInSplit,
   neighbour,
-  setFrozenBar,
+  updateFrozenBar,
   windowToolbar,
   popovers,
   peekShown,
@@ -363,7 +371,7 @@ const TabPane = memo(function TabPane({
   warm: Rect | undefined;
   warmInSplit: boolean;
   neighbour: boolean;
-  setFrozenBar: (update: (old: { tabId: string; height: number } | null) => { tabId: string; height: number }) => void;
+  updateFrozenBar: (tabId: string, height: number) => void;
   windowToolbar: boolean;
   popovers: boolean;
   peekShown: boolean;
@@ -374,7 +382,7 @@ const TabPane = memo(function TabPane({
   const theme = useTheme();
   const visible = !!rect;
   const live = visible || !!warm;
-  const overlays = !paneRoots || !usePaneRootDrawn(tabId);
+  const Overlays = paneRoots ? LegacyPaneOverlays : PageOverlays;
   const [feedOwner] = useState(() => ({}));
   const newTabShown = useStoreWhile(usePages, live, (s) => !!s.pages[tabId]?.newTabShown);
   const inSplit = visible ? inActiveSplit : !!warm && warmInSplit;
@@ -385,12 +393,26 @@ const TabPane = memo(function TabPane({
   const prewarmed = usePrewarm(!pooled && visible && isNewTab && !emptyCard && !mounted && !small && !inSplit);
   const toolbarVisible = toolbar && !fullscreen;
   const [presentation, setPresentation] = useState<LegacyToolbarFrame | null>(null);
+  const toolbarTop = toolbarVisible ? layout.toolbarHeight : 0;
+  const shellActive = windowShellActive(windowId);
+  const onToolbarFrame = useCallback(({ nativeEvent: frame }: NativeSyntheticEvent<LegacyToolbarFrame>) => {
+    if (frame.tabId !== tabId) return;
+    const onFrame = !pooled && frame.onFrame;
+    const strip = !shellActive && frame.strip;
+    const unchanged = frame.top === toolbarTop && frame.viewport === toolbarTop && frame.bookmarksHeight === 0 && !onFrame && !strip;
+    setPresentation((old) => {
+      if (unchanged) return null;
+      if (old?.tabId === tabId && old.top === frame.top && old.viewport === frame.viewport
+        && old.bookmarksHeight === frame.bookmarksHeight && old.onFrame === onFrame && old.strip === strip) return old;
+      return { ...frame, onFrame, strip };
+    });
+  }, [tabId, pooled, shellActive, toolbarTop]);
   const bookmarkFrame = presentation?.tabId === tabId && !covered && !fullscreen && !inSplit && !small;
   const bookmarksHeight = bookmarkFrame ? presentation.bookmarksHeight : 0;
   useLayoutEffect(() => {
-    if (visible && focused) setFrozenBar((old) => old?.tabId === tabId && old.height === bookmarksHeight ? old : { tabId, height: bookmarksHeight });
-  }, [visible, focused, tabId, bookmarksHeight, setFrozenBar]);
-  const shownTop = (toolbarVisible ? layout.toolbarHeight : 0) + bookmarksHeight;
+    if (visible && focused) updateFrozenBar(tabId, bookmarksHeight);
+  }, [visible, focused, tabId, bookmarksHeight, updateFrozenBar]);
+  const shownTop = toolbarTop + bookmarksHeight;
   const current = toolbarVisible && visible && !covered && presentation?.tabId === tabId ? presentation : { top: shownTop, viewport: shownTop, onFrame: false, strip: false };
   const statusStyle = current.top === current.viewport ? undefined : { transform: [{ translateY: current.viewport - current.top }] };
   const nativeRailChrome = current.onFrame;
@@ -430,12 +452,12 @@ const TabPane = memo(function TabPane({
           <Toolbar tabId={tabId} geometry={geometry} windowId={windowId} inSplit={inSplit} focused={focused || !inSplit} />
         </View>
       )}
-      {toolbarVisible && visible && !nativePane && windowToolbar && !windowShellActive(windowId) && !current.strip && (
+      {toolbarVisible && visible && !nativePane && windowToolbar && !shellActive && !current.strip && (
         <View pointerEvents="none" style={toolbarFrame}>
           <ToolbarBackdrop tabId={tabId} windowId={windowId} />
         </View>
       )}
-      {visible && <LegacyToolbarGeometry windowId={windowId} tabId={tabId} onToolbarFrame={(e) => setPresentation(e.nativeEvent)} style={geometryFeedFrame} />}
+      {visible && <LegacyToolbarGeometry windowId={windowId} tabId={tabId} onToolbarFrame={onToolbarFrame} style={geometryFeedFrame} />}
       <View pointerEvents={pooled ? "box-none" : "auto"} style={[pageGroupFrame, { top: current.top - bookmarksHeight }, windowToolbar && nativeRailChrome && visible && !nativePane && !pooled ? { backgroundColor: theme.card, borderRadius: layout.cardRadius } : null]}>
         {bookmarksHeight > 0 && (visible ? <NativeBookmarksBar windowId={windowId} height={bookmarksHeight} /> : <View style={{ height: bookmarksHeight }} />)}
         <View pointerEvents={pooled ? "box-none" : "auto"} style={{ height: Math.max(0, frame.height - current.viewport) }}>
@@ -445,11 +467,10 @@ const TabPane = memo(function TabPane({
             {!pooled && (mounted || prewarmed) && <TabWebView windowId={windowId} tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} neighbour={neighbour} />}
             {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? null : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
             {visible && <NativePage internalTabId={tabId} style={StyleSheet.absoluteFill} />}
-            {visible && overlays && (
-              <PageOverlays
+            {visible && (
+              <Overlays
                 tabId={tabId}
                 windowId={windowId}
-                width={frame.width}
                 geometry={geometry}
                 toolbar={toolbar}
                 fullscreen={fullscreen}
@@ -466,6 +487,16 @@ const TabPane = memo(function TabPane({
   );
 });
 
+const LegacyPaneOverlays = memo(function LegacyPaneOverlays(props: ComponentProps<typeof PageOverlays>) {
+  const paneRootDrawn = usePaneRootDrawn(props.tabId);
+  const visible = useBrowser((state) => {
+    if (state.tabs[props.tabId]?.windowId !== props.windowId) return false;
+    const active = activeTabId(state, props.windowId);
+    return props.fullscreen || active === props.tabId || splitOf(state, active)?.tabIds.includes(props.tabId) === true;
+  });
+  return visible && !paneRootDrawn ? <PageOverlays {...props} /> : null;
+});
+
 const pageGroupFrame = { position: "absolute", left: 0, right: 0 } as const;
 const toolbarFrame = { ...pageGroupFrame, top: 0, height: layout.toolbarHeight };
 const geometryFeedFrame = { position: "absolute", width: 0, height: 0 } as const;
@@ -476,11 +507,11 @@ const LegacyToolbarGeometry = requireNativeViewManager<ViewProps & {
   onToolbarFrame(e: NativeSyntheticEvent<LegacyToolbarFrame>): void;
 }>("SolaraAutoHide");
 
-function PeekPage({ tabId, sourceId, windowId, width, fullscreen, pooled }: { tabId: string; sourceId: string; windowId: string; width: number; fullscreen: boolean; pooled: boolean }) {
+function PeekPage({ tabId, sourceId, windowId, fullscreen, pooled }: { tabId: string; sourceId: string; windowId: string; fullscreen: boolean; pooled: boolean }) {
   return (
     <>
       {!pooled && <TabWebView windowId={windowId} tabId={tabId} visible warm={false} neighbour={false} peekOf={sourceId} />}
-      <PageOverlays tabId={tabId} windowId={windowId} width={width} geometry={NO_TOOLBAR} toolbar={false} fullscreen={fullscreen} newTabShown={false} cliPill peek />
+      <PageOverlays tabId={tabId} windowId={windowId} geometry={NO_TOOLBAR} toolbar={false} fullscreen={fullscreen} newTabShown={false} cliPill peek />
     </>
   );
 }

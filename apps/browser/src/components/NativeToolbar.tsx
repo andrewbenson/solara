@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { NativeToolbarView, onPopupCountsChanged, popupCounts, type ToolbarClick } from "@solara/settings";
 import { WindowDragRegion } from "@solara/shell";
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { findNodeHandle, Image, StyleSheet, View } from "react-native";
+import { findNodeHandle, Image, StyleSheet, View, type NativeSyntheticEvent } from "react-native";
 import { layout, useTheme } from "../lib/theme";
 import { webviews } from "../lib/webviews";
 import { usePageProgress } from "../store/pageProgress";
@@ -35,24 +35,30 @@ type NativeToolbarProps = {
   sidebar?: { extensionLimit: number; look: { resting: string; stroke: string; hover: string; placeholder: string; prompt: string } };
 };
 
-export function NativeToolbar(props: NativeToolbarProps) {
+const ToolbarHostView = memo(NativeToolbarView);
+
+export const NativeToolbar = memo(function NativeToolbar(props: NativeToolbarProps) {
   const view = useRef<View>(null);
-  const { json, onClick, onAnchors } = useNativeToolbarModel(props, () => findNodeHandle(view.current));
+  const focusHandle = useCallback(() => findNodeHandle(view.current), []);
+  const { json, onClick, onAnchors } = useNativeToolbarModel(props, focusHandle);
+  const clicked = useCallback((e: NativeSyntheticEvent<ToolbarClick>) => void onClick(e.nativeEvent), [onClick]);
+  const anchored = useCallback((e: NativeSyntheticEvent<{ anchors: Record<string, [number, number, number, number]> }>) =>
+    onAnchors(e.nativeEvent.anchors), [onAnchors]);
 
   return (
     <View style={{ height: layout.toolbarHeight }}>
       <WindowDragRegion style={StyleSheet.absoluteFill} />
       <View ref={view} collapsable={false} style={StyleSheet.absoluteFill} pointerEvents="box-none">
-        <NativeToolbarView
+        <ToolbarHostView
           style={StyleSheet.absoluteFill}
           input={json}
-          onToolbarClick={(e) => void onClick(e.nativeEvent)}
-          onToolbarAnchors={(e) => onAnchors(e.nativeEvent.anchors)}
+          onToolbarClick={clicked}
+          onToolbarAnchors={anchored}
         />
       </View>
     </View>
   );
-}
+});
 
 export function useToolbarPageFacts(tabId: string) {
   const fullscreenTabs = usePages(useShallow((s) => Object.keys(s.pages).filter((id) => s.pages[id]?.fullscreen)));
@@ -113,10 +119,11 @@ export function useNativeToolbarModel({ tabId, geometry, windowId, focused, bare
     windowId, tabId, geometry, bare: !!bare, windowToolbar: !!windowToolbar,
     ...toolbarStyle(theme), ...facts, sidebar: sidebar?.look, extensionLimit: sidebar?.extensionLimit, hints: {}, update,
   });
-  const onClick = (click: ToolbarClick) => toolbarFallbackClick(windowId, tabId, click, focusHandle);
-  const onAnchors = ({ toolbarExtensionsWidth }: Record<string, [number, number, number, number]>) => {
-    if (toolbarExtensionsWidth && !sidebar && focused) setToolbarExtensionsWidth(windowId, toolbarExtensionsWidth[2]);
-  };
+  const onClick = useCallback((click: ToolbarClick) => toolbarFallbackClick(windowId, tabId, click, focusHandle), [windowId, tabId, focusHandle]);
+  const canWriteAnchors = !sidebar && focused;
+  const onAnchors = useCallback(({ toolbarExtensionsWidth }: Record<string, [number, number, number, number]>) => {
+    if (toolbarExtensionsWidth && canWriteAnchors) setToolbarExtensionsWidth(windowId, toolbarExtensionsWidth[2]);
+  }, [windowId, canWriteAnchors]);
 
   return { json, onClick, onAnchors };
 }

@@ -27,7 +27,6 @@ import { isSmallWindow } from "../store/small";
 export function PageOverlays({
   tabId,
   windowId,
-  width,
   geometry,
   toolbar,
   fullscreen,
@@ -40,7 +39,6 @@ export function PageOverlays({
 }: {
   tabId: string;
   windowId: string;
-  width: number;
   geometry: ToolbarGeometry;
   toolbar: boolean;
   fullscreen: boolean;
@@ -137,7 +135,6 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
         <PageOverlays
           tabId={tabId}
           windowId={windowId}
-          width={width}
           geometry={geometry}
           toolbar={toolbar}
           fullscreen={fullscreen}

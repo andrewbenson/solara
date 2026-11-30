@@ -290,10 +290,7 @@ final class TabPoolHost {
     wanted = fresh + parked + closing.sorted { $0.key < $1.key }.flatMap { $0.value.tabs.filter { !freshIds.contains($0.tabId) } }
     warm = Set(fresh.filter(\.warm).map(\.tabId))
     for page in pages.values { page.setWarm(warm.contains(page.tabId), neighbour: Self.neighbour(state, page.tabId)) }
-    for entry in pages.values {
-      if let binding = entry.token.binding { _ = PageIssuer.shared?.ensurePageEstablished(binding) }
-      follow(entry)
-    }
+    for entry in pages.values { follow(entry) }
     pool.update(wanted.map { identified($0, in: state) })
     followCardPages()
   }

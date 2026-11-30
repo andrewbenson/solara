@@ -449,9 +449,9 @@ public final class PageIssuer {
 
   public func ensurePageEstablished(_ binding: PageHostBinding) -> Bool {
     store.sequence {
-      guard currentInScope(binding, requirePage: false), refreshContextInScope(binding),
-        let snapshot = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration),
-        snapshot.producerCurrent else { return false }
+      guard let snapshot = currentTabInScope(binding) else { return false }
+      refreshContext(binding, tab: snapshot.tab)
+      guard snapshot.producerCurrent else { return false }
       if let facts = snapshot.facts { return facts.generation == binding.sessionGeneration }
       return establishInScope(binding, reestablished: true)
     }
@@ -707,7 +707,7 @@ public final class PageIssuer {
   public func follow(_ binding: PageHostBinding) -> Bool {
     store.sequence {
       guard ensurePageEstablished(binding), let prepared = prepareInScope(binding) else { return false }
-      return finishInScope(binding, guardValue: prepared.guardValue)
+      return finishInScope(binding, prepared: prepared)
     }
   }
 
@@ -853,30 +853,39 @@ public final class PageIssuer {
   }
 
   private func currentInScope(_ binding: PageHostBinding, requirePage: Bool) -> Bool {
+    guard let snapshot = currentTabInScope(binding) else { return false }
+    return !requirePage || (snapshot.producerCurrent && snapshot.facts?.generation == binding.sessionGeneration)
+  }
+
+  private func currentTabInScope(_ binding: PageHostBinding) -> (tab: Tab, facts: PageFacts?, producerCurrent: Bool)? {
     guard !binding.retired, binding.owner != nil, let registration = binding.registration,
       bindings[binding.tabId] === binding, registrations[registration] === binding,
       let snapshot = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration),
       let tab = snapshot.state.tabs[binding.tabId], eligible(tab, state: snapshot.state, engine: binding.engine),
-      snapshot.state.engineProfile(tab.profileId) == binding.profile else { return false }
-    return !requirePage || (snapshot.producerCurrent && snapshot.facts?.generation == binding.sessionGeneration)
+      snapshot.state.engineProfile(tab.profileId) == binding.profile else { return nil }
+    return (tab, snapshot.facts, snapshot.producerCurrent)
   }
 
   private func refreshContextInScope(_ binding: PageHostBinding) -> Bool {
     guard let snapshot = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration),
       let tab = snapshot.state.tabs[binding.tabId] else { return false }
+    refreshContext(binding, tab: tab)
+    return true
+  }
+
+  private func refreshContext(_ binding: PageHostBinding, tab: Tab) {
     let sequence = tab.navigation.flatMap { Int(exactly: $0.seq) }
     if let previous = binding.windowId, previous != tab.windowId, sequence != binding.context.navigationSeq { binding.movedNavigationSeq = sequence }
     binding.windowId = tab.windowId
     if binding.context.navigationSeq != sequence {
       binding.context.navigationSeq = sequence
     }
-    return true
   }
 
   private func prepareInScope(_ binding: PageHostBinding) -> PreparedPageIssue? {
-    guard refreshContextInScope(binding),
-      let snapshot = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration),
+    guard let snapshot = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration),
       let tab = snapshot.state.tabs[binding.tabId] else { return nil }
+    refreshContext(binding, tab: tab)
     var report = binding.context.json
     report["generation"] = .string(binding.sessionGeneration)
     if let navigation = tab.navigation {
@@ -890,10 +899,18 @@ public final class PageIssuer {
 
   private func finishInScope(_ binding: PageHostBinding, guardValue: PageIssueGuard) -> Bool {
     guard currentInScope(binding, requirePage: true), let prepared = prepareInScope(binding),
-      prepared.guardValue == guardValue, currentInScope(binding, requirePage: true),
-      store.consumePooledIssue(id: binding.tabId, prepared: prepared) else {
-      afterSequence { [weak binding] in if let binding, !binding.retired { binding.onNeedsFollow(binding) } }
-      return false
+      prepared.guardValue == guardValue else { return retryFollow(binding) }
+    return finishInScope(binding, prepared: prepared)
+  }
+
+  private func retryFollow(_ binding: PageHostBinding) -> Bool {
+    afterSequence { [weak binding] in if let binding, !binding.retired { binding.onNeedsFollow(binding) } }
+    return false
+  }
+
+  private func finishInScope(_ binding: PageHostBinding, prepared: PreparedPageIssue) -> Bool {
+    guard currentInScope(binding, requirePage: true), store.consumePooledIssue(id: binding.tabId, prepared: prepared) else {
+      return retryFollow(binding)
     }
     for action in prepared.actions.array ?? [] {
       if action["type"]?.string == "clearNewTabShown" {

@@ -599,11 +599,12 @@ public final class SidebarView: NSView {
     syncEdge()
     let logicalKeys = Set(layout.items.map(\.key))
     logicalElements = logicalElements.filter { logicalKeys.contains(logicalBase($0.key)) }
-    let visible = virtualizesRows ? layout.items.filter { shouldRealize($0) } : layout.items
+    let viewport = virtualizesRows ? effectiveClip : .zero
+    let visible = virtualizesRows ? layout.items.filter { shouldRealize($0, in: viewport) } : layout.items
     let wanted = Set(visible.map(\.key))
     if virtualizesRows {
       let demand = Dictionary(grouping: visible, by: { SidebarRowReuse.kind($0.kind, rail: railShown) }).mapValues(\.count)
-      let size = effectiveClip.size
+      let size = viewport.size
       reuse.demand(demand, shrinking: size.width < viewportSize.width || size.height < viewportSize.height)
       viewportSize = size
       for key in Array(views.keys) where !wanted.contains(key) {
@@ -656,7 +657,8 @@ public final class SidebarView: NSView {
       if virtualizesRows { runViewportLink(for: motion.slide) }
     }
     if virtualizesRows && !animated {
-      for item in visible where !shouldRealize(item) {
+      let viewport = effectiveClip
+      for item in visible where !shouldRealize(item, in: viewport) {
         guard let view = views.removeValue(forKey: item.key) else { continue }
         recycle(view, key: item.key)
       }
@@ -694,13 +696,18 @@ public final class SidebarView: NSView {
   func modelFrame(_ item: SidebarItem) -> CGRect { container(item).convert(item.frame, to: self) }
 
   func regionClip(_ item: SidebarItem) -> CGRect {
+    regionClip(item, in: effectiveClip)
+  }
+
+  private func regionClip(_ item: SidebarItem, in viewport: CGRect) -> CGRect {
+    guard !viewport.isEmpty else { return .zero }
     let region: CGRect
     switch item.region {
     case .scroll: region = clip.convert(clip.bounds, to: self)
     case .fixed: region = fixed.convert(fixed.bounds, to: self)
     case .dock: region = dock.convert(dock.bounds, to: self)
     }
-    let intersection = effectiveClip.intersection(region)
+    let intersection = viewport.intersection(region)
     return intersection.isNull ? .zero : intersection
   }
 
@@ -719,8 +726,8 @@ public final class SidebarView: NSView {
     views[item.key].flatMap { presentationRect(of: $0) }
   }
 
-  private func shouldRealize(_ item: SidebarItem) -> Bool {
-    let clip = regionClip(item)
+  private func shouldRealize(_ item: SidebarItem, in viewport: CGRect) -> Bool {
+    let clip = regionClip(item, in: viewport)
     guard !clip.isEmpty else { return false }
     return modelFrame(item).intersects(clip) || presentationFrame(item)?.intersects(clip) == true
   }

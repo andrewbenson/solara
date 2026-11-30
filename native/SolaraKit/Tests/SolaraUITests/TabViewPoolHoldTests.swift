@@ -90,6 +90,22 @@ struct TabViewPoolHoldTests {
     func top(_ container: NSView) -> NSView? { container.subviews.last }
   }
 
+  @Test func immediateReconciliationConsumesQueuedPlacement() {
+    let rig = Rig()
+    var preparations = 0
+    rig.pool.preparePlacement = { preparations += 1 }
+    rig.pool.update([rig.wanted("a", .card)])
+    rig.pool.reconcile()
+    rig.turn()
+    #expect(preparations == 1)
+    #expect(rig.pool.place("a") == .slot(.card("w1")))
+
+    rig.pool.update([rig.wanted("b", .card)])
+    rig.turn()
+    #expect(preparations == 2)
+    #expect(rig.pool.place("b") == .slot(.card("w1")))
+  }
+
   @Test func theLeavingPageStaysAboveUntilTheNextOneHasDrawn() throws {
     let rig = Rig()
     let a = try rig.showDrawn("a", others: ["b"])

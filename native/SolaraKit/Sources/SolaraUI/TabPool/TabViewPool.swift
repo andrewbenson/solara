@@ -101,7 +101,10 @@ public final class TabViewPool {
   public func setNeedsReconcile() {
     guard !scheduled else { return }
     scheduled = true
-    schedule { [weak self] in self?.reconcile() }
+    schedule { [weak self] in
+      guard let self, self.scheduled else { return }
+      self.reconcile()
+    }
   }
 
   public func reconcile() {

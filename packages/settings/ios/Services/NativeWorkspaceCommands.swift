@@ -50,6 +50,7 @@ enum NativeWorkspaceCommands {
   private static var menuLifecycle: Int?
   private static var menuListener: Int?
   private static var menuStore: Store?
+  private static let menuProduct = Bundle.main.productName
 
   private static weak var urlStore: Store?
   private static var urlStoreListener: Int?
@@ -204,7 +205,7 @@ enum NativeWorkspaceCommands {
     let engine = command == "togglePageEngine" ? tabId.map { store.pageEngine($0, in: state) } ?? "chromium" : "chromium"
     let bookmarked = command == "bookmarkPage" && NativeBookmarkCommands.isBookmarked(page?.url, windowId: window?.id)
     let context = BrowserMenuContext(state: state, windowId: windowId, pageId: tabId, opensPeek: peek != nil, internalPage: internalPage,
-      loading: live?.isLoading == true, back: back, forward: forward, engine: engine, bookmarked: bookmarked, product: Bundle.main.productName)
+      loading: live?.isLoading == true, back: back, forward: forward, engine: engine, bookmarked: bookmarked, product: menuProduct)
     return context.row(command, arg: arg)
   }
 

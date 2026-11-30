@@ -804,10 +804,14 @@ enum MainMenu {
     let entries = entries.map { MenuState.Entry(id: $0.id, title: $0.title, current: false) }
     let groups = groups.map { MenuState.Entry(id: $0.id, title: $0.title, current: false) }
     guard entries != recentlyClosed || groups != recentlyClosedGroups else { return }
+    let shortcutsChanged = !shortcutSettings.overrides.isEmpty
+      && (recentlyClosed + recentlyClosedGroups + entries + groups).contains {
+        shortcutSettings.overrides[Array("restoreClosed:\($0.id)".utf8)] != nil
+      }
     recentlyClosed = entries
     recentlyClosedGroups = groups
     buildHistory()
-    applyShortcuts()
+    if shortcutsChanged { applyShortcuts() }
   }
 
   static func refresh() {
@@ -914,13 +918,15 @@ enum MainMenu {
   }
 
   private static func buildHistory() {
-    history.removeAllItems()
-    history.addItem(CommandItem("Show History…", "showHistory", key: "y"))
-    history.addItem(CommandItem("Clear Browsing Data…", "clearBrowsingData", key: "\u{8}", [.command, .shift]))
-    history.addItem(.separator())
-    let header = NSMenuItem(title: "Recently Closed", action: nil, keyEquivalent: "")
-    header.isEnabled = false
-    history.addItem(header)
+    if history.numberOfItems == 0 {
+      history.addItem(CommandItem("Show History…", "showHistory", key: "y"))
+      history.addItem(CommandItem("Clear Browsing Data…", "clearBrowsingData", key: "\u{8}", [.command, .shift]))
+      history.addItem(.separator())
+      let header = NSMenuItem(title: "Recently Closed", action: nil, keyEquivalent: "")
+      header.isEnabled = false
+      history.addItem(header)
+    }
+    while history.numberOfItems > 4 { history.removeItem(at: history.numberOfItems - 1) }
     for entry in recentlyClosed { history.addItem(CommandItem(entry.title, "restoreClosed", arg: entry.id)) }
     if recentlyClosed.isEmpty { history.addItem(emptyItem()) }
     if !recentlyClosedGroups.isEmpty {

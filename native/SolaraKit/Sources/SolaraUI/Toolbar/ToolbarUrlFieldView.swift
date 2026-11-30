@@ -27,6 +27,7 @@ final class ToolbarUrlFieldView: NSView {
   private var editor: DeveloperUrlField?
   private var handledEditRequest = 0
   private var editGeneration: UInt64 = 0
+  private var actionGeneration: UInt64 = 0
   #if DEBUG
   static var enqueueEditFocus: ((@escaping @MainActor () -> Void) -> Void)?
   #endif
@@ -150,6 +151,35 @@ final class ToolbarUrlFieldView: NSView {
 
   var editorView: NSView? { editor }
 
+  func rebindIdlePresentation() {
+    actionGeneration &+= 1
+    pressedOnText = false
+    handledEditRequest = 0
+    state = nil
+    lock?.onClick = { _ in }
+    lock?.removeFromSuperview()
+    lock = nil
+    for button in hoverButtons + trailing + accessory {
+      button.cancelPress()
+      bindButton(button)
+    }
+  }
+
+  private func bindButton(_ button: ToolbarButtonView) {
+    let generation = actionGeneration
+    button.onClick = { [weak self, weak button] click in
+      guard let self, self.actionGeneration == generation else { return }
+      if click.kind == .press, let button, let info = button.state.info {
+        ToolbarInfoPopover.show(info, relativeTo: button) { [weak self] in
+          guard let self, self.actionGeneration == generation else { return }
+          self.onClick(ToolbarClick(id: info.actionId, kind: .press))
+        }
+        return
+      }
+      self.onClick(click)
+    }
+  }
+
   private func sync(_ views: [ToolbarButtonView], _ specs: [ToolbarButtonState], _ palette: ToolbarPaletteState) -> [ToolbarButtonView] {
     var out: [ToolbarButtonView] = []
     for (i, spec) in specs.enumerated() {
@@ -159,19 +189,16 @@ final class ToolbarUrlFieldView: NSView {
         out.append(views[i])
       } else {
         let made = ToolbarButtonView(state: spec, palette: palette)
-        made.onClick = { [weak self, weak made] click in
-          guard let self else { return }
-          if click.kind == .press, let made, let info = made.state.info {
-            ToolbarInfoPopover.show(info, relativeTo: made) { [weak self] in self?.onClick(ToolbarClick(id: info.actionId, kind: .press)) }
-            return
-          }
-          self.onClick(click)
-        }
+        bindButton(made)
         addSubview(made)
         out.append(made)
       }
     }
-    for v in views where !out.contains(where: { $0 === v }) { v.removeFromSuperview() }
+    for button in views where !out.contains(where: { $0 === button }) {
+      button.cancelPress()
+      button.onClick = { _ in }
+      button.removeFromSuperview()
+    }
     return out
   }
 

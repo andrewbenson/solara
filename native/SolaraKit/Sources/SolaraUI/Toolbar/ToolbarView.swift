@@ -133,7 +133,12 @@ public final class ToolbarView: NSView {
       right = []
     }
     updatePill.isHidden = true
-    replaceURLField()
+    if reusingNavigationButtons, url.editorView == nil {
+      url.rebindIdlePresentation()
+      bindURL()
+    } else {
+      replaceURLField()
+    }
     stripes.show(nil)
     band.removeAllAnimations()
     progress.removeAllAnimations()

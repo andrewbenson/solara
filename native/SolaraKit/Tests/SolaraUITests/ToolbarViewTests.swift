@@ -52,6 +52,33 @@ struct ToolbarViewTests {
     #expect(targets == ["replacement"])
   }
 
+  @Test func switchingTabsRebindsAnIdleAddressFieldAndItsActions() throws {
+    let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 300, height: 42))
+    var state = ToolbarWebKitPillTests.state(extensions: #"{"id":"copy","icon":"doc.on.doc"}"#)
+    state.url?.hoverButtons = state.extensions ?? []
+    state.extensions = []
+    var targets: [String] = []
+    toolbar.onClick = { [weak toolbar] _ in targets.append(toolbar?.state?.tabId ?? "") }
+    toolbar.update(state)
+    let field = try #require(ToolbarWebKitPillTests.fieldIn(toolbar))
+    let button = try #require(ToolbarWebKitPillTests.buttons(in: field).first)
+    let oldFieldClick = field.onClick
+    let oldButtonClick = button.onClick
+
+    state.tabId = "replacement"
+    state.url?.host = "replacement.example"
+    toolbar.update(state)
+
+    #expect(ToolbarWebKitPillTests.fieldIn(toolbar) === field)
+    #expect(ToolbarWebKitPillTests.buttons(in: field).first === button)
+    #expect(field.state?.host == "replacement.example")
+    let click = ToolbarClick(id: "copy", kind: .press)
+    oldFieldClick(click)
+    oldButtonClick(click)
+    button.onClick(click)
+    #expect(targets == ["replacement"])
+  }
+
   @Test func reboundButtonsActOnTheNewTabAndRetiredButtonsDoNothing() throws {
     let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 300, height: 42))
     var state = ToolbarWebKitPillTests.state(extensions: #"{"id":"ext:a","icon":"puzzlepiece","anchor":"a"}"#)

@@ -52,7 +52,8 @@ struct ToolbarViewTests {
     #expect(targets == ["replacement"])
   }
 
-  @Test func switchingTabsRebindsAnIdleAddressFieldAndItsActions() throws {
+  @Test(arguments: [false, true])
+  func switchingTabsRebindsAnIdleAddressFieldAndItsActions(clearFirst: Bool) throws {
     let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 300, height: 42))
     var state = ToolbarWebKitPillTests.state(extensions: #"{"id":"copy","icon":"doc.on.doc"}"#)
     state.url?.hoverButtons = state.extensions ?? []
@@ -65,6 +66,10 @@ struct ToolbarViewTests {
     let oldFieldClick = field.onClick
     let oldButtonClick = button.onClick
 
+    if clearFirst {
+      toolbar.clearPresentation(keepingPassiveControls: true)
+      #expect(toolbar.state == nil && toolbar.isHidden)
+    }
     state.tabId = "replacement"
     state.url?.host = "replacement.example"
     toolbar.update(state)

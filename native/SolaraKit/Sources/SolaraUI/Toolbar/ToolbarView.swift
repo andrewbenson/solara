@@ -110,7 +110,7 @@ public final class ToolbarView: NSView {
     if let anchor = ToolbarInfoPopover.current?.anchorView, anchor.isDescendant(of: self) { ToolbarInfoPopover.close() }
   }
 
-  private func resetPresentation(reusingNavigationButtons: Bool = false) {
+  private func resetPresentation(reusingNavigationButtons: Bool = false, hiding: Bool = true) {
     state = nil
     reportedAnchors = nil
     reportedLayoutAnchors = [:]
@@ -146,10 +146,10 @@ public final class ToolbarView: NSView {
     shownProgress = nil
     autoHideBackdrop = false
     setAutoHide(opacity: 1, scale: 1, lift: 0, interactive: true)
-    if reusingNavigationButtons {
-      if !isHiddenOrHasHiddenAncestor { onHiddenOrDetached() }
-    } else {
+    if hiding {
       isHidden = true
+    } else if !isHiddenOrHasHiddenAncestor {
+      onHiddenOrDetached()
     }
     needsLayout = true
   }
@@ -204,20 +204,20 @@ public final class ToolbarView: NSView {
     return hit === self || hit === content ? nil : hit
   }
 
-  public func clearPresentation() {
-    retirePresentation(reusingNavigationButtons: false)
+  public func clearPresentation(keepingPassiveControls: Bool = false) {
+    retirePresentation(reusingNavigationButtons: keepingPassiveControls, hiding: true)
   }
 
-  private func retirePresentation(reusingNavigationButtons: Bool) {
+  private func retirePresentation(reusingNavigationButtons: Bool, hiding: Bool) {
     guard state != nil else { return }
     state = nil
     url.retireEditing()
     invalidateBinding()
-    resetPresentation(reusingNavigationButtons: reusingNavigationButtons)
+    resetPresentation(reusingNavigationButtons: reusingNavigationButtons, hiding: hiding)
   }
 
   public func update(_ next: ToolbarState) {
-    if let state, state.tabId != next.tabId { retirePresentation(reusingNavigationButtons: true) }
+    if let state, state.tabId != next.tabId { retirePresentation(reusingNavigationButtons: true, hiding: false) }
     let previous = state
     state = next
     left = sync(left, next.left, next.palette)

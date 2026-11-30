@@ -331,7 +331,7 @@ final class NativeToolbarHostView: ExpoView {
 
   private func apply(_ state: ToolbarState?) {
     guard let state else {
-      toolbar.clearPresentation()
+      toolbar.clearPresentation(keepingPassiveControls: true)
       return
     }
     toolbar.update(state)

@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/base_paths.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
 #include "base/environment.h"
@@ -420,6 +421,21 @@ std::optional<int> ACMainDelegate::PostEarlyInitialization(
   return exit_code;
 }
 
+namespace {
+
+void ResolveAppDataDirectory() {
+  base::FilePath app_data;
+  if (!base::PathService::Get(base::DIR_APP_DATA, &app_data)) {
+    return;
+  }
+  base::FilePath resolved = base::MakeAbsoluteFilePath(app_data);
+  if (!resolved.empty() && resolved != app_data) {
+    base::PathService::Override(base::DIR_APP_DATA, resolved);
+  }
+}
+
+}
+
 void ACMainDelegate::PreSandboxStartup() {
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
@@ -446,6 +462,9 @@ void ACMainDelegate::PreSandboxStartup() {
                                 dir.Append(FILE_PATH_LITERAL("Crashpad")));
     component_updater::RegisterPathProvider(chrome::DIR_COMPONENTS,
                                             chrome::DIR_USER_DATA);
+    if (process_type.empty()) {
+      ResolveAppDataDirectory();
+    }
   }
   if (process_type == switches::kGpuProcess) {
     g_solara_create_video_upscaler = &solaracore::CreateVideoUpscaler;

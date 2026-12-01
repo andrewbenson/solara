@@ -34,6 +34,7 @@ copy "$old" "$work/old/Solara.app"
 copy "$new" "$work/new/Solara.app"
 swiftc -O "$here/quit.swift" -o "$work/quit" 2>/dev/null
 mkdir -p "$work/home" "$work/pages"
+ln -s home "$work/aliased-home"
 for page in page1 page2 work; do
   printf '<!doctype html><title>Carryover %s</title><h1>%s</h1><form><input name="username" autocomplete="username"><input type="password" autocomplete="current-password"></form>\n' "$page" "$page" > "$work/pages/$page.html"
 done
@@ -48,4 +49,13 @@ sleep 1
 origin="http://127.0.0.1:$pages_port"
 export CARRYOVER_QUIT="$work/quit"
 timeout 300 node "$here/carryover.mjs" create "$work/old/Solara.app" "$work/home" "$cdp_old" "$origin" "$work/extension" "$work/created.json"
-timeout 300 node "$here/carryover.mjs" read "$work/new/Solara.app" "$work/home" "$cdp_new" "$origin" "$work/created.json" "$work/read.json"
+data="$work/aliased-home/Library/Application Support/$test_id"
+real_data="$(cd "$data/Chromium" && pwd -P)"
+printf 'carryover: data directory %s\ncarryover: data directory realpath %s\n' "$data/Chromium" "$real_data"
+if [ "$data/Chromium" = "$real_data" ]; then
+  echo 'FAIL  the default data directory must have a different realpath' >&2
+  exit 1
+fi
+timeout 300 node "$here/carryover.mjs" read "$work/new/Solara.app" "$work/aliased-home" "$cdp_new" "$origin" "$work/created.json" "$work/read.json"
+ditto "$data" "$work/non-default"
+timeout 300 node "$here/carryover.mjs" non-default "$work/new/Solara.app" "$work/aliased-home" "$cdp_new" "$origin" "$work/non-default" "$work/non-default.json"

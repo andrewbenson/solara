@@ -25,6 +25,7 @@ plist() { /usr/libexec/PlistBuddy "$@"; }
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 public_key="$("$work/ed25519" generate "$work/key")"
 migration=0
+test_keychain=""
 release_is_unsigned_predecessor "$old" && migration=1
 if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
   release_verify_ad_hoc "$old" && release_verify_ad_hoc "$new" || fail "unsigned inputs must have valid ad hoc signatures"
@@ -35,8 +36,7 @@ else
       && grep -q '^Authority=Developer ID Application:' <<<"$(codesign -dvv "$new" 2>&1)" \
       || fail "the 0.0.x migration target must have a valid Developer ID signature"
   fi
-  identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ && !/CSSMERR_|REVOKED|EXPIRED/ { print $2; exit }')"
-  [ -n "$identity" ] || fail "no Apple Development identity to sign the test copies with"
+  release_select_test_identity || fail "no usable Apple Development or Workhorse Test Signing identity to sign the test copies with"
 fi
 if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ] || [ "$migration" = 1 ]; then
   archive="$(dirname "$appcast")/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$new/Contents/Info.plist")-$version.zip"
@@ -51,7 +51,7 @@ retag() {
   if [ "$migration" = 1 ] && [ "$1" = "$work/installed/$installed_name" ]; then
     SOLARA_RELEASE_UNSIGNED=1 release_sign_test_copy "$1"
   else
-    release_sign_test_copy "$1"
+    release_sign_test_copy "$1" "$test_keychain"
   fi
 }
 installed_name="$(basename "$old")"
@@ -62,11 +62,11 @@ ditto "$new" "$work/new/$zip_name"
 retag "$work/installed/$installed_name" "$test_id"
 retag "$work/new/$zip_name" "$test_id"
 ditto "$old/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
-codesign --force --deep --timestamp=none --sign "$identity" "$work/fw/Sparkle.framework" 2>/dev/null
+codesign --force --deep --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/fw/Sparkle.framework" 2>/dev/null
 pods="$root/apps/browser/macos/Pods/Sparkle"
 swiftc -O "$here/sparkle-host.swift" -F "$pods" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
   -o "$work/sparkle-host" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
-codesign --force --timestamp=none --sign "$identity" "$work/sparkle-host" 2>/dev/null
+codesign --force --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/sparkle-host" 2>/dev/null
 
 zip="$work/feed/Solara-$version.zip"
 ditto -c -k --keepParent "$work/new/$zip_name" "$zip"

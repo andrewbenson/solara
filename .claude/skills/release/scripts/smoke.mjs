@@ -39,7 +39,16 @@ if (!page) {
 const session = await instance.page((t) => t.id === page.id);
 const send = (method, params = {}) => quietly(session, method, params);
 const evaluate = async (expression) =>
-  (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value;
+  (await session.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, { timeout: 5000 }).catch(() => ({}))).result?.value;
+async function poll(read, timeout = 6000) {
+  const end = Date.now() + timeout;
+  do {
+    const value = await read();
+    if (value) return value;
+    await sleep(100);
+  } while (Date.now() < end);
+  return null;
+}
 async function go(url, wait = 15000) {
   let off;
   const loaded = new Promise((r) => (off = session.on("Page.loadEventFired", r)));
@@ -55,10 +64,9 @@ async function click(selector, button = "left") {
   if (button === "left") await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
 }
 async function key(k) {
-  const code = { ArrowDown: 40, Enter: 13 }[k];
-  const base = { key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
-  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base, ...(k === "Enter" ? { text: "\r" } : {}) });
-  if (k === "Enter") await send("Input.dispatchKeyEvent", { type: "char", ...base, text: "\r" });
+  const [windowsVirtualKeyCode, nativeVirtualKeyCode] = { ArrowDown: [40, 125], Enter: [13, 36] }[k];
+  const base = { key: k, code: k, windowsVirtualKeyCode, nativeVirtualKeyCode };
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
   await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 await send("Page.enable");
@@ -126,11 +134,11 @@ async function browserCall(method, params = {}) {
     browser.close();
   }
 }
-async function onPage(target, method, params = {}) {
-  const other = await instance.page((t) => t.id === target.id).catch(() => null);
+async function onPage(target, method, params = {}, timeout = 5000) {
+  const other = await instance.page((t) => t.id === target.id, { timeout }).catch(() => null);
   if (!other) return {};
   try {
-    return await quietly(other, method, params);
+    return await other.send(method, params, { timeout }).catch(() => ({}));
   } finally {
     other.close();
   }
@@ -143,20 +151,39 @@ check("…showing the Work profile's pages", !!workContext && shownContext === w
   `work ${workContext}, shown ${shownContext} (${shownVisible})`);
 
 await go(`${pages}/form.html`);
-await evaluate(`document.getElementById("c").value="Springfield"; document.getElementById("b").click(); 1`);
-await sleep(2500);
 const frontmost = () => execFileSync(windowsTool, ["--frontmost"], { encoding: "utf8" }).trim();
 const frontBefore = frontmost();
 await send("Page.bringToFront");
-await sleep(300);
+const formVisible = await poll(() => evaluate(`document.visibilityState === "visible" && !!document.getElementById("c")`));
 const frontAfter = frontmost();
-await click("#c");
-await sleep(1500);
-await key("ArrowDown");
-await sleep(300);
-await key("Enter");
-await sleep(800);
-check("autofill dropdown accepts a suggestion", (await evaluate(`document.getElementById("c").value`)) === "Springfield");
+const city = "Springfield";
+let typed, submitted, blank, focused, filled;
+if (formVisible) {
+  await click("#c");
+  await send("Input.insertText", { text: city });
+  typed = await evaluate(`document.getElementById("c")?.value === ${JSON.stringify(city)}`);
+}
+if (typed) {
+  await click("#b");
+  submitted = await poll(() => evaluate(`location.search === "?city=Springfield" && document.readyState === "complete"`));
+}
+if (submitted) {
+  await go(`${pages}/form.html`);
+  blank = await evaluate(`location.search === "" && document.getElementById("c")?.value === ""`);
+}
+if (blank) {
+  await click("#c");
+  focused = await poll(() => evaluate(`document.activeElement?.id === "c"`));
+  if (focused) {
+    await sleep(1500);
+    await key("ArrowDown");
+    await sleep(300);
+    await key("Enter");
+    filled = await poll(() => evaluate(`location.search === "" && document.getElementById("c")?.value === ${JSON.stringify(city)}`));
+  }
+}
+check("autofill dropdown accepts a suggestion", !!filled,
+  JSON.stringify({ formVisible, typed, submitted, blank, focused, filled }));
 const frontAfterStep = frontmost();
 check("…and Solara never comes in front of the frontmost app",
   frontAfter === frontBefore && frontAfterStep === frontBefore && !frontBefore.startsWith(`${pid} `),
@@ -215,30 +242,45 @@ check("offline page is Where's the raccoon?", /No internet/.test(await evaluate(
 await send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 await go(`${pages}/form.html`);
 
-async function pinnedPage() {
-  const target = await instance.pageTarget((t) => t.url.endsWith("?pin-a"));
+const pinUrl = `${pages}/count.html?pin-a`;
+async function readPage(url) {
+  const target = await instance.pageTarget((t) => t.url === url);
   if (!target) return undefined;
-  const { result } = await onPage(target, "Runtime.evaluate", { expression: "[window.loadNo, document.visibilityState]", returnByValue: true });
-  return { target, id: target.id, loads: result?.value?.[0], visibility: result?.value?.[1] };
+  const { result } = await onPage(target, "Runtime.evaluate", {
+    expression: "({ loads: window.loadNo, visibility: document.visibilityState, documentStart: performance.timeOrigin })",
+    returnByValue: true,
+  }, 1000);
+  return { id: target.id, ...result?.value };
 }
-const pinA = await pinnedPage();
+const pinSelected = await instance.eval('ac.store.getState().activate("t-pin-a"); return true;', { timeout: 5000 }).catch((e) => e.message);
+const pinA = pinSelected === true && await poll(async () => {
+  const pin = await readPage(pinUrl);
+  return pin?.visibility === "visible" && Number.isInteger(pin.loads) && pin;
+});
 const rounds = [];
 for (let i = 0; pinA && i < 5; i++) {
-  const { targetId } = await browserCall("Target.createTarget", { url: `${pages}/form.html?over-${i}` });
-  await sleep(1200);
-  await browserCall("Target.closeTarget", { targetId });
-  await sleep(800);
-  let shown;
-  for (let t = 0; t < 6 && shown?.visibility !== "visible"; t++) {
-    await onPage(pinA.target, "Page.bringToFront");
-    await sleep(500);
-    shown = await pinnedPage();
-  }
-  rounds.push(shown);
+  const overUrl = `${pages}/form.html?over-${i}`;
+  const { targetId } = await browserCall("Target.createTarget", { url: overUrl });
+  const covered = !!targetId && await poll(async () => {
+    const [over, pin] = await Promise.all([readPage(overUrl), readPage(pinUrl)]);
+    return over?.id === targetId && over.visibility === "visible" && pin?.visibility === "hidden";
+  });
+  const { targetInfos: roundTargets = [] } = await browserCall("Target.getTargets");
+  const context = roundTargets.find((t) => t.targetId === targetId)?.browserContextId;
+  const { success } = targetId ? await browserCall("Target.closeTarget", { targetId }) : {};
+  const closed = !!success && await poll(async () => !(await instance.pageTarget((t) => t.id === targetId)));
+  let pin;
+  const shown = closed && await poll(async () => {
+    pin = await readPage(pinUrl);
+    return pin?.visibility === "visible" && Number.isInteger(pin.loads);
+  });
+  rounds.push({ covered, context, closed, shown, pin });
+  if (!covered || context !== workContext || !closed || !shown) break;
 }
 check("a pinned tab's page, shown again after a tab over it closed (5 times), is the same page, loaded once",
-  !!pinA && pinA.loads === 1 && rounds.every((a) => a?.id === pinA.id && a.loads === 1 && a.visibility === "visible"),
-  JSON.stringify({ first: pinA && [pinA.loads, pinA.visibility], rounds: rounds.map((a) => a && [a.id === pinA.id ? "same page" : "new page", a.loads, a.visibility]) }));
+  !!workContext && pinA?.loads === 1 && rounds.length === 5 && rounds.every(({ covered, context, closed, shown, pin }) =>
+    covered && context === workContext && closed && shown && pin.id === pinA.id && pin.loads === 1 && pin.documentStart === pinA.documentStart),
+  JSON.stringify({ pinSelected, workContext, first: pinA || await readPage(pinUrl), rounds }));
 async function shownPage() {
   for (const t of (await instance.targets()).filter((t) => t.type === "page" && t.url.startsWith("http") && !t.url.endsWith("?home"))) {
     const { result } = await onPage(t, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true });

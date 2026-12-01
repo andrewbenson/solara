@@ -42,12 +42,26 @@ PY
   length="$(sed -n '2p' <<<"$metadata")"
   [ "$length" = "$(stat -f %z "$archive")" ] && "$verifier" verify "$archive" "$signature" "$public_key"
 }
+release_select_test_identity() {
+  identity="${UPDATE_TEST_IDENTITY:-}"
+  test_keychain=""
+  if [ -z "$identity" ]; then
+    identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ && !/CSSMERR_|REVOKED|EXPIRED/ && !found++ { print $2 }')"
+  fi
+  if [ -n "$identity" ] && [ "$identity" != "Workhorse Test Signing" ]; then return 0; fi
+  test_keychain="$HOME/Library/Keychains/workhorse-test-signing.keychain-db"
+  [ -f "$test_keychain" ] || return 1
+  security unlock-keychain -p workhorse-test-signing "$test_keychain" 2>/dev/null || return 1
+  identity="$(security find-identity -v -p codesigning "$test_keychain" | awk '/"Workhorse Test Signing"/ && !/CSSMERR_|REVOKED|EXPIRED/ && !found++ { print $2 }')"
+  [ -n "$identity" ]
+}
 release_sign_test_copy() {
+  local keychain="${2:-}"
   if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
     codesign --force --timestamp=none --sign - --preserve-metadata=identifier,entitlements,flags,runtime "$1" \
       && release_verify_ad_hoc "$1"
   else
-    codesign --force --deep --timestamp=none --sign "$identity" --preserve-metadata=identifier,entitlements,flags,runtime "$1" \
+    codesign --force --deep --timestamp=none --sign "$identity" ${keychain:+--keychain "$keychain"} --preserve-metadata=identifier,entitlements,flags,runtime "$1" \
       && codesign --verify --deep --strict "$1"
   fi
 }

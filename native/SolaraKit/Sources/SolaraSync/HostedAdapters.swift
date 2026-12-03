@@ -10,6 +10,7 @@ public protocol BookmarksHost: AnyObject {
 }
 
 public protocol HistoryHost: AnyObject {
+  func refreshHistory(_ profileId: String) async throws
   func historyReady(_ profileId: String) -> Bool
   func history(_ profileId: String) -> [JSONValue]?
   func historyFloor(_ profileId: String) -> Double?
@@ -18,6 +19,10 @@ public protocol HistoryHost: AnyObject {
   func addHistoryVisits(_ engineProfile: String, _ visits: [JSONValue], _ sameVisitMs: Double) async throws -> JSONValue?
   func deleteHistoryUrls(_ engineProfile: String, _ urls: [String]) async throws -> JSONValue?
   func setHistory(_ profileId: String, _ entries: [JSONValue])
+}
+
+public extension HistoryHost {
+  func refreshHistory(_ profileId: String) async throws {}
 }
 
 public protocol PasswordsHost: AnyObject {
@@ -358,12 +363,16 @@ public actor HistoryCommandQueue {
         }
       }
     }
-    defer { result.finish() }
-    var iterator = completions.makeAsyncIterator()
-    for _ in receipts {
-      guard try await iterator.next() != nil else { throw CancellationError() }
+    try await withTaskCancellationHandler {
+      defer { result.finish() }
+      var iterator = completions.makeAsyncIterator()
+      for _ in receipts {
+        guard try await iterator.next() != nil else { throw CancellationError() }
+      }
+      try Task.checkCancellation()
+    } onCancel: {
+      for receipt in receipts { receipt.cancel() }
     }
-    try Task.checkCancellation()
   }
 
   private func enqueueAdd(_ engine: String, _ visits: [JSONValue]) -> Task<Void, any Error> {
@@ -371,7 +380,13 @@ public actor HistoryCommandQueue {
     let previous = adding[key]
     let addition = Task {
       if let previous { _ = await previous.result }
-      try await submit(engine, .add(visits: visits, sameVisitMs: sameVisitMs)).value
+      try Task.checkCancellation()
+      let receipt = submit(engine, .add(visits: visits, sameVisitMs: sameVisitMs))
+      try await withTaskCancellationHandler {
+        try await receipt.value
+      } onCancel: {
+        receipt.cancel()
+      }
     }
     adding[key] = addition
     return addition
@@ -406,6 +421,8 @@ public final class HistoryAdapter: SyncAdapter {
   public func editedAt(_ value: JSONValue) -> Double? { lastVisitOf(value) }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
+    try await host.refreshHistory(profileId)
+    try Task.checkCancellation()
     guard ready(store.state) else { return nil }
     let since = now() - historyWindowMs
     var values = OrderedDict<String, JSONValue>()
@@ -439,6 +456,8 @@ public final class HistoryAdapter: SyncAdapter {
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
+    try await host.refreshHistory(profileId)
+    try Task.checkCancellation()
     let started = store.sequence { () -> (lifetime: HistoryApplyLifetime, subscription: Int, deliveryCaughtUp: Bool)? in
       let cursor = store.deliveryCursor()
       let snapshot = store.snapshot
@@ -458,8 +477,10 @@ public final class HistoryAdapter: SyncAdapter {
     var add: [JSONValue] = []
     var remove: [String] = []
     var updates = OrderedDict<String, JSONValue>()
+    let keys = records.bookmarkWire ? NativeWireKeys(changed) : nil
+    let refused = keys.map { keys in changed.filter { keys.native($0) == nil } } ?? []
     for key in changed {
-      let url = records.nativeString(key.jsSlice(2))
+      guard let url = keys == nil ? key.jsSlice(2) : keys?.native(key)?.jsSlice(2) else { continue }
       guard keptInHistory(url) else { continue }
       let old = byUrl[url]
       if let v = shown[key].map(records.nativeValue), v.truthy {
@@ -484,7 +505,10 @@ public final class HistoryAdapter: SyncAdapter {
       }
     }
     try Task.checkCancellation()
-    if updates.isEmpty { return nil }
+    if updates.isEmpty {
+      if !refused.isEmpty { throw ApplyRefusal(refused) }
+      return nil
+    }
     let engine = started.lifetime.engine
     if let commands {
       try await commands.write(engine, add: add, remove: remove)
@@ -529,6 +553,7 @@ public final class HistoryAdapter: SyncAdapter {
       }
       host.setHistory(profileId, kept.map(jsonFinite))
     }
+    if !refused.isEmpty { throw ApplyRefusal(refused) }
     return nil
   }
 }

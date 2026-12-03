@@ -113,13 +113,13 @@ public final class HostedBookmarksAdapter: SyncAdapter {
   private func roots(_ snapshot: BookmarkSyncSnapshot) -> (String, String)? {
     let bar: String
     let other: String
-    if let roots = snapshot.document["roots"]?[profile], !roots.isNull {
+    if let roots = snapshot.wireDocument["roots"]?[BookmarkString.encode(profile)], !roots.isNull {
       guard let barID = roots["bar"]?.string, let otherID = roots["other"]?.string else { return nil }
       (bar, other) = (barID, otherID)
     } else {
-      (bar, other) = bookmarkRoots(snapshot.binding.engine)
+      (bar, other) = bookmarkRoots(BookmarkString.encode(snapshot.binding.engine))
     }
-    guard snapshot.document["nodes"]?[bar]?["kind"] == "folder", snapshot.document["nodes"]?[other]?["kind"] == "folder" else { return nil }
+    guard snapshot.wireDocument["nodes"]?[bar]?["kind"] == "folder", snapshot.wireDocument["nodes"]?[other]?["kind"] == "folder" else { return nil }
     return (bar, other)
   }
 
@@ -129,7 +129,7 @@ public final class HostedBookmarksAdapter: SyncAdapter {
     revision = snapshot.revision
     guard let link = binding.link else { return Extraction(values: [], ignore: { _ in true }) }
 
-    var values = try BookmarksAdapter.values(snapshot.wireDocument, BookmarkString.encode(bar), BookmarkString.encode(other), context, wireEncoded: true)
+    var values = try BookmarksAdapter.values(snapshot.wireDocument, bar, other, context, wireEncoded: true)
     var ignored = OrderedSet<String>()
     var reapply = OrderedSet<String>()
     var claims = JSMap<Stamped>()
@@ -203,7 +203,7 @@ public final class HostedBookmarksAdapter: SyncAdapter {
     guard let binding, let snapshot = try current(), sameLink(binding), binding.link != nil, snapshot.ready,
           revision == nil || revision == snapshot.revision else { return false }
     guard let (bar, other) = roots(snapshot) else { throw SyncError(description: "The bookmark sync document has no roots") }
-    let document = BookmarksAdapter.document(snapshot.wireDocument, BookmarkString.encode(bar), BookmarkString.encode(other), visible, wireEncoded: true)
+    let document = BookmarksAdapter.document(snapshot.wireDocument, bar, other, visible, wireEncoded: true)
     let observations = OrderedSet(visible.map(\.key) + changed).compactMap { key in
       records.stamp(key).map { BookmarkSyncWrite.Observation(key: key, hlc: $0) }
     }

@@ -430,3 +430,19 @@ public enum PageLibraryRead {
   }
 }
 #endif
+
+@MainActor
+public enum NativeHistorySync {
+  public static func snapshot(_ engine: String) -> HistorySnapshot {
+    guard NativeProfileLoading.isLoaded(engine) else { return HistorySnapshot() }
+    return NativeHistoryCatalog.catalog.history(engineProfile: engine)
+  }
+
+  public static func add(_ engine: String, _ pages: [HistoryVisitPage], _ sameVisitMs: Double) async throws -> Int {
+    try await NativeHistoryCatalog.catalog.addHistoryVisits(pages: pages, toleranceMs: sameVisitMs, engineProfile: engine)
+  }
+
+  public static func delete(_ engine: String, _ urls: [String]) async throws {
+    try await NativeHistoryCatalog.catalog.deleteHistory(urls: urls, engineProfile: engine)
+  }
+}

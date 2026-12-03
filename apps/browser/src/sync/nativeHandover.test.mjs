@@ -8,9 +8,10 @@ const { transpileModule } = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
-test("quit revokes an in-flight cycle and does not wait for its slow read", { timeout: 1000 }, async () => {
+test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout: 1000 }, async () => {
   const chain = Promise.withResolvers();
   const stop = Promise.withResolvers();
+  let stopInterrupted;
   const events = {};
   const outcomes = [];
   const stalled = [];
@@ -40,7 +41,7 @@ test("quit revokes an in-flight cycle and does not wait for its slow read", { ti
     + source.slice(source.indexOf("export async function stopSync("), source.indexOf("async function stopSyncInstallation("));
   const code = lifecycle.replace(/^export /gm, "") + "\n({ start: () => { nativeClaim = claimNativeSync(SyncNative); return nativeClaim; }, pauseSyncForQuit, resumeSyncAfterQuit, stopSync })";
   const api = runInNewContext(transpileModule(code, { compilerOptions: { target: 9 } }).outputText, {
-    SyncNative: native, doc, generation: 1, setTimeout, clearTimeout,
+    __DEV__: true, SyncNative: native, doc, generation: 1, setTimeout, clearTimeout,
     timer: undefined, running: false, cycleFinished: undefined, finishCycle: undefined,
     sealing: null, pairingWrites: undefined, nativeCheckpointFailed: false, newerFormat: false,
     loaded: true, locked: false, stopping: false, pairingRecovery: null, pairingCompleting: false,
@@ -49,7 +50,11 @@ test("quit revokes an in-flight cycle and does not wait for its slow read", { ti
     pairingPending: () => false, again: false, watchExtensions: async () => {},
     publishStalled: (message) => { stalled.push(message); },
     save: () => { saves++; },
-    stopSyncInstallation: async () => { stops++; await stop.promise; },
+    stopSyncInstallation: async (_deleteData, interrupted) => {
+      stops++;
+      stopInterrupted = interrupted;
+      await stop.promise;
+    },
   });
 
   await api.start();
@@ -78,6 +83,10 @@ test("quit revokes an in-flight cycle and does not wait for its slow read", { ti
   assert.equal(paused, "stop");
   assert.equal(stops, 1);
   assert.equal(completed, 0);
+  assert.equal(await api.pauseSyncForQuit(), true);
+  assert.equal(paused, "quit");
+  assert.equal(completed, 0);
+  assert.equal(stopInterrupted?.(), true);
   stop.resolve();
   await Promise.all([first, second]);
   assert.equal(completed, 2);

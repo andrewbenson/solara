@@ -244,7 +244,11 @@ public struct ScopeOptions {
   var nativeJournal: NativeSyncJournal?
   public var writtenKeysOnly = false
   var legacyNativeWorkspaceOutcomes = false
-  var didPull: (() -> Void)?
+  var willIngest: ((Listing, [ParsedFile]) -> Void)?
+  var didPull: (() throws -> Void)?
+  var canCompact: (() -> Bool)?
+  var canApply: ((String) -> Bool)?
+  var recoveryBase: ((String, String) -> String?)?
   var durableApply: SyncDurableApply?
   var bookmarkWire = false
   public var beforeApply: (([String]) -> Void)? = nil
@@ -585,6 +589,7 @@ public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: Strin
     if let file = parseFile(payload, bookmarkWire: options.bookmarkWire, strict: strict) { parsed.append((id, file)) } else { bad(id) }
   }
   for (id, _) in listing.damaged { bad(id) }
+  options.willIngest?(listing, parsed.map(\.file))
   let ordered = parsed.stableSorted { a, b in
     if case .snapshot = a.file, case .log = b.file { return true }
     return false
@@ -615,7 +620,8 @@ public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: Strin
 
 func applyAdapter(
   _ state: ScopeState, _ adapter: SyncAdapter, _ keys: OrderedSet<String>, _ now: Double, _ horizon: Double, _ writtenKeysOnly: Bool,
-  _ beforeApply: (([String]) -> Void)?, scope: String = "", durableApply: SyncDurableApply? = nil, normalizeWritten: Bool = false
+  _ beforeApply: (([String]) -> Void)?, scope: String = "", durableApply: SyncDurableApply? = nil,
+  normalizeWritten: Bool = false, recoveryBase: ((String) -> String?)? = nil
 ) async -> [String] {
   let mine = keys.elements.filter { $0.jsStartsWith(adapter.prefix) }
   if mine.isEmpty { return mine }
@@ -626,18 +632,24 @@ func applyAdapter(
   records.bookmarkWire = state.bookmarkWire
   records.tracksWrittenKeys = writtenKeysOnly && !normalizeWritten
   beforeApply?(mine)
+  var effectiveBase = state.base.filter { key, _ in key.jsStartsWith(adapter.prefix) }
+  if let recoveryBase {
+    for key in mine where effectiveBase[key] == nil { effectiveBase[key] = recoveryBase(key) }
+  }
   let outcome: ApplyOutcome
   var refused = Set<JSKey>()
   do {
     let apply = {
-      let outcome = try await adapter.applyKeys(view, mine, { BookmarkWire.base(state.base[$0], enabled: state.bookmarkWire) }, records)
+      let outcome = try await adapter.applyKeys(view, mine, { key in
+        BookmarkWire.base(state.base[key] ?? effectiveBase[key], enabled: state.bookmarkWire)
+      }, records)
       if normalizeWritten, case .written = outcome { return ApplyOutcome.applied }
       return outcome
     }
     if let durableApply {
       let intent = SyncApplyIntent(
         scope: scope, prefix: adapter.prefix, changed: mine, visible: shown(view),
-        base: state.base.filter { key, _ in key.jsStartsWith(adapter.prefix) },
+        base: effectiveBase,
         stamps: state.records.filter { key, _ in key.jsStartsWith(adapter.prefix) }.mapValues(\.h), now: now, horizon: horizon, joined: records.joined)
       outcome = try await durableApply.applyDurably(intent, apply: apply)
     } else {
@@ -741,7 +753,7 @@ public func syncScope(
   try await flush(state, transport, scope, device, now(), options)
   let changed = try await pull(state, transport, scope, clock, now(), options)
   try Task.checkCancellation()
-  options.didPull?()
+  try options.didPull?()
   var keys = OrderedSet(state.unapplied)
   for key in changed.elements { keys.insert(key) }
   var unapplied: [String] = []
@@ -750,9 +762,15 @@ public func syncScope(
     published += late.count
     for key in state.unapplied where key.jsStartsWith(adapter.prefix) { keys.insert(key) }
     for key in late.elements { keys.remove(key) }
+    if options.canApply?(adapter.prefix) == false {
+      unapplied += keys.elements.filter { $0.jsStartsWith(adapter.prefix) }
+      continue
+    }
     let normalizeWritten = options.legacyNativeWorkspaceOutcomes && !nativePinPrefixes.contains(JSKey(adapter.prefix))
     unapplied += await applyAdapter(
-      state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply, scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten)
+      state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply,
+      scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten,
+      recoveryBase: options.recoveryBase.map { recover in { recover($0, adapter.prefix) } })
     try Task.checkCancellation()
   }
   state.unapplied = unapplied + keys.elements.filter { key in !adapters.contains { key.jsStartsWith($0.prefix) } }
@@ -761,6 +779,6 @@ public func syncScope(
     state.awaitRemote = nil
   }
   try await flush(state, transport, scope, device, now(), options)
-  let compacted = try await compact(state, transport, scope, device, now(), options)
+  let compacted = if options.canCompact?() != false { try await compact(state, transport, scope, device, now(), options) } else { false }
   return CycleResult(published: published, changed: changed.count, pending: state.pending, compacted: compacted)
 }

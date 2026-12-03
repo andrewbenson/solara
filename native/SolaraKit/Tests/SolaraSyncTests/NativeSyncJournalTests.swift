@@ -1,11 +1,51 @@
 import Foundation
 import SolaraModel
 import SolaraSyncCore
+import Synchronization
 import Testing
 @testable import SolaraSync
 
 @Suite struct NativeSyncJournalTests {
   private let keys = SyncKeys(entropy: Data(repeating: 42, count: 32))
+
+  @Test func revokedCheckpointAdmissionPreservesPreparedRecovery() async throws {
+    let fixture = try #require(try fixtures().first)
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var files = try documents(fixture.before, sealed: fixture.sealed)
+    files["sync.json"] = try nativeText(fixture.before["metadata"])
+    for (name, contents) in files {
+      try Data(contents.utf8).write(to: directory.appending(path: name))
+    }
+    let live = Mutex(true)
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys, admitted: { live.withLock { $0 } })
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let meta = try await storage.read("sync.json")
+    let state = try await storage.read(LegacySyncRecovery.stateName)
+    let checkpoint = try #require(try NativeSyncCheckpoint(
+      recovery: recovery, keys: keys, metadata: meta, state: state, enabled: true,
+      read: { try await storage.read($0) }, compareAndCommitDurably: { edits in
+        try await storage.compareAndCommit(edits) { step in
+          if step == .prepared {
+            live.withLock { $0 = false }
+            throw NativeSyncCheckpointStorage.Failure.refused
+          }
+        }
+      }))
+    await #expect(throws: NativeSyncCheckpoint.Failure.refusedCheckpoint) {
+      try await checkpoint.save(document: recovery.document)
+    }
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) { try await storage.recover() }
+    let marker = directory.appending(path: "sync-checkpoint.nns")
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+    let unmodified = try Data(contentsOf: directory.appending(path: LegacySyncRecovery.stateName)) == Data(try #require(files[LegacySyncRecovery.stateName]).utf8)
+    #expect(unmodified)
+    live.withLock { $0 = true }
+    try await storage.recover()
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    #expect(try await storage.read(LegacySyncRecovery.stateName) != state)
+  }
 
   @Test func realFolderDoesNotTreatALostChainAsAnEmptyScope() async throws {
     let temp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }

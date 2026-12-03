@@ -15,7 +15,7 @@ public protocol LedgerPasswordsHost: AnyObject, Sendable {
   func deletePassword(_ engineProfile: String, _ origin: String, _ username: String) async throws -> Bool
   func writeMark(_ engineProfile: String, _ value: String) async throws
   func readLedgerDocument() -> DocumentRead
-  func writeLedgerDocument(_ contents: String)
+  func writeLedgerDocument(_ contents: String) -> Bool
   func sleep(_ ms: Double) async
 }
 

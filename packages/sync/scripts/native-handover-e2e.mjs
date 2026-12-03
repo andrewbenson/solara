@@ -32,7 +32,7 @@ const poll = async (test, label) => {
   } while (Date.now() < end);
   throw new Error(label);
 };
-const ownership = 'return Promise.resolve(expo.modules.SolaraSyncAdapter.nativeSyncOwnership?.()).then((swift) => ({ js: acSync.ownership?.(), swift }));';
+const ownership = 'return Promise.resolve(expo.modules.SolaraSyncAdapter.nativeSyncOwnership?.()).then((swift) => ({ js: acSync.ownership?.(), entries: acSync.replicaEntries?.(), swift }));';
 const updated = 'return acSync.syncNow().then(() => acSync.useSync.getState().status === "updated");';
 const files = () => listSyncFiles(folder).sort();
 const metadata = () => JSON.parse(readFileSync(resolve(data, "sync.json"), "utf8"));
@@ -61,6 +61,7 @@ try {
     assert.equal(state.swift.claimed, 1);
     assert.ok(state.swift.completed > 0);
     console.log("PASS Swift claimed once and ran cycles with the JS scheduler disarmed");
+    if (state.entries) console.log(`JS replica entries under Swift scheduling: ${JSON.stringify(state.entries)}`);
   } else {
     const state = await evaluate(ownership);
     if (state.js) {
@@ -90,10 +91,33 @@ try {
     assert.equal(rebound.swift.claimed, 1);
     assert.ok(rebound.swift.completed > 0);
     console.log("PASS RN reload rebound the native owner and completed a cycle");
+    assert.equal(await evaluate(`
+      const native = acSync.native;
+      const waitForQuit = () => {
+        globalThis.__syncHandoverStopWaiting = true;
+        return new Promise((resolve) => setTimeout(() => resolve("ok"), 6500));
+      };
+      native.chainStatus = waitForQuit;
+      if (native.chainStatus !== waitForQuit) return false;
+      void acSync.stopSync();
+      return true;
+    `), true, "The driver could not hold the Stop folder check");
+    await poll("return globalThis.__syncHandoverStopWaiting === true;", "Stop did not reach its folder check");
   }
-  const exit = await running.quit({ timeout: 20_000 });
+  const quitDeadline = Date.now() + 4_000;
+  const quitApproved = async () => {
+    if (mode === "legacy") return true;
+    while (Date.now() < quitDeadline) {
+      if (running.output().includes("ACIsolation: released isolated pasteboards")) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  const [exit, approved] = await Promise.all([running.quit({ timeout: 20_000 }), quitApproved()]);
   running = null;
+  assert.equal(approved, true, "AppKit did not begin termination before the sync quit deadline");
   assert.equal(exit.how, "quit");
+  if (mode === "native") console.log("PASS quit completes with Stop waiting on the folder");
   const before = files();
   const saved = metadata();
   assert.equal(saved.enabled, true);

@@ -68,6 +68,28 @@ public struct NativeWireKeys {
     return BookmarkString.encode(native).jsEquals(wire) ? native : nil
   }
 
+  public static func decodeValue(_ wire: JSONValue) -> JSONValue? {
+    decodeValue(wire, depth: 0)
+  }
+
+  private static func decodeValue(_ wire: JSONValue, depth: Int) -> JSONValue? {
+    guard depth < 512 else { return nil }
+    switch wire {
+    case .string(let text): return decode(text).map(JSONValue.string)
+    case .array(let items):
+      let values = items.compactMap { decodeValue($0, depth: depth + 1) }
+      return values.count == items.count ? .array(values) : nil
+    case .object(let object):
+      var decoded = JSONObject()
+      for (key, item) in object {
+        guard let key = decode(key), let value = decodeValue(item, depth: depth + 1) else { return nil }
+        decoded[key] = value
+      }
+      return .object(decoded)
+    default: return wire
+    }
+  }
+
   func native(_ wire: String) -> String? {
     let native = BookmarkString.display(wire)
     return originals[native]?.jsEquals(wire) == true ? native : nil
@@ -79,7 +101,21 @@ public struct NativeWireKeys {
 final class NativeStringAdapter: SyncAdapter {
   private let inner: SyncAdapter
 
-  init(_ inner: SyncAdapter) { self.inner = inner }
+  private let passwordField: String?
+
+  init(_ inner: SyncAdapter, passwordField: String? = nil) {
+    self.inner = inner
+    self.passwordField = passwordField
+  }
+
+  private func nativeValue(_ wire: JSONValue, key: String) -> JSONValue? {
+    guard let passwordField else { return BookmarkWire.toNative(wire) }
+    guard let value = NativeWireKeys.decodeValue(wire), let origin = value["o"]?.string,
+      let username = value["u"]?.string, value[passwordField]?.string != nil,
+      "pw:\(origin)\n\(username)".jsEquals(key)
+    else { return nil }
+    return value
+  }
 
   var prefix: String { inner.prefix }
   var adoptRemoteOnJoin: Bool { inner.adoptRemoteOnJoin }
@@ -136,16 +172,24 @@ final class NativeStringAdapter: SyncAdapter {
     }
     var nativeChanged: [String] = []
     var rejected: [String] = []
+    var invalidValues = Set<JSKey>()
+    let nativeVisible: [(String, JSONValue)] = visible.compactMap { entry in
+      guard let key = keys.native(entry.key) else { return nil }
+      guard let value = nativeValue(entry.value, key: key) else {
+        invalidValues.insert(JSKey(entry.key))
+        return nil
+      }
+      return (key, value)
+    }
     for wire in changed {
-      if let native = keys.native(wire) { nativeChanged.append(native) } else { rejected.append(wire) }
+      if let native = keys.native(wire), !invalidValues.contains(JSKey(wire)) { nativeChanged.append(native) } else { rejected.append(wire) }
     }
     if nativeChanged.isEmpty, !rejected.isEmpty { throw ApplyRefusal(rejected) }
-    let nativeVisible = visible.compactMap { entry in keys.native(entry.key).map { ($0, BookmarkWire.toNative(entry.value)) } }
     let nativeRecords = ApplyRecords(known: { records.known(encode($0)) }, stamp: { records.stamp(encode($0)) },
       now: records.now, horizon: records.horizon, joined: records.joined)
     let outcome: ApplyOutcome
     do {
-      outcome = try await inner.applyKeys(nativeVisible, nativeChanged, { base(encode($0)).map(BookmarkWire.toNative) }, nativeRecords)
+      outcome = try await inner.applyKeys(nativeVisible, nativeChanged, { key in base(encode(key)).flatMap { nativeValue($0, key: key) } }, nativeRecords)
     } catch let refusal as ApplyRefusal {
       let refused = refusal.refused.compactMap(originalIfSubmitted)
       throw ApplyRefusal(rejected + refused)

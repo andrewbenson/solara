@@ -25,6 +25,7 @@ public actor NativeSyncCheckpoint {
   private let stateName: String
   private let namespace: String
   private let device: String
+  private let usesRecoveryCoverage: Bool
   private let read: @Sendable (String) async throws -> DocumentRead
   private let commit: @Sendable ([Edit]) async throws -> Bool
   private let recoverStorage: @Sendable () async throws -> Void
@@ -48,12 +49,14 @@ public actor NativeSyncCheckpoint {
     metadata: DocumentRead,
     state: DocumentRead,
     enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    rebuildingMissingState: Bool = false, usesRecoveryCoverage: Bool = false,
     read: @escaping @Sendable (String) async throws -> DocumentRead,
     recoverStorage: @escaping @Sendable () async throws -> Void = {},
     compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool
   ) throws {
     guard enabled else { return nil }
-    guard recovery.recordsKnown, !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
+    guard recovery.recordsKnown || (rebuildingMissingState && state == .missing && recovery.stateRead == .missing),
+      !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
       case .admitted(let doc) = LegacySyncMetadata(metadata),
       doc["enabled"] == true, let device = doc["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil,
       ["v", "enabled", "deviceId", "folder", "installation", "joinTransaction", "stopGeneration", "bootstrap", "profiles", "types", "retired"]
@@ -73,6 +76,7 @@ public actor NativeSyncCheckpoint {
     self.recovery = recovery
     self.keys = keys
     self.device = device
+    self.usesRecoveryCoverage = usesRecoveryCoverage
     self.read = read
     self.recoverStorage = recoverStorage
     commit = compareAndCommitDurably
@@ -88,10 +92,12 @@ public actor NativeSyncCheckpoint {
     metadata: DocumentRead,
     state: DocumentRead,
     storage: NativeSyncCheckpointStorage,
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1"
+    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    rebuildingMissingState: Bool = false, usesRecoveryCoverage: Bool = false
   ) throws {
     try self.init(
-      recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: enabled,
+      recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: enabled, rebuildingMissingState: rebuildingMissingState,
+      usesRecoveryCoverage: usesRecoveryCoverage,
       read: { try await storage.read($0) },
       recoverStorage: { try await storage.recover() },
       compareAndCommitDurably: { try await storage.compareAndCommit($0) })
@@ -124,7 +130,13 @@ public actor NativeSyncCheckpoint {
       let pending = value["journal"]?.array ?? []
       let cursor = seq - Double(pending.count)
       let prior = written[scope]?.number ?? 0
-      let covered = value["vv"]?[device]?.number ?? 0
+      var covered = value["vv"]?[device]?.number ?? 0
+      if usesRecoveryCoverage {
+        let sparse = value["extra"]?[device]?.array?.compactMap(\.number) ?? []
+        let revivalFloor = recovery.revivalBatches[scope] == nil ? 0 : recovery.document["retired"]?[scope]?.number ?? 0
+        guard sparse.allSatisfy(validSequence), validSequence(revivalFloor) else { throw Failure.invalidCheckpoint }
+        covered = max(covered, sparse.max() ?? 0, revivalFloor)
+      }
       guard cursor >= prior, cursor >= 0, cursor <= max(prior, covered),
         pending.enumerated().allSatisfy({ index, batch in
           batch["seq"] == .number(cursor + Double(index) + 1) && batch["device"] == .string(device)

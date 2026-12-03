@@ -38,7 +38,7 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     let host = CollisionHost()
     host.saveResult = saveResult
     host.logins = [(Self.origin, "\u{FFFD}", "P1")]
-    let adapter = NativeStringAdapter(PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 1000 }))
+    let adapter = NativeStringAdapter(PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 1000 }), passwordField: "p")
     let state = ScopeState()
     state.bookmarkWire = true
     setup(state)
@@ -109,4 +109,28 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     let baseUpdated = state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P3"), enabled: true)
     #expect(baseUpdated)
   }
+
+  @Test func admittedKeyWithLossyValueDoesNotTouchLocalLogin() async {
+    let lone = BookmarkString.encode(units: [0xD800])
+    let (host, left, state) = await run(changed: [Self.localKey]) { s in
+      agreedLocal(s)
+      s.records[Self.localKey] = SyncRecord(h: "2", v: Self.value(lone, "P2"), o: Origin("remote", 1))
+    }
+    #expect(untouched(host))
+    let refused = left == [Self.localKey]
+    #expect(refused)
+    let baseUnchanged = state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P1"), enabled: true)
+    #expect(baseUnchanged)
+  }
+
+  @Test func aValueForADifferentLoginDoesNotReplaceEitherLogin() async {
+    let (host, left, _) = await run(changed: [Self.localKey]) { s in
+      agreedLocal(s)
+      s.records[Self.localKey] = SyncRecord(h: "2", v: Self.value("different", "P2"), o: Origin("remote", 1))
+    }
+    #expect(untouched(host))
+    let refused = left == [Self.localKey]
+    #expect(refused)
+  }
+
 }

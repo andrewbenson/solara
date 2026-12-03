@@ -4,6 +4,7 @@ import Synchronization
 import SolaraModel
 import SolaraStore
 @testable import SolaraEngine
+@testable import SolaraSync
 
 @Suite(.serialized) @MainActor struct BookmarkOwnerLifecycleTests {
   @Test func retirementCleanupHandsOffBeforeBlockedJournalAndWaitsBeforeDeletion() async throws {
@@ -508,6 +509,44 @@ import SolaraStore
     #expect(throws: BookmarkWriterError.staleBinding) {
       try f.owner.clearBookmarkFacts(profileId: "default", expectedEngine: "", records: [], generation: old.binding.generation)
     }
+  }
+
+  @Test func syncHostUsesDurableLinkAndRejectsStaleWrites() async throws {
+    let fixture = try await OwnerLifecycleFixture.make(stampsEnabled: true)
+    defer { fixture.stop(); NativeBookmarkOwner.current = nil }
+    try await fixture.start()
+    await fixture.settle()
+    let admitted = Mutex(true)
+    let liveHost = NativeBookmarkSyncHost(admitted: { admitted.withLock { $0 } })
+    let host = try #require(liveHost)
+    let generation = try #require(host.generation)
+    let profile = "default"
+    let firstLink = "folder\u{F0000}:first"
+    #expect(try await host.checkpointLinks([profile: firstLink], generation: generation))
+    let view = try #require(try host.snapshot(for: profile))
+    #expect(view.ready)
+    #expect(view.binding.link == BookmarkString.encode(firstLink))
+
+    let id = try #require(view.wireDocument["nodes"]?.object?.first(where: { $0.value["kind"] == "url" })?.key)
+    let key = "bm:" + id
+    _ = try await fixture.owner.submitAsync(profile: profile, mutations: [
+      .init(method: "updateBookmark", args: [.string(id), ["title": "Local edit"]]),
+    ], binding: .init(engine: view.binding.engine, generation: view.binding.generation))
+    let edited = try #require(try host.snapshot(for: profile))
+    let fact = try #require(edited.facts[key])
+    #expect(fact.link == view.binding.link)
+
+    #expect(try await host.checkpointLinks([profile: "folder:replacement"], generation: generation))
+    #expect(try await !host.applyDurably(.clear([.init(key: key, seq: fact.seq)]), profile: profile, binding: view.binding))
+    let replacement = try #require(try host.snapshot(for: profile))
+    #expect(replacement.facts[key]?.seq == fact.seq)
+    admitted.withLock { $0 = false }
+    await #expect(throws: BookmarkWriterError.staleBinding) {
+      try await host.applyDurably(.clear([.init(key: key, seq: fact.seq)]), profile: profile, binding: replacement.binding)
+    }
+    admitted.withLock { $0 = true }
+    #expect(try await host.applyDurably(.clear([.init(key: key, seq: fact.seq)]), profile: profile, binding: replacement.binding))
+    #expect(try host.snapshot(for: profile)?.facts[key] == nil)
   }
 
   @Test func replacingProcessOwnerRevokesOldOwnerReferences() async throws {
@@ -1351,7 +1390,7 @@ import SolaraStore
     catalog = LibraryCatalog(client: client, bookmarkSelection: { false })
   }
 
-  static func make(state: BrowserState = BrowserState(), journalBytes: Data? = nil, cache: JSONValue? = nil, fileOperations: BookmarkPendingFileOperations? = nil) async throws -> OwnerLifecycleFixture {
+  static func make(state: BrowserState = BrowserState(), journalBytes: Data? = nil, cache: JSONValue? = nil, fileOperations: BookmarkPendingFileOperations? = nil, stampsEnabled: Bool = false) async throws -> OwnerLifecycleFixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("owner-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     if let journalBytes {
@@ -1366,7 +1405,7 @@ import SolaraStore
       let launch = BookmarkLaunchCache(directory: directory).load(profiles: mapping.profiles, defaultProfile: mapping.defaultProfile)
       owner = NativeBookmarkOwner(store: BookmarkPendingStore(directory: directory, fileOperations: fileOperations), profiles: mapping.profiles, defaultProfile: mapping.defaultProfile, launchInput: launch, wake: { _ in })
     } else {
-      owner = await NativeBookmarkOwner.prepare(directory: directory, state: state, cacheDirectory: cache == nil ? nil : directory)
+      owner = await NativeBookmarkOwner.prepare(directory: directory, state: state, cacheDirectory: cache == nil ? nil : directory, stampsEnabled: stampsEnabled)
     }
     NativeBookmarkOwner.current = owner
     return OwnerLifecycleFixture(directory: directory, owner: owner, state: state)

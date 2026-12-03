@@ -1,0 +1,17 @@
+{
+  "now": 1800000000000,
+  "resumeAt": 1800000600001,
+  "peerValue": "light",
+  "waiting": {
+    "appearance": "auto",
+    "published": [],
+    "unapplied": true
+  },
+  "released": {
+    "appearance": "dark",
+    "published": [
+      "dark"
+    ],
+    "unapplied": false
+  }
+}

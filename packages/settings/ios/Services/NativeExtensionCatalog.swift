@@ -292,3 +292,14 @@ enum NativeExtensionCatalog {
     NativeExtensionSheets.reconcile()
   }
 }
+
+@MainActor
+public enum NativeExtensionSync {
+  public static func refresh(_ engine: String) {
+    NativeExtensionCatalog.refresh(engine, afterChange: true)
+  }
+
+  public static func isLoaded(_ engine: String) -> Bool {
+    NativeProfileLoading.isLoaded(engine)
+  }
+}

@@ -63,7 +63,7 @@ final class ScriptedLedgerHost: LedgerPasswordsHost {
     return .missing
   }
 
-  func writeLedgerDocument(_ contents: String) { _ = next("writeLedgerDocument", [.string(contents)]) }
+  func writeLedgerDocument(_ contents: String) -> Bool { _ = next("writeLedgerDocument", [.string(contents)]); return true }
 
   func sleep(_ ms: Double) async { _ = next("sleep", [.number(ms)]) }
 }

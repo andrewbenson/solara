@@ -51,8 +51,9 @@ public struct BookmarkWriterSnapshot: Sendable {
   public let facts: JSMap<BookmarkEditFact>
   public let wireDocument: JSONValue
   public let wireBaselineKeys: [String]
+  public let syncLink: String?
 
-  public init(binding: BookmarkWriterBinding, revision: UInt64, ready: Bool, hasView: Bool, document: JSONValue, facts: JSMap<BookmarkEditFact>, wireDocument: JSONValue? = nil, wireBaselineKeys: [String] = []) {
+  public init(binding: BookmarkWriterBinding, revision: UInt64, ready: Bool, hasView: Bool, document: JSONValue, facts: JSMap<BookmarkEditFact>, wireDocument: JSONValue? = nil, wireBaselineKeys: [String] = [], syncLink: String? = nil) {
     self.binding = binding
     self.revision = revision
     self.ready = ready
@@ -61,6 +62,7 @@ public struct BookmarkWriterSnapshot: Sendable {
     self.facts = facts
     self.wireDocument = wireDocument ?? document
     self.wireBaselineKeys = wireBaselineKeys
+    self.syncLink = syncLink
   }
 }
 
@@ -334,6 +336,10 @@ public final class NativeBookmarkOwner: @unchecked Sendable {
     return BookmarkWriterBinding(engine: engine, generation: route.generation)
   }
 
+  public func syncLink(profile: String) -> String? {
+    coordinator.syncLink(profile: regularProfile(profile))
+  }
+
   public func snapshot(profile: String) throws -> BookmarkWriterSnapshot {
     for _ in 0..<8 {
       fence.lock()
@@ -350,12 +356,12 @@ public final class NativeBookmarkOwner: @unchecked Sendable {
       }
       let generation = lifecycleGeneration
       fence.unlock()
-      let snapshot = coordinator.writerSnapshot(engine: engine)
+      let snapshot = coordinator.writerSnapshot(engine: engine, profile: regularProfile(profile))
       fence.lock()
       let unchanged = generation == lifecycleGeneration && routes[regularProfile(profile)]?.generation == binding.generation
       let ready = snapshot.ready && installedGeneration == lifecycleGeneration && accepting && !prepared && !retiredEngines.contains(JSKey(engine))
       fence.unlock()
-      if unchanged { return BookmarkWriterSnapshot(binding: binding, revision: snapshot.revision, ready: ready, hasView: snapshot.hasView, document: snapshot.document, facts: snapshot.facts, wireDocument: snapshot.wireDocument, wireBaselineKeys: snapshot.wireBaselineKeys) }
+      if unchanged { return BookmarkWriterSnapshot(binding: binding, revision: snapshot.revision, ready: ready, hasView: snapshot.hasView, document: snapshot.document, facts: snapshot.facts, wireDocument: snapshot.wireDocument, wireBaselineKeys: snapshot.wireBaselineKeys, syncLink: snapshot.syncLink) }
     }
     throw BookmarkWriterError.staleBinding
   }
@@ -587,10 +593,12 @@ public final class NativeBookmarkOwner: @unchecked Sendable {
     guard settled else { throw BookmarkCoordinatorError.ownershipUnavailable }
   }
 
-  private func journalWrite<T: Sendable>(profile: String, binding: BookmarkWriterBinding, _ operation: @escaping @Sendable (BookmarkCoordinator) throws -> T) async throws -> T {
+  private func journalWrite<T: Sendable>(profile: String, binding: BookmarkWriterBinding, admit: @escaping @Sendable () throws -> Void = {}, _ operation: @escaping @Sendable (BookmarkCoordinator) throws -> T) async throws -> T {
+    try admit()
     try validate(profile: profile, binding: binding)
     do {
       return try await coordinator.performJournalWrite { staged in
+        try admit()
         try self.validate(profile: profile, binding: binding)
         return try operation(staged)
       }
@@ -610,41 +618,44 @@ public final class NativeBookmarkOwner: @unchecked Sendable {
     return receipt
   }
 
-  public func replaceAsync(profile: String, document: JSONValue, expectedRevision: UInt64, binding: BookmarkWriterBinding, requestID: String? = nil, records: [(key: String, hlc: String)] = [], expectedLink: String? = nil) async throws -> UInt64 {
-    let receipt = try await journalWrite(profile: profile, binding: binding) { staged in
+  public func replaceAsync(profile: String, document: JSONValue, expectedRevision: UInt64, binding: BookmarkWriterBinding, requestID: String? = nil, records: [(key: String, hlc: String)] = [], expectedLink: String? = nil, admit: @escaping @Sendable () throws -> Void = {}) async throws -> UInt64 {
+    let receipt = try await journalWrite(profile: profile, binding: binding, admit: admit) { staged in
       try staged.replaceDocument(engine: binding.engine, profile: profile, document: document, expectedRevision: expectedRevision, requestID: requestID, expectedEngine: binding.engine, records: records, expectedLink: expectedLink, admission: { try self.validate(profile: profile, binding: binding) })
     }
     dispatchWake(binding)
     return receipt.view.revision
   }
 
-  public func ackBookmarkFactsAsync(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64, mintedHLC: String)], expectedLink: String? = nil, generation: UInt64) async throws -> Bool {
+  public func ackBookmarkFactsAsync(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64, mintedHLC: String)], expectedLink: String? = nil, generation: UInt64, admit: @escaping @Sendable () throws -> Void = {}) async throws -> Bool {
     let binding = BookmarkWriterBinding(engine: expectedEngine, generation: generation)
-    return try await journalWrite(profile: profileId, binding: binding) { staged in
+    return try await journalWrite(profile: profileId, binding: binding, admit: admit) { staged in
       try staged.ackBookmarkFacts(profileId: profileId, expectedEngine: expectedEngine, records: records, expectedLink: expectedLink, admission: { try self.validate(profile: profileId, binding: binding) })
     }
   }
 
-  public func observeRemoteRecordsAsync(profileId: String, expectedEngine: String, records: [(key: String, hlc: String)], expectedLink: String? = nil, generation: UInt64) async throws -> Bool {
+  public func observeRemoteRecordsAsync(profileId: String, expectedEngine: String, records: [(key: String, hlc: String)], expectedLink: String? = nil, generation: UInt64, admit: @escaping @Sendable () throws -> Void = {}) async throws -> Bool {
     let binding = BookmarkWriterBinding(engine: expectedEngine, generation: generation)
-    return try await journalWrite(profile: profileId, binding: binding) { staged in
+    return try await journalWrite(profile: profileId, binding: binding, admit: admit) { staged in
       try staged.observeRemoteRecords(profileId: profileId, expectedEngine: expectedEngine, records: records, expectedLink: expectedLink, admission: { try self.validate(profile: profileId, binding: binding) })
     }
   }
 
-  public func clearBookmarkFactsAsync(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64)], generation: UInt64) async throws -> Bool {
+  public func clearBookmarkFactsAsync(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64)], expectedLink: String? = nil, generation: UInt64, admit: @escaping @Sendable () throws -> Void = {}) async throws -> Bool {
     let binding = BookmarkWriterBinding(engine: expectedEngine, generation: generation)
-    return try await journalWrite(profile: profileId, binding: binding) { staged in
-      try staged.clearBookmarkFacts(profileId: profileId, expectedEngine: expectedEngine, records: records, admission: { try self.validate(profile: profileId, binding: binding) })
+    return try await journalWrite(profile: profileId, binding: binding, admit: admit) { staged in
+      try staged.clearBookmarkFacts(profileId: profileId, expectedEngine: expectedEngine, records: records, expectedLink: expectedLink, admission: { try self.validate(profile: profileId, binding: binding) })
     }
   }
 
-  public func setBookmarkSyncLinksAsync(_ links: JSMap<String>) async throws -> Bool {
+  public func setBookmarkSyncLinksAsync(_ links: JSMap<String>, generation: UInt64? = nil, admit: @escaping @Sendable () throws -> Void = {}) async throws -> Bool {
+    try admit()
     let incarnation = fence.withLock { ownerIncarnation }
     return try await coordinator.performJournalWrite { staged in
-      staged.setBookmarkSyncLinks(links, admission: {
+      try admit()
+      return staged.setBookmarkSyncLinks(links, admission: {
+        try admit()
         try self.fence.withLock {
-          guard self.accepting, !self.prepared, self.ownerIncarnation == incarnation else { throw BookmarkWriterError.staleBinding }
+          guard self.accepting, !self.prepared, self.ownerIncarnation == incarnation, generation.map({ $0 == self.lifecycleGeneration }) ?? true else { throw BookmarkWriterError.staleBinding }
         }
       })
     }

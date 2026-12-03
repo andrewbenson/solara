@@ -56,6 +56,10 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
 
   public var memory: LedgerPasswordsMemory { state.withLock { $0.memory } }
 
+  public func finishWrites() async -> Bool {
+    await state.withLock { $0.writing }.value
+  }
+
   var profile: String { host.engineProfile(profileId) }
 
   static func keyOf(_ origin: String, _ username: String) -> String { "pw:\(origin)\n\(username)" }
@@ -97,8 +101,7 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     doc["profiles"] = .object(profiles)
     let text = JSONValue.object(doc).text()
     guard case .doc = readLedgerDocument(text) else { return false }
-    host.writeLedgerDocument(text)
-    return true
+    return host.writeLedgerDocument(text)
   }
 
   func saveGated(_ gated: JSONObject) -> Bool {

@@ -63,7 +63,7 @@ function instrumentCoordinator(source) {
       "...(t.extensions && ownsData && (fixtureExtensions || extensionSyncAvailable()) ? [(fixtureExtensions ?? extensionsOf)(profileId)] : []),",
     ],
     [
-      "async function runCycle({ retiring = false } = {}) {",
+      'async function runCycle({ retiring = false, nativeTicket, interrupted }: { retiring?: boolean; nativeTicket?: string; interrupted?: () => boolean } = {}): Promise<"ok" | "idle" | "retry" | void> {',
       `export function recordedCycle(seed, fixture) {
   if (!SyncNative || doc.enabled) throw new Error("Recorded cycles require a fresh test engine");
   doc = { ...emptyDoc(), ...seed, enabled: true, folder: "synthetic-fixture", setupAt: 0 };
@@ -74,28 +74,29 @@ function instrumentCoordinator(source) {
   };
 }
 
-async function runCycle({ retiring = false } = {}, fixture) {`,
+async function runCycle({ retiring = false, nativeTicket, interrupted } = {}, fixture) {`,
     ],
     [
-      '  const slow = setTimeout(() => useSync.getState().status === "updated" && publishUi({ status: "updating" }), 1000);\n  try {\n    await watchExtensions();',
-      "  const slow = undefined;\n  try {",
+      '  const slow = setTimeout(() => !interrupted?.() && useSync.getState().status === "updated" && publishUi({ status: "updating" }), 1000);',
+      "  const slow = undefined;",
     ],
-    ["const rawTransport = folderTransport(native, doc.folder);", "const rawTransport = fixture.transport;"],
-    ["adapters: appGuard.adapters,", "adapters: appGuard.adapters.map((adapter) => fixture.observe(APP_SCOPE, app, adapter)),"],
-    ["persist: persistJournal(APP_SCOPE),", "persist: (batches) => fixture.persist(APP_SCOPE, batches),"],
+    ["    await watchExtensions();\n    checkActive?.();", "    checkActive?.();"],
+    ["const legacyTransport = folderTransport(native, folder);", "const legacyTransport = fixture.transport;"],
+    ["adapters: fencedAdapters(appGuard.adapters, checkActive),", "adapters: appGuard.adapters.map((adapter) => fixture.observe(APP_SCOPE, app, adapter)),"],
+    ["persist: persistJournal(APP_SCOPE, checkActive),", "persist: (batches) => fixture.persist(APP_SCOPE, batches),"],
     [
       "if (!retire && !engineProfileLoaded(engineProfile(profileId))) {",
       "if (!retire && !fixture.loaded(engineProfile(profileId))) {",
     ],
     ["profileAdapters(profileId, retire), transport, retire", "profileAdapters(profileId, retire, false, fixture.extensions), transport, retire"],
-    ["adapters: scopeGuard.adapters,", "adapters: scopeGuard.adapters.map((adapter) => fixture.observe(scope, state, adapter)),"],
-    ["persist: persistJournal(scope),", "persist: (batches) => fixture.persist(scope, batches),"],
+    ["adapters: fencedAdapters(scopeGuard.adapters, checkActive),", "adapters: scopeGuard.adapters.map((adapter) => fixture.observe(scope, state, adapter)),"],
+    ["persist: persistJournal(scope, checkActive),", "persist: (batches) => fixture.persist(scope, batches),"],
     [
       'if (!retire && doc.types.extensions && !s.profiles[profileId]?.dataId && extensionSyncAvailable()) await extensionsOf(profileId).reconcile(visible(state, "ext:"), Date.now());',
       'if (!retire && doc.types.extensions && !s.profiles[profileId]?.dataId) await fixture.extensions(profileId).reconcile(visible(state, "ext:"), Date.now());',
     ],
     [
-      "if (doc.v !== 2 || cycleGeneration === generation) save();\n    if (doc.enabled && (doc.v !== 2 || cycleGeneration === generation)) {",
+      "if (!interrupted?.() && (doc.v !== 2 || cycleGeneration === generation)) save();\n    if (doc.enabled && (doc.v !== 2 || cycleGeneration === generation)) {",
       "if (!fixture && (doc.v !== 2 || cycleGeneration === generation)) save();\n    if (!fixture && doc.enabled && (doc.v !== 2 || cycleGeneration === generation)) {",
     ],
   ];

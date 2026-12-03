@@ -172,7 +172,7 @@ func legacyThemeOf(_ record: JSONValue) -> JSONValue? {
   return sanitizedTheme(th)
 }
 
-func applySyncedProfilePatch(_ store: SyncStore, _ id: String, _ patch: JSONObject) throws {
+public func applySyncedProfilePatch(_ store: SyncStore, _ id: String, _ patch: JSONObject) throws {
   guard let profile = store.state.profiles[id] else { return }
   guard ProfileDataCleanup.validProfileId(id), ProfileDataCleanup.validProfileId(profile.id),
     ProfileDataCleanup.validProfileId(profile.dataId ?? profile.id) else {

@@ -20,6 +20,7 @@ public struct NativeSyncJournal: Sendable {
   private let read: @Sendable (String) async throws -> DocumentRead
   private let insertDurablyIfAbsent: @Sendable (String, String) async throws -> Bool
   private let recovered: JSONObject
+  let requiresGuardedRecovery: Bool
 
   public init?(
     recovery: LegacySyncRecovery,
@@ -42,11 +43,13 @@ public struct NativeSyncJournal: Sendable {
     recovery: LegacySyncRecovery,
     keys: SyncKeys,
     enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    rebuildingMissingState: Bool = false,
     read: @escaping @Sendable (String) async throws -> DocumentRead,
     insertDurablyIfAbsent: @escaping @Sendable (String, String) async throws -> Bool
   ) throws {
     guard enabled else { return nil }
-    guard recovery.document["enabled"] == true, recovery.recordsKnown, !recovery.journalRefused,
+    guard recovery.document["enabled"] == true,
+      recovery.recordsKnown || (rebuildingMissingState && recovery.stateRead == .missing), !recovery.journalRefused,
       !recovery.legacyJournalRead.holdsJournal,
       let device = recovery.document["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil
     else { throw Failure.refusedRecovery }
@@ -59,11 +62,24 @@ public struct NativeSyncJournal: Sendable {
       namespace = ""
     }
     self.device = device
+    requiresGuardedRecovery = rebuildingMissingState
     self.keys = keys
     sealedPasswords = recovery.sealedPasswords
     self.read = read
     self.insertDurablyIfAbsent = insertDurablyIfAbsent
     recovered = recovery.journal
+  }
+
+  func belongs(to wireDevice: String) -> Bool { device.jsEquals(wireDevice) }
+
+  func recoveredEdits(in scope: String, appliedTo state: ScopeState) -> JSMap<[Op]> {
+    var edits = JSMap<[Op]>()
+    for value in recovered[BookmarkString.encode(scope)]?.array ?? [] {
+      let batch = LogFile(json: value)
+      guard isApplied(state, Origin(batch.device, batch.seq)) else { continue }
+      for op in batch.ops { edits[op.k] = (edits[op.k] ?? []) + [op] }
+    }
+    return edits
   }
 
   public func configure(_ options: inout ScopeOptions) {

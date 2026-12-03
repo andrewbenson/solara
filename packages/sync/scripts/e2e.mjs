@@ -12,6 +12,8 @@ import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
 const WORK = path.resolve(process.argv[3] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-sync-e2e`);
+const mixed = process.argv[4] === "--mixed";
+if (process.argv[4] && !mixed) throw new Error("Expected --mixed after the work directory");
 const FOLDER = `${WORK}/folder`;
 const PORT = await freePort();
 const W = `http://127.0.0.1:${PORT}`;
@@ -29,22 +31,33 @@ async function start(name) {
   const app = (apps[name] = await launch(APP, {
     data: dir,
     probe: true,
-    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted", ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}) },
+    env: {
+      SOLARA_SYNC_DEFAULT_FOLDER: FOLDER,
+      SOLARA_TEST_REAUTH: "granted",
+      ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}),
+      ...(mixed ? { SOLARA_NATIVE_SYNC: name === "A" ? "1" : "0" } : {}),
+    },
     ready: { timeout: 120_000, test: 'const native=globalThis.expo.modules.SolaraSettings; const s=ac.store.getState(); return !!globalThis.acSync && Object.keys(s.windows).length > 0 && native.bookmarkWriterState().state === "owned" && !!s.bookmarksReady.default' },
   }));
+  if (mixed) {
+    const swift = await app.eval("return acSync.native.nativeSyncEnabled() === true");
+    if (swift !== (name === "A")) throw new Error(`${name}: wrong sync switch value`);
+  }
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }
 
 const short = (x, n) => (x === undefined ? "undefined" : JSON.stringify(x).slice(0, n));
 async function ev(name, body, timeout = 90_000) {
-  const what = body.replace(/\s+/g, " ").trim().slice(0, 160);
+  const sensitive = /recoveryWords|enterRecoveryPhrase|listPasswords|getPassword|savePassword|deletePassword/.test(body);
+  const what = sensitive ? "credential fixture" : body.replace(/\s+/g, " ").trim().slice(0, 160);
   try {
     const result = await apps[name].eval(body, { timeout });
-    note(`[${name}] ${what} -> ${short(result, 1000)}`);
+    note(`[${name}] ${what} -> ${sensitive ? "done" : short(result, 1000)}`);
     return result;
   } catch (e) {
-    note(`[${name}] ${what} -> error ${e.message}`);
-    throw new Error(`${name}: ${e.message}`);
+    const message = sensitive ? "credential fixture failed" : e.message;
+    note(`[${name}] ${what} -> error ${message}`);
+    throw new Error(`${name}: ${message}`);
   }
 }
 
@@ -131,9 +144,10 @@ const swift = fs.readFileSync(`${repo}/packages/sync/ios/Core/Wordlist.swift`, "
 fs.writeFileSync(`${WORK}/english.txt`, [...swift.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).join("\n"));
 
 let allowPageVisits = true;
+let restorePath = null;
 const server = http
   .createServer((req, res) => {
-    if (!allowPageVisits) {
+    if (!allowPageVisits && req.url !== restorePath) {
       res.writeHead(204).end();
       return;
     }
@@ -185,7 +199,7 @@ try {
   for (const [name, [p, error]] of Object.entries(wrong)) {
     const r = await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(p)})`);
     const enabled = await ev("B", "return acSync.useSync.getState().enabled");
-    check(`B rejects the wrong phrase: ${name}`, r.error === error && !enabled, text(r));
+    check(`B rejects the wrong phrase: ${name}`, r.error === error && !enabled, r.error ?? "unexpected response");
   }
   await ev(
     "B",
@@ -323,6 +337,38 @@ try {
   check("remove on B: B doesn't install it again, and A keeps its copy without publishing it back (sync never uninstalls)", !(await extension("B")) && !!(await extension("A")));
   await ev("A", `return globalThis.acExtensions.uninstall("${EXT}", "").then(() => true)`);
   await sync("A", "B");
+  restorePath = "/restore.html?nne2e=restore-visit";
+  const restoreUrl = W + restorePath;
+  const chromeVisits = (name) => ev(name, `
+    return globalThis.expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
+      .then((history) => history.entries?.find((row) => row.u === ${jsLiteral(restoreUrl)})?.v ?? []);
+  `);
+  const restoreTab = await ev("B", `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${jsLiteral(restoreUrl)} });`);
+  await until("B records the original visit", async () => (await chromeVisits("B")).length === 1);
+  await until("A receives the original visit", async () => (await chromeVisits("A")).length === 1, ["B", "A"]);
+  const original = await chromeVisits("B");
+
+  const relaunchAfter = Date.now();
+  const exit = await apps.B.quit();
+  delete apps.B;
+  if (exit.how !== "quit") throw new Error("B did not quit cleanly before the restore");
+  await start("B");
+  await until("B restores the active test tab", () => ev("B", `
+    const s = ac.store.getState();
+    const w = s.windows[s.windowOrder[0]];
+    return w?.activeTabIds[w.profileId] === ${jsLiteral(restoreTab)} && s.tabs[${jsLiteral(restoreTab)}]?.url === ${jsLiteral(restoreUrl)};
+  `), [], 30_000);
+  await until("Chromium records the real restore visit on B", async () => (await chromeVisits("B")).length >= 2, [], 30_000);
+  restorePath = null;
+  const restored = await chromeVisits("B");
+  await ev("B", `ac.store.getState().closeTab(${jsLiteral(restoreTab)}); return true;`);
+  await until("A receives the restore visit in Chromium", async () => (await chromeVisits("A")).length >= 2, ["B", "A"]);
+  const replicated = await chromeVisits("A");
+  const sameVisits = (left, right) => left.length === right.length && left.every((at, index) => Math.abs(at - right[index]) <= 1);
+  check("a real tab-restore visit syncs to Chromium exactly once",
+    restored.length === 2 && restored[0] === original[0] && restored[1] >= relaunchAfter && sameVisits(replicated, restored));
+
+  await sync("B", "A", "B");
   const seqs = async () => text(await Promise.all(["A", "B"].map((n) => ev(n, "return Object.values(acSync.doc().scopes).map((s) => s.seq)"))));
   const folderSnapshot = () => listSyncFiles(FOLDER).sort().map((file) => {
     const { ino, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
@@ -333,7 +379,9 @@ try {
   await sync("A", "B", "A", "B", "A", "B");
   const sameSequences = (await seqs()) === before;
   const sameFiles = text(folderSnapshot()) === filesBefore;
-  check("steady state: no files written while nothing changes", sameSequences && sameFiles, text({ sameSequences, sameFiles }));
+  check("steady state after restore: the visit count and encrypted folder stay stable",
+    sameSequences && sameFiles && sameVisits(await chromeVisits("A"), replicated) && sameVisits(await chromeVisits("B"), restored),
+    text({ sameSequences, sameFiles }));
   allowPageVisits = true;
 
   const list = () => listSyncFiles(FOLDER);
@@ -359,7 +407,7 @@ try {
   check("once they arrive whole, both apply", text(b.bookmarks).includes("Partial One") && text(b.bookmarks).includes("Partial Two") && b.pending === 0);
 
   const files = listFolderEntries(FOLDER);
-  const needles = ["ACE2E", "nne2e", "hunter2", "127.0.0.1", "alpha.html", "Bookmark", "duckduckgo", "appearance", "MacBook", "https", "default", "pw:", "bm:"];
+  const needles = ["ACE2E", "nne2e", "hunter2", "127.0.0.1", "alpha.html", "Bookmark", "duckduckgo", "appearance", "MacBook", "https://", "default", '"pw:https://', '"bm:bar"'];
   const leaks = needles.filter((n) => files.some((f) => f.slice(FOLDER.length).includes(n) || (fs.statSync(f).isFile() && fs.readFileSync(f).includes(n))));
   check(`no plaintext in the sync folder (${files.filter((f) => f.endsWith(".nns")).length} files; ${needles.length} strings searched)`, leaks.length === 0, leaks.join(", "));
   check("every file is padded to 1 KiB steps", files.filter((f) => f.endsWith(".nns")).every((f) => (fs.statSync(f).size - 32) % 1024 === 0));

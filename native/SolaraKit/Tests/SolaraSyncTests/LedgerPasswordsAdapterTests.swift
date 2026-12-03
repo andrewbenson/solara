@@ -29,6 +29,7 @@ struct LedgerHostState: Sendable {
   var doc: String? = nil
   var unopened = OrderedSet<String>()
   var failCheck = false
+  var failWrite = false
   var calls: [String] = []
   var gates: [String: LedgerGate] = [:]
 }
@@ -96,7 +97,13 @@ final class LedgerTestHost: LedgerPasswordsHost {
 
   func readLedgerDocument() -> DocumentRead { state.withLock { $0.doc.map(DocumentRead.contents) ?? .missing } }
 
-  func writeLedgerDocument(_ contents: String) { state.withLock { $0.doc = contents } }
+  func writeLedgerDocument(_ contents: String) -> Bool {
+    state.withLock {
+      guard !$0.failWrite else { return false }
+      $0.doc = contents
+      return true
+    }
+  }
 
   func sleep(_ ms: Double) async {}
 }
@@ -144,6 +151,19 @@ func heldWorld(held: [String]) -> (LedgerTestHost, LedgerPasswordsAdapter, [Stri
 let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
 
 @Suite struct LedgerPasswordsAdapterTests {
+  @Test func refusedLedgerWriteDoesNotPublishClaims() async throws {
+    let host = LedgerTestHost()
+    host.state.withLock { state in
+      state.logins[LedgerTestHost.key(ledgerSite, "user0")] = LocalLogin(value: ledgerValue("user0"), modified: 500)
+      state.failWrite = true
+    }
+    let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
+    let refused = try await adapter.extract(ledgerContext()) == nil
+    #expect(refused)
+    #expect(host.count("writeMark") == 1)
+    #expect(host.ledger == nil)
+  }
+
   @Test func secondExtractWhileTheFirstIsParkedReturnsNil() async throws {
     let host = LedgerTestHost()
     let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })

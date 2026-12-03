@@ -127,7 +127,7 @@ public protocol SyncCycleHost: SyncDurableApply {
   var bookmarks: BookmarkSyncHost { get }
   var history: HistoryHost { get }
   var historyCommands: HistoryCommandQueue { get }
-  func passwords(profile: String, engine: String) -> SyncAdapter?
+  func passwords(profile: String, engine: String, syncID: String) -> SyncAdapter?
   func extensions(profile: String, engine: String) -> ExtensionsAdapter?
   var bookmarkWriterGeneration: UInt64? { get }
   func checkpointBookmarkLinks(_ links: JSMap<String>, generation: UInt64) async throws -> Bool
@@ -164,6 +164,7 @@ public struct SyncCycleReplay: Sendable {
   public let profileRemovals: [SyncProfileRemoval]
   public let bookmarkLinkCheckpoint: BookmarkLinkCheckpoint?
   public let completed: Bool
+  public let recoveryMemory: NativeSyncRecoveryMemory?
 }
 
 private actor FrozenCycleTransport: SyncTransport {
@@ -224,7 +225,46 @@ private actor FrozenCycleTransport: SyncTransport {
 }
 
 public func replaySyncCycle(_ snapshot: SyncCycleSnapshot, host: SyncCycleHost) async throws -> SyncCycleReplay {
-  try await NativeCycle(snapshot, host: host).run()
+  let transport = FrozenCycleTransport(snapshot.listings, nextID: snapshot.lastFrozenFileID)
+  return try await NativeCycle(snapshot, host: host, transport: transport, persistence: .replay(transport)).run()
+}
+
+public func runDurableSyncCycle(
+  _ snapshot: SyncCycleSnapshot, host: SyncCycleHost, transport: any SyncTransport, journal: NativeSyncJournal,
+  recoveryMemory: NativeSyncRecoveryMemory? = nil
+) async throws -> SyncCycleReplay {
+  try Task.checkCancellation()
+  let wireDevice = BookmarkString.encode(snapshot.device)
+  guard journal.belongs(to: wireDevice), recoveryMemory.map({ $0.device == JSKey(wireDevice) }) != false,
+    !journal.requiresGuardedRecovery || recoveryMemory != nil else {
+    throw SyncError(description: "Sync cycle device was not admitted")
+  }
+  var input = snapshot
+  input.scopes = try admitCycleScopes(snapshot.scopes, guarded: recoveryMemory != nil)
+  let cycle = NativeCycle(input, host: host, transport: transport, persistence: .journal(journal), recoveryMemory: recoveryMemory)
+  let result = try await cycle.run()
+  try Task.checkCancellation()
+  guard result.completed else { throw SyncError(description: "Sync cycle did not complete") }
+  return result
+}
+
+private func admitCycleScopes(_ saved: JSONObject, guarded: Bool) throws -> JSONObject {
+  var scopes: JSONObject = [:]
+  for (wire, state) in saved {
+    guard let scope = NativeWireKeys.decode(wire), scope == "app" || scope.jsStartsWith("p:"),
+      readableScope(state), var fields = state.object,
+      guarded || (fields["rebuild"] == nil && fields["heldOutbox"] == nil),
+      let base = fields["base"]?.object
+    else { throw SyncError(description: "Sync cycle scope was not admitted") }
+    fields["base"] = .object(try base.mapValues { value in
+      guard let text = value.string.flatMap(NativeWireKeys.decode),
+        (try? JSONValue.parseBookmark(text, strictSyntax: true)) != nil
+      else { throw SyncError(description: "Sync cycle base was not admitted") }
+      return .string(text)
+    })
+    scopes[scope] = .object(fields)
+  }
+  return scopes
 }
 
 private struct ThemePairingRefusal: Error {}
@@ -232,7 +272,13 @@ private struct ThemePairingRefusal: Error {}
 private final class NativeCycle {
   let snapshot: SyncCycleSnapshot
   let host: SyncCycleHost
-  let transport: FrozenCycleTransport
+  enum Persistence {
+    case replay(FrozenCycleTransport)
+    case journal(NativeSyncJournal)
+  }
+
+  let transport: any SyncTransport
+  let persistence: Persistence
   let clock: Clock
   let wireDevice: String
   let folders: TileFolderMemory
@@ -242,11 +288,17 @@ private final class NativeCycle {
   var profileRemovals: [SyncProfileRemoval]
   var bookmarkLinkCheckpoint: BookmarkLinkCheckpoint?
   var appRead = false
+  var recoveryMemory: NativeSyncRecoveryMemory?
 
-  init(_ snapshot: SyncCycleSnapshot, host: SyncCycleHost) {
+  init(
+    _ snapshot: SyncCycleSnapshot, host: SyncCycleHost, transport: any SyncTransport, persistence: Persistence,
+    recoveryMemory: NativeSyncRecoveryMemory? = nil
+  ) {
     self.snapshot = snapshot
     self.host = host
-    transport = FrozenCycleTransport(snapshot.listings, nextID: snapshot.lastFrozenFileID)
+    self.transport = transport
+    self.persistence = persistence
+    self.recoveryMemory = recoveryMemory
     wireDevice = BookmarkString.encode(snapshot.device)
     clock = Clock(device: wireDevice, last: snapshot.clock, now: { snapshot.now })
     links = snapshot.links
@@ -283,7 +335,8 @@ private final class NativeCycle {
       app.unapplied = keys.elements
     }
     if !snapshot.retiring, !snapshot.joining { try linkProfiles(app) }
-    try await runScope("app", state: app, adapters: appAdapters(app))
+    _ = try await runScope("app", state: app, adapters: appAdapters(app), retiring: snapshot.retiring)
+    try Task.checkCancellation()
     if app.joined {
       do {
         try linkProfiles(app)
@@ -308,14 +361,20 @@ private final class NativeCycle {
       let scope = "p:\(syncIdOf(link))"
       let state = scopes[scope] ?? freshScope(scope)
       scopes[scope] = state
-      if await !checkpointBookmarkLinks() {
-        _ = await checkpointBookmarkLinks()
+      let linksSaved = await checkpointBookmarkLinks()
+      try Task.checkCancellation()
+      if !linksSaved {
+        if case .replay = persistence { _ = await checkpointBookmarkLinks() }
         return await result(joining: snapshot.joining, pending: snapshot.pending, waiting: waiting.elements, completed: false)
       }
-      let (adapters, extensions) = try profileAdapters(id, engine: engine, profile: profile, retiring: retire)
-      try await runScope(scope, state: state, adapters: adapters)
+      let (adapters, extensions) = try profileAdapters(id, engine: engine, syncID: syncIdOf(link), profile: profile, retiring: retire)
+      let allowsReconcile = try await runScope(scope, state: state, adapters: adapters, retiring: retire)
+      try Task.checkCancellation()
       pending += state.pending
-      if let extensions { try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now) }
+      if allowsReconcile, let extensions {
+        try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now)
+        try Task.checkCancellation()
+      }
       if retire {
         var next = link.object ?? [:]
         next.removeValue(forKey: "retire")
@@ -323,21 +382,45 @@ private final class NativeCycle {
         if profile == nil {
           retired[scope] = state.seq
           scopes.removeValue(forKey: scope)
+          recoveryMemory?.unverified.remove(JSKey(scope))
+          recoveryMemory?.looked[scope] = nil
+          recoveryMemory?.delivered[scope] = nil
+          recoveryMemory?.baselines[scope] = nil
+          recoveryMemory?.revival[scope] = nil
           links.removeValue(forKey: id)
         }
       }
     }
-    _ = await checkpointBookmarkLinks()
-    return await result(joining: snapshot.joining && !app.joined, pending: pending, waiting: waiting.elements, completed: true)
+    let linksSaved = await checkpointBookmarkLinks()
+    let completed: Bool
+    switch persistence {
+    case .replay: completed = true
+    case .journal: completed = linksSaved
+    }
+    return await result(joining: snapshot.joining && !app.joined, pending: pending, waiting: waiting.elements, completed: completed)
   }
 
   private func result(joining: Bool, pending: Double, waiting: [String], completed: Bool) async -> SyncCycleReplay {
-    SyncCycleReplay(
-      clock: clock.last, joining: joining, links: links, scopes: scopes.mapValues(\.json),
-      retired: retired, waitingForEngines: waiting, pending: pending, effects: await transport.effects,
+    let saved: JSONObject
+    let effects: [SyncCycleEffect]
+    switch persistence {
+    case .replay(let frozen):
+      saved = scopes.mapValues(\.json)
+      effects = await frozen.effects
+    case .journal:
+      saved = JSMap(scopes.map { name, scope in
+        var fields = scope.json.object!
+        fields["base"] = .object(scope.base.mapValues { .string(BookmarkString.encode($0)) })
+        return (BookmarkString.encode(name), .object(fields))
+      })
+      effects = []
+    }
+    return SyncCycleReplay(
+      clock: clock.last, joining: joining, links: links, scopes: saved,
+      retired: retired, waitingForEngines: waiting, pending: pending, effects: effects,
       scopeRuntime: scopes.mapValues { .init(waitingAfterPull: $0.waitingAfterPull, downloadingRecently: $0.downloadingRecently) },
       tileFolders: JSMap(folders.snapshot.map { ($0.key, $0.value) }), profileRemovals: profileRemovals,
-      bookmarkLinkCheckpoint: bookmarkLinkCheckpoint, completed: completed)
+      bookmarkLinkCheckpoint: bookmarkLinkCheckpoint, completed: completed, recoveryMemory: recoveryMemory)
   }
 
   private func checkpointBookmarkLinks() async -> Bool {
@@ -354,9 +437,14 @@ private final class NativeCycle {
     return true
   }
 
-  private func runScope(_ scope: String, state: ScopeState, adapters: [SyncAdapter]) async throws {
+  private func runScope(_ scope: String, state: ScopeState, adapters: [SyncAdapter], retiring: Bool) async throws -> Bool {
     var options = ScopeOptions()
-    options.persist = { [transport] in await transport.persist(scope, $0) }
+    switch persistence {
+    case .replay(let frozen):
+      options.persist = { await frozen.persist(scope, $0) }
+    case .journal(let journal):
+      journal.configure(&options)
+    }
     let nativeProfile = scope != "app" && snapshot.nativeWorkspace
     options.writtenKeysOnly = snapshot.redesign || nativeProfile
     options.legacyNativeWorkspaceOutcomes = nativeProfile && !snapshot.redesign
@@ -364,9 +452,51 @@ private final class NativeCycle {
     options.bookmarkWire = true
     options.durableApply = host
     if scope != "app" { options.expired = historyExpired }
+    var guarded = adapters
+    var recovery: NativeSyncRecoveryGuard?
+    if let memory = recoveryMemory, memory.unverified.contains(JSKey(scope)) || state.unknown["rebuild"] != nil
+      || state.unknown["heldOutbox"] != nil || memory.revival[scope] != nil
+      || memory.looked[scope].map({ seen in adapters.contains { !seen.contains(JSKey($0.prefix)) } }) == true
+    {
+      let guardForScope = NativeSyncRecoveryGuard(memory, scope: scope, state: state, now: snapshot.now)
+      recovery = guardForScope
+      guarded = try await guardForScope.prepare(adapters, retiring: retiring)
+      options.willIngest = guardForScope.observe
+      let didPull = options.didPull
+      options.didPull = {
+        let recovered: JSMap<[Op]>
+        if case .journal(let journal) = self.persistence {
+          recovered = journal.recoveredEdits(in: scope, appliedTo: state)
+        } else {
+          recovered = [:]
+        }
+        try guardForScope.afterPull(device: self.wireDevice, recovered: recovered)
+        try didPull?()
+      }
+      options.canCompact = { guardForScope.verified }
+      options.canApply = guardForScope.permitsApply
+      options.recoveryBase = guardForScope.applyBase
+    } else {
+      recoveryMemory?.looked[scope] = nil
+      recoveryMemory?.delivered[scope] = nil
+    }
     _ = try await syncScope(
-      scope: scope, state: state, transport: transport, adapters: adapters, clock: clock,
+      scope: scope, state: state, transport: transport, adapters: guarded, clock: clock,
       device: wireDevice, now: { snapshot.now }, options: options)
+    if let recovery {
+      recovery.settle(adapters, allTypes: snapshot.types.count == SyncDataType.allCases.count)
+      if recovery.verified { recoveryMemory?.unverified.remove(JSKey(scope)) }
+      recoveryMemory?.looked[scope] = recovery.looked
+      recoveryMemory?.delivered[scope] = recovery.looked.map { _ in recovery.delivered }
+      recoveryMemory?.baselines[scope] = recovery.baselines
+      if recovery.verified, recovery.revival?.isEmpty == true, state.outbox.isEmpty, state.journal?.isEmpty != false {
+        retired[scope] = nil
+        recoveryMemory?.revival[scope] = nil
+      } else {
+        recoveryMemory?.revival[scope] = recovery.revival.map { .array($0.map(\.json)) }
+      }
+    }
+    return recovery?.permitsApply("ext:") != false
   }
 
   private func appAdapters(_ app: ScopeState) -> [SyncAdapter] {
@@ -388,7 +518,7 @@ private final class NativeCycle {
   }
 
   private func profileAdapters(
-    _ id: String, engine: String, profile: Profile?, retiring: Bool
+    _ id: String, engine: String, syncID: String, profile: Profile?, retiring: Bool
   ) throws -> ([SyncAdapter], ExtensionsAdapter?) {
     let types = snapshot.types
     let ownsData = profile?.dataId?.isEmpty ?? true
@@ -406,7 +536,9 @@ private final class NativeCycle {
       adapters.append(LegacyNamesAdapter(HistoryAdapter(store: host.store, host: host.history, profileId: id, now: { now }, commands: host.historyCommands)))
     }
     adapters.append(tabs)
-    if ownsData, types.contains(.passwords), let passwords = host.passwords(profile: id, engine: engine) { adapters.append(NativeStringAdapter(passwords)) }
+    if ownsData, types.contains(.passwords), let passwords = host.passwords(profile: id, engine: engine, syncID: syncID) {
+      adapters.append(NativeStringAdapter(passwords, passwordField: passwords is LedgerPasswordsAdapter ? "s" : "p"))
+    }
     if types.contains(.settings) { adapters.append(NativeStringAdapter(DeveloperModeAdapter(store: host.store, profileId: id))) }
     let extensions = ownsData && types.contains(.extensions) ? host.extensions(profile: id, engine: engine) : nil
     if let extensions { adapters.append(NativeStringAdapter(extensions)) }

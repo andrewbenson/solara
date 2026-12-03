@@ -1,6 +1,7 @@
 import Foundation
 import SolaraModel
 import SolaraStore
+import SolaraSyncCore
 import Synchronization
 @testable import SolaraSync
 import Testing
@@ -156,7 +157,7 @@ private final class RecordedLedgerHost: LedgerPasswordsHost {
   }
 
   func readLedgerDocument() -> DocumentRead { state.withLock { $0.document.map(DocumentRead.contents) ?? .missing } }
-  func writeLedgerDocument(_ contents: String) { state.withLock { $0.document = contents } }
+  func writeLedgerDocument(_ contents: String) -> Bool { state.withLock { $0.document = contents }; return true }
   func sleep(_ ms: Double) async { calls.append(["kind": "sleep", "delay": .number(ms)]) }
 }
 
@@ -240,7 +241,7 @@ private final class RecordedCycleHost: SyncCycleHost, BookmarkSyncHost, HistoryH
   var bookmarks: BookmarkSyncHost { self }
   var history: HistoryHost { self }
 
-  func passwords(profile: String, engine: String) -> SyncAdapter? {
+  func passwords(profile: String, engine: String, syncID: String) -> SyncAdapter? {
     #expect(profile == "default")
     #expect(engine.isEmpty)
     if let passwordAdapter { return passwordAdapter }
@@ -478,7 +479,7 @@ struct NativeCycleTests {
       if attempt == 0 {
         host = try RecordedCycleHost(fixture, snapshot)
         retainedAdapters = [
-          host.passwords(profile: "default", engine: ""), host.extensions(profile: "default", engine: ""),
+          host.passwords(profile: "default", engine: "", syncID: ""), host.extensions(profile: "default", engine: ""),
         ].compactMap { $0 }
       } else {
         let prior = try #require(previous)
@@ -800,7 +801,7 @@ extension NativeCycleTests {
     let fixture = try #require(FrozenCycleCase.load().first { $0.description == mode })
     let snapshot = try fixture.snapshot()
     let host = try RecordedCycleHost(fixture, snapshot)
-    let passwords = host.passwords(profile: "default", engine: "")
+    let passwords = host.passwords(profile: "default", engine: "", syncID: "")
     let extensions = host.extensions(profile: "default", engine: "")
     defer { withExtendedLifetime((passwords, extensions)) {} }
     let replay = try await replaySyncCycle(snapshot, host: host)
@@ -956,7 +957,7 @@ extension NativeCycleTests {
       do {
         let host = try RecordedCycleHost(fixture, fixture.snapshot())
         released = host
-        _ = host.passwords(profile: "default", engine: "")
+        _ = host.passwords(profile: "default", engine: "", syncID: "")
         _ = host.extensions(profile: "default", engine: "")
       }
       let hostReleased = released == nil
@@ -1198,5 +1199,114 @@ extension NativeCycleTests {
     let published = try await publish(state, [adapter], Clock(device: "local", now: { 1000 }), "local", 1000)
     #expect(published.isEmpty)
     #expect(state.base[lone] != nil)
+  }
+}
+
+private actor LosePublicationReceipt: SyncTransport {
+  let folder: NativeSyncFolderTransport
+
+  init(_ folder: NativeSyncFolderTransport) { self.folder = folder }
+
+  func read(_ scope: String, _ known: [String]) async throws -> Listing { try await folder.read(scope, known) }
+
+  func write(_ scope: String, _ payload: String) async throws -> String {
+    _ = try await folder.write(scope, payload)
+    throw NativeSyncFolderTransport.Failure.writeRefused
+  }
+
+  func remove(_ scope: String, _ ids: [String]) async throws { try await folder.remove(scope, ids) }
+}
+
+extension NativeCycleTests {
+  @Test(arguments: [false, true])
+  func durableCycleRecoversALostFolderReceiptBeforeCheckpointing(_ guarded: Bool) async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "wire" })
+    var snapshot = try fixture.snapshot()
+    let host = try RecordedCycleHost(fixture, snapshot)
+    let temp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? FileManager.default.temporaryDirectory
+    let directory = temp.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let cloud = directory.appending(path: "cloud", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let entropy = Data(repeating: 17, count: 32)
+    let keys = SyncKeys(entropy: entropy)
+    try SyncVault(folder: cloud, keys: keys).createChain()
+    let folder = NativeSyncFolderTransport(folder: cloud, keys: keys, sealedPasswords: true)
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    let journals = try LocalDocuments.JournalFiles(directory: directory)
+
+    snapshot.types = []
+    snapshot.joining = false
+    snapshot.retiring = false
+    snapshot.clock = nil
+    snapshot.scopeRuntime = [:]
+    snapshot.profileRemovals = []
+    snapshot.links = try snapshot.links.mapValues { ["syncId": try #require($0["syncId"]), "enabled": false] }
+    let app = ScopeState()
+    app.joined = true
+    snapshot.scopes = ["app": app.json]
+    for link in snapshot.links.values {
+      snapshot.scopes[BookmarkString.encode("p:\(syncIdOf(link))")] = ScopeState().json
+    }
+    let initial: JSONObject = [
+      "v": 1, "enabled": true, "deviceId": .string(snapshot.device), "folder": .string(cloud.path),
+      "profiles": BookmarkWire.fromNative(.object(snapshot.links)),
+    ]
+    let metadata = JSONValue.object(initial).bookmarkText()
+    let saved = try LocalDocuments.seal(JSONValue.object(snapshot.scopes).bookmarkText(), .state, keys: keys).base64EncodedString()
+    try files.insert(Data(metadata.utf8), at: "sync.json")
+    try files.insert(Data(saved.utf8), at: LegacySyncRecovery.stateName)
+
+    let unacknowledged = LosePublicationReceipt(folder)
+    func recover(_ batches: [String]) throws -> LegacySyncRecovery {
+      try LegacySyncRecovery.load(document: initial, deltas: [], batches: batches, sealedPasswords: true, now: snapshot.now) { name, kind, part in
+        let text: String? = switch name {
+        case LegacySyncRecovery.stateName: saved
+        case LegacySyncRecovery.journalName: nil
+        default: try journals.read(name)
+        }
+        return LegacySyncLocalRead(text.map(DocumentRead.contents) ?? .missing, kind: kind, part: part, sealedPasswords: true, keys: keys)
+      }
+    }
+
+    let before = try recover([])
+    let journal = try #require(try NativeSyncJournal(recovery: before, keys: keys, directory: directory, enabled: true))
+    let firstLook = guarded ? try NativeSyncRecoveryMemory(before, now: snapshot.now) : nil
+    await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
+      try await runDurableSyncCycle(snapshot, host: host, transport: unacknowledged, journal: journal, recoveryMemory: firstLook)
+    }
+    let landed = try await folder.read("app", [])
+    try #require(landed.present.count == 1)
+    let unchanged = try files.read("sync.json") == Data(metadata.utf8)
+    #expect(unchanged)
+    let batches = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(LegacySyncRecovery.batchPrefix) }
+    try #require(batches.count == 1)
+    let recovered = try recover(batches)
+    snapshot.scopes = try #require(recovered.document["scopes"]?.object)
+    snapshot.clock = recovered.document["clock"]?.string
+    let reopened = try #require(try NativeSyncJournal(recovery: recovered, keys: keys, directory: directory, enabled: true))
+    let restartedLook = guarded ? try NativeSyncRecoveryMemory(recovered, now: snapshot.now) : nil
+    let result = try await runDurableSyncCycle(snapshot, host: host, transport: folder, journal: reopened, recoveryMemory: restartedLook)
+    #expect(result.recoveryMemory?.unverified.contains(JSKey("app")) == (guarded ? false : nil))
+    let after = try await folder.read("app", [])
+    let reusedPublication = after.present == landed.present
+    #expect(reusedPublication)
+    #expect(result.scopes["app"]?["seq"] == 1)
+    #expect(result.scopes["app"]?["journal"] == nil)
+    let hasLocalDevice = result.scopes["app"]?["records"]?["dev:" + snapshot.device]?["v"]?.object != nil
+    #expect(hasLocalDevice)
+
+    var document = recovered.document
+    document["scopes"] = .object(result.scopes)
+    document["clock"] = .string(result.clock)
+    document["profiles"] = BookmarkWire.fromNative(.object(result.links))
+    document["retired"] = BookmarkWire.fromNative(.object(result.retired.mapValues(JSONValue.number)))
+    let receipt = try await NativeSyncCheckpointStorage.saveLiveCheckpoint(
+      directory: directory, entropy: entropy, document: document, pruning: [:], pruningIsAnchored: { false }, sealedPasswords: true)
+    let savedMetadata = try #require(try files.read("sync.json"))
+    let cursor = try JSONValue.parseBookmark(savedMetadata, strictSyntax: true)["seqs"]?["app"]
+    #expect(receipt.number == 1)
+    #expect(cursor == 1)
   }
 }

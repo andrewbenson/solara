@@ -534,14 +534,18 @@ public final class BookmarkCoordinator: @unchecked Sendable {
 
   var currentOwnerGeneration: UInt64 { locked { ownerGeneration } }
 
-  func writerSnapshot(profile: String) -> BookmarkWriterSnapshot {
-    locked { writerSnapshot(engine: engine(profile: profile)) }
+  func syncLink(profile: String) -> String? {
+    locked { durability.syncLinks[profile] }
   }
 
-  func writerSnapshot(engine: String) -> BookmarkWriterSnapshot {
+  func writerSnapshot(profile: String) -> BookmarkWriterSnapshot {
+    locked { writerSnapshot(engine: engine(profile: profile), profile: profile) }
+  }
+
+  func writerSnapshot(engine: String, profile: String) -> BookmarkWriterSnapshot {
     locked {
       let view = desiredView(engine: engine)
-      return BookmarkWriterSnapshot(binding: BookmarkWriterBinding(engine: engine, generation: ownerGeneration), revision: view.revision, ready: view.readyForSync, hasView: view.hasView, document: view.document, facts: stampsEnabled ? view.facts : [:], wireDocument: view.wireDocument, wireBaselineKeys: view.wireBaselineKeys)
+      return BookmarkWriterSnapshot(binding: BookmarkWriterBinding(engine: engine, generation: ownerGeneration), revision: view.revision, ready: view.readyForSync, hasView: view.hasView, document: view.document, facts: stampsEnabled ? view.facts : [:], wireDocument: view.wireDocument, wireBaselineKeys: view.wireBaselineKeys, syncLink: durability.syncLinks[profile])
     }
   }
 
@@ -740,9 +744,9 @@ public final class BookmarkCoordinator: @unchecked Sendable {
   }
 
   @discardableResult
-  public func clearBookmarkFacts(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64)], admission: (() throws -> Void)? = nil) throws -> Bool {
+  public func clearBookmarkFacts(profileId: String, expectedEngine: String, records: [(key: String, seq: UInt64)], expectedLink: String? = nil, admission: (() throws -> Void)? = nil) throws -> Bool {
     guard records.allSatisfy({ $0.key.hasPrefix("bm:") }) else { return false }
-    return try updateBookmarkFacts(profileId: profileId, expectedEngine: expectedEngine, admission: admission) { view, _ in
+    return try updateBookmarkFacts(profileId: profileId, expectedEngine: expectedEngine, expectedLink: expectedLink, admission: admission) { view, _ in
       for record in records {
         if let fact = view.facts[record.key], fact.seq <= record.seq { view.facts.removeValue(forKey: record.key) }
       }

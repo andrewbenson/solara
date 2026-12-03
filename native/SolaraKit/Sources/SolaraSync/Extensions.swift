@@ -185,20 +185,27 @@ func newerApproval(_ approval: ExtensionApproval?, _ e: LocalExtension) -> Bool 
   return compareVersions(approval.v, e.version ?? "0") > 0
 }
 
+public struct ExtensionSyncMemory: Sendable {
+  var tried = JSMap<Double>()
+  var unsettled = OrderedSet<String>()
+
+  public init() {}
+}
+
 public final class ExtensionsAdapter: SyncAdapter {
   public let prefix = extensionPrefix
   public var adoptRemoteOnJoin: Bool { true }
   let host: ExtensionsHost
-  var tried = JSMap<Double>()
-  var unsettled = OrderedSet<String>()
+  public private(set) var memory: ExtensionSyncMemory
 
-  public init(host: ExtensionsHost) {
+  public init(host: ExtensionsHost, memory: ExtensionSyncMemory = ExtensionSyncMemory()) {
     self.host = host
+    self.memory = memory
   }
 
   func run(_ change: ExtensionChange) async throws -> Bool {
     let ok = try await host.change(change)
-    if ok { unsettled.remove(change.id) } else { unsettled.insert(change.id) }
+    if ok { memory.unsettled.remove(change.id) } else { memory.unsettled.insert(change.id) }
     return ok
   }
 
@@ -235,7 +242,7 @@ public final class ExtensionsAdapter: SyncAdapter {
     var values = OrderedDict<String, JSONValue>()
     var captured = JSMap<Double>()
     var installed = OrderedSet<String>()
-    let settling = OrderedSet(local.pending + (local.settling ?? []) + unsettled.elements)
+    let settling = OrderedSet(local.pending + (local.settling ?? []) + memory.unsettled.elements)
     for e in local.extensions {
       guard e.syncable, let version = e.version, !version.isEmpty else { continue }
       installed.insert(e.id)
@@ -292,8 +299,8 @@ public final class ExtensionsAdapter: SyncAdapter {
         if e.syncable && grantable(ExtensionApproval(json: approval), e) { _ = try await reconcileOne(id, record, approval, local, intents, true) }
         continue
       }
-      if local.pending.contains(where: { $0.jsEquals(id) }) || now - (tried[id] ?? -.infinity) < extensionRetryMs { continue }
-      tried[id] = now
+      if local.pending.contains(where: { $0.jsEquals(id) }) || now - (memory.tried[id] ?? -.infinity) < extensionRetryMs { continue }
+      memory.tried[id] = now
       _ = try await reconcileOne(id, record, approval, local, intents, true)
     }
   }

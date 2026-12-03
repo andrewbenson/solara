@@ -4,13 +4,14 @@ import SolaraShell
 import ExpoModulesCore
 import SolaraImportAdapter
 import SolaraModel
+import SolaraStore
 import SolaraSync
 
 public class SyncModule: Module {
   private let state = KeyState.shared
   private let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
-  private static let work = DispatchQueue(label: "solara.sync", qos: .utility)
+  static let work = DispatchQueue(label: "solara.sync", qos: .utility)
   private static let sealed = SealedPasswords()
   @MainActor private static var pairingAdmission: UUID?
   private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
@@ -19,11 +20,45 @@ public class SyncModule: Module {
   @MainActor private static weak var syncSessionRuntime: ExpoRuntime?
   @MainActor private static var activeSyncSession: SyncSession?
   @MainActor private static var syncStoreAvailable: () -> Bool = { false }
+  @MainActor private static var syncStoreFence: () -> (@Sendable () -> Bool)? = { nil }
+  @MainActor private static var nativeSyncStore: () -> Store? = { nil }
+  @MainActor private static var nativeSyncServices: NativeSyncServices?
   @MainActor private static var syncAnchorFence: () -> (@Sendable () -> Bool)? = { nil }
 
-  @MainActor public static func bindSyncStore(available: @escaping () -> Bool, anchorFence: @escaping () -> (@Sendable () -> Bool)?) {
+  @MainActor public static func bindSyncStore(
+    available: @escaping () -> Bool, storeFence: @escaping () -> (@Sendable () -> Bool)?,
+    anchorFence: @escaping () -> (@Sendable () -> Bool)?
+  ) {
     syncStoreAvailable = available
+    syncStoreFence = storeFence
     syncAnchorFence = anchorFence
+  }
+
+  @MainActor public static func bindNativeSyncAdapters(
+    store: @escaping () -> Store?, history: NativeSyncHistoryServices,
+    engineLoaded: @escaping @MainActor @Sendable (String) -> Bool,
+    refreshExtensions: @escaping @MainActor @Sendable (String) -> Void
+  ) {
+    guard SyncSession.enabled else { return }
+    nativeSyncStore = store
+    nativeSyncServices = NativeSyncServices(history: history, engineLoaded: engineLoaded, refreshExtensions: refreshExtensions)
+  }
+
+  @MainActor func makeNativeCycleHost(
+    device: String, ledgerPrefix: String, forced: Bool, memory: NativeSyncAdapterMemory,
+    intents: NativeExtensionIntents, ownerAdmitted: @escaping @Sendable () -> Bool, durableApply: any SyncDurableApply
+  ) -> NativeSyncCycleHost? {
+    guard SyncSession.enabled, let runtime = appContext?._runtime, Self.syncSessionRuntime === runtime,
+      let session = syncSession, Self.activeSyncSession === session, session.ownsSync, Self.syncStoreAvailable(),
+      let store = Self.nativeSyncStore(), let services = Self.nativeSyncServices, let storeFence = Self.syncStoreFence(),
+      let installation = state.admittedKey(for: device),
+      let directory = try? PairingDurableStore.canonical(DocumentStore.directoryURL()) else { return nil }
+    let sealedPasswords = Self.sealed.latched
+    return NativeSyncCycleHost(
+      store: store, services: services, directory: directory, keys: SyncKeys(entropy: installation.entropy), sealedPasswords: sealedPasswords,
+      forced: forced, ledgerPrefix: ledgerPrefix, memory: memory, intents: intents,
+      admitted: { storeFence() && installation.admitted() && Self.sealed.latched == sealedPasswords && ownerAdmitted() },
+      durableApply: durableApply)
   }
 
   public func definition() -> ModuleDefinition {
@@ -522,7 +557,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func readLogins(_ engineProfile: String, decryptor: SolaraCorePasswordSyncDecryptor) -> ChromiumSecrets.SyncRead? {
+  static func readLogins(_ engineProfile: String, decryptor: SolaraCorePasswordSyncDecryptor) -> ChromiumSecrets.SyncRead? {
     do {
       let read = try ChromiumSecrets.loginsForSync(profile: profileDirectory(engineProfile), decrypt: decryptor.decrypt)
       if read.undecryptable > 0 {
@@ -643,7 +678,7 @@ public class SyncModule: Module {
   }
 
   @MainActor private func recoverSyncCheckpoint() async -> Bool {
-    guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode,
+    guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, let storeFence = Self.syncStoreFence(),
       let metadata = DocumentStore.readDurable("sync.json"),
       case .admitted(let document) = LegacySyncMetadata(.contents(metadata)),
       let wireDevice = document["deviceId"]?.string,
@@ -651,16 +686,18 @@ public class SyncModule: Module {
       let entropy = Self.keyStore.load(account: device), entropy.count == 32
     else { return false }
     do {
-      let storage = try NativeSyncCheckpointStorage(directory: DocumentStore.directoryURL(), entropy: entropy)
+      let storage = try NativeSyncCheckpointStorage(directory: DocumentStore.directoryURL(), entropy: entropy, admitted: storeFence)
       try await storage.recover()
-      return Self.syncStoreAvailable()
+      return storeFence()
     } catch { return false }
   }
 
   @MainActor private func checkpointSync(_ text: String, pruning: String) async -> [String: Any]? {
     guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, SyncSession.enabled, let session = syncSession, session.ownsSync,
-      let entropy = state.entropy, let directory = try? DocumentStore.directoryURL(),
+      let storeFence = Self.syncStoreFence(), let directory = try? DocumentStore.directoryURL(),
       let document = (try? JSONValue.parseBookmark(text, strictSyntax: true))?.object,
+      let device = document["deviceId"]?.string.flatMap(NativeWireKeys.decode),
+      let installation = state.admittedKey(for: device),
       let pruning = (try? JSONValue.parseBookmark(pruning, strictSyntax: true))?.object,
       DocumentStore.flush()
     else { return nil }
@@ -668,8 +705,8 @@ public class SyncModule: Module {
     do {
       let receipt = try await session.withOperation {
         try await NativeSyncCheckpointStorage.saveLiveCheckpoint(
-          directory: directory, entropy: entropy, document: document, pruning: pruning,
-          pruningIsAnchored: anchor ?? { false }, sealedPasswords: Self.sealed.latched)
+          directory: directory, entropy: installation.entropy, document: document, pruning: pruning,
+          admitted: { storeFence() && installation.admitted() }, pruningIsAnchored: anchor ?? { false }, sealedPasswords: Self.sealed.latched)
       }
       session.checkpointSaved()
       return ["n": receipt.number, "epoch": receipt.epoch]
@@ -733,24 +770,36 @@ public class SyncModule: Module {
 
 }
 
-private final class KeyState {
+private final class KeyState: @unchecked Sendable {
   static let shared = KeyState()
   private var account: String?
+  private var generation: UInt64 = 0
   private let lock = NSLock()
   private var _entropy: Data?
   private var _keys: SyncKeys?
 
   func set(_ entropy: Data?, account: String? = nil) {
     lock.lock()
-    let changed = _entropy != entropy || self.account != account
+    let changed = _entropy != entropy || self.account.map(JSKey.init) != account.map(JSKey.init)
     lock.unlock()
     if changed { PairingServices.shared.invalidate("key") }
     lock.lock()
+    if _entropy != entropy || self.account.map(JSKey.init) != account.map(JSKey.init) {
+      generation &+= 1
+    }
     self.account = account
-    defer { lock.unlock() }
     _entropy = entropy
     _keys = entropy.map(SyncKeys.init(entropy:))
+    lock.unlock()
     if changed { PairingServices.shared.refresh() }
+  }
+
+  func admittedKey(for device: String) -> (entropy: Data, admitted: @Sendable () -> Bool)? {
+    lock.withLock {
+      guard let entropy = _entropy, account.map(JSKey.init) == JSKey(device) else { return nil }
+      let captured = generation
+      return (entropy, { self.lock.withLock { self.generation == captured } })
+    }
   }
 
   var entropy: Data? {

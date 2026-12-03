@@ -4,6 +4,7 @@ import React
 import SolaraCore
 import SolaraSettingsAdapter
 import SolaraShell
+import SolaraStore
 import SolaraStoreAdapter
 import SolaraSyncAdapter
 import ReactAppDependencyProvider
@@ -27,9 +28,18 @@ final class AppDelegate: ExpoAppDelegate {
     MainActor.assumeIsolated {
       SyncModule.bindSyncStore(available: {
         NativeStore.ownsWorkspace && !NativeStore.safeMode
+      }, storeFence: {
+        guard let store = NativeStore.shared, NativeStore.ownsWorkspace, !NativeStore.safeMode else { return nil }
+        return { NativeStore.shared === store && NativeStore.ownsWorkspace && !NativeStore.safeMode }
       }, anchorFence: {
         NativeStore.shared?.syncAnchorFence()
       })
+      SyncModule.bindNativeSyncAdapters(
+        store: { WorkspaceWrites.store },
+        history: .init(snapshot: NativeHistorySync.snapshot, add: NativeHistorySync.add, delete: NativeHistorySync.delete),
+        engineLoaded: NativeExtensionSync.isLoaded,
+        refreshExtensions: NativeExtensionSync.refresh)
+
     }
     let delegate = ReactNativeDelegate()
     let factory = ExpoReactNativeFactory(delegate: delegate)

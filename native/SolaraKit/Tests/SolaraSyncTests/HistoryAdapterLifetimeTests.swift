@@ -49,6 +49,23 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
     try await adapter.apply([(key, value)], [key], { _ in nil }, records)
   }
 
+  @Test func lossyWireTombstoneCannotDeleteAVisitForAnotherURL() async {
+    let store = Store(checksInvariants: false)
+    let host = HistoryLifetimeHost()
+    let url = "https://remote.example/\u{FFFD}"
+    host.entries = [["url": .string(url), "lastVisit": 1000, "visitTimes": [1000]]]
+    let adapter = HistoryAdapter(store: store, host: host, profileId: "default", now: { 1000 })
+    let state = ScopeState()
+    state.bookmarkWire = true
+    let key = BookmarkString.encode(units: Array("h:https://remote.example/".utf16) + [0xD800])
+    state.records[key] = SyncRecord(h: "2", v: .null, o: Origin("remote", 1))
+    let remaining = await applyAdapter(state, adapter, OrderedSet([key]), 1000, 0, true, nil)
+    let tombstoneRetained = remaining == [key]
+    #expect(tombstoneRetained)
+    #expect(host.removed.isEmpty)
+    #expect(host.writes == 0)
+  }
+
   @Test(arguments: ["missing", "wrong-id", "queued", "not-ready"])
   func unavailableHistoryNeitherExtractsNorApplies(_ reason: String) async throws {
     let store = Store(checksInvariants: false)

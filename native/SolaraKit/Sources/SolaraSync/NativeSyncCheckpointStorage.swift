@@ -3,6 +3,12 @@ import Foundation
 import SolaraModel
 import SolaraSyncCore
 
+public struct NativeSyncRecoveryAdmission: Sendable {
+  public let recovery: LegacySyncRecovery
+  public let checkpoint: NativeSyncCheckpoint
+  public let journal: NativeSyncJournal
+}
+
 public actor NativeSyncCheckpointStorage {
   public enum Failure: Error, Equatable {
     case refused
@@ -36,78 +42,131 @@ public actor NativeSyncCheckpointStorage {
 
   private static let marker = "sync-checkpoint.nns"
   private static let metadataName = "sync.json"
+  private let directory: URL
   private let files: LocalDocuments.CheckpointFiles
   private let journals: LocalDocuments.JournalFiles
   private let keys: SyncKeys
+  private let admitted: @Sendable () -> Bool
   private let pruningIsAnchored: @Sendable () -> Bool
 
-  public init(directory: URL, keys: SyncKeys, pruningIsAnchored: @escaping @Sendable () -> Bool = { false }) throws {
+  public init(
+    directory: URL, keys: SyncKeys, admitted: @escaping @Sendable () -> Bool = { true },
+    pruningIsAnchored: @escaping @Sendable () -> Bool = { false }
+  ) throws {
+    self.directory = directory
     files = try LocalDocuments.CheckpointFiles(directory: directory)
     journals = try LocalDocuments.JournalFiles(directory: directory)
     self.keys = keys
+    self.admitted = admitted
     self.pruningIsAnchored = pruningIsAnchored
   }
 
-  public init(directory: URL, entropy: Data) throws {
-    try self.init(directory: directory, keys: SyncKeys(entropy: entropy))
+  public init(directory: URL, entropy: Data, admitted: @escaping @Sendable () -> Bool = { true }) throws {
+    try self.init(directory: directory, keys: SyncKeys(entropy: entropy), admitted: admitted)
   }
 
   public static func saveLiveCheckpoint(
     directory: URL, entropy: Data, document: JSONObject, pruning: JSONObject,
+    admitted: @escaping @Sendable () -> Bool = { true },
     pruningIsAnchored: @escaping @Sendable () -> Bool, sealedPasswords: Bool
   ) async throws -> NativeSyncCheckpoint.Generation {
     let keys = SyncKeys(entropy: entropy)
-    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys, pruningIsAnchored: pruningIsAnchored)
-    try await storage.recover()
-    let metadata = try await storage.read(Self.metadataName)
-    guard case .admitted(let before) = LegacySyncMetadata(metadata),
-      let metadataText = metadata.contentsForCheckpoint,
-      let stateName = Self.stateName(for: metadataText)
-    else { throw Failure.refused }
-    let namespace = stateName.jsSlice(0, -LegacySyncRecovery.stateName.jsLength)
-    let savedState = try await storage.read(stateName)
-    let listing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-    let deltas = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) }
-    let batches = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.batchPrefix) }
-    let files = try LocalDocuments.CheckpointFiles(directory: directory)
-    var reads = [LegacySyncRecovery.stateName: savedState]
-    for name in deltas + batches + [namespace + LegacySyncRecovery.journalName] {
-      try Task.checkCancellation()
-      let read: DocumentRead
-      if let bytes = try files.readEvidence(name) {
-        guard let text = String(data: bytes, encoding: .utf8) else { throw Failure.refused }
-        read = .contents(text)
-      } else {
-        read = .missing
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys, admitted: admitted, pruningIsAnchored: pruningIsAnchored)
+    let admission = try await storage.admitLive(
+      sealedPasswords: sealedPasswords, now: Date().timeIntervalSince1970 * 1000,
+      allowMissingState: false)
+    return try await admission.checkpoint.save(document: document, pruning: pruningIsAnchored() ? pruning : [:])
+  }
+
+  public func admitLive(sealedPasswords: Bool, now: Double) throws -> NativeSyncRecoveryAdmission {
+    try admitLive(sealedPasswords: sealedPasswords, now: now, allowMissingState: true)
+  }
+
+  private func admitLive(
+    sealedPasswords: Bool, now: Double, allowMissingState: Bool
+  ) throws -> NativeSyncRecoveryAdmission {
+    try recover()
+    return try files.withExclusiveAccess {
+      try checkAdmission()
+      guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
+      let metadata = try documentRead(files.read(Self.metadataName))
+      guard case .admitted(let before) = LegacySyncMetadata(metadata),
+        let metadataText = metadata.contentsForCheckpoint, let stateName = Self.stateName(for: metadataText)
+      else { throw Failure.refused }
+      let namespace = stateName.jsSlice(0, -LegacySyncRecovery.stateName.jsLength)
+      let savedState = try documentRead(files.read(stateName))
+      let listing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      let deltas = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) }
+      let batches = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.batchPrefix) }
+      var reads = JSMap<DocumentRead>([(LegacySyncRecovery.stateName, savedState)])
+      for name in deltas + batches + [namespace + LegacySyncRecovery.journalName] {
+        try checkAdmission()
+        let read = try documentRead(files.readEvidence(name))
+        if allowMissingState {
+          if case .contents("") = read { throw Failure.refused }
+          if read == .missing, !name.jsEquals(namespace + LegacySyncRecovery.journalName) { throw Failure.refused }
+        }
+        reads[name.jsSlice(namespace.jsLength)] = read
       }
-      reads[name.jsSlice(namespace.jsLength)] = read
+      let recovery = try LegacySyncRecovery.load(
+        document: before, deltas: deltas.map { $0.jsSlice(namespace.jsLength) },
+        batches: batches.map { $0.jsSlice(namespace.jsLength) }, sealedPasswords: sealedPasswords, now: now
+      ) { name, kind, part in
+        try checkAdmission()
+        let read = reads[name] ?? .missing
+        let opened = LegacySyncLocalRead(read, kind: kind, part: part, sealedPasswords: sealedPasswords, keys: keys)
+        if allowMissingState, part != nil, opened.value == nil { throw Failure.refused }
+        return opened
+      }
+      let rebuildingMissing = allowMissingState && savedState == .missing && deltas.isEmpty
+      if allowMissingState {
+        if case .contents("") = savedState { throw Failure.refused }
+        guard (recovery.recordsKnown || rebuildingMissing), recovery.removals.allSatisfy({
+          $0.jsStartsWith(LegacySyncRecovery.deltaPrefix)
+        }) else { throw Failure.refused }
+      }
+      guard let checkpoint = try NativeSyncCheckpoint(
+        recovery: recovery, keys: keys, metadata: metadata, state: savedState, storage: self,
+        enabled: true, rebuildingMissingState: rebuildingMissing, usesRecoveryCoverage: allowMissingState
+      ), let journal = try NativeSyncJournal(
+        recovery: recovery, keys: keys, enabled: true, rebuildingMissingState: rebuildingMissing,
+        read: { try await self.read($0) },
+        insertDurablyIfAbsent: { try await self.insertBatch($0, contents: $1) }
+      ) else { throw Failure.refused }
+      try checkAdmission()
+      return NativeSyncRecoveryAdmission(recovery: recovery, checkpoint: checkpoint, journal: journal)
     }
-    let recovery = try LegacySyncRecovery.load(
-      document: before, deltas: deltas.map { $0.jsSlice(namespace.jsLength) },
-      batches: batches.map { $0.jsSlice(namespace.jsLength) },
-      sealedPasswords: sealedPasswords, now: Date().timeIntervalSince1970 * 1000
-    ) { name, kind, part in
-      LegacySyncLocalRead(reads[name] ?? .missing, kind: kind, part: part, sealedPasswords: sealedPasswords, keys: keys)
+  }
+
+  private func documentRead(_ bytes: Data?) throws -> DocumentRead {
+    guard let bytes else { return .missing }
+    guard let text = String(data: bytes, encoding: .utf8) else { throw Failure.refused }
+    return .contents(text)
+  }
+
+  private func insertBatch(_ name: String, contents: String) throws -> Bool {
+    try files.withExclusiveAccess {
+      try checkAdmission()
+      guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
+      try journals.insert(name, contents: contents)
+      return true
     }
-    guard let checkpoint = try NativeSyncCheckpoint(
-      recovery: recovery, keys: keys, metadata: metadata, state: savedState, storage: storage, enabled: true
-    ) else { throw Failure.refused }
-    return try await checkpoint.save(document: document, pruning: pruningIsAnchored() ? pruning : [:])
   }
 
   public func recover() throws {
     try files.withExclusiveAccess {
-      try Task.checkCancellation()
+      try checkAdmission()
       guard let marker = try files.read(Self.marker) else { return }
       let bytes = try keys.open(marker, scopeTag: "local", fileId: Self.marker)
       let transaction = try PropertyListDecoder().decode(Transaction.self, from: bytes)
+      try checkAdmission()
       try finish(transaction, after: { _ in })
     }
   }
 
   public func read(_ name: String) throws -> DocumentRead {
     try files.withExclusiveAccess {
-      try Task.checkCancellation()
+      try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       let text: String?
       if isJournal(name) {
@@ -128,7 +187,7 @@ public actor NativeSyncCheckpointStorage {
 
   func compareAndCommit(_ edits: [NativeSyncCheckpoint.Edit], after: (Step) throws -> Void) throws -> Bool {
     try files.withExclusiveAccess {
-      try Task.checkCancellation()
+      try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       guard let metadata = edits.first(where: { $0.name == Self.metadataName }),
         let state = edits.first(where: { $0.name.jsEndsWith(LegacySyncRecovery.stateName) }),
@@ -152,7 +211,7 @@ public actor NativeSyncCheckpointStorage {
           guard try journals.read(edit.name).map({ Data($0.utf8) }) == expected else { return false }
         }
         for edit in prune {
-          try Task.checkCancellation()
+          try checkAdmission()
           guard pruningIsAnchored() else { throw Failure.refused }
           try journals.remove(edit.name)
         }
@@ -165,12 +224,17 @@ public actor NativeSyncCheckpointStorage {
       let encoded = try PropertyListEncoder().encode(transaction)
       guard encoded.count < UInt32.max else { throw Failure.refused }
       let marker = try keys.seal(encoded, scopeTag: "local", fileId: Self.marker)
-      try Task.checkCancellation()
+      try checkAdmission()
       try files.insert(marker, at: Self.marker)
       try after(.prepared)
       try finish(transaction, after: after)
       return true
     }
+  }
+
+  private func checkAdmission() throws {
+    try Task.checkCancellation()
+    guard admitted() else { throw Failure.refused }
   }
 
   private func finish(_ transaction: Transaction, after: (Step) throws -> Void) throws {

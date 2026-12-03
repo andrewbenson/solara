@@ -1,7 +1,7 @@
 import SolaraModel
 
 extension Session {
-  public func loadSessionData(_ session: JSONValue?, downloads: JSONValue?) -> HydrateData? {
+  public func loadSessionData(_ session: JSONValue?, downloads: JSONValue?, importingLegacy: Bool = false) -> HydrateData? {
     guard let session, session["version"] == .number(2), var object = session.object else { return nil }
     for key in ["launchTab", "launchBackdrop", "linkProfile", "nativeExport", "version"] { object.removeValue(forKey: key) }
     guard var data = try? HydrateData(json: object) else { return nil }
@@ -18,7 +18,8 @@ extension Session {
     data.cleanedTabs = data.cleanedTabs ?? []
     let saved = (downloads?["downloads"]?.array ?? []).compactMap { $0.object.map(Download.init) }.filter { !$0.isPrivate }
     data.downloads = saved.enumerated().map { $0.element.loaded(at: $0.offset) }
-    if session["settings"]?["restoreSession"] == .bool(false) {
+    let closesOrdinaryWindows = session["settings"]?["restoreSession"] == .bool(false)
+    if closesOrdinaryWindows {
       var tabsById = JSMap<Tab>()
       for t in data.tabs ?? [] { tabsById[t.id] = t }
       var pinSource = BrowserState()
@@ -26,10 +27,12 @@ extension Session {
       pinSource.groups = Table(data.groups ?? JSMap())
       pinSource.splits = Table(data.splits ?? JSMap())
       pinSource.windows = Table()
-      let rawWindows = (session["windows"]?.array ?? []).compactMap { try? BrowserWindow(value: $0) }
-      let keptIds = Set(rawWindows.filter { $0.keptOnClose == true && !$0.incognito && !$0.isSmall }.map(\.id))
-      let closing = rawWindows.filter { !keptIds.contains($0.id) }
-      pinSource.windows = Table((data.windows ?? JSMap()).filter { id, _ in keptIds.contains(id) })
+      let rawWindows = data.windows ?? JSMap()
+      let keptWindows = rawWindows.filter { _, window in
+        !window.incognito && !window.isSmall && (window.keptOnClose == true || (!importingLegacy && window.retainedByLegacyImport))
+      }
+      let closing = rawWindows.filter { id, _ in keptWindows[id] == nil }.values
+      pinSource.windows = Table(keptWindows)
       var parked = Table(data.parkedPins ?? JSMap())
       for w in closing { parked = parkWindowPins(parked, w, pinSource, history: false) }
       data.parkedPins = parked.map
@@ -45,22 +48,25 @@ extension Session {
         if tabs.contains(where: { !$0.snapshot.url.isEmpty }) { closed.append(entry) }
       }
       data.closedWindows = Array(closed.suffix(10))
-      data.windows = data.windows?.filter { id, _ in keptIds.contains(id) }
-      data.windowOrder = data.windowOrder?.filter { keptIds.contains($0) }
-      data.tabs = data.tabs?.filter { keptIds.contains($0.windowId) }
-      data.groups = data.groups?.filter { _, group in keptIds.contains(group.windowId) }
-      data.splits = data.splits?.filter { _, split in keptIds.contains(split.windowId) }
+      data.windows = keptWindows
+      data.windowOrder = data.windowOrder?.filter { keptWindows[$0] != nil }
+      data.tabs = data.tabs?.filter { keptWindows[$0.windowId] != nil }
+      data.groups = data.groups?.filter { _, group in keptWindows[group.windowId] != nil }
+      data.splits = data.splits?.filter { _, split in keptWindows[split.windowId] != nil }
     }
     data.windows = data.windows?.mapValues { window in
       var shown = window
+      if importingLegacy {
+        shown.retainedByLegacyImport = closesOrdinaryWindows && shown.keptOnClose == true
+      }
       shown.keptOnClose = nil
       return shown
     }
     return data
   }
 
-  public func loadSession(_ session: JSONValue?, downloads: JSONValue?) -> BrowserState {
-    hydrate(loadSessionData(session, downloads: downloads) ?? HydrateData())
+  public func loadSession(_ session: JSONValue?, downloads: JSONValue?, importingLegacy: Bool = false) -> BrowserState {
+    hydrate(loadSessionData(session, downloads: downloads, importingLegacy: importingLegacy) ?? HydrateData())
     return state
   }
 }

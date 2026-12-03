@@ -35,17 +35,7 @@ func truthy(_ s: String?) -> Bool { !(s ?? "").isEmpty }
 let maxClosedTabs = 50
 
 public func fromLegacyUrl(_ url: String) -> String {
-  let legacy: [(String, String)] = [("netnyahoo://yahu", "solara://game"), ("chrome://yahu", "chrome://game"), ("netnyahoo://", "solara://")]
-  let lower = url.lowercased()
-  for prefix in ["", "view-source:"] {
-    for (old, now) in legacy {
-      if !lower.jsStartsWith(prefix + old) { continue }
-      let rest = url.jsSlice(prefix.jsLength + old.jsLength)
-      if !old.hasSuffix("://"), !rest.isEmpty, !"/?#".contains(rest.first!) { continue }
-      return url.jsSlice(0, prefix.jsLength) + now + rest
-    }
-  }
-  return url
+  LegacyNames.url(url)
 }
 
 public struct InternalPageDestination: Equatable, Sendable {

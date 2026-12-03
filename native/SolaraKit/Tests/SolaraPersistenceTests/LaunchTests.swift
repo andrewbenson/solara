@@ -116,6 +116,22 @@ let legacySession = #"{"version":2,"profiles":{},"profileOrder":[],"settings":{"
     #expect(thirdReads.count("downloads.json") <= 1)
   }
 
+  @Test func anArchivedLoneSurrogateLeavesTheOriginalSessionIntact() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    try copyFixture("lone-surrogate", into: folder)
+    let source = try Data(contentsOf: folder.session)
+    let launch = try open(folder)
+    #expect(launch.state.tabs["a"]?.title == "half � of a face")
+    #expect(launch.report.notes.contains("repaired 1 display string with unpaired UTF-16 surrogates"))
+    try launch.database.close()
+    let second = try open(folder)
+    defer { try? second.database.close() }
+    #expect(second.state.tabs["a"]?.title == "half � of a face")
+    #expect(try Data(contentsOf: folder.session) == source)
+    #expect(try Data(contentsOf: folder.preNativeSession) == source)
+  }
+
   @Test func theDatabaseLoadsTheSameWorkspaceAsTheSessionItCameFrom() throws {
     for name in try FileManager.default.contentsOfDirectory(atPath: fixtures.path).sorted() where !name.hasPrefix(".") && !refusedFixtures.contains(name) {
       let folder = try scratchFolder()
@@ -893,16 +909,15 @@ let legacySession = #"{"version":2,"profiles":{},"profileOrder":[],"settings":{"
     let folder = try scratchFolder()
     try write(legacySession, to: folder.session)
     let first = try open(folder)
-    let broken = try first.database.pool.write { db -> String in
+    try first.database.pool.write { db in
       let key = try String.fetchOne(db, sql: "SELECT key FROM setting WHERE key != 'searchEngine' ORDER BY position LIMIT 1")!
       try db.execute(sql: "UPDATE setting SET value = '{' WHERE key = ?", arguments: [key])
-      return key
     }
     try first.database.close()
     let second = try open(folder)
     #expect(second.report.source == .database)
     #expect(second.state.settings["searchEngine"] == "duckduckgo")
-    #expect(second.report.notes.contains("skipped unreadable setting \(broken)"))
+    #expect(second.report.notes.contains("skipped 1 unreadable settings"))
   }
 
   @Test func aDatabaseThatCannotBeLoadedIsMovedAsideAndReimported() throws {

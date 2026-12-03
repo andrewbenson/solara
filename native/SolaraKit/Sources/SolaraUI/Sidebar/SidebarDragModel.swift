@@ -183,6 +183,7 @@ extension JSONValue {
     case .bool(let v): return v
     case .number(let v): return v
     case .string(let v): return v
+    case .opaqueUTF16(let units): return String(decoding: units, as: UTF16.self)
     case .array(let v): return v.map(\.foundation)
     case .object(let o):
       var out: [String: Any] = [:]

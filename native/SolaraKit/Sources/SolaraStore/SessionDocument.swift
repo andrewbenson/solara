@@ -58,7 +58,9 @@ public func persistedTabJSON(_ t: Tab) -> JSONValue {
 
 extension Session {
   func launchTab(_ s: BrowserState, _ windowId: String?) -> JSONValue {
-    guard let windowId, let w = s.windows[windowId], !w.incognito, !w.isSmall, s.settings["restoreSession"] != .bool(false) || w.keptOnClose == true else { return .null }
+    guard let windowId, let w = s.windows[windowId], !w.incognito, !w.isSmall,
+      s.settings["restoreSession"] != .bool(false) || w.keptOnClose == true || w.retainedByLegacyImport
+    else { return .null }
     let kept = w.tabIds.filter { s.tabs[$0]?.newTabPlaceholder != true }
     guard let t = s.tabs[activeTabIdsWithoutPlaceholders(s, w, keeping: kept)[w.profileId] ?? ""], t.windowId == w.id, t.profileId == w.profileId else { return .null }
     let lower = t.url.lowercased()

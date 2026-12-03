@@ -7,6 +7,7 @@ public enum JSONValue: Sendable, Hashable {
   case bool(Bool)
   case number(Double)
   case string(String)
+  case opaqueUTF16([UInt16])
   case array([JSONValue])
   case object(JSONObject)
 
@@ -51,7 +52,7 @@ public enum JSONValue: Sendable, Hashable {
     case .bool(let value): value
     case .number(let value): value != 0 && !value.isNaN
     case .string(let value): !value.isEmpty
-    case .array, .object: true
+    case .opaqueUTF16, .array, .object: true
     }
   }
 
@@ -65,6 +66,7 @@ public enum JSONValue: Sendable, Hashable {
     case (.bool(let x), .bool(let y)): x == y
     case (.number(let x), .number(let y)): x == y
     case (.string(let x), .string(let y)): JSKey(x) == JSKey(y)
+    case (.opaqueUTF16(let x), .opaqueUTF16(let y)): x == y
     case (.array(let x), .array(let y)): x == y
     case (.object(let x), .object(let y)): x == y
     default: false
@@ -77,6 +79,7 @@ public enum JSONValue: Sendable, Hashable {
     case .bool(let x): hasher.combine(x)
     case .number(let x): hasher.combine(x)
     case .string(let x): hasher.combine(JSKey(x))
+    case .opaqueUTF16(let x): hasher.combine(x)
     case .array(let x): hasher.combine(x)
     case .object(let x): hasher.combine(x)
     }
@@ -96,6 +99,15 @@ extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, Expre
 }
 
 public extension JSONValue {
+  var containsOpaqueUTF16: Bool {
+    switch self {
+    case .opaqueUTF16: true
+    case .array(let items): items.contains(where: \.containsOpaqueUTF16)
+    case .object(let fields): fields.contains { $0.value.containsOpaqueUTF16 }
+    default: false
+    }
+  }
+
   init(_ value: String?) { self = value.map(JSONValue.string) ?? .null }
   init(_ value: Double) { self = .number(value) }
   init(_ value: Int) { self = .number(Double(value)) }

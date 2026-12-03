@@ -138,6 +138,7 @@ public enum AppStartupPolicy {
     case .bool(let value): return value ? "true" : "false"
     case .number(let value): return jsNumberText(value)
     case .string(let value): return value
+    case .opaqueUTF16(let units): return String(decoding: units, as: UTF16.self)
     case .array(let values): return values.map(arrayElementString).joined(separator: ",")
     case .object: return "[object Object]"
     }

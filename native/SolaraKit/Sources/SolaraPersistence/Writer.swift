@@ -84,6 +84,7 @@ public final class PersistenceWriter: Sendable {
   let clock: @Sendable () -> Double
   let trouble: @Sendable (String) -> Void
   let scope: PersistenceScope
+  let keepsSessionFile: Bool
   let keepsDownloadsFile: Bool
 
   public init(
@@ -97,6 +98,7 @@ public final class PersistenceWriter: Sendable {
     self.clock = clock
     self.trouble = trouble
     self.scope = store.config.safeMode ? .settingsAndDownloads : scope
+    keepsSessionFile = persisted.keepsSessionFile
     keepsDownloadsFile = persisted.keepsDownloadsFile
     pending = Mutex(
       Pending(
@@ -249,7 +251,7 @@ public final class PersistenceWriter: Sendable {
     let downloads = ShadowExport.downloadsDocument(state)
     let (lastSession, lastDownloads) = pending.withLock { ($0.exportedSession, $0.exportedDownloads) }
     do {
-      if let document, let session, session != lastSession {
+      if let document, let session, session != lastSession, !keepsSessionFile {
         try Importer.writeDurably(Data(document.json(marker: marker).text().utf8), to: folder.session)
         pending.withLock { $0.exportedSession = session }
       }

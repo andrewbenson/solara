@@ -262,6 +262,7 @@ extension ParsedJSON {
     case .bool(let b): self = .bool(b)
     case .number(let n): self = .number(n)
     case .string(let s): self = .string(s)
+    case .opaqueUTF16(let units): self = .string(String(decoding: units, as: UTF16.self))
     case .array(let items): self = .array(items.map(ParsedJSON.init))
     case .object(let map): self = .object(map.keys.map { ($0, ParsedJSON(map[$0]!)) })
     }

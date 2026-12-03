@@ -1,4 +1,5 @@
 import Foundation
+import SolaraModel
 
 public let defaultSearchTemplate = "https://www.google.com/search?q="
 
@@ -130,8 +131,14 @@ private func leadingScheme(_ input: Units) -> Units? {
 
 private func encodeSpaces(_ s: Units) -> Units { s.replacingAll(JS.isSpace, with: Units("%20")) }
 
-private func fixup(_ raw: Units) -> Units? {
-  let input = JS.trim(raw)
+private func legacyInput(_ input: Units) -> Units {
+  let offset = input.asciiCaseInsensitivePrefix("view-source:") ? 12 : 0
+  guard input.asciiCaseInsensitivePrefix("netnyahoo://", at: offset)
+    || input.asciiCaseInsensitivePrefix("chrome://yahu", at: offset) else { return input }
+  return LegacyNames.url(input.string).units
+}
+
+private func fixup(_ input: Units) -> Units? {
   if input.isEmpty { return nil }
   if JS.hasSpace(input) {
     let schemeSlashes = leadingScheme(input).map { input.hasPrefix(Units("//"), at: $0.count + 1) } ?? false
@@ -198,9 +205,13 @@ func withoutJavaScriptScheme(_ text: Units) -> Units {
   }
 }
 
-func fixupUrl(_ raw: Units) -> Units? {
-  guard let url = fixup(raw), !isJavaScriptUrl(url) else { return nil }
+private func fixedURL(_ input: Units) -> Units? {
+  guard let url = fixup(input), !isJavaScriptUrl(url) else { return nil }
   return toAppUrl(url)
+}
+
+func fixupUrl(_ raw: Units) -> Units? {
+  fixedURL(legacyInput(JS.trim(raw)))
 }
 
 public func fixupUrl(_ raw: String) -> String? { fixupUrl(raw.units)?.string }
@@ -226,12 +237,12 @@ func searchUrlFor(_ template: Units, _ query: Units) -> Units {
 public func searchUrlFor(_ template: String, _ query: String) -> String { searchUrlFor(template.units, query.units).string }
 
 public func resolveInput(_ raw: String, search: String = defaultSearchTemplate) -> String {
-  let input = JS.trim(raw.units)
+  let input = legacyInput(JS.trim(raw.units))
   if input.isEmpty { return "" }
   if input.first == Unit.question {
     return input.count > 1 ? searchUrlFor(search.units, Array(input[1...])).string : ""
   }
-  return (fixupUrl(input) ?? searchUrlFor(search.units, input)).string
+  return (fixedURL(input) ?? searchUrlFor(search.units, input)).string
 }
 
 public enum PasteAction: Sendable, Equatable {

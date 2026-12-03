@@ -51,6 +51,7 @@ public extension PageValue {
     case .bool(let value): self = .bool(value)
     case .number(let value): self = .number(value)
     case .string(let value): self = .string(value)
+    case .opaqueUTF16(let units): self = .string(String(decoding: units, as: UTF16.self))
     case .array(let values): self = .array(values.map(PageValue.init(json:)))
     case .object(let values): self = .object(Dictionary(uniqueKeysWithValues: values.map { ($0.key, PageValue(json: $0.value)) }))
     }

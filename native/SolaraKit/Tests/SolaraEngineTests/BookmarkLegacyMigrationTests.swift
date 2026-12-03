@@ -47,6 +47,37 @@ struct BookmarkLegacyMigrationTests {
     #expect(c.completePush(engine: engine, captured: view, epoch: epoch, succeeded: succeeded, nowMs: 9999))
   }
 
+  @Test func recordedLegacyBookmarkSeedIdentity() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "Fixtures/legacy-launch/javascript.json")
+    let data = try Data(contentsOf: path)
+    let recording = try JSONValue.parseBookmark(data, strictSyntax: true)
+    let cases = try #require(recording["bookmarkIds"]?.array)
+    #expect(!cases.isEmpty)
+    for item in cases {
+      let input = try #require(item["input"]?.string)
+      #expect(BookmarkLaunchCache.legacyUUID(input) == item["expected"]?.string, "\(input.debugDescription)")
+    }
+  }
+
+  @Test func invalidJSONCannotSeedOrRetireALegacyLibrary() throws {
+    let dir = try directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("bookmarks.json")
+    let malformed = Data((String(source().bookmarkText().dropLast()) + #","unused":01}"#).utf8)
+    try malformed.write(to: path)
+    let launch = BookmarkLaunchCache(directory: dir).load(profiles: ["p": ""], defaultProfile: "p")
+    #expect(launch.documents.isEmpty)
+    #expect(launch.legacyPendingEngines.contains(JSKey("")))
+    let migration = try #require(launch.legacyMigration)
+    #expect(throws: BookmarkCoordinatorError.self) { try migration.importOperations(engine: "", profiles: ["p": ""]) }
+    let coordinator = owner(dir, profiles: ["p": ""])
+    read(coordinator)
+    #expect(coordinator.recoveryNotice != nil)
+    #expect(!coordinator.desiredView(engine: "").readyForSync)
+    #expect(try Data(contentsOf: path) == malformed)
+  }
+
   @Test func displaySeedCannotSatisfyLegacyImport() throws {
     let dir = try directory()
     defer { try? FileManager.default.removeItem(at: dir) }

@@ -23,9 +23,12 @@ public struct BookmarkLaunchCache {
     let activeEngines = Set(regularProfiles.values.map(JSKey.init))
     let legacyPath = directory.appendingPathComponent("bookmarks.json")
     let legacyExists = FileManager.default.fileExists(atPath: legacyPath.path)
-    let legacy = read(legacyPath)
-    let migration = legacyExists && legacy?.truthy != false ? (try? Data(contentsOf: legacyPath)).map { BookmarkLegacyMigration(directory: directory, bytes: $0) } : nil
-    let legacyPending = legacyExists && legacy?.truthy != false ? activeEngines : []
+    let bytes = try? Data(contentsOf: legacyPath)
+    let candidate = bytes.flatMap { $0.isEmpty ? nil : BookmarkLegacyMigration(directory: directory, bytes: $0) }
+    let legacy = candidate?.document
+    let needsMigration = legacyExists && bytes?.isEmpty != true && legacy?.truthy != false
+    let migration = needsMigration ? candidate : nil
+    let legacyPending = needsMigration ? activeEngines : []
     func aliases(_ engine: String) -> [String] { regularProfiles.filter { _, mapped in JSKey(mapped) == JSKey(engine) }.keys }
     var cached: JSMap<JSONValue> = [:]
     if let cache = read(directory.appendingPathComponent("bookmarks-cache.json")), cache["version"] == 1 {

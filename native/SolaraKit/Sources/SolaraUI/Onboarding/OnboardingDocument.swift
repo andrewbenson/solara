@@ -20,6 +20,7 @@ enum OnboardingDocument {
     case .bool(let b): return b ? "true" : "false"
     case .number(let n): return number(n)
     case .string(let s): return quote(s)
+    case .opaqueUTF16: return value.text()
     case .array(let items): return "[" + items.map(stringify).joined(separator: ",") + "]"
     case .object(let object): return "{" + object.map { "\(quote($0.key)):\(stringify($0.value))" }.joined(separator: ",") + "}"
     }

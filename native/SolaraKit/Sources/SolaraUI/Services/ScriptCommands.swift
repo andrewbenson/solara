@@ -60,7 +60,7 @@ public struct ScriptCommandRunner {
   }
 
   public static func runsJavaScript(_ input: String, settings: Settings) -> Bool {
-    let resolved = resolveInput(fromLegacyUrl(input.jsTrim()), search: searchUrlPrefix(settings))
+    let resolved = resolveInput(input, search: searchUrlPrefix(settings))
     return [input, resolved].contains { asChromiumSeesIt($0).range(of: "^javascript:", options: [.regularExpression, .caseInsensitive]) != nil }
   }
 

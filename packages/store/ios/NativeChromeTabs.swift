@@ -58,6 +58,7 @@ final class SolaraCoreStripEngine: StripEngine {
     case .bool(let b): b
     case .number(let n): n
     case .string(let s): s
+    case .opaqueUTF16(let units): String(decoding: units, as: UTF16.self)
     case .array(let a): a.map(foundation)
     case .object(let o): Dictionary(uniqueKeysWithValues: o.map { ($0.key, foundation($0.value)) })
     }

@@ -193,6 +193,7 @@ extension Session {
     guard window.keptOnClose != value else { return }
     var next = state
     next.windows[id]!.keptOnClose = value
+    next.windows[id]!.retainedByLegacyImport = false
     set(next)
   }
 

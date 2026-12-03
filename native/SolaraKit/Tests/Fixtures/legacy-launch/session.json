@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "profiles": {
+    "default": {"id":"default","name":"Personal","color":"plum","icon":null,"createdAt":0},
+    "work": {"id":"work","name":"Work","color":"blue","icon":null,"createdAt":1}
+  },
+  "profileOrder": ["work","default"],
+  "lastProfileId": "work",
+  "focusedWindowId": "w",
+  "windowOrder": ["w"],
+  "windows": [
+    {"id":"w","profileId":"work","incognito":false,"tabIds":["a","b"],"activeTabIds":{"work":"a","default":"b"},"sidebarOpen":true,"frame":[10,20,1200,800],"createdAt":1700000000000}
+  ],
+  "tabs": [
+    {"id":"a","windowId":"w","profileId":"work","url":"NETNYAHOO://YAHU/?level=2","title":"netnyahoo://yahu is an old address","favicon":"netnyahoo://history","pinned":true,"customPayload":{"url":"netnyahoo://yahu"},"muted":false,"zoom":1,"pinnedUrl":"chrome://yahu#saved","createdAt":1700000000000,"lastActiveAt":1700000000000},
+    {"id":"b","windowId":"w","profileId":"default","url":"View-Source:netnyahoo://history?q=a","title":"History","favicon":null,"pinned":false,"muted":false,"zoom":1,"createdAt":1700000000000,"lastActiveAt":1700000000000}
+  ],
+  "closedTabs": [
+    {"kind":"tab","id":"closed","windowId":"w","index":0,"closedAt":1793015999000,"tab":{"url":"netnyahoo://downloads","title":"Downloads","profileId":"work","pinned":false,"muted":false,"zoom":1}}
+  ],
+  "settings": {
+    "defaultProfileId": "removed",
+    "openLinksInSmallYahu": false,
+    "smallYahuSize": [500,400],
+    "littleSolaraSize": [812,610],
+    "newTabPosition": "top",
+    "extensionState": {"label":"netnyahoo://history","smallYahuSize":"opaque"},
+    "showSelectionSearch": true,
+    "batterySaver": false,
+    "shortcuts": {"newSmallYahu":["n","command"],"toggleOpenLinksInSmallYahu":["l","command"]},
+    "shortcutPrecedence": {"newSmallYahu": 7, "newLittleSolara": 9},
+    "chosen": ["openLinksInSmallYahu","smallYahuSize","newTabPosition","showSelectionSearch","batterySaver"],
+    "inferred": ["showSelectionSearch"]
+  }
+}

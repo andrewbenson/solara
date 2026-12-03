@@ -75,6 +75,115 @@ public enum Importer {
     return out
   }
 
+  static func sessionIdentifierFailure(_ session: JSONValue?) -> String? {
+    func hasNull(_ text: String) -> Bool { text.utf8.contains(0) }
+    let keyed = ["settings", "profiles", "windows", "tabs", "groups", "splits", "parkedPins", "pinChoices", "pinSync"]
+    if keyed.contains(where: { session?[$0]?.object?.keys.contains(where: hasNull) == true }) {
+      return "session.json has an identifier containing a null code unit"
+    }
+    let records = ["profiles", "windows", "tabs", "groups", "splits"] + WorkspaceRows.archiveKinds
+    for kind in records {
+      let items = session?[kind]?.array ?? session?[kind]?.object?.values ?? []
+      if items.contains(where: { item in
+        ["id", "profileId", "windowId"].contains { item[$0]?.string.map(hasNull) == true }
+      }) {
+        return "session.json has an identifier containing a null code unit"
+      }
+    }
+    return nil
+  }
+
+  static let unrepresentableIdentifier = "session.json has an unpaired UTF-16 surrogate in an identifier"
+  static let unrepresentableKey = "session.json has an unpaired UTF-16 surrogate in an object key"
+
+  static func sessionText(_ session: JSONValue) throws -> (JSONValue, Int) {
+    guard session.containsOpaqueUTF16, var document = session.object else { return (session, 0) }
+    var repaired = 0
+
+    func checkIdentifiers(_ values: JSONObject, _ keys: [String]) throws {
+      guard !keys.contains(where: { values[$0]?.containsOpaqueUTF16 == true }) else {
+        throw ImportRefused(reason: unrepresentableIdentifier)
+      }
+    }
+
+    func record(_ value: JSONValue, as kind: String) throws -> JSONValue {
+      guard value.containsOpaqueUTF16, var fields = value.object else { return value }
+      let identifiers: [String]
+      let display: [String]
+      switch kind {
+      case "profiles": identifiers = ["id", "dataId"]; display = ["name"]
+      case "windows": identifiers = ["id", "profileId", "originalProfileId", "chromeWindow", "tabIds", "activeTabIds"]; display = []
+      case "tabs", "snapshots":
+        identifiers = ["id", "windowId", "profileId", "tabId", "groupId", "restoreFrom", "adoptId", "openerId", "wakeAdoptId", "pinKey", "pageIn",
+          "url", "pinnedUrl", "engine"]
+        display = ["title", "customTitle"]
+      case "groups":
+        identifiers = ["id", "windowId", "profileId", "parentId", "tabIds", "pinnedOpenerId", "pinKey"]
+        display = ["name"]
+      case "splits": identifiers = ["id", "windowId", "tabIds", "ids"]; display = []
+      case "closedTabs", "cleanedTabs": identifiers = ["id", "tabId", "restoreFrom", "windowId"]; display = []
+      case "closedWindows": identifiers = ["id"]; display = []
+      case "closedGroups", "deletedGroups": identifiers = ["id", "windowId", "tabIds"]; display = []
+      case "tileFolder": identifiers = ["id"]; display = ["name"]
+      case "navigation": identifiers = ["url"]; display = []
+      default: identifiers = []; display = []
+      }
+      try checkIdentifiers(fields, identifiers)
+      for key in display {
+        if case .opaqueUTF16(let units) = fields[key] {
+          fields[key] = .string(String(decoding: units, as: UTF16.self))
+          repaired += 1
+        }
+      }
+      switch kind {
+      case "tabs", "snapshots":
+        try child("tileFolder", as: "tileFolder", in: &fields)
+        if kind == "tabs" { try child("navigation", as: "navigation", in: &fields) }
+      case "closedTabs", "cleanedTabs":
+        try child("tab", as: "snapshots", in: &fields)
+        try child("group", as: "groups", in: &fields)
+        try children("parents", as: "groups", in: &fields)
+      case "closedWindows", "closedGroups", "deletedGroups", "parkedPins":
+        try children("tabs", as: "snapshots", in: &fields)
+        if kind == "closedWindows" {
+          try child("window", as: "windows", in: &fields)
+          try children("groups", as: "groups", in: &fields)
+        } else if kind == "parkedPins" {
+          try children("groups", as: "groups", in: &fields)
+          try children("splits", as: "splits", in: &fields)
+        } else {
+          try child("group", as: "groups", in: &fields)
+          try children("nested", as: "groups", in: &fields)
+        }
+      default: break
+      }
+      return .object(fields)
+    }
+
+    func child(_ key: String, as kind: String, in fields: inout JSONObject) throws {
+      if let value = fields[key] { fields[key] = try record(value, as: kind) }
+    }
+
+    func children(_ key: String, as kind: String, in fields: inout JSONObject) throws {
+      if let items = fields[key]?.array {
+        fields[key] = .array(try items.map { try record($0, as: kind) })
+      } else if let items = fields[key]?.object {
+        var mapped = items
+        for (id, item) in items { mapped[id] = try record(item, as: kind) }
+        fields[key] = .object(mapped)
+      }
+    }
+
+    try checkIdentifiers(document, ["profileOrder", "orphanedProfileData", "windowOrder", "focusedWindowId", "lastProfileId", "linkProfile"])
+    if let settings = document["settings"]?.object {
+      try checkIdentifiers(settings, ["defaultProfileId", "chosen", "inferred", "searchEngine", "pageEngine"])
+    }
+    for kind in ["profiles", "windows", "tabs", "groups", "splits", "parkedPins"] + WorkspaceRows.archiveKinds {
+      try children(kind, as: kind, in: &document)
+    }
+    return (.object(document), repaired)
+  }
+
   static func unreadableContainers(_ session: JSONValue?) -> String? {
     for key in ["windows", "tabs", "profiles", "groups", "splits"] {
       guard let value = session?[key], !value.isNull else { continue }
@@ -90,6 +199,8 @@ public enum Importer {
     let profiles = session?["profiles"]?.object?.values ?? session?["profiles"]?.array ?? []
     let badProfiles = profiles.filter { $0.object == nil }.count
     if badProfiles > 0 { return "session.json lists \(badProfiles) unreadable profile\(badProfiles == 1 ? "" : "s")" }
+    let tabs = session?["tabs"]?.array ?? session?["tabs"]?.object?.values ?? []
+    if tabs.contains(where: { $0.isNull }) { return "session.json lists a null tab" }
     return nil
   }
 
@@ -119,51 +230,75 @@ public enum Importer {
     var notes: [String] = []
     var refusal: String? = nil
     var meta: [String: String] = ["imported_from": "session.json"]
-    func source(_ file: URL, original: URL, read: DataFolder.Contents?) -> DataFolder.Contents {
-      let contents = read ?? folder.contents(file)
-      if case .missing = contents, originalsFallback { return folder.contents(original) }
-      return contents
+    func source(_ live: LaunchFile, original: URL, preserveOpaqueUTF16: Bool = false) -> LaunchFile {
+      if case .missing = live.contents, originalsFallback {
+        return LaunchFile(folder.contents(original), preserveOpaqueUTF16: preserveOpaqueUTF16)
+      }
+      return live
     }
-    let sessionSource = source(folder.session, original: folder.preNativeSession, read: files?.session)
-    let downloadsSource = source(folder.downloads, original: folder.preNativeDownloads, read: files?.downloads)
+    let files = files ?? LaunchFiles(folder)
+    let sessionSource = source(files.session, original: folder.preNativeSession, preserveOpaqueUTF16: true)
+    let downloadsSource = source(files.downloads, original: folder.preNativeDownloads)
     let sessionData = sessionSource.data
     let downloadsData = downloadsSource.data
-    if let failure = sessionSource.failure {
+    if let failure = sessionSource.contents.failure {
       refusal = failure
       notes.append(failure)
     }
-    if let failure = downloadsSource.failure, ownedDownloads == nil { notes.append(failure) }
+    let downloadsFailure = downloadsSource.downloadsFailure
+    if let downloadsFailure, ownedDownloads == nil { notes.append(downloadsFailure) }
     var session: JSONValue? = nil
-    if let sessionData {
+    var usesCarriedWorkspace = false
+    if let sessionData, let parsedSession = sessionSource.parsed {
       meta["source_session_sha256"] = Launcher.sha256(sessionData)
       meta["source_session_size"] = String(sessionData.count)
       do {
-        let parsed = try JSONValue.parse(sessionData)
-        meta["source_session_version"] = parsed["version"].map { $0.text() } ?? "none"
+        let parsed = try parsedSession.get()
+        if sessionSource.repairedDisplayStrings > 0 {
+          let count = sessionSource.repairedDisplayStrings
+          notes.append("repaired \(count) display \(count == 1 ? "string" : "strings") with unpaired UTF-16 surrogates")
+        }
+        let version = switch parsed["version"] {
+        case .none: "none"
+        case .some(.number(let value)) where value.isFinite: jsNumberText(value)
+        default: "invalid"
+        }
+        meta["source_session_version"] = version
         if parsed["version"] == .number(2) {
           session = parsed
         } else {
-          refusal = "session.json has version \(meta["source_session_version"]!)"
-          notes.append("session.json has version \(meta["source_session_version"]!), so it was not read")
+          refusal = "session.json has version \(version)"
+          notes.append("session.json has version \(version), so it was not read")
         }
+      } catch let error as ImportRefused {
+        refusal = error.reason
+        notes.append(error.reason)
       } catch {
         refusal = "session.json could not be parsed"
         notes.append("session.json could not be parsed: \(error)")
       }
-    } else if case .missing = sessionSource {
+    } else if case .missing = sessionSource.contents {
       notes.append("no session.json")
+      session = carried?.sessionJSON()
+      usesCarriedWorkspace = session != nil
+      if session == nil, let settings = carried?.settings { session = ["version": 2, "settings": .object(settings)] }
     }
     if var object = session?.object {
-      var settings = owned ?? object["settings"]?.object ?? JSONObject()
-      if let carriedSettings = carried?.settings {
-        var kept: [String] = []
-        for (key, value) in carriedSettings where !settings.contains(key) && !Settings.bookkeepingKeys.contains(key) {
-          settings[key] = value
-          kept.append(key)
+      if let settings = object["settings"], !settings.isNull, settings.object == nil {
+        refusal = "session.json's settings aren't an object"
+      } else if let owned {
+        object["settings"] = .object(owned)
+      } else if let carriedSettings = carried?.settings {
+        let source = LegacyNames.settings(object["settings"]?.object ?? JSONObject())
+        var settings = Settings.migrateSaved(source) ?? source
+        let missing = LegacyNames.settings(carriedSettings).filter { key, _ in
+          !source.contains(key) && !Settings.bookkeepingKeys.contains(key) && key != "migrations"
+            && (!settings.contains(key) || key == "hideToolbarWhileScrolling" || key == "showSelectionSearch")
         }
-        if !kept.isEmpty { notes.append("kept settings only the database had: \(kept.joined(separator: ", "))") }
+        for (key, value) in missing { settings[key] = value }
+        if !missing.isEmpty { notes.append("kept \(missing.count) settings only the database had") }
+        object["settings"] = .object(settings)
       }
-      if owned != nil || carried?.settings != nil { object["settings"] = .object(settings) }
       session = .object(object)
     }
     var downloads: JSONValue? = nil
@@ -172,17 +307,20 @@ public enum Importer {
     } else if let downloadsData {
       meta["source_downloads_sha256"] = Launcher.sha256(downloadsData)
       meta["source_downloads_size"] = String(downloadsData.count)
-      do {
-        downloads = try JSONValue.parse(downloadsData)
+      if downloadsFailure == nil {
+        downloads = downloadsSource.document
         let all = downloads?["downloads"]?.array ?? []
         let privateCount = all.filter { $0.object.map { Download(json: $0).isPrivate } ?? false }.count
         if privateCount > 0 { notes.append("dropped \(privateCount) private downloads") }
-      } catch {
-        notes.append("downloads.json could not be parsed: \(error)")
       }
     }
+    if downloads == nil, let carried {
+      downloads = carried.downloadsJSON
+    }
     let loader = context.session()
-    let loaded = DecodeLog.collecting { loader.loadSession(session, downloads: downloads) }
+    let loaded = DecodeLog.collecting {
+      loader.loadSession(session ?? ["version": 2], downloads: downloads, importingLegacy: !usesCarriedWorkspace && sessionSource.marker == nil)
+    }
     var state = loaded.0
     notes += loaded.1
     keepLaunchBackdrop(&state, from: session)
@@ -195,29 +333,29 @@ public enum Importer {
       meta["count_\(key)_after"] = String(after[key] ?? 0)
     }
     for key in ["windows", "tabs", "groups", "splits", "profiles"] {
-      let kept: Set<String>
+      let kept: Set<JSKey>
       switch key {
-      case "windows": kept = Set(doc.windows.keys)
-      case "tabs": kept = Set(doc.tabs.keys)
-      case "groups": kept = Set(doc.groups.keys)
-      case "splits": kept = Set(doc.splits.keys)
-      default: kept = Set(doc.profiles.keys)
+      case "windows": kept = Set(doc.windows.keys.map(JSKey.init))
+      case "tabs": kept = Set(doc.tabs.keys.map(JSKey.init))
+      case "groups": kept = Set(doc.groups.keys.map(JSKey.init))
+      case "splits": kept = Set(doc.splits.keys.map(JSKey.init))
+      default: kept = Set(doc.profiles.keys.map(JSKey.init))
       }
-      let dropped = OrderedSet(ids(session, key).filter { !kept.contains($0) }).elements
-      if !dropped.isEmpty { notes.append("loading dropped \(dropped.count) \(key): \(dropped.joined(separator: ", "))") }
+      let dropped = OrderedSet(ids(session, key).filter { !kept.contains(JSKey($0)) }).elements
+      if !dropped.isEmpty { notes.append("loading dropped \(dropped.count) \(key)") }
     }
-    if refusal == nil, let settings = session?["settings"], !settings.isNull, settings.object == nil {
-      refusal = "session.json's settings aren't an object"
+    if refusal == nil {
+      refusal = sessionIdentifierFailure(session) ?? unreadableContainers(session)
     }
-    if refusal == nil { refusal = unreadableContainers(session) }
     if refusal == nil {
       refusal = Self.refusal(before: before, readable: readableCounts(session))
     }
     meta["count_settings"] = String(state.settings.values.count)
     meta["count_downloads"] = String(state.downloads.count)
-    let persisted = PersistedState(
+    var persisted = PersistedState(
       settings: state.settings.values, downloads: state.downloads.filter { !$0.isPrivate }.map { $0.persisted() }, workspace: WorkspaceRows(doc),
-      documents: carried?.documents ?? JSMap())
+      documents: carried?.documents ?? JSMap(), syncAnchor: carried?.syncAnchor)
+    persisted.keepsDownloadsFile = files.downloads.downloadsFailure != nil
     return ImportResult(state: state, memory: loader.memory, persisted: persisted, meta: meta, notes: notes, refusal: refusal)
   }
 
@@ -261,6 +399,7 @@ public enum Importer {
       log(result.notes + ["refused the import: \(refusal)"], to: folder, now: now)
       throw ImportRefused(reason: refusal)
     }
+    result.meta["sync_anchor"] = result.persisted.syncAnchor
     result.meta["app_version"] = appVersion
     result.meta["imported_at"] = String(Int64(now.timeIntervalSince1970 * 1000))
     let fm = FileManager.default
@@ -270,9 +409,20 @@ public enum Importer {
     }
     try SolaraDatabase.create(at: folder.importing, writing: result.persisted, meta: result.meta)
     try fullSync(folder.importing)
-    if !fm.fileExists(atPath: folder.database.path) {
-      for suffix in ["-wal", "-shm"] where fm.fileExists(atPath: folder.database.path + suffix) {
-        let name = try Launcher.moveAside(URL(fileURLWithPath: folder.database.path + suffix), label: "orphan", now: now)
+    let replacing = fm.fileExists(atPath: folder.database.path)
+    let sidecars = SolaraDatabase.sidecarSuffixes.map { ($0, URL(fileURLWithPath: folder.database.path + $0)) }
+      .filter { fm.fileExists(atPath: $0.1.path) }
+    if replacing {
+      for (suffix, sidecar) in sidecars where suffix != "-shm" {
+        let bytes = try sidecar.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard suffix == "-wal", bytes == 0 else { throw ImportRefused(reason: "solara.sqlite still has an active journal") }
+      }
+    }
+    for (suffix, sidecar) in sidecars {
+      if replacing {
+        try fm.removeItem(at: sidecar)
+      } else {
+        let name = try Launcher.moveAside(sidecar, label: "orphan", now: now)
         result.notes.append("moved an orphaned \(suffix) aside to \(name)")
       }
     }

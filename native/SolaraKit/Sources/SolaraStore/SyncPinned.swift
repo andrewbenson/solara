@@ -68,6 +68,7 @@ public func jsText(_ v: JSONValue?) -> String {
   case .bool(let b): return b ? "true" : "false"
   case .number(let n): return jsNumberText(n)
   case .string(let s): return s
+  case .opaqueUTF16(let units): return String(decoding: units, as: UTF16.self)
   case .array(let items): return items.map { $0.isNull ? "" : jsText($0) }.joined(separator: ",")
   case .object: return "[object Object]"
   }
@@ -80,6 +81,7 @@ public func jsStrict(_ a: JSONValue?, _ b: JSONValue?) -> Bool {
   case (.some(.bool(let x)), .some(.bool(let y))): return x == y
   case (.some(.number(let x)), .some(.number(let y))): return x == y
   case (.some(.string(let x)), .some(.string(let y))): return x == y
+  case (.some(.opaqueUTF16(let x)), .some(.opaqueUTF16(let y))): return x == y
   default: return false
   }
 }
@@ -118,6 +120,7 @@ public func jsPrimitive(_ v: JSONValue?) -> JSPrimitive {
   case .bool(let b): return .bool(b)
   case .number(let n): return .number(n)
   case .string(let s): return .string(s)
+  case .opaqueUTF16(let units): return .string(String(decoding: units, as: UTF16.self))
   case .array, .object: return .string(jsText(v))
   }
 }

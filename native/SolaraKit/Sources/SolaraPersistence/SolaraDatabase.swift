@@ -48,15 +48,44 @@ public final class SolaraDatabase: Sendable {
   }
 
   init(url: URL, sync hooks: DurableSyncHooks) throws {
+    let migrator = Schema.migrator
+    if FileManager.default.fileExists(atPath: url.path) {
+      if try Self.readSnapshot(of: url, checking: { try migrator.hasBeenSuperseded($0) }) {
+        throw OpenFailure.newerSchema
+      }
+    }
     self.url = url
     sync = DurableSync(hooks: hooks)
     pool = try DatabasePool(path: sync.path(url), configuration: Self.configuration())
     let quick = try pool.read { db in try String.fetchAll(db, sql: "PRAGMA quick_check") }
     guard quick == ["ok"] else { throw OpenFailure.corrupt(quick.joined(separator: "; ")) }
-    let migrator = Schema.migrator
     if try pool.read({ try migrator.hasBeenSuperseded($0) }) { throw OpenFailure.newerSchema }
     try migrator.migrate(pool)
     try pool.write { db in try Rows.setMeta(db, "schema", Schema.migrationNames.last!) }
+  }
+
+  static let sidecarSuffixes = ["-wal", "-shm", "-journal"]
+
+  static func snapshot(of source: URL, in directory: URL) throws -> DatabaseQueue {
+    let fm = FileManager.default
+    try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let copy = directory.appending(path: "store")
+    try Data(contentsOf: source, options: .mappedIfSafe).write(to: copy)
+    for suffix in ["-wal", "-journal"] {
+      let side = URL(fileURLWithPath: source.path + suffix)
+      if fm.fileExists(atPath: side.path) {
+        try Data(contentsOf: side, options: .mappedIfSafe).write(to: URL(fileURLWithPath: copy.path + suffix))
+      }
+    }
+    return try DatabaseQueue(path: copy.path)
+  }
+
+  static func readSnapshot<T>(of source: URL, checking read: (Database) throws -> T) throws -> T {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "solara-snapshot-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let reader = try snapshot(of: source, in: directory)
+    defer { try? reader.close() }
+    return try reader.read(read)
   }
 
   init(existing url: URL, sync hooks: DurableSyncHooks = DurableSyncHooks()) throws {
@@ -117,6 +146,15 @@ public final class SolaraDatabase: Sendable {
     }
   }
 
+  func checkpointForReplacement() throws {
+    try pool.writeWithoutTransaction { db in
+      let checkpoint = try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+      guard let checkpoint, checkpoint[0] as Int == 0 else {
+        throw ImportRefused(reason: "solara.sqlite could not finish its checkpoint")
+      }
+    }
+  }
+
   public func close() throws {
     try pool.close()
   }
@@ -154,6 +192,7 @@ public struct PersistedState: Sendable, Equatable {
   public var workspace: WorkspaceRows?
   public var documents: JSMap<String>
   public var notes: [String]
+  public var keepsSessionFile = false
   public var keepsDownloadsFile = false
   public var syncAnchor: String?
 
@@ -183,8 +222,8 @@ public struct PersistedState: Sendable, Equatable {
 
 public struct KeyedRows: Sendable, Equatable {
   public var ids: [String] = []
-  public var payloads: [String: String] = [:]
-  public var columns: [String: [String: DatabaseValueConvertibleBox]] = [:]
+  public var payloads: JSMap<String> = [:]
+  public var columns: JSMap<[String: DatabaseValueConvertibleBox]> = [:]
 }
 
 public struct DatabaseValueConvertibleBox: Sendable, Equatable {
@@ -225,7 +264,7 @@ public struct WorkspaceRows: Sendable, Equatable {
       }
       return rows
     }
-    var tabPosition: [String: Int] = [:]
+    var tabPosition: JSMap<Int> = [:]
     for (_, w) in doc.windows {
       for (i, id) in (w["tabIds"]?.array ?? []).enumerated() { if let id = id.string, tabPosition[id] == nil { tabPosition[id] = i } }
     }
@@ -257,22 +296,25 @@ public struct WorkspaceRows: Sendable, Equatable {
     values["linkProfile"] = doc.linkProfile.text()
   }
 
-  func parsed(_ text: String?) -> JSONValue { text.flatMap { try? JSONValue.parse($0) } ?? .null }
+  func parsed(_ text: String?) -> JSONValue {
+    text.flatMap { try? JSONValue.parse(Data($0.utf8), strictSyntax: false, preserveOpaqueUTF16: true) } ?? .null
+  }
 
   public func readable() -> (rows: WorkspaceRows, unreadable: [String]) {
     var out = self
     var unreadable: [String] = []
     let windows = tables["window"] ?? KeyedRows()
-    let badWindows = Set(windows.ids.filter { parsed(windows.payloads[$0]).object == nil })
+    let badWindows = Set(windows.ids.filter { parsed(windows.payloads[$0]).object == nil }.map(JSKey.init))
     for (name, keyed) in tables.sorted(by: { $0.key < $1.key }) {
       let bad = keyed.ids.filter { id in
         if parsed(keyed.payloads[id]).object == nil { return true }
         guard name != "window", let window = keyed.columns[id]?["window_id"]?.text else { return false }
-        return badWindows.contains(window)
+        return badWindows.contains(JSKey(window))
       }
       if bad.isEmpty { continue }
       var kept = keyed
-      kept.ids = keyed.ids.filter { !bad.contains($0) }
+      let badKeys = Set(bad.map(JSKey.init))
+      kept.ids = keyed.ids.filter { !badKeys.contains(JSKey($0)) }
       for id in bad {
         kept.payloads.removeValue(forKey: id)
         kept.columns.removeValue(forKey: id)
@@ -369,11 +411,11 @@ enum Rows {
     let (table, key, kind) = tableSQL(name)
     let scope = kind.map { " AND kind = '\($0)'" } ?? ""
     let before = previous ?? KeyedRows()
-    let now = Set(rows.ids)
-    let gone = before.ids.filter { !now.contains($0) }
+    let now = rows.ids.map(JSKey.init)
+    let keys = Set(now)
+    let gone = before.ids.filter { !keys.contains(JSKey($0)) }
     for id in gone { try db.execute(sql: "DELETE FROM \(table) WHERE \(key) = ?\(scope)", arguments: [id]) }
-    let fresh = Set(rows.ids.filter { before.payloads[$0] == nil })
-    let reordered = rows.ids != before.ids
+    let reordered = now != before.ids.map(JSKey.init)
     let columnNames = rows.columns.values.first.map { $0.keys.sorted() } ?? []
     let allColumns = [key] + (kind != nil ? ["kind"] : []) + ["seq"] + columnNames + ["payload"]
     let placeholders = Array(repeating: "?", count: allColumns.count).joined(separator: ", ")
@@ -383,7 +425,8 @@ enum Rows {
       sql: "INSERT INTO \(table) (\(allColumns.joined(separator: ", "))) VALUES (\(placeholders)) ON CONFLICT(\(conflict)) DO UPDATE SET \(updates)")
     let reseq = try db.makeStatement(sql: "UPDATE \(table) SET seq = ? WHERE \(key) = ?\(scope)")
     for (seq, id) in rows.ids.enumerated() {
-      if fresh.contains(id) || before.payloads[id] != rows.payloads[id] || before.columns[id] != rows.columns[id] {
+      let samePayload = rows.payloads[id].flatMap { next in before.payloads[id].map { $0.jsEquals(next) } } == true
+      if !samePayload || before.columns[id] != rows.columns[id] {
         var arguments: [DatabaseValueConvertible?] = [id]
         if let kind { arguments.append(kind) }
         arguments.append(seq)
@@ -402,8 +445,12 @@ enum Rows {
     for row in rows {
       let key: String = row["key"]
       let text: String = row["value"]
-      if let value = try? JSONValue.parse(text) { settings[key] = value } else { notes.append("skipped unreadable setting \(key)") }
+      if let value = try? JSONValue.parse(Data(text.utf8), strictSyntax: true, preserveOpaqueUTF16: true) {
+        settings[key] = value
+      }
     }
+    let skipped = rows.count - settings.count
+    if skipped > 0 { notes.append("skipped \(skipped) unreadable settings") }
     return rows.isEmpty ? nil : settings
   }
 

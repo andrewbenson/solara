@@ -204,6 +204,13 @@ public struct BrowserWindow: JSONConvertible, @unchecked Sendable {
       box.value.keptOnClose = newValue
     }
   }
+  public var retainedByLegacyImport: Bool {
+    get { box.value.retainedByLegacyImport }
+    set {
+      if !isKnownUniquelyReferenced(&box) { box = Box(box.value) }
+      box.value.retainedByLegacyImport = newValue
+    }
+  }
   public var chromeWindow: String? {
     get { box.value.chromeWindow }
     set {
@@ -247,6 +254,7 @@ public struct BrowserWindowFields: Sendable, Equatable {
   public var originalProfileId: String?
   public var chromeWindow: String?
   public var keptOnClose: Bool?
+  public var retainedByLegacyImport = false
   public var extra: JSONObject = [:]
   public var keyOrder: [String]? = nil
   public internal(set) var absent: Set<String> = []
@@ -266,7 +274,8 @@ public struct BrowserWindowFields: Sendable, Equatable {
 
   static let keys: Set<String> = [
     "id", "profileId", "incognito", "tabIds", "activeTabIds", "sidebarOpen", "tabLayout", "frame", "fullScreen", "createdAt", "kind",
-    "linkPointer", "originalProfileId", "chromeWindow", "keptOnClose", "sidebarPosition", "sidebarWidth", "sidebarIconsOnly", "sidePanelWidth",
+    "linkPointer", "originalProfileId", "chromeWindow", "keptOnClose", "retainedByLegacyImport", "sidebarPosition", "sidebarWidth", "sidebarIconsOnly",
+    "sidePanelWidth",
   ]
 
   public init(json: JSONObject) throws {
@@ -290,6 +299,7 @@ public struct BrowserWindowFields: Sendable, Equatable {
     originalProfileId = f.optionalString("originalProfileId")
     chromeWindow = f.optionalString("chromeWindow")
     keptOnClose = !incognito && kind != "small" && f.optionalBool("keptOnClose") == true ? true : nil
+    retainedByLegacyImport = !incognito && kind != "small" && json["retainedByLegacyImport"] == .bool(true)
     extra = f.extra
     keyOrder = f.order
     absent = f.absent(["frame"])
@@ -322,6 +332,7 @@ public struct BrowserWindowFields: Sendable, Equatable {
   public var persistedJSON: JSONObject {
     var out = json
     out.removeValue(forKey: "chromeWindow")
+    if retainedByLegacyImport { out["retainedByLegacyImport"] = true }
     return out
   }
 }
@@ -720,15 +731,15 @@ public struct TabFields: Sendable, Equatable {
     id = f.string("id")
     windowId = f.string("windowId")
     profileId = f.string("profileId")
-    url = f.string("url")
+    url = LegacyNames.url(f.string("url"))
     title = f.string("title")
-    favicon = f.optionalString("favicon")
+    favicon = f.optionalString("favicon").map(LegacyNames.url)
     pinned = f.bool("pinned")
     muted = f.bool("muted")
     zoom = f.number("zoom", default: 1)
     customTitle = f.optionalString("customTitle")
     customIcon = f.optionalString("customIcon")
-    pinnedUrl = f.optionalString("pinnedUrl")
+    pinnedUrl = f.optionalString("pinnedUrl").map(LegacyNames.url)
     pinnedAsRow = f.optionalBool("pinnedAsRow")
     tileFolder = try f.model("tileFolder")
     navigation = try f.model("navigation")

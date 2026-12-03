@@ -68,7 +68,7 @@ public final class BookmarkLegacyMigration: @unchecked Sendable {
     operations = fileOperations
     sourceURL = directory.appendingPathComponent("bookmarks.json")
     sourceID = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-    document = try? JSONValue.parseBookmark(bytes)
+    document = try? JSONValue.parseBookmark(bytes, strictSyntax: true)
   }
 
   static func recover(directory: URL?, sourceID: String?) -> BookmarkLegacyMigration? {
@@ -113,7 +113,7 @@ public final class BookmarkLegacyMigration: @unchecked Sendable {
       throw BookmarkCoordinatorError.invalidOperation("Legacy bookmark source is unreadable")
     }
     for (profile, _) in roots where !Ids.isIncognitoProfile(profile) && profiles[profile] == nil {
-      throw BookmarkCoordinatorError.invalidOperation("Legacy bookmark profile is not mapped: \(profile)")
+      throw BookmarkCoordinatorError.invalidOperation("A legacy bookmark profile is not mapped")
     }
     var eligible = Set<JSKey>()
     var reachable = Set<JSKey>()

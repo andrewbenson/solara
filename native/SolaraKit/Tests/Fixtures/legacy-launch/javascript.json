@@ -1,0 +1,920 @@
+{
+  "historicalSession": {
+    "profileOrder": [
+      "work",
+      "default"
+    ],
+    "selectedProfile": "work",
+    "activeTab": "a",
+    "focusedWindow": "w",
+    "lastProfile": "work",
+    "url": "NETNYAHOO://YAHU/?level=2",
+    "pinnedUrl": "chrome://yahu#saved",
+    "favicon": "netnyahoo://history",
+    "title": "netnyahoo://yahu is an old address",
+    "customPayload": {
+      "url": "netnyahoo://yahu"
+    },
+    "sourceUrl": "View-Source:netnyahoo://history?q=a",
+    "closedUrl": "netnyahoo://downloads",
+    "settings": {
+      "defaultProfileId": "work",
+      "openLinksInLittleSolara": true,
+      "littleSolaraSize": [
+        812,
+        610
+      ],
+      "shortcuts": {
+        "newSmallYahu": [
+          "n",
+          "command"
+        ],
+        "toggleOpenLinksInSmallYahu": [
+          "l",
+          "command"
+        ]
+      },
+      "shortcutPrecedence": {
+        "newSmallYahu": 7,
+        "newLittleSolara": 9
+      },
+      "chosen": [
+        "openLinksInSmallYahu",
+        "smallYahuSize",
+        "newTabPosition",
+        "batterySaverWhen",
+        "newTabButtonPosition"
+      ],
+      "inferred": [],
+      "migrations": [
+        "toolbarStaysOnScroll",
+        "selectionSearchOff"
+      ],
+      "newTabButtonPosition": "top",
+      "hideToolbarWhileScrolling": false,
+      "showSelectionSearch": false,
+      "batterySaverWhen": "never",
+      "restoreSession": true,
+      "allowJavaScriptFromAppleEvents": false,
+      "extensionState": {
+        "label": "netnyahoo://history",
+        "smallYahuSize": "opaque"
+      }
+    }
+  },
+  "session": {
+    "profileOrder": [
+      "work",
+      "default"
+    ],
+    "selectedProfile": "work",
+    "activeTab": "a",
+    "focusedWindow": "w",
+    "lastProfile": "work",
+    "url": "solara://game/?level=2",
+    "pinnedUrl": "chrome://game#saved",
+    "favicon": "solara://history",
+    "title": "netnyahoo://yahu is an old address",
+    "customPayload": {
+      "url": "netnyahoo://yahu"
+    },
+    "sourceUrl": "View-Source:solara://history?q=a",
+    "closedUrl": "solara://downloads",
+    "settings": {
+      "defaultProfileId": "work",
+      "openLinksInLittleSolara": false,
+      "littleSolaraSize": [
+        812,
+        610
+      ],
+      "shortcuts": {
+        "newLittleSolara": [
+          "n",
+          "command"
+        ],
+        "toggleOpenLinksInLittleSolara": [
+          "l",
+          "command"
+        ]
+      },
+      "shortcutPrecedence": {
+        "newLittleSolara": 9
+      },
+      "chosen": [
+        "openLinksInLittleSolara",
+        "littleSolaraSize",
+        "newTabPosition",
+        "batterySaverWhen",
+        "newTabButtonPosition"
+      ],
+      "inferred": [],
+      "migrations": [
+        "toolbarStaysOnScroll",
+        "selectionSearchOff"
+      ],
+      "newTabButtonPosition": "top",
+      "hideToolbarWhileScrolling": false,
+      "showSelectionSearch": false,
+      "batterySaverWhen": "never",
+      "restoreSession": true,
+      "allowJavaScriptFromAppleEvents": false,
+      "extensionState": {
+        "label": "netnyahoo://history",
+        "smallYahuSize": "opaque"
+      }
+    }
+  },
+  "preferences": [
+    {
+      "name": "missing",
+      "input": null,
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [],
+        "inferred": [],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "archived implicit choices",
+      "input": {
+        "batterySaver": true,
+        "newTabPosition": "top",
+        "hideToolbarWhileScrolling": true,
+        "openLinksInLittleSolara": false
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": false,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          "newTabPosition",
+          "hideToolbarWhileScrolling",
+          "openLinksInLittleSolara",
+          "migrations",
+          "newTabButtonPosition"
+        ],
+        "inferred": [
+          "newTabPosition",
+          "hideToolbarWhileScrolling",
+          "openLinksInLittleSolara",
+          "migrations",
+          "newTabButtonPosition"
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "archived explicit choices",
+      "input": {
+        "batterySaver": false,
+        "chosen": [
+          "batterySaver",
+          "newTabPosition"
+        ],
+        "inferred": [
+          "batterySaver"
+        ],
+        "newTabPosition": "top",
+        "migrations": []
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          "newTabPosition",
+          "batterySaverWhen",
+          "newTabButtonPosition"
+        ],
+        "inferred": [],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "never",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "explicit opt-in",
+      "input": {
+        "chosen": [
+          "batterySaver",
+          "showSelectionSearch"
+        ],
+        "inferred": [],
+        "batterySaver": true,
+        "showSelectionSearch": true
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          "showSelectionSearch",
+          "batterySaverWhen"
+        ],
+        "inferred": [],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": true,
+        "batterySaverWhen": "unplugged",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "current null takes precedence",
+      "input": {
+        "openLinksInSmallYahu": true,
+        "openLinksInLittleSolara": null,
+        "shortcuts": {
+          "newSmallYahu": [
+            "n"
+          ],
+          "newLittleSolara": [
+            ""
+          ]
+        }
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": null,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {
+          "newLittleSolara": [
+            ""
+          ]
+        },
+        "shortcutPrecedence": {},
+        "chosen": [
+          "openLinksInLittleSolara",
+          "shortcuts",
+          "hideToolbarWhileScrolling",
+          "migrations"
+        ],
+        "inferred": [
+          "openLinksInLittleSolara",
+          "shortcuts",
+          "hideToolbarWhileScrolling",
+          "migrations"
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "legacy bookkeeping aliases",
+      "input": {
+        "smallYahuSize": [
+          500,
+          400
+        ],
+        "chosen": [
+          "smallYahuSize",
+          null,
+          7
+        ],
+        "inferred": [
+          "smallYahuSize",
+          7
+        ]
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          500,
+          400
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          "littleSolaraSize",
+          null,
+          7
+        ],
+        "inferred": [
+          "littleSolaraSize",
+          7
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "opaque entries alongside migrated preferences",
+      "input": {
+        "newTabPosition": "top",
+        "batterySaver": false,
+        "chosen": [
+          null,
+          7,
+          7,
+          {},
+          {},
+          "newTabPosition",
+          "batterySaver"
+        ],
+        "inferred": [
+          null,
+          "newTabPosition",
+          "showSelectionSearch"
+        ]
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          null,
+          7,
+          {},
+          {},
+          "newTabPosition",
+          "batterySaverWhen",
+          "newTabButtonPosition"
+        ],
+        "inferred": [
+          null,
+          "newTabPosition",
+          "newTabButtonPosition"
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "never",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "current values with completed migrations",
+      "input": {
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": true,
+        "restoreSession": false
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [
+          "migrations",
+          "hideToolbarWhileScrolling",
+          "showSelectionSearch",
+          "restoreSession"
+        ],
+        "inferred": [
+          "migrations",
+          "hideToolbarWhileScrolling",
+          "showSelectionSearch",
+          "restoreSession"
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": true,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": false,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "string migration markers",
+      "input": {
+        "migrations": "toolbarStaysOnScroll,selectionSearchOff",
+        "chosen": [],
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": true
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [],
+        "inferred": [],
+        "migrations": "toolbarStaysOnScroll,selectionSearchOff",
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": true,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "partial string migration markers",
+      "input": {
+        "migrations": "toolbarStaysOnScroll😀",
+        "chosen": [],
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": true
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {},
+        "shortcutPrecedence": {},
+        "chosen": [],
+        "inferred": [],
+        "migrations": [
+          "t",
+          "o",
+          "o",
+          "l",
+          "b",
+          "a",
+          "r",
+          "S",
+          "t",
+          "a",
+          "y",
+          "s",
+          "O",
+          "n",
+          "S",
+          "c",
+          "r",
+          "o",
+          "l",
+          "l",
+          "😀",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": true,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false
+      }
+    },
+    {
+      "name": "opaque Settings",
+      "input": {
+        "openLinksInSmallYahu": true,
+        "newSmallYahu": "opaque top-level data",
+        "extensionState": {
+          "label": "netnyahoo://history",
+          "smallYahuSize": "opaque",
+          "nested": [
+            {
+              "newSmallYahu": "netnyahoo://yahu"
+            }
+          ]
+        },
+        "shortcuts": {
+          "newSmallYahu": [
+            "netnyahoo://history"
+          ],
+          "external": {
+            "smallYahuSize": "opaque"
+          }
+        }
+      },
+      "expected": {
+        "defaultProfileId": "default",
+        "openLinksInLittleSolara": true,
+        "littleSolaraSize": [
+          900,
+          640
+        ],
+        "shortcuts": {
+          "newLittleSolara": [
+            "netnyahoo://history"
+          ],
+          "external": {
+            "smallYahuSize": "opaque"
+          }
+        },
+        "shortcutPrecedence": {},
+        "chosen": [
+          "openLinksInLittleSolara",
+          "newSmallYahu",
+          "extensionState",
+          "shortcuts",
+          "hideToolbarWhileScrolling",
+          "migrations"
+        ],
+        "inferred": [
+          "openLinksInLittleSolara",
+          "newSmallYahu",
+          "extensionState",
+          "shortcuts",
+          "hideToolbarWhileScrolling",
+          "migrations"
+        ],
+        "migrations": [
+          "toolbarStaysOnScroll",
+          "selectionSearchOff"
+        ],
+        "newTabButtonPosition": "top",
+        "hideToolbarWhileScrolling": false,
+        "showSelectionSearch": false,
+        "batterySaverWhen": "lowBattery",
+        "restoreSession": true,
+        "allowJavaScriptFromAppleEvents": false,
+        "extensionState": {
+          "label": "netnyahoo://history",
+          "smallYahuSize": "opaque",
+          "nested": [
+            {
+              "newSmallYahu": "netnyahoo://yahu"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "search": "https://search.example/?q=",
+  "urls": [
+    {
+      "input": " NETNYAHOO://history?q=a ",
+      "renamed": " NETNYAHOO://history?q=a ",
+      "resolved": "solara://history?q=a",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://settings/sync",
+      "renamed": "solara://settings/sync",
+      "resolved": "solara://settings/sync",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://yahu?level=2",
+      "renamed": "solara://game?level=2",
+      "resolved": "solara://game?level=2",
+      "runsJavaScript": false
+    },
+    {
+      "input": "chrome://yahu",
+      "renamed": "chrome://game",
+      "resolved": "solara://game",
+      "runsJavaScript": false
+    },
+    {
+      "input": "chrome://yahu/́",
+      "renamed": "chrome://game/́",
+      "resolved": "solara://game/́",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://yahu#́",
+      "renamed": "solara://game#́",
+      "resolved": "solara://game#́",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://yahoo",
+      "renamed": "solara://yahoo",
+      "resolved": "solara://yahoo",
+      "runsJavaScript": false
+    },
+    {
+      "input": "chrome://yahuu",
+      "renamed": "chrome://yahuu",
+      "resolved": "solara://yahuu",
+      "runsJavaScript": false
+    },
+    {
+      "input": "View-Source:NETNYAHOO://downloads",
+      "renamed": "View-Source:solara://downloads",
+      "resolved": "view-source:solara://downloads",
+      "runsJavaScript": false
+    },
+    {
+      "input": "view-source:chrome://yahu#x",
+      "renamed": "view-source:chrome://game#x",
+      "resolved": "view-source:solara://game#x",
+      "runsJavaScript": false
+    },
+    {
+      "input": " https://example.com/?next=netnyahoo://yahu ",
+      "renamed": " https://example.com/?next=netnyahoo://yahu ",
+      "resolved": "https://example.com/?next=netnyahoo://yahu",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://YAHU/?two words",
+      "renamed": "solara://game/?two words",
+      "resolved": "solara://game/?two%20words",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://",
+      "renamed": "solara://",
+      "resolved": "solara://",
+      "runsJavaScript": false
+    },
+    {
+      "input": "",
+      "renamed": "",
+      "resolved": "",
+      "runsJavaScript": false
+    },
+    {
+      "input": "about:blank",
+      "renamed": "about:blank",
+      "resolved": "about:blank",
+      "runsJavaScript": false
+    },
+    {
+      "input": "? netnyahoo://history",
+      "renamed": "? netnyahoo://history",
+      "resolved": "https://search.example/?q=netnyahoo%3A%2F%2Fhistory",
+      "runsJavaScript": false
+    },
+    {
+      "input": "﻿netnyahoo://settings ",
+      "renamed": "﻿netnyahoo://settings ",
+      "resolved": "solara://settings",
+      "runsJavaScript": false
+    },
+    {
+      "input": "view-source:netnyahoo://yahu?q=two words",
+      "renamed": "view-source:solara://game?q=two words",
+      "resolved": "https://search.example/?q=view-source%3Asolara%3A%2F%2Fgame%3Fq%3Dtwo%20words",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://yahu:123",
+      "renamed": "solara://yahu:123",
+      "resolved": "solara://yahu:123",
+      "runsJavaScript": false
+    },
+    {
+      "input": "netnyahoo://yahu@host",
+      "renamed": "solara://yahu@host",
+      "resolved": "solara://yahu@host",
+      "runsJavaScript": false
+    },
+    {
+      "input": "chrome://YAHU/́",
+      "renamed": "chrome://game/́",
+      "resolved": "solara://game/́",
+      "runsJavaScript": false
+    },
+    {
+      "input": "javascript:0",
+      "renamed": "javascript:0",
+      "resolved": "http://javascript:0",
+      "runsJavaScript": true
+    },
+    {
+      "input": "\u0000Ja\nVaScript:0",
+      "renamed": "\u0000Ja\nVaScript:0",
+      "resolved": "https://search.example/?q=%00Ja%0AVaScript%3A0",
+      "runsJavaScript": true
+    },
+    {
+      "input": "view-source:javascript:0",
+      "renamed": "view-source:javascript:0",
+      "resolved": "https://search.example/?q=view-source%3Ajavascript%3A0",
+      "runsJavaScript": false
+    }
+  ],
+  "admission": [
+    {
+      "input": "not json at all",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":1,\"profiles\":{},\"windows\":[]}",
+      "expected": "version",
+      "nativeExpected": "version"
+    },
+    {
+      "input": "{\"version\":02}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2.}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"settings\":{\"appearance\":\"dark\n\"}}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"settings\":{\"appearance\":\"d\\u0061rk\t\"}}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"settings\":{},}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":1e+}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":\"\\q\"}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":true}false",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2e0,\"unused\":\"\\ud800\",\"settings\":{\"appearance\":\"d\\u0061rk\"}}",
+      "expected": "accepted",
+      "nativeExpected": "accepted"
+    },
+    {
+      "input": "{\"version\":2,\"settings\":{\"defaultProfileId\":\"\\ud800\"}}",
+      "expected": "accepted",
+      "nativeExpected": "unrepresentable"
+    },
+    {
+      "input": "{\"version\":2,\"settings\":{\"future\":{\"\\ud800\":1,\"\\ufffd\":2}}}",
+      "expected": "accepted",
+      "nativeExpected": "unrepresentable"
+    },
+    {
+      "input": "{\"version\":1,\"version\":2,\"settings\":{\"sidebarWidth\":1e2}}",
+      "expected": "accepted",
+      "nativeExpected": "accepted"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":1e999}",
+      "expected": "accepted",
+      "nativeExpected": "accepted"
+    },
+    {
+      "input": "﻿{\"version\":2}",
+      "expected": "accepted",
+      "nativeExpected": "accepted"
+    },
+    {
+      "input": "﻿﻿{\"version\":2}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":+1}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":[0,]}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":{\"a\n\":0}}",
+      "expected": "syntax",
+      "nativeExpected": "syntax"
+    },
+    {
+      "input": "{\"version\":2,\"unused\":0}\t\r\n ",
+      "expected": "accepted",
+      "nativeExpected": "accepted"
+    }
+  ],
+  "bookmarkIds": [
+    {
+      "input": "bm-1",
+      "expected": "de8f26f1-cf94-4896-bcf5-f260fa6f106a"
+    },
+    {
+      "input": "é",
+      "expected": "b779a319-ca83-4bd5-bd72-3ad184aa5bc8"
+    },
+    {
+      "input": "é",
+      "expected": "615a4173-6802-4d9e-b8d5-8f9712e2f205"
+    },
+    {
+      "input": "\ud800",
+      "expected": "6510498a-3567-4000-a847-b99ec0908c85"
+    },
+    {
+      "input": "\udc00",
+      "expected": "82e410b9-07e7-48e2-bfca-8bcdd225a54a"
+    },
+    {
+      "input": "󰀀",
+      "expected": "55ab4265-9cd9-4f29-ac8c-9ca322546b9e"
+    },
+    {
+      "input": "a😀z",
+      "expected": "408e7ff4-22b6-47b0-a273-0237feff8109"
+    },
+    {
+      "input": "8d05c91f-ba6c-45d6-bc0c-623a10af00da",
+      "expected": "8d05c91f-ba6c-45d6-bc0c-623a10af00da"
+    },
+    {
+      "input": "8D05C91F-BA6C-45D6-BC0C-623A10AF00DA",
+      "expected": "3dc6e58e-b24a-4484-b8e1-146826cfd590"
+    }
+  ]
+}

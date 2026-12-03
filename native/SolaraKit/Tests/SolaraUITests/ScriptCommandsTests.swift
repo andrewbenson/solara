@@ -53,6 +53,29 @@ final class FakePages: ScriptPages {
 
 @MainActor
 @Suite struct ScriptCommandsTests {
+  @Test func recordedLegacyURLAndScriptIngress() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "Fixtures/legacy-launch/javascript.json")
+    let recording = try JSONValue.parseBookmark(Data(contentsOf: path), strictSyntax: true)
+    let search = try #require(recording["search"]?.string)
+    let cases = try #require(recording["urls"]?.array)
+    #expect(!cases.isEmpty)
+    for item in cases {
+      let input = try #require(item["input"]?.string)
+      let renamed = try #require(item["renamed"]?.string)
+      let resolved = try #require(item["resolved"]?.string)
+      #expect(fromLegacyUrl(input).jsEquals(renamed), "\(input.debugDescription)")
+      #expect(resolveInput(input, search: search).jsEquals(resolved), "\(input.debugDescription)")
+      #expect(ScriptCommandRunner.runsJavaScript(input, settings: .defaults) == item["runsJavaScript"]?.bool, "\(input.debugDescription)")
+    }
+  }
+
+  @Test func legacyTypedAddressesStillRouteToNativePagesAndSettings() {
+    #expect(appUrlRoute(resolveInput(" NETNYAHOO://history?q=a ")) == .page(.history))
+    #expect(appUrlRoute(resolveInput("netnyahoo://settings/sync")) == .settings(section: "sync"))
+    #expect(fixupUrl("chrome://yahu") == "solara://game")
+  }
+
   private func state(allowJS: Bool = false) throws -> BrowserState {
     let root: [String: Any] = [
       "profileOrder": ["p", "q"], "windowOrder": ["w", "x"],

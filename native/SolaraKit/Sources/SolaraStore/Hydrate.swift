@@ -29,12 +29,12 @@ public struct HydrateData: Sendable {
     var out = JSMap<T>()
     if let list = value.array {
       for item in list {
-        guard let model: T = readable(item, item["id"]?.string) else { continue }
+        guard let model: T = readable(item) else { continue }
         out[item["id"]?.string ?? ""] = model
       }
     } else {
       for (key, item) in value.object ?? [:] {
-        if let model: T = readable(item, key) { out[key] = model }
+        if let model: T = readable(item) { out[key] = model }
       }
     }
     return out
@@ -43,14 +43,14 @@ public struct HydrateData: Sendable {
   static func list<T: JSONConvertible>(_ value: JSONValue?) throws -> [T]? {
     guard let value, !value.isNull else { return nil }
     let items = value.array ?? (value.object ?? [:]).values
-    return items.compactMap { readable($0, $0["id"]?.string) }
+    return items.compactMap { readable($0) }
   }
 
-  static func readable<T: JSONConvertible>(_ item: JSONValue, _ id: String?) -> T? {
+  static func readable<T: JSONConvertible>(_ item: JSONValue) -> T? {
     do {
       return try T(value: item)
     } catch {
-      DecodeLog.note("dropped unreadable \(T.self) \(id ?? "without an id"): \(error)")
+      DecodeLog.note("dropped unreadable \(T.self): \(error)")
       return nil
     }
   }
@@ -93,9 +93,10 @@ public struct HydrateData: Sendable {
 extension Session {
   public func hydrated(_ data: HydrateData, base: BrowserState) -> BrowserState {
     let profilesData = data.profiles.flatMap { $0.isEmpty ? nil : $0 } ?? JSMap([(BrowserState.defaultProfile.id, BrowserState.defaultProfile)])
-    let profileOrder = (data.profileOrder ?? []).filter { profilesData[$0] != nil } + profilesData.keys.filter { !(data.profileOrder ?? []).contains($0) }
-    var settings = Settings.hydrated(from: data.settings)
-    if profilesData[settings.defaultProfileId] == nil { settings.values["defaultProfileId"] = .string(profileOrder[0]) }
+    let listedProfiles = data.profileOrder ?? []
+    let profileKeys = Set(listedProfiles.map(JSKey.init))
+    let profileOrder = listedProfiles.filter { profilesData[$0] != nil } + profilesData.keys.filter { !profileKeys.contains(JSKey($0)) }
+    let settings = Settings.hydrated(from: data.settings).repairingDefaultProfile(profileOrder: profileOrder)
     for mine in (data.pinChoices ?? JSMap()).values { for n in mine.values where n > memory.lastPinChoice { memory.lastPinChoice = n } }
     let rawWindows = data.windows ?? JSMap()
     func profileOk(_ p: String) -> Bool { profilesData[p] != nil || Ids.isIncognitoProfile(p) }
@@ -117,11 +118,11 @@ extension Session {
     let rawGroups = Table(data.groups ?? JSMap())
     var windows = JSMap<BrowserWindow>()
     for w in rawWindows.values {
-      let tabIds = pinnedFirst(w.tabIds.filter { tabs[$0]?.windowId == w.id }, tabTable, rawGroups)
+      let tabIds = pinnedFirst(w.tabIds.filter { tabs[$0]?.windowId.jsEquals(w.id) == true }, tabTable, rawGroups)
       if tabIds.isEmpty { continue }
-      var activeTabIds = w.activeTabIds.filter { p, id in tabs[id]?.profileId == p }
-      let profileId = tabIds.contains { tabs[$0]!.profileId == w.profileId } ? w.profileId : tabs[tabIds[0]]!.profileId
-      if activeTabIds[profileId] == nil { activeTabIds[profileId] = tabIds.first { tabs[$0]!.profileId == profileId }! }
+      var activeTabIds = w.activeTabIds.filter { p, id in tabs[id]?.profileId.jsEquals(p) == true }
+      let profileId = tabIds.contains { tabs[$0]!.profileId.jsEquals(w.profileId) } ? w.profileId : tabs[tabIds[0]]!.profileId
+      if activeTabIds[profileId] == nil { activeTabIds[profileId] = tabIds.first { tabs[$0]!.profileId.jsEquals(profileId) }! }
       var window = w
       window.tabIds = tabIds
       window.profileId = profileId
@@ -129,11 +130,13 @@ extension Session {
       windows[w.id] = window
     }
     for t in tabs.values where windows[t.windowId] == nil { tabs.removeValue(forKey: t.id) }
-    let windowOrder = (data.windowOrder ?? []).filter { windows[$0] != nil } + windows.keys.filter { !(data.windowOrder ?? []).contains($0) }
+    let listedWindows = data.windowOrder ?? []
+    let windowKeys = Set(listedWindows.map(JSKey.init))
+    let windowOrder = listedWindows.filter { windows[$0] != nil } + windows.keys.filter { !windowKeys.contains(JSKey($0)) }
     var groups = JSMap<TabGroup>()
     for g in (data.groups ?? JSMap()).values {
       var kept = g
-      kept.tabIds = g.tabIds.filter { tabs[$0]?.windowId == g.windowId }
+      kept.tabIds = g.tabIds.filter { tabs[$0]?.windowId.jsEquals(g.windowId) == true }
       if !kept.tabIds.isEmpty { groups[g.id] = kept }
     }
     let finalTabs = Table(tabs)
@@ -168,7 +171,7 @@ extension Session {
     next.selectionAnchors = JSMap()
     next.windowUi = JSMap()
     next.ui.focusedWindowId = focused
-    next.ui.focusOrder = focused.map { f in [f] + windowOrder.filter { $0 != f }.reversed() } ?? []
+    next.ui.focusOrder = focused.map { f in [f] + windowOrder.filter { !$0.jsEquals(f) }.reversed() } ?? []
     next.ui.lastProfileId = data.lastProfileId.flatMap { profilesData[$0] != nil ? $0 : nil }
     for id in next.ui.focusOrder {
       let w = windows[id]!

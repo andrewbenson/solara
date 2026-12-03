@@ -11,33 +11,8 @@ extension Store: PinnedSyncStore {
   public func runPinnedWhenFree(_ body: @escaping @Sendable (Session) throws -> Void) throws { try transactWhenFree(body) }
 }
 
-let legacyKeys = JSMap<String>([
-  ("openLinksInSmallYahu", "openLinksInLittleSolara"), ("smallYahuSize", "littleSolaraSize"), ("newSmallYahu", "newLittleSolara"),
-  ("toggleOpenLinksInSmallYahu", "toggleOpenLinksInLittleSolara"),
-])
-
 public func fromLegacy(_ value: JSONValue) -> JSONValue {
-  switch value {
-  case .string(let s): return .string(legacySyncURL(s))
-  case .array(let items): return .array(items.map(fromLegacy))
-  case .object(let source):
-    var out = JSONObject()
-    for (key, v) in source {
-      let name = legacyKeys[key] ?? key
-      if !name.jsEquals(key) && source.contains(name) { continue }
-      out[name] = fromLegacy(v)
-    }
-    return .object(out)
-  default: return value
-  }
-}
-
-private func legacySyncURL(_ url: String) -> String {
-  guard let scheme = url.range(of: "://"),
-    let delimiter = url.unicodeScalars[scheme.upperBound...].firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
-  else { return fromLegacyUrl(url) }
-  let afterDelimiter = url.unicodeScalars.index(after: delimiter)
-  return fromLegacyUrl(String(url[..<afterDelimiter])) + url[afterDelimiter...]
+  LegacyNames.syncRecord(value)
 }
 
 public final class LegacyNamesAdapter: SyncAdapter {

@@ -158,7 +158,7 @@ public struct Settings: Sendable, Hashable {
 
   public static func migrateSaved(_ saved: JSONObject?) -> JSONObject? {
     guard let saved else { return nil }
-    return withNewTabButtonPosition(selectionSearchOff(keepToolbarOnScroll(withoutBatterySaver(saved))))
+    return withNewTabButtonPosition(selectionSearchOff(keepToolbarOnScroll(withoutBatterySaver(LegacyNames.settings(saved)))))
   }
 
   public static func hydrated(from saved: JSONValue?) -> Settings {
@@ -173,62 +173,101 @@ public struct Settings: Sendable, Hashable {
   }
 
   public func repairingDefaultProfile(profileOrder: [String]) -> Settings {
-    guard !profileOrder.contains(defaultProfileId), let first = profileOrder.first else { return self }
+    guard let first = profileOrder.first,
+      string("defaultProfileId").map({ id in profileOrder.contains { $0.jsEquals(id) } }) != true
+    else { return self }
     var next = self
     next.values["defaultProfileId"] = .string(first)
     return next
   }
 
+  private static func includesMigration(_ name: String, in saved: JSONObject) -> Bool {
+    let migrations = saved["migrations"]
+    if case .opaqueUTF16(let units) = migrations {
+      return String(decoding: units, as: UTF16.self).jsIndexOf(name) >= 0
+    }
+    return migrations?.string.map { $0.jsIndexOf(name) >= 0 } == true || migrations?.array?.contains(.string(name)) == true
+  }
+
+  private static func addingMigration(_ name: String, to saved: JSONObject) -> JSONValue {
+    let migrations = saved["migrations"]
+    if case .opaqueUTF16(let units) = migrations {
+      var entries: [JSONValue] = []
+      var index = 0
+      while index < units.count {
+        let unit = units[index]
+        if (0xD800...0xDBFF).contains(unit), index + 1 < units.count, (0xDC00...0xDFFF).contains(units[index + 1]) {
+          entries.append(.string(String(decoding: units[index...index + 1], as: UTF16.self)))
+          index += 2
+        } else {
+          entries.append((0xD800...0xDFFF).contains(unit) ? .opaqueUTF16([unit]) : .string(String(decoding: [unit], as: UTF16.self)))
+          index += 1
+        }
+      }
+      return .array(entries + [.string(name)])
+    }
+    let entries = migrations?.array ?? migrations?.string?.unicodeScalars.map { .string(String($0)) } ?? []
+    return .array(entries + [.string(name)])
+  }
+
   static func keepToolbarOnScroll(_ saved: JSONObject) -> JSONObject {
-    let migrations = saved["migrations"]?.array?.compactMap(\.string)
-    if migrations?.contains(toolbarStaysOnScroll) == true { return saved }
+    if includesMigration(toolbarStaysOnScroll, in: saved) { return saved }
     var next = saved
     next["hideToolbarWhileScrolling"] = false
-    next["migrations"] = .array((saved["migrations"]?.array ?? []) + [.string(toolbarStaysOnScroll)])
+    next["migrations"] = addingMigration(toolbarStaysOnScroll, to: saved)
     return next
   }
 
   static func selectionSearchOff(_ saved: JSONObject) -> JSONObject {
-    let migrations = saved["migrations"]?.array?.compactMap(\.string)
-    if migrations?.contains(selectionSearchOff) == true { return saved }
-    let chosen = saved["chosen"]?.array?.compactMap(\.string)
-    let inferred = saved["inferred"]?.array?.compactMap(\.string)
+    if includesMigration(selectionSearchOff, in: saved) { return saved }
+    let chosen = saved["chosen"]?.array
+    let inferred = saved["inferred"]?.array
     let picked = chosen.map { $0.contains("showSelectionSearch") && inferred?.contains("showSelectionSearch") != true } ?? true
     var next = saved
     if !picked {
       next["showSelectionSearch"] = false
-      next["chosen"] = JSONValue((chosen ?? []).filter { $0 != "showSelectionSearch" })
-      if let inferred { next["inferred"] = JSONValue(inferred.filter { $0 != "showSelectionSearch" }) }
+      next["chosen"] = .array((chosen ?? []).filter { $0 != "showSelectionSearch" })
+      if let inferred { next["inferred"] = .array(inferred.filter { $0 != "showSelectionSearch" }) }
     }
-    next["migrations"] = .array((saved["migrations"]?.array ?? []) + [.string(selectionSearchOff)])
+    next["migrations"] = addingMigration(selectionSearchOff, to: saved)
     return next
   }
 
   static func withNewTabButtonPosition(_ saved: JSONObject) -> JSONObject {
     if saved.contains("newTabButtonPosition") || saved["newTabPosition"]?.string != "top" { return saved }
-    func alongside(_ keys: [String]) -> [String] {
-      keys.contains("newTabPosition") ? uniqued(keys + ["newTabButtonPosition"]) : keys
+    func alongside(_ keys: [JSONValue]) -> JSONValue {
+      .array(keys.contains("newTabPosition") ? addingChoice("newTabButtonPosition", to: keys) : keys)
     }
     var next = saved
     next["newTabButtonPosition"] = "top"
-    if let chosen = saved["chosen"]?.array?.compactMap(\.string) { next["chosen"] = JSONValue(alongside(chosen)) }
-    if let inferred = saved["inferred"]?.array?.compactMap(\.string) { next["inferred"] = JSONValue(alongside(inferred)) }
+    if let chosen = saved["chosen"]?.array { next["chosen"] = alongside(chosen) }
+    if let inferred = saved["inferred"]?.array { next["inferred"] = alongside(inferred) }
     return next
+  }
+
+  private static func addingChoice(_ key: String, to values: [JSONValue]) -> [JSONValue] {
+    var seen = Set<JSONValue>()
+    return (values + [.string(key)]).filter { value in
+      switch value {
+      case .array, .object: true
+      default: seen.insert(value).inserted
+      }
+    }
   }
 
   static func withoutBatterySaver(_ saved: JSONObject) -> JSONObject {
     guard let batterySaver = saved["batterySaver"] else { return saved }
     var rest = saved
     rest.removeValue(forKey: "batterySaver")
-    let chosen = rest["chosen"]?.array?.compactMap(\.string)
-    let inferred = rest["inferred"]?.array?.compactMap(\.string)
+    let chosen = rest["chosen"]?.array
+    let inferred = rest["inferred"]?.array
     let explicit = batterySaver == .bool(false)
       || (batterySaver == .bool(true) && chosen?.contains("batterySaver") == true && inferred?.contains("batterySaver") != true)
-    let without = { (keys: [String]) in keys.filter { $0 != "batterySaver" } }
     if let chosen {
-      rest["chosen"] = JSONValue(explicit ? uniqued(without(chosen) + ["batterySaverWhen"]) : without(chosen))
+      let keys = chosen.filter { $0 != "batterySaver" }
+      rest["chosen"] = .array(explicit ? addingChoice("batterySaverWhen", to: keys) : keys)
     }
-    if let inferred { rest["inferred"] = JSONValue(without(inferred)) }
+    if let inferred { rest["inferred"] = .array(inferred.filter { $0 != "batterySaver" }) }
     if explicit, rest["batterySaverWhen"] == nil {
       rest["batterySaverWhen"] = batterySaver == .bool(true) ? "unplugged" : "never"
     }

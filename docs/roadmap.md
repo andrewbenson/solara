@@ -93,7 +93,7 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 
 | Item | Status |
 |---|---|
-| Page hosting closeout: compatibility page events, compatibility Peek, tab sleep and reveal page handles, window close and the final readers (closeout slices 8 to 11) | moved from 0.4.9 (early cut, owner 2026-11-28); plan: closeout plan on the Hill Studio (lead7/pages-closeout-plan.md) |
+| Page hosting closeout: compatibility page events, compatibility Peek, tab sleep and reveal page handles, window close and the final readers (closeout slices 8 to 11) | moved from 0.4.9 (early cut, owner 2026-11-28); slice 8 landed 2026-12-03 (activation, named events, Escape and copy fences); 8b (offers in Swift, needs an engine pass), 8c, 9–11 to go |
 | Library History and Clear Browsing Data in Swift, on a bounded engine history search, with download replay after relaunch | moved from 0.4.9 (early cut, owner 2026-11-28); needs an engine pass |
 | Settings slice 12: sync and profile-theme acknowledgement in Swift | moved from 0.4.9 (early cut, owner 2026-11-28); goes with the sync engine row |
 | The sync engine in Swift | moved from After the port (rows plan 2026-11-25); acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area (mirror plan 2026-11-23); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |

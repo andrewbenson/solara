@@ -9,7 +9,7 @@
 # all three are set (release.sh passes them), else from scripts/identity.sh (Identity.xcconfig).
 # Needs the network (python-build-standalone from GitHub, wheels and esbuild from npm) and uv (~/.local/bin/uv or on
 # PATH). The Python and esbuild downloads are pinned by sha256 (esbuild also by npm's sha512 integrity) and cached in
-# ~/Library/Caches/solara-cli-build.
+# SOLARA_CLI_BUILD_CACHE (default ~/Library/Caches/solara-cli-build).
 set -eu
 
 python_release=20261013
@@ -47,7 +47,7 @@ uv=$(command -v uv 2>/dev/null || true)
 [ -n "$uv" ] || uv=$HOME/.local/bin/uv
 [ -x "$uv" ] || { echo "build.sh: uv not found" >&2; exit 1; }
 
-cache=$HOME/Library/Caches/solara-cli-build
+cache=${SOLARA_CLI_BUILD_CACHE:-$HOME/Library/Caches/solara-cli-build}
 mkdir -p "$cache" "$out"
 out=$(cd "$out" && pwd)
 if ! [ -f "$cache/$python_asset" ] || [ "$(shasum -a 256 "$cache/$python_asset" | awk '{ print $1 }')" != "$python_sha256" ]; then

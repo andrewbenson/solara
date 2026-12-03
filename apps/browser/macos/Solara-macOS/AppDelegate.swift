@@ -24,6 +24,13 @@ final class AppDelegate: ExpoAppDelegate {
     let startsReactNativeAnyway = false
     #endif
     if !startsReactNativeAnyway, MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) { return }
+    MainActor.assumeIsolated {
+      SyncModule.bindSyncStore(available: {
+        NativeStore.ownsWorkspace && !NativeStore.safeMode
+      }, anchorFence: {
+        NativeStore.shared?.syncAnchorFence()
+      })
+    }
     let delegate = ReactNativeDelegate()
     let factory = ExpoReactNativeFactory(delegate: delegate)
     delegate.dependencyProvider = RCTAppDependencyProvider()

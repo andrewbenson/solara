@@ -19,6 +19,10 @@ public actor NativeSyncFolderTransport: SyncTransport {
     self.sealedPasswords = sealedPasswords
   }
 
+  public init(folder: URL, entropy: Data, sealedPasswords: Bool) {
+    self.init(folder: folder, keys: SyncKeys(entropy: entropy), sealedPasswords: sealedPasswords)
+  }
+
   public func read(_ scope: String, _ known: [String]) throws -> Listing {
     try Task.checkCancellation()
     let raw: SyncVault.Listing

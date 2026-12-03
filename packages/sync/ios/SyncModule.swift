@@ -3,6 +3,8 @@ import SolaraCore
 import SolaraShell
 import ExpoModulesCore
 import SolaraImportAdapter
+import SolaraModel
+import SolaraSync
 
 public class SyncModule: Module {
   private let state = KeyState.shared
@@ -13,10 +15,117 @@ public class SyncModule: Module {
   @MainActor private static var pairingAdmission: UUID?
   private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
 
+  @MainActor private var syncSession: SyncSession?
+  @MainActor private static weak var syncSessionRuntime: ExpoRuntime?
+  @MainActor private static var activeSyncSession: SyncSession?
+  @MainActor private static var syncStoreAvailable: () -> Bool = { false }
+  @MainActor private static var syncAnchorFence: () -> (@Sendable () -> Bool)? = { nil }
+
+  @MainActor public static func bindSyncStore(available: @escaping () -> Bool, anchorFence: @escaping () -> (@Sendable () -> Bool)?) {
+    syncStoreAvailable = available
+    syncAnchorFence = anchorFence
+  }
+
   public func definition() -> ModuleDefinition {
     Name("SolaraSyncAdapter")
 
-    Events("pairingInstallationReady")
+    Events("pairingInstallationReady", "nativeSyncCycle", "nativeSyncStalled")
+
+    Function("nativeSyncEnabled") { SyncSession.enabled }
+
+    AsyncFunction("prepareNativeSync") { () async -> Bool in
+      await self.prepareSyncSession()
+    }
+
+    AsyncFunction("claimNativeSync") { (drained: Bool) async -> Bool in
+      await self.claimSyncSession(drained)
+    }
+
+    AsyncFunction("scheduleNativeSync") { (delay: Int) async in
+      await self.syncSession?.schedule(delay)
+    }
+
+    AsyncFunction("runNativeSync") { () async in
+      await self.syncSession?.syncNow()
+    }
+
+    AsyncFunction("pauseNativeSync") { (interrupt: Bool) async in
+      await self.syncSession?.pause(interrupt: interrupt)
+    }
+
+    AsyncFunction("resumeNativeSync") { () async in
+      await self.syncSession?.resume()
+    }
+
+    AsyncFunction("acceptNativeSyncCycle") { (ticket: String) async -> Bool in
+      await self.syncSession?.accept(ticket) ?? false
+    }
+
+    AsyncFunction("finishNativeSyncCycle") { (ticket: String, outcome: String, busy: Double) async in
+      await self.syncSession?.finish(ticket, outcome: outcome, busy: busy)
+    }
+
+    Function("nativeSyncMetadataAdmitted") {
+      let read = DocumentStore.readResult("sync.json")
+      if let text = read["contents"] { return LegacySyncMetadata(.contents(text)) != .refused }
+      return read["failure"] == nil
+    }
+
+    Function("nativeCheckpointPending") {
+      FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path)
+    }
+
+    AsyncFunction("recoverNativeCheckpoint") { () async -> Bool in
+      await self.recoverSyncCheckpoint()
+    }
+
+    AsyncFunction("checkpointNativeSync") { (text: String, pruning: String) async -> [String: Any]? in
+      await self.checkpointSync(text, pruning: pruning)
+    }
+
+    AsyncFunction("writeNativeSyncFile") { (ticket: String, input: String) async throws -> String in
+      guard let entropy = self.state.entropy, let session = await self.syncSession, await session.allowsIO(ticket),
+        let args = try JSONValue.parseBookmark(input, strictSyntax: true).array, args.count == 3,
+        let folder = args[0].string.flatMap(NativeWireKeys.decode),
+        let scope = args[1].string.flatMap(NativeWireKeys.decode),
+        let payload = args[2].string.flatMap(NativeWireKeys.decode)
+      else { throw SyncSession.Failure.interrupted }
+      let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: folder, isDirectory: true), entropy: entropy, sealedPasswords: Self.sealed.latched)
+      return try await session.withOperation(ticket: ticket) {
+        try await transport.write(scope, payload)
+      }
+    }
+
+    AsyncFunction("readNativeSyncFiles") { (ticket: String, input: String) async throws -> [String: Any] in
+      guard let entropy = self.state.entropy, let session = await self.syncSession, await session.allowsIO(ticket),
+        let args = try JSONValue.parseBookmark(input, strictSyntax: true).array, args.count == 3,
+        let folder = args[0].string.flatMap(NativeWireKeys.decode),
+        let scope = args[1].string.flatMap(NativeWireKeys.decode),
+        let keys = args[2].array
+      else { throw SyncSession.Failure.interrupted }
+      let known = keys.compactMap { $0.string.flatMap(NativeWireKeys.decode) }
+      guard known.count == keys.count else { throw SyncSession.Failure.interrupted }
+      let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: folder, isDirectory: true), entropy: entropy, sealedPasswords: Self.sealed.latched)
+      let listing = try await session.withOperation(ticket: ticket) {
+        try await transport.read(scope, known)
+      }
+      return [
+        "files": listing.files.map { ["id": $0.id, "payload": $0.payload] },
+        "pending": listing.pending,
+        "damaged": listing.damaged.map { ["id": $0.id, "age": $0.age] },
+        "present": listing.present,
+      ]
+    }
+
+    #if DEBUG
+    AsyncFunction("nativeSyncOwnership") { () async -> [String: Any] in
+      await self.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
+    }
+    #endif
+
+    OnDestroy {
+      Task { @MainActor in await self.syncSession?.close() }
+    }
 
     OnCreate {
       let pairing = PairingServices.shared
@@ -531,6 +640,59 @@ public class SyncModule: Module {
   private static func pairingHost() throws -> PairingInstallationHost {
     guard let host = PairingServices.shared.installationHost else { throw PairingInstallationHost.Failure.unavailable }
     return host
+  }
+
+  @MainActor private func recoverSyncCheckpoint() async -> Bool {
+    guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode,
+      let metadata = DocumentStore.readDurable("sync.json"),
+      case .admitted(let document) = LegacySyncMetadata(.contents(metadata)),
+      let wireDevice = document["deviceId"]?.string,
+      let device = NativeWireKeys.decode(wireDevice),
+      let entropy = Self.keyStore.load(account: device), entropy.count == 32
+    else { return false }
+    do {
+      let storage = try NativeSyncCheckpointStorage(directory: DocumentStore.directoryURL(), entropy: entropy)
+      try await storage.recover()
+      return Self.syncStoreAvailable()
+    } catch { return false }
+  }
+
+  @MainActor private func checkpointSync(_ text: String, pruning: String) async -> [String: Any]? {
+    guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, SyncSession.enabled, let session = syncSession, session.ownsSync,
+      let entropy = state.entropy, let directory = try? DocumentStore.directoryURL(),
+      let document = (try? JSONValue.parseBookmark(text, strictSyntax: true))?.object,
+      let pruning = (try? JSONValue.parseBookmark(pruning, strictSyntax: true))?.object,
+      DocumentStore.flush()
+    else { return nil }
+    let anchor = pruning.isEmpty ? nil : Self.syncAnchorFence()
+    do {
+      let receipt = try await session.withOperation {
+        try await NativeSyncCheckpointStorage.saveLiveCheckpoint(
+          directory: directory, entropy: entropy, document: document, pruning: pruning,
+          pruningIsAnchored: anchor ?? { false }, sealedPasswords: Self.sealed.latched)
+      }
+      session.checkpointSaved()
+      return ["n": receipt.number, "epoch": receipt.epoch]
+    } catch { return nil }
+  }
+
+  @MainActor private func prepareSyncSession() async -> Bool {
+    guard SyncSession.enabled, Self.syncStoreAvailable(), !SolaraCoreHost.safeMode,
+      let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime
+    else { return false }
+    await Self.activeSyncSession?.close()
+    return appContext?._runtime === runtime && Self.syncSessionRuntime !== runtime
+  }
+
+  @MainActor private func claimSyncSession(_ drained: Bool) async -> Bool {
+    guard await prepareSyncSession(), let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime else { return false }
+    Self.syncSessionRuntime = runtime
+    let session = SyncSession(eligible: Self.syncStoreAvailable) { [weak self] event, body in
+      self?.sendEvent(event, body)
+    }
+    syncSession = session
+    Self.activeSyncSession = session
+    return (try? await session.claim(legacyDrained: drained)) == true
   }
 
   private static func pairingGeneration(_ value: Double) throws -> UInt64 {

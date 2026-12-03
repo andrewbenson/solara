@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { openJournal } from "../sync/editJournal.ts";
 import { readLedgerDoc } from "../sync/passwordLedger.ts";
+import { emptyScope } from "@solara/sync";
+import { applyDelta, DELTA_PREFIX, deltaName, deltaOf, deltaPart, parseDeltaName, writtenOf } from "../sync/stateDeltas.ts";
 
 const { transpileModule } = createRequire(import.meta.url)("typescript");
 const load = (path, names, context, select = (s) => s) => {
@@ -184,6 +186,7 @@ for (const refused of [false, true]) test(`engine state seal pending with refusa
   const sealed = new Promise((resolve) => { finishSeal = resolve; });
   const engine = engineWriters(h, {
     metadataLoaded: true, pushBookmarkSyncLinks() {}, newerFormat: false, syncHeld: h.context.persistenceRefused,
+    saveNativeCheckpoint: () => false, nativeCheckpointFailed: false,
     doc: { v: 1, enabled: true, scopes: {}, deviceId: "device" }, savedJson: "{\"v\":1,\"enabled\":true,\"deviceId\":\"device\",\"seqs\":{}}",
     loaded: true, sealing: null, written: null, stateGeneration: null, highestGeneration: 0,
     deltaOf: () => ({ whole: false }), writtenOf: () => ({}), stateEra: 0, newEpoch: () => "epoch", STATE: "sync-state.nns",
@@ -208,4 +211,42 @@ test("a pairing write refused by the latch publishes no stalled recovery error",
   h.refuse();
   engine.publishStalled(new Error("recovery"));
   assert.equal(JSON.stringify(published), JSON.stringify([{ status: "stalled", error: "recovery" }]));
+});
+
+test("the legacy fallback writes a delta against the committed native generation", async () => {
+  const h = await shell();
+  const app = emptyScope();
+  const doc = { v: 1, enabled: true, deviceId: "device", scopes: { app } };
+  const old = { device: doc.deviceId, n: 2, epoch: "a".repeat(32), g: 4 };
+  const epoch = "b".repeat(32);
+  let rebuilding = false;
+  let checkpoint;
+  const engine = engineWriters(h, {
+    DOC: "sync.json", STATE: "sync-state.nns", metadataLoaded: true, newerFormat: false, loaded: true,
+    recordsKnown: true, written: writtenOf(doc.scopes), doc, syncHeld: h.context.persistenceRefused,
+    nativeOwner: "native", journal: {}, journalRefused: false, revivalBatches: new Map(), pairingWrites: Promise.resolve(),
+    pairingPending: () => false, rebuildingAny: () => rebuilding, stopping: false,
+    compactNext: true, stateCleared: false, stateEra: 0, stateGeneration: old, highestGeneration: old.n,
+    deltasWritten: {}, compactedAt: 0, writesDeltas: () => true, COMPACT_FILES: 100, COMPACT_BYTES: 10000, COMPACT_MS: 60000,
+    deltaName, deltaOf, deltaPart, writtenOf, writtenSeq: (state) => state.seq, pruneJournal() {},
+    pushBookmarkSyncLinks() {}, publishStalled: (error) => assert.fail(String(error)),
+    sealLocal: async (text) => text, readDocument: h.context.readDocument, savedJson: null,
+    SyncNative: { checkpointNativeSync: async (text) => {
+      checkpoint = JSON.parse(text).scopes;
+      return { n: 3, epoch };
+    } },
+  }, engineSource.slice(engineSource.indexOf("let sealing:"), engineSource.indexOf("function publishUi(")) + "\nconst pendingSave = () => sealing;", "save,pendingSave");
+
+  engine.save();
+  await engine.pendingSave();
+  rebuilding = true;
+  app.joined = true;
+  engine.save();
+  await engine.pendingSave();
+
+  const name = [...h.docs.keys()].find((name) => name.startsWith(DELTA_PREFIX));
+  assert.ok(name);
+  assert.deepEqual(parseDeltaName(name), { device: doc.deviceId, n: 3, epoch, g: 1 });
+  assert.ok(applyDelta(checkpoint, JSON.parse(h.docs.get(name))));
+  assert.equal(checkpoint.app.joined, true);
 });

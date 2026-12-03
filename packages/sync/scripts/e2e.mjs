@@ -130,10 +130,15 @@ fs.mkdirSync(FOLDER, { recursive: true });
 const swift = fs.readFileSync(`${repo}/packages/sync/ios/Core/Wordlist.swift`, "utf8");
 fs.writeFileSync(`${WORK}/english.txt`, [...swift.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).join("\n"));
 
+let allowPageVisits = true;
 const server = http
   .createServer((req, res) => {
+    if (!allowPageVisits) {
+      res.writeHead(204).end();
+      return;
+    }
     const name = new URL(req.url, W).pathname.slice(1).replace(".html", "");
-    res.writeHead(200, { "content-type": "text/html" });
+    res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(`<!doctype html><title>ACE2E ${name} page</title><h1>${name}</h1>`);
   })
   .listen(PORT, "127.0.0.1");
@@ -295,9 +300,16 @@ try {
   await sync("A", "B");
   const pendingOnB = (await engine("B", "ac_extensions_sync_state")).pending ?? [];
   note(`B's pending sync installs before the quit: ${text(pendingOnB)}`);
+  const quietTab = await ev("B", `const s = ac.store.getState(); const id = s.newTab(s.windowOrder[0]); s.settleNewTab(id); return id;`);
+  allowPageVisits = false;
   await apps.B.quit();
   delete apps.B;
   await start("B");
+  await until("B restores the blank tab and loads history", () => ev("B", `
+    const s = ac.store.getState();
+    const w = s.windows[s.windowOrder[0]];
+    return !!s.historyReady.default && w?.activeTabIds[w.profileId] === ${JSON.stringify(quietTab)} && s.tabs[${JSON.stringify(quietTab)}]?.url === "";
+  `), [], 30_000);
   const secondB = await until("B installs the second extension after a restart mid-install", () => secondExtension("B"), ["B"]);
   check("B quit while an install was pending installs it after relaunching", !!secondB, text({ pendingOnB, secondB }));
   await ev("B", `return ac.extensions.setEnabled("", "${EXT}", true).then(() => ac.extensions.setPinned("", "${EXT}", true)).then(() => true)`);
@@ -312,9 +324,17 @@ try {
   await ev("A", `return globalThis.acExtensions.uninstall("${EXT}", "").then(() => true)`);
   await sync("A", "B");
   const seqs = async () => text(await Promise.all(["A", "B"].map((n) => ev(n, "return Object.values(acSync.doc().scopes).map((s) => s.seq)"))));
+  const folderSnapshot = () => listSyncFiles(FOLDER).sort().map((file) => {
+    const { ino, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
+    return [file, String(ino), String(mtimeNs), String(ctimeNs)];
+  });
   const before = await seqs();
+  const filesBefore = text(folderSnapshot());
   await sync("A", "B", "A", "B", "A", "B");
-  check("steady state: no files written while nothing changes", (await seqs()) === before);
+  const sameSequences = (await seqs()) === before;
+  const sameFiles = text(folderSnapshot()) === filesBefore;
+  check("steady state: no files written while nothing changes", sameSequences && sameFiles, text({ sameSequences, sameFiles }));
+  allowPageVisits = true;
 
   const list = () => listSyncFiles(FOLDER);
   const known = new Set(list());

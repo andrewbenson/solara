@@ -4,6 +4,8 @@ public actor NativeSyncScheduler {
   public enum Failure: Error {
     case alreadyOwned
     case refusedHandover
+    case idle
+    case retry
   }
 
   private enum Ownership {
@@ -45,7 +47,7 @@ public actor NativeSyncScheduler {
   }
 
   @discardableResult
-  public func claim(drainingLegacy: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
+  public func claim(armInitial: Bool = true, drainingLegacy: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
     guard enabled else { return false }
     guard case .inactive = owner else { throw Failure.alreadyOwned }
     try Task.checkCancellation()
@@ -59,7 +61,7 @@ public actor NativeSyncScheduler {
       guard case .acquiring(id, _) = owner else { return false }
       guard drained else { throw Failure.refusedHandover }
       owner = .active
-      arm(500)
+      if armInitial { arm(500) }
       return true
     } catch {
       if case .acquiring(id, _) = owner { owner = .inactive }
@@ -70,6 +72,13 @@ public actor NativeSyncScheduler {
 
   public func edited() {
     if running == nil { arm(3_000) }
+  }
+
+  public func schedule(afterMilliseconds delay: Int) { arm(max(0, delay)) }
+
+  public func suspendAndDrain() async {
+    setHeld(true, cancelRunning: false)
+    await running?.value
   }
 
   public func preferencesChanged() { arm(0) }
@@ -83,12 +92,12 @@ public actor NativeSyncScheduler {
     if let task = begin() { await task.value }
   }
 
-  public func setHeld(_ held: Bool) {
+  public func setHeld(_ held: Bool, cancelRunning: Bool = true) {
     guard self.held != held else { return }
     self.held = held
     if held {
       disarm()
-      running?.cancel()
+      if cancelRunning { running?.cancel() }
     } else {
       arm(500)
     }
@@ -161,10 +170,14 @@ public actor NativeSyncScheduler {
     let request = forceRequest
     let task = Task {
       let busyBefore = busyWrites()
+      var idle = false
       do {
         try await cycle(force)
         try Task.checkCancellation()
         if request == forceRequest { forcePasswords = false }
+      } catch Failure.idle {
+        idle = true
+      } catch Failure.retry {
       } catch {
         if canRun { stalled() }
       }
@@ -173,7 +186,7 @@ public actor NativeSyncScheduler {
       if again {
         again = false
         arm(0)
-      } else {
+      } else if !idle {
         backoff = busyWrites() != busyBefore ? min(backoff == 0 ? 400 : backoff * 2, Self.cadence) : 0
         arm(backoff == 0 ? Self.cadence : backoff)
       }

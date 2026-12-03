@@ -29,8 +29,29 @@ export type MarkedLogins = { logins: SealedLogin[]; mark: string | null };
 export type LocalKind = "state" | "journal";
 export type SealedValue = { o: string; u: string; s: string };
 
+type NativeSyncRequest = { ticket: string; forcePasswords: boolean };
+
 type SyncNative = {
-  addListener?(event: "pairingInstallationReady", listener: () => void): { remove(): void };
+  nativeSyncEnabled?(): boolean;
+  nativeSyncMetadataAdmitted?(): boolean;
+  nativeCheckpointPending?(): boolean;
+  recoverNativeCheckpoint?(): Promise<boolean>;
+  checkpointNativeSync?(document: string, pruning: string): Promise<{ n: number; epoch: string } | null>;
+  writeNativeSyncFile?(ticket: string, input: string): Promise<string>;
+  readNativeSyncFiles?(ticket: string, input: string): Promise<Listing>;
+  prepareNativeSync?(): Promise<boolean>;
+  claimNativeSync?(legacyDrained: boolean): Promise<boolean>;
+  scheduleNativeSync?(delay: number): Promise<void>;
+  runNativeSync?(): Promise<void>;
+  pauseNativeSync?(interrupt: boolean): Promise<void>;
+  resumeNativeSync?(): Promise<void>;
+  acceptNativeSyncCycle?(ticket: string): Promise<boolean>;
+  finishNativeSyncCycle?(ticket: string, outcome: string, busyWrites: number): Promise<void>;
+  addListener?: {
+    (event: "pairingInstallationReady", listener: () => void): { remove(): void };
+    (event: "nativeSyncStalled", listener: (request?: { ticket?: string }) => void): { remove(): void };
+    (event: "nativeSyncCycle", listener: (request: NativeSyncRequest) => void): { remove(): void };
+  };
   invalidatePairing?(reason: "stop" | "folder" | "forget" | "rekey"): void;
   folderInfo(path: string | null): Promise<FolderInfo>;
   chooseFolder(current: string | null): Promise<string | null>;

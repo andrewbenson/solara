@@ -27,6 +27,7 @@ public actor NativeSyncCheckpoint {
   private let device: String
   private let read: @Sendable (String) async throws -> DocumentRead
   private let commit: @Sendable ([Edit]) async throws -> Bool
+  private let recoverStorage: @Sendable () async throws -> Void
   private struct Attempt {
     let metadata: DocumentRead
     let state: DocumentRead
@@ -48,6 +49,7 @@ public actor NativeSyncCheckpoint {
     state: DocumentRead,
     enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
     read: @escaping @Sendable (String) async throws -> DocumentRead,
+    recoverStorage: @escaping @Sendable () async throws -> Void = {},
     compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool
   ) throws {
     guard enabled else { return nil }
@@ -72,6 +74,7 @@ public actor NativeSyncCheckpoint {
     self.keys = keys
     self.device = device
     self.read = read
+    self.recoverStorage = recoverStorage
     commit = compareAndCommitDurably
     self.metadata = metadata
     self.state = state
@@ -79,7 +82,28 @@ public actor NativeSyncCheckpoint {
     written = doc["seqs"]?.object ?? [:]
   }
 
-  public func save(document: JSONObject, pruning: JSONObject = [:]) async throws {
+  public init?(
+    recovery: LegacySyncRecovery,
+    keys: SyncKeys,
+    metadata: DocumentRead,
+    state: DocumentRead,
+    storage: NativeSyncCheckpointStorage,
+    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1"
+  ) throws {
+    try self.init(
+      recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: enabled,
+      read: { try await storage.read($0) },
+      recoverStorage: { try await storage.recover() },
+      compareAndCommitDurably: { try await storage.compareAndCommit($0) })
+  }
+
+  public struct Generation: Sendable {
+    public let number: Double
+    public let epoch: String
+  }
+
+  @discardableResult
+  public func save(document: JSONObject, pruning: JSONObject = [:]) async throws -> Generation {
     guard !busy else { throw Failure.busy }
     busy = true
     defer { busy = false }
@@ -116,8 +140,9 @@ public actor NativeSyncCheckpoint {
 
     let next = generation + 1
     var snapshot = scopes
+    let epoch = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     snapshot["~n"] = .number(next)
-    snapshot["~epoch"] = .string(BookmarkString.encode(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()))
+    snapshot["~epoch"] = .string(BookmarkString.encode(epoch))
     snapshot["~device"] = .string(device)
     var meta = document
     meta["scopes"] = nil
@@ -147,6 +172,7 @@ public actor NativeSyncCheckpoint {
     accept(attempt)
     try Task.checkCancellation()
     try await prune(pruning, scopes: scopes, cursors: cursors)
+    return Generation(number: next, epoch: epoch)
   }
 
   private func reloadAfterRefusal() async throws {
@@ -154,6 +180,8 @@ public actor NativeSyncCheckpoint {
     let currentMetadata: DocumentRead
     let currentState: DocumentRead
     do {
+      try await recoverStorage()
+      try Task.checkCancellation()
       currentMetadata = try await read("sync.json")
       try Task.checkCancellation()
       currentState = try await read(stateName)

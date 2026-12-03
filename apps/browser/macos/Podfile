@@ -123,7 +123,7 @@ ac_solara_kit = lambda do |installer|
     package.relative_path = kit
     project.root_object.package_references << package
   end
-  kit_products = %w[SolaraBridgeCore SolaraEngine SolaraLive SolaraModel SolaraOmnibox SolaraPersistence SolaraProbes SolaraStore SolaraUI]
+  kit_products = %w[SolaraBridgeCore SolaraEngine SolaraLive SolaraModel SolaraOmnibox SolaraPersistence SolaraProbes SolaraStore SolaraSync SolaraUI]
   project.targets.reject { |t| t == target || !t.respond_to?(:package_product_dependencies) }.each do |t|
     t.package_product_dependencies.select { |d| kit_products.include?(d.product_name) }.each do |d|
       t.package_product_dependencies.delete(d)

@@ -128,6 +128,10 @@ public final class PersistenceWriter: Sendable {
 
   public var syncAnchor: String? { pending.withLock { $0.syncAnchor } }
 
+  public func hasDurableSyncAnchor(_ anchor: String) -> Bool {
+    pending.withLock { $0.syncAnchor == anchor && $0.writtenSyncAnchor == anchor }
+  }
+
   public func setSyncAnchor(_ anchor: String) {
     guard !store.config.safeMode else { return }
     let schedule = pending.withLock { p -> Bool in

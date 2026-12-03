@@ -233,6 +233,105 @@ import Testing
     try checkRestart(await disk.files, fixture: fixture)
   }
 
+  @Test func fileCheckpointRecoversAtEveryDurableBoundary() async throws {
+    struct Interrupted: Error {}
+    let temp = FileManager.default.temporaryDirectory
+    for fixture in try fixtures() {
+      for step in NativeSyncCheckpointStorage.Step.allCases {
+        let directory = temp.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var files = try documents(fixture.before, sealed: fixture.sealed)
+        files["sync.json"] = try nativeText(fixture.before["metadata"])
+        files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+        for (name, contents) in files {
+          try Data(contents.utf8).write(to: directory.appending(path: name))
+        }
+        let recovery = try recover(fixture.before, files: files, fixture: fixture)
+        let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+        let journal = try #require(try NativeSyncJournal(recovery: recovery, keys: keys, directory: directory, enabled: true))
+        var options = ScopeOptions()
+        journal.configure(&options)
+        let folder = JournalFolder()
+        try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+        let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+        let metadata = try await storage.read("sync.json")
+        let snapshot = try await storage.read(LegacySyncRecovery.stateName)
+        let prepared = try NativeSyncCheckpoint(
+          recovery: recovery, keys: keys, metadata: metadata, state: snapshot, enabled: true,
+          read: { try await storage.read($0) }, compareAndCommitDurably: { edits in
+            try await storage.compareAndCommit(edits) { if $0 == step { throw Interrupted() } }
+          })
+        let checkpoint = try #require(prepared)
+        var document = recovery.document
+        var scopes = try #require(document["scopes"]?.object)
+        scopes[fixture.scope] = state.json
+        document["scopes"] = .object(scopes)
+        await #expect(throws: NativeSyncCheckpoint.Failure.refusedCheckpoint) {
+          try await checkpoint.save(document: document, pruning: recovery.journal)
+        }
+        let rawMetadata = try Data(contentsOf: directory.appending(path: "sync.json"))
+        let rawState = try Data(contentsOf: directory.appending(path: LegacySyncRecovery.stateName))
+        let originalMetadata = try #require(files["sync.json"])
+        let originalState = try #require(files[LegacySyncRecovery.stateName])
+        let metadataUnchanged = rawMetadata == Data(originalMetadata.utf8)
+        let stateUnchanged = rawState == Data(originalState.utf8)
+        #expect(metadataUnchanged == (step != .metadataWritten))
+        #expect(stateUnchanged == (step == .prepared))
+        let reopened = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+        await #expect(throws: NativeSyncCheckpointStorage.Failure.pendingRecovery) {
+          try await reopened.read("sync.json")
+        }
+        if step == .stateWritten {
+          let path = directory.appending(path: "sync.json")
+          let other = Data("{}".utf8)
+          try other.write(to: path)
+          await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) { try await reopened.recover() }
+          let retained = try Data(contentsOf: path) == other
+          #expect(retained)
+          try Data(try #require(files["sync.json"]).utf8).write(to: path)
+        }
+        try await reopened.recover()
+        try await reopened.recover()
+        for name in ["sync.json", LegacySyncRecovery.stateName] {
+          files[name] = try String(contentsOf: directory.appending(path: name), encoding: .utf8)
+        }
+        let journalHeld = try LocalDocuments.JournalFiles(directory: directory).read(fixture.batchName) != nil
+        #expect(journalHeld)
+        try checkRestart(files, fixture: fixture)
+        #expect(await folder.writeCount == 1)
+        if step == .metadataWritten {
+          let text = try #require(files["sync.json"])
+          let resumed = try recover(["metadata": .string(BookmarkString.encode(text))], files: files, fixture: fixture)
+          let currentMetadata = try await reopened.read("sync.json")
+          let currentState = try await reopened.read(LegacySyncRecovery.stateName)
+          let unanchored = try #require(try NativeSyncCheckpoint(
+            recovery: resumed, keys: keys, metadata: currentMetadata, state: currentState,
+            storage: reopened, enabled: true))
+          await #expect(throws: NativeSyncCheckpoint.Failure.refusedPrune) {
+            try await unanchored.save(document: resumed.document, pruning: recovery.journal)
+          }
+          let retained = try await reopened.read(fixture.batchName) != .missing
+          #expect(retained)
+          let anchored = try NativeSyncCheckpointStorage(directory: directory, keys: keys, pruningIsAnchored: { true })
+          let anchoredMetadata = try await anchored.read("sync.json")
+          let anchoredState = try await anchored.read(LegacySyncRecovery.stateName)
+          for name in ["sync.json", LegacySyncRecovery.stateName] {
+            files[name] = try String(contentsOf: directory.appending(path: name), encoding: .utf8)
+          }
+          let checkpointText = try #require(files["sync.json"])
+          let refreshed = try recover(["metadata": .string(BookmarkString.encode(checkpointText))], files: files, fixture: fixture)
+          let next = try #require(try NativeSyncCheckpoint(
+            recovery: refreshed, keys: keys, metadata: anchoredMetadata, state: anchoredState,
+            storage: anchored, enabled: true))
+          try await next.save(document: refreshed.document, pruning: recovery.journal)
+          let pruned = try await anchored.read(fixture.batchName) == .missing
+          #expect(pruned)
+        }
+      }
+    }
+  }
+
   private func checkRestart(_ files: [String: String], fixture: JournalFixture) throws {
     let meta = try #require(files["sync.json"])
     let boot: JSONValue = ["metadata": .string(BookmarkString.encode(meta))]
@@ -379,6 +478,24 @@ import Testing
     let transaction = try nativeText(document["joinTransaction"])
     let actualNames = await disk.files.keys.sorted()
     #expect(actualNames == ["sync-pairing-\(transaction)-\(fixture.batchName)"])
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let metadata = JSONValue.object(document).bookmarkText()
+    try Data(metadata.utf8).write(to: directory.appending(path: "sync.json"))
+    let stateName = "sync-pairing-\(transaction)-\(LegacySyncRecovery.stateName)"
+    let state = try LocalDocuments.seal(JSONValue.object(["app": ScopeState().json]).bookmarkText(), .state, keys: keys)
+    try Data(state.base64EncodedString().utf8).write(to: directory.appending(path: stateName))
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+    let prior = try await storage.read(stateName)
+    let checkpoint = try #require(try NativeSyncCheckpoint(
+      recovery: recovery, keys: keys, metadata: .contents(metadata), state: prior, storage: storage, enabled: true))
+    try await checkpoint.save(document: recovery.document)
+    let pairedWritten = try await storage.read(stateName) != prior
+    let unpairedMissing = try await storage.read(LegacySyncRecovery.stateName) == .missing
+    #expect(pairedWritten)
+    #expect(unpairedMissing)
   }
 
   private func makeJournal(_ recovery: LegacySyncRecovery, _ disk: JournalDisk) throws -> NativeSyncJournal {

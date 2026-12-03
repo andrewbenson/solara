@@ -1,6 +1,51 @@
 import Foundation
 
 public enum LocalDocuments {
+  public struct CheckpointFiles: Sendable {
+    public enum Failure: Error { case refused }
+
+    private static let namePattern = try! NSRegularExpression(
+      pattern: #"\A(?:sync\.json|sync-checkpoint\.nns|(?:sync-pairing-[0-9a-f]{64}-)?sync-state\.nns)\z"#)
+    private let directory: URL
+
+    public init(directory: URL) throws {
+      let resolved = try PairingDurableStore.canonical(directory)
+      try PairingPOSIXDurableIO.validateLocalPlacement(resolved)
+      self.directory = resolved
+    }
+
+    public func withExclusiveAccess<T>(_ work: () throws -> T) throws -> T {
+      try PairingPOSIXDurableIO().withExclusiveDirectory(directory, work)
+    }
+
+    public func read(_ name: String) throws -> Data? {
+      try PairingPOSIXDurableIO().readDurablyIfPresent(url(name), limit: Int.max)
+    }
+
+    public func readEvidence(_ name: String) throws -> Data? {
+      let pattern = #"\A(?:sync-pairing-[0-9a-f]{64}-)?sync-(?:journal\.nns|journal-b-[0-9a-f-]+\.nns|state-d-[0-9A-Za-z-]+\.nns)\z"#
+      guard name.range(of: pattern, options: .regularExpression) != nil else { throw Failure.refused }
+      return try PairingPOSIXDurableIO().readDurablyIfPresent(directory.appendingPathComponent(name), limit: Int.max)
+    }
+
+    public func insert(_ data: Data, at name: String) throws {
+      try PairingPOSIXDurableIO().createExclusive(data, at: url(name))
+    }
+
+    public func replace(_ data: Data, at name: String) throws {
+      try PairingPOSIXDurableIO().replace(data, at: url(name))
+    }
+
+    public func remove(_ name: String) throws {
+      try PairingPOSIXDurableIO().removeDurably(url(name))
+    }
+
+    private func url(_ name: String) throws -> URL {
+      guard Self.namePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil else { throw Failure.refused }
+      return directory.appendingPathComponent(name, isDirectory: false)
+    }
+  }
+
   public struct JournalFiles: Sendable {
     public enum Failure: Error { case refused }
 
@@ -22,6 +67,10 @@ public enum LocalDocuments {
 
     public func insert(_ name: String, contents: String) throws {
       try PairingPOSIXDurableIO().createExclusive(Data(contents.utf8), at: url(name))
+    }
+
+    public func remove(_ name: String) throws {
+      try PairingPOSIXDurableIO().removeDurably(url(name))
     }
 
     private func url(_ name: String) throws -> URL {

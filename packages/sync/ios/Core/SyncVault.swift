@@ -1,7 +1,10 @@
+import Darwin
 import Foundation
 
 public final class SyncVault {
   public static let fileExtension = "nns"
+  private static let stagingPrefix = ".pending-"
+  private static let stagingLifetime: TimeInterval = 7 * 86_400
 
   public let folder: URL
   let keys: SyncKeys
@@ -51,19 +54,63 @@ public final class SyncVault {
     let temporary: URL
     let cleanup: URL
     if requireChain {
-      temporary = directory.appendingPathComponent(".pending-\(id)")
+      temporary = directory.appendingPathComponent(Self.stagingPrefix + id)
       cleanup = temporary
     } else {
       let staging = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: directory, create: true)
       temporary = staging.appendingPathComponent(id)
       cleanup = staging
     }
-    defer { try? fileManager.removeItem(at: cleanup) }
-    try sealed.write(to: temporary)
+    var ownsStaging = !requireChain
+    defer { if ownsStaging { try? fileManager.removeItem(at: cleanup) } }
+    if requireChain {
+      try sealed.write(to: temporary, options: .withoutOverwriting)
+      ownsStaging = true
+      try syncDurably(temporary, flags: O_RDWR | O_NOFOLLOW)
+    } else {
+      try sealed.write(to: temporary)
+    }
     try coordinate(writing: destination, options: .forReplacing) { url in
       try self.fileManager.moveItem(at: temporary, to: url)
+      if requireChain {
+        try self.syncDurably(url.deletingLastPathComponent(), flags: O_RDONLY | O_DIRECTORY)
+        try self.syncDurably(self.chainURL, flags: O_RDONLY | O_DIRECTORY)
+      }
     }
+    if requireChain { sweepStaging(in: directory, now: Date()) }
     return id
+  }
+
+  private func syncDurably(_ url: URL, flags: Int32) throws {
+    let descriptor = open(url.path, flags | O_CLOEXEC)
+    guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+    defer { close(descriptor) }
+    if fcntl(descriptor, F_FULLFSYNC) != 0 {
+      guard errno == ENOTSUP || errno == EINVAL || errno == ENOTTY else { throw CocoaError(.fileWriteUnknown) }
+      guard fsync(descriptor) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+  }
+
+  private func sweepStaging(in directory: URL, now: Date) {
+    guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return }
+    let cutoff = now.addingTimeInterval(-Self.stagingLifetime)
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    func expired(_ candidate: URL) -> Bool {
+      var url = candidate
+      url.removeAllCachedResourceValues()
+      guard let stat = try? url.resourceValues(forKeys: keys), stat.isRegularFile == true, stat.isSymbolicLink == false,
+        let modified = stat.contentModificationDate
+      else { return false }
+      return modified < cutoff
+    }
+    for name in names where name.hasPrefix(Self.stagingPrefix) {
+      guard Base32.isTag(String(name.dropFirst(Self.stagingPrefix.count))) else { continue }
+      let item = directory.appendingPathComponent(name)
+      guard expired(item) else { continue }
+      try? coordinate(writing: item, options: .forDeleting) { url in
+        if expired(url) { try self.fileManager.removeItem(at: url) }
+      }
+    }
   }
 
   public func remove(scope: String, ids: [String]) {

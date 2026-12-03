@@ -18,6 +18,7 @@ for (const dev of [false, true]) test(`quit handler counters and lazy persistenc
     __DEV__: dev, store: { getState: () => ({}) }, onAppEvent: (fn) => { listener = fn; },
     finishAnimatedCloses() {}, flushPersistence: () => { flushes++; }, resumePersistence: () => { resumes++; },
     flushBookmarkJournal: async () => true, cancelBookmarkQuit() {}, replyToTerminate() {},
+    pauseSyncForQuit: () => null, resumeSyncAfterQuit() {},
   });
   if (dev) assert.equal(api.devQuitHandlerCounts().willQuit, 0);
   else assert.equal(api.devQuitHandlerCounts(), null);

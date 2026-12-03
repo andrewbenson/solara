@@ -420,7 +420,10 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     let parent = try directory(url.deletingLastPathComponent(), create: false)
     defer { close(parent) }
     let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-    if fd == -1, errno == ENOENT, allowMissing { return nil }
+    if fd == -1, errno == ENOENT, allowMissing {
+      if durable { guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage } }
+      return nil
+    }
     _ = try checked(fd)
     defer { close(fd) }
     var info = stat()
@@ -482,5 +485,19 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     defer { unlinkat(parent, temp, 0) }
     try write(bytes, name: temp, parent: parent)
     guard renameat(parent, temp, parent, url.lastPathComponent) == 0, barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
+  func removeDurably(_ url: URL) throws {
+    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    defer { close(parent) }
+    guard unlinkat(parent, url.lastPathComponent, 0) == 0 || errno == ENOENT else { throw PairingDurableStore.Failure.storage }
+    guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
+  func withExclusiveDirectory<T>(_ url: URL, _ work: () throws -> T) throws -> T {
+    let fd = try directory(url, create: false)
+    defer { close(fd) }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PairingDurableStore.Failure.storage }
+    return try work()
   }
 }

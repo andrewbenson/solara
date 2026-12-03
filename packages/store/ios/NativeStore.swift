@@ -303,6 +303,13 @@ public final class NativeStore: Sendable {
     }
   }
 
+  public func syncAnchorFence() -> (@Sendable () -> Bool)? {
+    guard Self.ownsWorkspace, let writer, let anchor = writer.syncAnchor,
+      writer.flush(timeout: 0.5) == .saved, writer.hasDurableSyncAnchor(anchor)
+    else { return nil }
+    return { Self.ownsWorkspace && writer.hasDurableSyncAnchor(anchor) }
+  }
+
   public func flush(timeout: TimeInterval) -> FlushResult { FlushResult.flushing(writer, timeout: timeout) }
 
   public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5) -> FlushResult {

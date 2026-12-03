@@ -47,7 +47,7 @@ extension BookmarkWire {
   }
 }
 
-struct NativeWireKeys {
+public struct NativeWireKeys {
   private var originals = JSMap<String>()
   private var collisions = Set<JSKey>()
 
@@ -63,7 +63,7 @@ struct NativeWireKeys {
     }
   }
 
-  static func decode(_ wire: String) -> String? {
+  public static func decode(_ wire: String) -> String? {
     let native = BookmarkString.display(wire)
     return BookmarkString.encode(native).jsEquals(wire) ? native : nil
   }

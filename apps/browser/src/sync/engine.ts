@@ -279,7 +279,10 @@ let forceRequests = 0;
 const passwordAdapters = new Map<string, Adapter>();
 const extensionAdapters = new Map<string, ExtensionsAdapter>();
 
+let recoveringNativeCheckpoint = false;
+
 function load() {
+  if (recoveringNativeCheckpoint) return;
   try {
     const json = readDocument(DOC);
     if (json) {
@@ -471,20 +474,26 @@ async function loadState(loading: number): Promise<boolean> {
   return true;
 }
 
-const persistJournal = (scope: string) => async (batches: LogFile[]) => {
+const persistJournal = (scope: string, checkActive?: () => void) => async (batches: LogFile[]) => {
   const list = (journal[scope] ??= []);
   for (const file of batches) {
     if (list.some((f) => f.device === file.device && f.seq === file.seq)) continue;
     list.push(file);
     try {
       const sealed = await sealLocal(JSON.stringify({ journal: { [scope]: [file] } }), "journal", batchPart(scope, file.seq));
-      if (await saveDocument(batchName(scope, file.seq), sealed) === false) return;
+      checkActive?.();
+      if (checkActive && !sealed) throw new Error("Sync journal wasn't sealed.");
+      if (await saveDocument(batchName(scope, file.seq), sealed) === false) {
+        if (checkActive) throw new Error("Sync journal wasn't saved.");
+        return;
+      }
     } catch (error) {
       const current = journal[scope];
       const at = current?.findIndex((f) => f.device === file.device && f.seq === file.seq) ?? -1;
       if (at >= 0) current!.splice(at, 1);
       throw error;
     }
+    checkActive?.();
   }
 };
 
@@ -550,6 +559,65 @@ const compactionDue = () =>
   deltasWritten.files >= COMPACT_FILES ||
   Date.now() - compactedAt >= COMPACT_MS;
 
+let nativeCheckpointFailed = false;
+let checkpointQueued = false;
+
+function scopedBatchExists(scope: string, batch: LogFile) {
+  return typeof readDocument(batchName(scope, batch.seq)) === "string";
+}
+
+function saveNativeCheckpoint(): boolean {
+  if (nativeOwner !== "native" || !SyncNative?.checkpointNativeSync || !doc.enabled || !loaded ||
+      !written || !recordsKnown || journalRefused || rebuildingAny() || pairingPending() || stopping) return false;
+  if (sealing) { checkpointQueued = true; return true; }
+  const current = doc;
+  const device = current.deviceId;
+  if (!device) return false;
+  const era = stateEra;
+  const candidate = doc.v === 2 ? withPairingPreferences(doc) : doc;
+  const snapshot = writtenOf(candidate.scopes);
+  const diff = deltaOf(candidate.scopes, written);
+  if (!diff.whole && !diff.delta && !compactNext && !nativeCheckpointFailed) return false;
+  const text = JSON.stringify(candidate);
+  const pruning = JSON.stringify(Object.fromEntries(Object.entries(journal).filter(([scope]) => !revivalBatches.has(scope))));
+  nativeCheckpointFailed = false;
+  sealing = (async () => {
+    try {
+      await pairingWrites;
+      const receipt = await SyncNative!.checkpointNativeSync!(text, pruning);
+      if (!receipt) throw new Error("Sync checkpoint refused.");
+      if (era === stateEra) {
+        highestGeneration = Math.max(highestGeneration, receipt.n);
+        if (doc.deviceId === device) {
+          stateGeneration = { device, n: receipt.n, epoch: receipt.epoch, g: 0 };
+        }
+      }
+      if (doc !== current) return;
+      written = snapshot;
+      stateCleared = false;
+      compactNext = false;
+      compactedAt = Date.now();
+      deltasWritten = { bytes: 0, files: 0 };
+      const stored = readDocument(DOC);
+      if (stored) savedJson = stored;
+      for (const [scope, batches] of Object.entries(journal)) {
+        const left = batches.filter((batch) => legacyJournal.has(batch) || scopedBatchExists(scope, batch));
+        if (left.length) journal[scope] = left;
+        else delete journal[scope];
+      }
+    } catch {
+      nativeCheckpointFailed = true;
+      publishStalled("Solara couldn't save the sync checkpoint.");
+    } finally {
+      sealing = null;
+      const queued = checkpointQueued;
+      checkpointQueued = false;
+      if (queued && !nativeCheckpointFailed) save();
+    }
+  })();
+  return true;
+}
+
 function save() {
   if (!metadataLoaded) load();
   void pushBookmarkSyncLinks();
@@ -561,6 +629,7 @@ function save() {
     return;
   }
   if (doc.v === 2 && !pairingAdmitted) return;
+  if (saveNativeCheckpoint() || nativeCheckpointFailed) return;
   const { scopes, ...meta } = doc;
   const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
   if (json !== savedJson) {
@@ -820,29 +889,170 @@ function watchProfileLoads() {
   });
 }
 
+let nativeOwner: "legacy" | "claiming" | "native" | "refused" = "legacy";
+let nativeClaim: Promise<void> | null = null;
+let handoverDelay: number | undefined;
+let nativeSyncPauses = 0;
+let nativeQuitPaused = false;
+let nativeCycleEpoch = 0;
+let stoppingWithNative: Promise<void> | null = null;
+let legacyCycles = 0;
+
+const nativeCycleEligible = () => !newerFormat && !syncHeld() && nativeOwnsWorkspace() && doc.enabled &&
+  !!doc.folder && !!doc.deviceId && loaded && !locked && !stopping && !pairingRecovery && nativeSyncPauses === 0;
+
+function nativeHandoverRefused() {
+  nativeOwner = "refused";
+  publishUi({ status: "unavailable", error: "Solara couldn't transfer ownership of sync." });
+}
+
+async function drainSyncWrites() {
+  while (sealing) await sealing;
+  await pairingWrites;
+}
+
+function claimNativeSync(native: NonNullable<typeof SyncNative>) {
+  if (native.nativeSyncEnabled?.() !== true) return;
+  nativeOwner = "claiming";
+  clearTimeout(timer);
+  timer = undefined;
+  if (!native.addListener || !native.claimNativeSync || !native.scheduleNativeSync || !native.runNativeSync ||
+      !native.acceptNativeSyncCycle || !native.finishNativeSyncCycle || !native.pauseNativeSync || !native.resumeNativeSync ||
+      !native.checkpointNativeSync || !native.readNativeSyncFiles || !native.writeNativeSyncFile) {
+    nativeHandoverRefused();
+    return;
+  }
+  let activeTicket: string | undefined;
+  native.addListener("nativeSyncStalled", (request) => {
+    if (request?.ticket && request.ticket === activeTicket) nativeCycleEpoch++;
+    if (!nativeQuitPaused) publishStalled("The native sync cycle ended before it completed.");
+  });
+  native.addListener("nativeSyncCycle", ({ ticket, forcePasswords: force }) => {
+    void (async () => {
+      let outcome = "interrupted";
+      const busyBefore = nativeBusyWrites();
+      const epoch = nativeCycleEpoch;
+      const interrupted = () => epoch !== nativeCycleEpoch;
+      try {
+        if (!nativeCycleEligible()) { outcome = "idle"; return; }
+        if (!await native.acceptNativeSyncCycle!(ticket)) { outcome = "idle"; return; }
+        activeTicket = ticket;
+        await drainSyncWrites();
+        if (interrupted() || nativeOwner !== "native" || !nativeCycleEligible() || running) return;
+        if (nativeCheckpointFailed) {
+          const recovered = await native.recoverNativeCheckpoint?.();
+          if (interrupted() || (recovered === false && native.nativeCheckpointPending?.())) return;
+          save();
+          await drainSyncWrites();
+          if (nativeCheckpointFailed) { outcome = "retry"; return; }
+          if (interrupted() || !nativeCycleEligible()) { outcome = "idle"; return; }
+        }
+        if (force) {
+          forcePasswords = true;
+          forceRequests++;
+        }
+        outcome = (await runCycle({ nativeTicket: ticket, interrupted })) ?? "retry";
+        if (interrupted()) { outcome = "interrupted"; return; }
+        await drainSyncWrites();
+        if (interrupted()) outcome = "interrupted";
+        else if (nativeCheckpointFailed) outcome = "retry";
+      } catch {
+        outcome = "interrupted";
+      } finally {
+        if (activeTicket === ticket) activeTicket = undefined;
+        await native.finishNativeSyncCycle!(ticket, outcome, Math.max(0, nativeBusyWrites() - busyBefore));
+      }
+    })().catch(() => publishStalled("The native sync cycle could not acknowledge completion."));
+  });
+  return (async () => {
+    await cycleFinished;
+    await drainSyncWrites();
+    const drained = nativeOwner === "claiming" && timer === undefined && !running;
+    if (!drained || !await native.claimNativeSync!(drained)) return nativeHandoverRefused();
+    nativeOwner = "native";
+    const delay = handoverDelay;
+    handoverDelay = undefined;
+    if (delay !== undefined) scheduleSync(delay);
+  })().catch(nativeHandoverRefused);
+}
+
+export function pauseSyncForQuit(): Promise<boolean> | null {
+  if (nativeOwner === "legacy") return null;
+  nativeQuitPaused = true;
+  nativeCycleEpoch++;
+  return drainNativeSyncForQuit();
+}
+
+async function drainNativeSyncForQuit() {
+  nativeSyncPauses++;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        await nativeClaim;
+        if (!nativeQuitPaused) return false;
+        await SyncNative?.pauseNativeSync?.(true);
+        await stoppingWithNative;
+        await drainSyncWrites();
+        return !nativeCheckpointFailed;
+      })(),
+      new Promise<false>((resolve) => { deadline = setTimeout(() => resolve(false), 4000); }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+export function resumeSyncAfterQuit() {
+  if (!nativeQuitPaused) return;
+  nativeQuitPaused = false;
+  releaseNativePause();
+}
+
+function releaseNativePause() {
+  nativeSyncPauses--;
+  if (!nativeSyncPauses) void nativeClaim?.then(() => SyncNative?.resumeNativeSync?.()).catch(() => publishStalled("Sync could not resume."));
+}
+
 function scheduleSync(delay = AFTER_EDIT_MS) {
   if (newerFormat || !doc.enabled || pairingRecovery) return;
+  if (nativeOwner !== "legacy") {
+    if (nativeOwner === "claiming") handoverDelay = delay;
+    if (nativeOwner === "native" && !nativeSyncPauses) {
+      void SyncNative?.scheduleNativeSync?.(delay).catch(() => publishStalled("Sync could not be scheduled."));
+    }
+    return;
+  }
   clearTimeout(timer);
-  timer = setTimeout(() => void runCycle(), delay);
+  timer = setTimeout(() => { timer = undefined; void runCycle(); }, delay);
 }
 
 export async function syncNow() {
+  if (nativeOwner !== "legacy") {
+    await nativeClaim;
+    if (nativeOwner === "native" && nativeCycleEligible()) await SyncNative?.runNativeSync?.();
+    return;
+  }
   forcePasswords = true;
   forceRequests++;
   await runCycle();
 }
 
-async function runCycle({ retiring = false } = {}) {
+async function runCycle({ retiring = false, nativeTicket, interrupted }: { retiring?: boolean; nativeTicket?: string; interrupted?: () => boolean } = {}): Promise<"ok" | "idle" | "retry" | void> {
+  if (nativeOwner !== "legacy" && !nativeTicket && !(retiring && stopping && nativeSyncPauses)) return "idle";
   const native = SyncNative;
   if (pairingCompleting) { again = true; return; }
-  if (doc.v === 2 && (!pairingAdmitted || !bootstrapValid(doc))) return;
-  if (pairingPending()) return await runBootstrapCycle();
-  if (!native || newerFormat || syncHeld() || !doc.enabled || !doc.folder || !doc.deviceId || locked || !loaded || (stopping && !retiring)) return;
+  if (doc.v === 2 && (!pairingAdmitted || !bootstrapValid(doc))) return "idle";
+  if (pairingPending()) return await runBootstrapCycle(interrupted);
+  if (!native || newerFormat || syncHeld() || !doc.enabled || !doc.folder || !doc.deviceId || locked || !loaded || (stopping && !retiring)) return "idle";
   if (running) {
     again = true;
     return;
   }
   running = true;
+  if (nativeOwner === "legacy") legacyCycles++;
   cycleFinished = new Promise((resolve) => { finishCycle = resolve; });
   const busyBefore = nativeBusyWrites();
   extractedThisCycle.clear();
@@ -852,21 +1062,42 @@ async function runCycle({ retiring = false } = {}) {
   const cycleGeneration = generation;
   let clock: Clock | null = null;
   clearTimeout(timer);
-  const slow = setTimeout(() => useSync.getState().status === "updated" && publishUi({ status: "updating" }), 1000);
+  const slow = setTimeout(() => !interrupted?.() && useSync.getState().status === "updated" && publishUi({ status: "updating" }), 1000);
+  const allowed = () => {
+    if (nativeTicket && (interrupted?.() || syncHeld() || !nativeOwnsWorkspace() || doc !== cycleDoc || generation !== cycleGeneration)) {
+      throw new Error("Sync no longer has access to the store.");
+    }
+    if (doc.v === 2 && (cycleGeneration !== generation || !doc.enabled || pairingPending() || !pairingAdmitted)) throw new Error(PAIRING_RECOVERY);
+  };
+  const checkActive = nativeTicket ? allowed : undefined;
   try {
     await watchExtensions();
+    checkActive?.();
     const status = await native.chainStatus(doc.folder);
+    checkActive?.();
     if (doc.v === 2 && (cycleGeneration !== generation || doc !== cycleDoc || !doc.enabled)) return;
     if (status === "unavailable") return publishUi({ status: "offline", error: null });
     if (status === "missing") return await resetFromElsewhere();
-    const rawTransport = folderTransport(native, doc.folder);
-    const allowed = () => { if (doc.v === 2 && (cycleGeneration !== generation || !doc.enabled || pairingPending() || !pairingAdmitted)) throw new Error(PAIRING_RECOVERY); };
-    const transport: Transport = doc.v === 2 ? {
+    const folder = doc.folder;
+    const legacyTransport = folderTransport(native, folder);
+    const rawTransport = nativeTicket && native.readNativeSyncFiles && native.writeNativeSyncFile ? {
+      read: (scope: string, known: string[]) => native.readNativeSyncFiles!(nativeTicket, JSON.stringify([folder, scope, known])),
+      write: (scope: string, payload: string) => native.writeNativeSyncFile!(nativeTicket, JSON.stringify([folder, scope, payload])),
+      remove: legacyTransport.remove,
+    } : legacyTransport;
+    const transport: Transport = doc.v === 2 || nativeTicket ? {
       read: async (scope, known) => { allowed(); const listing = await rawTransport.read(scope, known); allowed(); return listing; },
-      write: async (scope, payload) => { allowed(); return await rawTransport.write(scope, payload); },
-      remove: async (scope, ids) => { allowed(); await rawTransport.remove(scope, ids); },
+      write: async (scope, payload) => {
+        allowed();
+        const receipt = await rawTransport.write(scope, payload);
+        checkActive?.();
+        return receipt;
+      },
+      remove: async (scope, ids) => { allowed(); await rawTransport.remove(scope, ids); checkActive?.(); },
     } : rawTransport;
+    allowed();
     if (sealingPasswords() && recordsKnown && !journalRefused) await migrateLedger((text) => native.migrateLedger!(text, ledgerScopes(), JSON.stringify(doc.scopes)));
+    checkActive?.();
     clock = new Clock(doc.deviceId, doc.clock);
     const device = doc.deviceId;
     const app = (doc.scopes[APP_SCOPE] ??= doc.joining ? { ...emptyScope(), awaitRemote: true } : { ...emptyScope(), joined: true });
@@ -888,11 +1119,12 @@ async function runCycle({ retiring = false } = {}) {
       scope: APP_SCOPE,
       state: app,
       transport: appTransport,
-      adapters: appGuard.adapters,
+      adapters: fencedAdapters(appGuard.adapters, checkActive),
       clock,
       device,
-      options: { persist: persistJournal(APP_SCOPE), writtenKeysOnly: syncRedesign.on, ...seenHooks(APP_SCOPE, app) },
+      options: { persist: persistJournal(APP_SCOPE, checkActive), writtenKeysOnly: syncRedesign.on, ...seenHooks(APP_SCOPE, app) },
     });
+    checkActive?.();
     appReadsAtCycleStart = null;
     appGuard.settle();
     if (app.joined) linkProfiles(app);
@@ -910,6 +1142,7 @@ async function runCycle({ retiring = false } = {}) {
       const scope = `p:${link.syncId}`;
       const state = (doc.scopes[scope] ??= freshScope(scope));
       if (!await pushBookmarkSyncLinks()) throw new Error("Native bookmark sync link checkpoint refused");
+      checkActive?.();
       if (doc !== cycleDoc || cycleGeneration !== generation || doc.profiles[profileId] !== link) {
         again = true;
         return;
@@ -919,14 +1152,16 @@ async function runCycle({ retiring = false } = {}) {
         scope,
         state,
         transport: scopeGuard.transport,
-        adapters: scopeGuard.adapters,
+        adapters: fencedAdapters(scopeGuard.adapters, checkActive),
         clock,
         device,
-        options: { expired: historyExpired, persist: persistJournal(scope), writtenKeysOnly: syncRedesign.on || nativeOwnsWorkspace(), ...seenHooks(scope, state) },
+        options: { expired: historyExpired, persist: persistJournal(scope, checkActive), writtenKeysOnly: syncRedesign.on || nativeOwnsWorkspace(), ...seenHooks(scope, state) },
       });
+      checkActive?.();
       scopeGuard.settle();
       pending += state.pending;
       if (!retire && doc.types.extensions && !s.profiles[profileId]?.dataId && extensionSyncAvailable()) await extensionsOf(profileId).reconcile(visible(state, "ext:"), Date.now());
+      checkActive?.();
       if (retire) {
         delete link.retire;
         if (!exists) {
@@ -945,11 +1180,17 @@ async function runCycle({ retiring = false } = {}) {
     if (forceRequests === forcedBy) forcePasswords = false;
     recordsKnown = true;
     publishUi({ status: "updated", error: null, pending });
+    return "ok";
   } catch (error) {
+    if (interrupted?.()) return;
     const fault = sealedPasswordFault(error);
     if (doc.v === 2 && cycleGeneration !== generation) return;
-    console.warn("[sync] cycle failed", fault ?? error);
-    publishUi({ status: "stalled", error: fault ?? errorText(error) });
+    if (nativeTicket) {
+      publishUi({ status: "stalled", error: fault ?? "Sync couldn't finish this cycle." });
+    } else {
+      console.warn("[sync] cycle failed", fault ?? error);
+      publishUi({ status: "stalled", error: fault ?? errorText(error) });
+    }
   } finally {
     clearTimeout(slow);
     running = false;
@@ -957,17 +1198,33 @@ async function runCycle({ retiring = false } = {}) {
     finishCycle = null;
     cycleForcesPasswords = false;
     if (clock && doc === cycleDoc) doc.clock = clock.last;
-    if (doc.v !== 2 || cycleGeneration === generation) save();
+    if (!interrupted?.() && (doc.v !== 2 || cycleGeneration === generation)) save();
     if (doc.enabled && (doc.v !== 2 || cycleGeneration === generation)) {
       if (again) {
         again = false;
         scheduleSync(0);
-      } else {
+      } else if (!nativeTicket) {
         busyBackoff = nativeBusyWrites() === busyBefore ? 0 : Math.min(busyBackoff ? busyBackoff * 2 : AFTER_BUSY_MS, CYCLE_MS);
         scheduleSync(busyBackoff || CYCLE_MS);
       }
     }
   }
+}
+
+function fencedAdapters(adapters: Adapter[], checkActive?: () => void): Adapter[] {
+  if (!checkActive) return adapters;
+  const fenced = <Args extends unknown[], Result>(work: (...args: Args) => Result) =>
+    async (...args: Args): Promise<Awaited<Result>> => {
+      checkActive();
+      const result = await work(...args);
+      checkActive();
+      return result;
+    };
+  return adapters.map((adapter) => ({
+    ...adapter,
+    extract: fenced(adapter.extract.bind(adapter)),
+    apply: fenced(adapter.apply.bind(adapter)),
+  }));
 }
 
 function guard(scope: string, state: Guarded, device: string, adapters: Adapter[], transport: Transport, retiring: boolean) {
@@ -1860,18 +2117,19 @@ function bindingPlanValid(replica: BootstrapReplica, plan: BindingPlan, historic
   return plan.operations.every((op) => op.transaction === replica.transaction && op.generation === replica.generation && typeof op.operationId === "string" && op.operationId.startsWith(`${replica.transaction}:${replica.generation}:${op.key}:`) && ["applied", "local-choice", "opt-out"].includes(op.disposition) && (historical || canonical(op.desired) === canonical(expected!.operations.find((current) => current.key === op.key)!.desired)));
 }
 
-async function runBootstrapCycle() {
+async function runBootstrapCycle(interrupted?: () => boolean) {
   if (newerFormat || syncHeld() || !doc.enabled || !doc.installation || !pairingNative || !pairingReplica || pairingRecovery || stopping || running || !loaded) return;
   running = true;
   const expected = generation;
+  const bootstrapActive = () => expected === generation && !interrupted?.();
   const installed = doc.installation;
   const host = pairingNative;
   try {
     const actual = await deadline(host.readInstallation(installed));
-    if (expected !== generation || !installationValid(actual) || actual.phase !== "key-saved" || !sameInstallation(actual, installed)) throw new Error(PAIRING_RECOVERY);
+    if (!bootstrapActive() || !installationValid(actual) || actual.phase !== "key-saved" || !sameInstallation(actual, installed)) throw new Error(PAIRING_RECOVERY);
     if (doc.bootstrap?.phase === "ready" || doc.bootstrap?.phase === "onboarding-completed") {
       await deadline(host.acknowledgePairingReady(installed.transaction, installed.generation));
-      if (expected !== generation) return;
+      if (!bootstrapActive()) return;
       pairingReadyAcknowledged = true;
       doc.scopes = { [APP_SCOPE]: copyJson(pairingReplica.app) };
       recordsKnown = true;
@@ -1896,7 +2154,7 @@ async function runBootstrapCycle() {
       if (reading.settled && bootstrapRead === reading) bootstrapRead = null;
       throw error;
     }
-    if (expected !== generation) return;
+    if (!bootstrapActive()) return;
     const { replica, clock } = reading;
     if (bootstrapRead === reading) bootstrapRead = null;
     doc.clock = clock.last;
@@ -1905,23 +2163,24 @@ async function runBootstrapCycle() {
       (replica.superseded ??= []).push(replica.plan);
       delete replica.plan;
       await checkpointPairing("awaiting-profile", replica, expected);
+      if (!bootstrapActive()) return;
     }
     if (!replica.plan) {
       const plan = bootstrapPlan(replica);
       if (!plan) {
         if (!doc.bootstrap?.checkpoint || canonical(replica.app) !== canonical(pairingReplica.app)) await checkpointPairing("awaiting-profile", replica, expected);
-        publishUi(bootstrapDiagnostic);
+        if (bootstrapActive()) publishUi(bootstrapDiagnostic);
         return;
       }
       replica.plan = plan;
       await checkpointPairing("binding-persisted", replica, expected);
     }
     const plan = replica.plan;
-    if (!plan || expected !== generation) return;
+    if (!plan || !bootstrapActive()) return;
     if (doc.bootstrap?.phase === "binding-persisted") await checkpointPairing("applying", replica, expected, plan.links);
     const adapters = appAdapters(false).filter((adapter) => adapter.prefix !== "dev:");
     for (const operation of plan.operations) {
-      if (expected !== generation) return;
+      if (!bootstrapActive()) return;
       const current = localBootstrapValue(operation.key, operation.desired, plan.links);
       const prior = plan.outcomes[operation.key];
       const journalChoice = editJournal()?.entry(APP_SCOPE, operation.key);
@@ -1940,10 +2199,11 @@ async function runBootstrapCycle() {
         operation.operationId = `${installed.transaction}:${installed.generation}:${operation.key}:intent-${replica.revision + 1}`;
         delete plan.outcomes[operation.key];
         await checkpointPairing("applying", replica, expected, plan.links);
+        if (!bootstrapActive()) return;
       }
       if (prior && receiptMatches(operation, prior) && canonical(current) === canonical(operation.localValue)) continue;
       const durable = await deadline(host.reconcileApplied(operation));
-      if (expected !== generation) return;
+      if (!bootstrapActive()) return;
       if (receiptMatches(operation, durable) && canonical(current) === canonical(operation.localValue)) {
         plan.outcomes[operation.key] = durable;
         await checkpointPairing("applying", replica, expected, plan.links);
@@ -1953,13 +2213,13 @@ async function runBootstrapCycle() {
         const adapter = adapters.find((a) => operation.key.startsWith(a.prefix));
         if (!adapter) throw new Error(PAIRING_RECOVERY);
         const result = await deadline(Promise.resolve(adapter.apply(visible(replica.app, adapter.prefix), new Set([operation.key]), (key) => replica.app.base[key] ? JSON.parse(replica.app.base[key]!) as unknown : undefined, { known: (key) => key in replica.app.records, stamp: (key) => replica.app.records[key]?.h, now: Date.now(), horizon: 90 * 86_400_000, joined: false })));
-        if (expected !== generation) return;
+        if (!bootstrapActive()) return;
         if (result === false || (result instanceof Set && !result.has(operation.key))) throw new Error("A required synced setting could not be applied.");
       }
       const local = localBootstrapValue(operation.key, operation.desired, plan.links);
       if (canonical(local) !== canonical(operation.localValue)) throw new Error("A required synced setting has not been applied yet.");
       const receipt = await deadline(host.checkpointApplied({ ...operation, localValue: local }));
-      if (expected !== generation) return;
+      if (!bootstrapActive()) return;
       if (!receiptMatches(operation, receipt)) throw new Error(PAIRING_RECOVERY);
       if (canonical(localBootstrapValue(operation.key, operation.desired, plan.links)) !== canonical(operation.localValue)) throw new Error("A local choice changed while its sync application was being saved. Sync will reconcile it before continuing.");
       plan.outcomes[operation.key] = receipt;
@@ -1967,22 +2227,23 @@ async function runBootstrapCycle() {
       replica.app.unapplied = replica.app.unapplied.filter((key) => key !== operation.key);
       await checkpointPairing("applying", replica, expected, plan.links);
     }
-    if (expected !== generation || !plan.operations.every((op) => receiptMatches(op, plan.outcomes[op.key] ?? null))) return;
+    if (!bootstrapActive() || !plan.operations.every((op) => receiptMatches(op, plan.outcomes[op.key] ?? null))) return;
     replica.app.joined = true;
     delete replica.app.awaitRemote;
     await checkpointPairing("ready", replica, expected, plan.links);
+    if (!bootstrapActive()) return;
     await deadline(host.acknowledgePairingReady(installed.transaction, installed.generation));
-    if (expected !== generation) return;
+    if (!bootstrapActive()) return;
     pairingReadyAcknowledged = true;
     doc.scopes = { [APP_SCOPE]: copyJson(replica.app) };
     doc.clock = clock.last;
     recordsKnown = true;
     publishUi({ status: "starting", error: null });
   } catch (error) {
-    if (expected === generation) publishStalled(error);
+    if (bootstrapActive()) publishStalled(error);
   } finally {
     running = false;
-    if (expected === generation && doc.enabled && !persistenceRefused()) scheduleSync(CYCLE_MS);
+    if (bootstrapActive() && doc.enabled && !persistenceRefused()) scheduleSync(CYCLE_MS);
   }
 }
 
@@ -2020,6 +2281,7 @@ export async function completePairingOnboarding(transaction: string): Promise<bo
   const expected = generation;
   try {
     await cycleFinished;
+    if (nativeOwner === "native") await drainSyncWrites();
     if (expected !== generation || !doc.enabled || doc.joinTransaction !== transaction || !pairingReplica) return false;
     await checkpointPairing("onboarding-completed", copyJson(pairingReplica), expected);
     return true;
@@ -2136,6 +2398,36 @@ function showLocked(error?: unknown) {
 }
 
 export async function stopSync({ deleteData = false } = {}) {
+  if (nativeOwner === "legacy") return await stopSyncInstallation(deleteData);
+  if (stoppingWithNative) return await stoppingWithNative;
+  if (nativeQuitPaused) {
+    publishStalled("Sync is paused while Solara is quitting. Try again if you cancel quit.");
+    return;
+  }
+  stoppingWithNative = stopNativeSyncInstallation(deleteData);
+  try { await stoppingWithNative; }
+  finally { stoppingWithNative = null; }
+}
+
+async function stopNativeSyncInstallation(deleteData: boolean) {
+  nativeSyncPauses++;
+  try {
+    await nativeClaim;
+    await SyncNative?.pauseNativeSync?.(false);
+    await drainSyncWrites();
+    if (nativeCheckpointFailed) {
+      save();
+      await drainSyncWrites();
+      if (nativeCheckpointFailed) return;
+    }
+    await stopSyncInstallation(deleteData);
+    await drainSyncWrites();
+  } finally {
+    releaseNativePause();
+  }
+}
+
+async function stopSyncInstallation(deleteData: boolean) {
   if (persistenceRefused()) return publishUi({ status: "unavailable", error: SESSION_UNREADABLE });
   SyncNative?.invalidatePairing?.("stop");
   if (!metadataLoaded) load();
@@ -2416,16 +2708,59 @@ export function startSync(host?: PairingNative) {
   started = true;
   const held = syncHeld();
   if (held) return publishUi({ status: "unavailable", error: held });
+  if (SyncNative.nativeSyncEnabled?.()) {
+    const preparation = SyncNative.prepareNativeSync?.();
+    if (!preparation) return nativeHandoverRefused();
+    nativeOwner = "claiming";
+    nativeClaim = preparation.then((ready) => {
+      if (ready) return startPreparedSync(host);
+      else nativeHandoverRefused();
+    }).catch(nativeHandoverRefused);
+    return;
+  }
+  startPreparedSync(host);
+}
+
+function startPreparedSync(host?: PairingNative) {
+  if (!SyncNative) return;
+  if (SyncNative.nativeCheckpointPending?.()) {
+    recoveringNativeCheckpoint = true;
+    newerFormat = true;
+    const recovery = SyncNative.recoverNativeCheckpoint?.();
+    if (!recovery) return refuseSyncRecovery();
+    return recovery.then((recovered) => {
+      recoveringNativeCheckpoint = false;
+      if (recovered) return startAdmittedSync(host);
+      else refuseSyncRecovery();
+    }).catch(refuseSyncRecovery);
+  }
+  return startAdmittedSync(host);
+}
+
+function refuseSyncRecovery() {
+  recoveringNativeCheckpoint = false;
+  newerFormat = true;
+  metadataLoaded = true;
+  publishUi({ status: "unavailable", error: "Solara couldn't recover the saved sync checkpoint." });
+}
+
+function startAdmittedSync(host?: PairingNative) {
+  if (!SyncNative) return;
+  if (SyncNative.nativeSyncEnabled?.() && SyncNative.nativeSyncMetadataAdmitted?.() === false) return refuseSyncRecovery();
   load();
   if (newerFormat) return publishUi({ status: "unavailable", error: NEWER_FORMAT });
+  const claim = claimNativeSync(SyncNative);
   pairingNative = host ?? pairingNative;
   watchBrowserChanges();
   watchProfileLoads();
   if (doc.v === 2 || host) {
     const recovery = recoverPairing(host ?? null);
     const recovering = generation;
-    pairingRecovery = recovery.catch((error) => { if (recovering === generation) publishUi({ status: "unavailable", error: errorText(error) }); }).finally(() => { pairingRecovery = null; });
-    if (doc.v === 2) return;
+    pairingRecovery = recovery.catch((error) => { if (recovering === generation) publishUi({ status: "unavailable", error: errorText(error) }); }).finally(() => {
+      pairingRecovery = null;
+      if (nativeOwner !== "legacy" && doc.v === 2 && pairingAdmitted && doc.enabled) scheduleSync(500);
+    });
+    if (doc.v === 2) return claim;
   }
   if (sealingPasswords()) SyncNative.useSealedPasswords!();
   editJournal();
@@ -2460,6 +2795,8 @@ export function startSync(host?: PairingNative) {
       doc: () => doc,
       native: SyncNative,
       sealing: sealingPasswords,
+      ownership: () => ({ owner: nativeOwner, legacyCycles, timerArmed: timer !== undefined }),
     };
   }
+  return claim;
 }

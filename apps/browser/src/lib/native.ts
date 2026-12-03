@@ -34,6 +34,7 @@ import { setFocusSenders } from "./focusClaims";
 import { cancelAbandonedFocusMoves } from "./focusHandoff";
 import { flushPersistence, resumePersistence } from "./persist";
 import { switchOn } from "./killSwitches";
+import { pauseSyncForQuit, resumeSyncAfterQuit } from "../sync/engine";
 import { startWindowCloseGuard } from "./windowClose";
 
 let quitting = false;
@@ -84,15 +85,22 @@ export function startNativeSync() {
       quitting = true;
       const attempt = ++quitAttempt;
       finishAnimatedCloses();
-      flushPersistence({ final: true });
+      const syncDrain = pauseSyncForQuit();
+      if (!syncDrain) flushPersistence({ final: true });
       void (async () => {
-        let durable = false;
-        try { durable = await flushBookmarkJournal(); } catch {}
+        let durable = true;
+        if (syncDrain) {
+          durable = await syncDrain;
+          if (attempt !== quitAttempt || !quitting) return;
+          if (durable) flushPersistence({ final: true });
+        }
+        try { durable = await flushBookmarkJournal() && durable; } catch { durable = false; }
         if (attempt !== quitAttempt || !quitting) return;
         if (!durable) {
           quitting = false;
           cancelBookmarkQuit();
           resumePersistence();
+          resumeSyncAfterQuit();
         }
         await replyToTerminate(durable);
       })();
@@ -103,6 +111,7 @@ export function startNativeSync() {
       quitting = false;
       cancelBookmarkQuit();
       resumePersistence();
+      resumeSyncAfterQuit();
     }
   });
 

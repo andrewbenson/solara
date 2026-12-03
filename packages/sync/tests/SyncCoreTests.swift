@@ -105,4 +105,32 @@ final class SyncVaultTests: XCTestCase {
     XCTAssertFalse(vault.chainExists())
     XCTAssertEqual(other.read(scope: "app", skipping: []).files.count, 1)
   }
+
+  func testStrictWriteSweepsOnlyExpiredStagingFiles() throws {
+    try vault.createChain()
+    let scope = "app"
+    let directory = vault.scopeURL(scope)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let expired = Date().addingTimeInterval(-8 * 86_400)
+    let stale = directory.appendingPathComponent(".pending-" + SyncKeys.newFileId())
+    let fresh = directory.appendingPathComponent(".pending-" + SyncKeys.newFileId())
+    let unrelated = directory.appendingPathComponent(".pending-unrelated")
+    let staleLink = directory.appendingPathComponent(".pending-" + SyncKeys.newFileId())
+    for file in [stale, fresh, unrelated] { try Data().write(to: file) }
+    for file in [stale, unrelated] {
+      try FileManager.default.setAttributes([.modificationDate: expired], ofItemAtPath: file.path)
+    }
+    try FileManager.default.createSymbolicLink(at: staleLink, withDestinationURL: unrelated)
+    XCTAssertTrue(try vault.readFromExistingChain(scope: scope, skipping: []).present.isEmpty)
+
+    let receipt = try vault.writeToExistingChain(scope: scope, payload: Data("fixture".utf8))
+
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: staleLink.path))
+    let listed = try vault.readFromExistingChain(scope: scope, skipping: [])
+    XCTAssertEqual(listed.present, [receipt])
+    XCTAssertTrue(listed.files.first?.payload == Data("fixture".utf8))
+  }
 }

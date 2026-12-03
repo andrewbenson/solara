@@ -85,19 +85,23 @@ extension JS {
   }
 
   private static func roundedDigits(_ v: Double, _ p: Int) -> ([UInt8], Int) {
-    let (wide, wideExponent) = scientificDigits(v, p + 25)
-    let head = Array(wide.prefix(p))
-    let tail = wide.dropFirst(p)
-    let tie = tail.first == 5 && tail.dropFirst().allSatisfy { $0 == 0 }
-    if tie {
-      let (exact, _) = scientificDigits(v, 1100)
-      let exactTail = exact.dropFirst(p)
-      if exactTail.first == 5 && exactTail.dropFirst().allSatisfy({ $0 == 0 }) {
-        return roundUp(head, wideExponent)
-      }
+    let (digits, exponent) = scientificDigits(v, p + 1)
+    if digits.last == 5 && isDecimalMidpoint(v, scale: exponent - p + 1) {
+      return roundUp(Array(digits.dropLast()), exponent)
     }
-    let (rounded, exponent) = scientificDigits(v, p)
-    return (rounded, exponent)
+    return scientificDigits(v, p)
+  }
+
+  private static func isDecimalMidpoint(_ v: Double, scale: Int) -> Bool {
+    let width = v.significandWidth
+    guard v.exponent - width == scale - 1 else { return false }
+    if scale <= 0 { return true }
+    var oddSignificand = UInt64(Double(sign: .plus, exponent: width, significand: v.significand))
+    for _ in 0..<scale {
+      guard oddSignificand % 5 == 0 else { return false }
+      oddSignificand /= 5
+    }
+    return true
   }
 
   private static func roundUp(_ head: [UInt8], _ exponent: Int) -> ([UInt8], Int) {

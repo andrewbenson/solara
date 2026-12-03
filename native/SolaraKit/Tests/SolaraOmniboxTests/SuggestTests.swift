@@ -93,6 +93,11 @@ private func build(_ text: String, tabs: [TabRow] = [], history: [HistoryRow] = 
     #expect(rows(build("2+2", SuggestOptions(now: now, preventInline: true)).items).first == "search:2+2")
   }
 
+  @Test func calculatorSuggestionRoundsAResultAcrossADecade() {
+    let result = build("999999999999.5*1")
+    #expect(rows(result.items).contains("calc:1000000000000"))
+  }
+
   @Test func aWordAndASpaceDoesNotComplete() {
     #expect(build("git").completion == "hub.com")
     for text in ["git ", "git  ", "gi\t", "x "] {

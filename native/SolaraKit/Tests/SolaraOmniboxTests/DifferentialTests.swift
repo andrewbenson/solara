@@ -149,6 +149,36 @@ private func json(_ r: AppUrlRoute?) -> ParsedJSON {
 }
 
 @Suite struct CalculatorDifferential {
+  @Test func roundsExactTiesUpInMagnitude() {
+    let cases = [
+      ("999999999999.5*1", "1000000000000"),
+      ("123456789012.5*1", "123456789013"),
+      ("-123456789012.5*1", "-123456789013"),
+      ("1001/8192", "0.122192382813"),
+      ("12000000000050*1", "12000000000100"),
+      ("123456788.5 m to m", "123456789 m"),
+      ("-999999999.5 m to m", "-1000000000 m"),
+      ("0.0001220703125 m to m", "0.000122070313 m"),
+    ]
+    for (expression, display) in cases {
+      #expect(calculate(expression)?.display == display, "\(expression)")
+    }
+  }
+
+  @Test func roundsNearTiesByTheirExactValue() {
+    let cases = [
+      ("123456789012.49998*1", "123456789012"),
+      ("123456789012.50002*1", "123456789013"),
+      ("0.1234567890125*1", "0.123456789012"),
+      ("0.1234567890625*1", "0.123456789063"),
+      ("12000000000046*1", "12000000000000"),
+      ("12000000000054*1", "12000000000100"),
+    ]
+    for (expression, display) in cases {
+      #expect(calculate(expression)?.display == display, "\(expression)")
+    }
+  }
+
   @Test func calculateAndEvaluate() throws {
     var m = Mismatches()
     var ulps = 0

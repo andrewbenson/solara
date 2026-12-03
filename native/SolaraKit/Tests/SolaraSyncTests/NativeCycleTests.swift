@@ -730,6 +730,29 @@ extension NativeCycleTests {
 }
 
 extension NativeCycleTests {
+  @Test func joiningSkipsProfileIDsThatDecodeLossily() async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "wire" })
+    var snapshot = try fixture.snapshot()
+    let host = try RecordedCycleHost(fixture, snapshot)
+    let app = ScopeState()
+    app.joined = true
+    let bad = "prof:" + BookmarkString.encode(units: [0xD800])
+    app.records[bad] = SyncRecord(h: "000000001.0000.remote", v: ["n": "Fixture", "d": true], o: Origin("remote", 1))
+    snapshot.joining = true
+    snapshot.links = [:]
+    snapshot.scopes = ["app": app.json]
+    snapshot.types = []
+    snapshot.loadedEngines = []
+    snapshot.listings = ["app": Listing(files: [], pending: [], damaged: [], present: [])]
+    for (index, id) in host.store.state.profileOrder.enumerated() {
+      snapshot.newProfileIDs[id] = "fixture\(index)"
+    }
+    let replay = try await replaySyncCycle(snapshot, host: host)
+    let defaultID = Settings.defaultProfileID
+    let assigned = replay.links[defaultID]?["syncId"]?.string
+    #expect(assigned == snapshot.newProfileIDs[defaultID])
+  }
+
   @Test func literalNativeTitlesAndDeviceNamesSurvivePublish() async throws {
     let fixture = try #require(FrozenCycleCase.load().first { $0.description == "wire" })
     let snapshot = try fixture.snapshot()

@@ -82,19 +82,22 @@ public struct LegacyLedgerAdmission: Sendable {
       let links = recovery.document["profiles"]?.object ?? [:]
       let linkKeys = NativeWireKeys(links.keys)
       for (profile, link) in links {
-        guard let native = linkKeys.native(profile), let syncId = link["syncId"]?.string else { continue }
+        guard let native = linkKeys.native(profile), let syncId = link["syncId"]?.string.flatMap(NativeWireKeys.decode)
+        else { return false }
         scopes[BookmarkString.encode(engineProfile(native))] = "p:" + syncId
       }
       let recoveredScopes = recovery.document["scopes"]?.object ?? [:]
       let scopeKeys = NativeWireKeys(recoveredScopes.keys)
-      let state = JSONValue.object(JSONObject(recoveredScopes.compactMap { scope, value in
-        guard scopeKeys.native(scope) != nil, let records = value["records"]?.object else { return nil }
+      var admittedState: JSONObject = [:]
+      for (scope, value) in recoveredScopes {
+        guard scopeKeys.native(scope) != nil, let records = value["records"]?.object else { return false }
         let recordKeys = NativeWireKeys(records.keys)
         let admitted = JSONObject(records.compactMap { key, record in
           recordKeys.native(key) == nil ? nil : (key, record)
         })
-        return (scope, ["records": .object(admitted)])
-      })).bookmarkText()
+        admittedState[scope] = ["records": .object(admitted)]
+      }
+      let state = JSONValue.object(admittedState).bookmarkText()
       let profileKeys = NativeWireKeys(profiles.keys)
       var pending: [(wire: String, native: String)] = []
       for (profile, ledger) in profiles {
@@ -108,7 +111,7 @@ public struct LegacyLedgerAdmission: Sendable {
         let logins = try await readLogins(native)
         try Task.checkCancellation()
         guard activeFence() == fence, let logins else { return false }
-        let records = scopes[profile].flatMap(scopeKeys.native).map { LedgerMigration.records(fromState: state, scope: $0, keys: keys) } ?? [:]
+        let records = scopes[profile].map { LedgerMigration.records(fromState: state, scope: $0, keys: keys) } ?? [:]
         inputs[profile] = LedgerMigration.Profile(logins: logins, records: records)
       }
       guard activeFence() == fence,

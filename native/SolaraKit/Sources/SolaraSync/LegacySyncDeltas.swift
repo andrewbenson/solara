@@ -33,6 +33,11 @@ struct LegacySyncBatchName {
   }
 
   var part: String { "b.\(scope).\(jsNumberText(sequence))" }
+
+  var name: String {
+    let hex = BookmarkString.units(scope).map { padStart(String($0, radix: 16), 4) }.joined()
+    return "\(LegacySyncRecovery.batchPrefix)\(hex)-\(jsNumberText(sequence)).nns"
+  }
 }
 
 private let keyedFields = ["records", "base", "files"]

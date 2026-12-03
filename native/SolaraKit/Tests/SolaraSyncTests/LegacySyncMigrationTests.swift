@@ -139,6 +139,38 @@ import Testing
     }
   }
 
+  @Test func anInadmissibleLinkOrScopeRefusesTheWholeLedgerMigration() async throws {
+    let bad = BookmarkString.encode(units: [0xD800])
+    let ledger = DocumentRead.contents(#"{"v":1,"profiles":{}}"#)
+    let keys = SyncKeys(entropy: Data(repeating: 1, count: 32))
+    let normalLinks: JSONValue = ["default": ["syncId": "shared"]]
+    let invalidLinks: [JSONValue] = [
+      [bad: ["syncId": "shared"]],
+      ["default": ["syncId": .string(bad)]],
+      normalLinks,
+    ]
+    for (index, links) in invalidLinks.enumerated() {
+      let scope = index == 2 ? "p:" + bad : "p:shared"
+      let saved: JSONValue = ["app": ScopeState().json, scope: ScopeState().json]
+      let recovered = try LegacySyncRecovery.load(
+        document: ["v": 1, "deviceId": "fixture", "profiles": links],
+        deltas: [], batches: [], sealedPasswords: true, now: now
+      ) { name, _, _ in
+        name == LegacySyncRecovery.stateName ? .opened(saved) : .missing
+      }
+      var admission = LegacyLedgerAdmission()
+      let prepared = admission.prepare(ledger, recovery: recovered, generation: 1, keys: keys)
+      let migration = try #require(prepared)
+      let owner = LedgerOwner(read: ledger, fence: recovered.ledgerFence(generation: 1))
+      let migrated = try await migration.commit(
+        engineProfile: { $0 },
+        readLogins: { _ in Issue.record("Inadmissible migration read logins in case \(index)"); return nil },
+        activeFence: owner.activeFence, compareAndWrite: owner.replace
+      )
+      #expect(!migrated && owner.writes == 0, "ledger admission case \(index)")
+    }
+  }
+
   @Test func protectedOldJournalRecoversWithNativeSealingAndLedgerMigration() async throws {
     let keys = SyncKeys(entropy: Data(repeating: 1, count: 32))
     let wrongKeys = SyncKeys(entropy: Data(repeating: 2, count: 32))

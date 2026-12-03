@@ -1,6 +1,35 @@
 import Foundation
 
 public enum LocalDocuments {
+  public struct JournalFiles: Sendable {
+    public enum Failure: Error { case refused }
+
+    private static let namePattern = try! NSRegularExpression(
+      pattern: #"\A(?:sync-pairing-[0-9a-f]{64}-)?sync-journal-b-(?:[0-9a-f]{4})+-[1-9][0-9]*\.nns\z"#)
+    private let directory: URL
+
+    public init(directory: URL) throws {
+      let resolved = try PairingDurableStore.canonical(directory)
+      try PairingPOSIXDurableIO.validateLocalPlacement(resolved)
+      self.directory = resolved
+    }
+
+    public func read(_ name: String) throws -> String? {
+      guard let bytes = try PairingPOSIXDurableIO().readDurablyIfPresent(url(name), limit: Int.max) else { return nil }
+      guard let text = String(data: bytes, encoding: .utf8) else { throw Failure.refused }
+      return text
+    }
+
+    public func insert(_ name: String, contents: String) throws {
+      try PairingPOSIXDurableIO().createExclusive(Data(contents.utf8), at: url(name))
+    }
+
+    private func url(_ name: String) throws -> URL {
+      guard Self.namePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil else { throw Failure.refused }
+      return directory.appendingPathComponent(name, isDirectory: false)
+    }
+  }
+
   public enum Kind: String, Sendable {
     case state
     case journal

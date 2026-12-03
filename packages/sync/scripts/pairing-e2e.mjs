@@ -88,10 +88,8 @@ function privacy(name) {
   }
 }
 
-function rememberRoot(name, data) {
-  const doc = syncDocument(data);
-  assert.match(doc.deviceId ?? "", /^[a-z2-7]{25}[aeimquy4]$/, "T has a canonical device ID");
-  const keyFile = path.join(data, `sync-key-${doc.deviceId}`);
+function rememberRoot(name, data, deviceId) {
+  const keyFile = path.join(data, `sync-key-${deviceId}`);
   const info = fs.lstatSync(keyFile);
   assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && info.size === 32, "T has a regular 32-byte root key");
   const fd = fs.openSync(keyFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -179,8 +177,10 @@ async function trustedMac(name, folder, env = {}, commands = ["pairing.trusted.a
   await needs(app, "sync.enable", "pairing.trusted.state", "state.snapshot", ...commands);
   await until("T enables sync through its Settings bridge", (remaining) => app.probe("sync.enable", {}, { timeout: Math.min(60000, remaining) }), (s) => s.enabled === true);
   const chains = await until("T's chain in the folder", async () => fs.readdirSync(folder).filter((n) => /^[a-z2-7]{26}$/.test(n)), (c) => c.length === 1);
-  const root = rememberRoot(name, app.data);
-  return { app, cid: chains[0], ...root };
+  const { deviceId } = await until("T saves an enabled sync document with a canonical device ID",
+    () => syncDocument(app.data), (doc) => doc.enabled === true && typeof doc.deviceId === "string" && /^[a-z2-7]{25}[aeimquy4]$/.test(doc.deviceId));
+  const root = rememberRoot(name, app.data, deviceId);
+  return { app, cid: chains[0], deviceId, ...root };
 }
 
 const trustedState = (app) => app.probe("pairing.trusted.state");
@@ -349,7 +349,6 @@ async function mailboxCase(name) {
   assert.equal(found.candidates, 1);
   const state = { name, folder, trusted, joining, namespace: path.join(folder, "Solara Pairing v2"), injected: new Map() };
   state.baseline = await until("T publishes its initial chain", async () => chainFiles(state), (files) => files.size > 0);
-  state.deviceId = syncDocument(trusted.app.data).deviceId;
   note(`${name}: unarmed isolation; snapshots check responsiveness, sync health is not exposed`);
   await mailboxUnchanged(state);
   return state;
@@ -365,7 +364,7 @@ async function mailboxUnchanged(state) {
   assert.equal(snapshot.consistent, true, "T answers a consistent native snapshot");
   const doc = syncDocument(trusted.app.data);
   assert.equal(doc.enabled, true, "T stays enabled on disk");
-  assert.equal(doc.deviceId, state.deviceId, "T keeps its device identity");
+  assert.ok(doc.deviceId === trusted.deviceId, "T keeps its device identity");
   assert.notEqual(doc.joining, true, "T does not start a join");
   assert.ok(!doc.installation && !doc.joinTransaction, "T has no pairing installation");
   assert.ok(fs.readFileSync(trusted.keyFile).equals(trusted.key), "T keeps its root key");

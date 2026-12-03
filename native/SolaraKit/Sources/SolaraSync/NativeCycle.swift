@@ -114,7 +114,7 @@ public struct SyncApplyIntent: Sendable, CustomStringConvertible, CustomDebugStr
   public let horizon: Double
   public let joined: Bool
 
-  public var description: String { "\(scope).\(prefix) apply with \(changed.count) changed keys" }
+  public var description: String { "Sync apply with \(changed.count) changed keys" }
   public var debugDescription: String { description }
 }
 
@@ -179,7 +179,7 @@ private actor FrozenCycleTransport: SyncTransport {
   }
 
   func read(_ scope: String, _ known: [String]) throws -> Listing {
-    guard var listing = listings[scope] else { throw SyncError(description: "Missing frozen listing for \(scope)") }
+    guard var listing = listings[scope] else { throw SyncError(description: "Missing frozen sync listing") }
     effects.append(.read(scope: scope, known: known))
     let known = OrderedSet(known)
     let removed = removed[scope] ?? OrderedSet()
@@ -427,12 +427,14 @@ private final class NativeCycle {
     var refused = false
     for id in local.profileOrder {
       guard let profile = local.profiles[id], !Ids.isIncognitoProfile(id), links[id] == nil else { continue }
-      let match = snapshot.joining ? remote.first { key, value in
-        !taken.contains(BookmarkString.display(key.jsSlice(5))) &&
-          (id == Settings.defaultProfileID ? value["d"]?.truthy == true : value["n"]?.string?.jsEquals(BookmarkString.encode(profile.name)) == true)
-      }.map { BookmarkString.display($0.key.jsSlice(5)) } : nil
+      let match = snapshot.joining ? remote.lazy.compactMap { key, value -> String? in
+        guard let syncID = NativeWireKeys.decode(key.jsSlice(5)), !taken.contains(syncID) else { return nil }
+        let matches = id == Settings.defaultProfileID
+          ? value["d"]?.truthy == true : value["n"]?.string?.jsEquals(BookmarkString.encode(profile.name)) == true
+        return matches ? syncID : nil
+      }.first : nil
       guard let syncID = match ?? snapshot.newProfileIDs[id], !taken.contains(syncID) else {
-        throw SyncError(description: "Missing unique frozen sync identity for \(id)")
+        throw SyncError(description: "Missing unique frozen sync identity")
       }
       links[id] = ["syncId": .string(syncID), "enabled": true]
       taken.insert(syncID)
@@ -473,8 +475,9 @@ private final class NativeCycle {
     var descendants = OrderedSet([removal.root])
     var children = JSMap<[String]>()
     for (key, record) in app.records where key.jsStartsWith("share:") {
-      let id = BookmarkString.display(key.jsSlice(6))
-      if let parent = record.v["o"]?.string.map(BookmarkString.display), !parent.jsEquals(id), app.records[BookmarkString.encode("prof:\(id)")]?.v.isNull == false {
+      if let id = NativeWireKeys.decode(key.jsSlice(6)), let parent = record.v["o"]?.string.flatMap(NativeWireKeys.decode),
+        !parent.jsEquals(id), app.records[BookmarkString.encode("prof:\(id)")]?.v.isNull == false
+      {
         children[parent] = (children[parent] ?? []) + [id]
       }
     }

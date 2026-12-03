@@ -79,7 +79,7 @@ final class PairingDurableStore: PairingAccountingStoring {
     try PairingPOSIXDurableIO.validateLocalPlacement(directory)
   }
 
-  private static func canonical(_ url: URL) throws -> URL {
+  static func canonical(_ url: URL) throws -> URL {
     guard url.isFileURL else { throw Failure.placement }
     var ancestor = url.standardizedFileURL
     var suffix: [String] = []
@@ -406,9 +406,22 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
   }
 
   func read(_ url: URL, limit: Int) throws -> Data {
+    guard let bytes = try read(url, limit: limit, allowMissing: false, durable: false) else {
+      throw PairingDurableStore.Failure.storage
+    }
+    return bytes
+  }
+
+  func readDurablyIfPresent(_ url: URL, limit: Int) throws -> Data? {
+    try read(url, limit: limit, allowMissing: true, durable: true)
+  }
+
+  private func read(_ url: URL, limit: Int, allowMissing: Bool, durable: Bool) throws -> Data? {
     let parent = try directory(url.deletingLastPathComponent(), create: false)
     defer { close(parent) }
-    let fd = try checked(openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK))
+    let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    if fd == -1, errno == ENOENT, allowMissing { return nil }
+    _ = try checked(fd)
     defer { close(fd) }
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid(), info.st_size >= 0, info.st_size <= limit else { throw PairingDurableStore.Failure.storage }
@@ -424,6 +437,10 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     }
     var trailing: UInt8 = 0
     guard Darwin.read(fd, &trailing, 1) == 0 else { throw PairingDurableStore.Failure.storage }
+    if durable {
+      if barriers.fullSync(fd) != 0 { guard barriers.sync(fd) == 0 else { throw PairingDurableStore.Failure.storage } }
+      guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+    }
     return bytes
   }
 

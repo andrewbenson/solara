@@ -26,15 +26,39 @@ public final class SyncVault {
 
   @discardableResult
   public func write(scope: String, payload: Data) throws -> String {
+    try write(scope: scope, payload: payload, requireChain: false)
+  }
+
+  public func writeToExistingChain(scope: String, payload: Data) throws -> String {
+    try write(scope: scope, payload: payload, requireChain: true)
+  }
+
+  private func write(scope: String, payload: Data, requireChain: Bool) throws -> String {
     let id = SyncKeys.newFileId()
     let scopeTag = keys.scopeTag(scope)
     let sealed = try keys.seal(payload, scopeTag: scopeTag, fileId: id)
     let directory = scopeURL(scope)
-    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    if requireChain {
+      do {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
+      } catch let error as CocoaError where error.code == .fileWriteFileExists {
+        guard try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw error }
+      }
+    } else {
+      try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
     let destination = directory.appendingPathComponent("\(id).\(Self.fileExtension)")
-    let staging = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: directory, create: true)
-    defer { try? fileManager.removeItem(at: staging) }
-    let temporary = staging.appendingPathComponent(id)
+    let temporary: URL
+    let cleanup: URL
+    if requireChain {
+      temporary = directory.appendingPathComponent(".pending-\(id)")
+      cleanup = temporary
+    } else {
+      let staging = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: directory, create: true)
+      temporary = staging.appendingPathComponent(id)
+      cleanup = staging
+    }
+    defer { try? fileManager.removeItem(at: cleanup) }
     try sealed.write(to: temporary)
     try coordinate(writing: destination, options: .forReplacing) { url in
       try self.fileManager.moveItem(at: temporary, to: url)
@@ -69,10 +93,31 @@ public final class SyncVault {
   }
 
   public func read(scope: String, skipping known: Set<String>) -> Listing {
+    let directory = scopeURL(scope)
+    guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return Listing() }
+    return read(scope: scope, names: names, skipping: known)
+  }
+
+  public func readFromExistingChain(scope: String, skipping known: [String]) throws -> Listing {
+    let directory = scopeURL(scope)
+    let names: [String]
+    do {
+      names = try fileManager.contentsOfDirectory(atPath: directory.path)
+    } catch let error as NSError where
+      (error.domain == NSCocoaErrorDomain && error.code == CocoaError.fileReadNoSuchFile.rawValue) ||
+      (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)) {
+      let scopeName = directory.lastPathComponent
+      let scopes = try fileManager.contentsOfDirectory(atPath: chainURL.path)
+      guard !scopes.contains(scopeName), !scopes.contains(".\(scopeName).icloud") else { throw error }
+      return Listing()
+    }
+    return read(scope: scope, names: names, skipping: Set(known.filter(Base32.isTag)))
+  }
+
+  private func read(scope: String, names: [String], skipping known: Set<String>) -> Listing {
     var listing = Listing()
     let directory = scopeURL(scope)
     let keysToRead: [URLResourceKey] = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .contentModificationDateKey]
-    guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return listing }
     let suffix = ".\(Self.fileExtension)"
     let scopeTag = keys.scopeTag(scope)
     for name in names.sorted() {
@@ -111,11 +156,12 @@ public final class SyncVault {
 
   private func coordinate(writing url: URL, options: NSFileCoordinator.WritingOptions, _ body: (URL) throws -> Void) throws {
     var coordinationError: NSError?
-    var bodyError: Error?
+    var result: Result<Void, Error> = .failure(CocoaError(.fileWriteUnknown))
     NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: options, error: &coordinationError) { url in
-      do { try body(url) } catch { bodyError = error }
+      result = Result { try body(url) }
     }
-    if let error = coordinationError ?? bodyError { throw error }
+    if let coordinationError { throw coordinationError }
+    try result.get()
   }
 
   private func coordinate<T>(reading url: URL, _ body: (URL) throws -> T) throws -> T {

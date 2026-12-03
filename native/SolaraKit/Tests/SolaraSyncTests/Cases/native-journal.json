@@ -1,0 +1,128 @@
+[
+  {
+    "cohort": "legacy",
+    "time": 1800000005000,
+    "before": {
+      "metadata": "{\"v\":1,\"enabled\":true,\"folder\":\"/fixture\",\"deviceId\":\"fixture\",\"clock\":\"0mywpiww0.0002.fixture\",\"types\":{\"bookmarks\":true,\"history\":true,\"tabs\":true,\"pinned\":true,\"passwords\":true,\"extensions\":true,\"settings\":true},\"profiles\":{\"default\":{\"syncId\":\"fixtureprofile\",\"enabled\":true}},\"lastSyncedAt\":1800000000000,\"setupAt\":1800000000000,\"joining\":false,\"seqs\":{\"app\":1,\"p:fixtureprofile\":1}}",
+      "files": {
+        "sync-state.nns": {
+          "body": "{\"app\":{\"records\":{\"prof:fixtureprofile\":{\"h\":\"0mywpiww0.0000.fixture\",\"v\":{\"n\":\"Personal\",\"c\":\"plum\",\"i\":null,\"d\":true},\"o\":[\"fixture\",1]},\"dev:fixture\":{\"h\":\"0mywpiww0.0001.fixture\",\"v\":{\"n\":\"Fixture Mac\"},\"o\":[\"fixture\",1]}},\"base\":{\"prof:fixtureprofile\":\"{\\\"c\\\":\\\"plum\\\",\\\"d\\\":true,\\\"i\\\":null,\\\"n\\\":\\\"Personal\\\"}\",\"dev:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\"}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f1\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000000000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000000000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"p:fixtureprofile\":{\"records\":{\"tabs:fixture\":{\"h\":\"0mywpiww0.0002.fixture\",\"v\":{\"n\":\"Fixture Mac\",\"tabs\":[]},\"o\":[\"fixture\",1]}},\"base\":{\"tabs:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\",\\\"tabs\\\":[]}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f2\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000000000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000000000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"~n\":2,\"~epoch\":\"80000000800000008000000080000000\",\"~device\":\"fixture\"}",
+          "kind": null,
+          "part": null
+        }
+      }
+    },
+    "staged": {
+      "event": "save",
+      "name": "sync-journal-b-0070003a006600690078007400750072006500700072006f00660069006c0065-2.nns",
+      "body": "{\"journal\":{\"p:fixtureprofile\":[{\"v\":1,\"kind\":\"log\",\"device\":\"fixture\",\"seq\":2,\"at\":1800000005000,\"ops\":[{\"k\":\"bm:80000000-8000-4000-8000-000080000000\",\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000000000,\"pos\":\"V\"}}]}]}}",
+      "kind": null,
+      "part": "b.p:fixtureprofile.2"
+    },
+    "publication": {
+      "event": "publish",
+      "scope": "p:fixtureprofile",
+      "id": "f3",
+      "payload": "{\"v\":1,\"kind\":\"log\",\"device\":\"fixture\",\"seq\":2,\"at\":1800000005000,\"ops\":[{\"k\":\"bm:80000000-8000-4000-8000-000080000000\",\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000000000,\"pos\":\"V\"}}]}"
+    },
+    "checkpoint": {
+      "event": "save",
+      "name": "sync-state-d-fixture-2-80000000800000008000000080000000-1.nns",
+      "body": "{\"p:fixtureprofile\":{\"vv\":{\"fixture\":2},\"seq\":2,\"seen\":{\"fixture\":1800000005000},\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000000000,\"pos\":\"V\"},\"o\":[\"fixture\",2]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000000000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Journal fixture 📌\\\",\\\"u\\\":\\\"https://journal.invalid/\\\"}\"},\"files\":{\"f3\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":2,\"at\":1800000005000}}}}",
+      "kind": null,
+      "part": "d.fixture.2.80000000800000008000000080000000.1"
+    },
+    "prune": {
+      "event": "remove",
+      "name": "sync-journal-b-0070003a006600690078007400750072006500700072006f00660069006c0065-2.nns"
+    },
+    "after": {
+      "metadata": "{\"v\":1,\"enabled\":true,\"folder\":\"/fixture\",\"deviceId\":\"fixture\",\"clock\":\"0mywpj0qw.0000.fixture\",\"types\":{\"bookmarks\":true,\"history\":true,\"tabs\":true,\"pinned\":true,\"passwords\":true,\"extensions\":true,\"settings\":true},\"profiles\":{\"default\":{\"syncId\":\"fixtureprofile\",\"enabled\":true}},\"lastSyncedAt\":1800000005000,\"setupAt\":1800000000000,\"joining\":false,\"seqs\":{\"app\":1,\"p:fixtureprofile\":2}}",
+      "files": {
+        "sync-state.nns": {
+          "body": "{\"app\":{\"records\":{\"prof:fixtureprofile\":{\"h\":\"0mywpiww0.0000.fixture\",\"v\":{\"n\":\"Personal\",\"c\":\"plum\",\"i\":null,\"d\":true},\"o\":[\"fixture\",1]},\"dev:fixture\":{\"h\":\"0mywpiww0.0001.fixture\",\"v\":{\"n\":\"Fixture Mac\"},\"o\":[\"fixture\",1]}},\"base\":{\"prof:fixtureprofile\":\"{\\\"c\\\":\\\"plum\\\",\\\"d\\\":true,\\\"i\\\":null,\\\"n\\\":\\\"Personal\\\"}\",\"dev:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\"}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f1\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000000000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000000000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"p:fixtureprofile\":{\"records\":{\"tabs:fixture\":{\"h\":\"0mywpiww0.0002.fixture\",\"v\":{\"n\":\"Fixture Mac\",\"tabs\":[]},\"o\":[\"fixture\",1]}},\"base\":{\"tabs:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\",\\\"tabs\\\":[]}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f2\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000000000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000000000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"~n\":2,\"~epoch\":\"80000000800000008000000080000000\",\"~device\":\"fixture\"}",
+          "kind": null,
+          "part": null
+        },
+        "sync-state-d-fixture-2-80000000800000008000000080000000-1.nns": {
+          "body": "{\"p:fixtureprofile\":{\"vv\":{\"fixture\":2},\"seq\":2,\"seen\":{\"fixture\":1800000005000},\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000000000,\"pos\":\"V\"},\"o\":[\"fixture\",2]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000000000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Journal fixture 📌\\\",\\\"u\\\":\\\"https://journal.invalid/\\\"}\"},\"files\":{\"f3\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":2,\"at\":1800000005000}}}}",
+          "kind": null,
+          "part": "d.fixture.2.80000000800000008000000080000000.1"
+        }
+      }
+    },
+    "cadence": {
+      "startup": 500,
+      "edited": 3000,
+      "duringCycle": 1000,
+      "browserEditDuringCycle": 1000,
+      "syncPreferenceDuringCycle": 0,
+      "again": 0,
+      "idle": 15000,
+      "periodic": 15000
+    }
+  },
+  {
+    "cohort": "sealed",
+    "time": 1800000010000,
+    "before": {
+      "metadata": "{\"v\":1,\"enabled\":true,\"folder\":\"/fixture\",\"deviceId\":\"fixture\",\"clock\":\"0mywpj0qw.0003.fixture\",\"types\":{\"bookmarks\":true,\"history\":true,\"tabs\":true,\"pinned\":true,\"passwords\":true,\"extensions\":true,\"settings\":true},\"profiles\":{\"default\":{\"syncId\":\"fixtureprofile\",\"enabled\":true}},\"lastSyncedAt\":1800000005000,\"setupAt\":1800000005000,\"joining\":false,\"seqs\":{\"app\":1,\"p:fixtureprofile\":1}}",
+      "files": {
+        "sync-state.nns": {
+          "body": "{\"app\":{\"records\":{\"prof:fixtureprofile\":{\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"n\":\"Personal\",\"c\":\"plum\",\"i\":null,\"d\":true},\"o\":[\"fixture\",1]},\"dev:fixture\":{\"h\":\"0mywpj0qw.0001.fixture\",\"v\":{\"n\":\"Fixture Mac\"},\"o\":[\"fixture\",1]}},\"base\":{\"prof:fixtureprofile\":\"{\\\"c\\\":\\\"plum\\\",\\\"d\\\":true,\\\"i\\\":null,\\\"n\\\":\\\"Personal\\\"}\",\"dev:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\"}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f1\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000005000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000005000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"p:fixtureprofile\":{\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj0qw.0002.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Scheduler fixture\",\"u\":\"https://scheduler.invalid/\",\"a\":1800000005000,\"pos\":\"V\"},\"o\":[\"fixture\",1]},\"tabs:fixture\":{\"h\":\"0mywpj0qw.0003.fixture\",\"v\":{\"n\":\"Fixture Mac\",\"tabs\":[]},\"o\":[\"fixture\",1]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000005000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Scheduler fixture\\\",\\\"u\\\":\\\"https://scheduler.invalid/\\\"}\",\"tabs:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\",\\\"tabs\\\":[]}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f2\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000005000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000005000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"~n\":2,\"~epoch\":\"80000000800000008000000080000000\",\"~device\":\"fixture\"}",
+          "kind": "state",
+          "part": null
+        }
+      }
+    },
+    "staged": {
+      "event": "save",
+      "name": "sync-journal-b-0070003a006600690078007400750072006500700072006f00660069006c0065-2.nns",
+      "body": "{\"journal\":{\"p:fixtureprofile\":[{\"v\":1,\"kind\":\"log\",\"device\":\"fixture\",\"seq\":2,\"at\":1800000010000,\"ops\":[{\"k\":\"bm:80000000-8000-4000-8000-000080000000\",\"h\":\"0mywpj4ls.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000005000,\"pos\":\"V\"}}]}]}}",
+      "kind": "journal",
+      "part": "b.p:fixtureprofile.2"
+    },
+    "publication": {
+      "event": "publish",
+      "scope": "p:fixtureprofile",
+      "id": "f3",
+      "payload": "{\"v\":1,\"kind\":\"log\",\"device\":\"fixture\",\"seq\":2,\"at\":1800000010000,\"ops\":[{\"k\":\"bm:80000000-8000-4000-8000-000080000000\",\"h\":\"0mywpj4ls.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000005000,\"pos\":\"V\"}}]}"
+    },
+    "checkpoint": {
+      "event": "save",
+      "name": "sync-state-d-fixture-2-80000000800000008000000080000000-1.nns",
+      "body": "{\"p:fixtureprofile\":{\"vv\":{\"fixture\":2},\"seq\":2,\"seen\":{\"fixture\":1800000010000},\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj4ls.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000005000,\"pos\":\"V\"},\"o\":[\"fixture\",2]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000005000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Journal fixture 📌\\\",\\\"u\\\":\\\"https://journal.invalid/\\\"}\"},\"files\":{\"f3\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":2,\"at\":1800000010000}}}}",
+      "kind": "state",
+      "part": "d.fixture.2.80000000800000008000000080000000.1"
+    },
+    "prune": {
+      "event": "remove",
+      "name": "sync-journal-b-0070003a006600690078007400750072006500700072006f00660069006c0065-2.nns"
+    },
+    "after": {
+      "metadata": "{\"v\":1,\"enabled\":true,\"folder\":\"/fixture\",\"deviceId\":\"fixture\",\"clock\":\"0mywpj4ls.0000.fixture\",\"types\":{\"bookmarks\":true,\"history\":true,\"tabs\":true,\"pinned\":true,\"passwords\":true,\"extensions\":true,\"settings\":true},\"profiles\":{\"default\":{\"syncId\":\"fixtureprofile\",\"enabled\":true}},\"lastSyncedAt\":1800000010000,\"setupAt\":1800000005000,\"joining\":false,\"seqs\":{\"app\":1,\"p:fixtureprofile\":2}}",
+      "files": {
+        "sync-state.nns": {
+          "body": "{\"app\":{\"records\":{\"prof:fixtureprofile\":{\"h\":\"0mywpj0qw.0000.fixture\",\"v\":{\"n\":\"Personal\",\"c\":\"plum\",\"i\":null,\"d\":true},\"o\":[\"fixture\",1]},\"dev:fixture\":{\"h\":\"0mywpj0qw.0001.fixture\",\"v\":{\"n\":\"Fixture Mac\"},\"o\":[\"fixture\",1]}},\"base\":{\"prof:fixtureprofile\":\"{\\\"c\\\":\\\"plum\\\",\\\"d\\\":true,\\\"i\\\":null,\\\"n\\\":\\\"Personal\\\"}\",\"dev:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\"}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f1\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000005000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000005000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"p:fixtureprofile\":{\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj0qw.0002.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Scheduler fixture\",\"u\":\"https://scheduler.invalid/\",\"a\":1800000005000,\"pos\":\"V\"},\"o\":[\"fixture\",1]},\"tabs:fixture\":{\"h\":\"0mywpj0qw.0003.fixture\",\"v\":{\"n\":\"Fixture Mac\",\"tabs\":[]},\"o\":[\"fixture\",1]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000005000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Scheduler fixture\\\",\\\"u\\\":\\\"https://scheduler.invalid/\\\"}\",\"tabs:fixture\":\"{\\\"n\\\":\\\"Fixture Mac\\\",\\\"tabs\\\":[]}\"},\"unapplied\":[],\"vv\":{\"fixture\":1},\"extra\":{},\"files\":{\"f2\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":1,\"at\":1800000005000}},\"damaged\":{},\"seq\":1,\"outbox\":[],\"seen\":{\"fixture\":1800000005000},\"joined\":true,\"snapshotAt\":0,\"pending\":0},\"~n\":2,\"~epoch\":\"80000000800000008000000080000000\",\"~device\":\"fixture\"}",
+          "kind": "state",
+          "part": null
+        },
+        "sync-state-d-fixture-2-80000000800000008000000080000000-1.nns": {
+          "body": "{\"p:fixtureprofile\":{\"vv\":{\"fixture\":2},\"seq\":2,\"seen\":{\"fixture\":1800000010000},\"records\":{\"bm:80000000-8000-4000-8000-000080000000\":{\"h\":\"0mywpj4ls.0000.fixture\",\"v\":{\"k\":\"u\",\"p\":\"bar\",\"t\":\"Journal fixture 📌\",\"u\":\"https://journal.invalid/\",\"a\":1800000005000,\"pos\":\"V\"},\"o\":[\"fixture\",2]}},\"base\":{\"bm:80000000-8000-4000-8000-000080000000\":\"{\\\"a\\\":1800000005000,\\\"k\\\":\\\"u\\\",\\\"p\\\":\\\"bar\\\",\\\"pos\\\":\\\"V\\\",\\\"t\\\":\\\"Journal fixture 📌\\\",\\\"u\\\":\\\"https://journal.invalid/\\\"}\"},\"files\":{\"f3\":{\"d\":\"fixture\",\"k\":\"log\",\"s\":2,\"at\":1800000010000}}}}",
+          "kind": "state",
+          "part": "d.fixture.2.80000000800000008000000080000000.1"
+        }
+      }
+    },
+    "cadence": {
+      "startup": 500,
+      "edited": 3000,
+      "duringCycle": 1000,
+      "browserEditDuringCycle": 1000,
+      "syncPreferenceDuringCycle": 0,
+      "again": 0,
+      "idle": 15000,
+      "periodic": 15000
+    }
+  }
+]

@@ -1,0 +1,610 @@
+import Foundation
+import SolaraModel
+import SolaraSyncCore
+import Testing
+@testable import SolaraSync
+
+@Suite struct NativeSyncJournalTests {
+  private let keys = SyncKeys(entropy: Data(repeating: 42, count: 32))
+
+  @Test func realFolderDoesNotTreatALostChainAsAnEmptyScope() async throws {
+    let temp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? FileManager.default.temporaryDirectory
+    let folder = temp.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for fixture in try fixtures() {
+      let vault = SyncVault(folder: folder, keys: keys)
+      let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: fixture.sealed)
+      try vault.createChain()
+      let empty = try await transport.read(fixture.scope, [])
+      #expect(empty.present.isEmpty)
+
+      let local = folder.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: local, withIntermediateDirectories: false)
+      let before = try documents(fixture.before, sealed: fixture.sealed)
+      let recovery = try recover(fixture.before, files: before, fixture: fixture)
+      let scope = try #require(recovery.document["scopes"]?[fixture.scope])
+      let state = ScopeState(json: scope)
+      state.outbox = fixture.batch.ops
+      var options = ScopeOptions()
+      let journal = try #require(try NativeSyncJournal(recovery: recovery, keys: keys, directory: local, enabled: true))
+      journal.configure(&options)
+      try vault.deleteChain()
+
+      await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
+        try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      }
+      #expect(writtenSeq(state) == fixture.batch.seq - 1)
+      let files = try LocalDocuments.JournalFiles(directory: local)
+      let ciphertext = try #require(try files.read(fixture.batchName))
+      await #expect(throws: NativeSyncFolderTransport.Failure.writeRefused) {
+        try await transport.write(fixture.scope, fixture.payload)
+      }
+      #expect(throws: (any Error).self) { try files.insert(fixture.batchName, contents: "conflict") }
+      let retained = try files.read(fixture.batchName) == ciphertext
+      #expect(retained)
+      #expect(!vault.chainExists())
+
+      try vault.createChain()
+      var restartedFiles = before
+      restartedFiles[fixture.batchName] = ciphertext
+      let restarted = try recover(fixture.before, files: restartedFiles, fixture: fixture)
+      let resumed = ScopeState(json: try #require(restarted.document["scopes"]?[fixture.scope]))
+      let reopened = try #require(try NativeSyncJournal(recovery: restarted, keys: keys, directory: local, enabled: true))
+      reopened.configure(&options)
+      try await flush(resumed, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      let landed = try await transport.read(fixture.scope, [])
+      #expect(landed.files.count == 1)
+      let matchesBatch = try JSONValue.parseBookmark(landed.files.first?.payload ?? "", strictSyntax: true) == fixture.batch.json
+      #expect(matchesBatch)
+      #expect(writtenSeq(resumed) == fixture.batch.seq)
+
+      let retry = ScopeState(json: try #require(restarted.document["scopes"]?[fixture.scope]))
+      try await flush(retry, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      let afterRetry = try await transport.read(fixture.scope, [])
+      #expect(afterRetry.present == landed.present)
+      #expect(writtenSeq(retry) == fixture.batch.seq)
+      try vault.deleteChain()
+    }
+  }
+
+  @Test func refusalStopsBeforePublicationAndLeavesTheSameBatchForRetry() async throws {
+    for fixture in try fixtures() {
+      let disk = JournalDisk(try documents(fixture.before, sealed: fixture.sealed))
+      let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+      let scope = try #require(recovery.document["scopes"]?[fixture.scope])
+      let state = ScopeState(json: scope)
+      state.outbox = fixture.batch.ops
+      let before = writtenSeq(state)
+      var options = ScopeOptions()
+      let disabled = try NativeSyncJournal(
+        recovery: recovery, keys: keys, enabled: false, read: { await disk.read($0) }, insertDurablyIfAbsent: { await disk.insert($0, $1) })
+      #expect(disabled == nil)
+      try makeJournal(recovery, disk).configure(&options)
+      let transport = JournalFolder()
+      await disk.refuseNextInsert()
+      await #expect(throws: NativeSyncJournal.Failure.refusedInsert) {
+        try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      }
+      #expect(writtenSeq(state) == before)
+      #expect(await transport.writeCount == 0)
+      #expect(await disk.read(fixture.batchName) == .missing)
+
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      #expect(writtenSeq(state) == fixture.batch.seq)
+      #expect(await transport.writeCount == 1)
+      let published = await transport.onlyPayload()
+      #expect(published?.utf8.elementsEqual(fixture.payload.utf8) == true)
+      try await checkJournal(on: disk, fixture: fixture)
+    }
+  }
+
+  @Test func restartAtTheRecordedJournalPublishAndPruneBoundaries() async throws {
+    for fixture in try fixtures() {
+      var files = try documents(fixture.before, sealed: fixture.sealed)
+      files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+      let disk = JournalDisk(files)
+      let folder = JournalFolder()
+
+      func restart(_ boot: JSONValue, disk: JournalDisk) async throws -> (ScopeState, ScopeOptions) {
+        let recovery = try recover(boot, files: await disk.files, fixture: fixture)
+        let scope = try #require(recovery.document["scopes"]?[fixture.scope])
+        var options = ScopeOptions()
+        try makeJournal(recovery, disk).configure(&options)
+        return (ScopeState(json: scope), options)
+      }
+
+      let (beforePublish, firstOptions) = try await restart(fixture.before, disk: disk)
+      #expect(writtenSeq(beforePublish) == fixture.batch.seq - 1)
+      await folder.loseNextReceipt()
+      await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
+        try await flush(beforePublish, folder, fixture.scope, fixture.batch.device, fixture.time, firstOptions)
+      }
+      #expect(writtenSeq(beforePublish) == fixture.batch.seq - 1)
+      #expect(await folder.writeCount == 1)
+
+      let (afterPublish, secondOptions) = try await restart(fixture.before, disk: disk)
+      #expect(writtenSeq(afterPublish) == fixture.batch.seq - 1)
+      try await flush(afterPublish, folder, fixture.scope, fixture.batch.device, fixture.time, secondOptions)
+      #expect(writtenSeq(afterPublish) == fixture.batch.seq)
+      #expect(await folder.writeCount == 1)
+      #expect(afterPublish.files.count >= 1)
+      try await checkJournal(on: disk, fixture: fixture)
+
+      let pruned = try documents(fixture.after, sealed: fixture.sealed)
+      var checkpointed = pruned
+      checkpointed[fixture.batchName] = files[fixture.batchName]
+      for boundary in [checkpointed, pruned] {
+        let (state, options) = try await restart(fixture.after, disk: JournalDisk(boundary))
+        #expect(writtenSeq(state) == fixture.batch.seq)
+        let editSurvived = fixture.batch.ops.allSatisfy { state.records[$0.k]?.v == $0.v }
+        #expect(editSurvived)
+        try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+        #expect(await folder.writeCount == 1)
+      }
+    }
+  }
+
+  @Test func checkpointRefusalAndPruneRefusalPreserveRollbackEvidence() async throws {
+    for fixture in try fixtures() {
+      var files = try documents(fixture.before, sealed: fixture.sealed)
+      files["sync.json"] = try nativeText(fixture.before["metadata"])
+      files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+      let disk = JournalDisk(files)
+      let recovery = try recover(fixture.before, files: files, fixture: fixture)
+      let scope = try #require(recovery.document["scopes"]?[fixture.scope])
+      let state = ScopeState(json: scope)
+      var options = ScopeOptions()
+      try makeJournal(recovery, disk).configure(&options)
+      let folder = JournalFolder()
+      try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+
+      let checkpoint = try #require(NativeSyncCheckpoint(
+        recovery: recovery, keys: keys, metadata: await disk.read("sync.json"),
+        state: await disk.read(LegacySyncRecovery.stateName), enabled: true,
+        read: { await disk.read($0) }, compareAndCommitDurably: { try await disk.commit($0) }))
+      var document = recovery.document
+      var scopes = try #require(document["scopes"]?.object)
+      scopes[fixture.scope] = state.json
+      document["scopes"] = .object(scopes)
+
+      var missingCoverage = state.json.object!
+      missingCoverage["vv"] = [:]
+      var unsafeScopes = scopes
+      unsafeScopes[fixture.scope] = .object(missingCoverage)
+      var unsafe = document
+      unsafe["scopes"] = .object(unsafeScopes)
+      await #expect(throws: NativeSyncCheckpoint.Failure.invalidCheckpoint) {
+        try await checkpoint.save(document: unsafe, pruning: recovery.journal)
+      }
+      await disk.refuseNextCheckpoint()
+      await #expect(throws: NativeSyncCheckpoint.Failure.refusedCheckpoint) {
+        try await checkpoint.save(document: document, pruning: recovery.journal)
+      }
+      let unchanged = await disk.files == files
+      #expect(unchanged)
+      await disk.refuseNextPrune()
+      await #expect(throws: NativeSyncCheckpoint.Failure.refusedPrune) {
+        try await checkpoint.save(document: document, pruning: recovery.journal)
+      }
+      try await checkJournal(on: disk, fixture: fixture)
+
+      let withEvidence = await disk.files
+      try checkRestart(withEvidence, fixture: fixture)
+      try await checkpoint.save(document: document, pruning: recovery.journal)
+      #expect(await disk.read(fixture.batchName) == .missing)
+      #expect(await folder.writeCount == 1)
+      try checkRestart(await disk.files, fixture: fixture)
+      for name in files.keys where name.hasPrefix(LegacySyncRecovery.deltaPrefix) {
+        let retained = await disk.files[name] == files[name]
+        #expect(retained)
+      }
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func aLandedCheckpointWithALostAcknowledgementCanBeReplayed(_ throwsError: Bool) async throws {
+    let fixture = try #require(try fixtures().first)
+    var files = try documents(fixture.before, sealed: fixture.sealed)
+    files["sync.json"] = try nativeText(fixture.before["metadata"])
+    files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+    let disk = JournalDisk(files)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    var document = recovery.document
+    var scopes = try #require(document["scopes"]?.object)
+    let state = ScopeState(json: try #require(scopes[fixture.scope]))
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    try await flush(state, JournalFolder(), fixture.scope, fixture.batch.device, fixture.time, options)
+    scopes[fixture.scope] = state.json
+    document["scopes"] = .object(scopes)
+    let checkpoint = try #require(try NativeSyncCheckpoint(
+      recovery: recovery, keys: keys, metadata: await disk.read("sync.json"),
+      state: await disk.read(LegacySyncRecovery.stateName), enabled: true,
+      read: { await disk.read($0) }, compareAndCommitDurably: { try await disk.commit($0) }))
+
+    await disk.loseNextCheckpointAcknowledgement(throwsError: throwsError)
+    await #expect(throws: NativeSyncCheckpoint.Failure.refusedCheckpoint) {
+      try await checkpoint.save(document: document, pruning: recovery.journal)
+    }
+    try await checkJournal(on: disk, fixture: fixture)
+    try await checkpoint.save(document: document, pruning: recovery.journal)
+    #expect(await disk.read(fixture.batchName) == .missing)
+    try checkRestart(await disk.files, fixture: fixture)
+  }
+
+  private func checkRestart(_ files: [String: String], fixture: JournalFixture) throws {
+    let meta = try #require(files["sync.json"])
+    let boot: JSONValue = ["metadata": .string(BookmarkString.encode(meta))]
+    let after = try recover(boot, files: files, fixture: fixture)
+    let recorded = try recover(fixture.after, files: documents(fixture.after, sealed: fixture.sealed), fixture: fixture)
+    #expect(after.recordsKnown)
+    let actual = ScopeState(json: try #require(after.document["scopes"]?[fixture.scope]))
+    let expected = ScopeState(json: try #require(recorded.document["scopes"]?[fixture.scope]))
+    #expect(writtenSeq(actual) == writtenSeq(expected))
+    #expect(actual.journal == nil)
+    for op in fixture.batch.ops {
+      let matchesRecording = actual.records[op.k] == expected.records[op.k]
+      #expect(matchesRecording)
+    }
+  }
+
+  @Test func journalAndFolderConflictsPreserveEvidenceAndKeepTheCursor() async throws {
+    let fixture = try #require(try fixtures().first)
+    var files = try documents(fixture.before, sealed: fixture.sealed)
+    files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+    let disk = JournalDisk(files)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let scope = try #require(recovery.document["scopes"]?[fixture.scope])
+    let transport = JournalFolder()
+    let state = ScopeState(json: scope)
+    let cursor = writtenSeq(state)
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    await disk.replace(fixture.batchName, with: "invalid ciphertext")
+    await #expect(throws: NativeSyncJournal.Failure.conflictingBatch) {
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    #expect(await disk.read(fixture.batchName) == .contents("invalid ciphertext"))
+    #expect(await transport.writeCount == 0)
+    #expect(writtenSeq(state) == cursor)
+
+    await disk.replace(fixture.batchName, with: files[fixture.batchName])
+    await transport.reportPending()
+    await #expect(throws: NativeSyncJournal.Failure.inconclusiveListing) {
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    #expect(await transport.writeCount == 0)
+    #expect(writtenSeq(state) == cursor)
+    var conflicting = fixture.batch
+    conflicting.ops = []
+    await transport.replaceListing(conflicting.json.bookmarkText())
+    await #expect(throws: NativeSyncJournal.Failure.conflictingBatch) {
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    #expect(await transport.writeCount == 0)
+    #expect(writtenSeq(state) == cursor)
+  }
+
+  @Test func aCoveringSnapshotSettlesARecoveredBatchAndRemainsAvailableToPull() async throws {
+    let fixture = try #require(try fixtures().first)
+    var files = try documents(fixture.before, sealed: fixture.sealed)
+    files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+    let disk = JournalDisk(files)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    let transport = JournalFolder()
+    let snapshot = SnapshotFile(
+      device: "peer", at: fixture.time, vv: [fixture.batch.device: fixture.batch.seq], seen: [:], records: [:])
+    await transport.replaceListing(snapshot.json.bookmarkText())
+
+    try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    #expect(writtenSeq(state) == fixture.batch.seq)
+    #expect(await transport.writeCount == 0)
+    #expect(state.files["existing"] == nil)
+    _ = try await pull(state, transport, fixture.scope, Clock(device: fixture.batch.device, now: { fixture.time }), fixture.time, options)
+    #expect(state.files["existing"]?.k == .snapshot)
+  }
+
+  @Test func aRecoveredBatchRetriesPastExpiredDamage() async throws {
+    let fixture = try #require(try fixtures().first)
+    var files = try documents(fixture.before, sealed: fixture.sealed)
+    files[fixture.batchName] = try seal(fixture.staged, sealed: fixture.sealed)
+    let disk = JournalDisk(files)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    let transport = JournalFolder()
+    await transport.replaceListing("not json")
+    await transport.reportDamage(age: options.damagedGiveUp + 1)
+
+    await #expect(throws: NativeSyncJournal.Failure.inconclusiveListing) {
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    #expect(await transport.writeCount == 0)
+    try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time + options.damagedGiveUp + 1, options)
+    #expect(writtenSeq(state) == fixture.batch.seq)
+    #expect(await transport.writeCount == 1)
+  }
+
+  @Test func aFreshBatchPublishesWithoutAnExtraFolderDownload() async throws {
+    let fixture = try #require(try fixtures().first)
+    let files = try documents(fixture.before, sealed: fixture.sealed)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    state.outbox = fixture.batch.ops
+    var options = ScopeOptions()
+    try makeJournal(recovery, JournalDisk(files)).configure(&options)
+    let transport = JournalFolder()
+
+    try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+    #expect(await transport.readCount == 0)
+    #expect(await transport.writeCount == 1)
+  }
+
+  @Test func incompletePullCannotDiscardKnownFiles() async throws {
+    let fixture = try #require(try fixtures().first)
+    let files = try documents(fixture.before, sealed: fixture.sealed)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    var options = ScopeOptions()
+    try makeJournal(recovery, JournalDisk(files)).configure(&options)
+    let before = state.json
+    let folder = JournalFolder()
+    await folder.omitPayload()
+    let clock = Clock(device: fixture.batch.device, now: { fixture.time })
+    await #expect(throws: NativeSyncJournal.Failure.inconclusiveListing) {
+      _ = try await pull(state, folder, fixture.scope, clock, fixture.time, options)
+    }
+    let unchanged = state.json == before
+    #expect(unchanged)
+  }
+
+  @Test func pairedJournalUsesTheAdmittedTransactionNamespace() async throws {
+    let fixture = try #require(try fixtures().first)
+    let cases = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Cases/legacySync.json")
+    let recording = try JSONValue.parseBookmark(String(contentsOf: cases, encoding: .utf8), strictSyntax: true)
+    let document = try #require(recording["cases"]?.array?.compactMap { $0["loaded"]?["document"]?.object }.first {
+      $0["v"] == 2 && $0["bootstrap"]?["phase"] == "ready"
+    })
+    let recovery = try LegacySyncRecovery.load(document: document, deltas: [], batches: [], sealedPasswords: true, now: fixture.time) {
+      name, _, _ in name == LegacySyncRecovery.stateName ? .opened(["app": ScopeState().json]) : .missing
+    }
+    let disk = JournalDisk([:])
+    let journal = try makeJournal(recovery, disk)
+    try await journal.persist(scope: fixture.scope, batches: [fixture.batch])
+    let transaction = try nativeText(document["joinTransaction"])
+    let actualNames = await disk.files.keys.sorted()
+    #expect(actualNames == ["sync-pairing-\(transaction)-\(fixture.batchName)"])
+  }
+
+  private func makeJournal(_ recovery: LegacySyncRecovery, _ disk: JournalDisk) throws -> NativeSyncJournal {
+    let journal = try NativeSyncJournal(
+      recovery: recovery, keys: keys, enabled: true, read: { await disk.read($0) }, insertDurablyIfAbsent: { await disk.insert($0, $1) })
+    return try #require(journal)
+  }
+
+  private func recover(_ boot: JSONValue, files: [String: String], fixture: JournalFixture) throws -> LegacySyncRecovery {
+    let metadata = try nativeText(boot["metadata"])
+    guard case .admitted(let document) = LegacySyncMetadata(.contents(metadata)) else { throw FixtureError.metadata }
+    return try LegacySyncRecovery.load(
+      document: document,
+      deltas: files.keys.filter { $0.hasPrefix(LegacySyncRecovery.deltaPrefix) },
+      batches: files.keys.filter { $0.hasPrefix(LegacySyncRecovery.batchPrefix) },
+      sealedPasswords: fixture.sealed, now: fixture.time
+    ) { name, kind, part in
+      LegacySyncLocalRead(files[name].map(DocumentRead.contents) ?? .missing, kind: kind, part: part, sealedPasswords: fixture.sealed, keys: keys)
+    }
+  }
+
+  private func checkJournal(on disk: JournalDisk, fixture: JournalFixture) async throws {
+    let read = await disk.read(fixture.batchName)
+    let opened = LegacySyncLocalRead(read, kind: .journal, part: fixture.staged["part"]?.string, sealedPasswords: fixture.sealed, keys: keys)
+    let expected = try JSONValue.parseBookmark(nativeText(fixture.staged["body"]), strictSyntax: true)
+    let matches = opened == .opened(expected)
+    #expect(matches)
+  }
+
+  private func documents(_ boot: JSONValue, sealed: Bool) throws -> [String: String] {
+    let files = try #require(boot["files"]?.object)
+    return try Dictionary(uniqueKeysWithValues: files.map { (try nativeText(.string($0.key)), try seal($0.value, sealed: sealed, kind: .state)) })
+  }
+
+  private func seal(_ file: JSONValue, sealed: Bool, kind: LocalDocuments.Kind = .journal) throws -> String {
+    let body = try nativeText(file["body"])
+    let part = file["part"]?.string.flatMap(NativeWireKeys.decode)
+    if sealed { return try LocalDocuments.seal(body, kind, part: part, keys: keys).base64EncodedString() }
+    return try keys.seal(Data(body.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part)).base64EncodedString()
+  }
+
+  private func fixtures() throws -> [JournalFixture] {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Cases/native-journal.json")
+    let json = try JSONValue.parseBookmark(String(contentsOf: file, encoding: .utf8), strictSyntax: true)
+    let values = try #require(json.array)
+    #expect(values.count == 2)
+    return try values.map { value in
+      let publication = try #require(value["publication"])
+      let payload = try nativeText(publication["payload"])
+      let staged = try #require(value["staged"])
+      return JournalFixture(
+        before: try #require(value["before"]), after: try #require(value["after"]), staged: staged,
+        batchName: try nativeText(staged["name"]), scope: try #require(publication["scope"]?.string),
+        time: try #require(value["time"]?.number), sealed: value["cohort"] == "sealed", payload: payload,
+        batch: LogFile(json: try JSONValue.parseBookmark(payload, strictSyntax: true)))
+    }
+  }
+
+  private func nativeText(_ value: JSONValue?) throws -> String {
+    guard let wire = value?.string, let native = NativeWireKeys.decode(wire) else { throw FixtureError.text }
+    return native
+  }
+
+  private enum FixtureError: Error { case metadata, text }
+}
+
+private struct JournalFixture {
+  let before: JSONValue
+  let after: JSONValue
+  let staged: JSONValue
+  let batchName: String
+  let scope: String
+  let time: Double
+  let sealed: Bool
+  let payload: String
+  let batch: LogFile
+}
+
+private actor JournalDisk {
+  private(set) var files: [String: String]
+  private var refused = false
+  private var refusedCheckpoint = false
+  private var refusedPrune = false
+  private var lostCheckpointAcknowledgement: Bool?
+
+  init(_ files: [String: String]) { self.files = files }
+  func read(_ name: String) -> DocumentRead { files[name].map(DocumentRead.contents) ?? .missing }
+  func refuseNextInsert() { refused = true }
+  func refuseNextCheckpoint() { refusedCheckpoint = true }
+  func refuseNextPrune() { refusedPrune = true }
+  func loseNextCheckpointAcknowledgement(throwsError: Bool) { lostCheckpointAcknowledgement = throwsError }
+
+  func commit(_ edits: [NativeSyncCheckpoint.Edit]) throws -> Bool {
+    let pruning = edits.contains { $0.contents == nil }
+    if pruning && refusedPrune {
+      refusedPrune = false
+      return false
+    }
+    if !pruning && refusedCheckpoint {
+      refusedCheckpoint = false
+      return false
+    }
+    guard edits.allSatisfy({ read($0.name) == $0.expected }) else { return false }
+    for edit in edits { files[edit.name] = edit.contents }
+    if !pruning, let throwsError = lostCheckpointAcknowledgement {
+      lostCheckpointAcknowledgement = nil
+      if throwsError { throw NativeSyncCheckpoint.Failure.refusedCheckpoint }
+      return false
+    }
+    return true
+  }
+  func replace(_ name: String, with value: String?) { files[name] = value }
+
+  func insert(_ name: String, _ text: String) -> Bool {
+    if refused { refused = false; return false }
+    guard files[name] == nil else { return false }
+    files[name] = text
+    return true
+  }
+}
+
+private actor JournalFolder: SyncTransport {
+  private var files: [String: String] = [:]
+  private var pending: [String] = []
+  private var omitted: [String] = []
+  private var damaged: [(id: String, age: Double)] = []
+  private var lostReceipt = false
+  private(set) var readCount = 0
+  private(set) var writeCount = 0
+
+  func omitPayload() { omitted = ["omitted-fixture"] }
+  func reportDamage(age: Double) { damaged = [("damaged-fixture", age)] }
+
+  func read(_ scope: String, _ known: [String]) -> Listing {
+    readCount += 1
+    return Listing(files: files.filter { !known.contains($0.key) }.map { ($0.key, $0.value) },
+      pending: pending, damaged: damaged, present: Array(files.keys) + pending + omitted + damaged.map(\.id))
+  }
+
+  func write(_ scope: String, _ payload: String) -> String {
+    writeCount += 1
+    let id = "f\(writeCount)"
+    files[id] = payload
+    if lostReceipt { lostReceipt = false; return "" }
+    return id
+  }
+
+  func remove(_ scope: String, _ ids: [String]) {}
+  func onlyPayload() -> String? { files.count == 1 ? files.values.first : nil }
+  func reportPending() { pending = ["pending"] }
+  func loseNextReceipt() { lostReceipt = true }
+  func replaceListing(_ payload: String) { pending = []; files = ["existing": payload] }
+}
+
+extension NativeSyncJournalTests {
+  private func freshJournal() async throws -> (ScopeState, ScopeOptions, JournalFixture, JournalDisk) {
+    let fixture = try #require(try fixtures().first)
+    let files = try documents(fixture.before, sealed: fixture.sealed)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    state.outbox = fixture.batch.ops
+    var options = ScopeOptions()
+    let disk = JournalDisk(files)
+    try makeJournal(recovery, disk).configure(&options)
+    return (state, options, fixture, disk)
+  }
+
+  @Test func aLostReceiptInSessionDoesNotDuplicate() async throws {
+    let (state, options, fixture, _) = try await freshJournal()
+    let folder = JournalFolder()
+    await folder.loseNextReceipt()
+    await #expect(throws: (any Error).self) {
+      try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+    #expect(await folder.writeCount == 1)
+    #expect(writtenSeq(state) == fixture.batch.seq)
+  }
+
+  @Test func aFreshBatchPublishesPastFreshDamage() async throws {
+    let (state, options, fixture, _) = try await freshJournal()
+    let folder = JournalFolder()
+    await folder.reportDamage(age: 0)
+    try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+    #expect(await folder.writeCount == 1)
+    #expect(writtenSeq(state) == fixture.batch.seq)
+  }
+
+  @Test func aRealFolderClassifiesPartialAndIgnoresStagingLeftovers() async throws {
+    let temp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+    let folder = temp.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for fixture in try fixtures() {
+      let vault = SyncVault(folder: folder, keys: keys)
+      try vault.createChain()
+      let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: fixture.sealed)
+      let first = try await transport.write(fixture.scope, fixture.payload)
+      let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
+      let written = try #require(enumerator.compactMap { $0 as? URL }.first { $0.lastPathComponent == "\(first).nns" })
+      let dir = written.deletingLastPathComponent()
+      var chars = Array(first)
+      chars[chars.count - 2] = chars[chars.count - 2] == "a" ? "b" : "a"
+      let partialID = String(chars)
+      let full = try Data(contentsOf: written)
+      try full.prefix(full.count / 2).write(to: dir.appendingPathComponent("\(partialID).nns"))
+      try Data("x".utf8).write(to: dir.appendingPathComponent(".pending-leftover"))
+      let listing = try await transport.read(fixture.scope, [])
+      let partialDamaged = listing.damaged.contains { $0.id == partialID }
+      #expect(partialDamaged)
+      #expect(listing.files.count == 1)
+      #expect(!listing.present.contains(".pending-leftover"))
+      let (state, options, _, _) = try await freshJournalFor(fixture)
+      try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
+      #expect(writtenSeq(state) == fixture.batch.seq)
+      try vault.deleteChain()
+    }
+  }
+
+  private func freshJournalFor(_ fixture: JournalFixture) async throws -> (ScopeState, ScopeOptions, JournalFixture, JournalDisk) {
+    let files = try documents(fixture.before, sealed: fixture.sealed)
+    let recovery = try recover(fixture.before, files: files, fixture: fixture)
+    let state = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    state.outbox = fixture.batch.ops
+    var options = ScopeOptions()
+    let disk = JournalDisk(files)
+    try makeJournal(recovery, disk).configure(&options)
+    return (state, options, fixture, disk)
+  }
+}

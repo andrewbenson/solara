@@ -1,0 +1,196 @@
+import Foundation
+import SolaraModel
+import SolaraSyncCore
+
+public struct NativeSyncJournal: Sendable {
+  public enum Failure: Error, Equatable {
+    case refusedRecovery
+    case invalidBatch
+    case refusedRead
+    case refusedInsert
+    case conflictingBatch
+    case inconclusiveListing
+    case refusedPublication
+  }
+
+  private let device: String
+  private let namespace: String
+  private let sealedPasswords: Bool
+  private let keys: SyncKeys
+  private let read: @Sendable (String) async throws -> DocumentRead
+  private let insertDurablyIfAbsent: @Sendable (String, String) async throws -> Bool
+  private let recovered: JSONObject
+
+  public init?(
+    recovery: LegacySyncRecovery,
+    keys: SyncKeys,
+    directory: URL,
+    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1"
+  ) throws {
+    guard enabled else { return nil }
+    let files = try LocalDocuments.JournalFiles(directory: directory)
+    try self.init(
+      recovery: recovery, keys: keys, enabled: enabled,
+      read: { try files.read($0).map(DocumentRead.contents) ?? .missing },
+      insertDurablyIfAbsent: {
+        try files.insert($0, contents: $1)
+        return true
+      })
+  }
+
+  public init?(
+    recovery: LegacySyncRecovery,
+    keys: SyncKeys,
+    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    read: @escaping @Sendable (String) async throws -> DocumentRead,
+    insertDurablyIfAbsent: @escaping @Sendable (String, String) async throws -> Bool
+  ) throws {
+    guard enabled else { return nil }
+    guard recovery.document["enabled"] == true, recovery.recordsKnown, !recovery.journalRefused,
+      !recovery.legacyJournalRead.holdsJournal,
+      let device = recovery.document["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil
+    else { throw Failure.refusedRecovery }
+    if recovery.document["v"] == 2 {
+      guard let transaction = recovery.document["joinTransaction"]?.string,
+        let phase = recovery.document["bootstrap"]?["phase"], phase == "ready" || phase == "onboarding-completed"
+      else { throw Failure.refusedRecovery }
+      namespace = "sync-pairing-\(transaction)-"
+    } else {
+      namespace = ""
+    }
+    self.device = device
+    self.keys = keys
+    sealedPasswords = recovery.sealedPasswords
+    self.read = read
+    self.insertDurablyIfAbsent = insertDurablyIfAbsent
+    recovered = recovery.journal
+  }
+
+  public func configure(_ options: inout ScopeOptions) {
+    options.bookmarkWire = true
+    options.nativeJournal = self
+  }
+
+  @discardableResult
+  func persist(scope wireScope: String, batches: [LogFile]) async throws -> [LogFile] {
+    try Task.checkCancellation()
+    guard !wireScope.isEmpty, NativeWireKeys.decode(wireScope) != nil else { throw Failure.invalidBatch }
+    var replaying: [LogFile] = []
+    for batch in batches {
+      guard batch.device.jsEquals(device), batch.seq > 0, batch.seq <= 9_007_199_254_740_991,
+        batch.seq.rounded() == batch.seq, batch.at.isFinite
+      else { throw Failure.invalidBatch }
+      let id = LegacySyncBatchName(scope: wireScope, sequence: batch.seq)
+      guard let part = NativeWireKeys.decode(id.part) else { throw Failure.invalidBatch }
+      let value: JSONValue = ["journal": [wireScope: [batch.json]]]
+      let body = value.bookmarkText()
+      guard (try? JSONValue.parseBookmark(body, strictSyntax: true)) == value else { throw Failure.invalidBatch }
+      let name = namespace + id.name
+      let existing: DocumentRead
+      do { existing = try await read(name) } catch is CancellationError { throw CancellationError() }
+      catch { throw Failure.refusedRead }
+      try Task.checkCancellation()
+      switch existing {
+      case .failure:
+        throw Failure.refusedRead
+      case .contents:
+        let opened = LegacySyncLocalRead(existing, kind: .journal, part: id.part, sealedPasswords: sealedPasswords, keys: keys)
+        guard opened == .opened(value) else { throw Failure.conflictingBatch }
+        replaying.append(batch)
+      case .missing:
+        let sealed: String
+        do {
+          if sealedPasswords {
+            sealed = try LocalDocuments.seal(body, .journal, part: part, keys: keys).base64EncodedString()
+          } else {
+            sealed = try keys.seal(Data(body.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part)).base64EncodedString()
+          }
+        } catch {
+          throw Failure.invalidBatch
+        }
+        try Task.checkCancellation()
+        let landed: Bool
+        do { landed = try await insertDurablyIfAbsent(name, sealed) } catch is CancellationError { throw CancellationError() }
+        catch { throw Failure.refusedInsert }
+        try Task.checkCancellation()
+        guard landed else { throw Failure.refusedInsert }
+        if recovered[wireScope]?.array?.contains(batch.json) == true { replaying.append(batch) }
+      }
+    }
+    return replaying
+  }
+
+  func publish(_ batch: LogFile, scope: String, transport: SyncTransport) async throws -> String {
+    try Task.checkCancellation()
+    let id: String
+    do { id = try await transport.write(scope, batch.json.bookmarkText()) } catch is CancellationError { throw CancellationError() }
+    catch { throw Failure.refusedPublication }
+    try Task.checkCancellation()
+    guard !id.isEmpty else { throw Failure.refusedPublication }
+    return id
+  }
+
+  enum Receipt {
+    case log(String)
+    case snapshot
+  }
+
+  func receipts(
+    for batches: [LogFile], scope: String, state: ScopeState, transport: SyncTransport, now: Double, giveUp: Double
+  ) async throws -> [Double: Receipt] {
+    guard !batches.isEmpty else { return [:] }
+    let ignored = state.files.filter { _, file in file.k == .bad }.keys.compactMap(NativeWireKeys.decode)
+    let listing: Listing
+    do { listing = try await transport.read(scope, ignored) } catch is CancellationError { throw CancellationError() }
+    catch { throw Failure.inconclusiveListing }
+    try Task.checkCancellation()
+    let present = Set<JSKey>(listing.present.map(JSKey.init))
+    let classifiedIDs = listing.files.map(\.id) + listing.pending + listing.damaged.map(\.id)
+    let classified = Set<JSKey>(classifiedIDs.map(JSKey.init))
+    guard !present.contains(JSKey("")), present.count == listing.present.count, classified.count == classifiedIDs.count,
+      classified.isSubset(of: present), present.isSubset(of: classified.union(ignored.map(JSKey.init)))
+    else { throw Failure.inconclusiveListing }
+
+    var incomplete = false
+    func noteDamage(_ id: String, age: Double = 0) {
+      let key = BookmarkString.encode(id)
+      let firstSeen = min(state.damaged[key] ?? now, now - age)
+      state.damaged[key] = firstSeen
+      if now - firstSeen <= giveUp { incomplete = true }
+    }
+    for (id, age) in listing.damaged {
+      guard age.isFinite, age >= 0 else { throw Failure.inconclusiveListing }
+      noteDamage(id, age: age)
+    }
+    for id in listing.pending {
+      let key = BookmarkString.encode(id)
+      let firstSeen = min(state.pendingSince?[key] ?? now, now)
+      if state.pendingSince == nil { state.pendingSince = [:] }
+      state.pendingSince?[key] = firstSeen
+      if now - firstSeen <= giveUp { incomplete = true }
+    }
+    var matching: [Double: LogFile] = [:]
+    for batch in batches {
+      guard matching.updateValue(batch, forKey: batch.seq) == nil else { throw Failure.invalidBatch }
+    }
+    var coverage: Double = 0
+    var matches: [Double: Receipt] = [:]
+    for (id, payload) in listing.files {
+      try Task.checkCancellation()
+      guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file)
+      else { noteDamage(id); continue }
+      if file["kind"] == "log" {
+        guard file["device"] == .string(device), let sequence = file["seq"]?.number, let batch = matching[sequence] else { continue }
+        guard file == batch.json else { throw Failure.conflictingBatch }
+        matches[sequence] = .log(BookmarkString.encode(id))
+      } else {
+        coverage = max(coverage, file["vv"]?[device]?.number ?? 0)
+      }
+    }
+    guard !incomplete else { throw Failure.inconclusiveListing }
+    for batch in batches where batch.seq <= coverage && matches[batch.seq] == nil {
+      matches[batch.seq] = .snapshot
+    }
+    return matches
+  }
+}

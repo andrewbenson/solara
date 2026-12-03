@@ -241,6 +241,7 @@ public struct ScopeOptions {
   public var pruneGrace: Double = 60 * 60_000
   public var damagedGiveUp: Double = 86_400_000
   public var persist: (([LogFile]) async throws -> Void)? = nil
+  var nativeJournal: NativeSyncJournal?
   public var writtenKeysOnly = false
   var legacyNativeWorkspaceOutcomes = false
   var didPull: (() -> Void)?
@@ -363,7 +364,9 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     agreedKeys: { state.base.keys.filter { key in key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) } },
     unapplied: { key in state.unapplied.contains(where: { $0.jsEquals(key) }) })
   context.bookmarkWire = state.bookmarkWire
-  guard let extraction = try await adapter.extract(context) else { return published }
+  let extractedValues = try await adapter.extract(context)
+  try Task.checkCancellation()
+  guard let extraction = extractedValues else { return published }
   if let hook = state.extractedHook {
     var keys = OrderedSet<String>()
     for (key, _) in extraction.values { keys.insert(key) }
@@ -425,6 +428,7 @@ public func publish(_ state: ScopeState, _ adapters: [SyncAdapter], _ clock: Clo
 }
 
 public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: String, _ device: String, _ now: Double, _ options: ScopeOptions = ScopeOptions()) async throws {
+  try Task.checkCancellation()
   if !state.outbox.isEmpty {
     state.seq += 1
     if state.journal == nil { state.journal = [] }
@@ -434,17 +438,43 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
   guard let journal = state.journal, !journal.isEmpty else {
     if state.settling != nil {
       try await options.persist?([])
+      try Task.checkCancellation()
       await settleDurable(state)
     }
     return
   }
-  if let persist = options.persist {
+  var receipts: [Double: NativeSyncJournal.Receipt] = [:]
+  if let nativeJournal = options.nativeJournal {
+    let replaying = try await nativeJournal.persist(scope: BookmarkString.encode(scope), batches: journal)
+    try Task.checkCancellation()
+    await settleDurable(state)
+    receipts = try await nativeJournal.receipts(
+      for: replaying, scope: scope, state: state, transport: transport, now: now, giveUp: options.damagedGiveUp)
+  } else if let persist = options.persist {
     try await persist(journal)
+    try Task.checkCancellation()
     await settleDurable(state)
   }
   while let file = state.journal?.first {
-    let id = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
-    state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at)
+    try Task.checkCancellation()
+    let id: String?
+    switch receipts[file.seq] {
+    case .log(let known):
+      id = known
+    case .snapshot:
+      id = nil
+    case nil:
+      let received: String
+      if let nativeJournal = options.nativeJournal {
+        received = try await nativeJournal.publish(file, scope: scope, transport: transport)
+      } else {
+        received = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
+      }
+      guard !received.isEmpty else { throw SyncError(description: "Missing sync publication receipt") }
+      id = options.nativeJournal == nil ? received : BookmarkString.encode(received)
+    }
+    try Task.checkCancellation()
+    if let id { state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at) }
     state.journal!.removeFirst()
     markApplied(state, file.device, file.seq)
     see(state, file.device, now)
@@ -480,8 +510,10 @@ enum ParsedFile {
   case snapshot(SnapshotFile)
 }
 
-func parseFile(_ payload: String, bookmarkWire: Bool = false) -> ParsedFile? {
-  guard let json = try? BookmarkWire.decode(payload, enabled: bookmarkWire), json["v"] == .number(1) else { return nil }
+func parseFile(_ payload: String, bookmarkWire: Bool = false, strict: Bool = false) -> ParsedFile? {
+  let json = if strict { try? JSONValue.parseBookmark(payload, strictSyntax: true) }
+    else { try? BookmarkWire.decode(payload, enabled: bookmarkWire) }
+  guard let json, json["v"] == .number(1), !strict || admissibleReplicaFile(json) else { return nil }
   switch json["kind"]?.string {
   case "log": return .log(LogFile(json: json))
   case "snapshot": return .snapshot(SnapshotFile(json: json))
@@ -489,11 +521,57 @@ func parseFile(_ payload: String, bookmarkWire: Bool = false) -> ParsedFile? {
   }
 }
 
+func admissibleReplicaFile(_ file: JSONValue) -> Bool {
+  guard file["v"] == 1, let at = file["at"]?.number, at.isFinite,
+    let device = file["device"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil
+  else { return false }
+  switch file["kind"] {
+  case .string("log"):
+    guard let seq = file["seq"]?.number, seq > 0, seq <= 9_007_199_254_740_991, seq.rounded() == seq else { return false }
+    return readableBatch(file)
+  case .string("snapshot"):
+    guard let vv = file["vv"]?.object, let seen = file["seen"]?.object, let records = file["records"]?.object else { return false }
+    return vv.values.allSatisfy { value in
+      guard let seq = value.number else { return false }
+      return seq >= 0 && seq <= 9_007_199_254_740_991 && seq.rounded() == seq
+    } && seen.values.allSatisfy { $0.number?.isFinite == true } && records.values.allSatisfy(readableRecord)
+  default:
+    return false
+  }
+}
+
+private func listingForPull(
+  _ state: ScopeState, _ transport: SyncTransport, _ scope: String, strict: Bool
+) async throws -> Listing {
+  try Task.checkCancellation()
+  guard strict else { return try await transport.read(scope, state.files.keys) }
+  let known = state.files.keys.compactMap(NativeWireKeys.decode)
+  guard known.count == state.files.count else { throw NativeSyncJournal.Failure.inconclusiveListing }
+  let listing: Listing
+  do { listing = try await transport.read(scope, known) } catch is CancellationError { throw CancellationError() }
+  catch { throw NativeSyncJournal.Failure.inconclusiveListing }
+  try Task.checkCancellation()
+  let files = listing.files.map { (BookmarkString.encode($0.id), $0.payload) }
+  let pending = listing.pending.map(BookmarkString.encode)
+  let damaged = listing.damaged.map { (BookmarkString.encode($0.id), $0.age) }
+  let present = listing.present.map(BookmarkString.encode)
+  let classifiedIDs = files.map(\.0) + pending + damaged.map(\.0)
+  let listed = Set<JSKey>(present.map(JSKey.init))
+  let classified = Set<JSKey>(classifiedIDs.map(JSKey.init))
+  let knownKeys = Set<JSKey>(state.files.keys.map(JSKey.init))
+  guard !listed.contains(JSKey("")), listed.count == present.count, classified.count == classifiedIDs.count,
+    classified.isSubset(of: listed), listed.isSubset(of: classified.union(knownKeys))
+  else { throw NativeSyncJournal.Failure.inconclusiveListing }
+  return Listing(files: files, pending: pending, damaged: damaged, present: present)
+}
+
 public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: String, _ clock: Clock, _ now: Double, _ options: ScopeOptions = ScopeOptions()) async throws
   -> OrderedSet<String>
 {
   let damagedGiveUp = options.damagedGiveUp
-  let listing = try await transport.read(scope, state.files.keys)
+  let strict = options.nativeJournal != nil
+  let listing = try await listingForPull(state, transport, scope, strict: strict)
+  try Task.checkCancellation()
   var changed = OrderedSet<String>()
   var parsed: [(id: String, file: ParsedFile)] = []
   func bad(_ id: String) {
@@ -504,7 +582,7 @@ public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: Strin
     }
   }
   for (id, payload) in listing.files {
-    if let file = parseFile(payload, bookmarkWire: options.bookmarkWire) { parsed.append((id, file)) } else { bad(id) }
+    if let file = parseFile(payload, bookmarkWire: options.bookmarkWire, strict: strict) { parsed.append((id, file)) } else { bad(id) }
   }
   for (id, _) in listing.damaged { bad(id) }
   let ordered = parsed.stableSorted { a, b in
@@ -602,16 +680,30 @@ public func compact(
   let tombstoneTTL = state.extra.isEmpty ? options.tombstoneTTL : 2 * options.tombstoneTTL
   for (key, record) in state.records {
     let drop = record.v.isNull ? now - hlcWall(record.h) > tombstoneTTL : options.expired(key, record.v, now)
-    if drop { state.records.removeValue(forKey: key) } else { records[key] = record }
+    if !drop { records[key] = record }
   }
   let vv = state.vv
   let file = SnapshotFile(device: device, at: now, vv: vv, seen: state.seen, records: records)
-  let id = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
+  try Task.checkCancellation()
+  let receipt: String
+  do {
+    receipt = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
+  } catch is CancellationError {
+    throw CancellationError()
+  } catch {
+    if options.nativeJournal != nil { throw NativeSyncJournal.Failure.refusedPublication }
+    throw error
+  }
+  try Task.checkCancellation()
+  guard !receipt.isEmpty else { throw SyncError(description: "Missing sync snapshot receipt") }
+  let id = options.nativeJournal == nil ? receipt : BookmarkString.encode(receipt)
+  state.records = records
   state.files[id] = FileMeta(d: device, k: .snapshot, vv: vv, at: now)
   state.snapshotAt = now
+  if options.nativeJournal != nil { return true }
   func dominated(_ other: JSMap<Double>) -> Bool { other.allSatisfy { d, s in vv[device: d] >= s } }
   let prune = state.files.filter { fileId, f in
-    if fileId == id || now - f.at < options.pruneGrace { return false }
+    if fileId.jsEquals(id) || now - f.at < options.pruneGrace { return false }
     switch f.k {
     case .log: return covered(vv, Origin(f.d, f.s ?? .infinity))
     case .snapshot: return dominated(f.vv ?? JSMap())
@@ -619,7 +711,9 @@ public func compact(
     }
   }.keys
   if !prune.isEmpty {
+    try Task.checkCancellation()
     try await transport.remove(scope, prune)
+    try Task.checkCancellation()
     for fileId in prune { state.files.removeValue(forKey: fileId) }
   }
   return true
@@ -646,6 +740,7 @@ public func syncScope(
   var published = try await publish(state, adapters, clock, device, now()).count
   try await flush(state, transport, scope, device, now(), options)
   let changed = try await pull(state, transport, scope, clock, now(), options)
+  try Task.checkCancellation()
   options.didPull?()
   var keys = OrderedSet(state.unapplied)
   for key in changed.elements { keys.insert(key) }
@@ -658,6 +753,7 @@ public func syncScope(
     let normalizeWritten = options.legacyNativeWorkspaceOutcomes && !nativePinPrefixes.contains(JSKey(adapter.prefix))
     unapplied += await applyAdapter(
       state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply, scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten)
+    try Task.checkCancellation()
   }
   state.unapplied = unapplied + keys.elements.filter { key in !adapters.contains { key.jsStartsWith($0.prefix) } }
   if state.awaitRemote != true || state.seen.keys.contains(where: { $0 != device }) {

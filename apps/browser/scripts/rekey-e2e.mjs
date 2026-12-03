@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { createCipheriv, createDecipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
@@ -296,7 +297,7 @@ async function waitWindow(app) {
 async function pageIn(app, profileId, address) {
   const id = JSON.stringify(profileId);
   const url = `${address}?tab=${Date.now()}`;
-  await inApp(app, `ac.actions.switchProfile(W(), ${id}); const t = S().newTab(W(), { url: ${JSON.stringify(url)}, profileId: ${id} }); ac.actions.switchToTab(t); return t;`);
+  await inApp(app, `ac.actions.switchProfile(W(), ${id}); const t = S().newTab(W(), { url: ${jsLiteral(url)}, profileId: ${id} }); ac.actions.switchToTab(t); return t;`);
   for (let i = 0; i < 40; i++) {
     const page = await app.page(url, { timeout: 0 }).catch(() => null);
     if (page) {
@@ -321,7 +322,7 @@ async function readBack(app, origin, profiles) {
     } finally {
       page.close();
     }
-    Object.assign(r, await inApp(app, `const p = P(${JSON.stringify(p.id)}); const r = {};
+    Object.assign(r, await inApp(app, `const p = P(${jsLiteral(p.id)}); const r = {};
       return C.unlockPasswords(p).then(() => C.listPasswords(p)).then((l) => { r.passwords = []; return seq((l && l.passwords) || [], (e) => C.getPassword(p, e.origin, e.username).then((v) => { r.passwords.push({ origin: e.origin, username: e.username, password: v && v.password }); })); })
         .then(() => C.listCards(p)).then((l) => { r.cards = []; return seq((l && l.cards) || [], (c) => C.revealCardNumber(p, c.id).then((n) => { r.cards.push({ name: c.name, number: n && n.number }); })); })
         .then(() => X.searchEngineList(p)).then((l) => { r.engines = JSON.parse(JSON.stringify(l)); })
@@ -448,14 +449,14 @@ async function makeFixture(app, dir) {
       } finally {
         page.close();
       }
-      await inApp(instance, `const p = P(${JSON.stringify(id)});
-        return seq(${JSON.stringify(plant.passwords)}, (x) => C.savePassword(p, ${JSON.stringify(origin)}, x.username, x.password).then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); }))
-          .then(() => seq(${JSON.stringify(plant.cards)}, (c) => C.saveCard(p, { name: c.name, expMonth: c.expMonth, expYear: c.expYear }, c.number).then((r) => { if (!r || !r.id) throw new Error("saveCard " + JSON.stringify(r)); })))
+      await inApp(instance, `const p = P(${jsLiteral(id)});
+        return seq(${jsLiteral(plant.passwords)}, (x) => C.savePassword(p, ${jsLiteral(origin)}, x.username, x.password).then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); }))
+          .then(() => seq(${jsLiteral(plant.cards)}, (c) => C.saveCard(p, { name: c.name, expMonth: c.expMonth, expYear: c.expYear }, c.number).then((r) => { if (!r || !r.id) throw new Error("saveCard " + JSON.stringify(r)); })))
           .then(() => "ok");`, 60000);
       plant.extensionsOff = [];
       if (plant.extensionOff) {
-        const off = await inApp(instance, `const p = P(${JSON.stringify(id)});
-          return X.install(${JSON.stringify(extension)}, p).then(() => X.list(p)).then((l) => { const e = ((l && l.extensions) || []).find((e) => e.name === "SolaraCore spike extension"); if (!e) throw new Error("the fixture extension didn't install: " + JSON.stringify(l)); return X.setEnabled(e.id, p, false).then(() => e.id); });`, 60000);
+        const off = await inApp(instance, `const p = P(${jsLiteral(id)});
+          return X.install(${jsLiteral(extension)}, p).then(() => X.list(p)).then((l) => { const e = ((l && l.extensions) || []).find((e) => e.name === "SolaraCore spike extension"); if (!e) throw new Error("the fixture extension didn't install: " + JSON.stringify(l)); return X.setEnabled(e.id, p, false).then(() => e.id); });`, 60000);
         plant.extensionsOff.push(off);
       }
       profiles.push({ id, name: plant.name, page: plant.page, plant });
@@ -538,7 +539,7 @@ async function makeOtherKey(app, dir) {
     } finally {
       page.close();
     }
-    await inApp(instance, `return C.savePassword("", ${JSON.stringify(origin)}, "olga", "pw-other-key").then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); return 1; });`, 60000);
+    await inApp(instance, `return C.savePassword("", ${jsLiteral(origin)}, "olga", "pw-other-key").then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); return 1; });`, 60000);
     await sleep(4000);
   } finally {
     await instance.quit();
@@ -927,7 +928,7 @@ const CASES = {
     let state = null;
     try {
       await waitWindow(app);
-      const on = await app.eval(`return acSync.turnOnSync(${JSON.stringify(folder)})`, { timeout: 90000 });
+      const on = await app.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
       for (let i = 0; i < 3; i++) { await app.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
       state = { on, ...(await app.eval("const u = acSync.useSync.getState(); return { status: u.status, error: u.error, passwordsError: u.passwordsError ?? null, pending: u.pending };", { timeout: 20000 })) };
     } finally {
@@ -963,7 +964,7 @@ const CASES = {
       await waitWindow(a);
       const sealing = await a.eval("return acSync.sealing()", { timeout: 20000 });
       if (sealing !== true) throw new Error(`launched with SOLARA_SYNC_REDESIGN=1 but sealing is ${sealing}`);
-      const on = await a.eval(`return acSync.turnOnSync(${JSON.stringify(folder)})`, { timeout: 90000 });
+      const on = await a.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
       if (JSON.stringify(on) !== '{"ok":true}') throw new Error(`turnOnSync ${JSON.stringify(on)}`);
       phrase = (await a.eval("return acSync.native.recoveryWords()", { timeout: 20000 })).join(" ");
       for (let i = 0; i < 4; i++) { await a.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
@@ -1001,7 +1002,7 @@ const CASES = {
     try {
       const bi = b.started.instance;
       await waitWindow(bi);
-      const joined = await bi.eval(`return acSync.enterRecoveryPhrase(${JSON.stringify(folder)}, ${JSON.stringify(phrase)})`, { timeout: 90000 });
+      const joined = await bi.eval(`return acSync.enterRecoveryPhrase(${jsLiteral(folder)}, ${jsLiteral(phrase)})`, { timeout: 90000 });
       if (JSON.stringify(joined) !== '{"ok":true}') throw new Error(`enterRecoveryPhrase ${JSON.stringify(joined)}`);
       const want = ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${p.password}`).sort();
       for (let i = 0; i < 20; i++) {
@@ -1156,7 +1157,7 @@ const CASES = {
         await sleep(1500);
         read = await readBack(app, ctx.origin, ctx.profiles);
         if (launch === 1) {
-          sync = await app.eval(`return acSync.turnOnSync(${JSON.stringify(folder)})`, { timeout: 90000 });
+          sync = await app.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
           for (let i = 0; i < 2; i++) { await app.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
         }
       } finally {
@@ -1253,7 +1254,7 @@ async function syncRead(ctx, run) {
   await waitWindow(app);
   const out = {};
   for (const p of ctx.manifest.profiles) {
-    const list = await app.eval(`return acSync.native.readPasswords(${JSON.stringify(p.id === "default" ? "" : p.id)})`, { timeout: 30000 });
+    const list = await app.eval(`return acSync.native.readPasswords(${jsLiteral(p.id === "default" ? "" : p.id)})`, { timeout: 30000 });
     out[p.name] = Array.isArray(list) ? list.map((l) => `${l.username}=${l.password}`).sort() : null;
   }
   return out;

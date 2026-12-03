@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -291,7 +292,7 @@ try {
     });
     if (tag === "safe") {
       await rep.check("safe-mode-panel-refused", async () => {
-        const { id, error } = await run(`return X.install(${JSON.stringify(extA)}, "");`);
+        const { id, error } = await run(`return X.install(${jsLiteral(extA)}, "");`);
         assert.ok(id, error ?? "a fixture extension installed");
         await run('return ac.extensions.refreshExtensions("");');
         await app.quit();
@@ -303,7 +304,7 @@ try {
         const safeWindow = await run("return Object.keys(ac.store.getState().windows)[0];");
         const status = await run('return expo.modules.SolaraStoreAdapter.status();');
         assert.equal(status.safeMode, "option");
-        assert.equal(await run(`return panelCommand(${JSON.stringify(safeWindow)}, "open", ${JSON.stringify(id)});`), null);
+        assert.equal(await run(`return panelCommand(${jsLiteral(safeWindow)}, "open", ${jsLiteral(id)});`), null);
         assert.equal((await app.snapshot({ fields: ["root.sidePanelLiveViews"] })).sidePanelLiveViews, 0);
         return true;
       });
@@ -328,18 +329,18 @@ try {
       assert.equal(pooled.poolAvailable, true);
       assert.equal(pooled.tabs.find((t) => t.id === "a").live, true);
     }
-    const a = await run(`return X.install(${JSON.stringify(extA)}, "");`);
-    const b = await run(`return X.install(${JSON.stringify(extB)}, "");`);
-    const c = await run(`return X.install(${JSON.stringify(extC)}, "");`);
+    const a = await run(`return X.install(${jsLiteral(extA)}, "");`);
+    const b = await run(`return X.install(${jsLiteral(extB)}, "");`);
+    const c = await run(`return X.install(${jsLiteral(extC)}, "");`);
     await run(`return ac.extensions.refreshExtensions("").then(() => true);`);
-    const open = (id, w = "w1", timeout = 2500) => run(`return panelCommand(${JSON.stringify(w)}, "open", ${JSON.stringify(id)});`, timeout);
+    const open = (id, w = "w1", timeout = 2500) => run(`return panelCommand(${jsLiteral(w)}, "open", ${jsLiteral(id)});`, timeout);
     const loadedPanel = async (id, w = "w1", old = null) => {
       const url = `chrome-extension://${id}/panel.html`;
       const title = new Map([[a.id, "Side panel A"], [b.id, "Side panel B"], [c.id, "Side panel C"]]).get(id);
       let observed = { old, url, title };
       let document;
       const s = await untilSnapshot(`${id}'s loaded panel${old ? " after one immediate reopen" : ""}`, async (s, remaining) => {
-        const shownPanel = await run(`return shown(${JSON.stringify(w)});`, remaining());
+        const shownPanel = await run(`return shown(${jsLiteral(w)});`, remaining());
         const views = await liveViews(remaining());
         const targets = await bounded("panel targets", () => app.targets(), remaining());
         const panels = targets.filter((t) => t.url.startsWith(url));
@@ -350,9 +351,9 @@ try {
         const page = await bounded("panel CDP connection", () => devtools(target), remaining(), (page) => page.close());
         try {
           document = await page.eval(`(() => {
-            const loaded = location.href === ${JSON.stringify(url)} && document.readyState === "complete"
-              && document.title === ${JSON.stringify(title)} && !!document.querySelector("#field");
-            if (loaded) globalThis.__solaraSidePanelLoadNonce ??= ${JSON.stringify(randomUUID())};
+            const loaded = location.href === ${jsLiteral(url)} && document.readyState === "complete"
+              && document.title === ${jsLiteral(title)} && !!document.querySelector("#field");
+            if (loaded) globalThis.__solaraSidePanelLoadNonce ??= ${jsLiteral(randomUUID())};
             return { url: location.href, readyState: document.readyState, title: document.title,
               field: !!document.querySelector("#field"), nonce: globalThis.__solaraSidePanelLoadNonce ?? null };
           })()`, { timeout: remaining() });
@@ -383,19 +384,19 @@ try {
     };
     const focusPanel = async (id) => {
       const f = await card();
-      await run(`return click(${number}, ${JSON.stringify(pageCentre(f))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(pageCentre(f))}).then(() => true);`);
       await until("the panel page has focus", async () => (await focused(`chrome-extension://${id}/panel.html`)) || null, 3000).catch(async (e) => {
         if (e.crossCheck) throw e;
         const p = pageCentre(f);
-        const hit = await run(`return act(${number}, "hit:${Math.round(p[0])},${Math.round(p[1])}");`).catch((x) => String(x));
-        const responders = await run(`return act(${number}, "responders:");`).catch((x) => String(x));
+        const hit = await run(`return act(${jsLiteral(number)}, ${jsLiteral(`hit:${Math.round(p[0])},${Math.round(p[1])}`)});`).catch((x) => String(x));
+        const responders = await run(`return act(${jsLiteral(number)}, "responders:");`).catch((x) => String(x));
         throw new Error(`${e.message}; card ${JSON.stringify(f)}; hit ${JSON.stringify(hit)}; responders ${JSON.stringify(responders)}`);
       });
     };
     const baseline = renderers();
     let splitTab;
     if (tag === "split") {
-      splitTab = await run(`const s = ac.store.getState(); const id = s.newTab("w1", { url: ${JSON.stringify(`${origin}/split`)}, background: true }); s.createSplit(["a", id]); s.activate("a"); return id;`);
+      splitTab = await run(`const s = ac.store.getState(); const id = s.newTab("w1", { url: ${jsLiteral(`${origin}/split`)}, background: true }); s.createSplit(["a", id]); s.activate("a"); return id;`);
       await untilSnapshot("both split panes before opening", (s) => ["a", splitTab].every((id) => {
         const pane = nativeWindow(s)?.split?.overlays?.[id];
         return pane && !pane.hidden && pane.window?.[2] > 0;
@@ -458,19 +459,19 @@ try {
         assert.ok(shell[0] + shell[2] <= panel[0] + 0.5, "shell card does not overlap the panel");
         return { card: shell, panel, panes };
       });
-      await run(`const s = ac.store.getState(); const split = Object.values(s.splits).find((s) => s.tabIds.includes("a")); if (split) s.separateSplit(split.id); s.closeTab(${JSON.stringify(splitTab)}); s.activate("a"); return true;`);
+      await run(`const s = ac.store.getState(); const split = Object.values(s.splits).find((s) => s.tabIds.includes("a")); if (split) s.separateSplit(split.id); s.closeTab(${jsLiteral(splitTab)}); s.activate("a"); return true;`);
     }
 
     await rep.check(`${tag}-grip-resizes`, async () => {
       const f = await card();
-      await run(`return drag(${number}, ${JSON.stringify(grip(f))}, -80).then(() => true);`);
+      await run(`return drag(${jsLiteral(number)}, ${jsLiteral(grip(f))}, -80).then(() => true);`);
       const { value: w, snapshot: saved } = await crossRead("the width is saved", (s) => s.settings.extensionSidePanelWidth,
         (timeout) => run(`return width() !== 360 ? width() : null;`, timeout), (value) => value !== null);
       if (Math.abs(w - 440) > 1) throw new Error(`width ${w} after an 80 point drag`);
       await idleLink("settled resize");
       assert.equal(saved.settings.extensionSidePanelWidth, w);
       const { frame: g } = await nativeCard();
-      await run(`return click(${number}, ${JSON.stringify(grip(g))}, 1).then(() => click(${number}, ${JSON.stringify(grip(g))}, 2)).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(grip(g))}, 1).then(() => click(${jsLiteral(number)}, ${jsLiteral(grip(g))}, 2)).then(() => true);`);
       const { snapshot: reset } = await crossRead("a double-click resets it", (s) => s.settings.extensionSidePanelWidth === 360,
         (timeout) => run(`return width() === 360 || null;`, timeout),
         (value, s) => value === true && nativeWindow(s)?.sidePanel?.card?.width === 360);
@@ -486,14 +487,14 @@ try {
       assert.equal(initialTabs.tabs.length, before);
       const panel = await app.page(`chrome-extension://${a.id}/panel.html`);
       try {
-        await panel.eval(`window.open(${JSON.stringify(`${origin}/opened`)}); true`, { userGesture: true });
+        await panel.eval(`window.open(${jsLiteral(`${origin}/opened`)}); true`, { userGesture: true });
       } finally {
         panel.close();
       }
       const tabRows = (tabs) => tabs.map((t) => ({ id: t.id, url: t.url })).sort((a, b) => a.id.localeCompare(b.id));
       const { value: jsTabs, snapshot: s } = await crossRead("native panel opens a tab", (s) => tabRows(s.tabs),
         async (timeout) => {
-          const tabs = await run(`const tabs = Object.values(ac.store.getState().tabs); return tabs.some((t) => (t.url || "").endsWith("/opened")) && tabs.length > ${before} ? tabs.map((t) => ({ id: t.id, url: t.url })) : null;`, timeout);
+          const tabs = await run(`const tabs = Object.values(ac.store.getState().tabs); return tabs.some((t) => (t.url || "").endsWith("/opened")) && tabs.length > ${jsLiteral(before)} ? tabs.map((t) => ({ id: t.id, url: t.url })) : null;`, timeout);
           return tabs && tabRows(tabs.map((t) => ({ id: t.id, url: snapshotURL(t.url) })));
         }, (value, s) => !!value && s.tabs.length > before && s.tabs.some((t) => typeof t.url === "string" && t.url.endsWith("/opened")));
       assert.ok(s.tabs.length > before);
@@ -507,14 +508,14 @@ try {
       await openAndLoad(a.id);
       await focusPanel(a.id);
       const f = await card();
-      await run(`return click(${number}, ${JSON.stringify(closeButton(f))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(closeButton(f))}).then(() => true);`);
       return closedWithFocusOnA("✕");
     });
 
     await rep.check(`${tag}-focus-toolbar-toggle`, async () => {
       await openAndLoad(a.id);
       await focusPanel(a.id);
-      await run(`return panelCommand("w1", "toggle", ${JSON.stringify(a.id)});`);
+      await run(`return panelCommand("w1", "toggle", ${jsLiteral(a.id)});`);
       return closedWithFocusOnA("toggle");
     });
 
@@ -627,22 +628,22 @@ try {
 
     await rep.check(`${tag}-turned-off`, async () => {
       await openAndLoad(b.id);
-      await run(`return ac.extensions.setEnabled("", ${JSON.stringify(b.id)}, false).then(() => true);`);
+      await run(`return ac.extensions.setEnabled("", ${jsLiteral(b.id)}, false).then(() => true);`);
       await until("the panel closes", `return shown("w1").then((panel) => !panel || null);`, 5000);
       await until("its page goes", async () => (await panelTargets(b.id)).length === 0 || null, 5000);
       await nativeClosed("native turned-off extension closes");
       await noLiveViews("a turned-off extension");
-      await run(`return ac.extensions.setEnabled("", ${JSON.stringify(b.id)}, true).then(() => true);`);
+      await run(`return ac.extensions.setEnabled("", ${jsLiteral(b.id)}, true).then(() => true);`);
       return true;
     });
 
     if (tag === "pool") {
       await rep.check("pool-peek-keeps-panel", async () => {
         await openAndLoad(a.id);
-        const peek = await run(`return ac.store.getState().openPeek("a", ${JSON.stringify(`${origin}/peek`)});`);
+        const peek = await run(`return ac.store.getState().openPeek("a", ${jsLiteral(`${origin}/peek`)});`);
         assert.ok(peek, "Peek opens");
         try {
-          await until("Peek page is ready", `return ac.store.getState().tabs[${JSON.stringify(peek)}]?.title === "PEEK" || null;`, 5000);
+          await until("Peek page is ready", `return ac.store.getState().tabs[${jsLiteral(peek)}]?.title === "PEEK" || null;`, 5000);
           await loadedPanel(a.id);
         } finally {
           await run('ac.store.getState().closePeek("w1"); return panelCommand("w1", "close");');
@@ -652,16 +653,16 @@ try {
       });
       for (const [kind, options] of [["private", { incognito: true }], ["little", { small: true }]]) {
         await rep.check(`pool-${kind}-panel-refused`, async () => {
-          const id = await run(`return ac.store.getState().createWindow(${JSON.stringify({ ...options, url: `${origin}/${kind}` })});`);
+          const id = await run(`return ac.store.getState().createWindow(${jsLiteral({ ...options, url: `${origin}/${kind}` })});`);
           assert.ok(id, `the ${kind} window opens`);
           try {
-            await until(`${kind} page is ready`, `return Object.values(ac.store.getState().tabs).some((tab) => tab.windowId === ${JSON.stringify(id)} && tab.title === ${JSON.stringify(kind.toUpperCase())}) || null;`, 10000);
+            await until(`${kind} page is ready`, `return Object.values(ac.store.getState().tabs).some((tab) => tab.windowId === ${jsLiteral(id)} && tab.title === ${jsLiteral(kind.toUpperCase())}) || null;`, 10000);
             assert.equal(await open(a.id, id), null);
             const s = await app.snapshot({ fields: ["windows.sidePanel", "root.sidePanelLiveViews"] });
             assert.equal(s.sidePanelLiveViews, 0);
             assert.equal(nativeWindow(s, id)?.sidePanel?.pages.length ?? 0, 0);
           } finally {
-            await run(`ac.store.getState().closeWindow(${JSON.stringify(id)}); return true;`);
+            await run(`ac.store.getState().closeWindow(${jsLiteral(id)}); return true;`);
           }
           return true;
         });

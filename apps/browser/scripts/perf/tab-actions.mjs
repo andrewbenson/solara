@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../../scripts/lib/evalArgs.mjs";
 // Tab actions from the AppKit event to the last paint of their result, on a Release app with a swapped JS bundle, in
 // hidden instances. The session looks like a real one: 60 tabs over 2 profiles, 10 pinned tiles and 5 pinned rows,
 // 4 groups (one expanded), audible and loading tabs, 2 windows.
@@ -242,7 +243,7 @@ class Rig {
         hostUpdates: Object.values(r.hostUpdates ?? {}).reduce((a, b) => a + b, 0), mounts: Object.values(r.mounts ?? {}).reduce((a, b) => a + b, 0) };`);
   }
   async page(tabId) {
-    const s = await this.store(`const t = S().tabs[${JSON.stringify(tabId)}]; return t ? t.url : null;`);
+    const s = await this.store(`const t = S().tabs[${jsLiteral(tabId)}]; return t ? t.url : null;`);
     if (!s) return null;
     let p = this.pages.get(s);
     if (!p || p.closed) {
@@ -259,7 +260,7 @@ class Rig {
 const KEYS = { tab: 48, pagedown: 121, t: 17, w: 13, 2: 19, 7: 26 };
 
 async function rowPoint(rig, windowId, tabId) {
-  return rig.eval(`return ac.sidebarRows.measureRow(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`);
+  return rig.eval(`return ac.sidebarRows.measureRow(${jsLiteral(windowId)}, ${jsLiteral(tabId)});`);
 }
 
 async function windowNumber(rig, frame) {
@@ -297,17 +298,17 @@ function analyse(rec, startAt, endWindow = 500) {
 async function runAction(rig, ctx, name) {
   const { w1 } = ctx;
   const S = (body) => rig.store(body);
-  const focus = async () => S(`if (S().ui.focusedWindowId !== ${JSON.stringify(w1)}) S().focusWindow?.(${JSON.stringify(w1)}); return S().ui.focusedWindowId;`);
+  const focus = async () => S(`if (S().ui.focusedWindowId !== ${jsLiteral(w1)}) S().focusWindow?.(${jsLiteral(w1)}); return S().ui.focusedWindowId;`);
   await focus();
-  const viewList = () => S(`const s = S(), w = s.windows[${JSON.stringify(w1)}]; return w.tabIds.filter((id) => s.tabs[id].profileId === w.profileId && !s.tabs[id].pinned && !s.groups[Object.keys(s.groups).find((g) => s.groups[g].tabIds.includes(id))]?.collapsed);`);
-  const active = () => S(`const w = S().windows[${JSON.stringify(w1)}]; return w.activeTabIds[w.profileId];`);
+  const viewList = () => S(`const s = S(), w = s.windows[${jsLiteral(w1)}]; return w.tabIds.filter((id) => s.tabs[id].profileId === w.profileId && !s.tabs[id].pinned && !s.groups[Object.keys(s.groups).find((g) => s.groups[g].tabIds.includes(id))]?.collapsed);`);
+  const active = () => S(`const w = S().windows[${jsLiteral(w1)}]; return w.activeTabIds[w.profileId];`);
   let expectTab = null;
   let start = "event";
   let send;
   const key = (chars, keyCode, mods, extra = {}) => () => rig.op({ op: "key", window: ctx.win.number, chars, keyCode, mods, ...extra });
-  const activate = (id) => S(`S().setSelection(${JSON.stringify(w1)}, []); S().activate(${JSON.stringify(id)}); return true;`);
+  const activate = (id) => S(`S().setSelection(${jsLiteral(w1)}, []); S().activate(${jsLiteral(id)}); return true;`);
   const shown = async (ids) => {
-    const tiles = await S(`const s = S(), w = s.windows[${JSON.stringify(w1)}]; return w.tabIds.filter((id) => s.tabs[id].profileId === w.profileId && s.tabs[id].pinned && !s.tabs[id].pinnedAsRow);`);
+    const tiles = await S(`const s = S(), w = s.windows[${jsLiteral(w1)}]; return w.tabIds.filter((id) => s.tabs[id].profileId === w.profileId && s.tabs[id].pinned && !s.tabs[id].pinnedAsRow);`);
     let top = 60;
     for (const id of tiles) {
       const r = await rowPoint(rig, w1, id);
@@ -326,7 +327,7 @@ async function runAction(rig, ctx, name) {
     const candidates = (await shown(list.filter((id) => id !== cur))).slice(0, 10);
     const target = candidates[ctx.iter % candidates.length];
     if (name === "hoverClose") {
-      const id = await S(`return S().newTab(${JSON.stringify(w1)}, { url: ${JSON.stringify(`${ctx.origin}/p/close-${Date.now()}`)}, background: false });`);
+      const id = await S(`return S().newTab(${jsLiteral(w1)}, { url: ${jsLiteral(`${ctx.origin}/p/close-${Date.now()}`)}, background: false });`);
       await sleep(900);
       const r = await rowPoint(rig, w1, id);
       if (!r) throw new Error("no row for the new tab");
@@ -367,7 +368,7 @@ async function runAction(rig, ctx, name) {
   } else if (name === "cmdT") {
     send = key("t", KEYS.t, ["cmd"]);
   } else if (name === "cmdW") {
-    await S(`S().newTab(${JSON.stringify(w1)}, { url: ${JSON.stringify(`${ctx.origin}/p/w-${Date.now()}`)} }); return true;`);
+    await S(`S().newTab(${jsLiteral(w1)}, { url: ${jsLiteral(`${ctx.origin}/p/w-${Date.now()}`)} }); return true;`);
     await sleep(1200);
     send = key("w", KEYS.w, ["cmd"]);
   } else if (name === "cmdClick") {
@@ -390,7 +391,7 @@ async function runAction(rig, ctx, name) {
       await activate(ctx.pinned.shift());
     }
     await sleep(300);
-    const pinned = await S(`const s = S(), w = s.windows[${JSON.stringify(w1)}]; return s.tabs[w.activeTabIds[w.profileId]].pinned;`);
+    const pinned = await S(`const s = S(), w = s.windows[${jsLiteral(w1)}]; return s.tabs[w.activeTabIds[w.profileId]].pinned;`);
     if ((name === "pin") === pinned) return null;
     send = () => rig.op({ op: "menu", path: ["Tabs", "Move to Top Apps|Unpin from Top Apps"] });
   } else if (name === "moveDown") {
@@ -399,7 +400,7 @@ async function runAction(rig, ctx, name) {
     send = key("", KEYS.pagedown, ["ctrl", "shift"], { chars: String.fromCharCode(0xf72d) });
   }
   await sleep(600);
-  const shape = () => S(`const s = S(), w = s.windows[${JSON.stringify(w1)}]; const a = w.activeTabIds[w.profileId]; return { count: w.tabIds.length, pinned: !!s.tabs[a]?.pinned, index: w.tabIds.indexOf(a), active: a };`);
+  const shape = () => S(`const s = S(), w = s.windows[${jsLiteral(w1)}]; const a = w.activeTabIds[w.profileId]; return { count: w.tabIds.length, pinned: !!s.tabs[a]?.pinned, index: w.tabIds.indexOf(a), active: a };`);
   const was = await shape();
   const before = await active();
   if (ctx.countAdds) await rig.op({ op: "adds", reset: true });
@@ -449,10 +450,10 @@ async function runAction(rig, ctx, name) {
     timing.total = Math.max(timing.ui, Number.isFinite(timing.page) ? timing.page : -Infinity);
   }
   if (name === "cmdT") {
-    await S(`const w = S().windows[${JSON.stringify(w1)}]; const id = w.activeTabIds[w.profileId]; if (!S().tabs[id].url) S().closeTab(id); return true;`);
+    await S(`const w = S().windows[${jsLiteral(w1)}]; const id = w.activeTabIds[w.profileId]; if (!S().tabs[id].url) S().closeTab(id); return true;`);
   }
   if (name === "cmdClick") {
-    await S(`const s = S(), w = s.windows[${JSON.stringify(w1)}]; for (const id of w.tabIds) if (s.tabs[id].url.includes("-child")) S().closeTab(id); return true;`);
+    await S(`const s = S(), w = s.windows[${jsLiteral(w1)}]; for (const id of w.tabIds) if (s.tabs[id].url.includes("-child")) S().closeTab(id); return true;`);
   }
   const untimed = worked && !Number.isFinite(timing.total) ? "no paint mark" : undefined;
   return {
@@ -482,7 +483,7 @@ async function oneLaunch(side, opts, out) {
     const ctx = { ...fx, origin, win, layout: opts.layout, frame: fx.session.windows[0].frame, skip: new Set(), iter: 0, countAdds: !!side.env.AC_BENCH_COUNT_ADDS };
     const warm = await rig.store(`const s = S(), w = s.windows["w-tabs-1"]; return w.tabIds.filter((id) => s.tabs[id].profileId === w.profileId && !s.tabs[id].url.includes("/slow/"));`);
     for (const id of warm) {
-      await rig.store(`S().activate(${JSON.stringify(id)}); return true;`);
+      await rig.store(`S().activate(${jsLiteral(id)}); return true;`);
       await sleep(120);
     }
     await sleep(1500);

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { sidebarPosition, sidebarPositionSpecified, sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -30,10 +31,10 @@ async function open(env, dir) {
   };
   await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devDropTarget" });
   await sleep(4000);
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.newTab(w, { url: ${JSON.stringify(PAGE)} }); return true`);
+  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.newTab(w, { url: ${jsLiteral(PAGE)} }); return true`);
   await sleep(3000);
   const win = await app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
-  const info = JSON.parse(await app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.devWindow(${win}, "winfo")`));
+  const info = JSON.parse(await app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.devWindow(${jsLiteral(win)}, "winfo")`));
   const [, , w, h] = info.frame.replace(/[{}]/g, "").split(",").map(Number);
   const tab = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return s.windows[w].activeTabIds[s.windows[w].profileId]`);
   const windowId = await app.eval(`return Object.keys(ac.store.getState().windows)[0]`);
@@ -61,7 +62,7 @@ async function open(env, dir) {
   const target = async (x, y, type) => {
     let hit;
     await untilSnapshot("drop target", { dropTargets: [{ x, y, type }] }, async (window) => {
-      hit = JSON.parse(await read(`return globalThis.expo.modules.SolaraPages.devDropTarget(${win}, ${x}, ${y}, ${JSON.stringify(type)})`));
+      hit = JSON.parse(await read(`return globalThis.expo.modules.SolaraPages.devDropTarget(${jsLiteral(win)}, ${jsLiteral(x)}, ${jsLiteral(y)}, ${jsLiteral(type)})`));
       const native = window?.dropTargets?.[0];
       return native?.view === hit.view && isDeepStrictEqual(native.chain, hit.chain);
     });
@@ -70,13 +71,13 @@ async function open(env, dir) {
   const frameOf = async (needle) => {
     let frame;
     await untilSnapshot("view frame", { viewFrames: [needle] }, async (window) => {
-      frame = JSON.parse(await read(`return globalThis.expo.modules.SolaraPages.devViewFrame(${win}, ${JSON.stringify(needle)})`));
+      frame = JSON.parse(await read(`return globalThis.expo.modules.SolaraPages.devViewFrame(${jsLiteral(win)}, ${jsLiteral(needle)})`));
       const native = window?.viewFrames?.[needle];
       return native?.found === frame.found && (!frame.found || ["x", "y", "width", "height"].every((key) => Math.abs(native[key] - frame[key]) <= 0.5));
     });
     return frame;
   };
-  const zoom = (on) => app.eval(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover(${JSON.stringify(tab)}, ${on ? '"zoom"' : "null"}) }); return true`);
+  const zoom = (on) => app.eval(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover(${jsLiteral(tab)}, ${jsLiteral(on ? "zoom" : null)}) }); return true`);
   return { app, read, w, h, tab, win, windowId, target, frameOf, zoom, untilSnapshot };
 }
 
@@ -85,13 +86,13 @@ if (args.includes("--guest-only")) {
   try {
     guest = await open({ SOLARA_NATIVE_SHELL: "0" }, "guest-data");
     await rep.check("the compatibility sidebar opens dropped URLs through its AppKit view", async () => {
-      const host = JSON.parse(await guest.read(`return globalThis.expo.modules.SolaraPages.devViewFrame(${guest.win}, "FileDropView")`));
+      const host = JSON.parse(await guest.read(`return globalThis.expo.modules.SolaraPages.devViewFrame(${jsLiteral(guest.win)}, "FileDropView")`));
       assert.ok(host.found && host.width > 0, "the compatibility drop view is visible");
       const x = Math.round(host.x + host.width / 2);
       const y = Math.round(host.y + 30);
       const urls = ["http://127.0.0.1:1/first-drop", "http://127.0.0.1:1/second-drop"];
       const call = (action, payload) => guest.app.eval(
-        `return ac.shell.devFileDrag.drag(${JSON.stringify(guest.windowId)}, ${JSON.stringify(action)}, ${x}, ${y}, ${JSON.stringify(payload)});`,
+        `return ac.shell.devFileDrag.drag(${jsLiteral(guest.windowId)}, ${jsLiteral(action)}, ${jsLiteral(x)}, ${jsLiteral(y)}, ${jsLiteral(payload)});`,
       );
 
       assert.match(await call("move", { urls }), /FileDropView [1-9]/);
@@ -109,7 +110,7 @@ if (args.includes("--guest-only")) {
       return state.tabs.filter((tab) => urls.includes(tab.url)).map((tab) => tab.id);
     });
     await rep.check("the compatibility window mounts native split chrome and the blank pane", async () => {
-      const window = JSON.stringify(guest.windowId);
+      const window = jsLiteral(guest.windowId);
       const blank = await guest.app.eval(`return globalThis.expo.modules.SolaraSettings.openSplitPane(${window}, "{}");`);
       assert.ok(blank, "opened a blank split pane");
       await guest.untilSnapshot("compatibility split", {
@@ -121,7 +122,7 @@ if (args.includes("--guest-only")) {
         const chrome = window?.viewFrames?.SplitChromeView;
         if (window?.selectedTabId !== blank || split?.tabIds.length !== 2 || !chrome?.found) return false;
         const empty = JSON.parse(await guest.read(
-          `return globalThis.expo.modules.SolaraPages.devViewFrame(${guest.win}, "SplitEmptyStateView");`));
+          `return globalThis.expo.modules.SolaraPages.devViewFrame(${jsLiteral(guest.win)}, "SplitEmptyStateView");`));
         return empty.found && empty.width > 0 && chrome.width > empty.width;
       });
     });
@@ -138,9 +139,9 @@ try {
   shell = await open({ SOLARA_NATIVE_SHELL: "1" }, "shell-data");
   const { w, h } = shell;
   let pageFrame = { x: 0, y: 0, width: w, height: h };
-  const nativeLayout = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.nativeLayout(${JSON.stringify(shell.windowId)});`);
+  const nativeLayout = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.nativeLayout(${jsLiteral(shell.windowId)});`);
   if (nativeLayout) await shell.untilSnapshot("actual native page endpoint", { fields: ["windows.shell"] }, async (window) => {
-    const description = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(shell.windowId)}).then(JSON.parse);`);
+    const description = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(shell.windowId)}).then(JSON.parse);`);
     const actual = description?.layout?.actual?.["page:" + shell.tab];
     const expected = description?.layout?.pages?.[shell.tab];
     if (!window?.shell?.card?.every((value, index) => Math.abs(value - description.card[index]) <= 0.5)) return false;
@@ -174,13 +175,13 @@ try {
   });
 
   const windowId = shell.windowId;
-  const card = async () => JSON.parse(await shell.read(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard(${JSON.stringify(windowId)})`));
-  const point = (point) => shell.app.eval(`return ac.shell.devSetPointer(${JSON.stringify(windowId)}, ${JSON.stringify(point)})`);
+  const card = async () => JSON.parse(await shell.read(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard(${jsLiteral(windowId)})`));
+  const point = (point) => shell.app.eval(`return ac.shell.devSetPointer(${jsLiteral(windowId)}, ${jsLiteral(point)})`);
   const region = (png, x, y, w, h) => execFileSync("ffmpeg", ["-v", "error", "-i", png, "-vf", `crop=${w}:${h}:${x}:${y}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 64 << 20 });
   const pixel = (png, x, y) => [...region(png, x, y, 1, 1)];
   const snapshot = async (label) => {
     const png = join(scratch, `card-${label.replace(/\W+/g, "-")}.png`);
-    assert.ok(await shell.app.eval(`return ac.shell.devSnapshotWindow(${JSON.stringify(windowId)}, ${JSON.stringify(png)})`), `${label}: window snapshot`);
+    assert.ok(await shell.app.eval(`return ac.shell.devSnapshotWindow(${jsLiteral(windowId)}, ${jsLiteral(png)})`), `${label}: window snapshot`);
     return png;
   };
   const near = (a, b, by) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Number.isFinite(v) && Number.isFinite(b[i]) && Math.abs(v - b[i]) <= by);
@@ -220,7 +221,7 @@ try {
 
   await rep.check("with the native hover card on screen, a drop on the page still reaches it", async () => {
     bare = await snapshot("without the card");
-    const anchor = await shell.app.eval(`return globalThis.expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, "t:" + ${JSON.stringify(shell.tab)});`);
+    const anchor = await shell.app.eval(`return globalThis.expo.modules.SolaraHosted.sidebarRowFrame(${jsLiteral(windowId)}, "t:" + ${jsLiteral(shell.tab)});`);
     assert.ok(anchor && anchor.width > 0 && anchor.height > 0, "the card anchor is an actual native sidebar row");
     try {
       assert.ok(await point({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }), "pointer moved onto the native sidebar row");
@@ -240,7 +241,7 @@ try {
   });
 
   await rep.check("with two tabs in a split, a drop on either pane reaches the web contents", async () => {
-    await shell.app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; const other = s.newTab(w, { url: "data:text/html,<body>right</body>" }); s.createSplit([${JSON.stringify(shell.tab)}, other]); return true`);
+    await shell.app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; const other = s.newTab(w, { url: "data:text/html,<body>right</body>" }); s.createSplit([${jsLiteral(shell.tab)}, other]); return true`);
     await sleep(2000);
     assert.ok((await shell.frameOf("SplitChromeView")).found, "the native split chrome shown");
     await shell.untilSnapshot("split chrome", {}, (window) => window?.split != null);
@@ -250,7 +251,7 @@ try {
   if (sidebarPositionSpecified && sidebarPosition === "right") await rep.check("right sidebar and right extension panel keep separate native frames and page drop targets", async () => {
     await shell.app.eval(`const s = ac.store.getState(); for (const split of Object.values(s.splits)) s.separateSplit(split.id); return true;`);
     await shell.untilSnapshot("one page before extension coexistence", {}, async (window) => {
-      const layout = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse).then((shell) => shell.layout);`);
+      const layout = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(windowId)}).then(JSON.parse).then((shell) => shell.layout);`);
       return layout && Object.keys(layout.panes).length === 1 && Object.keys(window?.split?.leaves ?? {}).length === 0;
     });
     const ext = join(scratch, "side-panel-extension");
@@ -262,9 +263,9 @@ try {
     manifest.permissions = ["sidePanel"];
     writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest));
     writeFileSync(join(ext, "panel.html"), "<!doctype html><title>Right panel</title><body>Right panel</body>");
-    const extension = await shell.app.eval(`return globalThis.expo.modules.SolaraExtensions.install(${JSON.stringify(ext)}, "");`);
+    const extension = await shell.app.eval(`return globalThis.expo.modules.SolaraExtensions.install(${jsLiteral(ext)}, "");`);
     assert.ok(extension?.id, "the scratch extension installs");
-    await shell.app.eval(`return ac.extensions.refreshExtensions("").then(() => expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(windowId)}, "open", ${JSON.stringify(extension.id)}));`);
+    await shell.app.eval(`return ac.extensions.refreshExtensions("").then(() => expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(windowId)}, "open", ${jsLiteral(extension.id)}));`);
     try {
       let frames;
       await shell.untilSnapshot("right sidebar beside the extension panel", { fields: ["windows.sidePanel", "windows.shell", "windows.sidebarShell"] }, async (window) => {
@@ -290,15 +291,15 @@ try {
         if (identity.length === 1) break;
       }
       assert.equal(identity?.length, 1, "the real extension panel has one Chromium target");
-      await shell.app.eval(`const s = ac.store.getState(); if (s.windows[${JSON.stringify(windowId)}].sidebarOpen) s.toggleSidebar(${JSON.stringify(windowId)}); return true;`);
+      await shell.app.eval(`const s = ac.store.getState(); if (s.windows[${jsLiteral(windowId)}].sidebarOpen) s.toggleSidebar(${jsLiteral(windowId)}); return true;`);
       await shell.untilSnapshot("right sidebar hidden beside the extension panel", { fields: ["windows.sidePanel"] }, async (window) => {
-        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse);`);
+        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(windowId)}).then(JSON.parse);`);
         return state?.sidebarDock?.dock === 0 && !state.sidebarDock.moving && !state.sidebarDock.live && !!window?.sidePanel?.card;
       });
-      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${JSON.stringify(windowId)}, { x: ${w + 4}, y: 300 }).then(() => new Promise((resolve) => setTimeout(resolve, 250))).then(() => ac.shell.devLeftEdgePointer(${JSON.stringify(windowId)}, { x: ${w - 3}, y: 300 }));`);
+      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${jsLiteral(windowId)}, { x: ${jsLiteral(w + 4)}, y: 300 }).then(() => new Promise((resolve) => setTimeout(resolve, 250))).then(() => ac.shell.devLeftEdgePointer(${jsLiteral(windowId)}, { x: ${jsLiteral(w - 3)}, y: 300 }));`);
       let peek;
       await shell.untilSnapshot("right peek overlaps the extension panel", { fields: ["windows.sidePanel", "windows.sidebarShell"] }, async (window) => {
-        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse);`);
+        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(windowId)}).then(JSON.parse);`);
         const coverage = state?.sidebarDock?.coverage;
         const panel = window?.sidePanel?.card?.frame;
         if (!state?.sidebarDock?.live || state.sidebarDock.moving || Math.abs(state.sidebarDock.slide - 1) > 0.001 || !coverage || !panel) return false;
@@ -307,26 +308,26 @@ try {
         peek = { coverage, panel };
         return true;
       });
-      const peekRow = await shell.read(`return globalThis.expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, "t:" + ${JSON.stringify(shell.tab)});`);
+      const peekRow = await shell.read(`return globalThis.expo.modules.SolaraHosted.sidebarRowFrame(${jsLiteral(windowId)}, "t:" + ${jsLiteral(shell.tab)});`);
       assert.ok(peekRow?.width > 0 && peekRow.height > 0, "the actual peeking sidebar row has a visible frame");
       const rowPoint = [Math.round(peekRow.x + peekRow.width / 2), Math.round(peekRow.y + peekRow.height / 2)];
       assert.ok(rowPoint[0] >= peek.coverage[0] && rowPoint[0] < peek.coverage[0] + peek.coverage[2] && rowPoint[1] >= peek.coverage[1] && rowPoint[1] < peek.coverage[1] + peek.coverage[3], "the real row pointer lies in native peek coverage");
-      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${JSON.stringify(windowId)}, { x: ${rowPoint[0]}, y: ${rowPoint[1]} });`);
+      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${jsLiteral(windowId)}, { x: ${jsLiteral(rowPoint[0])}, y: ${jsLiteral(rowPoint[1])} });`);
       for (const type of TYPES) {
         const hit = await shell.target(rowPoint[0], rowPoint[1], type);
         assert.match(String(hit.view), /SidebarShellColumn/, `the right peek takes ${type} above the page and extension panel: ${JSON.stringify(hit)}`);
       }
       await pageGoesToWeb("left page while the right peek covers the extension panel", leftPagePoint);
-      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${JSON.stringify(windowId)}, { x: ${leftPagePoint[0]}, y: ${leftPagePoint[1]} });`);
+      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${jsLiteral(windowId)}, { x: ${jsLiteral(leftPagePoint[0])}, y: ${jsLiteral(leftPagePoint[1])} });`);
       await shell.untilSnapshot("dismissing the right peek keeps the extension panel", { fields: ["windows.sidePanel"] }, async (window) => {
-        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse);`);
+        const state = await shell.read(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(windowId)}).then(JSON.parse);`);
         return !state?.sidebarDock?.live && !state?.sidebarDock?.coverage && !!window?.sidePanel?.card && window.sidePanel.pages.some((page) => page.extensionId === extension.id && page.visible);
       });
       assert.deepEqual(await panelTargets(), identity, "dismissing the peek keeps the same extension-panel Chromium target");
       return { ...frames, peek, rowPoint, panelIdentity: identity };
     } finally {
-      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${JSON.stringify(windowId)}, null);`).catch(() => {});
-      await shell.app.eval(`return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(windowId)}, "close", null);`);
+      await shell.app.eval(`return ac.shell.devLeftEdgePointer(${jsLiteral(windowId)}, null);`).catch(() => {});
+      await shell.app.eval(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(windowId)}, "close", null);`);
     }
   });
   await shell.app.quit();

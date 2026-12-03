@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 // Stage 1 acceptance for the app on SolaraCore (docs/solaracore-parity.md): boots the SolaraCore build of the app hidden
 // (SOLARA_BACKGROUND=1, its own data dir and DevTools port; scripts/lib/instance.mjs), serves fixture pages, and
 // drives the real app through its dev harness (lib/devHarness.ts) and Chrome's DevTools protocol.
@@ -857,8 +858,8 @@ const closeFromPage = (target) =>
     if (!String(e?.message).includes("the target closed before replying")) throw e;
   });
 const cef = (call) => evalApp(`return globalThis.expo.modules.SolaraCEF.${call}`);
-const promptState = (tabId, kind) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptState(${JSON.stringify(tabId)}).then((s) => JSON.parse(s)[${JSON.stringify(kind)}] ?? null)`);
-const promptAnswer = (tabId, kind, id, action, option = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptAnswer(${[tabId, kind, String(id), action, option].map(JSON.stringify).join(",")})`);
+const promptState = (tabId, kind) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptState(${jsLiteral(tabId)}).then((s) => JSON.parse(s)[${jsLiteral(kind)}] ?? null)`);
+const promptAnswer = (tabId, kind, id, action, option = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptAnswer(${[tabId, kind, String(id), action, option].map(jsLiteral).join(",")})`);
 const webKit = (call) => evalApp(`return globalThis.expo.modules.SolaraWebKit.${call}`);
 const exts = (call) => evalApp(`return globalThis.expo.modules.SolaraExtensions.${call}`);
 const extPath = join(scratch, "fixture-ext");
@@ -927,11 +928,14 @@ function fixtureCrx() {
   return (crxCache = Buffer.concat([prefix, header, zip]));
 }
 const onScreenWindows = () => windowsOf(pid);
-const browserOf = (tabId) => evalApp(`return ac.pageState.getState().browsers ? Object.entries(ac.pageState.getState().browsers).find(([, t]) => t === "${tabId}")?.[0] ?? null : null`);
+const browserOf = (tabId) => evalApp(`
+  const key = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0];
+  return key == null ? null : Number(key);
+`);
 async function pageFor(tabId, urlPart) {
   const candidates = (await targets()).filter((t) => t.type === "page" && t.url.includes(urlPart));
   if (candidates.length <= 1) return candidates[0];
-  await evalApp(`return ac.webviews.get(${JSON.stringify(tabId)})?.executeJavaScript(${JSON.stringify(`window.__acTab = ${JSON.stringify(tabId)}`)})`);
+  await evalApp(`return ac.webviews.get(${jsLiteral(tabId)})?.executeJavaScript(${jsLiteral(`window.__acTab = ${jsLiteral(tabId)}`)})`);
   await sleep(200);
   for (const t of candidates) {
     const r = await cdp(t, "Runtime.evaluate", { expression: "String(window.__acTab)", returnByValue: true }).catch(() => null);
@@ -945,60 +949,60 @@ const nativeSleepExpected = () => process.env.SOLARA_NATIVE_TAB_SLEEP !== "0" &&
 let personal = null;
 const eventsOf = async (tabId) => {
   const browser = await browserOf(tabId);
-  return browser ? evalApp(`return globalThis.expo.modules.SolaraCEF.devEvents(${browser})`) : [];
+  return browser ? evalApp(`return globalThis.expo.modules.SolaraCEF.devEvents(${jsLiteral(browser)})`) : [];
 };
 const state = () =>
-  evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(mainWindow)}] ?? Object.values(s.windows).filter((w) => !w.incognito && w.kind !== "small").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
+  evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(mainWindow)}] ?? Object.values(s.windows).filter((w) => !w.incognito && w.kind !== "small").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
     return { windowId: w?.id, profileId: w?.profileId, tabs: (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, favicon: s.tabs[id]?.favicon?.slice(0, 40), adoptId: s.tabs[id]?.adoptId, profileId: s.tabs[id]?.profileId, loading: s.live[id]?.isLoading, back: s.live[id]?.canGoBack, fwd: s.live[id]?.canGoForward })), active: w ? w.activeTabIds[w.profileId] : null, windows: Object.keys(s.windows).length, profiles: s.profileOrder };`);
 
 // MARK: Helpers
 
 const openTab = async (url, title, background = false) => {
   const before = new Set((await state()).tabs.map((t) => t.id));
-  await evalApp(`ac.actions.openUrls([${JSON.stringify(url)}], ${JSON.stringify(mainWindow)}); return true`);
+  await evalApp(`ac.actions.openUrls([${jsLiteral(url)}], ${jsLiteral(mainWindow)}); return true`);
   const tab = await until(`a tab for ${url}`, async () => (await state()).tabs.find((t) => !before.has(t.id) && t.title === title && !t.loading), 15000);
   if (background) {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
   }
   return tab;
 };
-const closeTab = (id) => evalApp(`ac.store.getState().closeTab("${id}"); return true`);
+const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
 const personalWindow = () => evalApp(`return Object.values(ac.store.getState().windows).find((w) => !w.incognito && w.kind !== "small" && w.profileId === "default")?.id ?? null`);
 const showPersonalProfile = async () => {
   mainWindow = await personalWindow() ?? await evalApp(`return ac.actions.openWindow({ profileId: "default" });`);
   await until("Personal shown in the fixture window", async () => (await state()).profileId === "default", 10000);
 };
 const shownAndMounted = async (id) => {
-  await evalApp(`ac.actions.switchToTab(${JSON.stringify(id)}); return true`);
-  await until(`${id}'s WebView`, () => evalApp(`return !!ac.webviews.get(${JSON.stringify(id)})`), 15000);
+  await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
+  await until(`${id}'s WebView`, () => evalApp(`return !!ac.webviews.get(${jsLiteral(id)})`), 15000);
 };
 const freshTab = async (url) => {
-  const id = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: ${JSON.stringify(url)} })`);
+  const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(url)} })`);
   await shownAndMounted(id);
-  await until(`${url} loaded`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(id)}]?.url && !s.live[${JSON.stringify(id)}]?.isLoading ? true : null`));
+  await until(`${url} loaded`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(id)}]?.url && !s.live[${jsLiteral(id)}]?.isLoading ? true : null`));
   return id;
 };
 const backToA = async () => {
-  await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+  await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
   await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
-  await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+  await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
 };
 const lastEvent = async (tabId, name, test = () => true) => (await eventsOf(tabId)).findLast((x) => x.name === name && test(x.payload ?? {})) ?? null;
-const live = (tabId) => evalApp(`return ac.store.getState().live["${tabId}"] ?? null`);
-const nativeMedia = (kind) => evalApp(`return expo.modules.SolaraMedia.probe(${JSON.stringify(kind)}, "").then(JSON.parse)`);
+const live = (tabId) => evalApp(`return ac.store.getState().live[${jsLiteral(tabId)}] ?? null`);
+const nativeMedia = (kind) => evalApp(`return expo.modules.SolaraMedia.probe(${jsLiteral(kind)}, "").then(JSON.parse)`);
 const pipWindows = () => cef(`devPictureInPicture()`).catch(() => null);
 const startVideo = async (tabId, audio) => {
   const t = await pageFor(tabId, "/video");
-  const r = await cdp(t, "Runtime.evaluate", { expression: `start(${audio})`, awaitPromise: true, userGesture: true, returnByValue: true });
+  const r = await cdp(t, "Runtime.evaluate", { expression: `start(${jsLiteral(audio)})`, awaitPromise: true, userGesture: true, returnByValue: true });
   if (r.result?.value !== "ok") throw new Error(`the video didn't play: ${JSON.stringify(r.result ?? r)}`);
   await until("the video's first frames", async () => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').videoWidth", returnByValue: true })).result?.value > 0, 8000);
   return t;
 };
 const pipByHand = async (tabId) => {
-  await evalApp(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover(${JSON.stringify(tabId)}, "siteControls") }); return true`);
+  await evalApp(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover(${jsLiteral(tabId)}, "siteControls") }); return true`);
   return until("a click on Site Controls › Picture in Picture", async () => {
-    const click = await evalApp(`return ac.shell.devClick(${JSON.stringify(mainWindow)}, { label: "Picture in Picture", queued: true, wait: 300 })`);
+    const click = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, { label: "Picture in Picture", queued: true, wait: 300 })`);
     return click?.error ? null : click;
   }, 5000);
 };
@@ -1046,8 +1050,8 @@ async function recoverKept() {
   await until("the kept instance's dev harness", () => evalApp("return true", 3000).catch(() => null), 30000);
   mainWindow = (await state()).windowId;
   recovered.add("boot");
-  const a = await evalApp(`const s = ac.store.getState(); const ids = [...(s.windows[${JSON.stringify(mainWindow)}]?.tabIds ?? []), ...Object.keys(s.tabs)];
-    const id = ids.find((i) => s.tabs[i]?.url?.startsWith(${JSON.stringify(`${base}/a`)}) && s.tabs[i]?.title === "Page A");
+  const a = await evalApp(`const s = ac.store.getState(); const ids = [...(s.windows[${jsLiteral(mainWindow)}]?.tabIds ?? []), ...Object.keys(s.tabs)];
+    const id = ids.find((i) => s.tabs[i]?.url?.startsWith(${jsLiteral(`${base}/a`)}) && s.tabs[i]?.title === "Page A");
     return id ? { id, url: s.tabs[id].url, title: "Page A" } : null`);
   if (a) {
     first = a;
@@ -1160,7 +1164,7 @@ try {
     await waitOwned();
     const url = `https://bookmark-distribution.example/${randomUUID()}`;
     const title = "Distribution native bookmark";
-    const id = await evalApp(`return ac.bookmarks.addBookmark(${JSON.stringify({ profileId: "default", title, url })})`);
+    const id = await evalApp(`return ac.bookmarks.addBookmark(${jsLiteral({ profileId: "default", title, url })})`);
     const saved = await ownSnapshot();
     assert.ok(saved.document.nodes[id], "default distribution uses the actual native desired document");
     assert.ok(saved.facts[`bm:${id}`], "default distribution uses native edit facts");
@@ -1168,7 +1172,7 @@ try {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Bookmark distribution acceptance", version: "1.0", permissions: ["bookmarks"], background: { service_worker: "worker.js" } }));
     writeFileSync(join(directory, "worker.js"), 'chrome.runtime.onMessage.addListener(() => false); chrome.bookmarks.getTree().then(() => {});\n');
-    const installed = await exts(`install(${JSON.stringify(directory)}, "")`);
+    const installed = await exts(`install(${jsLiteral(directory)}, "")`);
     assert.ok(installed.id, JSON.stringify(installed));
     const scopeURL = `chrome-extension://${installed.id}/`;
     const wakeWorker = async () => {
@@ -1198,7 +1202,7 @@ try {
     const chromeMatches = async () => {
       await wakeWorker();
       const worker = await extensionWorker(installed.id, "bookmarks.search");
-      const result = await cdp(worker, "Runtime.evaluate", { expression: `chrome.bookmarks.search({url:${JSON.stringify(url)}})`, awaitPromise: true, returnByValue: true });
+      const result = await cdp(worker, "Runtime.evaluate", { expression: `chrome.bookmarks.search({url:${jsLiteral(url)}})`, awaitPromise: true, returnByValue: true });
       assert.equal(result.exceptionDetails, undefined, JSON.stringify(result));
       const matches = result.result?.value ?? [];
       report.say("distribution extension bookmark readback", { scopeURL, worker: worker.id, matches });
@@ -1245,8 +1249,8 @@ try {
       assert.equal((await ownSnapshot()).document.nodes[id]?.url, url);
       return { policy: "distribution launch policy with no initial writer override", overrideRefused: true, nativeFactRecorded: true, chromeMatches: (await chromeMatches()).length, relaunchIdempotent: true };
     } finally {
-      await evalApp(`return ac.bookmarks.removeBookmark("default", ${JSON.stringify(id)})`).catch(() => null);
-      await exts(`uninstall(${JSON.stringify(installed.id)}, "")`).catch(() => null);
+      await evalApp(`return ac.bookmarks.removeBookmark("default", ${jsLiteral(id)})`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
       await stopApp();
       await appUp("bookmarks-distribution-restored-default.out.log");
       await waitOwned();
@@ -1256,15 +1260,15 @@ try {
   await check("bookmark-url-canonicalization", async () => {
     const available = await evalApp(`return typeof globalThis.expo.modules.SolaraCEF.devCanonicalBookmarkURL === "function"`);
     assert.equal(available, true, "missing native bookmark URL acceptance adapter; rebuild the Debug app with source-v2.patch");
-    const canonicalize = (input) => cef(`devCanonicalBookmarkURL(${JSON.stringify(JSON.stringify(input))})`);
+    const canonicalize = (input) => cef(`devCanonicalBookmarkURL(${jsLiteral(JSON.stringify(input))})`);
     const profile = (await state()).profileId;
     assert.equal(typeof profile, "string", "a regular profile is loaded");
     assert.equal(profile.startsWith("incognito"), false, "bookmark fixtures use a regular profile");
-    const engineProfile = await evalApp(`return globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${JSON.stringify(profile)}).engine`);
+    const engineProfile = await evalApp(`return globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${jsLiteral(profile)}).engine`);
     const engine = async (name, args = {}) => {
       const operation = name === "ac_bookmarks_apply" ? "apply" : "tree";
       const input = JSON.stringify({ operation, engine: engineProfile, ...args });
-      const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${JSON.stringify(input)})`));
+      const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${jsLiteral(input)})`));
       assert.equal(value.error, undefined, `${name}: ${JSON.stringify(value)}`);
       return value;
     };
@@ -1390,7 +1394,7 @@ try {
       return value;
     };
     const displayed = async () => until("authoritative Chromium displayed callback", async () => {
-      const value = await cef(`notificationDebugDisplayed("", ${JSON.stringify(base)})`);
+      const value = await cef(`notificationDebugDisplayed("", ${jsLiteral(base)})`);
       displayedQueries.push(value);
       assert.equal(value.completed, true, "displayed callback completed");
       if (!value.supportsSynchronization) return null;
@@ -1407,7 +1411,7 @@ try {
       return !(await displayed()).includes(route.chromiumID);
     }, 10000);
     const post = async (phase) => {
-      await page(`window.showPersistent(${JSON.stringify(notificationRun)}, ${JSON.stringify(phase)})`);
+      await page(`window.showPersistent(${jsLiteral(notificationRun)}, ${jsLiteral(phase)})`);
       await until(`worker showNotification resolved: ${phase}`, async () => {
         const value = await page("window.notificationState");
         if (value?.state === "error") throw new Error(JSON.stringify(value));
@@ -1436,18 +1440,18 @@ try {
       return route;
     };
     const authorizationControl = async (op, values = {}) => {
-      const value = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugAuthorization(${JSON.stringify({ op, ...values })})`);
+      const value = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugAuthorization(${jsLiteral({ op, ...values })})`);
       assert.equal(value.ok, true, `hidden authorization control ${op}`);
       return value;
     };
     const revokedAuthorization = async (delay, setting, calendarSurvivor = false) => {
       const phase = `revocation-${delay}-${setting}-${calendarSurvivor ? "calendar-survivor" : "alone"}`;
-      await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "allow")`);
-      await until(`${phase} starts at effective Allow`, async () => (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications.value === "allow", 5000);
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+      await until(`${phase} starts at effective Allow`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
       const before = await snapshot();
       const known = new Set(before.routes.map((route) => route.token));
       await authorizationControl("configure", { holdSettings: delay === "settings", holdConsumption: delay === "consumption" });
-      await page(`window.revocationNotifications ??= []; window.revocationNotifications.push(new Notification(${JSON.stringify(phase)}, { body: "current effective permission", silent: true })); true`);
+      await page(`window.revocationNotifications ??= []; window.revocationNotifications.push(new Notification(${jsLiteral(phase)}, { body: "current effective permission", silent: true })); true`);
       const route = await until(`${phase} has a trusted live engine route`, async () => {
         const value = await snapshot();
         return value.routes.find((row) => !known.has(row.token) && row.authorizationEligible === true && !row.withdrawn && new URL(row.origin).origin === new URL(base).origin);
@@ -1466,10 +1470,10 @@ try {
         assert.equal(shared.settingsCalls, 1);
         assert.equal(shared.authorizationCalls, 0);
       }
-      if (setting === "reset") await cef(`resetSiteSettings("", ${JSON.stringify(base)})`);
-      else await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", ${JSON.stringify(setting)})`);
+      if (setting === "reset") await cef(`resetSiteSettings("", ${jsLiteral(base)})`);
+      else await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", ${jsLiteral(setting)})`);
       const effective = setting === "block" ? "block" : "ask";
-      await until(`${phase} revokes effective permission before release`, async () => (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications.value === effective, 5000);
+      await until(`${phase} revokes effective permission before release`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === effective, 5000);
       const released = await authorizationControl(delay === "settings" ? "releaseSettings" : "releaseConsumption");
       assert.equal(released.authorizationCalls, calendarSurvivor ? 1 : 0, `${phase}: revoked site cannot initiate authorization`);
       assert.equal(released.authorizationPending, calendarSurvivor);
@@ -1491,15 +1495,15 @@ try {
       assert.equal(completed.heldConsumption, 0);
       assert.equal(completed.authorizationPending, false);
       authorizationRevocations.push({ phase, route, effective, delayed, released, completed });
-      await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "allow")`);
-      await until(`${phase} restores Allow before closing its fixture`, async () => (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications.value === "allow", 5000);
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+      await until(`${phase} restores Allow before closing its fixture`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
       await page("for (const notification of window.revocationNotifications ?? []) notification.close(); window.revocationNotifications = []; true");
       await removed(route);
       await authorizationControl("reset");
     };
     const respond = async (route, kind) => {
       const identifier = kind === "click" ? "com.apple.UNNotificationDefaultActionIdentifier" : "com.apple.UNNotificationDismissActionIdentifier";
-      const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${JSON.stringify(route.nativeID)}, ${JSON.stringify(identifier)})`);
+      const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(route.nativeID)}, ${jsLiteral(identifier)})`);
       assert.equal(response.accepted, true, "native response decoder accepted current route");
       assert.ok(response.token, "native action token");
       await until(`Chromium operation completion: ${kind}`, async () => {
@@ -1531,27 +1535,27 @@ try {
       await notificationWatch.assertZero();
       assert.equal(await evalApp("return ac.shell.backgroundInstance"), true);
       await until("notification consumer Live after replay", async () => (await snapshot(false)).state === "Live", 10000);
-      initialPermission = (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications;
+      initialPermission = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications;
       assert.equal(initialPermission.isDefault, true);
       settingTouched = true;
-      await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "allow")`);
-      await until("fixture site notification Allow", async () => (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications.value === "allow", 5000);
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+      await until("fixture site notification Allow", async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
       tab = await openTab(`${base}/notification-fixture/?${notificationRun}`, "Persistent notification fixture");
       target = await pageFor(tab.id, `${base}/notification-fixture/`);
       for (const delay of ["settings", "consumption"]) {
         for (const setting of ["block", "ask", "reset"]) await revokedAuthorization(delay, setting);
       }
       for (const setting of ["block", "ask"]) await revokedAuthorization("settings", setting, true);
-      await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "allow")`);
-      await until("persistent fixture permission restored to Allow", async () => (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications.value === "allow", 5000);
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+      await until("persistent fixture permission restored to Allow", async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
       const click = await post("click");
-      const unsupported = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${JSON.stringify(click.nativeID)}, "solara.unsupported.action")`);
+      const unsupported = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(click.nativeID)}, "solara.unsupported.action")`);
       assert.equal(unsupported.accepted, false, "v1 rejects action buttons before engine dispatch");
       assert.ok((await snapshot()).hub.delivered.some((row) => row.nativeID === click.nativeID));
       await respond(click, "click");
       await respond(await post("close"), "close");
       const programmatic = await post("programmatic");
-      assert.equal(await page(`window.closePersistent(${JSON.stringify(notificationRun)}, "programmatic")`), 1);
+      assert.equal(await page(`window.closePersistent(${jsLiteral(notificationRun)}, "programmatic")`), 1);
       await removed(programmatic);
       await post("cleanup");
       const cleanup = await page("window.cleanupPersistent()");
@@ -1583,9 +1587,9 @@ try {
       assert.notEqual(beforePrior.B, previousLifetime.B);
       assert.notEqual(notificationRun, previousLifetime.runNonce);
       assert.deepEqual(beforePrior.routes, [], "relaunch does not reconstruct route authority from the notification database");
-      assert.equal(await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRestorePrior(${JSON.stringify(priorEnvelope)})`), true, "seed only the hidden native adapter with a prior-process item");
+      assert.equal(await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRestorePrior(${jsLiteral(priorEnvelope)})`), true, "seed only the hidden native adapter with a prior-process item");
       assert.ok((await snapshot()).hub.delivered.some((row) => row.nativeID === priorEnvelope.nativeID));
-      const prior = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${JSON.stringify(priorEnvelope.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
+      const prior = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(priorEnvelope.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
       assert.equal(prior.accepted, false);
       assert.equal(prior.error, "priorProcessAction");
       assert.equal(prior.removed, true);
@@ -1612,15 +1616,15 @@ try {
       if (alive()) await attempt(async () => {
         await authorizationControl("reset");
         if (target && !previousLifetime) {
-          await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "allow")`);
+          await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
           await page("for (const notification of window.revocationNotifications ?? []) notification.close(); window.revocationNotifications = []; true");
         }
         await evalApp("delete globalThis.notificationCalendarSurvivor; return true");
       });
       if (settingTouched && alive()) await attempt(async () => {
-        await cef(`setSiteSetting("", ${JSON.stringify(base)}, "notifications", "default")`);
+        await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
         await until("scratch site permission restored", async () => {
-          const setting = (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).notifications;
+          const setting = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications;
           return setting.isDefault === true && setting.value === initialPermission.value;
         }, 5000);
       });
@@ -1654,12 +1658,12 @@ try {
 
   await check("window-profiles", async () => {
     const home = (await state()).windowId;
-    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${JSON.stringify(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
     const shows = (w, title) => until(`${title} in ${w}`, async () => ((await titles(w)).includes(title) ? true : null), 15000);
     const cookie = async (urlPart) => (await cdp(await until(urlPart, () => pageTarget(urlPart)), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
-    const open = (o) => evalApp(`return ac.actions.openWindow(${JSON.stringify(o)})`);
-    const close = (w) => evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`);
-    const personalTab = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(home)}, { url: "${base}/cookie?personal" })`);
+    const open = (o) => evalApp(`return ac.actions.openWindow(${jsLiteral(o)})`);
+    const close = (w) => evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
+    const personalTab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(home)}, { url: ${jsLiteral(`${base}/cookie?personal`)} })`);
     await shows(home, "Cookie");
     const steps = [];
     const p1 = await open({ incognito: true, url: `${base}/cookie?private1` });
@@ -1670,9 +1674,9 @@ try {
     await shows(p2, "Page B");
     steps.push("private, reopened at once");
     if ((await cookie("/b?private2")).includes("personal")) throw new Error("the reopened private window sees Personal's cookie");
-    await evalApp(`const s = ac.store.getState(); s.closeTabs([...s.windows[${JSON.stringify(p2)}].tabIds]); return true`);
+    await evalApp(`const s = ac.store.getState(); s.closeTabs([...s.windows[${jsLiteral(p2)}].tabIds]); return true`);
     await sleep(2500);
-    await evalApp(`ac.store.getState().newTab(${JSON.stringify(p2)}, { url: "${base}/c?private3" }); return true`);
+    await evalApp(`ac.store.getState().newTab(${jsLiteral(p2)}, { url: ${jsLiteral(`${base}/c?private3`)} }); return true`);
     await shows(p2, "Page C");
     steps.push("private, a tab after its last tab closed");
     await close(p2);
@@ -1683,10 +1687,10 @@ try {
     if ((await cookie("/d?private4")).includes("personal")) throw new Error("a later private window sees Personal's cookie");
     let last = p4;
     for (let round = 0; round < 4; round++) {
-      const next = await evalApp(`const s = ac.store.getState(); s.closeWindow(${JSON.stringify(last)}); return ac.actions.openWindow({ incognito: true, url: "${base}/e?churn${round}" })`);
+      const next = await evalApp(`const s = ac.store.getState(); s.closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn${round}`)} })`);
       await shows(next, "Page E");
       await sleep(round % 2 ? 200 : 1500);
-      await evalApp(`ac.store.getState().newTab(${JSON.stringify(next)}, { url: "${base}/b?churn${round}" }); return true`);
+      await evalApp(`ac.store.getState().newTab(${jsLiteral(next)}, { url: ${jsLiteral(`${base}/b?churn${round}`)} }); return true`);
       await shows(next, "Page B");
       last = next;
     }
@@ -1706,19 +1710,19 @@ try {
     steps.push("profile, reopened later");
     const spare = await cookie("/c?spare3");
     await close(w3);
-    await evalApp(`ac.store.getState().closeTab(${JSON.stringify(personalTab)}); return true`);
+    await evalApp(`ac.store.getState().closeTab(${jsLiteral(personalTab)}); return true`);
     if (!spare.includes("spare") || spare.includes("personal")) throw new Error(`the profile's window sees "${spare}"`);
     return { steps, spareCookie: spare };
   });
 
   await check("window-size", async () => {
-    const frame = await evalApp(`return ac.shell.windowFrame(${JSON.stringify(mainWindow)})`);
+    const frame = await evalApp(`return ac.shell.windowFrame(${jsLiteral(mainWindow)})`);
     if (frame?.[2] !== 1360 || frame?.[3] !== 860) throw new Error(`frame ${JSON.stringify(frame)}`);
     return { frame };
   });
 
   await check("open-url", async () => {
-    await evalApp(`ac.actions.openUrls(["${base}/a"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/a`)}], ${jsLiteral(mainWindow)}); return true`);
     const s = await until("tab A titled", async () => {
       const s = await state();
       const t = s.tabs.find((t) => t.url?.startsWith(`${base}/a`));
@@ -1740,14 +1744,14 @@ try {
 
   await check("occlusion", async () => {
     const allow = !!process.env.SOLARA_ALLOW_OCCLUSION;
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     const t = await pageFor(first.id, `${base}/a`);
     const vis = async () => (await cdp(t, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true })).result.value;
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${browser})`);
+    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
     const chromeSees = async () => (await evalApp(`return globalThis.expo.modules.SolaraCEF.chromeWindows()`)).find((x) => x.window === windowNumber);
-    await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${windowNumber}, "cover")`);
+    await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "cover")`);
     let samples = [], escape = null, w = null;
     try {
       w = await until("macOS to see the window occluded", async () => {
@@ -1761,13 +1765,13 @@ try {
       if (!allow) {
         const s = await state();
         const before = (await eventsOf(first.id)).filter((x) => x.name === "command" && x.payload?.command === "escape").length;
-        await evalApp(`return ac.webviews.get("${first.id}").focus()`);
-        await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+        await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
+        await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
         escape = await until("Esc while covered", async () =>
           (await eventsOf(first.id)).filter((x) => x.name === "command" && x.payload?.command === "escape").length > before ? true : null, 5000);
       }
     } finally {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${windowNumber}, "uncover")`);
+      await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "uncover")`);
     }
     const back = await until("visible again", async () => ((await vis()) === "visible" ? "visible" : null), 10000);
     const expected = allow ? "hidden" : "visible";
@@ -1782,21 +1786,21 @@ try {
   });
 
   await check("navigate-back-forward-reload", async () => {
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/b", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/b`)}, { userInitiated: true }); return true`);
     await until("B", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page B" && t.back));
-    await evalApp(`return ac.webviews.get("${first.id}").goBack()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).goBack()`);
     await until("back to A", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && t.fwd));
-    await evalApp(`return ac.webviews.get("${first.id}").goForward()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).goForward()`);
     await until("forward to B", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page B"));
     const target = await pageTarget(`${base}/b`);
     await cdp(target, "Runtime.evaluate", { expression: "window.__mark = 1" });
-    await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
     await until("reloaded", async () => {
       const t = await pageTarget(`${base}/b`);
       const r = t && (await cdp(t, "Runtime.evaluate", { expression: "String(window.__mark)", returnByValue: true }));
       return r?.result?.value === "undefined";
     });
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     return { ok: true };
   });
@@ -1818,7 +1822,7 @@ try {
 
   await check("window-open", async () => {
     const t = await pageTarget(`${base}/a`);
-    await cdp(t, "Runtime.evaluate", { expression: `window.open("${base}/e", "_blank")`, userGesture: true });
+    await cdp(t, "Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/e`)}, "_blank")`, userGesture: true });
     const e = await until("E in a tab", async () => (await state()).tabs.find((x) => x.url?.startsWith(`${base}/e`) && x.title === "Page E"));
     return { tab: e.id, adoptId: e.adoptId ?? null };
   });
@@ -1841,9 +1845,9 @@ try {
   });
 
   await check("evaluate", async () => {
-    const title = await evalApp(`return ac.webviews.get("${first.id}").evaluate("post('result', JSON.stringify(document.title))")`);
+    const title = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).evaluate("post('result', JSON.stringify(document.title))")`);
     if (title !== "Page A") throw new Error(`evaluate gave ${JSON.stringify(title)}`);
-    const script = await evalApp(`return ac.webviews.get("${first.id}").evaluate("post('result', JSON.stringify(typeof window.Notification))")`);
+    const script = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).evaluate("post('result', JSON.stringify(typeof window.Notification))")`);
     return { title, notification: script };
   });
 
@@ -1861,9 +1865,9 @@ try {
   await check("tab-switch", async () => {
     const s = await state();
     const other = s.tabs.find((x) => x.id !== first.id && x.url);
-    await evalApp(`ac.actions.switchToTab("${other.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return true`);
     await until("switched", async () => (await state()).active === other.id);
-    const back = await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    const back = await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("switched back", async () => (await state()).active === first.id);
     return { to: other.id, back };
   });
@@ -1871,13 +1875,13 @@ try {
   await check("cmd-t-cmd-w", async () => {
     const s = await state();
     const before = s.tabs.length;
-    const t = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "t", keyCode: 17, modifiers: ["command"], focus: "page" })`);
+    const t = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "t", keyCode: 17, modifiers: ["command"], focus: "page" })`);
     log("  ⌘T:", JSON.stringify(t));
     const afterT = await until("a new tab (⌘T)", async () => {
       const n = await state();
       return n.tabs.length > before || n.active !== s.active ? n : null;
     });
-    const w = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "w", keyCode: 13, modifiers: ["command"], focus: "window" })`);
+    const w = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "w", keyCode: 13, modifiers: ["command"], focus: "window" })`);
     await sleep(800);
     const afterW = await state();
     return { t, w, tabs: [before, afterT.tabs.length, afterW.tabs.length] };
@@ -1885,18 +1889,18 @@ try {
 
   await check("cmd-l-from-page", async () => {
     const s = await state();
-    const r = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" })`);
+    const r = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" })`);
     if (!r.fired?.some((f) => f.command === "focusCommandBar")) throw new Error(`⌘L didn't reach the menu: ${JSON.stringify(r)}`);
     return { handledBy: r.handledBy, fired: r.fired.map((f) => f.command) };
   });
 
   await check("tab-keys-from-page", async () => {
     const s = await state();
-    const ctrlTab = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "\t", keyCode: 48, modifiers: ["control"], focus: "page" })`);
+    const ctrlTab = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\t", keyCode: 48, modifiers: ["control"], focus: "page" })`);
     if (!ctrlTab.fired?.some((f) => f.command === "nextTab")) throw new Error(`⌃Tab: ${JSON.stringify(ctrlTab)}`);
     await until("⌃Tab selected the next tab", async () => (await state()).active !== s.active);
     await shownAndMounted(s.active);
-    const next = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "page" })`);
+    const next = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "page" })`);
     const after = await until("the next tab", async () => {
       const n = await state();
       return n.active !== s.active ? n : null;
@@ -1921,22 +1925,22 @@ try {
     const r = await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('next').getBoundingClientRect())", returnByValue: true });
     const box = JSON.parse(r.result.value);
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 3, y: box.y + box.height / 2 });
-    const status = await until("a status", async () => (await evalApp(`return ac.pageState.getState().pages["${first.id}"]?.status ?? ""`)) || null, 8000);
+    const status = await until("a status", async () => (await evalApp(`return ac.pageState.getState().pages[${jsLiteral(first.id)}]?.status ?? ""`)) || null, 8000);
     return { status };
   });
 
   await check("load-error", async () => {
-    await evalApp(`ac.store.getState().navigate("${first.id}", "http://127.0.0.1:9/nothing", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, "http://127.0.0.1:9/nothing", { userInitiated: true }); return true`);
     const e = await until("onLoadError", async () => (await eventsOf(first.id)).find((x) => x.name === "loadError"), 10000);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     return { loadError: e.payload };
   });
 
   await check("chrome-strings", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "chrome://version", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, "chrome://version", { userInitiated: true }); return true`);
     await until("chrome://version", async () => (await state()).tabs.find((t) => t.id === first.id && /^(chrome|solara|solara):\/\/version/.test(t.url ?? "") && t.title === "About Version"), 20000);
     try {
       const t = await pageFor(first.id, "chrome://version");
@@ -1946,14 +1950,14 @@ try {
       if (!/^(Solara|Solara)\t/.test(product ?? "") || !credit) throw new Error(`version page: ${product} / ${credit}`);
       return { product, credit };
     } finally {
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
       await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     }
   });
 
   await check("context-menu-search", async () => {
     await evalApp(`return globalThis.expo.modules.SolaraCEF.setSearchEngineName("Acceptance").then(() => true)`);
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     await sleep(300);
     let t = await pageFor(first.id, `${base}/a`);
@@ -1977,7 +1981,7 @@ try {
     let e = await rightClick();
     if (!e) {
       log("  context menu: none after 3 right-clicks; reloading the page and trying again");
-      await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
       await sleep(1500);
       t = await pageFor(first.id, `${base}/a`);
       e = await rightClick();
@@ -2002,20 +2006,20 @@ try {
   });
 
   await check("duplicate-and-reopen", async () => {
-    const copyId = await evalApp(`const c = ac.store.getState().duplicateTab("${first.id}"); return typeof c === "string" ? c : c?.id ?? null`);
+    const copyId = await evalApp(`const c = ac.store.getState().duplicateTab(${jsLiteral(first.id)}); return typeof c === "string" ? c : c?.id ?? null`);
     if (!copyId) throw new Error("no copy");
     await until("the copy on A with history", async () => (await state()).tabs.find((t) => t.id === copyId && t.title === "Page A" && t.back && !t.loading), 15000);
-    await evalApp(`ac.store.getState().closeTab("${copyId}"); return true`);
+    await evalApp(`ac.store.getState().closeTab(${jsLiteral(copyId)}); return true`);
     await until("the copy closed", async () => !(await state()).tabs.some((t) => t.id === copyId));
     await sleep(500);
     const before = new Set((await state()).tabs.map((t) => t.id));
-    await evalApp(`ac.store.getState().reopenClosedTab(${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
     const back = await until("the reopened tab with history", async () => {
       const s = await state();
       return s.tabs.find((t) => !before.has(t.id) && t.title === "Page A" && t.back && !t.loading);
     }, 15000);
-    await evalApp(`ac.store.getState().closeTab("${back.id}"); return true`);
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.store.getState().closeTab(${jsLiteral(back.id)}); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("first tab active", async () => (await state()).active === first.id);
     return { copy: copyId, reopened: back.id };
   });
@@ -2083,7 +2087,7 @@ try {
   const chromeUI = (call) => evalApp(`return globalThis.expo.modules.SolaraChromeUI.${call}`);
   const chooserOf = (tabId) => promptState(tabId, "deviceChooser");
   const bluetoothChooser = async (unauthorized) => {
-    if (!(await chromeUI(`devShowBluetoothChooser(${await browserOf(first.id)}, ${unauthorized})`))) throw new Error("devShowBluetoothChooser said no (switch off?)");
+    if (!(await chromeUI(`devShowBluetoothChooser(${jsLiteral(await browserOf(first.id))}, ${jsLiteral(unauthorized)})`))) throw new Error("devShowBluetoothChooser said no (switch off?)");
     return until("the app's Bluetooth chooser", async () => {
       const c = await chooserOf(first.id);
       return c && (unauthorized ? c.unauthorized : c.optionCount) ? c : null;
@@ -2160,13 +2164,13 @@ try {
 
   const castState = () => evalApp("return globalThis.expo.modules.SolaraMedia.devCastState().then(JSON.parse)");
   const castDialog = async (tabId) => (await castState()).dialogs?.[tabId] ?? null;
-  const castToggle = (windowId, tabId) => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastToggle(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)})`);
-  const castAction = (tabId, dialogId, action, value = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastAction(${JSON.stringify(mainWindow)}, ${JSON.stringify(tabId)}, ${dialogId}, ${JSON.stringify(action)}, ${JSON.stringify(value)})`);
+  const castToggle = (windowId, tabId) => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastToggle(${jsLiteral(windowId)}, ${jsLiteral(tabId)})`);
+  const castAction = (tabId, dialogId, action, value = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastAction(${jsLiteral(mainWindow)}, ${jsLiteral(tabId)}, ${jsLiteral(dialogId)}, ${jsLiteral(action)}, ${jsLiteral(value)})`);
 
   await check("cast-dialog", async () => {
     const tab = await openTab(`${base}/a?cast-dialog`, "Page A");
     await shownAndMounted(tab.id);
-    const runCast = () => evalApp(`ac.runCommand({ command: "cast", windowId: ${JSON.stringify(mainWindow)} }); return ac.commandHandlers.stats();`);
+    const runCast = () => evalApp(`ac.runCommand({ command: "cast", windowId: ${jsLiteral(mainWindow)} }); return ac.commandHandlers.stats();`);
     const before = await evalApp("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
     const waitDialog = (id = tab.id) => until("the native Cast dialog", () => castDialog(id), 10000);
     const waitClosed = (id = tab.id) => until("the native Cast dialog closed", async () => !(await castDialog(id)), 5000);
@@ -2186,7 +2190,7 @@ try {
       if (!castSafe) {
         const home = (await state()).profileId;
         const work = await evalApp('return ac.store.getState().createProfile({ name: "Cast Work" })');
-        const switchTo = (profile) => evalApp(`ac.actions.switchProfile(${JSON.stringify(mainWindow)}, ${JSON.stringify(profile)}); return true`);
+        const switchTo = (profile) => evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(profile)}); return true`);
         try {
           await switchTo(work);
           await waitClosed();
@@ -2213,7 +2217,7 @@ try {
     const routesNow = async () => Object.values((await castState()).routes ?? {}).flat();
     const dialogNow = () => castDialog(first.id);
     const castButton = () => evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(
-      ${JSON.stringify(mainWindow)}, ${JSON.stringify(first.id)}
+      ${jsLiteral(mainWindow)}, ${jsLiteral(first.id)}
     ).then(JSON.parse).then((bar) => bar.extensions.some((button) => button.id === "ext-cast"));`);
     const openDialog = async () => {
       if (!(await castToggle(mainWindow, first.id))) throw new Error("native Cast refused the page");
@@ -2265,25 +2269,25 @@ try {
 
   await check("theme-commit", async () => {
     const tab = await openTab(`${base}/red-header?commit`, "Red header");
-    const color = () => evalApp(`return ac.store.getState().live["${tab.id}"]?.themeColor ?? null`);
+    const color = () => evalApp(`return ac.store.getState().live[${jsLiteral(tab.id)}]?.themeColor ?? null`);
     const settled = (title) => until(title, async () => (await state()).tabs.find((t) => t.id === tab.id && t.title === title && !t.loading));
     try {
       await until("the red header's colour", async () => (await color()) === "#C80000", 5000);
       const failed = "http://127.0.0.1:9/theme-commit";
-      await evalApp(`ac.store.getState().navigate("${tab.id}", "${failed}", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(failed)}, { userInitiated: true }); return true`);
       await until("the error page", async () => (await state()).tabs.find((t) => t.id === tab.id && t.url === failed && !t.loading), 10000);
       await sleep(100);
       const error = await color();
 
-      await evalApp(`ac.store.getState().navigate("${tab.id}", "${base}/red-header?bf", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/red-header?bf`)}, { userInitiated: true }); return true`);
       await settled("Red header");
       await until("red again", async () => (await color()) === "#C80000", 5000);
       const red = await pageFor(tab.id, "/red-header?bf");
       await cdp(red, "Runtime.evaluate", { expression: "window.__bf = 1" });
-      await evalApp(`ac.store.getState().navigate("${tab.id}", "${base}/c?bf", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/c?bf`)}, { userInitiated: true }); return true`);
       await settled("Page C");
       await until("Page C's colour", async () => (await color()) === "#FFFFFF", 5000);
-      await evalApp(`return ac.webviews.get("${tab.id}").goBack()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).goBack()`);
       await settled("Red header");
       const back = await pageFor(tab.id, "/red-header?bf");
       const cached = (await cdp(back, "Runtime.evaluate", { expression: "String(window.__bf)", returnByValue: true })).result.value === "1";
@@ -2293,7 +2297,7 @@ try {
       return { error, restored };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -2302,7 +2306,7 @@ try {
     for (const [path, title, want] of [["/mixed-header", "Mixed header", [231, 231, 232]], ["/oklch-painted", "Oklch painted", [46, 46, 46]], ["/clear-mixed-header", "Clear mixed header", [18, 52, 86]], ["/alpha-header", "Alpha header", [255, 102, 102]]]) {
       const tab = await openTab(`${base}${path}`, title);
       try {
-        const color = () => evalApp(`return ac.store.getState().live["${tab.id}"]?.themeColor ?? null`);
+        const color = () => evalApp(`return ac.store.getState().live[${jsLiteral(tab.id)}]?.themeColor ?? null`);
         const near = (c) => !!c && want.every((v, i) => Math.abs(parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16) - v) <= 2);
         seen[path] = await until(`${title}'s colour`, async () => ((c) => (near(c) ? c : null))(await color()), 5000).catch(color);
         if (!near(seen[path])) throw new Error(`${title} reports ${seen[path]}, not about rgb(${want.join(", ")}): ${JSON.stringify(seen)}`);
@@ -2310,15 +2314,15 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     return seen;
   });
 
   await check("user-selection", async () => {
     const searchBefore = await evalApp(`return ac.store.getState().settings.showSelectionSearch === true`);
     await evalApp(`ac.store.getState().updateSettings({ showSelectionSearch: true }); return true`);
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/text", { userInitiated: true }); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/text`)}, { userInitiated: true }); return true`);
     await until("the text page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Text" && !t.loading));
     try {
       const t = await pageFor(first.id, `${base}/text`);
@@ -2333,20 +2337,20 @@ try {
         (await eventsOf(first.id)).findLast((x) => x.name === "pageMessage" && x.payload?.kind === "selection" && x.payload?.data), 6000);
       return { text: String(JSON.stringify(e.payload.data)).slice(0, 80) };
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ showSelectionSearch: ${searchBefore} }); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().updateSettings({ showSelectionSearch: ${jsLiteral(searchBefore)} }); return true`).catch(() => null);
       await backToA();
     }
   });
 
   await check("password-prompt", async () => {
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/login", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true`);
     await until("the login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Login" && !t.loading));
     const typedIn = [];
     try {
       const t = await pageFor(first.id, `${base}/login`);
       typedIn.push(t);
       for (const [field, text] of [["u", "nnformuser"], ["p", "form-s3cret"]]) {
-        await cdp(t, "Runtime.evaluate", { expression: `document.getElementById('${field}').focus()` });
+        await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
         await cdp(t, "Input.insertText", { text });
       }
       const r = await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('go').getBoundingClientRect())", returnByValue: true });
@@ -2358,19 +2362,19 @@ try {
       const p = e.payload;
       if (p.state !== "save") throw new Error("expected a save offer");
       if (Object.keys(p).some((key) => key !== "state")) throw new Error("password diagnostics exposed offer data");
-      await evalApp(`return ac.webviews.get("${first.id}").resolvePasswordPrompt("save")`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolvePasswordPrompt("save")`);
       const saved = await until("the saved login", async () => {
         const list = await evalApp(`return globalThis.expo.modules.SolaraCEF.listPasswords("")`);
         return list.passwords?.find((x) => x.username === "nnformuser") ?? null;
       }, 10000);
       const seen = (await eventsOf(first.id)).filter((x) => x.name === "passwordPrompt").length;
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/login?again", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login?again`)}, { userInitiated: true }); return true`);
       await until("the login page again", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?again") && !t.loading));
       const t2 = await pageFor(first.id, `${base}/login?again`);
       typedIn.push(t2);
       await cdp(t2, "Runtime.evaluate", { expression: "document.getElementById('u').value = ''; document.getElementById('p').value = ''" });
       for (const [field, text] of [["u", "nnformuser"], ["p", "form-s3cret-2"]]) {
-        await cdp(t2, "Runtime.evaluate", { expression: `document.getElementById('${field}').focus()` });
+        await cdp(t2, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
         await cdp(t2, "Input.insertText", { text });
       }
       const r2 = await cdp(t2, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('go').getBoundingClientRect())", returnByValue: true });
@@ -2380,12 +2384,12 @@ try {
       await cdp(t2, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at2, buttons: 0 });
       const u = await until("the update prompt", async () => (await eventsOf(first.id)).filter((x) => x.name === "passwordPrompt")[seen], 10000);
       if (u.payload.state !== "update") throw new Error("expected an update offer");
-      await evalApp(`return ac.webviews.get("${first.id}").resolvePasswordPrompt("update", { password: "edited-s3cret" })`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolvePasswordPrompt("update", { password: "edited-s3cret" })`);
       const edited = await until("the edited password", async () => {
-        const r = await cef(`getPassword("", ${JSON.stringify(saved.origin)}, "nnformuser")`);
+        const r = await cef(`getPassword("", ${jsLiteral(saved.origin)}, "nnformuser")`);
         return r?.password === "edited-s3cret" ? r : null;
       }, 10000);
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.deletePassword("", ${JSON.stringify(saved.origin)}, "nnformuser")`);
+      await evalApp(`return globalThis.expo.modules.SolaraCEF.deletePassword("", ${jsLiteral(saved.origin)}, "nnformuser")`);
       return { prompt: p.state, update: u.payload.state, edited: !!edited };
     } finally {
       for (const target of typedIn) await cdp(target, "Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
@@ -2434,7 +2438,7 @@ try {
         const refused = async (command, expected) => {
           const before = (await requests()).length;
           const initial = await probe();
-          await run(`shareCommand(${JSON.stringify(command)}); true`);
+          await run(`shareCommand(${jsLiteral(command)}); true`);
           let observed;
           const result = await until(`${mode} ${command} refusal`, async () => {
             observed = await probe();
@@ -2470,14 +2474,14 @@ try {
           assert.equal(pending.requestedActive, true, `${mode} click activation`);
           assert.equal(pending.outcome, "pending", `${mode} picker pending`);
           assert.equal((await requests()).length, before + 1, `${mode} one picker`);
-          await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${JSON.stringify(tab.id)}, "cancel", "", false)`);
+          await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(tab.id)}, "cancel", "", false)`);
           await until(`${mode} picker canceled`, async () => (await probe())?.outcome === "NotAllowedError", 3000);
           results.push({ mode, command: "trusted-click", ...pending, picker: true, canceled: true });
         }
         await until(`${mode} activation expired`, async () => !(await probe())?.active, 8000);
         await refused("ask", mode === "denied" ? "NotAllowedError" : "InvalidStateError");
       } finally {
-        await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${JSON.stringify(tab.id)}, "cancel", "", false)`).catch(() => null);
+        await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(tab.id)}, "cancel", "", false)`).catch(() => null);
         await closeTab(tab.id);
       }
     }
@@ -2489,7 +2493,7 @@ try {
     const t = await pageFor(first.id, `${base}/a`);
     try {
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
-      await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
       await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
       await sleep(500);
       const page = await pageFor(first.id, `${base}/a`);
@@ -2498,9 +2502,9 @@ try {
         userGesture: true,
       });
       const request = await until("onDisplayMediaRequest", async () => (await eventsOf(first.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-      const sourceId = await evalApp(`return ac.webviews.get("${target.id}").mediaCaptureSourceId()`);
+      const sourceId = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)}).mediaCaptureSourceId()`);
       if (!sourceId) throw new Error("no capture source id for the target tab");
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture("${first.id}", "tab", "${target.id}", false)`);
+      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(first.id)}, "tab", ${jsLiteral(target.id)}, false)`);
       const live = await until("a live capture", async () => {
         const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
         if (v !== "pending" && v !== "live") throw new Error(`getDisplayMedia: ${v}`);
@@ -2522,10 +2526,10 @@ try {
     const capturerPage = await openTab(`${base}/capturer?t=StopStartup`, "StopStartup", false);
     try {
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
-      await evalApp(`return ac.webviews.get(${JSON.stringify(capturerPage.id)}).reload()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(capturerPage.id)}).reload()`);
       await until("capture fixture loaded", async () =>
         (await state()).tabs.some((tab) => tab.id === capturerPage.id && tab.title === "StopStartup" && !tab.loading));
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(capturerPage.id)}); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(capturerPage.id)}); return true`);
       await until("capturer is active", async () => (await state()).active === capturerPage.id);
       const page = await pageFor(capturerPage.id, "/capturer?t=StopStartup");
       await until("Solara capture picker installed", async () =>
@@ -2533,11 +2537,11 @@ try {
           expression: "navigator.mediaDevices.getDisplayMedia.__ac === true",
           returnByValue: true,
         })).result.value);
-      const id = JSON.stringify(capturerPage.id);
+      const id = jsLiteral(capturerPage.id);
       const browserId = await browserOf(capturerPage.id);
-      const source = await evalApp(`return ac.webviews.get(${JSON.stringify(target.id)}).mediaCaptureSourceId()`);
+      const source = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)}).mediaCaptureSourceId()`);
       assert.ok(source, "fixture tab has a source");
-      const snapshot = () => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${browserId})`);
+      const snapshot = () => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${jsLiteral(browserId)})`);
       const stop = () => evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "stop", "", false)`);
       const outcome = () => cdp(page, "Runtime.evaluate", {
         expression: "window.__cap", returnByValue: true,
@@ -2548,7 +2552,7 @@ try {
         await until("picker offer", async () =>
           (await eventsOf(capturerPage.id)).filter((event) => event.name === "displayMediaRequest").length > previous);
       };
-      const approve = () => evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${JSON.stringify(target.id)}, false)`);
+      const approve = () => evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${jsLiteral(target.id)}, false)`);
       const rejected = async () => until("capture rejected without becoming live", async () => {
         const result = await outcome();
         assert.notEqual(result, "live");
@@ -2570,7 +2574,7 @@ try {
       }
       assert.equal(await outcome(), "pending");
       await until("native Stop while the stream is starting", async () =>
-        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${JSON.stringify(mainWindow)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
+        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(mainWindow)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
       assert.equal(await stop(), true);
       const during = await rejected();
       assert.equal((await snapshot()).state, "ended");
@@ -2585,7 +2589,7 @@ try {
   await check("screen-share-handoff", async () => {
     const target = await openTab(`${base}/capture-target?handoff`, "Capture Target", true);
     const capturerPage = await openTab(`${base}/capturer?t=CaptureHandoff`, "CaptureHandoff", false);
-    const id = JSON.stringify(capturerPage.id);
+    const id = jsLiteral(capturerPage.id);
     try {
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
       await evalApp(`return ac.webviews.get(${id}).reload()`);
@@ -2600,7 +2604,7 @@ try {
           returnByValue: true,
         })).result.value);
       const browserId = await browserOf(capturerPage.id);
-      const snapshot = (id) => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${id})`);
+      const snapshot = (id) => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${jsLiteral(id)})`);
       const trackState = (page) => cdp(page, "Runtime.evaluate", {
         expression: "window.__stream?.getVideoTracks()[0]?.readyState", returnByValue: true,
       }).then((r) => r.result.value);
@@ -2608,7 +2612,7 @@ try {
       await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
       await until("handoff picker", async () =>
         (await eventsOf(capturerPage.id)).findLast((event) => event.name === "displayMediaRequest"));
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${JSON.stringify(target.id)}, false)`);
+      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${jsLiteral(target.id)}, false)`);
       await until("live before move", async () => (await trackState(page)) === "live");
       assert.equal((await snapshot(browserId)).state, "active");
       const accessEvents = async () => (await eventsOf(capturerPage.id)).filter((event) => event.name === "mediaAccess");
@@ -2617,7 +2621,7 @@ try {
       const windowId = await evalApp(`return ac.store.getState().moveTabsToWindow([${id}], null)`);
       assert.ok(windowId, "move opened a destination window");
       await until("new window owns capturer", async () =>
-        evalApp(`return ac.store.getState().tabs[${id}]?.windowId === ${JSON.stringify(windowId)}`));
+        evalApp(`return ac.store.getState().tabs[${id}]?.windowId === ${jsLiteral(windowId)}`));
       const moved = await pageFor(capturerPage.id, "/capturer?t=CaptureHandoff");
       assert.equal(moved.id, page.id, "the capturer document survived its handoff");
       const movedBrowser = await browserOf(capturerPage.id);
@@ -2633,7 +2637,7 @@ try {
       assert.equal(await trackState(moved), "live");
       const beforeStop = (await accessEvents()).at(-1);
       await until("native Stop in the receiving window", async () =>
-        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${JSON.stringify(windowId)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
+        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(windowId)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
       assert.equal(await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "stop", "", false)`), true);
       await until("video track ended", async () => (await trackState(moved)) === "ended");
       await until("native capture ended", async () => (await snapshot(movedBrowser))?.state === "ended");
@@ -2643,7 +2647,7 @@ try {
       });
       return { windowId, active: true, ended: true };
     } finally {
-      await evalApp(`const s = ac.store.getState(); const w = s.tabs[${id}]?.windowId; if (w && w !== ${JSON.stringify(mainWindow)}) s.closeWindow(w); return true`).catch(() => null);
+      await evalApp(`const s = ac.store.getState(); const w = s.tabs[${id}]?.windowId; if (w && w !== ${jsLiteral(mainWindow)}) s.closeWindow(w); return true`).catch(() => null);
       await closeTab(capturerPage.id).catch(() => null);
       await closeTab(target.id).catch(() => null);
     }
@@ -2653,7 +2657,7 @@ try {
     const target = await openTab(`${base}/capture-target`, "Capture Target", true);
     const other = await openTab(`${base}/d?share-instead`, "Page D", true);
     await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(false).then(() => true)`);
-    await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
     await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
     await sleep(500);
     const t = await pageFor(first.id, `${base}/a`);
@@ -2674,18 +2678,18 @@ try {
         }
         return null;
       }, 8000);
-      const sourceId = await evalApp(`return ac.webviews.get("${target.id}")?.mediaCaptureSourceId() ?? null`);
+      const sourceId = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)})?.mediaCaptureSourceId() ?? null`);
       const capturer = await browserOf(first.id);
       const instead = await browserOf(other.id);
-      const changed = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.changeCaptureSource(${capturer}, ${instead})`);
+      const changed = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.changeCaptureSource(${jsLiteral(capturer)}, ${jsLiteral(instead)})`);
       if (changed !== true) throw new Error(`changeCaptureSource answered ${changed} (Chrome's last-used profile: ${(await cef(`engineInfo()`)).lastUsedProfile})`);
       await sleep(1000);
-      const stopped = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.stopCapture(${capturer})`);
+      const stopped = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.stopCapture(${jsLiteral(capturer)})`);
       const ended = await until("the track ended", async () =>
         (await cdp(t, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value === "ended" ? true : null, 8000);
-      const windowNumber = await cef(`devWindowNumber(${capturer})`);
+      const windowNumber = await cef(`devWindowNumber(${jsLiteral(capturer)})`);
       const picker = await until("the picker closed", async () => {
-        const children = JSON.parse(await cef(`devWindow(${windowNumber}, "children")`));
+        const children = JSON.parse(await cef(`devWindow(${jsLiteral(windowNumber)}, "children")`));
         return children.some((c) => c.visible && c.title.startsWith("Choose what to share")) ? null : "closed";
       }, 5000);
       return { live, access, sourceId: sourceId ? String(sourceId).slice(0, 40) : null, changed, stopped, ended, picker };
@@ -2694,7 +2698,7 @@ try {
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
       await closeTab(target.id);
       await closeTab(other.id);
-      await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
       await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
     }
   });
@@ -2708,12 +2712,12 @@ try {
       for (const t of ["CallA", "CallB"]) opened.push(await openTab(`${base}/capturer?t=${t}`, t, true));
       const [red, green, blue, callA, callB] = opened;
       const share = async (call, target) => {
-        await evalApp(`ac.actions.switchToTab("${call.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(call.id)}); return true`);
         await until(`${call.title} shown`, async () => (await state()).active === call.id);
         const page = await pageFor(call.id, `/capturer?t=${call.title}`);
         await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
         await until(`${call.title}'s picker`, async () => (await eventsOf(call.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-        assert.equal(await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture("${call.id}", "tab", "${target.id}", true)`), true);
+        assert.equal(await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(call.id)}, "tab", ${jsLiteral(target.id)}, true)`), true);
         await until(`${call.title} live`, async () => {
           const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
           if (v !== "pending" && v !== "live") throw new Error(`${call.title} getDisplayMedia: ${v}`);
@@ -2733,11 +2737,11 @@ try {
         const c = await both();
         return c.A === "red" && c.B === "green" ? c : null;
       }, 10000);
-      const recorded = (await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return [s["${callA.id}"]?.capturedTabId === "${red.id}", s["${callB.id}"]?.capturedTabId === "${green.id}"]; })`));
+      const recorded = (await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return [s[${jsLiteral(callA.id)}]?.capturedTabId === ${jsLiteral(red.id)}, s[${jsLiteral(callB.id)}]?.capturedTabId === ${jsLiteral(green.id)}]; })`));
       if (!(recorded[0] && recorded[1])) throw new Error(`app records before: ${JSON.stringify(recorded)}`);
-      await evalApp(`ac.actions.switchToTab("${blue.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(blue.id)}); return true`);
       await until("blue shown", async () => (await state()).active === blue.id);
-      const changed = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture("${callB.id}", "retarget", "${blue.id}", false)`);
+      const changed = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(callB.id)}, "retarget", ${jsLiteral(blue.id)}, false)`);
       if (changed !== true) throw new Error(`share instead answered ${JSON.stringify(changed)}`);
       let after = null;
       try {
@@ -2751,20 +2755,20 @@ try {
       await sleep(1000);
       const settled = await both();
       if (settled.A !== "red" || settled.B !== "blue") throw new Error(`after B's share instead: A ${settled.A} (want red), B ${settled.B} (want blue)`);
-      const records = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return { A: s["${callA.id}"]?.capturedTabId ?? null, B: s["${callB.id}"]?.capturedTabId ?? null }; })`);
+      const records = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return { A: s[${jsLiteral(callA.id)}]?.capturedTabId ?? null, B: s[${jsLiteral(callB.id)}]?.capturedTabId ?? null }; })`);
       if (records.A !== red.id || records.B !== blue.id) throw new Error(`app records ${JSON.stringify(records)} (want A ${red.id}, B ${blue.id})`);
       return { before, after: settled, changed, records: { A: "red", B: "blue" } };
     } finally {
       for (const page of Object.values(pages)) await cdp(page, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((x) => x.stop()); true" }).catch(() => null);
       for (const t of opened) await closeTab(t.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
   // MARK: Tab lifecycle
 
   await check("share-bar-layout", async () => {
-    const shell = await evalApp(`return !!globalThis.expo.modules.SolaraWindowShell?.active(${JSON.stringify(mainWindow)})`);
+    const shell = await evalApp(`return !!globalThis.expo.modules.SolaraWindowShell?.active(${jsLiteral(mainWindow)})`);
     if (!shell) return { skipped: "no native window shell" };
     const opened = [];
     let page = null;
@@ -2779,20 +2783,20 @@ try {
       opened.push(call);
       const other = await openTab(`${base}/solid?c=0000ff&t=Blue`, "Blue", true);
       opened.push(other);
-      const describe = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(mainWindow)})`));
+      const describe = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(mainWindow)})`));
       const slot = async (tabId) => (await describe())?.split?.overlays?.[tabId] ?? null;
       const shown = async (tabId) => {
-        await evalApp(`ac.actions.switchToTab("${tabId}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tabId)}); return true`);
         await until(`${tabId} shown`, async () => (await state()).active === tabId);
       };
       await shown(red.id);
       const redPage = await pageFor(red.id, "/solid?c=ff0000&t=Red");
       const inner = async () => (await cdp(redPage, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true })).result.value;
-      const iconsOnly = () => evalApp(`const s = ac.store.getState(); return s.windows[${JSON.stringify(mainWindow)}]?.sidebarIconsOnly ?? s.settings.sidebarIconsOnly ?? false`);
+      const iconsOnly = () => evalApp(`const s = ac.store.getState(); return s.windows[${jsLiteral(mainWindow)}]?.sidebarIconsOnly ?? s.settings.sidebarIconsOnly ?? false`);
       const railBefore = await iconsOnly();
-      restoreRail = async () => { if ((await iconsOnly()) !== railBefore) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`); };
+      restoreRail = async () => { if ((await iconsOnly()) !== railBefore) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`); };
       const rail = async (on) => {
-        if ((await iconsOnly()) !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`);
+        if ((await iconsOnly()) !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
         await until(`the window ${on ? "in" : "out of"} the icons-only rail`, async () => (await iconsOnly()) === on, 3000);
         let last = null;
         return until(`the page settled ${on ? "in" : "out of"} the rail`, async () => {
@@ -2814,7 +2818,7 @@ try {
       page = await pageFor(call.id, "/capturer?t=CallBand");
       await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
       await until("the picker", async () => (await eventsOf(call.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture("${call.id}", "tab", "${red.id}", true)`);
+      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(call.id)}, "tab", ${jsLiteral(red.id)}, true)`);
       await until("the call sharing", async () => {
         const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
         if (v !== "pending" && v !== "live") throw new Error(`getDisplayMedia: ${v}`);
@@ -2822,7 +2826,7 @@ try {
       }, 15000);
       await shown(red.id);
       const barRow = async () => {
-        const rows = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${JSON.stringify(mainWindow)})`));
+        const rows = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(mainWindow)})`));
         return (Array.isArray(rows) ? rows : rows?.rows ?? []).find((row) => row?.frames?.dismiss) ?? null;
       };
       const placed = await until("the share bar and the page", async () => {
@@ -2835,7 +2839,7 @@ try {
       const pageTop = settledPage.window[1];
       const dismissBottom = settledBar.frames.dismiss[1] + settledBar.frames.dismiss[3];
       out.cover = { pageTop, dismissBottom, page: settledPage.window, dismiss: settledBar.frames.dismiss, placedAt: placed.page.window };
-      await evalApp(`return ac.shell.devSnapshotWindow(${JSON.stringify(mainWindow)}, ${JSON.stringify(join(data, "share-bar-layout.png"))})`).catch(() => null);
+      await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "share-bar-layout.png"))})`).catch(() => null);
       if (dismissBottom > pageTop + 0.5) throw new Error(`the share bar draws over the page's top instead of pushing it down: ${JSON.stringify(out.cover)}`);
       out.shared = await until("the bar over the shared tab, at full height", async () => {
         const s = await slot(red.id);
@@ -2844,7 +2848,7 @@ try {
       out.inner.bar = await rail(false);
       pushed("the page under the bar", out.inner.full, out.inner.bar);
       out.inner.barRail = await rail(true);
-      await evalApp(`return ac.shell.devSnapshotWindow(${JSON.stringify(mainWindow)}, ${JSON.stringify(join(data, "share-bar-rail.png"))})`).catch(() => null);
+      await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "share-bar-rail.png"))})`).catch(() => null);
       pushed("the page under the bar in the icons-only rail", out.inner.fullRail, out.inner.barRail);
       await rail(false);
       const [, , , h0] = before.window;
@@ -2861,19 +2865,19 @@ try {
         const s = await slot(other.id);
         return s?.band === 38 ? s : null;
       }, 3000);
-      await evalApp(`ac.store.getState().createSplit(["${other.id}", "${red.id}"]); return true`);
+      await evalApp(`ac.store.getState().createSplit([${jsLiteral(other.id)}, ${jsLiteral(red.id)}]); return true`);
       out.split = await until("the bar in both split panes", async () => {
         const [a, b] = [await slot(other.id), await slot(red.id)];
         return a?.band === 38 && b?.band === 38 ? { other: a, red: b } : null;
       }, 3000);
       out.inner.splitBar = await rail(false);
-      const profileId = await evalApp(`return ac.store.getState().windows[${JSON.stringify(mainWindow)}].profileId`);
-      second = await evalApp(`return ac.store.getState().createWindow({ url: "${base}/solid?c=00ff00&t=Green", profileId: ${JSON.stringify(profileId)}, background: true })`);
-      const describeOf = async (w) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(w)})`));
-      const greenTab = await until("the second window's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(second)}]; return w?.profileId === ${JSON.stringify(profileId)} ? w.tabIds[0] ?? null : null`), 5000);
+      const profileId = await evalApp(`return ac.store.getState().windows[${jsLiteral(mainWindow)}].profileId`);
+      second = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/solid?c=00ff00&t=Green`)}, profileId: ${jsLiteral(profileId)}, background: true })`);
+      const describeOf = async (w) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(w)})`));
+      const greenTab = await until("the second window's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(second)}]; return w?.profileId === ${jsLiteral(profileId)} ? w.tabIds[0] ?? null : null`), 5000);
       await until("the bar in a second window of the profile", async () => (await describeOf(second))?.shareBand?.shown?.includes(greenTab), 5000);
       const closed = second;
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(closed)}); return true`);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closed)}); return true`);
       second = null;
       const dropped = async () => {
         const ids = (await describe())?.shareBandWindows;
@@ -2900,10 +2904,10 @@ try {
       return { h0, h1, closedMs: out.closedMs, inner: out.inner };
     } finally {
       if (page) await cdp(page, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((x) => x.stop()); true" }).catch(() => null);
-      if (second) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(second)}); return true`).catch(() => null);
+      if (second) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(second)}); return true`).catch(() => null);
       if (restoreRail) await restoreRail().catch(() => null);
       for (const t of opened) await closeTab(t.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -2911,20 +2915,20 @@ try {
     const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
     const toB = async (tabId, tag) => {
       await until(`A?${tag} loaded`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page A" && !s.live["${tabId}"]?.isLoading && !!ac.webviews.get("${tabId}")`)) || null, 15000);
-      await evalApp(`ac.store.getState().navigate("${tabId}", "${base}/b?${tag}", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(`${base}/b?${tag}`)}, { userInitiated: true }); return true`);
       await until(`B?${tag} with Back`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page B" && s.live["${tabId}"]?.canGoBack && !s.live["${tabId}"]?.isLoading`)) || null, 15000);
     };
     const backReachesA = async (tabId, tag) => {
-      await evalApp(`ac.actions.switchToTab("${tabId}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tabId)}); return true`);
       await until(`the reopened B?${tag}`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page B" && !s.live["${tabId}"]?.isLoading && !!ac.webviews.get("${tabId}")`)) || null, 15000);
       const canGoBack = await s(`!!s.live["${tabId}"]?.canGoBack`);
       if (!canGoBack) return { canGoBack };
-      await evalApp(`return ac.webviews.get("${tabId}").goBack()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tabId)}).goBack()`);
       const a = await until(`Back to A?${tag}`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page A" && s.tabs["${tabId}"]?.url`)) || null, 10000).catch(() => null);
       return { canGoBack, back: a ? new URL(a).pathname + new URL(a).search : null };
     };
     const windowCase = async (tag, close) => {
-      const w = await evalApp(`return ac.store.getState().createWindow({ url: "${base}/a?${tag}", background: true })`);
+      const w = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?${tag}`)}, background: true })`);
       const tabId = await s(`s.windows["${w}"].tabIds[0]`);
       await toB(tabId, tag);
       const windowsBefore = new Set(await s(`Object.keys(s.windows)`));
@@ -2936,23 +2940,23 @@ try {
       try {
         return await backReachesA(again, tag);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow("${reopened}"); return true`);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(reopened)}); return true`);
       }
     };
     const clickClose = async (windowId) => {
       const described = await evalApp(`return expo.modules.SolaraApp.devWindowLifecycle("inventory", false)`);
       const window = described.windows.find((window) => window.id === windowId);
       assert.ok(window, `no AppKit window for ${windowId}`);
-      assert.equal(await cef(`devWindow(${window.number}, "close-button")`), "clicked");
+      assert.equal(await cef(`devWindow(${jsLiteral(window.number)}, "close-button")`), "clicked");
     };
     const warn = await s(`s.settings.warnBeforeClosingWindow`);
     const results = {};
     try {
-      results.appCommand = await windowCase("r1", (w) => evalApp(`ac.store.getState().closeWindow("${w}"); return true`));
+      results.appCommand = await windowCase("r1", (w) => evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`));
       results.closeWarning = await windowCase("r2", async (w) => {
-        await evalApp(`ac.store.getState().newTab("${w}", { url: "${base}/c?r2", background: true }); ac.store.getState().updateSettings({ warnBeforeClosingWindow: true }); return true`);
+        await evalApp(`ac.store.getState().newTab(${jsLiteral(w)}, { url: ${jsLiteral(`${base}/c?r2`)}, background: true }); ac.store.getState().updateSettings({ warnBeforeClosingWindow: true }); return true`);
         await until("two tabs before closing", () => s(`s.windows["${w}"].tabIds.length === 2`));
-        const warning = (action) => evalApp(`return expo.modules.SolaraSettings.devCloseWarning(${JSON.stringify(w)}, "${action}")`);
+        const warning = (action) => evalApp(`return expo.modules.SolaraSettings.devCloseWarning(${jsLiteral(w)}, ${jsLiteral(action)})`);
         await warning("arm");
         try {
           await clickClose(w);
@@ -2971,7 +2975,7 @@ try {
         await close(tab);
         await until(`tab ${tag} closed`, async () => !(await s(`!!s.tabs["${tab.id}"]`)), 10000);
         const before = new Set(await s(`s.windows["${mainWindow}"].tabIds`));
-        await evalApp(`ac.store.getState().reopenClosedTab("${mainWindow}"); return true`);
+        await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
         const again = await until("the reopened tab", async () => (await s(`s.windows["${mainWindow}"].tabIds`)).find((id) => !before.has(id)), 10000);
         try {
           return await backReachesA(again, tag);
@@ -2979,7 +2983,7 @@ try {
           await closeTab(again);
         }
       };
-      const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+      const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
       if (installed?.error) throw new Error(installed.error);
       try {
         const worker = await until("the extension's worker", async () =>
@@ -2992,20 +2996,20 @@ try {
           if (!r.result.value) throw new Error(`chrome.tabs.remove: ${JSON.stringify(r)}`);
         });
       } finally {
-        await exts(`uninstall("${installed.id}", "")`);
+        await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
       }
       results.windowClose = await (async () => {
         const opener = await pageFor(first.id, `${base}/a`);
         const before = new Set((await state()).tabs.map((t) => t.id));
-        await cdp(opener, "Runtime.evaluate", { expression: `window.__r5 = window.open("${base}/a?r5", "_blank"); true`, userGesture: true });
+        await cdp(opener, "Runtime.evaluate", { expression: `window.__r5 = window.open(${jsLiteral(`${base}/a?r5`)}, "_blank"); true`, userGesture: true });
         const tab = await until("the opened tab", async () => (await state()).tabs.find((t) => !before.has(t.id) && t.url?.includes("/a?r5")), 10000);
-        await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
         await toB(tab.id, "r5");
         const page = await pageTarget(`${base}/b?r5`);
         await closeFromPage(page);
         await until("tab r5 closed", async () => !(await s(`!!s.tabs["${tab.id}"]`)), 10000);
         const now = new Set(await s(`s.windows["${mainWindow}"].tabIds`));
-        await evalApp(`ac.store.getState().reopenClosedTab("${mainWindow}"); return true`);
+        await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
         const again = await until("the reopened tab", async () => (await s(`s.windows["${mainWindow}"].tabIds`)).find((id) => !now.has(id)), 10000);
         try {
           return await backReachesA(again, "r5");
@@ -3014,7 +3018,7 @@ try {
         }
       })();
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${warn} }); ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${jsLiteral(warn)} }); ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
     const failed = Object.entries(results).filter(([, r]) => !r.canGoBack || !r.back?.startsWith("/a?"));
     if (failed.length) throw new Error(`no Back to A after: ${failed.map(([k, r]) => `${k} ${JSON.stringify(r)}`).join(", ")}`);
@@ -3025,24 +3029,24 @@ try {
     const tab = await openTab(`${base}/d?discard`, "Page D", true);
     const browser = await browserOf(tab.id);
     const renderer = async () => (await evalApp(`return globalThis.expo.modules.SolaraCEF.listTasks()`)).some((t) => t.browserIds?.includes(Number(browser)));
-    const flags = () => evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live["${tab.id}"]?.discarded, loaded: l.loaded.includes("${tab.id}") }`);
-    const raw = (opts = "") => evalApp(`return ac.webviews.get("${tab.id}").discard(${opts})`);
+    const flags = () => evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live[${jsLiteral(tab.id)}]?.discarded, loaded: l.loaded.includes(${jsLiteral(tab.id)}) }`);
+    const raw = (opts) => evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).discard(${jsLiteral(opts)})`);
     try {
       const out = {};
       if (!(await renderer())) throw new Error("no renderer before the discard");
-      out.unload = await raw("{ unload: true }");
+      out.unload = await raw({ unload: true });
       out.afterUnload = { renderer: await renderer(), ...(await flags()) };
-      out.slept = await evalApp(`return globalThis.acLifecycle.sleepTab("${tab.id}")`);
+      out.slept = await evalApp(`return globalThis.acLifecycle.sleepTab(${jsLiteral(tab.id)})`);
       out.afterSleep = { renderer: await until("the renderer gone", async () => ((await renderer()) ? null : "gone"), 5000).catch(() => "still there"), ...(await flags()) };
       out.again = await raw();
       const other = await openTab(`${base}/e?refused`, "Page E", true);
       try {
-        out.refusedSlept = await evalApp(`ac.actions.switchToTab("${other.id}"); return globalThis.acLifecycle.sleepTab("${other.id}")`);
-        out.refusedFlags = await evalApp(`return !!ac.store.getState().live["${other.id}"]?.discarded`);
+        out.refusedSlept = await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return globalThis.acLifecycle.sleepTab(${jsLiteral(other.id)})`);
+        out.refusedFlags = await evalApp(`return !!ac.store.getState().live[${jsLiteral(other.id)}]?.discarded`);
       } finally {
         await closeTab(other.id);
       }
-      await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
       out.woke = await until("awake", async () => {
         const f = await flags();
         return !f.sleeping && (await renderer()) ? { renderer: true, ...f } : null;
@@ -3057,7 +3061,7 @@ try {
       return out;
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -3081,16 +3085,16 @@ try {
     });
     await new Promise((r) => host.listen(0, "127.0.0.1", r));
     const hostUrl = `http://127.0.0.1:${host.address().port}/`;
-    const reasons = (id) => evalApp(`return ac.webviews.get("${id}").reasonsNotToSleep()`);
-    const sleepIfEligible = (id) => evalApp(`return ac.webviews.get("${id}").sleepIfEligible()`);
+    const reasons = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).reasonsNotToSleep()`);
+    const sleepIfEligible = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).sleepIfEligible()`);
     const awake = async (id) => {
-      await evalApp(`ac.actions.switchToTab("${id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
       await until(`${id} reloaded`, async () => {
-        const l = await evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live["${id}"]?.discarded, loaded: l.loaded.includes("${id}") }`);
+        const l = await evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live[${jsLiteral(id)}]?.discarded, loaded: l.loaded.includes(${jsLiteral(id)}) }`);
         const tab = (await state()).tabs.find((t) => t.id === id);
         return !l.sleeping && l.loaded && tab && !tab.loading ? true : null;
       }, 15000);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
       await until(`${id} eligible again`, async () => ((await reasons(id))?.length === 0 ? true : null), 5000);
     };
@@ -3110,14 +3114,14 @@ try {
       out.frameEdited = await until("the frame's edit", async () => ((await cdp(hostPage, "Runtime.evaluate", { expression: "window.__edited", returnByValue: true })).result.value === true ? true : null), 5000).catch(() => false);
       out.editedReasons = await reasons(edited.id);
       out.editedSlept = await sleepIfEligible(edited.id);
-      out.editedForced = await evalApp(`return ac.webviews.get("${edited.id}").discard()`);
+      out.editedForced = await evalApp(`return ac.webviews.get(${jsLiteral(edited.id)}).discard()`);
 
       const audible = await openTab(`${base}/media?sleep-audible`, "Media", false);
       opened.push(audible.id);
       const t = await pageFor(audible.id, `${base}/media?sleep-audible`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').play(); true", userGesture: true });
       await until("live.playingAudio", async () => (await live(audible.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
       out.audibleReasons = await reasons(audible.id);
       out.audibleSlept = await sleepIfEligible(audible.id);
@@ -3126,7 +3130,7 @@ try {
       opened.push(excepted.id);
       const before = await cef(`sleepExceptions("")`);
       try {
-        out.exceptionSet = await cef(`setSleepExceptions("", ${JSON.stringify([...new Set([...(before ?? []), "127.0.0.1"])])})`);
+        out.exceptionSet = await cef(`setSleepExceptions("", ${jsLiteral([...new Set([...(before ?? []), "127.0.0.1"])])})`);
         out.exceptions = await cef(`sleepExceptions("")`);
         out.exceptedReasons = await until("the exception applied", async () => {
           const r = await reasons(excepted.id);
@@ -3134,7 +3138,7 @@ try {
         }, 5000).catch(() => reasons(excepted.id));
         out.exceptedSlept = await sleepIfEligible(excepted.id);
       } finally {
-        await cef(`setSleepExceptions("", ${JSON.stringify(before ?? [])})`);
+        await cef(`setSleepExceptions("", ${jsLiteral(before ?? [])})`);
       }
       out.exceptionCleared = await cef(`sleepExceptions("")`);
 
@@ -3158,13 +3162,13 @@ try {
       for (const id of opened) await closeTab(id).catch(() => null);
       editor.close();
       host.close();
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
   await check("keep-awake-sites", async () => {
     const setting = () => evalApp(`return ac.store.getState().settings.keepAwakeSites ?? []`);
-    const setSites = (sites) => evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${JSON.stringify(sites)} }); return true`);
+    const setSites = (sites) => evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(sites)} }); return true`);
     const before = await setting();
     const adoptedBefore = await evalApp(`return ac.store.getState().settings.keepAwakeAdoptedProfiles ?? []`);
     const sub = `https://one.${siteDataDomain}/site-data`;
@@ -3172,24 +3176,24 @@ try {
     let tab;
     try {
       tab = await openTab(sub, "Site data", true);
-      out.reasonsBefore = await evalApp(`return ac.webviews.get("${tab.id}").reasonsNotToSleep()`);
+      out.reasonsBefore = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
       await setSites([siteDataDomain]);
       out.engineAll = await until("the list in the engine's own exceptions", async () => {
         const list = await cef(`sleepExceptions("")`);
-        return list?.includes(siteDataDomain) ? list : null;
+        return list?.some((domain) => domain === siteDataDomain) ? list : null;
       }, 5000).catch(() => cef(`sleepExceptions("")`));
       out.reasonsKept = await until("a subdomain kept awake by its parent", async () => {
-        const reasons = await evalApp(`return ac.webviews.get("${tab.id}").reasonsNotToSleep()`);
+        const reasons = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
         return reasons?.includes("siteException") ? reasons : null;
-      }, 5000).catch(() => evalApp(`return ac.webviews.get("${tab.id}").reasonsNotToSleep()`));
-      out.sleptWhileKept = await evalApp(`return ac.webviews.get("${tab.id}").sleepIfEligible()`);
+      }, 5000).catch(() => evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`));
+      out.sleptWhileKept = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).sleepIfEligible()`);
       await setSites([]);
       out.engineCleared = await until("the engine's exceptions cleared", async () => {
         const list = await cef(`sleepExceptions("")`);
-        return list && !list.includes(siteDataDomain) ? list : null;
+        return list && !list.some((domain) => domain === siteDataDomain) ? list : null;
       }, 5000).catch(() => cef(`sleepExceptions("")`));
-      out.reasonsCleared = await evalApp(`return ac.webviews.get("${tab.id}").reasonsNotToSleep()`);
-      out.chromeSet = await cef(`setSleepExceptions("", ${JSON.stringify(["[*.]kept.example"])})`);
+      out.reasonsCleared = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
+      out.chromeSet = await cef(`setSleepExceptions("", ${jsLiteral(["[*.]kept.example"])})`);
       await evalApp(`ac.store.getState().updateSettings({ keepAwakeAdoptedProfiles: [] }); return true`);
       out.adopted = await until("Chrome's own exception adopted into Settings › Tabs", async () => {
         const sites = await setting();
@@ -3197,10 +3201,10 @@ try {
       }, 5000).catch(setting);
       out.engineAfterAdopting = await until("the adopted list written back", async () => {
         const list = await cef(`sleepExceptions("")`);
-        return list?.includes("kept.example") && !list.includes("[*.]kept.example") ? list : null;
+        return list?.some((domain) => domain === "kept.example") && !list.some((domain) => domain === "[*.]kept.example") ? list : null;
       }, 5000).catch(() => cef(`sleepExceptions("")`));
       const engineNow = (await cef(`sleepExceptions("")`)) ?? [];
-      out.chromeAddedLater = await cef(`setSleepExceptions("", ${JSON.stringify([...engineNow, "later.example"])})`);
+      out.chromeAddedLater = await cef(`setSleepExceptions("", ${jsLiteral([...engineNow, "later.example"])})`);
       await setSites([...(await setting()), "other.example"]);
       out.adoptedLater = await until("an exception added in Chrome after adoption kept and adopted", async () => {
         const sites = await setting();
@@ -3208,7 +3212,7 @@ try {
       }, 5000).catch(setting);
       out.engineLater = await until("the engine keeping both", async () => {
         const list = await cef(`sleepExceptions("")`);
-        return list?.includes("later.example") && list.includes("other.example") ? list : null;
+        return list?.some((domain) => domain === "later.example") && list.some((domain) => domain === "other.example") ? list : null;
       }, 5000).catch(() => cef(`sleepExceptions("")`));
       if (nativeSleepExpected()) {
         writeFileSync(join(data, ".solara-probe-scratch"), "");
@@ -3220,22 +3224,22 @@ try {
       }
       const problems = [];
       if (out.reasonsBefore?.includes("siteException")) problems.push(`a site exception before any was set: ${JSON.stringify(out.reasonsBefore)}`);
-      if (!out.engineAll?.includes(siteDataDomain)) problems.push(`the setting never reached the engine: ${JSON.stringify(out.engineAll)}`);
+      if (!out.engineAll?.some((domain) => domain === siteDataDomain)) problems.push(`the setting never reached the engine: ${JSON.stringify(out.engineAll)}`);
       if (!out.reasonsKept?.includes("siteException")) problems.push(`one.${siteDataDomain} wasn't kept awake by ${siteDataDomain}: ${JSON.stringify(out.reasonsKept)}`);
       if (out.sleptWhileKept !== "refused") problems.push(`slept while kept awake: ${JSON.stringify(out.sleptWhileKept)}`);
       if (out.chromeSet !== true || !out.adopted?.includes("kept.example")) problems.push(`a Chrome exception wasn't adopted into the setting: ${JSON.stringify([out.chromeSet, out.adopted])}`);
-      if (!out.engineAfterAdopting?.includes("kept.example")) problems.push(`the adopted list didn't reach the engine: ${JSON.stringify(out.engineAfterAdopting)}`);
-      if (out.chromeAddedLater !== true || !out.adoptedLater?.includes("later.example") || !out.engineLater?.includes("later.example") || !out.engineLater?.includes("other.example")) problems.push(`an exception added in Chrome after adoption was lost: ${JSON.stringify([out.chromeAddedLater, out.adoptedLater, out.engineLater])}`);
+      if (!out.engineAfterAdopting?.some((domain) => domain === "kept.example")) problems.push(`the adopted list didn't reach the engine: ${JSON.stringify(out.engineAfterAdopting)}`);
+      if (out.chromeAddedLater !== true || !out.adoptedLater?.includes("later.example") || !out.engineLater?.some((domain) => domain === "later.example") || !out.engineLater?.some((domain) => domain === "other.example")) problems.push(`an exception added in Chrome after adoption was lost: ${JSON.stringify([out.chromeAddedLater, out.adoptedLater, out.engineLater])}`);
       if ("runnerWhenOff" in out && (out.runnerWhenOff !== false || out.runnerWhenOn !== true)) problems.push(`the switch didn't stop and restart the native runner: ${JSON.stringify([out.runnerWhenOff, out.runnerWhenOn])}`);
-      if (out.engineCleared?.includes(siteDataDomain) || out.reasonsCleared?.includes("siteException")) problems.push(`removing the site didn't reach the engine: ${JSON.stringify([out.engineCleared, out.reasonsCleared])}`);
+      if (out.engineCleared?.some((domain) => domain === siteDataDomain) || out.reasonsCleared?.includes("siteException")) problems.push(`removing the site didn't reach the engine: ${JSON.stringify([out.engineCleared, out.reasonsCleared])}`);
       if (problems.length) throw new Error(problems.join("; "));
       return out;
     } finally {
       await setSites(before).catch(() => null);
       await evalApp(`ac.store.getState().updateSettings({ sleepInactiveTabs: true }); return true`).catch(() => null);
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeAdoptedProfiles: ${JSON.stringify(adoptedBefore)} }); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().updateSettings({ keepAwakeAdoptedProfiles: ${jsLiteral(adoptedBefore)} }); return true`).catch(() => null);
       if (tab) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -3243,10 +3247,10 @@ try {
     const opened = [];
     let capturerPage;
     let capturedPage;
-    const reasons = (id) => evalApp(`return ac.webviews.get("${id}").reasonsNotToSleep()`);
-    const waive = (id) => evalApp(`return ac.webviews.get("${id}").sleepIfEligible({ waivingPinned: true })`);
+    const reasons = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).reasonsNotToSleep()`);
+    const waive = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).sleepIfEligible({ waivingPinned: true })`);
     const pin = async (id) => {
-      await evalApp(`ac.store.getState().pinTabs(["${id}"], true); return true`);
+      await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], true); return true`);
       return until(`${id} pinned in Chrome's tab strip`, async () =>
         (await cef(`tabStrips()`)).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
     };
@@ -3268,7 +3272,7 @@ try {
         if (value !== "pending" && value !== "live") throw new Error(`getDisplayMedia: ${value}`);
         return value === "live" ? true : null;
       }, 15000);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
       out.captureStrip = await pin(target.id);
       out.captureReasons = await until("pin and capture reasons together", async () => {
@@ -3299,24 +3303,24 @@ try {
     } finally {
       if (capturerPage) await cdp(capturerPage, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((track) => track.stop()); true" }).catch(() => null);
       for (const id of opened) {
-        await evalApp(`ac.store.getState().pinTabs(["${id}"], false); return true`).catch(() => null);
+        await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], false); return true`).catch(() => null);
         await closeTab(id).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
   await check("native-tab-sleep", async () => {
     writeFileSync(join(data, ".solara-probe-scratch"), "");
-    const dev = async (action) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep(${JSON.stringify(action)})`));
+    const dev = async (action) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep(${jsLiteral(action)})`));
     if (!nativeSleepExpected()) {
       const runner = await dev("status");
       const store = await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.status()`);
       if (runner.running || store?.nativeTabSleep) throw new Error(`the native runner runs although ${process.env.SOLARA_TAB_POOL === "0" ? "the pool is off and it can't see RN pages' permissions" : "SOLARA_NATIVE_TAB_SLEEP=0"}: ${JSON.stringify({ runner, store })}`);
       const fallback = await openTab(`${base}/solid?c=00aa00&t=Fallback`, "Fallback", false);
       try {
-        await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-        await until("the hidden tab tracked by the JS fallback", () => evalApp(`return "${fallback.id}" in globalThis.acLifecycle.state().hiddenAt || null`), 5000);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+        await until("the hidden tab tracked by the JS fallback", () => evalApp(`return ${jsLiteral(fallback.id)} in globalThis.acLifecycle.state().hiddenAt || null`), 5000);
         const slept = await until("the JS sweep sleeping a hidden tab with the native runner off", async () => {
           const ids = await evalApp(`return globalThis.acLifecycle.sweep({ protectedRecent: 0, idleMs: 0 })`);
           return (await live(fallback.id))?.discarded === true ? ids : null;
@@ -3340,7 +3344,7 @@ try {
       return slept;
     };
     const pin = async (id) => {
-      await evalApp(`ac.store.getState().pinTabs(["${id}"], true); return true`);
+      await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], true); return true`);
       return until(`${id} pinned in Chrome's tab strip`, async () =>
         (await cef(`tabStrips()`)).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
     };
@@ -3362,11 +3366,11 @@ try {
       await until("live.playingAudio", async () => (await live(audible.id))?.playingAudio === true, 8000);
       const video = await openTab(`${base}/video?native-sleep-pip`, "Video", false);
       opened.push(video.id);
-      await evalApp(`return ac.webviews.get("${video.id}").setMuted(true)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(video.id)}).setMuted(true)`);
       const v = await startVideo(video.id, false);
       const entered = await cdp(v, "Runtime.evaluate", { expression: "document.getElementById('v').requestPictureInPicture().then(() => 'ok', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true });
       out.pip = entered.result?.value;
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
 
       out.normalSweep = (await dev("sweep")).slept ?? [];
@@ -3377,13 +3381,13 @@ try {
       out.protected = { shown: await sleeping(first.id), audible: await sleeping(audible.id), pip: await sleeping(video.id) };
       out.pipStillOpen = !!(await pipWindows())?.find((w) => w.video && w.visible);
 
-      await evalApp(`ac.actions.switchToTab("${plain.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(plain.id)}); return true`);
       out.woke = await until("the plain tab awake and reloaded", async () => {
         const tab = (await state()).tabs.find((t) => t.id === plain.id);
         return !(await sleeping(plain.id)) && tab && !tab.loading && tab.title === "Page B" ? true : null;
       }, 15000).catch(() => false);
       out.wokeShownNotReslept = !((await dev("sweep")).slept ?? []).includes(plain.id) && !(await sleeping(plain.id));
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
 
       const closedUrl = `${base}/c?native-sleep-closed`;
@@ -3409,19 +3413,19 @@ try {
     } finally {
       const reset = await dev("pressure:normal").catch((e) => ({ error: String(e) }));
       for (const id of opened) {
-        await evalApp(`return ac.webviews.get("${id}")?.exitPictureInPicture?.()`).catch(() => null);
-        await evalApp(`ac.store.getState().pinTabs(["${id}"], false); return true`).catch(() => null);
+        await evalApp(`return ac.webviews.get(${jsLiteral(id)})?.exitPictureInPicture?.()`).catch(() => null);
+        await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], false); return true`).catch(() => null);
         await closeTab(id).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
       if (reset?.pressure !== "normal") throw new Error(`the runner's pressure wasn't reset: ${JSON.stringify(reset)}`);
     }
   });
 
   await check("capture-picture", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
-    const picture = await evalApp(`return ac.webviews.get("${first.id}").capturePicture(0.3)`);
+    const picture = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).capturePicture(0.3)`);
     if (!picture?.data || !Buffer.from(picture.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])))
       throw new Error(`no JPEG: ${JSON.stringify(picture)?.slice(0, 120)}`);
     return { bytes: Buffer.from(picture.data, "base64").length, frame: picture.frame };
@@ -3430,22 +3434,22 @@ try {
   await check("unresponsive", async () => {
     const busy = await openTab(`${base}/b?busy`, "Page B");
     try {
-      await evalApp(`return ac.webviews.get("${busy.id}").focus()`);
-      await evalApp(`return ac.webviews.get("${busy.id}").executeJavaScript("setTimeout(() => { document.title = 'Busy'; const end = Date.now() + 40000; while (Date.now() < end); }, 50)")`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).focus()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).executeJavaScript("setTimeout(() => { document.title = 'Busy'; const end = Date.now() + 40000; while (Date.now() < end); }, 50)")`);
       await until("the page busy", async () => (await state()).tabs.find((t) => t.id === busy.id && t.title === "Busy"), 10000);
       await sleep(300);
       const s = await state();
-      const sent = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "a", keyCode: 0, modifiers: [], focus: "page" })`);
+      const sent = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "a", keyCode: 0, modifiers: [], focus: "page" })`);
       const busyNow = "-";
       const hung = await until("onUnresponsive", async () => (await eventsOf(busy.id)).find((x) => x.name === "unresponsive"), 35000)
         .catch(async (e) => { throw new Error(`${e.message}; page ${busyNow}; key ${JSON.stringify(sent)}; events ${JSON.stringify((await eventsOf(busy.id)).map((x) => x.name).slice(-8))}; active ${(await state()).active === busy.id}`); });
-      await evalApp(`return ac.webviews.get("${busy.id}").resolveUnresponsive(false)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).resolveUnresponsive(false)`);
       const back = await until("onResponsive", async () => (await eventsOf(busy.id)).find((x) => x.name === "responsive"), 45000)
         .catch(async (e) => { throw new Error(`${e.message}; events ${JSON.stringify((await eventsOf(busy.id)).map((x) => x.name).slice(-10))}`); });
       return { unresponsive: !!hung, responsive: !!back };
     } finally {
       await closeTab(busy.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -3455,9 +3459,9 @@ try {
       const tab = await openTab(`${base}/perm-detach?${mode}`, "Perm detach");
       try {
         const t = await pageFor(tab.id, `${base}/perm-detach?${mode}`);
-        await cdp(t, "Runtime.evaluate", { expression: `run("${mode}")`, awaitPromise: true, returnByValue: true }).catch(() => null);
+        await cdp(t, "Runtime.evaluate", { expression: `run(${jsLiteral(mode)})`, awaitPromise: true, returnByValue: true }).catch(() => null);
         await sleep(1000);
-        const crashed = await evalApp(`return ac.pageState.getState().pages["${tab.id}"]?.crashed ?? null`);
+        const crashed = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab.id)}]?.crashed ?? null`);
         const result = crashed ? null : (await cdp(await pageFor(tab.id, `${base}/perm-detach?${mode}`), "Runtime.evaluate", { expression: "window.__r", returnByValue: true }).catch(() => null))?.result?.value;
         seen[mode] = { crashed, result };
         if (crashed || result !== `survived ${mode}`) throw new Error(`removeEventListener on a detached frame's PermissionStatus: ${JSON.stringify(seen)}`);
@@ -3465,7 +3469,7 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     return seen;
   });
 
@@ -3490,13 +3494,13 @@ try {
       return { request: request.id, nextRequest: nextRequest.id };
     } finally {
       if (next) await closeTab(next.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("task-manager", async () => {
     const tab = await openTab(`${base}/c?tasks`, "Page C", true);
-    const call = (args) => evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall("ac_task_manager_open", "", ${JSON.stringify(args)})`).then(JSON.parse);
+    const call = (args) => evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall("ac_task_manager_open", "", ${jsLiteral(args)})`).then(JSON.parse);
     try {
       const browser = Number(await browserOf(tab.id));
       const task = await until("the tab's task", async () => {
@@ -3514,12 +3518,16 @@ try {
 
   const resourceCall = async (name, args, profile = "") => {
     const started = Date.now();
-    const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall(${JSON.stringify(name)}, ${JSON.stringify(profile)}, ${JSON.stringify(typeof args === "string" ? args : JSON.stringify(args))})`, 15000));
+    const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, ${jsLiteral(profile)}, ${jsLiteral(typeof args === "string" ? args : JSON.stringify(args))})`, 15000));
     return { value, started, ended: Date.now() };
   };
-  const resourceRace = async (name, id, action) => {
+  const resourceRace = async (name, id, { tab, url, windowId }) => {
     const started = Date.now();
-    const value = JSON.parse(await evalApp(`const pending = globalThis.expo.modules.SolaraCEF.engineCall(${JSON.stringify(name)}, "", ${JSON.stringify(JSON.stringify({ tabIds: [id] }))}); ${action}; return pending`, 15000));
+    const value = JSON.parse(await evalApp(`const pending = globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, "", ${jsLiteral(JSON.stringify({ tabIds: [id] }))});
+      const store = ac.store.getState();
+      if (${jsLiteral(windowId)}) store.closeWindow(${jsLiteral(windowId)});
+      else store.navigate(${jsLiteral(tab)}, ${jsLiteral(url)}, { userInitiated: true });
+      return pending`, 15000));
     return { value, started, ended: Date.now() };
   };
   const resourceRows = (reply, ids, kind) => {
@@ -3547,7 +3555,7 @@ try {
   const resourceSessionId = (tab) => until("the scratch tab's session ID", async () => {
     const browser = Number(await browserOf(tab));
     if (!Number.isInteger(browser) || browser <= 0) return null;
-    const id = await cef(`chromeTabId(${browser})`);
+    const id = await cef(`chromeTabId(${jsLiteral(browser)})`);
     return Number.isInteger(id) && id >= 0 ? id : null;
   }, 10000);
   const resourceArguments = async (name) => {
@@ -3576,7 +3584,7 @@ try {
         env: { SOLARA_ALLOW_AUDIO: "0", SOLARA_CLI_HOME: join(tokenData, "cli-home"), SOLARA_CLI_BIN_DIR: join(tokenData, "cli-bin") },
       });
       const evaluate = (code) => controlled.eval(code, { timeout: 15000 });
-      const call = async (name, args) => JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraCEF.engineCall(${JSON.stringify(name)}, "", ${JSON.stringify(JSON.stringify(args))})`));
+      const call = async (name, args) => JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, "", ${jsLiteral(JSON.stringify(args))})`));
       const control = JSON.parse(readFileSync(join(tokenData, "Chromium", "SolaraControl.json"), "utf8"));
       assert.equal(control.pid, controlled.pid);
       assert.equal(control.port, controlled.port);
@@ -3603,8 +3611,8 @@ try {
         const id = await evaluate('const browser = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, id]) => id === "cli-memory")?.[0]; return browser ? globalThis.expo.modules.SolaraCEF.chromeTabId(Number(browser)) : null');
         return Number.isInteger(id) && id >= 0 ? { id } : null;
       }, 10000);
-      privateWindow = await evaluate(`return ac.actions.openWindow({ incognito: true, url: ${JSON.stringify(privateUrl)} })`);
-      await until("the token private fixture loaded", () => evaluate(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(privateWindow)}]; return w?.tabIds.some((id) => s.tabs[id]?.url === ${JSON.stringify(privateUrl)} && s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading)`), 15000);
+      privateWindow = await evaluate(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(privateUrl)} })`);
+      await until("the token private fixture loaded", () => evaluate(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return w?.tabIds.some((id) => s.tabs[id]?.url === ${jsLiteral(privateUrl)} && s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading)`), 15000);
       assert.equal((await request(`${control.token}-wrong`)).status, 404, "a bad token is refused");
       assert.equal((await request(control.token, { headers: { Origin: base } })).status, 404, "an Origin is refused");
       assert.equal((await request(control.token, { method: "POST" })).status, 404, "non-GET is refused");
@@ -3621,9 +3629,9 @@ try {
       assert.equal(sample.profile, "Personal");
       await evaluate('ac.store.getState().updateProfile("default", { name: "CLI renamed" }); return true');
       await until("the renamed profile in the token inventory", async () => (await inventory()).find((row) => row.targetId === sample.targetId)?.profile === "CLI renamed", 10000);
-      const foreground = await evaluate(`const s = ac.store.getState(); return s.newTab(s.tabs["cli-memory"].windowId, { url: ${JSON.stringify(`${base}/c?cli-tabs-foreground-${marker}`)} })`);
-      await evaluate(`ac.actions.switchToTab(${JSON.stringify(foreground)}); return true`);
-      await until("the token fixture in the background", () => evaluate(`const s = ac.store.getState(); const w = s.windows[s.tabs["cli-memory"].windowId]; return w.activeTabIds[w.profileId] === ${JSON.stringify(foreground)} && !!ac.webviews.get(${JSON.stringify(foreground)})`), 15000);
+      const foreground = await evaluate(`const s = ac.store.getState(); return s.newTab(s.tabs["cli-memory"].windowId, { url: ${jsLiteral(`${base}/c?cli-tabs-foreground-${marker}`)} })`);
+      await evaluate(`ac.actions.switchToTab(${jsLiteral(foreground)}); return true`);
+      await until("the token fixture in the background", () => evaluate(`const s = ac.store.getState(); const w = s.windows[s.tabs["cli-memory"].windowId]; return w.activeTabIds[w.profileId] === ${jsLiteral(foreground)} && !!ac.webviews.get(${jsLiteral(foreground)})`), 15000);
       assert.equal(await evaluate('return ac.webviews.get("cli-memory")?.discard()'), "discarded");
       await until("the sleeping tab retained with null memory", async () => {
         const row = (await inventory()).find((row) => row.url === normalUrl);
@@ -3632,7 +3640,7 @@ try {
       return { bytes: sample.bytes, targetId: sample.targetId, privateExcluded: true, badTokenRefused: true, originRefused: true, renamedProfile: true, sleepingRetained: true };
     } finally {
       if (controlled) {
-        if (privateWindow) await controlled.eval(`ac.store.getState().closeWindow(${JSON.stringify(privateWindow)}); return true`, { timeout: 5000 }).catch(() => null);
+        if (privateWindow) await controlled.eval(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`, { timeout: 5000 }).catch(() => null);
         await controlled.quit();
       }
     }
@@ -3643,36 +3651,36 @@ try {
     let privateWindow = null;
     const profiles = (await state()).profiles;
     try {
-      const tab = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${base}/c?api38-memory" })`);
+      const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/c?api38-memory`)} })`);
       opened.push(tab);
       await shownAndMounted(tab);
-      await until("the scratch memory page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(tab)}]?.title === "Page C" && !s.live[${JSON.stringify(tab)}]?.isLoading`), 15000);
+      await until("the scratch memory page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.title === "Page C" && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
       const id = await resourceSessionId(tab);
       await resourceArguments("ac_tabs_memory");
       const sample = await until("the live tab's memory attribution", async () => resourceRows(await resourceCall("ac_tabs_memory", `{"tabIds":[${id}.0,${id},-1]}`), [id, -1], "memory").find((row) => row.tabId === id) ?? null, 30000);
-      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${base}/c?api38-private-memory" })`);
-      const privateTab = await until("the scratch private page", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(privateWindow)}]; return w?.tabIds.find((id) => s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading) ?? null`), 15000);
+      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/c?api38-private-memory`)} })`);
+      const privateTab = await until("the scratch private page", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return w?.tabIds.find((id) => s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading) ?? null`), 15000);
       const privateId = await resourceSessionId(privateTab);
       const paired = await until("regular and private memory attribution", async () => {
         const rows = resourceRows(await resourceCall("ac_tabs_memory", { tabIds: [privateId, id, privateId] }), [privateId, id], "memory");
         return rows.length === 2 ? rows : null;
       }, 30000);
-      resourceRows(await resourceRace("ac_tabs_memory", id, `ac.store.getState().navigate(${JSON.stringify(tab)}, "${base}/c?api38-memory-next", { userInitiated: true })`), [id], "memory");
-      await until("the scratch memory navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(tab)}]?.url === "${base}/c?api38-memory-next" && !s.live[${JSON.stringify(tab)}]?.isLoading`), 15000);
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`);
+      resourceRows(await resourceRace("ac_tabs_memory", id, { tab, url: `${base}/c?api38-memory-next` }), [id], "memory");
+      await until("the scratch memory navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.url === ${jsLiteral(`${base}/c?api38-memory-next`)} && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("the scratch memory tab in the background", async () => (await state()).active === first.id, 5000);
-      assert.equal(await evalApp(`return ac.webviews.get(${JSON.stringify(tab)})?.discard()`), "discarded");
+      assert.equal(await evalApp(`return ac.webviews.get(${jsLiteral(tab)})?.discard()`), "discarded");
       await until("the scratch memory page discarded", async () => (await eventsOf(tab)).some((event) => event.name === "discarded"), 10000);
       assert.deepEqual(resourceRows(await resourceCall("ac_tabs_memory", { tabIds: [id] }), [id], "memory"), []);
-      resourceRows(await resourceRace("ac_tabs_memory", privateId, `ac.store.getState().closeWindow(${JSON.stringify(privateWindow)})`), [privateId], "memory");
+      resourceRows(await resourceRace("ac_tabs_memory", privateId, { windowId: privateWindow }), [privateId], "memory");
       privateWindow = null;
       await until("the closed private page omitted from memory", async () => resourceRows(await resourceCall("ac_tabs_memory", { tabIds: [privateId] }), [privateId], "memory").length === 0, 15000);
       assert.deepEqual((await state()).profiles, profiles);
       return { sample, paired, discardedOmitted: true, closedOmitted: true };
     } finally {
-      if (privateWindow) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(privateWindow)}); return true`).catch(() => null);
+      if (privateWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
       for (const tab of opened) await closeTab(tab).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -3680,9 +3688,9 @@ try {
     let tab = null;
     const profiles = (await state()).profiles;
     try {
-      tab = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${base}/c?api38-cpu" })`);
+      tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/c?api38-cpu`)} })`);
       await shownAndMounted(tab);
-      await until("the scratch CPU page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(tab)}]?.title === "Page C" && !s.live[${JSON.stringify(tab)}]?.isLoading`), 15000);
+      await until("the scratch CPU page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.title === "Page C" && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
       const id = await resourceSessionId(tab);
       await resourceArguments("ac_tabs_cpu");
       const sample = async () => resourceRows(await resourceCall("ac_tabs_cpu", { tabIds: [id, id] }), [id], "cpu").find((row) => row.tabId === id) ?? null;
@@ -3694,7 +3702,7 @@ try {
       assert.ok(idle.elapsedMs > baseline.elapsedMs && idle.cpuMs >= baseline.cpuMs);
       const idlePercent = 100 * (idle.cpuMs - baseline.cpuMs) / (idle.elapsedMs - baseline.elapsedMs);
       const code = `window.__api38Busy = true; window.__api38BusyEnd = performance.now() + 10000; const tick = () => { if (!window.__api38Busy || performance.now() >= window.__api38BusyEnd) return; const end = performance.now() + 35; while (performance.now() < end) Math.sqrt(Math.random()); window.__api38BusyTimer = setTimeout(tick, 0); }; window.__api38BusyTimer = setTimeout(tick, 0); true`;
-      await evalApp(`return ac.webviews.get(${JSON.stringify(tab)}).executeJavaScript(${JSON.stringify(code)})`, 5000);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).executeJavaScript(${jsLiteral(code)})`, 5000);
       await sleep(3500);
       const busy = await sample();
       assert.ok(busy, "the busy sample is available");
@@ -3702,9 +3710,9 @@ try {
       assert.ok(busy.elapsedMs > idle.elapsedMs && busy.cpuMs > idle.cpuMs + 10);
       const busyPercent = 100 * (busy.cpuMs - idle.cpuMs) / (busy.elapsedMs - idle.elapsedMs);
       assert.ok(busyPercent > idlePercent * 1.25 + 1, `same-tab busy CPU ${busyPercent}% did not exceed idle ${idlePercent}%`);
-      await evalApp(`return ac.webviews.get(${JSON.stringify(tab)}).executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000);
-      resourceRows(await resourceRace("ac_tabs_cpu", id, `ac.store.getState().navigate(${JSON.stringify(tab)}, "${base}/c?api38-cpu-next", { userInitiated: true })`), [id], "cpu");
-      await until("the scratch CPU navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(tab)}]?.url === "${base}/c?api38-cpu-next" && !s.live[${JSON.stringify(tab)}]?.isLoading`), 15000);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000);
+      resourceRows(await resourceRace("ac_tabs_cpu", id, { tab, url: `${base}/c?api38-cpu-next` }), [id], "cpu");
+      await until("the scratch CPU navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.url === ${jsLiteral(`${base}/c?api38-cpu-next`)} && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
       await closeTab(tab);
       tab = null;
       await until("the closed scratch page omitted from CPU", async () => resourceRows(await resourceCall("ac_tabs_cpu", { tabIds: [id] }), [id], "cpu").length === 0, 10000);
@@ -3712,10 +3720,10 @@ try {
       return { baseline, idle, busy, idlePercent, busyPercent, comparison: "same-tab idle and busy intervals", closedOmitted: true };
     } finally {
       if (tab) {
-        await evalApp(`return ac.webviews.get(${JSON.stringify(tab)})?.executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000).catch(() => null);
+        await evalApp(`return ac.webviews.get(${jsLiteral(tab)})?.executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000).catch(() => null);
         await closeTab(tab).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -3726,10 +3734,10 @@ try {
     try {
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(false)`);
       await evalApp(`return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(true)`);
-      const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
-      const configured = await exts(`configure("${installed.id}", "", { incognito: true })`);
+      const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+      const configured = await exts(`configure(${jsLiteral(installed.id)}, "", { incognito: true })`);
       if (configured?.error) throw new Error(`configure: ${configured.error}`);
-      await exts(`uninstall("${installed.id}", "")`);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
       const events = await until("both events", async () => {
         const list = await evalApp(`return globalThis.__acEvents`);
         return list.some((x) => x[0] === "blocker") && list.filter((x) => x[0] === "extensions").length >= 2 ? list : null;
@@ -3742,13 +3750,13 @@ try {
     }
   });
 
-  const closeDownloads = () => evalApp(`ac.store.getState().setDownloadsOpen(${JSON.stringify(mainWindow)}, false); return true`).catch(() => null);
+  const closeDownloads = () => evalApp(`ac.store.getState().setDownloadsOpen(${jsLiteral(mainWindow)}, false); return true`).catch(() => null);
 
   await check("save-page", async () => {
     const file = join(scratch, "saved-page.html");
     writeFileSync(join(data, "file-chooser.txt"), file + "\n");
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-    await evalApp(`return ac.webviews.get("${first.id}").runPageCommand("savePage")`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).runPageCommand("savePage")`);
     try {
       const saved = await until("the saved page", async () => existsSync(file) && readFileSync(file, "utf8").includes("Page A"), 15000);
       await until("the saved page in the app's downloads", () =>
@@ -3760,13 +3768,13 @@ try {
   });
 
   await check("activate-request", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const t = await pageFor(first.id, `${base}/a`);
     const before = new Set((await state()).tabs.map((x) => x.id));
-    await cdp(t, "Runtime.evaluate", { expression: `window.__popup = window.open("${base}/c?focus-me", "_blank"); true`, userGesture: true });
+    await cdp(t, "Runtime.evaluate", { expression: `window.__popup = window.open(${jsLiteral(`${base}/c?focus-me`)}, "_blank"); true`, userGesture: true });
     const popup = await until("the popup", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Page C" && !x.loading), 10000);
     try {
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
       await cdp(t, "Runtime.evaluate", { expression: "window.__popup.focus(); true", userGesture: true });
       const e = await until("onActivateRequest", async () => (await eventsOf(popup.id)).findLast((x) => x.name === "activateRequest"), 8000)
@@ -3775,23 +3783,23 @@ try {
       return { reason: e.payload.reason };
     } finally {
       await closeTab(popup.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("private-release", async () => {
-    const a = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${base}/cookie?private1" })`);
+    const a = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/cookie?private1`)} })`);
     await until("the private cookie set", async () => {
-      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows["${a}"]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(a)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
       return tabs.includes("Cookie") ? true : null;
     }, 10000);
     await sleep(500);
-    await evalApp(`ac.store.getState().closeWindow("${a}"); return true`);
+    await evalApp(`ac.store.getState().closeWindow(${jsLiteral(a)}); return true`);
     await sleep(2000);
-    const b = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${base}/b?private2" })`);
+    const b = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/b?private2`)} })`);
     try {
       await until("the second private window's page", async () => {
-        const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows["${b}"]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+        const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(b)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
         return tabs.includes("Page B") ? true : null;
       }, 10000);
       const pt = await pageTarget(`${base}/b?private2`);
@@ -3799,19 +3807,19 @@ try {
       if (cookie.includes("private1")) throw new Error(`the first private window's cookie survived: ${cookie}`);
       return { cookie: cookie || "(none)" };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow("${b}"); return true`);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(b)}); return true`);
     }
   });
 
   await check("private-churn", async () => {
-    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${JSON.stringify(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
-    let last = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${base}/e?churn-start" })`);
+    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+    let last = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn-start`)} })`);
     const waits = [];
     try {
       await until("the first private page", async () => ((await titles(last)).includes("Page E") ? true : null), 15000);
       for (let round = 0; round < 50; round++) {
         const started = Date.now();
-        const next = await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(last)}); return ac.actions.openWindow({ incognito: true, url: "${base}/e?churn${round}" })`);
+        const next = await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn${round}`)} })`);
         last = next;
         await until(`round ${round}: a live tab`, async () => ((await titles(next)).includes("Page E") ? true : null), 15000);
         waits.push(Date.now() - started);
@@ -3822,23 +3830,23 @@ try {
         }
       }
       for (let round = 0; round < 10; round++)
-        last = await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(last)}); return ac.actions.openWindow({ incognito: true, url: "${base}/e?burst${round}" })`);
+        last = await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?burst${round}`)} })`);
       await until("the burst's last window: a live tab", async () => ((await titles(last)).includes("Page E") ? true : null), 15000);
       await sleep(1500);
       if (!(await titles(last)).includes("Page E")) throw new Error(`the burst's last tab went: ${JSON.stringify(await titles(last))}`);
       if (exited) throw new Error("the app exited");
       return { rounds: 50, burst: 10, slowestMs: Math.max(...waits), medianMs: waits.sort((a, b) => a - b)[25] };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(last)}); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return true`).catch(() => null);
     }
   });
 
   // MARK: Chrome services and extensions
 
   const extensionSheet = (action = "read", id = null, window = null) =>
-    evalApp(`return expo.modules.SolaraToolbar.devExtensionSheet(${JSON.stringify(action)}, ${JSON.stringify(id)}, ${JSON.stringify(window)})`);
+    evalApp(`return expo.modules.SolaraToolbar.devExtensionSheet(${jsLiteral(action)}, ${jsLiteral(id)}, ${jsLiteral(window)})`);
   const startCrxInstall = (path) => evalApp(`globalThis.__acSheetCrx = null;
-    expo.modules.SolaraExtensions.installCrx(${JSON.stringify(path)}, "").then((r) => (globalThis.__acSheetCrx = r)); return true`);
+    expo.modules.SolaraExtensions.installCrx(${jsLiteral(path)}, "").then((r) => (globalThis.__acSheetCrx = r)); return true`);
   const crxInstallResult = () => evalApp("return globalThis.__acSheetCrx");
   const crxInstallPrompt = () => until("the extension install request", async () => {
     const value = await extensionSheet();
@@ -3851,8 +3859,8 @@ try {
     assert.ok(window, "the sheet's window is in the native snapshot");
     return window.sheet;
   };
-  const nativeExtensionPopup = async (windowId = mainWindow) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devExtensionPopup(${JSON.stringify(windowId)})`));
-  const activateExtension = (id) => evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(mainWindow)}, id: ${JSON.stringify(id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+  const nativeExtensionPopup = async (windowId = mainWindow) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devExtensionPopup(${jsLiteral(windowId)})`));
+  const activateExtension = (id) => evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
   const popupTargetFor = (id) => until("the popup page", async () =>
     (await targets()).find((target) => target.type === "page" && target.url === `chrome-extension://${id}/popup.html`), 10000);
   const requestPopupPermissions = async (popup, id) => {
@@ -3872,13 +3880,13 @@ try {
   };
 
   await check("extension-popup-and-panel", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const windowsBefore = (await cef(`chromeWindows()`)).length;
     try {
       await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-      await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(mainWindow)}, id: "${installed.id}", anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(installed.id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
       await until("the native popup frame", async () => (await nativeExtensionPopup())?.frame ?? null, 8000);
       const popupTarget = await until("the popup page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/popup.html`)), 10000);
       const strips = await cef(`tabStrips()`);
@@ -3900,12 +3908,12 @@ try {
       }, 8000);
       await evalApp(`ac.extensions.closeExtensionPopup(); return true`);
       await until("the popup gone", async () => !(await targets()).some((t) => t.url.includes(`${installed.id}/popup.html`)), 8000);
-      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(mainWindow)}, "open", "${installed.id}")`);
+      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "open", ${jsLiteral(installed.id)})`);
       const panelTarget = await until("the side panel page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/panel.html`)), 10000);
       const panelVisible = (await cdp(panelTarget, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true })).result.value;
       const stripsWithPanel = await cef(`tabStrips()`);
       const panelInStrip = stripsWithPanel.strips.some((st) => st.tabs.length !== strips.strips.find((x) => x.strip === st.strip)?.tabs.length);
-      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(mainWindow)}, "close", null)`);
+      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`);
       await until("the panel gone", async () => !(await targets()).some((t) => t.url.includes(`${installed.id}/panel.html`)), 8000);
       const windowsAfter = await until("the standalone window closed", async () => {
         const n = (await cef(`chromeWindows()`)).length;
@@ -3915,27 +3923,27 @@ try {
       if (popupVisible !== "visible" || panelVisible !== "visible") throw new Error(`popup ${popupVisible}, panel ${panelVisible}`);
       return { popup: popupVisible, panel: panelVisible, popupSize: `${grown.join("x")} → ${shrunk.join("x")}`, openPopup: opened, windowsBefore, windowsAfter };
     } finally {
-      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(mainWindow)}, "close", null)`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`);
+      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
     }
   });
 
   await check("print-preview", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-    await evalApp(`return ac.webviews.get("${first.id}").print()`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).print()`);
     const preview = await until("the print preview", async () => (await targets()).find((t) => t.url.startsWith("chrome://print")), 15000);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a?after-print", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a?after-print`)}, { userInitiated: true }); return true`);
     await until("the preview closed", async () => !(await targets()).some((t) => t.url.startsWith("chrome://print")), 10000);
     await backToA();
     return { preview: preview.url };
   });
 
   await check("extension-prompts", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     try {
       await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await activateExtension(installed.id);
       const popup = await popupTargetFor(installed.id);
       const prompt = await requestPopupPermissions(popup, installed.id);
@@ -3952,12 +3960,12 @@ try {
       await sleep(300);
       await activateExtension(installed.id);
       const panel = await until("the side panel", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/panel.html`)), 10000);
-      const shown = await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(mainWindow)}, "read", null).then(Boolean)`);
+      const shown = await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "read", null).then(Boolean)`);
       return { granted, panel: !!panel, shown };
     } finally {
       await extensionSheet("cancel").catch(() => null);
-      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${JSON.stringify(mainWindow)}, "close", null)`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`);
+      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
     }
   });
 
@@ -3973,7 +3981,7 @@ try {
       const x = sheet.scrim[0] + 20;
       const y = sheet.scrim[1] + sheet.scrim[3] / 2;
       assert.ok(x < sheet.card[0] - 30, "the scrim click is well outside the card");
-      const result = await evalApp(`return ac.shell.devClick(${JSON.stringify(mainWindow)}, { x: ${x}, y: ${y}, asKey: false })`);
+      const result = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, { x: ${jsLiteral(x)}, y: ${jsLiteral(y)}, asKey: false })`);
       if (result.error) throw new Error(result.error);
       return result.hit;
     };
@@ -3984,7 +3992,7 @@ try {
     try {
       tab = await freshTab(`${base}/b?extension-sheet-native`);
       await until("the source page", () => pageFor(tab, "/b?extension-sheet-native"), 10000);
-      await evalApp(`return ac.webviews.get(${JSON.stringify(tab)}).focus()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
       const ask = async () => {
         await startCrxInstall(crxPath);
         const prompt = await crxInstallPrompt();
@@ -4018,10 +4026,10 @@ try {
       const second = await ask();
       assert.notEqual(second.prompt.requestId, firstPrompt.prompt.requestId);
       await sleep(650);
-      const escape = await evalApp(`return ac.shell.devKeyEquivalent(${JSON.stringify(mainWindow)}, { key: "\\u001b", keyCode: 53, modifiers: [] })`);
+      const escape = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(mainWindow)}, { key: "\\u001b", keyCode: 53, modifiers: [] })`);
       if (escape.error) throw new Error(escape.error);
       const escapeAnswer = await cancelled(second.prompt);
-      await evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "pinExtensions", windowId: ${JSON.stringify(mainWindow)} }))`);
+      await evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "pinExtensions", windowId: ${jsLiteral(mainWindow)} }))`);
       const pins = await until("the native pin sheet", async () => {
         const value = await extensionSheetSnapshot();
         return value?.kind === "pins" ? value : null;
@@ -4037,7 +4045,7 @@ try {
       await extensionSheet("cancel").catch(() => null);
       await extensionSheet("dismissPins", null, mainWindow).catch(() => null);
       if (tab) await closeTab(tab).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -4048,11 +4056,11 @@ try {
     cpSync(extPath, popupPath, { recursive: true });
     const pagePoint = { in: "page", x: 200, y: 200 };
     const hitAt = async (point) => {
-      const click = await evalApp(`return ac.shell.devClick(${JSON.stringify(mainWindow)}, ${JSON.stringify({ ...point, asKey: false })})`);
+      const click = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, ${jsLiteral({ ...point, asKey: false })})`);
       assert.equal(click.error, undefined);
       return click.hit;
     };
-    const installed = await exts(`install(${JSON.stringify(popupPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(popupPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     let installedId = null;
     try {
@@ -4064,7 +4072,7 @@ try {
       const popup = await popupTargetFor(installed.id);
       const permission = await requestPopupPermissions(popup, installed.id);
       assert.equal((await nativeExtensionPopup()).extensionId, installed.id);
-      await evalApp(`return ac.extensions.closeExtensionPopup(${JSON.stringify(mainWindow)}).then(() => true)`);
+      await evalApp(`return ac.extensions.closeExtensionPopup(${jsLiteral(mainWindow)}).then(() => true)`);
       await until("the popup's permission sheet removed", async () => (await extensionSheetSnapshot()) === null, 5000);
       assert.equal(await extensionSheet(), null);
       assert.deepEqual(await extensionSheet("accept", permission.requestId), { answered: false });
@@ -4095,34 +4103,34 @@ try {
       assert.equal(answered, before);
       return { before, covered, answered, permission: permission.requestId, request: prompt.requestId, installedId };
     } finally {
-      await evalApp(`return ac.extensions.closeExtensionPopup(${JSON.stringify(mainWindow)}).then(() => true)`).catch(() => null);
+      await evalApp(`return ac.extensions.closeExtensionPopup(${jsLiteral(mainWindow)}).then(() => true)`).catch(() => null);
       await extensionSheet("cancel").catch(() => null);
-      await exts(`uninstall(${JSON.stringify(installed.id)}, "")`);
-      if (installedId) await exts(`uninstall(${JSON.stringify(installedId)}, "")`);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+      if (installedId) await exts(`uninstall(${jsLiteral(installedId)}, "")`);
     }
   });
 
   await check("crash", async () => {
-    await evalApp(`ac.actions.openUrls(["${base}/crash-me"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/crash-me`)}], ${jsLiteral(mainWindow)}); return true`);
     const tab = await until("the tab to crash", async () => (await state()).tabs.find((x) => x.url?.includes("crash-me") && x.title === "/crash-me" && x.loading === false));
     const t = await pageTarget("crash-me");
     cdp(t, "Page.crash").catch(() => null);
-    const crashed = await until("onCrashed", async () => evalApp(`return ac.pageState.getState().pages["${tab.id}"]?.crashed ?? null`), 10000);
+    const crashed = await until("onCrashed", async () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab.id)}]?.crashed ?? null`), 10000);
     return { crashed };
   });
 
   await check("traffic-lights-after-profile-switch", async () => {
     const s = await state();
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${browser})`);
-    const lights = () => evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${windowNumber}, "lights")`);
+    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
+    const lights = () => evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "lights")`);
     const before = await lights();
     const id = await evalApp(`return ac.store.getState().createProfile({ name: "Lights" })`);
-    await evalApp(`ac.actions.switchProfile("${s.windowId}", "${id}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(id)}); return true`);
     await until("profile shown", async () => (await state()).profileId === id);
     await sleep(500);
     const during = await lights();
-    await evalApp(`ac.actions.switchProfile("${s.windowId}", "${s.profileId}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
     await until("profile back", async () => (await state()).profileId === s.profileId);
     await sleep(500);
     const after = await lights();
@@ -4133,14 +4141,14 @@ try {
 
   await check("passwords", async () => {
     const origin = "https://example.test";
-    const saved = await cef(`savePassword("", "${origin}", "nnuser", "s3cret")`);
+    const saved = await cef(`savePassword("", ${jsLiteral(origin)}, "nnuser", "s3cret")`);
     if (saved?.error) throw new Error(saved.error);
     const list = await until("the saved login", async () => {
       const r = await cef(`listPasswords("")`);
       return r.passwords?.find((p) => p.username === "nnuser") ? r : null;
     });
-    const revealed = await cef(`getPassword("", "${origin}", "nnuser")`);
-    await cef(`deletePassword("", "${origin}", "nnuser")`);
+    const revealed = await cef(`getPassword("", ${jsLiteral(origin)}, "nnuser")`);
+    await cef(`deletePassword("", ${jsLiteral(origin)}, "nnuser")`);
     const after = await cef(`listPasswords("")`);
     if (after.passwords?.some((p) => p.username === "nnuser")) throw new Error("not deleted");
     const autofill = await cef(`getPasswordAutofill("")`);
@@ -4158,7 +4166,7 @@ try {
       return r.addresses?.length ? r : null;
     });
     const id = list.addresses[0].id;
-    await cef(`deleteAutofillEntry("", "${id}")`);
+    await cef(`deleteAutofillEntry("", ${jsLiteral(id)})`);
     const settings = await cef(`getAutofillSettings("")`);
     return { addresses: list.addresses.length, first: list.addresses[0].fullName ?? list.addresses[0].name, settings };
   });
@@ -4174,26 +4182,26 @@ try {
   });
 
   await check("extensions", async () => {
-    const inspected = await exts(`inspectUnpacked(${JSON.stringify(extPath)})`);
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const inspected = await exts(`inspectUnpacked(${jsLiteral(extPath)})`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const list = await until("the extension listed", async () => {
       const r = await exts(`list("")`);
       return r.extensions?.find((e) => e.id === installed.id) ? r : null;
     });
-    await exts(`setEnabled("${installed.id}", "", false)`);
-    await exts(`uninstall("${installed.id}", "")`);
+    await exts(`setEnabled(${jsLiteral(installed.id)}, "", false)`);
+    await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
     const engines = await exts(`searchEngineList("")`);
     return { id: installed.id, name: inspected.name, listed: list.extensions.length, engines: !!engines.list };
   });
 
   await check("extension-configure", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const id = installed.id;
     const info = async () => (await exts(`list("")`)).extensions?.find((e) => e.id === id) ?? null;
     const configure = async (options) => {
-      const r = await exts(`configure("${id}", "", ${JSON.stringify(options)})`);
+      const r = await exts(`configure(${jsLiteral(id)}, "", ${jsLiteral(options)})`);
       if (r?.error) throw new Error(`configure ${JSON.stringify(options)}: ${r.error}`);
     };
     const scriptRan = async (tag) => {
@@ -4250,17 +4258,17 @@ try {
       };
     } finally {
       await evalApp(`globalThis.__acCfgSub?.remove(); return true`).catch(() => null);
-      await exts(`uninstall("${id}", "")`).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(id)}, "")`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
   await check("chrome-windows-create", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const worker = await extensionWorker(installed.id, "windows.create");
     const made = await cdp(worker, "Runtime.evaluate", {
-      expression: `chrome.windows.create({ url: "${base}/e?window" }).then((w) => JSON.stringify({ id: w.id, tabs: w.tabs?.length }))`,
+      expression: `chrome.windows.create({ url: ${jsLiteral(`${base}/e?window`)} }).then((w) => JSON.stringify({ id: w.id, tabs: w.tabs?.length }))`,
       awaitPromise: true,
       returnByValue: true,
     });
@@ -4276,13 +4284,13 @@ try {
       if (strip.strip !== created.id) throw new Error(`chrome.windows.create answered window ${created.id}, the app shows ${strip.strip}`);
       return { tab: tab.id, adoptId: tab.adoptId ?? null, window: tab.windowId, chromeWindow: created.id };
     } finally {
-      if (tab.windowId !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(tab.windowId)}); return true`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      if (tab.windowId !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(tab.windowId)}); return true`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   });
 
   await check("chrome-windows-remove", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const inWorker = async (expression) => {
       const worker = await extensionWorker(installed.id, "windows.remove");
@@ -4312,7 +4320,7 @@ try {
     };
     const remove = async (marks, keep, beforeunload = []) => {
       const { id, appWindow } = await openWindow(marks, beforeunload);
-      if (keep && (await cef(`devKeepTabsOnClose(${keep})`)) < 0) throw new Error("devKeepTabsOnClose needs a Debug build");
+      if (keep && (await cef(`devKeepTabsOnClose(${jsLiteral(keep)})`)) < 0) throw new Error("devKeepTabsOnClose needs a Debug build");
       await inWorker(`chrome.windows.remove(${id}).then(() => true)`);
       const kept = marks.slice(0, keep), closed = marks.slice(keep);
       const live = await until(`windows.remove of ${marks} (keeping ${keep})`, async () => {
@@ -4330,7 +4338,7 @@ try {
     try {
       const plain = await remove(["rm-a", "rm-b"], 0);
       const plainStore = await until("the app window closing with chrome.windows.remove", async () => {
-        const open = await evalApp(`return !!ac.store.getState().windows[${JSON.stringify(made[0])}]`);
+        const open = await evalApp(`return !!ac.store.getState().windows[${jsLiteral(made[0])}]`);
         const left = (await storeTabs()).filter((t) => t.windowId === made[0] || ["e?rm-a", "e?rm-b"].some((m) => t.url?.includes(m)));
         return !open && !left.length ? { windowClosed: true, tabsLeft: 0 } : null;
       }, 10000).catch(async (e) => {
@@ -4360,9 +4368,9 @@ try {
         try {
           await sleep(300);
           const keptBrowser = await browserOf((await tabIdOf("rm-j")));
-          await evalApp(`ac.actions.switchToTab(${JSON.stringify((await tabIdOf("rm-i")))}); return true`);
+          await evalApp(`ac.actions.switchToTab(${jsLiteral((await tabIdOf("rm-i")))}); return true`);
           await sleep(300);
-          await cef(`devKeepBrowsersOnClose([${keptBrowser}], [])`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(keptBrowser)}], [])`);
           await inWorker(`chrome.windows.remove(${id}).then(() => true, () => true)`);
           await until("the beforeunload prompt", async () => prompts.length >= 1, 10000).catch(async (e) => {
             const listed = await inWorker(`chrome.windows.get(${id}, { populate: true }).then((w) => w.tabs.map((t) => t.url), () => "gone")`);
@@ -4405,10 +4413,10 @@ try {
         ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
         try {
           await sleep(300);
-          const windowNumber = await cef(`devWindowNumber(${await browserOf((await tabIdOf("rm-k")))})`);
+          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf((await tabIdOf("rm-k"))))})`);
           await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
-          await cef(`devKeepBrowsersOnClose([${await browserOf((await tabIdOf("rm-k")))}], [])`);
-          const clicked = await cef(`devWindow(${windowNumber}, "close-button")`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(await browserOf((await tabIdOf("rm-k"))))}], [])`);
+          const clicked = await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("the window closing", async () => !(await storeTabs()).some((t) => t.windowId === appWindow), 15000);
           await until("rm-l closing", async () => !(await pages(marks)).includes("rm-l"), 15000);
           await sleep(1000);
@@ -4430,8 +4438,8 @@ try {
         const marks = ["rm-q", "rm-r"];
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf("rm-q"), await tabIdOf("rm-r")];
-        const windowNumber = await cef(`devWindowNumber(${await browserOf(ids[0])})`);
-        await cef(`devWindow(${windowNumber}, "close-button")`);
+        const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[0]))})`);
+        await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
         await until("the window closing", async () => !(await storeTabs()).some((t) => t.windowId === appWindow), 15000);
         await until(`${marks} closing`, async () => (await pages(marks)).length === 0, 15000);
         if (baseline === null) return { pool: false };
@@ -4444,10 +4452,10 @@ try {
         return { pool: true, pages: after.length };
       })();
       const sharePinBack = async (tabId, pinKey, appWindow, label) => {
-        const copy = await until(`${label}: its copy in another window`, () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.id !== ${JSON.stringify(tabId)} && t.windowId !== ${JSON.stringify(appWindow)} && s.windows[t.windowId] && (t.pinKey ?? t.id) === ${JSON.stringify(pinKey)})?.id ?? null`), 10000);
-        await evalApp(`ac.store.getState().activate(${JSON.stringify(copy)}); return true`);
-        const frozen = await until(`${label}: its page shown in the other window`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${JSON.stringify(tabId)}]?.windowId !== ${JSON.stringify(appWindow)} ? Object.values(s.tabs).find((t) => t.windowId === ${JSON.stringify(appWindow)} && t.pageIn === ${JSON.stringify(tabId)})?.id ?? null : null`), 10000);
-        await evalApp(`ac.store.getState().activate(${JSON.stringify(frozen)}); return true`);
+        const copy = await until(`${label}: its copy in another window`, () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.id !== ${jsLiteral(tabId)} && t.windowId !== ${jsLiteral(appWindow)} && s.windows[t.windowId] && (t.pinKey ?? t.id) === ${jsLiteral(pinKey)})?.id ?? null`), 10000);
+        await evalApp(`ac.store.getState().activate(${jsLiteral(copy)}); return true`);
+        const frozen = await until(`${label}: its page shown in the other window`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tabId)}]?.windowId !== ${jsLiteral(appWindow)} ? Object.values(s.tabs).find((t) => t.windowId === ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(tabId)})?.id ?? null : null`), 10000);
+        await evalApp(`ac.store.getState().activate(${jsLiteral(frozen)}); return true`);
       };
       const poolHoldThroughLeave = await (async () => {
         const poolIds = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return pool?.available() ? pool.devPageIds() : null`);
@@ -4455,15 +4463,15 @@ try {
         const marks = ["rm-hold-pin", "rm-hold-leave"];
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf(marks[0]), await tabIdOf(marks[1])];
-        const previous = await evalApp(`const s = ac.store.getState(); s.pinTabs([${JSON.stringify(ids[0])}], true); return s.settings.warnBeforeClosingWindow`);
-        const pinKey = await evalApp(`return ac.store.getState().tabs[${JSON.stringify(ids[0])}].pinKey ?? ${JSON.stringify(ids[0])}`);
+        const previous = await evalApp(`const s = ac.store.getState(); s.pinTabs([${jsLiteral(ids[0])}], true); return s.settings.warnBeforeClosingWindow`);
+        const pinKey = await evalApp(`return ac.store.getState().tabs[${jsLiteral(ids[0])}].pinKey ?? ${jsLiteral(ids[0])}`);
         let ws;
         let prompt = false;
         let leaving = false;
         let windowNumber;
         try {
           await sharePinBack(ids[0], pinKey, appWindow, "the held pin");
-          await until("the pinned page mirrored into another window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${JSON.stringify(ids[0])} && t.windowId !== ${JSON.stringify(appWindow)} && t.pageIn === ${JSON.stringify(ids[0])})`), 10000);
+          await until("the pinned page mirrored into another window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${jsLiteral(ids[0])} && t.windowId !== ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(ids[0])})`), 10000);
           const target = await pageTarget(`e?${marks[1]}`);
           const installed = await cdp(target, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
           if (installed.exceptionDetails) throw new Error(`installing Leave beforeunload: ${JSON.stringify(installed.exceptionDetails)}`);
@@ -4483,13 +4491,13 @@ try {
           ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
           await Promise.race([ready, sleep(5000).then(() => { throw new Error("Page.enable timed out for Leave"); })]);
           const pinBrowser = await browserOf(ids[0]);
-          windowNumber = await cef(`devWindowNumber(${await browserOf(ids[1])})`);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${JSON.stringify(ids[1])}); return true`);
-          await cef(`devKeepBrowsersOnClose([${pinBrowser}], [])`);
-          await cef(`devWindow(${windowNumber}, "close-button")`);
+          windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[1]))})`);
+          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${jsLiteral(ids[1])}); return true`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(pinBrowser)}], [])`);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("the Leave beforeunload prompt", async () => prompt, 15000);
           for (let sample = 0; sample < 3; sample++) {
-            const probe = await evalApp(`const s = ac.store.getState(); const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds()]).then(([holds, pages]) => ({ holds, pages, open: !!s.windows[${JSON.stringify(appWindow)}], survivor: s.tabs[${JSON.stringify(ids[0])}]?.windowId }))`);
+            const probe = await evalApp(`const s = ac.store.getState(); const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds()]).then(([holds, pages]) => ({ holds, pages, open: !!s.windows[${jsLiteral(appWindow)}], survivor: s.tabs[${jsLiteral(ids[0])}]?.windowId }))`);
             if (probe.open || !probe.survivor || probe.survivor === appWindow) throw new Error(`Leave did not exercise a shared pinned survivor: ${JSON.stringify(probe)}`);
             if (!Object.values(probe.holds).includes(windowNumber) || !probe.pages.includes(ids[1])) throw new Error(`the pool released its hold before Leave finished the close: ${JSON.stringify(probe)}`);
             if (!(await pages(marks)).includes(marks[1])) throw new Error(`the held page's engine page closed before Leave: ${JSON.stringify(probe)}`);
@@ -4508,7 +4516,7 @@ try {
           if (prompt) try { ws?.send(JSON.stringify({ id: 102, method: "Page.handleJavaScriptDialog", params: { accept: true } })); } catch {}
           setTimeout(() => { try { ws?.close(); } catch {} }, 3000);
           await cef(`devKeepBrowsersOnClose([], [])`).catch(() => null);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${JSON.stringify(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${JSON.stringify(pinKey)}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
+          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${jsLiteral(pinKey)}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
         }
       })();
       const poolHeldIdentityChange = await (async () => {
@@ -4521,7 +4529,7 @@ try {
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf(marks[0]), await tabIdOf(marks[1])];
         const previous = await evalApp(`return ac.store.getState().settings.warnBeforeClosingWindow`);
-        const probe = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds(), pool.livePages()]).then(([holds, ids, live]) => { const s = ac.store.getState(); const tab = s.tabs[${JSON.stringify(ids[0])}]; const events = globalThis.__acHeldIdentity; return { holds, ids, live, sourceOpen: !!s.windows[${JSON.stringify(appWindow)}], tab, survivorOpen: !!s.windows[tab?.windowId], created: events?.created ?? 0, gone: events?.gone ?? 0 }; })`);
+        const probe = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds(), pool.livePages()]).then(([holds, ids, live]) => { const s = ac.store.getState(); const tab = s.tabs[${jsLiteral(ids[0])}]; const events = globalThis.__acHeldIdentity; return { holds, ids, live, sourceOpen: !!s.windows[${jsLiteral(appWindow)}], tab, survivorOpen: !!s.windows[tab?.windowId], created: events?.created ?? 0, gone: events?.gone ?? 0 }; })`);
         const tokenOf = (page) => `${page.engine}|${page.ready?.browserId}`;
         let pinKey;
         let ws;
@@ -4529,11 +4537,11 @@ try {
         let leaving = false;
         let windowNumber;
         try {
-          await evalApp(`ac.store.getState().pinTabs([${JSON.stringify(ids[0])}], true); return true`);
-          pinKey = await evalApp(`return ac.store.getState().tabs[${JSON.stringify(ids[0])}].pinKey ?? ${JSON.stringify(ids[0])}`);
+          await evalApp(`ac.store.getState().pinTabs([${jsLiteral(ids[0])}], true); return true`);
+          pinKey = await evalApp(`return ac.store.getState().tabs[${jsLiteral(ids[0])}].pinKey ?? ${jsLiteral(ids[0])}`);
           await sharePinBack(ids[0], pinKey, appWindow, "the identity pin");
-          await until("the identity pin mirrored elsewhere", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${JSON.stringify(ids[0])} && t.windowId !== ${JSON.stringify(appWindow)} && t.pageIn === ${JSON.stringify(ids[0])})`), 10000);
-          await until("the identity source shell and pane roots", () => evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${JSON.stringify(appWindow)}) && !!shell?.paneRoots(${JSON.stringify(appWindow)})`), 10000);
+          await until("the identity pin mirrored elsewhere", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${jsLiteral(ids[0])} && t.windowId !== ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(ids[0])})`), 10000);
+          await until("the identity source shell and pane roots", () => evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${jsLiteral(appWindow)}) && !!shell?.paneRoots(${jsLiteral(appWindow)})`), 10000);
           const original = await until("the original pooled identity page loaded", async () => {
             const now = await probe();
             const pages = now.live.filter((p) => p.tabId === ids[0]);
@@ -4547,7 +4555,7 @@ try {
           const oldPageIsLive = async () => (await targets()).some((t) => t.id === oldTarget.id || t.type === "page" && t.url === url);
           const target = await until("the identity Leave page loaded", async () => {
             const found = await pageTarget(`e?${marks[1]}`).catch(() => null);
-            const ready = found && await cdp(found, "Runtime.evaluate", { expression: `location.href.includes(${JSON.stringify(`e?${marks[1]}`)}) ? document.readyState : "initial"`, returnByValue: true }).catch(() => null);
+            const ready = found && await cdp(found, "Runtime.evaluate", { expression: `location.href.includes(${jsLiteral(`e?${marks[1]}`)}) ? document.readyState : "initial"`, returnByValue: true }).catch(() => null);
             return ready?.result?.value === "complete" ? found : null;
           }, 15000);
           const installed = await cdp(target, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
@@ -4565,9 +4573,9 @@ try {
           };
           ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
           await Promise.race([ready, sleep(5000).then(() => { throw new Error("identity Page.enable timed out"); })]);
-          windowNumber = await cef(`devWindowNumber(${await browserOf(ids[1])})`);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${JSON.stringify(ids[1])}); return true`);
-          await cef(`devWindow(${windowNumber}, "close-button")`);
+          windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[1]))})`);
+          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${jsLiteral(ids[1])}); return true`);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("the identity closing beforeunload prompt", async () => prompt, 15000);
           const held = await until("the identity source held with its pin transferred", async () => {
             const now = await probe();
@@ -4576,7 +4584,7 @@ try {
           const pin = held.live.filter((p) => p.tabId === ids[0]);
           if (pin.length !== 1 || tokenOf(pin[0]) !== oldToken) throw new Error(`identity pin changed before the command: ${JSON.stringify(held)}`);
           if (!(await targets()).some((t) => t.id === oldTarget.id)) throw new Error("the identity pin's Chromium page closed before the engine command");
-          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); const counts = { created: 0, gone: 0 }; const pool = globalThis.expo.modules.SolaraTabPool; counts.subs = [pool.addListener("onPageCreated", (e) => { if (e.tabId === ${JSON.stringify(ids[0])}) counts.created++; }), pool.addListener("onPageGone", (e) => { if (e.tabId === ${JSON.stringify(ids[0])}) counts.gone++; })]; globalThis.__acHeldIdentity = counts; const s = ac.store.getState(); s.activate(${JSON.stringify(ids[0])}); ac.runCommand({ command: "togglePageEngine", windowId: ${JSON.stringify(held.tab.windowId)} }); return true`);
+          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); const counts = { created: 0, gone: 0 }; const pool = globalThis.expo.modules.SolaraTabPool; counts.subs = [pool.addListener("onPageCreated", (e) => { if (e.tabId === ${jsLiteral(ids[0])}) counts.created++; }), pool.addListener("onPageGone", (e) => { if (e.tabId === ${jsLiteral(ids[0])}) counts.gone++; })]; globalThis.__acHeldIdentity = counts; const s = ac.store.getState(); s.activate(${jsLiteral(ids[0])}); ac.runCommand({ command: "togglePageEngine", windowId: ${jsLiteral(held.tab.windowId)} }); return true`);
           const replacement = await until("one new WebKit page under the held pin id", async () => {
             const now = await probe();
             const pages = now.live.filter((p) => p.tabId === ids[0]);
@@ -4611,7 +4619,7 @@ try {
         } finally {
           leaving = true;
           if (prompt) try { ws?.send(JSON.stringify({ id: 102, method: "Page.handleJavaScriptDialog", params: { accept: true } })); } catch {}
-          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); delete globalThis.__acHeldIdentity; const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${JSON.stringify(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${JSON.stringify(pinKey ?? ids[0])}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
+          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); delete globalThis.__acHeldIdentity; const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${jsLiteral(pinKey ?? ids[0])}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
           if (ws && ws.readyState !== WebSocket.CLOSED) await Promise.race([new Promise((resolve) => { ws.onclose = resolve; try { ws.close(); } catch { resolve(); } }), sleep(1000)]);
         }
       })();
@@ -4633,7 +4641,7 @@ try {
         try {
           await sleep(300);
           const failingBrowser = await browserOf((await tabIdOf("rm-m")));
-          await cef(`devKeepBrowsersOnClose([${failingBrowser}], [${failingBrowser}])`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(failingBrowser)}], [${jsLiteral(failingBrowser)}])`);
           await inWorker(`chrome.windows.remove(${id}).then(() => true)`);
           await until("the window closing after the failed move", async () => (await pages(marks)).length === 0, 15000);
           const unusedKnobs = await cef(`devKeepBrowsersOnClose([], [])`);
@@ -4663,17 +4671,17 @@ try {
         try {
           await sleep(300);
           const tabId = (await tabIdOf("rm-o"));
-          const windowNumber = await cef(`devWindowNumber(${await browserOf(tabId)})`);
+          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
           await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
           const failingBrowser = await browserOf(tabId);
-          await cef(`devKeepBrowsersOnClose([${failingBrowser}], [${failingBrowser}])`);
-          await cef(`devWindow(${windowNumber}, "close-button")`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(failingBrowser)}], [${jsLiteral(failingBrowser)}])`);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("the beforeunload prompt after the failed move", async () => prompts.length >= 1, 15000);
           await sleep(1000);
           const afterStay = await pages(marks);
           if (!afterStay.includes("rm-o")) throw new Error(`the page closed though beforeunload said Stay: ${afterStay}`);
           leave = true;
-          const again = await cef(`devWindow(${windowNumber}, "close-button")`);
+          const again = await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("the window closing on the second try", async () => !(await pages(marks)).includes("rm-o"), 15000);
           return { prompts, afterStay, again };
         } finally {
@@ -4682,18 +4690,18 @@ try {
         }
       })();
       const twoProfiles = await (async () => {
-        const windowId = await evalApp(`return ac.actions.openWindow({ url: "${base}/e?mp-a" })`);
+        const windowId = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/e?mp-a`)} })`);
         made.push(windowId);
         const profile = await evalApp(`return ac.store.getState().createProfile({ name: "Close keep" })`);
-        await evalApp(`ac.actions.switchProfile(${JSON.stringify(windowId)}, ${JSON.stringify(profile)}); return true`);
-        await evalApp(`ac.actions.openUrls(["${base}/e?mp-b1", "${base}/e?mp-b3"], ${JSON.stringify(windowId)}); return true`);
+        await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(profile)}); return true`);
+        await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/e?mp-b1`)}, ${jsLiteral(`${base}/e?mp-b3`)}], ${jsLiteral(windowId)}); return true`);
         const marks = ["mp-a", "mp-b1", "mp-b3"];
         await until("the two profiles' pages", async () => (await pages(marks)).length === 3, 15000);
         const [a, b1] = await Promise.all(["mp-a", "mp-b1"].map(async (m) => browserOf(await tabIdOf(m))));
-        const personal = await evalApp(`return Object.keys(ac.store.getState().profiles).find((id) => id !== ${JSON.stringify(profile)})`);
+        const personal = await evalApp(`return Object.keys(ac.store.getState().profiles).find((id) => id !== ${jsLiteral(profile)})`);
         await until("mp-a shown", async () => {
-          await evalApp(`ac.actions.switchProfile(${JSON.stringify(windowId)}, ${JSON.stringify(personal)}); return true`);
-          return evalApp(`return ac.store.getState().windows[${JSON.stringify(windowId)}]?.profileId === ${JSON.stringify(personal)}`);
+          await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(personal)}); return true`);
+          return evalApp(`return ac.store.getState().windows[${jsLiteral(windowId)}]?.profileId === ${jsLiteral(personal)}`);
         }, 10000);
         const pageA = await pageTarget("e?mp-a");
         await cdp(pageA, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
@@ -4709,10 +4717,10 @@ try {
         ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
         try {
           await sleep(300);
-          const windowNumber = await cef(`devWindowNumber(${a})`);
+          const windowNumber = await cef(`devWindowNumber(${jsLiteral(a)})`);
           await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
-          await cef(`devKeepBrowsersOnClose([${a}, ${b1}], [${a}])`);
-          await cef(`devWindow(${windowNumber}, "close-button")`);
+          await cef(`devKeepBrowsersOnClose([${jsLiteral(a)}, ${jsLiteral(b1)}], [${jsLiteral(a)}])`);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until("profile A's beforeunload prompt", async () => prompts.length >= 1, 15000);
           await until("profile B's close finishing", async () => !(await pages(marks)).includes("mp-b3"), 15000);
           const live = await until("both kept pages settled", async () => {
@@ -4746,8 +4754,8 @@ try {
     } finally {
       await cef(`devKeepTabsOnClose(0)`).catch(() => null);
       await cef(`devFailKeptMoves(0)`).catch(() => null);
-      for (const w of made) if (w !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      for (const w of made) if (w !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   });
 
@@ -4760,21 +4768,21 @@ try {
         const lazy = kind === "normal" && !pooled;
         const marks = kind === "small" ? [`stay-${kind}-a`] : lazy ? ["a", "b", "c", "d"].map((m) => `stay-${kind}-${m}`) : [`stay-${kind}-a`, `stay-${kind}-b`];
         const url = (mark) => `${base}/e?${mark}`;
-        const oldWindow = await evalApp(`return ac.store.getState().createWindow(${JSON.stringify({ incognito: kind === "private", small: kind === "small", url: url(marks[0]) })})`);
-        for (const mark of marks.slice(1)) await evalApp(`ac.store.getState().newTab(${JSON.stringify(oldWindow)}, { url: ${JSON.stringify(url(mark))}, background: true }); return true`);
+        const oldWindow = await evalApp(`return ac.store.getState().createWindow(${jsLiteral({ incognito: kind === "private", small: kind === "small", url: url(marks[0]) })})`);
+        for (const mark of marks.slice(1)) await evalApp(`ac.store.getState().newTab(${jsLiteral(oldWindow)}, { url: ${jsLiteral(url(mark))}, background: true }); return true`);
         const before = await until(`${kind} tabs loaded`, async () => {
-          const result = await evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(oldWindow)}]; return w && { profileId: w.profileId, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url) }`);
+          const result = await evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(oldWindow)}]; return w && { profileId: w.profileId, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url) }`);
           return result?.urls.length === marks.length && marks.every((mark) => result.urls.some((u) => u?.includes(mark))) ? result : null;
         }, 15000);
-        const split = kind === "normal" ? await evalApp(`return ac.store.getState().createSplit(${JSON.stringify(before.ids.slice(0, 2))}, "vertical")`) : null;
+        const split = kind === "normal" ? await evalApp(`return ac.store.getState().createSplit(${jsLiteral(before.ids.slice(0, 2))}, "vertical")`) : null;
         const target = await until(`${kind} first page ready`, async () => {
           const found = await pageTarget(`e?${marks[0]}`).catch(() => null);
-          const ready = found && (await cdp(found, "Runtime.evaluate", { expression: `location.href.includes(${JSON.stringify(`e?${marks[0]}`)}) ? document.readyState : "initial"`, returnByValue: true }).catch(() => null));
+          const ready = found && (await cdp(found, "Runtime.evaluate", { expression: `location.href.includes(${jsLiteral(`e?${marks[0]}`)}) ? document.readyState : "initial"`, returnByValue: true }).catch(() => null));
           return ready?.result?.value === "complete" ? found : null;
         }, 15000);
         const token = `stay-${kind}-${Date.now()}`;
-        const windowPooled = pooled && await evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${JSON.stringify(oldWindow)}) && !!shell?.paneRoots(${JSON.stringify(oldWindow)})`);
-        await cdp(target, "Runtime.evaluate", { expression: `globalThis.stayToken = ${JSON.stringify(token)}; addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
+        const windowPooled = pooled && await evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${jsLiteral(oldWindow)}) && !!shell?.paneRoots(${jsLiteral(oldWindow)})`);
+        await cdp(target, "Runtime.evaluate", { expression: `globalThis.stayToken = ${jsLiteral(token)}; addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
         const ws = new WebSocket(target.webSocketDebuggerUrl);
         await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = () => reject(new Error("DevTools connection failed")))));
         let leave = false;
@@ -4789,14 +4797,14 @@ try {
         try {
           await sleep(300);
           const tabId = before.ids[0];
-          const windowNumber = await cef(`devWindowNumber(${await browserOf(tabId)})`);
+          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
           await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
           const browsers = await Promise.all(before.ids.map((id) => browserOf(id)));
-          if (!windowPooled) await cef(`devKeepBrowsersOnClose([${browsers.join(",")}], [${browsers.join(",")}])`);
-          await cef(`devWindow(${windowNumber}, "close-button")`);
+          if (!windowPooled) await cef(`devKeepBrowsersOnClose(${jsLiteral(browsers)}, ${jsLiteral(browsers)})`);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
           await until(`${kind} beforeunload prompt`, async () => prompts > 0, 15000);
           const restored = await until(`${kind} window restored`, async () => {
-            const windows = await evalApp(`const s = ac.store.getState(); return Object.values(s.windows).map((w) => ({ id: w.id, profileId: w.profileId, incognito: w.incognito, kind: w.kind, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url), closed: s.closedWindows.some((c) => c.tabs.some((t) => ${JSON.stringify(before.ids)}.includes(t.tabId))) }))`);
+            const windows = await evalApp(`const s = ac.store.getState(); return Object.values(s.windows).map((w) => ({ id: w.id, profileId: w.profileId, incognito: w.incognito, kind: w.kind, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url), closed: s.closedWindows.some((c) => c.tabs.some((t) => ${jsLiteral(before.ids)}.includes(t.tabId))) }))`);
             return windows.find((w) => w.id !== oldWindow && marks.every((mark) => w.urls.some((u) => u?.includes(mark)))) ?? null;
           }, 15000);
           if (restored.incognito !== (kind === "private") || (restored.kind === "small") !== (kind === "small")) throw new Error(`${kind} restored with wrong window kind: ${JSON.stringify(restored)}`);
@@ -4811,7 +4819,7 @@ try {
             if (Object.values(holds).includes(windowNumber)) throw new Error(`${kind} pool still holds the NSWindow`);
           }
           if (split) {
-            const splits = await evalApp(`const s = ac.store.getState(); return Object.values(s.splits).filter((x) => x.windowId === ${JSON.stringify(restored.id)}).map((x) => ({ orientation: x.orientation, urls: x.tabIds.map((id) => s.tabs[id]?.url) }))`);
+            const splits = await evalApp(`const s = ac.store.getState(); return Object.values(s.splits).filter((x) => x.windowId === ${jsLiteral(restored.id)}).map((x) => ({ orientation: x.orientation, urls: x.tabIds.map((id) => s.tabs[id]?.url) }))`);
             if (!splits.some((x) => x.orientation === "vertical" && marks.slice(0, 2).every((mark) => x.urls.some((u) => u?.includes(mark))))) throw new Error(`${kind} split not restored: ${JSON.stringify(splits)}`);
           }
           const visible = await until(`${kind} NSWindow visible`, async () => (await cef(`chromeWindows()`)).find((w) => w.window === windowNumber && w.visible && w.hasRoot) ?? null, 10000).catch(async (e) => {
@@ -4821,9 +4829,9 @@ try {
           if (kept.result?.value !== token) throw new Error(`${kind} page reloaded after Stay`);
           if (lazy) {
             const last = await until("the unvisited tab's page", () => pageTarget(`e?${marks[3]}`).catch(() => null), 5000);
-            await cdp(last, "Runtime.evaluate", { expression: `globalThis.stayToken = ${JSON.stringify(token)}; true` });
+            await cdp(last, "Runtime.evaluate", { expression: `globalThis.stayToken = ${jsLiteral(token)}; true` });
             await sleep(25000);
-            await evalApp(`const s = ac.store.getState(); const id = s.windows[${JSON.stringify(restored.id)}].tabIds.find((t) => s.tabs[t]?.url?.includes(${JSON.stringify(marks[3])})); s.activate(id); return true`);
+            await evalApp(`const s = ac.store.getState(); const id = s.windows[${jsLiteral(restored.id)}].tabIds.find((t) => s.tabs[t]?.url?.includes(${jsLiteral(marks[3])})); s.activate(id); return true`);
             await sleep(2000);
             const pages = (await targets()).filter((t) => t.type === "page" && t.url.includes(`e?${marks[3]}`));
             const tokens = await Promise.all(pages.map(async (t) => (await cdp(t, "Runtime.evaluate", { expression: "globalThis.stayToken ?? null", returnByValue: true }).catch(() => null))?.result?.value ?? null));
@@ -4833,19 +4841,19 @@ try {
           }
           if (!prompts) throw new Error(`${kind} did not prompt beforeunload`);
           leave = true;
-          await cef(`devWindow(${windowNumber}, "close-button")`);
-          await until(`${kind} window closed after Leave`, async () => !((await evalApp(`return !!ac.store.getState().windows[${JSON.stringify(restored.id)}]`))), 15000);
+          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          await until(`${kind} window closed after Leave`, async () => !((await evalApp(`return !!ac.store.getState().windows[${jsLiteral(restored.id)}]`))), 15000);
           legs.push({ kind, restored: restored.id, window: visible.window, prompts });
         } finally {
           leave = true;
           if (!windowPooled) await cef(`devKeepBrowsersOnClose([], [])`).catch(() => null);
           setTimeout(() => { try { ws.close(); } catch {} }, 3000);
-          await evalApp(`const s = ac.store.getState(); const w = Object.values(s.windows).find((w) => w.tabIds.some((id) => s.tabs[id]?.url?.includes(${JSON.stringify(marks[0])}))); if (w) s.closeWindow(w.id); return true`).catch(() => null);
+          await evalApp(`const s = ac.store.getState(); const w = Object.values(s.windows).find((w) => w.tabIds.some((id) => s.tabs[id]?.url?.includes(${jsLiteral(marks[0])}))); if (w) s.closeWindow(w.id); return true`).catch(() => null);
         }
       }
       return legs;
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${JSON.stringify(previous)} }); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); return true`).catch(() => null);
     }
   });
 
@@ -4856,16 +4864,16 @@ try {
   });
 
   await check("private-windows-create", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
-    await exts(`configure("${installed.id}", "", { incognito: true })`);
+    await exts(`configure(${jsLiteral(installed.id)}, "", { incognito: true })`);
     const privateTabs = () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId, incognito: !!s.windows[t.windowId]?.incognito, adoptId: t.adoptId }))`);
     const opened = [];
     try {
       const worker = await extensionWorker(installed.id, "windows.create");
       const create = async (tag) => {
         const made = await cdp(worker, "Runtime.evaluate", {
-          expression: `chrome.windows.create({ url: "${base}/cookie?${tag}", incognito: true }).then((w) => JSON.stringify({ incognito: w.incognito }), (e) => "error: " + e.message)`,
+          expression: `chrome.windows.create({ url: ${jsLiteral(`${base}/cookie?${tag}`)}, incognito: true }).then((w) => JSON.stringify({ incognito: w.incognito }), (e) => "error: " + e.message)`,
           awaitPromise: true,
           returnByValue: true,
         });
@@ -4874,7 +4882,7 @@ try {
         opened.push(tab.windowId);
         return { tab, created: made.result?.value };
       };
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/cookie?personal", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/cookie?personal`)}, { userInitiated: true }); return true`);
       await until("Personal's cookie", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Cookie" && !t.loading));
       const lone = await create("private-ext1");
       if (!lone.tab.incognito) throw new Error(`the private tab landed in a normal window: ${JSON.stringify(lone)}`);
@@ -4884,22 +4892,22 @@ try {
       if (!second.tab.incognito || second.tab.windowId !== lone.tab.windowId) throw new Error(`the second private tab: ${JSON.stringify(second)} (first in ${lone.tab.windowId})`);
       return { first: { window: lone.tab.windowId, adoptId: lone.tab.adoptId ?? null, cookie: cookie || "(none)" }, second: { sameWindow: true } };
     } finally {
-      for (const w of new Set(opened)) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      for (const w of new Set(opened)) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
       await backToA().catch(() => null);
     }
   });
 
   const withPopupExtension = async (options, fn) => {
     writePopupExtension(options);
-    const installed = await exts(`install(${JSON.stringify(extPopupPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPopupPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     try {
       await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
       return await fn(installed.id);
     } finally {
       await evalApp(`ac.extensions.closeExtensionPopup(); return true`).catch(() => null);
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   };
   const mainStrip = async () => (await cef(`tabStrips()`)).strips.find((st) => st.appWindow === mainWindow && st.profile === "");
@@ -4911,7 +4919,7 @@ try {
         const windowsBefore = (await cef(`chromeWindows()`)).length;
         const stripTabs = async () => (await cef(`tabStrips()`)).strips.flatMap((st) => st.tabs.map((x) => ({ strip: st.strip, profile: st.profile, ...x })));
         const browsersBefore = new Set((await stripTabs()).map((x) => x.browser));
-        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(mainWindow)}, id: "${id}", anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
         await until("the native popup frame", async () => (await nativeExtensionPopup())?.frame ?? null, 8000);
         const popup = await until("the popup page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${id}/popup.html`)), 10000);
         const seen = JSON.parse((await cdp(popup, "Runtime.evaluate", {
@@ -4943,8 +4951,8 @@ try {
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?native-popup`);
       const beforeLayout = await evalApp(`return ac.store.getState().settings.tabLayout`);
-      const windowNumber = await cef(`devWindowNumber(${await browserOf(tab)})`);
-      const act = (action) => cef(`devWindow(${windowNumber}, ${JSON.stringify(action)})`);
+      const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
+      const act = (action) => cef(`devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)})`);
       const snapshot = () => nativeExtensionPopup(mainWindow);
       const popupTargets = async () => (await targets()).filter((t) => t.type === "page" && t.url.includes(`${id}/popup.html`));
       const near = (a, b) => Math.abs(a - b) <= 0.5;
@@ -4955,7 +4963,7 @@ try {
       };
       let lastHit = null;
       const button = () => until("the extension's native toolbar button, uncovered", async () => {
-        const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${JSON.stringify(mainWindow)}, "${tab}")`));
+        const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`));
         const found = toolbar.extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0);
         if (!found) return null;
         lastHit = String(await act(`hit:${Math.round(found.frame[0] + found.frame[2] / 2)},${Math.round(found.frame[1] + found.frame[3] / 2)}`));
@@ -4985,7 +4993,7 @@ try {
         }, 10000);
         return result;
       };
-      const urlEditor = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${JSON.stringify(mainWindow)}, "${tab}")`)).urlEditor === true;
+      const urlEditor = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`)).urlEditor === true;
       const pageFocus = () => until("focus restored to the page", async () => {
         const s = await snapshot();
         return s?.focusedTabId === tab && !s.omniboxFocused ? true : null;
@@ -4993,15 +5001,15 @@ try {
       const dismissed = [];
       let closingWindow = null;
       try {
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "top" }); return ac.extensions.setPinned("", "${id}", true)`);
+        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "top" }); return ac.extensions.setPinned("", ${jsLiteral(id)}, true)`);
         await act("fakeActiveClicks");
-        await evalApp(`return ac.webviews.get("${tab}").focus()`);
+        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
         let opened = await open();
-        const captured = await evalApp(`return ac.shell.devSnapshotWindow(${JSON.stringify(mainWindow)}, ${JSON.stringify(join(data, "extension-popup-native-frame.png"))})`);
+        const captured = await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "extension-popup-native-frame.png"))})`);
         if (!captured) throw new Error("native extension popup capture failed");
         writeFileSync(join(data, "extension-popup-native-frame.json"), JSON.stringify(opened.shown, null, 2));
         const resize = async (width, height) => {
-          await cdp(opened.target, "Runtime.evaluate", { expression: `document.body.textContent = ''; document.body.style.cssText = 'margin:0;width:${width}px;height:${height}px'` });
+          await cdp(opened.target, "Runtime.evaluate", { expression: `document.body.textContent = ''; document.body.style.cssText = ${jsLiteral(`margin:0;width:${width}px;height:${height}px`)}` });
           return until(`popup preferred size ${width}×${height}`, async () => {
             const s = await snapshot();
             const expected = [Math.min(s.window[0] - 16, Math.min(800, Math.max(25, width)) + 1), Math.min(s.window[1] - 16, Math.min(600, Math.max(25, height)) + 1)];
@@ -5046,17 +5054,17 @@ try {
         await pageFocus();
         dismissed.push("toggle");
         opened = await open();
-        await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
         await closed("tab switch", opened);
         dismissed.push("tab switch");
-        await evalApp(`ac.actions.switchToTab("${tab}"); return true`);
-        await evalApp(`return ac.webviews.get("${tab}").focus()`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab)}); return true`);
+        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
         opened = await open();
-        await evalApp(`ac.store.getState().navigate("${tab}", "${base}/b?native-popup-navigated", { userInitiated: true }); return true`);
+        await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${base}/b?native-popup-navigated`)}, { userInitiated: true }); return true`);
         await closed("navigation", opened);
         dismissed.push("navigation");
         await until("the navigated page", async () => (await state()).tabs.find((t) => t.id === tab && !t.loading), 10000);
-        await evalApp(`return ac.webviews.get("${tab}").focus()`);
+        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
         opened = await open();
         try {
           if (await act("fakeAppActive:0") !== "0") throw new Error("app resign hook unavailable");
@@ -5082,7 +5090,7 @@ try {
         } finally {
           await act("fakeAppActive:1");
         }
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`);
+        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
         await until("omnibox focused before opening", async () => (await snapshot())?.omniboxFocused, 5000);
         opened = await open();
         for (const type of ["rawKeyDown", "keyUp"])
@@ -5095,7 +5103,7 @@ try {
         await pageFocus().catch((error) => { throw new Error(`Esc in the restored field did not end its edit (${escape}): ${error.message}`); });
         await until("the restored field's edit ended by Esc", async () => !(await urlEditor()), 3000);
         dismissed.push("Esc back to the field, then Esc ends the edit");
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`);
+        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
         await until("omnibox focused before the page click", async () => (await snapshot())?.omniboxFocused, 5000);
         opened = await open();
         await until("the field's blur held while the popup is up", async () => (await snapshot())?.heldFieldBlurs === 1, 3000);
@@ -5105,24 +5113,24 @@ try {
         await until("the held field blur flushed by the page click", async () => (await snapshot())?.heldFieldBlurs === 0, 3000);
         await until("the URL edit ended by the flushed blur", async () => !(await urlEditor()), 3000);
         dismissed.push("page click flushes the field blur");
-        closingWindow = await evalApp(`return ac.actions.openWindow({ url: "${base}/b?native-popup-window-close" })`);
-        const closingTab = await until("the popup's closing window", async () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.windowId === ${JSON.stringify(closingWindow)} && t.url?.includes("native-popup-window-close"))?.id ?? null`), 10000);
+        closingWindow = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/b?native-popup-window-close`)} })`);
+        const closingTab = await until("the popup's closing window", async () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.windowId === ${jsLiteral(closingWindow)} && t.url?.includes("native-popup-window-close"))?.id ?? null`), 10000);
         const closingButton = await until("the closing window's extension button", async () => {
-          const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${JSON.stringify(closingWindow)}, ${JSON.stringify(closingTab)})`));
+          const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(closingWindow)}, ${jsLiteral(closingTab)})`));
           return toolbar.extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0) ?? null;
         }, 8000);
-        const closingNumber = await cef(`devWindowNumber(${await browserOf(closingTab)})`);
+        const closingNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(closingTab))})`);
         const [cx, cy, cw, ch] = closingButton.frame;
-        await cef(`devWindow(${closingNumber}, "fakeActiveClicks")`);
+        await cef(`devWindow(${jsLiteral(closingNumber)}, "fakeActiveClicks")`);
         for (const type of ["down", "up"]) {
-          await cef(`devWindow(${closingNumber}, "mouse:${type}:${Math.round(cx + cw / 2)},${Math.round(cy + ch / 2)},1")`);
+          await cef(`devWindow(${jsLiteral(closingNumber)}, ${jsLiteral(`mouse:${type}:${Math.round(cx + cw / 2)},${Math.round(cy + ch / 2)},1`)})`);
           await sleep(40);
         }
         const beforeClose = await until("popup in the closing window", async () => {
           const s = await nativeExtensionPopup(closingWindow);
           return s?.frame && s.browserId ? s : null;
         }, 8000);
-        await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(closingWindow)}); return true`);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closingWindow)}); return true`);
         await until("window close releases the native popup and renderer", async () => {
           const s = await nativeExtensionPopup(closingWindow);
           return s && !s.frame && s.liveViews === 0 && !(await popupTargets()).length;
@@ -5130,8 +5138,8 @@ try {
         dismissed.push("window close");
         return { frame: opened.shown.frame, anchor: opened.shown.anchor, sizes: { grown, shrunk, maximum, minimum }, dismissed, focus: ["page", "omnibox"] };
       } finally {
-        if (closingWindow) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(closingWindow)}); return true`).catch(() => null);
-        await evalApp(`ac.extensions.closeExtensionPopup(); ac.store.getState().updateSettings({ tabLayout: ${JSON.stringify(beforeLayout)} }); return true`).catch(() => null);
+        if (closingWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closingWindow)}); return true`).catch(() => null);
+        await evalApp(`ac.extensions.closeExtensionPopup(); ac.store.getState().updateSettings({ tabLayout: ${jsLiteral(beforeLayout)} }); return true`).catch(() => null);
         await closeTab(tab).catch(() => null);
       }
     });
@@ -5141,19 +5149,19 @@ try {
     if (process.env.SOLARA_NATIVE_SHELL !== "1") return { skipped: "the sidebar rail needs SOLARA_NATIVE_SHELL=1" };
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?rail-field`);
-      const windowNumber = await cef(`devWindowNumber(${await browserOf(tab)})`);
-      const act = (action) => cef(`devWindow(${windowNumber}, ${JSON.stringify(action)})`);
+      const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
+      const act = (action) => cef(`devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)})`);
       const snapshot = () => nativeExtensionPopup(mainWindow);
-      const toolbar = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${JSON.stringify(mainWindow)}, "${tab}")`));
+      const toolbar = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`));
       const before = await evalApp(`const s = ac.store.getState().settings; return { tabLayout: s.tabLayout, iconsOnly: s.sidebarIconsOnly }`);
       const setRail = async (on) => {
         const now = await evalApp(`return ac.store.getState().settings.sidebarIconsOnly`);
-        if (now !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`);
+        if (now !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
         await until(`sidebar rail ${on ? "on" : "off"}`, async () => (await evalApp(`return ac.store.getState().settings.sidebarIconsOnly`)) === on, 5000);
       };
       let popup = null;
       try {
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "sidebar" }); return ac.extensions.setPinned("", "${id}", true)`);
+        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "sidebar" }); return ac.extensions.setPinned("", ${jsLiteral(id)}, true)`);
         await setRail(true);
         await act("fakeActiveClicks");
         const placed = await until("the toolbar moved into the rail, outside its React Native host", async () => {
@@ -5162,9 +5170,9 @@ try {
           const hit = String(await act(`hit:${Math.round(button.frame[0] + button.frame[2] / 2)},${Math.round(button.frame[1] + button.frame[3] / 2)}`));
           return hit.includes("ToolbarView") && !hit.includes("NativeToolbarHostView") ? { button, hit } : null;
         }, 8000);
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${JSON.stringify(mainWindow)} }); return true`);
+        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
         await until("the toolbar URL field editing", async () => (await snapshot())?.omniboxFocused && (await toolbar()).urlEditor, 5000);
-        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(mainWindow)}, id: "${id}", anchor: { x: ${placed.button.frame[0]}, y: ${placed.button.frame[1]}, width: ${placed.button.frame[2]}, height: ${placed.button.frame[3]} } })).then(() => true)`);
+        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: ${jsLiteral(placed.button.frame[0])}, y: ${jsLiteral(placed.button.frame[1])}, width: ${jsLiteral(placed.button.frame[2])}, height: ${jsLiteral(placed.button.frame[3])} } })).then(() => true)`);
         popup = await until("the popup renderer", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${id}/popup.html`)) ?? null, 8000);
         await until("the field's blur held while the popup is up", async () => (await snapshot())?.heldFieldBlurs === 1, 3000);
         if (!(await toolbar()).urlEditor) throw new Error("the URL edit ended while the popup had focus in the rail");
@@ -5181,7 +5189,7 @@ try {
       } finally {
         await evalApp(`ac.extensions.closeExtensionPopup(); return true`).catch(() => null);
         await setRail(before.iconsOnly).catch(() => null);
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: ${JSON.stringify(before.tabLayout)} }); return true`).catch(() => null);
+        await evalApp(`ac.store.getState().updateSettings({ tabLayout: ${jsLiteral(before.tabLayout)} }); return true`).catch(() => null);
         await closeTab(tab).catch(() => null);
       }
     });
@@ -5230,11 +5238,11 @@ try {
         const standIn = (await cdp(target, "Runtime.evaluate", { expression: "window.__acStandIn === true", returnByValue: true })).result.value;
         if (!standIn) throw new Error("the script wasn't sent to the stand-in");
         const blocked = await until("the count", async () => {
-          const n = await evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.blocked ?? 0`);
+          const n = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`);
           return n >= 2 ? n : null;
-        }, 8000).catch(async () => evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.blocked ?? 0`));
+        }, 8000).catch(async () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`));
         await sleep(500);
-        const settled = await evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.blocked ?? 0`);
+        const settled = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`);
         if (settled !== 2) throw new Error(`blocked ${settled} (then ${blocked}), not 2 (the image and the redirected script)`);
         return { blocked: settled, standIn };
       } finally {
@@ -5245,13 +5253,13 @@ try {
 
   await check("extension-download-hidden", async () => {
     const listed = () => evalApp(`return ac.store.getState().downloads.map((d) => d.url ?? "")`);
-    const open = () => evalApp(`return !!ac.store.getState().windowUi[${JSON.stringify(mainWindow)}]?.downloadsOpen`);
+    const open = () => evalApp(`return !!ac.store.getState().windowUi[${jsLiteral(mainWindow)}]?.downloadsOpen`);
     const wasOpen = await open();
     const tab = await freshTab(`${base}/b?crx`);
     try {
       const target = await until("the page", () => pageTarget("/b?crx"));
       const url = `${base}/webstore/crx?ac=${Date.now()}`;
-      await cdp(target, "Runtime.evaluate", { expression: `(() => { const a = document.createElement("a"); a.href = "${url}"; document.body.append(a); a.click(); return true; })()`, userGesture: true });
+      await cdp(target, "Runtime.evaluate", { expression: `(() => { const a = document.createElement("a"); a.href = ${jsLiteral(url)}; document.body.append(a); a.click(); return true; })()`, userGesture: true });
       await until("the .crx becoming a download", async () => (await eventsOf(tab)).some((x) => x.name === "downloadNavigation" && JSON.stringify(x.payload).includes("/webstore/crx")), 10000);
       const seen = [];
       for (let i = 0; i < 10; i++) {
@@ -5273,14 +5281,14 @@ try {
     const opened = [];
     const bubbleIn = async (windowId) => {
       for (const w of await cef(`chromeWindows()`)) {
-        const children = JSON.parse(await cef(`devWindow(${w.window}, "children")`));
+        const children = JSON.parse(await cef(`devWindow(${jsLiteral(w.window)}, "children")`));
         if (children.some((c) => /has been added/.test(c.title))) return w.window;
       }
       return null;
     };
     const profileWindow = async (path) => {
       const before = new Set((await cef(`chromeWindows()`)).map((w) => w.window));
-      const id = await evalApp(`return ac.actions.openWindow({ profileId: ${JSON.stringify(profile)}, url: "${base}${path}" })`);
+      const id = await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(profile)}, url: ${jsLiteral(`${base}${path}`)} })`);
       opened.push(id);
       await until(`${path} shown`, () => pageTarget(path));
       const native = await until("its window", async () => (await cef(`chromeWindows()`)).find((w) => !before.has(w.window))?.window ?? null);
@@ -5289,7 +5297,7 @@ try {
     const install = async (closeFirst) => {
       await extensionSheet("cancel");
       await evalApp(`globalThis.__acCrx = null;
-        globalThis.expo.modules.SolaraExtensions.installCrx(${JSON.stringify(crxPath)}, ${JSON.stringify(profile)}).then((r) => (globalThis.__acCrx = r)); return true`);
+        globalThis.expo.modules.SolaraExtensions.installCrx(${jsLiteral(crxPath)}, ${jsLiteral(profile)}).then((r) => (globalThis.__acCrx = r)); return true`);
       const prompt = await until("the install prompt", async () => {
         const p = await extensionSheet();
         return p?.name === "SolaraCore crx fixture" ? p : null;
@@ -5306,13 +5314,13 @@ try {
       id = await install();
       const shown = await until("the bubble", () => bubbleIn(), 8000);
       if (shown !== first.native) throw new Error(`the bubble is in window ${shown}, not the profile's ${first.native}`);
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(first.id)}); return true`);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(first.id)}); return true`);
       await sleep(1500);
-      await exts(`uninstall("${id}", ${JSON.stringify(profile)})`);
+      await exts(`uninstall(${jsLiteral(id)}, ${jsLiteral(profile)})`);
       const before = new Set([...onScreenWindows(), ...(await cef(`chromeWindows()`)).map((w) => w.window)]);
       const second = await profileWindow("/c?installs-2");
       id = await install(async () => {
-        await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(second.id)}); return true`);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(second.id)}); return true`);
         await until("the profile's window closed", async () => !(await cef(`chromeWindows()`)).some((w) => w.window === second.native && w.visible), 8000)
           .catch(async (e) => { throw new Error(`${e.message}; windows ${JSON.stringify(await cef(`chromeWindows()`))}; app ${JSON.stringify(await evalApp(`return ac.store.getState().windowOrder`))}`); });
       });
@@ -5327,8 +5335,8 @@ try {
       return { immediate: shown, waited: later };
     } finally {
       await extensionSheet("cancel").catch(() => null);
-      for (const w of opened) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`).catch(() => null);
-      if (id) await exts(`uninstall("${id}", ${JSON.stringify(profile)})`).catch(() => null);
+      for (const w of opened) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
+      if (id) await exts(`uninstall(${jsLiteral(id)}, ${jsLiteral(profile)})`).catch(() => null);
     }
   });
 
@@ -5382,7 +5390,7 @@ try {
     const before = await enabled();
     const off = (await cef(`getContentBlocker()`)).lists.find((l) => !l.enabled);
     await cef(`devContentBlockerFailNextMessage()`);
-    const error = await evalApp(`return globalThis.expo.modules.SolaraCEF.setFilterListEnabled(${JSON.stringify(off.id)}, true).then(() => null, (e) => e.message)`);
+    const error = await evalApp(`return globalThis.expo.modules.SolaraCEF.setFilterListEnabled(${jsLiteral(off.id)}, true).then(() => null, (e) => e.message)`);
     const after = await enabled();
     if (!error) throw new Error("the failed change reported no error");
     if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`the lists changed: ${before} → ${after}`);
@@ -5398,31 +5406,31 @@ try {
     const tag0 = profileId ? profileId : "personal";
     const firstTag = `first-${tag0}-${Date.now()}`;
     const firstPage = `${origin}/adfirst?${firstTag}`;
-    const ownWindow = profileId ? await evalApp(`return ac.actions.openWindow({ profileId: ${JSON.stringify(profileId)}, url: "${firstPage}" })`) : null;
+    const ownWindow = profileId ? await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(profileId)}, url: ${jsLiteral(firstPage)} })`) : null;
     const tab = ownWindow
-      ? await until("the profile's tab", () => evalApp(`return ac.store.getState().windows[${JSON.stringify(ownWindow)}]?.tabIds[0] ?? null`))
-      : await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${firstPage}" })`);
+      ? await until("the profile's tab", () => evalApp(`return ac.store.getState().windows[${jsLiteral(ownWindow)}]?.tabIds[0] ?? null`))
+      : await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(firstPage)} })`);
     try {
-      await until("the first page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${JSON.stringify(tab)}];
-        return t?.title === "Ad first" && !s.live[${JSON.stringify(tab)}]?.isLoading ? true : null`), 20000);
+      await until("the first page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab)}];
+        return t?.title === "Ad first" && !s.live[${jsLiteral(tab)}]?.isLoading ? true : null`), 20000);
       await sleep(500);
       const first = adsServedFor(firstTag);
       if (first.length) throw new Error(`the first page's ads went out: ${JSON.stringify(first)}`);
       const round = async (tag) => {
         tag = `${tag0}-${tag}`;
-        await evalApp(`ac.store.getState().navigate(${JSON.stringify(tab)}, "${page}?${tag}", { userInitiated: true }); return true`);
-        await until(`the page (${tag})`, () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${JSON.stringify(tab)}];
-          return t?.url?.endsWith(${JSON.stringify(`?${tag}`)}) && !s.live[${JSON.stringify(tab)}]?.isLoading ? true : null`));
+        await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${page}?${tag}`)}, { userInitiated: true }); return true`);
+        await until(`the page (${tag})`, () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab)}];
+          return t?.url?.endsWith(${jsLiteral(`?${tag}`)}) && !s.live[${jsLiteral(tab)}]?.isLoading ? true : null`));
         const t = await until("its target", () => pageTarget(`/adpage?${tag}`));
         const reached = async (url) => {
           const before = adServed.length;
-          const r = (await cdp(t, "Runtime.evaluate", { expression: `fetch("${url}", { mode: "no-cors" }).then(() => "loaded", () => "failed")`, awaitPromise: true, returnByValue: true })).result.value;
+          const r = (await cdp(t, "Runtime.evaluate", { expression: `fetch(${jsLiteral(url)}, { mode: "no-cors" }).then(() => "loaded", () => "failed")`, awaitPromise: true, returnByValue: true })).result.value;
           return { fetch: r, reached: adServed.slice(before).some((s) => url.includes(s.split("?")[0])) };
         };
         const script = async () => {
           const before = adServed.length;
           const url = `http://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?${tag}`;
-          const r = (await cdp(t, "Runtime.evaluate", { expression: `new Promise((r) => { const s = document.createElement("script"); s.src = "${url}";
+          const r = (await cdp(t, "Runtime.evaluate", { expression: `new Promise((r) => { const s = document.createElement("script"); s.src = ${jsLiteral(url)};
             s.onload = () => r(window.adsbygoogle?.loaded === true ? "stand-in" : "loaded"); s.onerror = () => r("failed"); document.head.append(s); })`, awaitPromise: true, returnByValue: true })).result.value;
           return { script: r, reached: adServed.slice(before).some((s) => s.startsWith("pagead2.")) };
         };
@@ -5439,8 +5447,8 @@ try {
       if (!stopped(again)) throw new Error(`blocked again? ${JSON.stringify(again)}`);
       return { firstPage: "blocked", blocked, allowed, again };
     } finally {
-      if (ownWindow) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(ownWindow)}); return true`);
-      else await evalApp(`ac.store.getState().closeTab(${JSON.stringify(tab)}); return true`);
+      if (ownWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(ownWindow)}); return true`);
+      else await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
     }
   };
 
@@ -5456,13 +5464,13 @@ try {
 
   await check("content-blocker-held", async () => {
     const delay = 1500;
-    await cef(`devContentBlockerDelayNextLoad(${delay})`);
+    await cef(`devContentBlockerDelayNextLoad(${jsLiteral(delay)})`);
     const id = await evalApp(`return ac.store.getState().createProfile({ name: "Held" })`);
     const tag = `held-${Date.now()}`;
     const started = Date.now();
-    const w = await evalApp(`return ac.actions.openWindow({ profileId: ${JSON.stringify(id)}, url: "http://adpage.test:${server.address().port}/adfirst?${tag}" })`);
+    const w = await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(id)}, url: ${jsLiteral(`http://adpage.test:${server.address().port}/adfirst?${tag}`)} })`);
     try {
-      await until("the held page", () => evalApp(`const s = ac.store.getState(); const t = s.windows[${JSON.stringify(w)}]?.tabIds[0];
+      await until("the held page", () => evalApp(`const s = ac.store.getState(); const t = s.windows[${jsLiteral(w)}]?.tabIds[0];
         return t && s.tabs[t]?.title === "Ad first" && !s.live[t]?.isLoading ? true : null`), 20000);
       const loadedAfterMs = Date.now() - started;
       await sleep(500);
@@ -5471,7 +5479,7 @@ try {
       if (loadedAfterMs < delay) throw new Error(`the page loaded ${loadedAfterMs} ms in, before the blocker (not held)`);
       return { profile: id, loadedAfterMs };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
     }
   });
 
@@ -5480,16 +5488,16 @@ try {
     const out = [];
     for (const step of ["first", "after-release"]) {
       const tag = `private-${step}-${Date.now()}`;
-      const w = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${origin}/adfirst?${tag}" })`);
+      const w = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${origin}/adfirst?${tag}`)} })`);
       try {
-        await until(`the ${step} private page`, () => evalApp(`const s = ac.store.getState(); const id = s.windows[${JSON.stringify(w)}]?.tabIds[0];
+        await until(`the ${step} private page`, () => evalApp(`const s = ac.store.getState(); const id = s.windows[${jsLiteral(w)}]?.tabIds[0];
           return id && s.tabs[id]?.title === "Ad first" && !s.live[id]?.isLoading ? true : null`), 20000);
         await sleep(500);
         const served = adsServedFor(tag);
         if (served.length) throw new Error(`the ${step} private window's ads went out: ${JSON.stringify(served)}`);
         out.push(step);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(w)}); return true`);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
       }
       await sleep(2000);
     }
@@ -5505,7 +5513,7 @@ try {
     const found = {};
     let pages = 0;
     for (const profile of profiles) {
-      const r = JSON.parse(await cef(`engineCall("ac_history_query", ${JSON.stringify(profile)}, ${JSON.stringify(JSON.stringify({ maxUrls: 1000, maxVisits: 1 }))})`));
+      const r = JSON.parse(await cef(`engineCall("ac_history_query", ${jsLiteral(profile)}, ${jsLiteral(JSON.stringify({ maxUrls: 1000, maxVisits: 1 }))})`));
       const urls = (r.entries ?? []).map((e) => e.u ?? "");
       pages += urls.filter((u) => u.startsWith("http")).length;
       const internal = urls.filter((u) => u.startsWith("chrome-extension://") && !userOpened(u));
@@ -5517,55 +5525,55 @@ try {
   });
 
   await check("crash-reload", async () => {
-    const tab = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${base}/crash-reload" })`);
+    const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/crash-reload`)} })`);
     try {
       await until("the page", async () => (await state()).tabs.find((t) => t.id === tab && t.title === "/crash-reload" && !t.loading));
       await cdp(await pageTarget("/crash-reload"), "Page.crash").catch(() => null);
-      const crashed = await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.crashed ?? null`), 10000);
-      await evalApp(`return ac.webviews.get(${JSON.stringify(tab)}).reload()`);
+      const crashed = await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null`), 10000);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).reload()`);
       const title = await until("the page again", async () => {
         const t = await pageTarget("/crash-reload");
         const r = t && (await cdp(t, "Runtime.evaluate", { expression: "document.title", returnByValue: true }).catch(() => null));
         return r?.result?.value === "/crash-reload" ? r.result.value : null;
       });
       const after = await until("no sad tab", async () => {
-        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${JSON.stringify(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${JSON.stringify(tab)}]?.url }`);
+        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${jsLiteral(tab)}]?.url }`);
         return !p.crashed && p.url?.endsWith("/crash-reload") ? p : null;
-      }, 5000).catch(async () => { throw new Error(`still crashed: ${JSON.stringify(await evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.crashed`))}`); });
+      }, 5000).catch(async () => { throw new Error(`still crashed: ${JSON.stringify(await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed`))}`); });
       return { crashed: crashed.reason, title, url: after.url };
     } finally {
-      await evalApp(`ac.store.getState().closeTab(${JSON.stringify(tab)}); return true`);
+      await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
     }
   });
 
   await check("crash-debug-url", async () => {
-    const tab = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${base}/crash-url" })`);
+    const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/crash-url`)} })`);
     try {
       await until("the page", async () => (await state()).tabs.find((t) => t.id === tab && t.title === "/crash-url" && !t.loading));
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(tab)}); ac.store.getState().navigate(${JSON.stringify(tab)}, "chrome://crash", { userInitiated: true }); return true`);
-      await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${JSON.stringify(tab)}]?.crashed ?? null`), 10000);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab)}); ac.store.getState().navigate(${jsLiteral(tab)}, "chrome://crash", { userInitiated: true }); return true`);
+      await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null`), 10000);
       await sleep(1000);
-      const url = await evalApp(`return ac.store.getState().tabs[${JSON.stringify(tab)}]?.url`);
+      const url = await evalApp(`return ac.store.getState().tabs[${jsLiteral(tab)}]?.url`);
       if (!url?.startsWith(`${base}/crash-url`)) throw new Error(`the tab's URL became ${url}`);
-      await evalApp(`return ac.webviews.get(${JSON.stringify(tab)}).reload()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).reload()`);
       await until("the page again, not crashed", async () => {
-        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${JSON.stringify(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${JSON.stringify(tab)}]?.url }`);
+        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${jsLiteral(tab)}]?.url }`);
         const t = await pageTarget("/crash-url");
         const r = t && (await cdp(t, "Runtime.evaluate", { expression: "document.title", returnByValue: true }).catch(() => null));
         return !p.crashed && p.url?.startsWith(`${base}/crash-url`) && r?.result?.value === "/crash-url" ? p : null;
       });
       return { url };
     } finally {
-      await evalApp(`ac.store.getState().closeTab(${JSON.stringify(tab)}); return true`);
+      await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
     }
   });
 
   await check("popup-window", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const opener = await pageFor(first.id, `${base}/a`);
     const popups = async () => (await cef(`engineInfo()`)).popupWindows;
     const before = await popups();
-    await cdp(opener, "Runtime.evaluate", { expression: `window.__msg = null; addEventListener("message", (e) => (window.__msg = e.data)); window.open("${base}/popup-page", "pop", "width=480,height=360"); true`, userGesture: true });
+    await cdp(opener, "Runtime.evaluate", { expression: `window.__msg = null; addEventListener("message", (e) => (window.__msg = e.data)); window.open(${jsLiteral(`${base}/popup-page`)}, "pop", "width=480,height=360"); true`, userGesture: true });
     const t = await until("the popup's page", () => pageTarget("/popup-page"));
     await until("a popup window", async () => ((await popups()) === before + 1 ? true : null), 10000);
     const page = (await cdp(t, "Runtime.evaluate", { expression: `JSON.stringify({ size: innerWidth + "x" + innerHeight, opener: !!window.opener })`, returnByValue: true })).result.value;
@@ -5581,9 +5589,9 @@ try {
   });
 
   await check("popup-window-permission", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const opener = await pageFor(first.id, `${base}/a`);
-    await cdp(opener, "Runtime.evaluate", { expression: `window.open("${base}/popup-page?permission", "perm", "width=480,height=360"); true`, userGesture: true });
+    await cdp(opener, "Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/popup-page?permission`)}, "perm", "width=480,height=360"); true`, userGesture: true });
     const t = await until("the popup's page", () => pageTarget("/popup-page?permission"));
     const popup = await until("the pop-up window", async () => (await cef(`engineInfo()`)).popupOrigins.find((o) => o.origin.startsWith(base)) ?? null, 10000);
     const answer = async () => (await cdp(t, "Runtime.evaluate", { expression: "String(window.__perm)", returnByValue: true })).result.value;
@@ -5601,30 +5609,30 @@ try {
       if (!now.sheet || now.page !== "pending") throw new Error(`${what} answered the sheet: ${JSON.stringify(now)} (${detail})`);
     };
     const armed = () => until("Allow enabled after the input delay", async () => ((await shown())?.allowEnabled ? true : null), 3000);
-    const enabled = await cef(`devWindow(${popup.window}, "alertSheets:1")`);
+    const enabled = await cef(`devWindow(${jsLiteral(popup.window)}, "alertSheets:1")`);
     if (enabled !== "1") throw new Error(`real sheets unavailable: ${enabled}`);
     try {
       const prompt = await ask();
-      const returnKey = () => cef(`devWindow(${prompt.sheetWindow}, "keys:0:\\r:36")`);
+      const returnKey = () => cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0:\\r:36")`);
       if (prompt.allowEnabled) throw new Error("Allow took input as soon as the sheet appeared");
       await stillAsking("Return right after the sheet appeared", await returnKey());
       await armed();
       await stillAsking("Return once Allow was enabled", await returnKey());
       const expected = `${new URL(base).protocol}//${new URL(base).host}`;
       if (!prompt.question.includes(expected)) throw new Error(`the question doesn't name ${expected}: ${prompt.question}`);
-      const space = await cef(`devWindow(${prompt.sheetWindow}, "keys:0: :49")`);
+      const space = await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0: :49")`);
       let afterSpace = await until("Space's answer", async () => ((await answer()) !== "pending" ? answer() : null), 5000).catch(() => "pending");
       if (afterSpace === "granted") throw new Error(`Space granted the permission (${space})`);
       let spaceNote = "Space answered the sheet";
       if (afterSpace === "pending") {
-        const focused = await cef(`devWindow(${prompt.sheetWindow}, "responder")`);
+        const focused = await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "responder")`);
         if (/button/i.test(focused)) throw new Error(`Space on the focused ${focused} left the sheet unanswered (${space})`);
         spaceNote = `no button had focus (${focused}): a hidden instance's sheet never becomes key, so its initial first responder, Don't Allow, isn't applied and Space has nothing to press`;
-        await cef(`devWindow(${prompt.sheetWindow}, "keys:0:\\u001b:53")`);
+        await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0:\\u001b:53")`);
         afterSpace = await until("Escape's answer", async () => ((await answer()) !== "pending" ? answer() : null), 5000);
         if (afterSpace === "granted") throw new Error("Escape granted the permission");
       }
-      await cef(`setSiteSetting("", "${base}", "location", "default")`);
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "location", "default")`);
       await until("the sheet gone", async () => ((await shown()) ? null : true), 5000);
 
       const geo = async () => (await cdp(t, "Runtime.evaluate", { expression: "outerWidth + 'x' + outerHeight + ' at ' + screenX + ',' + screenY", returnByValue: true })).result.value;
@@ -5635,27 +5643,27 @@ try {
       const rearms = {};
       for (const name of ["NSWindowDidMoveNotification", "NSWindowDidResizeNotification", "NSWindowDidChangeOcclusionStateNotification"]) {
         await armed();
-        await cef(`devWindow(${popup.window}, "postNotification:window:${name}")`);
+        await cef(`devWindow(${jsLiteral(popup.window)}, ${jsLiteral(`postNotification:window:${name}`)})`);
         const now = await shown();
         if (now.allowEnabled) throw new Error(`Allow stayed enabled after ${name}`);
         const [x, y] = now.allowAt;
-        await stillAsking(`A click on Allow right after ${name}`, await cef(`devWindow(${second.sheetWindow}, "click:${x},${y}")`));
+        await stillAsking(`A click on Allow right after ${name}`, await cef(`devWindow(${jsLiteral(second.sheetWindow)}, ${jsLiteral(`click:${x},${y}`)})`));
         rearms[name] = [x, y];
       }
       await armed();
       const [cx, cy] = (await shown()).allowAt;
-      await cef(`devWindow(${second.sheetWindow}, "click:${cx},${cy}")`);
+      await cef(`devWindow(${jsLiteral(second.sheetWindow)}, ${jsLiteral(`click:${cx},${cy}`)})`);
       await until("a deliberate click on Allow answers the sheet", async () => ((await shown()) ? null : true), 5000);
       await sleep(500);
       const control = await answer();
       if (control === "error:1") throw new Error("a click on Allow once it was enabled was taken as a denial");
-      const granted = (await cef(`getSiteSettings("", ${JSON.stringify(base)})`)).location;
+      const granted = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).location;
       if (granted?.value !== "allow") throw new Error(`a click on Allow once it was enabled didn't grant the site location: ${JSON.stringify(granted)}`);
       return { question: prompt.question, afterSpace, spaceNote, pageMoves, rearms, control, granted: granted.value };
     } finally {
-      await cef(`devWindow(${popup.window}, "alertSheets:0")`).catch(() => {});
+      await cef(`devWindow(${jsLiteral(popup.window)}, "alertSheets:0")`).catch(() => {});
       await closeFromPage(t).catch(() => {});
-      await cef(`setSiteSetting("", "${base}", "location", "default")`).catch(() => {});
+      await cef(`setSiteSetting("", ${jsLiteral(base)}, "location", "default")`).catch(() => {});
     }
   });
 
@@ -5666,7 +5674,7 @@ try {
     const opener = await pageFor(first.id, `${base}/a`);
     const popups = async () => (await cef("engineInfo()")).popupWindows;
     const before = await popups();
-    await cdp(opener, "Runtime.evaluate", { expression: `window.open("${url}", "strip", "width=480,height=360"); true`, userGesture: true });
+    await cdp(opener, "Runtime.evaluate", { expression: `window.open(${jsLiteral(url)}, "strip", "width=480,height=360"); true`, userGesture: true });
     const target = await until("the http pop-up's page", () => pageTarget(url));
     try {
       let last = null;
@@ -5683,7 +5691,7 @@ try {
   });
 
   await check("download", async () => {
-    await evalApp(`ac.actions.openUrls(["${base}/file.bin"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/file.bin`)}], ${jsLiteral(mainWindow)}); return true`);
     const d = await until("the finished download", async () => {
       const list = await evalApp(`return ac.store.getState().downloads.map((d) => ({ id: d.id, state: d.state, filename: d.filename, path: d.path, received: d.received }))`);
       return list.find((x) => x.filename?.includes("solaracore-test") && x.state === "finished") ?? null;
@@ -5704,14 +5712,14 @@ try {
 
   await check("site-settings", async () => {
     const origin = "https://settings.test";
-    await cef(`setSiteSetting("", "${origin}", "popups", "allow")`);
+    await cef(`setSiteSetting("", ${jsLiteral(origin)}, "popups", "allow")`);
     const settings = await until("the setting", async () => {
-      const s = await cef(`getSiteSettings("", "${origin}")`);
+      const s = await cef(`getSiteSettings("", ${jsLiteral(origin)})`);
       return s?.popups?.value === "allow" ? s : null;
     });
     const origins = await cef(`getSiteSettingsOrigins("")`);
-    await cef(`resetSiteSettings("", "${origin}")`);
-    const cleared = await cef(`clearSiteData("", "${origin}")`);
+    await cef(`resetSiteSettings("", ${jsLiteral(origin)})`);
+    const cleared = await cef(`clearSiteData("", ${jsLiteral(origin)})`);
     return { popups: settings.popups, origins: origins.length, cleared };
   });
 
@@ -5747,7 +5755,7 @@ try {
         await closeTab(tab.id);
       }
     };
-    await cef(`setSiteSetting("", "${secure}", "notifications", "allow")`);
+    await cef(`setSiteSetting("", ${jsLiteral(secure)}, "notifications", "allow")`);
     const persistTab = await openTab(`${secure}/site-data`, "Site data", true);
     try {
       const t = await until("the secure page", () => pageTarget(`${secure}/site-data`));
@@ -5765,15 +5773,15 @@ try {
     for (const k of ["embeddedOnSite", "siteEmbeddedElsewhere"])
       if (before[k]?.cookie !== "chips=1" || before[k]?.ls !== "yes") throw new Error(`the fixture's partitioned data: ${JSON.stringify(before)}`);
     if (before.persisted !== true) throw new Error(`persistent storage wasn't granted: ${JSON.stringify(before)}`);
-    const cleared = await cef(`clearSiteData("", "${one}")`);
+    const cleared = await cef(`clearSiteData("", ${jsLiteral(one)})`);
     const after = {
       one: await read(`${one}/site-data`), two: await read(`${two}/site-data`),
       embeddedOnSite: await readFrame(secure, `${thirdParty}/frame-probe`),
       siteEmbeddedElsewhere: await readFrame(elsewhere, `${secure}/frame-probe`),
       persisted: await persisted(),
-      notifications: (await cef(`getSiteSettings("", "${secure}")`))?.notifications?.value,
+      notifications: (await cef(`getSiteSettings("", ${jsLiteral(secure)})`))?.notifications?.value,
     };
-    await cef(`resetSiteSettings("", "${secure}")`);
+    await cef(`resetSiteSettings("", ${jsLiteral(secure)})`);
     const wrong = [];
     if (after.one !== " | null" || after.two !== " | null") wrong.push("the site's own cookies or storage");
     if (after.embeddedOnSite?.cookie !== "" || after.embeddedOnSite?.ls !== null) wrong.push("a third party's data stored under the site");
@@ -5787,11 +5795,11 @@ try {
 
   await check("passwords-more", async () => {
     const origin = "https://more.test";
-    await cef(`savePassword("", "${origin}", "olduser", "pw1")`);
-    const updated = await cef(`updatePassword("", "${origin}", "olduser", "newuser", "pw2")`);
+    await cef(`savePassword("", ${jsLiteral(origin)}, "olduser", "pw1")`);
+    const updated = await cef(`updatePassword("", ${jsLiteral(origin)}, "olduser", "newuser", "pw2")`);
     if (updated?.error) throw new Error(`update: ${updated.error}`);
     const revealed = await until("the edited login", async () => {
-      const r = await cef(`getPassword("", "${origin}", "newuser")`);
+      const r = await cef(`getPassword("", ${jsLiteral(origin)}, "newuser")`);
       return r?.password === "pw2" ? r : null;
     });
     const unlocked = await cef(`unlockPasswords("")`);
@@ -5801,7 +5809,7 @@ try {
     writeFileSync(join(data, "file-chooser.txt"), file + "\n");
     const exported = await cef(`exportPasswords("")`);
     const written = await until("the export file", async () => existsSync(file) && readFileSync(file, "utf8").includes("newuser"), 10000);
-    await cef(`deletePassword("", "${origin}", "newuser")`);
+    await cef(`deletePassword("", ${jsLiteral(origin)}, "newuser")`);
     return { updated: revealed.password, unlocked, never: never?.origins?.length ?? never, allowed, exported: exported?.status ?? exported, written };
   });
 
@@ -5812,9 +5820,9 @@ try {
       const r = await cef(`listCards("")`);
       return r?.cards?.find((c) => c.id === saved.id) ?? null;
     });
-    const number = await cef(`revealCardNumber("", "${saved.id}")`);
+    const number = await cef(`revealCardNumber("", ${jsLiteral(saved.id)})`);
     if (number?.number !== "4111111111111111") throw new Error(`reveal: ${JSON.stringify(number)}`);
-    await cef(`deleteAutofillEntry("", "${saved.id}")`);
+    await cef(`deleteAutofillEntry("", ${jsLiteral(saved.id)})`);
     await until("the card gone", async () => !(await cef(`listCards("")`))?.cards?.some((c) => c.id === saved.id));
     await cef(`setAutofillSettings("", null, false)`);
     const off = await cef(`getAutofillSettings("")`);
@@ -5825,7 +5833,7 @@ try {
 
   await check("autofill-save-prompts", async () => {
     const prompts = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillPrompt");
-    const appPrompt = () => evalApp(`return ac.pageState.getState().pages[${JSON.stringify(first.id)}]?.autofillPrompt ?? null`);
+    const appPrompt = () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(first.id)}]?.autofillPrompt ?? null`);
     const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
     let lastOffer = 0;
     let after = 0;
@@ -5840,15 +5848,15 @@ try {
       lastOffer = prompt.id;
       return prompt;
     }, 10000);
-    const answer = (id, action) => evalApp(`return ac.webviews.get(${JSON.stringify(first.id)}).resolveAutofillPrompt(${id}, ${JSON.stringify(action)})`);
-    const addresses = async (profile = "") => (await cef(`listAddresses(${JSON.stringify(profile)})`))?.addresses ?? [];
-    const cards = async (profile = "") => (await cef(`listCards(${JSON.stringify(profile)})`))?.cards ?? [];
+    const answer = (id, action) => evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolveAutofillPrompt(${jsLiteral(id)}, ${jsLiteral(action)})`);
+    const addresses = async (profile = "") => (await cef(`listAddresses(${jsLiteral(profile)})`))?.addresses ?? [];
+    const cards = async (profile = "") => (await cef(`listCards(${jsLiteral(profile)})`))?.cards ?? [];
     const sendForm = async (path, title, values) => {
-      await evalApp(`ac.store.getState().navigate(${JSON.stringify(first.id)}, ${JSON.stringify(secureBase + path)}, { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(secureBase + path)}, { userInitiated: true }); return true`);
       await until(title, async () => (await state()).tabs.find((x) => x.id === first.id && x.title === title && x.url?.endsWith(path) && !x.loading), 15000);
       const t = await pageFor(first.id, path);
       for (const [id, text] of values) {
-        await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${JSON.stringify(id)}).focus()` });
+        await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(id)}).focus()` });
         await cdp(t, "Input.insertText", { text });
       }
       after = (await prompts()).at(-1)?.t ?? 0;
@@ -5863,7 +5871,7 @@ try {
     let profileB = null;
     let other = null;
     try {
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
 
       await sendForm("/address", "Address", address);
@@ -5882,7 +5890,7 @@ try {
       const beforeSwitch = await closeCount();
       other = await openTab(`${base}/b`, "Page B");
       await until("the offer closed by the tab switch", async () => (await closeCount()) > beforeSwitch, 8000);
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("A shown again", async () => (await state()).active === first.id);
       await sleep(1500);
       if (await appPrompt()) throw new Error("the offer came back after the tab switch");
@@ -5894,10 +5902,10 @@ try {
       const s = await state();
       const beforeProfile = await closeCount();
       profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Prompts" })`);
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(profileB)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(profileB)}); return true`);
       await until("profile B shown", async () => (await state()).profileId === profileB);
       await sleep(1000);
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(s.profileId)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
       await until("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
@@ -5936,10 +5944,10 @@ try {
         staleAnswerKeptCompetingCard: true,
       };
     } finally {
-      for (const a of await addresses().catch(() => [])) await cef(`deleteAutofillEntry("", ${JSON.stringify(a.id)})`).catch(() => null);
-      for (const c of await cards().catch(() => [])) await cef(`deleteAutofillEntry("", ${JSON.stringify(c.id)})`).catch(() => null);
+      for (const a of await addresses().catch(() => [])) await cef(`deleteAutofillEntry("", ${jsLiteral(a.id)})`).catch(() => null);
+      for (const c of await cards().catch(() => [])) await cef(`deleteAutofillEntry("", ${jsLiteral(c.id)})`).catch(() => null);
       if (other) await closeTab(other.id).catch(() => null);
-      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${JSON.stringify(profileB)}); return true`).catch(() => null);
+      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${jsLiteral(profileB)}); return true`).catch(() => null);
       await backToA();
     }
   });
@@ -5958,27 +5966,27 @@ try {
     await cef(`setContentBlockerEnabled(true)`);
     await until("the blocker on", async () => ((await cef(`getContentBlocker()`)).enabled === true ? true : null), 15000);
     const list = before.lists.find((l) => !l.enabled) ?? before.lists[0];
-    await cef(`setFilterListEnabled(${JSON.stringify(list.id)}, ${!list.enabled})`);
+    await cef(`setFilterListEnabled(${jsLiteral(list.id)}, ${jsLiteral(!list.enabled)})`);
     const toggled = await until("the list toggled", async () =>
       (await cef(`getContentBlocker()`)).lists.find((l) => l.id === list.id)?.enabled === !list.enabled ? true : null, 20000);
-    await cef(`setFilterListEnabled(${JSON.stringify(list.id)}, ${list.enabled})`);
+    await cef(`setFilterListEnabled(${jsLiteral(list.id)}, ${jsLiteral(list.enabled)})`);
     await cef(`removeExternalAppAllowance("", "https://none.test", "solaracore-no-such-app")`);
-    const siteData = await evalApp(`return ac.webviews.get("${first.id}")?.clearSiteData() ?? null`);
+    const siteData = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)})?.clearSiteData() ?? null`);
     if (!siteData || siteData.error) throw new Error(`clearSiteData: ${JSON.stringify(siteData)}`);
     return { reset: reset.value, blockerOff: off, list: list.id, toggled, siteData };
   });
 
   await check("download-controls", async () => {
-    await evalApp(`ac.actions.openUrls(["${base}/slow.bin"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/slow.bin`)}], ${jsLiteral(mainWindow)}); return true`);
     const find = () => evalApp(`return ac.store.getState().downloads.map((d) => ({ id: d.id, state: d.state, paused: d.paused, filename: d.filename, received: d.received }))`)
       .then((l) => l.find((x) => x.filename?.includes("solaracore-slow")) ?? null);
     try {
       const d = await until("the slow download running", async () => { const x = await find(); return x?.state === "downloading" && !x.paused && x.received > 0 ? x : null; }, 15000);
-      await cef(`pauseDownload("${d.id}")`);
+      await cef(`pauseDownload(${jsLiteral(d.id)})`);
       await until("paused", async () => ((await find())?.paused ? true : null), 8000);
-      await cef(`resumeDownload("${d.id}")`);
+      await cef(`resumeDownload(${jsLiteral(d.id)})`);
       await until("running again", async () => { const x = await find(); return x?.state === "downloading" && !x.paused ? true : null; }, 8000);
-      await cef(`cancelDownload("${d.id}")`);
+      await cef(`cancelDownload(${jsLiteral(d.id)})`);
       const last = await until("cancelled", async () => { const x = await find(); return x?.state === "cancelled" ? x : null; }, 8000);
       return { id: d.id, state: last.state };
     } finally {
@@ -5997,7 +6005,7 @@ try {
   });
 
   await check("download-navigation", async () => {
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/file.bin?nav", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/file.bin?nav`)}, { userInitiated: true }); return true`);
     const e = await until("onDownloadNavigation", async () => (await eventsOf(first.id)).find((x) => x.name === "downloadNavigation"), 15000);
     return e.payload;
   });
@@ -6044,19 +6052,19 @@ try {
   // MARK: Page events
 
   await check("page-events", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-    await until("A's WebView", async () => evalApp(`return !!ac.webviews.get("${first.id}")`), 8000);
-    await evalApp(`return ac.webviews.get("${first.id}").zoomStep(1)`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await until("A's WebView", async () => evalApp(`return !!ac.webviews.get(${jsLiteral(first.id)})`), 8000);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).zoomStep(1)`);
     const zoom = await until("onZoom", async () => (await eventsOf(first.id)).filter((x) => x.name === "zoom").pop(), 8000);
-    await evalApp(`return ac.webviews.get("${first.id}").zoomStep(0)`);
-    const security = await evalApp(`return ac.webviews.get("${first.id}").getSecurityInfo()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).zoomStep(0)`);
+    const security = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).getSecurityInfo()`);
     const s = await state();
-    await evalApp(`return ac.webviews.get("${first.id}").focus()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
     await sleep(300);
-    const sent = await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+    const sent = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
     const escape = await until("onCommand escape", async () => (await eventsOf(first.id)).find((x) => x.name === "command" && x.payload?.command === "escape"), 5000)
       .catch(async (e) => {
-        const profile = await evalApp(`const s = ac.store.getState(); return s.windows["${s.windowId}"]?.profileId ?? null`);
+        const profile = await evalApp(`const s = ac.store.getState(); return s.windows[${jsLiteral(s.windowId)}]?.profileId ?? null`);
         const pt = await pageFor(first.id, `${base}/a`);
         const vis = (await cdp(pt, "Runtime.evaluate", { expression: "document.visibilityState + '/' + document.hasFocus()", returnByValue: true })).result.value;
         const tx = await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`);
@@ -6075,7 +6083,7 @@ try {
       const ot = await until("the background page", () => pageTarget(`${base}/d?page-events`), 10000);
       await cdp(ot, "Runtime.evaluate", { expression: "window.focus()", userGesture: true });
       activate = await until("onActivateRequest", async () => (await eventsOf(other.id)).find((x) => x.name === "activateRequest"), 3000).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     } finally {
       await closeTab(other.id).catch(() => null);
     }
@@ -6084,20 +6092,20 @@ try {
   });
 
   await check("page-background", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     const pixel = async (t) => {
       const shot = await cdp(t, "Page.captureScreenshot", { format: "png", clip: { x: 600, y: 400, width: 1, height: 1, scale: 1 } });
       return firstPixel(shot.data);
     };
     const visit = async (path, title) => {
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}${path}", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}${path}`)}, { userInitiated: true }); return true`);
       await until(`the ${title} page`, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && !t.loading), 10000);
       await sleep(500);
       return pixel(await pageFor(first.id, `${base}${path}`));
     };
     const plain = await pixel(await pageFor(first.id, `${base}/a`));
-    await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
     await sleep(1000);
     await until("A reloaded", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading), 10000);
     await sleep(500);
@@ -6123,14 +6131,14 @@ try {
 
   await check("appearance-reaches-pages", async () => {
     const shell = "globalThis.expo.modules.SolaraShell";
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     const prefersDark = async () => (await cdp(await pageFor(first.id, `${base}/a`), "Runtime.evaluate", { expression: "matchMedia('(prefers-color-scheme: dark)').matches", returnByValue: true })).result?.value;
     const seen = [];
     try {
       for (const mode of ["light", "dark", "light"]) {
         const wantDark = mode === "dark";
-        await evalApp(`return ${shell}.setAppearance("${mode}")`);
+        await evalApp(`return ${shell}.setAppearance(${jsLiteral(mode)})`);
         await until(`the app in ${mode}`, async () => (await evalApp(`return ${shell}.isDarkAppearance()`)) === wantDark, 5000);
         const followed = await until(`the page's prefers-color-scheme to follow ${mode}`, async () => (await prefersDark()) === wantDark, 5000).then(() => true, () => false);
         seen.push({ mode, pagePrefersDark: await prefersDark() });
@@ -6145,13 +6153,13 @@ try {
   await check("external-app-answer", async () => {
     const running = () => { try { return execFileSync("pgrep", ["-x", "Shortcuts"]).toString().trim().length > 0; } catch { return false; } };
     const wasRunning = running();
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     const ask = async (n) => {
       const t = await pageFor(first.id, `${base}/a`);
       for (const type of ["mousePressed", "mouseReleased"])
         await cdp(t, "Input.dispatchMouseEvent", { type, x: 600, y: 400, button: "left", clickCount: 1 });
-      await cdp(t, "Runtime.evaluate", { expression: `location.href = 'shortcuts://solaracore-acceptance-${n}'`, userGesture: true });
+      await cdp(t, "Runtime.evaluate", { expression: `location.href = ${jsLiteral(`shortcuts://solaracore-acceptance-${n}`)}`, userGesture: true });
       return until(`prompt ${n}`, async () => promptState(first.id, "externalApp"), 10000);
     };
     const decline = async (request) => {
@@ -6168,12 +6176,12 @@ try {
     if (again.id === firstAsk.id) throw new Error("the second link reused the first request");
     await decline(again);
     const stale = await ask("stale");
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/b", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/b`)}, { userInitiated: true }); return true`);
     await until("the unrelated same-origin document", async () =>
       (await state()).tabs.find((x) => x.id === first.id && x.url === `${base}/b` && !x.loading));
     await until("the stale external-app prompt cleared", async () => !(await promptState(first.id, "externalApp")), 5000);
     assert.equal(await promptAnswer(first.id, "externalApp", stale.id, "open", "remember"), false);
-    await cef(`devResolveExternalApp(${JSON.stringify(stale.id)}, true, true)`);
+    await cef(`devResolveExternalApp(${jsLiteral(stale.id)}, true, true)`);
     assert.equal((await cef("devExternalLaunches()")).some((row) => row.url?.includes("solaracore-acceptance-stale")), false);
     assert.equal((await cef('getExternalAppAllowances("")')).some((row) => row.scheme === "shortcuts"), false);
     await backToA();
@@ -6185,7 +6193,7 @@ try {
       const list = await cef(`getExternalAppAllowances("")`);
       return list.find((a) => a.scheme === "shortcuts") ?? null;
     }, 8000);
-    await cef(`removeExternalAppAllowance("", ${JSON.stringify(remembered.origin)}, "shortcuts")`);
+    await cef(`removeExternalAppAllowance("", ${jsLiteral(remembered.origin)}, "shortcuts")`);
     const after = await cef(`getExternalAppAllowances("")`);
     if (after.some((a) => a.scheme === "shortcuts")) throw new Error(`the allowance stayed: ${JSON.stringify(after)}`);
     if (!wasRunning && running()) throw new Error("Shortcuts was launched");
@@ -6195,8 +6203,8 @@ try {
   });
 
   await check("notifications", async () => {
-    await cef(`setSiteSetting("", "${base}", "notifications", "allow")`);
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const t = await pageFor(first.id, `${base}/a`);
     const snapshot = () => cef("notificationDebugSnapshot()");
     const routeFor = async (title) => until(`native document route ${title}`, async () => {
@@ -6212,7 +6220,7 @@ try {
       userGesture: true,
     });
     const route = await routeFor("Acceptance");
-    const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${JSON.stringify(route.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
+    const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(route.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
     assert.equal(response.accepted, true);
     const clicked = await until("the native document listener click", async () => (await cdp(t, "Runtime.evaluate", { expression: "window.__clicked", returnByValue: true })).result.value === true, 8000);
     await cdp(t, "Runtime.evaluate", { expression: "window.__documentNotification.close(); window.__closed = 0; window.__n2 = new Notification('Second'); window.__n2.onclose = () => window.__closed++; true", userGesture: true });
@@ -6231,9 +6239,9 @@ try {
       assert.equal(await shownCount(), before, `no native post ${what}`);
       return pagePermission;
     };
-    await cef(`setSiteSetting("", "${base}", "notifications", "block")`);
+    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "block")`);
     const permission = await nothingShown("window.__n3 = new Notification('Blocked'); true", "after the site was blocked");
-    await cef(`setSiteSetting("", "${base}", "notifications", "default")`);
+    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
     const askPermission = await nothingShown("window.__n4 = new Notification('Unasked'); true", "while the site's setting is Ask");
     await cdp(t, "Runtime.evaluate", { expression: "window.__asked = 'pending'; Notification.requestPermission().then((r) => (window.__asked = r)); true", userGesture: true });
     const request = await until("the notification prompt", async () => promptState(first.id, "permission"), 10000);
@@ -6243,14 +6251,14 @@ try {
       return v !== "pending" ? v : null;
     }, 10000);
     const deniedPermission = await nothingShown("window.__n5 = new Notification('Denied'); true", "after the prompt was denied");
-    await cef(`setSiteSetting("", "${base}", "notifications", "default")`);
+    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
     return { clicked, closed, nativeConstructor: true, blockedPagePermission: permission, askPagePermission: askPermission, deniedAnswer: asked, deniedPagePermission: deniedPermission };
   });
 
   await check("now-playing", async () => {
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/media", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/media`)}, { userInitiated: true }); return true`);
     await until("the media page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Media" && !t.loading), 10000);
-    await evalApp(`return ac.webviews.get("${first.id}").setMuted(true)`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(true)`);
     const t = await pageTarget(`${base}/media`);
     await cdp(t, "Runtime.evaluate", {
       expression: "navigator.mediaSession.metadata = new MediaMetadata({ title: 'NN Tone', artist: 'Acceptance' }); window.__play = 'pending'; document.getElementById('tone').play().then(() => (window.__play = 'ok'), (e) => (window.__play = e.name)); true",
@@ -6261,7 +6269,7 @@ try {
       (await eventsOf(first.id)).findLast((x) => x.name === "nowPlaying" && x.payload?.state?.title === "NN Tone" && x.payload?.state?.playbackState === "playing"), 10000);
     await until("Swift owns the playing session", async () =>
       (await nativeMedia("media.nowPlaying")).find((row) => row.tabId === first.id && row.title === "NN Tone" && row.playbackState === "playing"), 5000);
-    await evalApp(`return ac.webviews.get("${first.id}").mediaCommand("pause")`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).mediaCommand("pause")`);
     await until("paused by the app", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').paused", returnByValue: true });
       return r.result.value === true ? true : null;
@@ -6270,20 +6278,20 @@ try {
     if (!media) throw new Error("no onMedia while playing");
     return { title: playing.payload.state.title, artist: playing.payload.state.artist, mediaEvents: media };
     } finally {
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
       await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
-      await evalApp(`return ac.webviews.get("${first.id}").setMuted(false)`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`).catch(() => null);
     }
   });
 
   // MARK: Media, Picture in Picture, page focus
 
   await check("media-state", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/media", { userInitiated: true }); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/media`)}, { userInitiated: true }); return true`);
     await until("the media page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Media" && !t.loading), 10000);
     try {
-      await evalApp(`return ac.webviews.get("${first.id}").setMuted(true)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(true)`);
       const mutedEvent = await until("onMedia muted", async () => lastEvent(first.id, "media", (p) => p.muted === true), 5000);
       const t = await pageFor(first.id, `${base}/media`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').play(); true", userGesture: true });
@@ -6300,7 +6308,7 @@ try {
       }, 8000);
       const stoppedAfterMs = Date.now() - pausedAt;
       await until("live.playingAudio off", async () => (await live(first.id))?.playingAudio === false, 5000);
-      await evalApp(`return ac.webviews.get("${first.id}").setMuted(false)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`);
       const unmuted = await until("onMedia unmuted", async () => {
         const e = await lastEvent(first.id, "media");
         return e && e.payload.muted === false ? e : null;
@@ -6308,14 +6316,14 @@ try {
       return { muted: mutedEvent.payload, playing: on.payload, stopped: off.payload, stoppedAfterMs, unmuted: unmuted.payload };
     } finally {
       await backToA();
-      await evalApp(`return ac.webviews.get("${first.id}").setMuted(false)`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`).catch(() => null);
     }
   });
 
   await check("picture-in-picture", async () => {
     const tab = await openTab(`${base}/video`, "Video");
     try {
-      await evalApp(`return ac.webviews.get("${tab.id}").setMuted(true)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
       const t = await startVideo(tab.id, false);
       const click = await pipByHand(tab.id);
       const on = await until("onPictureInPicture video", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 5000);
@@ -6329,7 +6337,7 @@ try {
       const videoShown = (await pipWindows())?.find((w) => w.window === video.window) ?? video;
       if (videoShown.alpha !== 0 || !videoShown.ignoresMouseEvents) throw new Error(`a hidden run's PiP window shows: ${JSON.stringify(videoShown)}`);
       const menu = await cef(`devPictureInPictureAction("menu")`);
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
       const off = await until("onPictureInPicture video off", async () => {
         const e = await lastEvent(tab.id, "pictureInPicture");
         return e && e.payload.kind === "video" && !e.payload.active ? e : null;
@@ -6345,7 +6353,7 @@ try {
       await sleep(800);
       const docShown = (await pipWindows())?.find((w) => w.window === docWindow.window) ?? docWindow;
       if (docShown.alpha !== 0 || !docShown.ignoresMouseEvents) throw new Error(`a hidden run's document PiP window shows: ${JSON.stringify(docShown)}`);
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
       const docOff = await until("onPictureInPicture document off", async () => {
         const e = await lastEvent(tab.id, "pictureInPicture");
         return e && e.payload.kind === "document" && !e.payload.active ? e : null;
@@ -6380,7 +6388,7 @@ try {
       const pageFocusActivated = backToTab(quiet).length > 0;
       const focusShowedTab = (await state()).active === tab.id;
       if (!(await pipWindows())?.some((w) => w.document && w.visible)) {
-        await evalApp(`ac.actions.switchToTab(${JSON.stringify(tab.id)}); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
         await until("the call's tab shown again", async () => ((await state()).active === tab.id ? true : null), 5000);
         const again = await cdp(t, "Runtime.evaluate", {
           expression: "documentPictureInPicture.requestWindow({ width: 320, height: 180 }).then(() => 'ok', (e) => e.name)",
@@ -6388,7 +6396,7 @@ try {
         });
         if (again.result?.value !== "ok") throw new Error(`documentPictureInPicture.requestWindow again: ${JSON.stringify(again.result)}`);
         await until("the document PiP window again", async () => (await pipWindows())?.find((w) => w.document && w.visible) ?? null, 5000);
-        await evalApp(`ac.actions.switchToTab(${JSON.stringify(other.id)}); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return true`);
         await until("the other tab shown", async () => ((await state()).active === other.id ? true : null), 5000);
         await sleep(500);
       }
@@ -6403,7 +6411,7 @@ try {
       if (!line || !shown || !closed || pageFocusActivated) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
       if (other) await closeTab(other.id).catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }
@@ -6411,13 +6419,13 @@ try {
 
   await check("webkit-picture-in-picture", async () => {
     const tab = await openTab(`${base}/video?webkit-pip`, "Video");
-    const id = JSON.stringify(tab.id);
-    const page = async (code) => (await evalApp(`return ac.webviews.get(${id})?.evaluate(${JSON.stringify(code)}) ?? null`)) ?? null;
+    const id = jsLiteral(tab.id);
+    const page = async (code) => (await evalApp(`return ac.webviews.get(${id})?.evaluate(${jsLiteral(code)}) ?? null`)) ?? null;
     const video = () => page(`const v = document.getElementById("v"); post("result", JSON.stringify(v ? { mode: v.webkitPresentationMode ?? null, supports: !!(v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode("picture-in-picture")), api: document.pictureInPictureEnabled === true, playing: !v.paused, width: v.videoWidth } : null))`);
     const modeIs = (mode, what, ms = 8000) => until(what, async () => { const v = await video(); return v?.mode === mode ? v : null; }, ms).catch(() => null);
     const activations = () => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8") : "").split("\n");
     const backToTab = (from) => activations().slice(from).filter((l) => l.includes("Back to Tab (WebKit Picture in Picture)"));
-    const show = (which) => evalApp(`ac.actions.switchToTab(${JSON.stringify(which)}); return true`);
+    const show = (which) => evalApp(`ac.actions.switchToTab(${jsLiteral(which)}); return true`);
     const enter = async () => {
       await evalApp(`return ac.webviews.get(${id}).requestPictureInPicture({ clickAt: 0, control: 0 })`);
       const v = await modeIs("picture-in-picture", "picture-in-picture mode");
@@ -6492,24 +6500,24 @@ try {
       out.returnShown = (await until("the video's tab shown", async () => ((await state()).active === tab.id ? true : null), 5000).catch(() => false)) === true;
       out.returnClosed = await exited("PiP closed once the tab is back");
 
-      const other = await evalApp(`return ac.store.getState().createWindow({ url: "${base}/a?webkit-pip-move", background: true })`);
+      const other = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?webkit-pip-move`)}, background: true })`);
       try {
-        const otherTab = await until("the other window's tab", async () => evalApp(`return ac.store.getState().windows[${JSON.stringify(other)}]?.tabIds[0] ?? null`), 10000);
-        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${JSON.stringify(other)}); return true`);
+        const otherTab = await until("the other window's tab", async () => evalApp(`return ac.store.getState().windows[${jsLiteral(other)}]?.tabIds[0] ?? null`), 10000);
+        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${jsLiteral(other)}); return true`);
         await until("the video in the other window", async () => ((await evalApp(`return ac.store.getState().tabs[${id}]?.windowId`)) === other ? true : null), 5000);
         await fresh();
         out.movedEntry = (await enter())?.mode ?? null;
-        await evalApp(`ac.store.getState().activate(${JSON.stringify(otherTab)}); return true`);
+        await evalApp(`ac.store.getState().activate(${jsLiteral(otherTab)}); return true`);
         await sleep(800);
         out.movedAway = (await video())?.mode ?? null;
-        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${JSON.stringify(mainWindow)}); return true`);
+        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${jsLiteral(mainWindow)}); return true`);
         out.movedBack = (await until("the video back in the first window", async () => {
-          const s = await evalApp(`const s = ac.store.getState(); return { windowId: s.tabs[${id}]?.windowId, active: Object.values(s.windows[${JSON.stringify(mainWindow)}]?.activeTabIds ?? {}).includes(${id}) }`);
+          const s = await evalApp(`const s = ac.store.getState(); return { windowId: s.tabs[${id}]?.windowId, active: Object.values(s.windows[${jsLiteral(mainWindow)}]?.activeTabIds ?? {}).includes(${id}) }`);
           return s.windowId === mainWindow && s.active ? true : null;
         }, 5000).catch(() => false)) === true;
         out.movedClosed = await exited("PiP closed once the tab is moved into a seen window");
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(other)}); return true`).catch(() => null);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`).catch(() => null);
       }
       if (locked) report.say("webkit-picture-in-picture: the screen is locked, so WebKit never finishes a PiP exit (PIP.framework restores, WebKit's did-exit never comes); each exit is checked as begun and the page is reloaded before the next entry");
 
@@ -6536,9 +6544,9 @@ try {
         await until("live.playingAudio", async () => (await live(tab.id))?.playingAudio === true, 8000);
         await until("onNowPlaying with video", async () => lastEvent(tab.id, "nowPlaying", (p) => p.state?.hasVideo && p.state?.playbackState === "playing"), 5000);
         await sleep(300);
-        await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
         const out = await until(`auto PiP (${kind})`, async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === kind && p.active), 8000);
-        await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
         const back = await until(`auto PiP ended (${kind})`, async () => {
           const e = await lastEvent(tab.id, "pictureInPicture");
           return e && e.payload.kind === kind && !e.payload.active ? e : null;
@@ -6548,7 +6556,7 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     return results;
   });
 
@@ -6561,17 +6569,17 @@ try {
       const holderPage = await startVideo(holder.id, true);
       await until("the holder playing audio", async () => (await live(holder.id))?.playingAudio === true, 8000);
       await sleep(300);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("the holder's auto PiP", async () => lastEvent(holder.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 8000);
       other = await evalApp(`return ac.store.getState().createProfile({ name: "Takeover" })`);
-      await evalApp(`ac.actions.switchProfile("${mainWindow}", "${other}"); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(other)}); return true`);
       await until("the second profile shown", async () => (await state()).profileId === other);
       rest = await openTab(`${base}/b?takeover-rest`, "Page B");
       taker = await openTab(`${secureBase}/video?auto&file&taker`, "Video");
       const takerPage = await startVideo(taker.id, true);
       await until("the taker playing audio", async () => (await live(taker.id))?.playingAudio === true, 8000);
       await sleep(300);
-      await evalApp(`ac.actions.switchToTab("${rest.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(rest.id)}); return true`);
       const took = await until("the taker's auto PiP", async () => lastEvent(taker.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 8000);
       const left = await until("the holder's PiP closed", async () => lastEvent(holder.id, "pictureInPicture", (p) => p.kind === "video" && !p.active), 5000);
       await sleep(500);
@@ -6579,13 +6587,13 @@ try {
       if (out.holderPaused !== true || out.takerPaused !== false) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      if (taker) await evalApp(`return ac.webviews.get("${taker.id}").exitPictureInPicture()`).catch(() => null);
-      await evalApp(`return ac.webviews.get("${holder.id}").exitPictureInPicture()`).catch(() => null);
+      if (taker) await evalApp(`return ac.webviews.get(${jsLiteral(taker.id)}).exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(holder.id)}).exitPictureInPicture()`).catch(() => null);
       for (const tab of [taker, rest]) if (tab) await closeTab(tab.id).catch(() => null);
-      if (other) await evalApp(`ac.actions.switchProfile("${mainWindow}", "${home}"); return true`).catch(() => null);
+      if (other) await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(home)}); return true`).catch(() => null);
       await until("the first profile back", async () => (await state()).profileId === home).catch(() => null);
       await closeTab(holder.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -6600,21 +6608,21 @@ try {
       two = await openTab(`${secureBase}/video?file&api-two`, "Video");
       const twoPage = await startVideo(two.id, true);
       await until("the second video playing audio", async () => (await live(two.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("Page A shown", async () => (await state()).active === first.id);
       await sleep(300);
       const out = { before: await holder() };
       for (const tab of [one, two]) {
-        if (await lastEvent(tab.id, "pictureInPicture", (p) => p.active)) await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`);
+        if (await lastEvent(tab.id, "pictureInPicture", (p) => p.active)) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
       }
       await until("no PiP open", async () => ((await holder()) === "" ? true : null), 5000);
       for (const t of [onePage, twoPage])
         await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').play().then(() => true, () => false)", awaitPromise: true, userGesture: true, returnByValue: true });
-      out.enteredOne = await cef(`devPictureInPictureEnter(${JSON.stringify(one.id)})`);
+      out.enteredOne = await cef(`devPictureInPictureEnter(${jsLiteral(one.id)})`);
       out.holderOne = await until("the first tab holding the PiP", async () => ((await holder()) === one.id ? one.id : null), 5000).catch(() => holder());
       out.stayedOnA = (await state()).active === first.id;
       out.onePlaying = (await paused(onePage)) === false;
-      out.enteredTwo = await cef(`devPictureInPictureEnter(${JSON.stringify(two.id)})`);
+      out.enteredTwo = await cef(`devPictureInPictureEnter(${jsLiteral(two.id)})`);
       out.holderTwo = await until("the second tab holding the PiP", async () => ((await holder()) === two.id ? two.id : null), 5000).catch(() => holder());
       await sleep(500);
       out.onePausedAfterTakeover = (await paused(onePage)) === true;
@@ -6626,9 +6634,9 @@ try {
           !out.onePausedAfterTakeover || !out.twoPlaying || out.holderAfterMinimize !== "" || !out.twoPlayingAfterMinimize) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      for (const tab of [one, two]) if (tab) await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`).catch(() => null);
+      for (const tab of [one, two]) if (tab) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
       for (const tab of [one, two]) if (tab) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -6636,7 +6644,7 @@ try {
     const docPip = (id, active) => lastEvent(id, "pictureInPicture", (p) => p.kind === "document" && p.active === active);
     const holder = () => cef(`devPictureInPictureHolder()`);
     const toA = async () => {
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("Page A shown", async () => (await state()).active === first.id);
     };
     const opened = [];
@@ -6660,7 +6668,7 @@ try {
       await toA();
       out.leave = await until("the call's document PiP", async () => docPip(both.tab.id, true), 8000).then(() => true, () => false);
       out.inPip = await both.call();
-      await evalApp(`ac.actions.switchToTab("${both.tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
       out.back = await until("the call's PiP closed", async () => docPip(both.tab.id, false), 8000).then(() => true, () => false);
       await sleep(500);
       out.home = await both.call();
@@ -6669,16 +6677,16 @@ try {
       opened.push(video);
       const videoPage = await startVideo(video.id, true);
       await until("the video playing audio", async () => (await live(video.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab("${both.tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
       await until("the call shown", async () => (await state()).active === both.tab.id);
-      out.videoEntered = await cef(`devPictureInPictureEnter(${JSON.stringify(video.id)})`);
+      out.videoEntered = await cef(`devPictureInPictureEnter(${jsLiteral(video.id)})`);
       await sleep(500);
       await toA();
       out.callTookOver = await until("the call taking the PiP over", async () => ((await holder()) === both.tab.id ? true : null), 8000).then(() => true, () => false);
       out.videoPausedByTakeover = (await cdp(videoPage, "Runtime.evaluate", { expression: "document.getElementById('v').paused", returnByValue: true })).result.value === true;
 
       await cdp(videoPage, "Runtime.evaluate", { expression: "document.getElementById('v').play().then(() => true, () => false)", awaitPromise: true, userGesture: true, returnByValue: true });
-      await evalApp(`ac.actions.switchToTab("${video.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(video.id)}); return true`);
       await until("the video shown", async () => (await state()).active === video.id);
       await sleep(500);
       await toA();
@@ -6686,17 +6694,17 @@ try {
       out.callKeptPip = (await holder()) === both.tab.id;
       out.callStillLive = (await both.call()).tracks;
 
-      await evalApp(`return ac.webviews.get("${both.tab.id}").exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(both.tab.id)}).exitPictureInPicture()`).catch(() => null);
       await until("no PiP", async () => ((await holder()) === "" ? true : null), 5000).catch(() => null);
       const mic = await join("mic", { audio: true });
       await sleep(500);
       await toA();
       out.micOnly = await until("the mic-only call's PiP", async () => docPip(mic.tab.id, true), 8000).then(() => true, () => false);
-      await evalApp(`return ac.webviews.get("${mic.tab.id}").exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(mic.tab.id)}).exitPictureInPicture()`).catch(() => null);
 
       await cef(`setAutoPictureInPicture(false)`);
       try {
-        await evalApp(`ac.actions.switchToTab("${both.tab.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
         await until("the call shown", async () => (await state()).active === both.tab.id);
         const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
         await toA();
@@ -6708,20 +6716,20 @@ try {
 
       const home = (await state()).profileId;
       const other = await evalApp(`return ac.store.getState().createProfile({ name: "Call elsewhere" })`);
-      await evalApp(`ac.actions.switchToTab("${both.tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
       await until("the call shown", async () => (await state()).active === both.tab.id);
       await sleep(500);
       const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
-      await evalApp(`ac.actions.switchProfile("${mainWindow}", "${other}"); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(other)}); return true`);
       await until("the other profile shown", async () => (await state()).profileId === other);
       await sleep(3000);
       out.profileSwitchOpened = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length > before;
-      await evalApp(`ac.actions.switchProfile("${mainWindow}", "${home}"); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(home)}); return true`);
       await until("the first profile back", async () => (await state()).profileId === home).catch(() => null);
 
-      const privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${JSON.stringify(`${secureBase}/call?private`)} })`);
+      const privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${secureBase}/call?private`)} })`);
       try {
-        const privateTabs = () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(privateWindow)}]; return (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, loading: s.live[id]?.isLoading }))`);
+        const privateTabs = () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, loading: s.live[id]?.isLoading }))`);
         const callTab = await until("the private call loaded", async () => (await privateTabs()).find((x) => x.url?.includes("/call?private") && x.title === "Call" && !x.loading), 15000);
         const page = await pageFor(callTab.id, "/call?private");
         const js = async (e) => (await cdp(page, "Runtime.evaluate", { expression: e, awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
@@ -6731,16 +6739,16 @@ try {
           if (request) await promptAnswer(callTab.id, "permission", request.id, "accept");
           return JSON.parse(await js("callState()")).joined ? true : null;
         }, 10000);
-        const elsewhere = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(privateWindow)}, { url: ${JSON.stringify(`${secureBase}/b?private-away`)} })`);
+        const elsewhere = await evalApp(`return ac.store.getState().newTab(${jsLiteral(privateWindow)}, { url: ${jsLiteral(`${secureBase}/b?private-away`)} })`);
         await until("the private window's other tab loaded", async () => (await privateTabs()).find((x) => x.id === elsewhere && !x.loading), 15000);
-        await evalApp(`ac.actions.switchToTab("${callTab.id}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(callTab.id)}); return true`);
         await sleep(500);
-        await evalApp(`ac.actions.switchToTab("${elsewhere}"); return true`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(elsewhere)}); return true`);
         out.privateLeave = await until("the private call's document PiP", async () => docPip(callTab.id, true), 8000).then(() => true, () => false);
         out.privateInPip = await js("callState()").then((x) => JSON.parse(x).inPip, () => null);
-        await evalApp(`return ac.webviews.get("${callTab.id}").exitPictureInPicture()`).catch(() => null);
+        await evalApp(`return ac.webviews.get(${jsLiteral(callTab.id)}).exitPictureInPicture()`).catch(() => null);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(privateWindow)}); return true`).catch(() => null);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
       }
 
       const failed = !out.leave || !out.inPip.inPip || !out.inPip.tracks.every((x) => x.endsWith(":live")) || !out.back || !out.home.home ||
@@ -6749,9 +6757,9 @@ try {
       if (failed) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      for (const tab of opened) await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`).catch(() => null);
+      for (const tab of opened) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
       for (const tab of opened) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
@@ -6806,18 +6814,18 @@ try {
       const seen = { flags: { level: pip.level, fullScreenAuxiliary: pip.fullScreenAuxiliary, allSpaces: pip.allSpaces, activationIndependent: pip.activationIndependent }, before: onScreen().includes(pip.window) };
       const filling = () => jxa(`const main = ObjC.deepUnwrap(ObjC.castRefToObject($.CGDisplayBounds($.CGMainDisplayID()))); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
         .filter((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Width >= main.size.width && w.kCGWindowBounds.Height >= main.size.height).length > 0)`);
-      const opened = await evalApp(`return ac.actions.openWindow({ url: "${base}/a?own-fullscreen" })`);
+      const opened = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/a?own-fullscreen`)} })`);
       const id = typeof opened === "string" ? opened : opened?.windowId ?? opened?.id;
       try {
         await until("the second Solara window", async () => ((await evalApp(`return Object.keys(ac.store.getState().windows)`)).includes(id) ? true : null), 10000);
         await sleep(1500);
         jxa(`ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).activateWithOptions(0); JSON.stringify(true)`);
-        await evalApp(`globalThis.expo.modules.SolaraShell.restoreFullScreen(["${id}"], "${id}"); return true`);
+        await evalApp(`globalThis.expo.modules.SolaraShell.restoreFullScreen([${jsLiteral(id)}], ${jsLiteral(id)}); return true`);
         seen.filled = await until("Solara's window in a real full-screen Space", async () => (filling() ? true : null), 20000).catch(() => false);
         await sleep(2500);
         seen.inOwnFullScreen = onScreen().includes(pip.window);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow("${id}"); return true`).catch(() => null);
+        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(id)}); return true`).catch(() => null);
       }
       seen.left = await until("the full-screen window gone", async () => (!filling() ? true : null), 20000).catch(() => false);
       await sleep(2500);
@@ -6832,18 +6840,18 @@ try {
     const tab = await openTab(`${base}/video?fullscreen-space`, "Video");
     const out = {};
     try {
-      await evalApp(`return ac.webviews.get("${tab.id}").setMuted(true)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
       const t = await startVideo(tab.id, false);
       const entered = await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').requestPictureInPicture().then(() => 'ok', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true });
       if (entered.result?.value !== "ok") throw new Error(`requestPictureInPicture: ${JSON.stringify(entered.result)}`);
       const video = await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 10000)
         .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await cef(`devPictureInPicture()`).catch((x) => String(x)))}`); });
       if (visible) out.videoOwn = await throughOwnFullScreen(video);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("Page A shown", async () => (await state()).active === first.id);
       out.video = await throughOtherFullScreen(video);
       if (!out.video) return skip("the fixture app never entered a full-screen Space in this session");
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
       await until("video PiP closed", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && !p.active), 5000);
       await shownAndMounted(tab.id);
       const request = await cdp(t, "Runtime.evaluate", {
@@ -6851,7 +6859,7 @@ try {
         awaitPromise: true, userGesture: true, returnByValue: true,
       });
       if (request.result?.value !== "ok") throw new Error(`documentPictureInPicture.requestWindow: ${JSON.stringify(request.result)}`);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("Page A shown", async () => (await state()).active === first.id);
       const doc = await until("the document PiP window", async () => (await pipWindows())?.find((w) => w.document && w.visible && w.fullScreenAuxiliary !== undefined) ?? null, 5000);
       await sleep(500);
@@ -6861,7 +6869,7 @@ try {
       if ((visible && (!ownOk(out.videoOwn) || !ownOk(out.documentOwn))) || !ok(out.video) || !ok(out.document)) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }
   });
@@ -6872,7 +6880,7 @@ try {
     rmSync(selftest, { force: true });
     rmSync(button, { force: true });
     try {
-      await evalApp(`return ac.webviews.get("${tab.id}").setMuted(true)`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
       const t = await startVideo(tab.id, false);
       const open = async () => {
         await pipByHand(tab.id);
@@ -6886,8 +6894,8 @@ try {
       const activate = await lastEvent(tab.id, "activateRequest", (p) => p.reason === "pictureInPicture");
       if (!activate) throw new Error("Back to Tab sent no onActivateRequest");
       await until("PiP closed by Back to Tab", async () => lastEvent(tab.id, "pictureInPicture", (p) => !p.active), 5000);
-      const n = await cef(`devWindowNumber(${await browserOf(first.id)})`);
-      const appActive = (on) => cef(`devWindow(${n}, "fakeAppActive:${on ? 1 : 0}")`);
+      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`);
+      const appActive = (on) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(`fakeAppActive:${on ? 1 : 0}`)})`);
       const logLines = () => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8").split("\n") : []);
       const clickButton = async (name) => {
         await sleep(500);
@@ -6896,7 +6904,7 @@ try {
         if ((await appActive(false)) !== "0") throw new Error("no app-active seam");
         const from = logLines().length;
         try {
-          if ((await cef(`devPictureInPictureAction("${name}")`)) !== "started") throw new Error("no button self-test");
+          if ((await cef(`devPictureInPictureAction(${jsLiteral(name)})`)) !== "started") throw new Error("no button self-test");
           const clicked = await until(`the ${name} click`, async () => (existsSync(button) ? JSON.parse(readFileSync(button, "utf8")) : null), 10000);
           await sleep(300);
           const raised = logLines().slice(from).filter((l) => /^\S+ \S+ \S+ (makeKey|orderFront)/.test(l) && !l.includes("NativeWidgetMacFramelessNSWindow"));
@@ -6935,7 +6943,7 @@ try {
       };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -6947,13 +6955,13 @@ try {
       const at = async () => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').currentTime", returnByValue: true })).result.value;
       await cdp(t, "Runtime.evaluate", { expression: "new Promise((done) => { const v = document.getElementById('v'); v.pause(); v.addEventListener('seeked', () => done(v.currentTime), { once: true }); v.currentTime = 12; })", awaitPromise: true, returnByValue: true });
       await sleep(500);
-      const entered = await cef(`devPictureInPictureEnter(${JSON.stringify(tab.id)})`);
+      const entered = await cef(`devPictureInPictureEnter(${jsLiteral(tab.id)})`);
       if (entered !== true) throw new Error(`a paused video didn't enter PiP: ${entered}`);
       await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 5000);
       await sleep(500);
       const press = async (name) => {
         rmSync(button, { force: true });
-        if ((await cef(`devPictureInPictureAction("${name}")`)) !== "started") throw new Error("no button self-test");
+        if ((await cef(`devPictureInPictureAction(${jsLiteral(name)})`)) !== "started") throw new Error("no button self-test");
         const clicked = await until(`the ${name} press`, async () => (existsSync(button) ? JSON.parse(readFileSync(button, "utf8")) : null), 10000);
         await sleep(300);
         return { ...clicked, time: await at() };
@@ -6968,28 +6976,28 @@ try {
         throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get("${tab.id}").exitPictureInPicture()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
     }
   });
 
   await check("page-focus", async () => {
     const other = await openTab(`${base}/b?focus`, "Page B", true);
     try {
-      const split = await evalApp(`return ac.store.getState().createSplit(["${first.id}", "${other.id}"])`);
+      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(first.id)}, ${jsLiteral(other.id)}])`);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
-      await until("A active, both shown", async () => (await state()).active === first.id && (await evalApp(`return !!ac.webviews.get("${other.id}")`)), 8000);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await until("A active, both shown", async () => (await state()).active === first.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(other.id)})`)), 8000);
       await sleep(500);
       const before = (await eventsOf(other.id)).filter((x) => x.name === "focus").length;
-      await evalApp(`return ac.webviews.get("${other.id}").focus()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(other.id)}).focus()`);
       await sleep(600);
       const fromApp = (await eventsOf(other.id)).filter((x) => x.name === "focus").length - before;
-      await evalApp(`return ac.webviews.get("${first.id}").focus()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
       await sleep(600);
       if ((await state()).active !== first.id) throw new Error("the app's focus() switched tabs");
-      const took = await cef(`devFocusPage(${await browserOf(other.id)})`);
+      const took = await cef(`devFocusPage(${jsLiteral(await browserOf(other.id))})`);
       const focus = await until("onPageFocus", async () => {
         const all = (await eventsOf(other.id)).filter((x) => x.name === "focus");
         return all.length > before + fromApp ? all.at(-1) : null;
@@ -7001,7 +7009,7 @@ try {
       return { took, focus: focus.name, active: "clicked pane" };
     } finally {
       await closeTab(other.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7009,8 +7017,8 @@ try {
     const tab = await freshTab(`${base}/drag`);
     try {
       const target = await until("the page", () => pageTarget("/drag"));
-      const n = await cef(`devWindowNumber(${await browserOf(tab)})`);
-      const act = (action) => cef(`devWindow(${n}, ${JSON.stringify(action)})`);
+      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
+      const act = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
       const events = async () => (await cdp(target, "Runtime.evaluate", { expression: "window.__events", returnByValue: true })).result.value ?? [];
       const press = async ([x, y]) => {
         await act(`mouse:down:${x},${y}`);
@@ -7051,14 +7059,14 @@ try {
     const a = await openTab(`${base}/drag?pane=a`, "Drag");
     const b = await openTab(`${base}/drag?pane=b`, "Drag");
     try {
-      if (!(await evalApp(`return ac.store.getState().createSplit(["${a.id}", "${b.id}"])`))) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab("${a.id}"); return true`);
-      await until("the split shown with a active", async () => (await state()).active === a.id && (await evalApp(`return !!ac.webviews.get("${b.id}")`)), 8000);
+      if (!(await evalApp(`return ac.store.getState().createSplit([${jsLiteral(a.id)}, ${jsLiteral(b.id)}])`))) throw new Error("no split");
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(a.id)}); return true`);
+      await until("the split shown with a active", async () => (await state()).active === a.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(b.id)})`)), 8000);
       const pageB = await until("b's page", () => pageTarget("/drag?pane=b"));
       const pageA = await until("a's page", () => pageTarget("/drag?pane=a"));
       const downs = async (t) => ((await cdp(t, "Runtime.evaluate", { expression: "window.__events", returnByValue: true })).result.value ?? []).filter((e) => e[0] === "mousedown").length;
-      const n = await cef(`devWindowNumber(${await browserOf(a.id)})`);
-      const act = (action) => cef(`devWindow(${n}, ${JSON.stringify(action)})`);
+      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(a.id))})`);
+      const act = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
       await act("fakeActiveClicks");
       for (let x = 1300; x >= 200; x -= 100) {
         if (!String(await act(`hit:${x},420`)).startsWith("RenderWidgetHostViewCocoa")) continue;
@@ -7075,15 +7083,15 @@ try {
     } finally {
       await closeTab(b.id);
       await closeTab(a.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   // MARK: Page full screen
-  const fsFlag = (tabId) => evalApp(`return !!ac.pageState.getState().pages[${JSON.stringify(tabId)}]?.fullscreen`);
+  const fsFlag = (tabId) => evalApp(`return !!ac.pageState.getState().pages[${jsLiteral(tabId)}]?.fullscreen`);
   const fsWindow = async (tabId, action = "fullScreen") => {
-    const n = await cef(`devWindowNumber(${await browserOf(tabId)})`);
-    const out = await cef(`devWindow(${n}, ${JSON.stringify(action)})`);
+    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
+    const out = await cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
     try {
       return JSON.parse(out);
     } catch {
@@ -7113,11 +7121,11 @@ try {
       await fsEnter(tab.id, t);
       const during = await fsWindow(tab.id);
       const bBefore = await fsEvents(first.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
       await until("B shown", async () => (await state()).active === first.id);
       await until("A's flag cleared on the switch", async () => !(await fsFlag(tab.id)), 5000)
         .catch(async (e) => { throw new Error(`${e.message}; A's events ${JSON.stringify(await fsEvents(tab.id))}, B's ${JSON.stringify((await fsEvents(first.id)).slice(bBefore.length))}`); });
-      await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
       await until("A shown again", async () => (await state()).active === tab.id);
       await sleep(600);
       const back = { flag: await fsFlag(tab.id), element: await fsElement(t), window: await fsWindow(tab.id) };
@@ -7128,7 +7136,7 @@ try {
       return { during, aEvents: await fsEvents(tab.id), bEvents: bGot.length, back };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7176,17 +7184,17 @@ try {
       out.midTransition = { during: mid.pageFullScreen, after: await settled("the window out after the transition", (w) => !w.fullScreen && !w.pageFullScreen?.entered) };
       if (!mid.pageFullScreen?.transitioning) throw new Error(`the transition had ended before the page left: ${JSON.stringify(mid)}`);
       await fsEnter(tab.id, t);
-      const n = await cef(`devWindowNumber(${await browserOf(tab.id)})`);
+      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab.id))})`);
       const closing = await until("the window's transition started", async () => {
-        const w = JSON.parse(await cef(`devWindow(${n}, "fullScreen")`)).pageFullScreen;
+        const w = JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)).pageFullScreen;
         return w?.transitioning ? w : null;
-      }, 2000).catch(async () => JSON.parse(await cef(`devWindow(${n}, "fullScreen")`)).pageFullScreen);
+      }, 2000).catch(async () => JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)).pageFullScreen);
       if (!closing?.transitioning) throw new Error(`the transition had ended before the close: ${JSON.stringify(closing)}`);
       await closeTab(tab.id);
       out.closedMidTransition = await until("the window out after its tab closed mid-transition", async () => {
-        const w = JSON.parse(await cef(`devWindow(${n}, "fullScreen")`));
+        const w = JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`));
         return !w.fullScreen && !w.pageFullScreen?.transitioning && w.pageFullScreen?.page == null ? w : null;
-      }, 6000).catch(async (e) => { throw new Error(`${e.message}; closing the tab mid-transition left ${await cef(`devWindow(${n}, "fullScreen")`)}`); });
+      }, 6000).catch(async (e) => { throw new Error(`${e.message}; closing the tab mid-transition left ${await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)}`); });
       const slow = await openTab(`${base}/b?fs-slow`, "Page B");
       try {
         const st = await pageFor(slow.id, "/b?fs-slow");
@@ -7230,9 +7238,9 @@ try {
       out.actedToggles = log;
       return out;
     } finally {
-      await cef(`devWindow(${await cef(`devWindowNumber(${await browserOf(first.id)})`)}, "fakeFullScreenMs:0")`).catch(() => null);
+      await cef(`devWindow(${jsLiteral(await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`))}, "fakeFullScreenMs:0")`).catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7249,8 +7257,8 @@ try {
       const escapes = async () => (await cdp(t, "Runtime.evaluate", { expression: "window.escapes ?? 0", returnByValue: true })).result.value;
       const press = async () => {
         const s = await state();
-        await evalApp(`return ac.webviews.get("${tab.id}").focus()`);
-        return evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+        await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).focus()`);
+        return evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
       };
       await cdp(t, "Runtime.evaluate", { expression: "window.escapes = 0; addEventListener('keydown', (e) => { if (e.key === 'Escape') window.escapes++; }, true); true", returnByValue: true });
       await fsWindow(tab.id, "fakeFullScreen:1");
@@ -7271,13 +7279,13 @@ try {
     } finally {
       await fsWindow(tab.id, "fakeFullScreen:0").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("fullscreen-transition-picture", async () => {
     const tab = await openTab(`${base}/fs-layout`, "FS layout");
-    const act = async (action) => cef(`devWindow(${await cef(`devWindowNumber(${await browserOf(tab.id)})`)}, ${JSON.stringify(action)})`);
+    const act = async (action) => cef(`devWindow(${jsLiteral(await cef(`devWindowNumber(${jsLiteral(await browserOf(tab.id))})`))}, ${jsLiteral(action)})`);
     try {
       const t = await pageFor(tab.id, "/fs-layout");
       const key = async () => {
@@ -7340,9 +7348,9 @@ try {
       const other = await openTab(`${base}/fs-layout?pane`, "FS layout");
       let split;
       try {
-        if (!(await evalApp(`return ac.store.getState().createSplit(["${tab.id}", "${other.id}"])`))) throw new Error("no split");
-        await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
-        await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get("${other.id}")`)), 8000);
+        if (!(await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(other.id)}])`))) throw new Error("no split");
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+        await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(other.id)})`)), 8000);
         await sleep(500);
         await key();
         await settled("the pane's window in full screen", true);
@@ -7360,7 +7368,7 @@ try {
       await act("pageCover:1").catch(() => null);
       await act("fakeFullScreenMs:0").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7374,30 +7382,30 @@ try {
       await fsEnter(tab.id, t);
       const lock = (await cdp(t, "Runtime.evaluate", { expression: "Promise.resolve(document.body.requestPointerLock()).then(() => !!document.pointerLockElement, (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
       const keys = (await cdp(t, "Runtime.evaluate", { expression: "navigator.keyboard.lock().then(() => 'locked', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
-      const ntp = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(s.windowId)})`);
+      const ntp = await evalApp(`return ac.store.getState().newTab(${jsLiteral(s.windowId)})`);
       await until("the New Tab page shown", async () => (await state()).active === ntp);
       await fsLeft(tab.id, t, "the New Tab page ended the page's full screen");
       out.newTab = { pointerLock: lock, keyboardLock: keys, pointerLockAfter: (await cdp(t, "Runtime.evaluate", { expression: "!!document.pointerLockElement", returnByValue: true })).result.value, window: await fsWindow(tab.id) };
       if (out.newTab.pointerLockAfter) throw new Error(`pointer lock kept: ${JSON.stringify(out.newTab)}`);
       await closeTab(ntp);
-      await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
       await until("the page shown again", async () => (await state()).active === tab.id);
       await sleep(500);
       if ((await fsFlag(tab.id)) || (await fsElement(t))) throw new Error("the page came back in full screen");
       await fsEnter(tab.id, t);
       profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Full screen" })`);
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(profileB)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(profileB)}); return true`);
       await until("the other Space shown", async () => (await state()).profileId === profileB);
       await fsLeft(tab.id, t, "the Space switch ended the page's full screen");
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(s.profileId)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
       await until("the first Space back", async () => (await state()).profileId === s.profileId && (await state()).active === tab.id);
       await sleep(500);
       out.space = { flag: await fsFlag(tab.id), element: await fsElement(t), window: await fsWindow(tab.id) };
       if (out.space.flag || out.space.element || out.space.window.fullScreen) throw new Error(`back from the Space in full screen: ${JSON.stringify(out.space)}`);
-      const split = await evalApp(`return ac.store.getState().createSplit(["${tab.id}", "${first.id}"])`);
+      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(first.id)}])`);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
-      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get("${first.id}")`)), 8000);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(first.id)})`)), 8000);
       await sleep(400);
       await fsEnter(tab.id, t);
       await sleep(1000);
@@ -7407,10 +7415,10 @@ try {
       await fsLeft(tab.id, t, "the split pane out of full screen");
       return out;
     } finally {
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(s.profileId)}); return true`).catch(() => null);
-      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${JSON.stringify(profileB)}); return true`).catch(() => null);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`).catch(() => null);
+      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${jsLiteral(profileB)}); return true`).catch(() => null);
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7418,11 +7426,11 @@ try {
     const video = await openTab(`${base}/video?split`, "Video");
     const tab = await openTab(`${base}/b?fs-split`, "Page B");
     try {
-      await evalApp(`return ac.webviews.get("${video.id}").setMuted(true)`);
-      const split = await evalApp(`return ac.store.getState().createSplit(["${tab.id}", "${video.id}"])`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(video.id)}).setMuted(true)`);
+      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(video.id)}])`);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
-      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get("${video.id}")`)), 8000);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(video.id)})`)), 8000);
       const v = await startVideo(video.id, true);
       await until("live.playingAudio", async () => (await live(video.id))?.playingAudio === true, 8000);
       await sleep(500);
@@ -7440,13 +7448,13 @@ try {
     } finally {
       await closeTab(tab.id);
       await closeTab(video.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("fullscreen-pip", async () => {
-    const n = await cef(`devWindowNumber(${await browserOf(first.id)})`);
-    const win = (action) => cef(`devWindow(${n}, ${JSON.stringify(action)})`);
+    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`);
+    const win = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
     const pressF = async (t) => {
       for (const type of ["keyDown", "keyUp"])
         await cdp(t, "Input.dispatchKeyEvent", { type, key: "f", code: "KeyF", text: type === "keyDown" ? "f" : undefined, windowsVirtualKeyCode: 70, nativeVirtualKeyCode: 3 });
@@ -7500,7 +7508,7 @@ try {
           try {
             out.manual = {};
             for (const [what, leave, back] of [
-              ["tab", () => evalApp(`ac.actions.switchToTab("${first.id}"); return true`), () => evalApp(`ac.actions.switchToTab("${tab.id}"); return true`)],
+              ["tab", () => evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`), () => evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`)],
               ["window", () => win("fakeOcclusion:occluded"), () => win("fakeOcclusion:visible")],
             ]) {
               await pipByHand(tab.id);
@@ -7523,16 +7531,16 @@ try {
       return out;
     } finally {
       for (const action of ["fakeFullScreenOcclusionMs:-1", "fakeFullScreenMs:0", "fakeOcclusion:off"]) await win(action).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   // MARK: Pages, profiles and windows
 
   await check("autofill-suggestions", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const go = async (path, title) => {
-      await evalApp(`ac.store.getState().navigate("${first.id}", "${base}${path}", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}${path}`)}, { userInitiated: true }); return true`);
       await until(title, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && t.url?.endsWith(path) && !t.loading), 10000);
       await sleep(500);
       return until(`${title} renderer`, () => pageFor(first.id, `${base}${path}`), 10000);
@@ -7580,34 +7588,34 @@ try {
       await sleep(400);
       count = await shownCount();
       const browser = await browserOf(first.id);
-      const shown = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${browser}, false)`);
+      const shown = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${jsLiteral(browser)}, false)`);
       const command = await until("the dropdown from showAutofillSuggestions", async () => shownSince(count), 6000)
         .catch((e) => { throw new Error(`${e.message}; showAutofillSuggestions answered ${shown}`); });
-      await cef(`savePassword("", ${JSON.stringify(base)}, "nnfill", "fill-s3cret")`);
+      await cef(`savePassword("", ${jsLiteral(base)}, "nnfill", "fill-s3cret")`);
       t = await go("/login?fill", "Login");
-      await evalApp(`return ac.webviews.get("${first.id}").focus()`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('u').focus(); 1", userGesture: true });
       await sleep(1000);
       await key(t, "Escape");
       await sleep(400);
       count = await shownCount();
-      await evalApp(`ac.runCommand({ command: "autofill", arg: "passwords", windowId: ${JSON.stringify(mainWindow)} }); return true`);
+      await evalApp(`ac.runCommand({ command: "autofill", arg: "passwords", windowId: ${jsLiteral(mainWindow)} }); return true`);
       const passwords = await until("the saved passwords", async () => shownSince(count), 6000)
         .catch(async (e) => {
-          const direct = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${browser}, true)`);
+          const direct = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${jsLiteral(browser)}, true)`);
           throw new Error(`${e.message}; direct command answered ${direct}`);
         });
       return { click: clicked, picked, command, shown, passwords };
     } finally {
-      await cef(`deletePassword("", ${JSON.stringify(base)}, "nnfill")`).catch(() => null);
+      await cef(`deletePassword("", ${jsLiteral(base)}, "nnfill")`).catch(() => null);
       await backToA();
     }
   });
 
   await check("images", async () => {
-    const image = await evalApp(`return ac.webviews.get("${first.id}").downloadImage("${base}/icon.png", 64)`);
-    const favicon = await evalApp(`return ac.webviews.get("${first.id}").downloadFavicon("${base}/icon.png")`);
-    const fetched = await cef(`fetchFavicon("${base}/icon.png", "")`);
+    const image = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).downloadImage(${jsLiteral(`${base}/icon.png`)}, 64)`);
+    const favicon = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).downloadFavicon(${jsLiteral(`${base}/icon.png`)})`);
+    const fetched = await cef(`fetchFavicon(${jsLiteral(`${base}/icon.png`)}, "")`);
     const isData = (r) => JSON.stringify(r ?? null).includes("data:image/png");
     if (!isData(image) || !isData(favicon) || !isData(fetched)) throw new Error(`not data URLs: ${JSON.stringify({ image, favicon, fetched }).slice(0, 300)}`);
     return { image: true, favicon: true, fetched: true };
@@ -7670,14 +7678,14 @@ try {
     const favBase = `http://nnfav.localhost:${icons.address().port}`;
     const fetchIcon = async (url, profile = "") => {
       const started = Date.now();
-      const r = await evalApp(`return globalThis.expo.modules.SolaraCEF.fetchFavicon(${JSON.stringify(url)}, ${JSON.stringify(profile)})`, 60000);
+      const r = await evalApp(`return globalThis.expo.modules.SolaraCEF.fetchFavicon(${jsLiteral(url)}, ${jsLiteral(profile)})`, 60000);
       return { uri: typeof r?.uri === "string" ? r.uri.slice(0, 22) : null, width: r?.width ?? null, ms: Date.now() - started };
     };
     const ok = (r) => r.uri === "data:image/png;base64,";
     let privateWindow = null;
     try {
       await evalApp(`const h = (globalThis.acFaviconHang = { started: Date.now() });
-        globalThis.expo.modules.SolaraCEF.fetchFavicon(${JSON.stringify(`${favBase}/hang`)}, "").then((r) => { h.uri = r?.uri ?? null; h.ms = Date.now() - h.started; }, () => { h.uri = null; h.ms = Date.now() - h.started; });
+        globalThis.expo.modules.SolaraCEF.fetchFavicon(${jsLiteral(`${favBase}/hang`)}, "").then((r) => { h.uri = r?.uri ?? null; h.ms = Date.now() - h.started; }, () => { h.uri = null; h.ms = Date.now() - h.started; });
         return true`);
       const cookieTab = await openTab(`${favBase}/set-cookie`, "Favicon Cookie");
       const cookie = (await cdp(await pageFor(cookieTab.id, "/set-cookie"), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
@@ -7715,62 +7723,62 @@ try {
       const remote = `${ok(remoteFetch) ? "ok" : "null"}${reachable ? "" : " (not reachable from this script)"}`;
       const noWindow = await fetchIcon(`${favBase}/icon.png?no-private-window`, "incognito:nnfav@");
       if (noWindow.uri !== null) throw new Error("a fetch made a private profile");
-      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${favBase}/icon.png?private-page" })`);
+      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${favBase}/icon.png?private-page`)} })`);
       const privateProfile = await until("the private window's engine profile", async () =>
         (await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`)).strips.find((st) => st.appWindow === privateWindow)?.profile ?? null, 10000);
       if (!privateProfile.startsWith("incognito:")) throw new Error(`the private window's engine profile: ${JSON.stringify(privateProfile)}`);
       await until("the private page", () => (seen.some((s) => s.path === "/icon.png?private-page") ? true : null), 10000);
       const privately = await fetchIcon(`${favBase}/icon.png?private`, privateProfile);
       if (!ok(privately)) throw new Error(`the private window's fetch failed: ${JSON.stringify(privately)}`);
-      const stored = JSON.parse(await cef(`engineCall("ac_favicons_set", ${JSON.stringify(privateProfile)}, ${JSON.stringify(JSON.stringify({ page: `${favBase}/private-page`, icon: `${favBase}/icon.png?private`, png: "AA==" }))})`).catch((e) => JSON.stringify({ refused: String(e) })));
+      const stored = JSON.parse(await cef(`engineCall("ac_favicons_set", ${jsLiteral(privateProfile)}, ${jsLiteral(JSON.stringify({ page: `${favBase}/private-page`, icon: `${favBase}/icon.png?private`, png: "AA==" }))})`).catch((e) => JSON.stringify({ refused: String(e) })));
       if (!stored?.error) throw new Error(`a private profile wrote Chrome's favicon store: ${JSON.stringify(stored)}`);
       const timedOut = await until("the hung request's end", () => evalApp(`const h = globalThis.acFaviconHang; return h.ms ? { uri: h.uri ? h.uri.slice(0, 22) : null, ms: h.ms } : null`), 50000);
       if (timedOut.uri !== null || timedOut.ms < 25000 || timedOut.ms > 50000) throw new Error(`the hung request: ${JSON.stringify(timedOut)}`);
       const ms = (o) => Object.fromEntries(Object.entries(o).map(([k, r]) => [k, r.ms]));
       return { accepted: ms(accepted), refused: ms(refused), timedOutMs: timedOut.ms, remote, private: { noWindow: null, open: "data", storeSet: stored.error } };
     } finally {
-      if (privateWindow) await evalApp(`ac.store.getState().closeWindow("${privateWindow}"); return true`).catch(() => null);
+      if (privateWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
       for (const res of hung) res.destroy();
       icons.close();
     }
   });
 
   await check("extension-surfaces", async () => {
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const browser = await browserOf(first.id);
-    const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${browser}, ["${installed.id}"])`);
+    const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${jsLiteral(browser)}, [${jsLiteral(installed.id)}])`);
     if (!states?.[installed.id]) throw new Error(`no action state: ${JSON.stringify(states)}`);
-    const panel = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.sidePanelURL(${browser}, "${installed.id}")`);
-    const reloaded = await exts(`reload("${installed.id}", "")`);
+    const panel = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.sidePanelURL(${jsLiteral(browser)}, ${jsLiteral(installed.id)})`);
+    const reloaded = await exts(`reload(${jsLiteral(installed.id)}, "")`);
     if (reloaded?.error) throw new Error(`reload: ${reloaded.error}`);
     await sleep(1000);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/blocking", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/blocking`)}, { userInitiated: true }); return true`);
     const blocked = await until("onContentBlocked", async () =>
       (await eventsOf(first.id)).findLast((x) => x.name === "contentBlocked" && x.payload?.count >= 2), 10000).catch(() => null);
-    await exts(`uninstall("${installed.id}", "")`);
-    await evalApp(`ac.store.getState().navigate("${first.id}", "${base}/a", { userInitiated: true }); return true`);
+    await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     if (!blocked) throw new Error("no onContentBlocked count for the extension's blocked images");
     return { state: states[installed.id], panel, reloaded: true, blocked: blocked.payload };
   });
 
   await check("frozen", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("the first tab in front", async () => (await state()).active === first.id, 4000);
     const s = await state();
     const other = s.tabs.find((x) => x.id !== first.id && x.id !== s.active && x.url?.startsWith(`${base}/d`));
     if (!other) throw new Error("no background tab");
     const t = await pageFor(other.id, `${base}/d`);
-    await evalApp(`return ac.webviews.get("${other.id}")?.setFrozen(false)`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(false)`);
     await until("the background page loaded", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "document.readyState === 'complete' && location.pathname === '/d'", returnByValue: true });
       return r.result.value === true;
     }, 10000);
     await cdp(t, "Runtime.evaluate", { expression: "window.__life = []; document.addEventListener('freeze', () => __life.push('freeze')); document.addEventListener('resume', () => __life.push('resume')); true" });
-    await evalApp(`return ac.webviews.get("${other.id}")?.setFrozen(true)`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(true)`);
     await sleep(1500);
-    await evalApp(`return ac.webviews.get("${other.id}")?.setFrozen(false)`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(false)`);
     let seen = null;
     const life = await until("freeze and resume", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify({ life: window.__life, visibility: document.visibilityState, url: location.href })", returnByValue: true });
@@ -7782,20 +7790,20 @@ try {
   });
 
   await check("discard", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("the first tab in front", async () => (await state()).active === first.id, 4000);
     const s = await state();
     let other = null;
     for (const x of s.tabs.filter((x) => x.id !== first.id && x.id !== s.active && x.url?.startsWith(base)))
-      if (await evalApp(`return !!ac.webviews.get(${JSON.stringify(x.id)})`)) { other = x; break; }
+      if (await evalApp(`return !!ac.webviews.get(${jsLiteral(x.id)})`)) { other = x; break; }
     if (!other) throw new Error("no background tab to discard");
-    const ok = await evalApp(`return ac.webviews.get("${other.id}").discard()`);
+    const ok = await evalApp(`return ac.webviews.get(${jsLiteral(other.id)}).discard()`);
     const e = await until("onDiscarded", async () => (await eventsOf(other.id)).find((x) => x.name === "discarded"), 8000);
     return { ok, url: e.payload.url };
   });
 
   await check("permission-prompt", async () => {
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     await until("A shown", async () => (await state()).active === first.id);
     const t = await pageFor(first.id, `${base}/a`);
     await cdp(t, "Runtime.evaluate", {
@@ -7812,11 +7820,11 @@ try {
   });
 
   await check("popup-blocked", async () => {
-    await evalApp(`return ac.webviews.get("${first.id}").reload()`);
+    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
     await sleep(1500);
     await until("A loaded", async () => (await state()).tabs.find((t) => t.id === first.id && !t.loading), 10000);
     const t = await pageFor(first.id, `${base}/a`);
-    await cdp(t, "Runtime.evaluate", { expression: `window.open("${base}/c?blocked")` });
+    await cdp(t, "Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/c?blocked`)})` });
     const popups = await until("the blocked popup", async () => {
       const p = await promptState(first.id, "popups");
       return p?.length ? p : null;
@@ -7830,9 +7838,9 @@ try {
     const s = await state();
     const id = await evalApp(`return ac.store.getState().createProfile({ name: "Work" })`);
     if (!id) throw new Error("no profile made");
-    await evalApp(`ac.actions.switchProfile("${s.windowId}", "${id}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(id)}); return true`);
     await until("profile shown", async () => (await state()).profileId === id);
-    await evalApp(`ac.actions.openUrls(["${base}/cookie?B"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?B`)}], ${jsLiteral(mainWindow)}); return true`);
     const tb = await until("cookie page in B", async () => (await state()).tabs.find((x) => x.profileId === id && x.url?.includes("/cookie")));
     const targetsNow = await targets();
     const b = targetsNow.find((t) => t.url.includes("/cookie?B"));
@@ -7841,7 +7849,7 @@ try {
     const cookieB = (await cdp(b, "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
     if (cookieA.includes("who=B")) throw new Error("profile A sees B's cookie");
     const windows = await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`);
-    await evalApp(`ac.actions.switchProfile("${s.windowId}", "${s.profileId}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
     return { profile: id, tab: tb.id, cookieB, cookieA, chromeWindows: windows.chromeWindows };
   });
 
@@ -7855,9 +7863,9 @@ try {
     return { before, after };
   });
   await check("incognito-window", async () => {
-    const id = await evalApp(`return ac.actions.openWindow({ incognito: true, url: "${base}/b?private" })`);
+    const id = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/b?private`)} })`);
     const t = await until("a private tab", async () => {
-      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows["${id}"]?.tabIds ?? []).map((i) => ({ url: s.tabs[i]?.url, title: s.tabs[i]?.title, profile: s.tabs[i]?.profileId }))`);
+      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(id)}]?.tabIds ?? []).map((i) => ({ url: s.tabs[i]?.url, title: s.tabs[i]?.title, profile: s.tabs[i]?.profileId }))`);
       return tabs.find((x) => x.title === "Page B") ?? null;
     });
     return { window: id, tab: t };
@@ -7872,23 +7880,23 @@ try {
     }
   };
   const closeWindowOf = (tabId) =>
-    evalApp(`const s = ac.store.getState(); const w = s.tabs[${JSON.stringify(tabId)}]?.windowId; if (w && w !== ${JSON.stringify(mainWindow)}) s.closeWindow(w); return true`);
+    evalApp(`const s = ac.store.getState(); const w = s.tabs[${jsLiteral(tabId)}]?.windowId; if (w && w !== ${jsLiteral(mainWindow)}) s.closeWindow(w); return true`);
 
   // MARK: Moving tabs
 
   await check("move-tab-slow-mount", async () => {
     const tab = await openTab(`${base}/a?slow`, "Page A");
     try {
-      await evalApp(`ac.store.getState().navigate("${tab.id}", "${base}/b?slow", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/b?slow`)}, { userInitiated: true }); return true`);
       await until("B", async () => (await state()).tabs.find((t) => t.id === tab.id && t.title === "Page B" && !t.loading));
       await cdp(await pageFor(tab.id, "/b?slow"), "Runtime.evaluate", { expression: "window.__kept = 42" });
       const browser = await browserOf(tab.id);
       const windowId = await slowMount(async () => {
-        const id = await evalApp(`return ac.store.getState().moveTabsToWindow(["${tab.id}"], null)`);
+        const id = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
         await sleep(6000);
         return id;
       });
-      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get("${tab.id}") && ac.store.getState().tabs["${tab.id}"]?.windowId === "${windowId}"`), 10000);
+      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(windowId)}`), 10000);
       await sleep(500);
       const t = await pageFor(tab.id, "/b?slow");
       const page = t && (await cdp(t, "Runtime.evaluate", { expression: "({ kept: String(window.__kept), entries: history.length })", returnByValue: true })).result.value;
@@ -7899,25 +7907,25 @@ try {
     } finally {
       await closeWindowOf(tab.id);
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("move-last-tab-slow-mount", async () => {
     const tab = await openTab(`${base}/a?last`, "Page A");
     try {
-      const own = await evalApp(`return ac.store.getState().moveTabsToWindow(["${tab.id}"], null)`);
-      await until("the tab's view in a window of its own", () => evalApp(`return !!ac.webviews.get("${tab.id}") && ac.store.getState().tabs["${tab.id}"]?.windowId === "${own}"`), 10000);
+      const own = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
+      await until("the tab's view in a window of its own", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(own)}`), 10000);
       await sleep(500);
       await cdp(await pageFor(tab.id, "/a?last"), "Runtime.evaluate", { expression: "window.__kept = 42" });
       const browser = await browserOf(tab.id);
       const windowId = await slowMount(async () => {
-        const id = await evalApp(`return ac.store.getState().moveTabsToWindow(["${tab.id}"], null)`);
-        await until("its first window gone", () => evalApp(`return !ac.store.getState().windows["${own}"]`), 5000);
+        const id = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
+        await until("its first window gone", () => evalApp(`return !ac.store.getState().windows[${jsLiteral(own)}]`), 5000);
         await sleep(6000);
         return id;
       });
-      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get("${tab.id}") && ac.store.getState().tabs["${tab.id}"]?.windowId === "${windowId}"`), 10000);
+      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(windowId)}`), 10000);
       await sleep(500);
       const t = await pageFor(tab.id, "/a?last");
       const page = t && (await cdp(t, "Runtime.evaluate", { expression: "String(window.__kept)", returnByValue: true })).result.value;
@@ -7927,7 +7935,7 @@ try {
     } finally {
       await closeWindowOf(tab.id);
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
@@ -7937,9 +7945,9 @@ try {
     try {
       return await slowMount(async () => {
         const pooled = await evalApp(`return !!globalThis.expo.modules.SolaraTabPool?.available()`);
-        await evalApp(`ac.store.getState().moveTabsToWindow(["${tab.id}"], null); return true`);
+        await evalApp(`ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null); return true`);
         if (pooled) await sleep(1000);
-        else await until("the old view gone", () => evalApp(`return !ac.webviews.get("${tab.id}")`), 3000);
+        else await until("the old view gone", () => evalApp(`return !ac.webviews.get(${jsLiteral(tab.id)})`), 3000);
         await sleep(300);
         if (!(await targets()).some((x) => x.id === target.id)) throw new Error("the page went before its tab closed");
         const copies = (await targets()).filter((x) => x.type === "page" && x.url.includes("/c?parked")).length;
@@ -7952,22 +7960,22 @@ try {
     } finally {
       await closeWindowOf(tab.id).catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     }
   });
 
   await check("move-tab-to-window", async () => {
     const t = await pageTarget(`${base}/a`);
     await cdp(t, "Runtime.evaluate", { expression: "window.__kept = 42" });
-    const windowId = await evalApp(`const id = ac.store.getState().moveTabsToWindow(["${first.id}"], null); return id`);
-    await until("the tab in the new window", async () => evalApp(`return ac.store.getState().tabs["${first.id}"]?.windowId === "${windowId}" && ac.store.getState().windows["${windowId}"]?.tabIds.includes("${first.id}")`));
+    const windowId = await evalApp(`const id = ac.store.getState().moveTabsToWindow([${jsLiteral(first.id)}], null); return id`);
+    await until("the tab in the new window", async () => evalApp(`return ac.store.getState().tabs[${jsLiteral(first.id)}]?.windowId === ${jsLiteral(windowId)} && ac.store.getState().windows[${jsLiteral(windowId)}]?.tabIds.includes(${jsLiteral(first.id)})`));
     await sleep(1500);
     const t2 = await pageTarget(`${base}/a`);
     const kept = (await cdp(t2, "Runtime.evaluate", { expression: "String(window.__kept)", returnByValue: true })).result.value;
     if (kept !== "42") throw new Error(`the page reloaded or went: ${kept}`);
     const tx = await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`);
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${browser})`);
+    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
     const holding = tx.strips.find((x) => x.tabs.some((tab) => tab.browser === Number(browser)));
     if (!holding || holding.window !== windowNumber) throw new Error(`the tab's strip is window ${holding?.window}, its view is in ${windowNumber}`);
     return { windowId, kept, strip: holding.strip, window: holding.window };
@@ -7978,8 +7986,8 @@ try {
   await check("title-bar-close", async () => {
     const ids = await evalApp(`return ac.shell.windowIds()`);
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${browser})`);
-    const clicked = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${windowNumber}, "close-button")`);
+    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
+    const clicked = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "close-button")`);
     const after = await until("one window fewer", async () => {
       const now = await evalApp(`return ac.shell.windowIds()`);
       return now.length < ids.length ? now : null;
@@ -7994,9 +8002,9 @@ try {
       const w = await evalApp(`return Object.values(ac.store.getState().windows).find((w) => w.kind === "small")?.id ?? null`);
       return w;
     });
-    const tabId = await until("its tab", async () => evalApp(`return ac.store.getState().windows["${id}"]?.tabIds[0] ?? null`));
-    await evalApp(`ac.store.getState().navigate("${tabId}", "${base}/b?small", { userInitiated: true }); return true`);
-    await until("Page B in Little Solara", async () => evalApp(`return ac.store.getState().tabs["${tabId}"]?.title === "Page B"`));
+    const tabId = await until("its tab", async () => evalApp(`return ac.store.getState().windows[${jsLiteral(id)}]?.tabIds[0] ?? null`));
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(`${base}/b?small`)}, { userInitiated: true }); return true`);
+    await until("Page B in Little Solara", async () => evalApp(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "Page B"`));
     return { window: id, tab: tabId };
   });
 
@@ -8021,7 +8029,7 @@ try {
     const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
     manifest.permissions = [...manifest.permissions, "nativeMessaging"];
     writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
-    const installed = await exts(`install(${JSON.stringify(ext)}, "")`);
+    const installed = await exts(`install(${jsLiteral(ext)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     const host = join(scratch, "echo-host.sh");
     writeFileSync(host, "#!/bin/sh\nexec cat\n", { mode: 0o755 });
@@ -8039,7 +8047,7 @@ try {
       return { hosts: expected, echoed };
     } finally {
       rmSync(hostManifest, { force: true });
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   });
 
@@ -8090,7 +8098,7 @@ try {
   await check("devtools-toggle", async () => {
     const tab = await freshTab(`${base}/b?devtools`);
     const devtools = async () => (await targets()).filter((t) => t.url.startsWith("devtools://")).length;
-    const handle = (panel) => evalApp(`return ac.webviews.get("${tab}").showDevTools(${JSON.stringify(panel)})`);
+    const handle = (panel) => evalApp(`return ac.webviews.get(${jsLiteral(tab)}).showDevTools(${jsLiteral(panel)})`);
     await handle("toggle");
     const opened = await until("DevTools open", async () => ((await devtools()) > 0 ? await devtools() : null), 10000);
     await handle("toggle");
@@ -8099,7 +8107,7 @@ try {
     await until("DevTools on the console", async () => ((await devtools()) > 0 ? true : null), 10000);
     await handle("toggle");
     await until("DevTools closed again", async () => ((await devtools()) === 0 ? true : null), 10000);
-    await evalApp(`ac.store.getState().closeTab("${tab}"); return true`);
+    await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
     return { opened };
   });
 
@@ -8107,11 +8115,11 @@ try {
     const files = () => readdirSync(downloadsDir).filter((f) => f.startsWith("solaracore-test")).length;
     const before = files();
     const tab = await freshTab(`${base}/b?memory`);
-    await evalApp(`ac.store.getState().navigate("${tab}", "${base}/file.bin?memory", { userInitiated: true }); return true`);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${base}/file.bin?memory`)}, { userInitiated: true }); return true`);
     await until("the download", async () => (files() > before ? true : null), 15000);
     const saved = JSON.parse(readFileSync(join(data, "Chromium", "NavigationDownloads.json"), "utf8"));
     if (!saved[`${base}/file.bin?memory`]) throw new Error(`not remembered: ${JSON.stringify(saved)}`);
-    await evalApp(`ac.store.getState().newTab(${JSON.stringify(mainWindow)}, { url: "${base}/file.bin?memory", snapshot: { url: "${base}/file.bin?memory", title: "file.bin" } }); return true`);
+    await evalApp(`ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/file.bin?memory`)}, snapshot: { url: ${jsLiteral(`${base}/file.bin?memory`)}, title: "file.bin" } }); return true`);
     const skipped = await until("downloadNavigation skipped", async () => {
       for (const t of (await state()).tabs) {
         const e = (await eventsOf(t.id)).find((x) => x.name === "downloadNavigation" && x.payload?.skipped);
@@ -8127,10 +8135,10 @@ try {
 
   await check("delete-original-profile-data", async () => {
     const origin = "https://original.test";
-    await cef(`savePassword("", "${origin}", "nnoriginal", "s3cret")`);
+    await cef(`savePassword("", ${jsLiteral(origin)}, "nnoriginal", "s3cret")`);
     await cef(`saveAddress("", { fullName: "Original Mascot", city: "Haifa", country: "IL" })`);
     await cef(`setZoom("", "original.test", 1.5)`);
-    await cef(`setSiteSetting("", "${origin}", "popups", "allow")`);
+    await cef(`setSiteSetting("", ${jsLiteral(origin)}, "popups", "allow")`);
     await until("the data saved", async () => {
       const p = await cef(`listPasswords("")`), a = await cef(`listAddresses("")`), z = await cef(`getZoomLevels("")`), o = await cef(`getSiteSettingsOrigins("")`);
       return p.passwords?.length && a.addresses?.length && z["original.test"] && o.length ? true : null;
@@ -8148,14 +8156,14 @@ try {
   await check("last-used-profile", async () => {
     const s = await state();
     personal = s.profileId;
-    await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const before = new Set(s.tabs.map((x) => x.id));
-    await evalApp(`ac.actions.openUrls(["${base}/cookie?personal"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?personal`)}], ${jsLiteral(mainWindow)}); return true`);
     await until("Personal's cookie page", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Cookie" && !x.loading), 10000);
     const play = await evalApp(`return ac.store.getState().createProfile({ name: "Play" })`);
-    await evalApp(`ac.actions.switchProfile("${s.windowId}", "${play}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(play)}); return true`);
     await until("Play shown", async () => (await state()).profileId === play);
-    await evalApp(`ac.actions.openUrls(["${base}/cookie?play"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?play`)}], ${jsLiteral(mainWindow)}); return true`);
     await until("Play's cookie page", async () => (await state()).tabs.find((x) => x.profileId === play && x.url?.includes("cookie?play") && !x.loading), 10000);
     await sleep(1000);
     return { personal, play };
@@ -8163,10 +8171,10 @@ try {
 
   await check("quit", async () => {
     const s = await state();
-    await evalApp(`ac.actions.openUrls(["${base}/quit-marker"], "${s.windowId}"); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/quit-marker`)}], ${jsLiteral(s.windowId)}); return true`);
     await until("the marker tab", async () => (await state()).tabs.some((x) => x.url?.includes("quit-marker")));
     const started = Date.now();
-    await evalApp(`return ac.shell.devKeyEquivalent("${s.windowId}", { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
+    await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
     await until("the app to exit", async () => exited, 20000);
     await sleep(4000);
     const saved = readFileSync(join(data, "session.json"), "utf8").includes("quit-marker");
@@ -8199,10 +8207,10 @@ try {
     }, 90000);
     const windowId = await until("a window", async () => (await state()).windowId, 30000);
     mainWindow = windowId;
-    await evalApp(`ac.actions.switchProfile("${windowId}", "${personal}"); return true`);
+    await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(personal)}); return true`);
     await until("Personal shown", async () => (await state()).profileId === personal, 10000);
     const before = new Set((await state()).tabs.map((x) => x.id));
-    await evalApp(`ac.actions.openUrls(["${base}/b?personal-again"], ${JSON.stringify(windowId)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/b?personal-again`)}], ${jsLiteral(windowId)}); return true`);
     await until("a Personal page", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Page B" && !x.loading), 15000);
     const t = await pageTarget(`${base}/b?personal-again`);
     const cookie = (await cdp(t, "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
@@ -8221,7 +8229,7 @@ try {
     try {
       await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ["first.example"] }); return true`);
       const wrote = await until("the list in the engine", async () => ((await engine())?.includes("first.example") ? await engine() : null), 5000);
-      out.addedBeforeQuit = await cef(`setSleepExceptions("", ${JSON.stringify([...wrote, "[*.]quit.example"])})`);
+      out.addedBeforeQuit = await cef(`setSleepExceptions("", ${jsLiteral([...wrote, "[*.]quit.example"])})`);
       await sleep(500);
       await stopApp();
       await appUp("app-keep-awake-quit.out.log");
@@ -8230,7 +8238,7 @@ try {
         return sites.includes("quit.example") ? sites : null;
       }, 15000).catch(setting);
       out.engineAfterQuit = await engine();
-      out.addedBeforeCrash = await cef(`setSleepExceptions("", ${JSON.stringify([...(out.engineAfterQuit ?? []), "[*.]crash.example"])})`);
+      out.addedBeforeCrash = await cef(`setSleepExceptions("", ${jsLiteral([...(out.engineAfterQuit ?? []), "[*.]crash.example"])})`);
       await sleep(12000);
       instance.kill();
       await until("the app to die", async () => exited || !alive(), 5000);
@@ -8242,7 +8250,7 @@ try {
       }, 15000).catch(setting);
       out.engineAfterCrash = await engine();
       const removed = (await setting()).filter((site) => site !== "quit.example" && site !== "crash.example");
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${JSON.stringify(removed)} }); return true`);
+      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(removed)} }); return true`);
       await until("both removals in the engine", async () => {
         const list = await engine();
         return list && !list.some((p) => p.includes("quit.example") || p.includes("crash.example")) ? list : null;
@@ -8252,9 +8260,9 @@ try {
       await sleep(3000);
       out.afterRemovalQuit = await setting();
       out.engineAfterRemovalQuit = await engine();
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: [...${JSON.stringify(removed)}, "late.example"] }); return true`);
+      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: [...${jsLiteral(removed)}, "late.example"] }); return true`);
       await until("late.example in the engine", async () => ((await engine())?.includes("late.example") ? true : null), 5000);
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${JSON.stringify(removed)} }); return true`);
+      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(removed)} }); return true`);
       await until("late.example out of the engine", async () => ((await engine())?.includes("late.example") === false ? true : null), 5000);
       await sleep(12000);
       instance.kill();
@@ -8275,12 +8283,12 @@ try {
       if (problems.length) throw new Error(problems.join("; "));
       return out;
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${JSON.stringify(before)} }); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(before)} }); return true`).catch(() => null);
     }
   });
 
   const pressQuit = (windowId) =>
-    evalApp(`return ac.shell.devKeyEquivalent("${windowId}", { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
+    evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
   const savedSession = () => (existsSync(join(data, "session.json")) ? readFileSync(join(data, "session.json"), "utf8") : "");
   const restored = async (urlPart) => {
     await appUp("app-restored.out.log");
@@ -8289,7 +8297,7 @@ try {
 
   await check("quit-cancelled", async () => {
     const windowId = await appUp("app-quit-cancelled.out.log");
-    await evalApp(`ac.actions.openUrls(["${base}/b?stay"], "${windowId}"); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/b?stay`)}], ${jsLiteral(windowId)}); return true`);
     await until("the page loaded", async () => (await state()).tabs.find((t) => t.url?.includes("b?stay") && t.title === "Page B" && !t.loading), 15000);
     const target = await until("the page", () => pageTarget(`${base}/b?stay`), 15000);
     await cdp(target, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
@@ -8310,7 +8318,7 @@ try {
       await until("the beforeunload prompt", async () => prompts.length === 1, 10000);
       await sleep(1500);
       if (exited) throw new Error("the app quit though the page said Stay");
-      await evalApp(`ac.actions.openUrls(["${base}/c?after-stay"], "${windowId}"); return true`);
+      await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/c?after-stay`)}], ${jsLiteral(windowId)}); return true`);
       await until("the tab after Stay saved", async () => savedSession().includes("after-stay"), 10000);
       leave = true;
       const started = Date.now();
@@ -8329,9 +8337,9 @@ try {
     const windowId = await appUp("app-blocker-restored.out.log");
     const tag = `restored-${Date.now()}`;
     const url = `http://adpage.test:${server.address().port}/adfirst?${tag}`;
-    const loaded = (id) => evalApp(`const s = ac.store.getState(); const t = s.tabs[${JSON.stringify(id)}];
-      return t?.title === "Ad first" && !s.live[${JSON.stringify(id)}]?.isLoading ? true : null`);
-    const id = await evalApp(`const s = ac.store.getState(); const id = s.newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(url)} });
+    const loaded = (id) => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(id)}];
+      return t?.title === "Ad first" && !s.live[${jsLiteral(id)}]?.isLoading ? true : null`);
+    const id = await evalApp(`const s = ac.store.getState(); const id = s.newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(url)} });
       ac.store.getState().activate(id); return id`);
     await until("the ad page", () => loaded(id), 15000);
     const beforeQuit = adsServedFor(tag);
@@ -8346,12 +8354,12 @@ try {
     await until("the blocker's state", async () => ((await cef(`getContentBlocker()`))?.stats?.ready ? true : null), 30000);
     const racedAtLaunch = adsServedFor(tag).length;
     if (racedAtLaunch !== 0) throw new Error(`the restored page's ads raced at launch: ${JSON.stringify(adsServedFor(tag))}`);
-    if (!(await evalApp(`return !!ac.webviews.get(${JSON.stringify(tab.id)})`))) throw new Error("the restored tab has no page view");
+    if (!(await evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)})`))) throw new Error("the restored tab has no page view");
     const again = `${tag}-ready`;
     const pagesBefore = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length;
-    await evalApp(`ac.store.getState().navigate(${JSON.stringify(tab.id)}, ${JSON.stringify(`http://adpage.test:${server.address().port}/adfirst?${again}`)}, { userInitiated: true }); return true`);
-    await until("the restored tab's next page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${JSON.stringify(tab.id)}];
-      return t?.url?.endsWith(${JSON.stringify(`?${again}`)}) && t.title === "Ad first" && !s.live[${JSON.stringify(tab.id)}]?.isLoading ? true : null`), 20000);
+    await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`http://adpage.test:${server.address().port}/adfirst?${again}`)}, { userInitiated: true }); return true`);
+    await until("the restored tab's next page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab.id)}];
+      return t?.url?.endsWith(${jsLiteral(`?${again}`)}) && t.title === "Ad first" && !s.live[${jsLiteral(tab.id)}]?.isLoading ? true : null`), 20000);
     await sleep(500);
     const documents = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length - pagesBefore;
     if (documents < 1) throw new Error("the next page's document never reached the server");
@@ -8363,7 +8371,7 @@ try {
   await check("doomed-browser-not-reused", async () => {
     const mainId = await appUp("app-doomed-browser.out.log");
     const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
-    const windowId = await evalApp(`return ac.store.getState().createWindow({ url: "${base}/a?doomed", background: true })`);
+    const windowId = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?doomed`)}, background: true })`);
     const id = await until("the window's tab", async () => s(`s.windows["${windowId}"]?.tabIds.length === 1 && s.tabs[s.windows["${windowId}"].tabIds[0]]?.title === "Page A" && !s.live[s.windows["${windowId}"].tabIds[0]]?.isLoading ? s.windows["${windowId}"].tabIds[0] : null`), 15000);
     const browser = await until("its browser", () => browserOf(id), 10000);
     const target = await pageFor(id, "/a?doomed");
@@ -8376,7 +8384,7 @@ try {
       }
     }, 10000);
     if (await browserOf(id) !== browser) throw new Error("the blank navigation replaced the fixture's browser");
-    const out = await cef(`devCloseBrowserKeepingWindow(${browser})`);
+    const out = await cef(`devCloseBrowserKeepingWindow(${jsLiteral(browser)})`);
     if (out?.error) throw new Error(out.error);
     if (out.tabsBefore !== 1) throw new Error(`the fixture did not retain one native tab: ${JSON.stringify(out)}`);
     if (!out.scheduled || !out.cachedIsScheduled) throw new Error(`the close left no Browser scheduled for deletion in the cache: ${JSON.stringify(out)}`);
@@ -8384,37 +8392,37 @@ try {
     await sleep(1500);
     if (!(await s(`!!s.windows["${mainId}"]?.tabIds.length`))) throw new Error("the run's own window lost its tabs");
     if (appLog.join().includes("Check failed: !IsDeleteScheduled()")) throw new Error("a tab went into a Browser scheduled for deletion");
-    await evalApp(`const s = ac.store.getState(); if (s.windows["${windowId}"]) s.closeWindow("${windowId}"); return true`);
+    await evalApp(`const s = ac.store.getState(); if (s.windows[${jsLiteral(windowId)}]) s.closeWindow(${jsLiteral(windowId)}); return true`);
     return out;
   });
 
   await check("closed-tabs-own-lists", async () => {
     let windowId = await appUp("app-closed-tabs.out.log");
     const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
-    const entries = (id) => evalApp(`return ac.webviews.get(${JSON.stringify(id)})?.navigationEntries().then((e) => e.map((x) => { const u = new URL(x.url); return u.pathname + u.search; })) ?? null`);
+    const entries = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)})?.navigationEntries().then((e) => e.map((x) => { const u = new URL(x.url); return u.pathname + u.search; })) ?? null`);
     const onSamePage = async (tag) => {
-      const id = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(windowId)}, { url: "${base}/a?${tag}" })`);
+      const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${base}/a?${tag}`)} })`);
       await until(`A?${tag}`, async () => (await s(`s.tabs["${id}"]?.title === "Page A" && !s.live["${id}"]?.isLoading && !!ac.webviews.get("${id}")`)) || null, 15000);
-      await evalApp(`ac.store.getState().navigate("${id}", "${base}/b?same", { userInitiated: true }); return true`);
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(id)}, ${jsLiteral(`${base}/b?same`)}, { userInitiated: true }); return true`);
       await until(`B from A?${tag}`, async () => (await s(`s.tabs["${id}"]?.title === "Page B" && s.live["${id}"]?.canGoBack && !s.live["${id}"]?.isLoading`)) || null, 15000);
       return id;
     };
     const a = await onSamePage("first-closed"), b = await onSamePage("second-closed");
     await sleep(1000);
-    const closed = Object.fromEntries(await evalApp(`const s = ac.store.getState(); s.closeTab("${a}"); s.closeTab("${b}");
-      return ac.store.getState().closedTabs.filter((c) => c.tabId === "${a}" || c.tabId === "${b}").map((c) => [c.tabId, c.id])`));
+    const closed = Object.fromEntries(await evalApp(`const s = ac.store.getState(); s.closeTab(${jsLiteral(a)}); s.closeTab(${jsLiteral(b)});
+      return ac.store.getState().closedTabs.filter((c) => c.tabId === ${jsLiteral(a)} || c.tabId === ${jsLiteral(b)}).map((c) => [c.tabId, c.id])`));
     if (!closed[a] || !closed[b]) throw new Error(`closed entries: ${JSON.stringify(closed)}`);
     await sleep(1500);
     const reopen = async (entryId, expected) => {
       const id = await evalApp(`const s = ac.store.getState(); const before = new Set(Object.keys(s.tabs));
-        s.restoreClosed(${JSON.stringify(entryId)}, ${JSON.stringify(windowId)});
+        s.restoreClosed(${jsLiteral(entryId)}, ${jsLiteral(windowId)});
         const id = Object.keys(ac.store.getState().tabs).find((t) => !before.has(t)); ac.store.getState().activate(id); return id`);
       const list = await until(`the reopened tab's list`, async () => {
         const e = await entries(id);
         return e?.includes("/b?same") ? e : null;
       }, 15000);
       if (JSON.stringify(list) !== JSON.stringify(expected)) throw new Error(`reopened ${entryId}: ${JSON.stringify(list)}, not ${JSON.stringify(expected)}`);
-      await evalApp(`ac.store.getState().closeTab("${id}"); return true`);
+      await evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
       return list;
     };
     const first = await reopen(closed[a], ["/a?first-closed", "/b?same"]);
@@ -8430,7 +8438,7 @@ try {
     const windowId = await appUp("app-js-reload.out.log");
     const path = `/b?kept-${Date.now()}`;
     const visits = async () => JSON.parse(await cef(`engineCall("ac_history_query", "", "{}")`)).entries.filter((e) => e.u === `${base}${path}`).map((e) => e.v.length);
-    const id = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(windowId)}, { url: "${base}${path}" })`);
+    const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${base}${path}`)} })`);
     await until("the page", async () => (await state()).tabs.find((t) => t.id === id && t.title === "Page B" && !t.loading), 15000);
     await until("its visit", async () => (await visits()).length || null);
     await sleep(2000);
@@ -8439,11 +8447,11 @@ try {
     const expected = pooled ? `${base}${path}-pushed` : `${base}${path}`;
     await evalApp(`setTimeout(() => { try { globalThis.nativeModuleProxy.DevSettings.reload(); } catch {} }, 50); return true`);
     await sleep(300);
-    if (pooled) await cdp(page, "Runtime.evaluate", { expression: `history.pushState(null, "", ${JSON.stringify(`${path}-pushed`)})` });
+    if (pooled) await cdp(page, "Runtime.evaluate", { expression: `history.pushState(null, "", ${jsLiteral(`${path}-pushed`)})` });
     await sleep(1200);
     await until("the reloaded app", async () => {
       try {
-        return await evalApp(`const s = ac.store.getState(); return Object.keys(s.windows).length > 0 && !!s.historyReady.default && !!ac.webviews.get(${JSON.stringify(id)})`, 3000);
+        return await evalApp(`const s = ac.store.getState(); return Object.keys(s.windows).length > 0 && !!s.historyReady.default && !!ac.webviews.get(${jsLiteral(id)})`, 3000);
       } catch (e) {
         if (exited) throw e;
         return null;
@@ -8458,9 +8466,9 @@ try {
   await check("quit-js-stall", async () => {
     const windowId = await appUp("app-quit-stall.out.log");
     const started = Date.now();
-    await evalApp(`ac.shell.devKeyEquivalent("${windowId}", { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
+    await evalApp(`ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
       const t = Date.now(); while (Date.now() - t < 2000) {}
-      ac.actions.openUrls(["${base}/d?stalled"], "${windowId}"); return true`, 5000).catch(() => null);
+      ac.actions.openUrls([${jsLiteral(`${base}/d?stalled`)}], ${jsLiteral(windowId)}); return true`, 5000).catch(() => null);
     await until("the app to exit", async () => exited, 20000);
     const exitMs = Date.now() - started;
     if (!savedSession().includes("d?stalled")) throw new Error(`the quit didn't wait for the app's save (exited after ${exitMs} ms)`);
@@ -8473,7 +8481,7 @@ try {
     await evalApp(`ac.store.getState().updateSettings({ warnBeforeQuitting: false });`);
     const from = appLog.join().length;
     const started = Date.now();
-    void instance.eval(`ac.shell.devKeyEquivalent("${windowId}", { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
+    void instance.eval(`ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
       for (;;) {}`, { timeout: 1000 }).catch(() => null);
     try {
       const line = await until("the quit alert's log", async () => appLog.join().slice(from).split("\n").find((l) => l.includes("[shell] quit alert:")) ?? null, 6000);
@@ -8498,20 +8506,20 @@ try {
       }
     }, 90000);
     const windowId = await until("a window", async () => (await state()).windowId, 30000);
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     try {
       const worker = await extensionWorker(installed.id, "tabs.create");
       const create = async (url) => {
         const made = await cdp(worker, "Runtime.evaluate", {
-          expression: `chrome.tabs.create({ url: "${url}" }).then((t) => JSON.stringify({ id: t.id, windowId: t.windowId }), (e) => "error: " + e.message)`,
+          expression: `chrome.tabs.create({ url: ${jsLiteral(url)} }).then((t) => JSON.stringify({ id: t.id, windowId: t.windowId }), (e) => "error: " + e.message)`,
           awaitPromise: true,
           returnByValue: true,
         });
         return made.result?.value ?? made.exceptionDetails?.exception?.description;
       };
-      await evalApp(`const s = ac.store.getState(); Object.keys(s.windows).filter((id) => id !== "${windowId}").forEach((id) => s.closeWindow(id));
-        s.closeTabs([...s.windows["${windowId}"].tabIds]); return true`);
+      await evalApp(`const s = ac.store.getState(); Object.keys(s.windows).filter((id) => id !== ${jsLiteral(windowId)}).forEach((id) => s.closeWindow(id));
+        s.closeTabs([...s.windows[${jsLiteral(windowId)}].tabIds]); return true`);
       await until("one app window", async () => ((await evalApp(`return Object.keys(ac.store.getState().windows).length`)) === 1 ? true : null), 10000);
       const empty = await until("the window without pages", async () => {
         const s = await state();
@@ -8531,7 +8539,7 @@ try {
       await sleep(1500);
       const opened = appTabs[0];
       const chromeTab = JSON.parse((await cdp(worker, "Runtime.evaluate", {
-        expression: `Promise.all([chrome.tabs.get(${made.id}).then((t) => ({ id: t.id, windowId: t.windowId, active: t.active, url: t.url }), (e) => ({ error: e.message })),
+        expression: `Promise.all([chrome.tabs.get(${jsLiteral(made.id)}).then((t) => ({ id: t.id, windowId: t.windowId, active: t.active, url: t.url }), (e) => ({ error: e.message })),
           chrome.tabs.query({}).then((ts) => ts.filter((t) => (t.url || t.pendingUrl || "").includes("e?empty-window")).map((t) => t.id))]).then(JSON.stringify)`,
         awaitPromise: true,
         returnByValue: true,
@@ -8572,7 +8580,7 @@ try {
       return { placeholderTabs: empty.tabs.length, tabsCreate: created, appTab: opened.id, ...out,
         noWindow: { tabsCreate: noWindow, adopted: stateWithoutWindow } };
     } finally {
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   });
 
@@ -8580,7 +8588,7 @@ try {
     const w = (await state()).windowId ?? (await evalApp(`return ac.actions.openWindow()`));
     if (!w) throw new Error("no window to work in");
     await sleep(1000);
-    const W = JSON.stringify(w);
+    const W = jsLiteral(w);
     const logLength = () => (existsSync(lightsLog) ? readFileSync(lightsLog, "utf8").length : 0);
     const from = logLength();
     const run = async (body, settle = 500) => {
@@ -8589,16 +8597,16 @@ try {
       return result;
     };
     const tabs = [];
-    for (let i = 0; i < 4; i++) tabs.push(await run(`return ac.store.getState().newTab(${W}, { url: "${base}/a?lights${i}" })`));
-    for (const id of [tabs[0], tabs[2], tabs[1], tabs[3]]) await run(`ac.actions.switchToTab("${id}"); return true`);
-    await run(`return ac.store.getState().createSplit(["${tabs[2]}", "${tabs[3]}"])`);
-    await run(`ac.store.getState().closeTab("${tabs[3]}"); return true`);
+    for (let i = 0; i < 4; i++) tabs.push(await run(`return ac.store.getState().newTab(${W}, { url: ${jsLiteral(`${base}/a?lights${i}`)} })`));
+    for (const id of [tabs[0], tabs[2], tabs[1], tabs[3]]) await run(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
+    await run(`return ac.store.getState().createSplit([${jsLiteral(tabs[2])}, ${jsLiteral(tabs[3])}])`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(tabs[3])}); return true`);
     const describe = () => evalApp(`return expo.modules.SolaraWindowShell.describe(${W}).then(JSON.parse)`);
     const before = await describe();
     const dock = async (open) => {
       await run(`ac.store.getState().toggleSidebar(${W}); return true`, 0);
       await until(`sidebar ${open ? "opened" : "closed"}`, async () =>
-        evalApp(`return ac.store.getState().windows[${W}]?.sidebarOpen === ${open}`));
+        evalApp(`return ac.store.getState().windows[${W}]?.sidebarOpen === ${jsLiteral(open)}`));
       return until(`sidebar ${open ? "docked" : "away"}`, async () => {
         const info = await describe();
         if (!info?.sidebar || info.sidebarDock?.moving) return null;
@@ -8608,14 +8616,14 @@ try {
       }, 5000);
     };
     const closed = await dock(false);
-    await run(`ac.actions.switchToTab("${tabs[0]}"); return true`);
+    await run(`ac.actions.switchToTab(${jsLiteral(tabs[0])}); return true`);
     const reopened = await dock(true);
     assert.equal(before.trafficLights.length, 3);
     assert.deepEqual(closed.trafficLights, before.trafficLights);
     assert.deepEqual(reopened.trafficLights, before.trafficLights);
-    for (const id of [tabs[0], tabs[1], tabs[2]]) await run(`ac.store.getState().closeTab("${id}"); return true`);
+    for (const id of [tabs[0], tabs[1], tabs[2]]) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
     const other = await run(`return ac.actions.openWindow()`);
-    await run(`ac.store.getState().closeWindow(${JSON.stringify(other)}); return true`);
+    await run(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`);
     const lines = readFileSync(lightsLog, "utf8").slice(from).split("\n").filter(Boolean);
     const samples = lines.map((line) => line.match(/ -> (.*?) \| /)?.[1] ?? line);
     assert.ok(lines.some((line) => line.includes(" layout -> ")), "no traffic-light layout was logged");
@@ -8655,13 +8663,13 @@ try {
     writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Action defaults fixture", version: "1.0", action: { default_title: "Manifest action", default_popup: "popup.html" }, background: { service_worker: "worker.js" } }));
     writeFileSync(join(dir, "popup.html"), "<!doctype html><title>Manifest popup</title>");
     writeFileSync(join(dir, "worker.js"), "chrome.runtime.onInstalled.addListener(() => {});");
-    const installed = await exts(`install(${JSON.stringify(dir)}, "")`);
+    const installed = await exts(`install(${jsLiteral(dir)}, "")`);
     if (!installed?.id) throw new Error(`install: ${JSON.stringify(installed)}`);
     const id = installed.id;
     try {
       const tab = await openTab(`${base}/e?action-defaults`, "Page E");
-      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionActionState(${JSON.stringify(tab.id)}, ${JSON.stringify(id)});`);
-      await exts(`configure("${id}", "", { pinned: true })`);
+      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionActionState(${jsLiteral(tab.id)}, ${jsLiteral(id)});`);
+      await exts(`configure(${jsLiteral(id)}, "", { pinned: true })`);
       const manifest = await until("manifest action state through the watcher", shown);
       assert.equal(manifest.title, "Manifest action");
       assert.equal(manifest.popup, `chrome-extension://${id}/popup.html`);
@@ -8691,11 +8699,11 @@ try {
       if (restoresDefaults) assert.ok(after.icon?.startsWith("data:image/png;base64,"));
       else assert.equal(after.icon, "");
       const browser = await browserOf(tab.id);
-      const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${browser}, ["${id}"])`);
+      const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${jsLiteral(browser)}, [${jsLiteral(id)}])`);
       assert.deepEqual(states[id], after);
       return { startup: after, savedDefaultsRestored: restoresDefaults, chromium };
     } finally {
-      await exts(`uninstall("${id}", "")`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(id)}, "")`).catch(() => null);
     }
   });
 
@@ -8714,20 +8722,20 @@ try {
     const work = await evalApp(`return ac.store.getState().createProfile({ name: "Owner Work" })`);
     const play = await evalApp(`return ac.store.getState().createProfile({ name: "Owner Play" })`);
     const profiles = { personal: "", work, play };
-    for (const id of [work, play]) await evalApp(`return ac.actions.openWindow({ profileId: ${JSON.stringify(id)}, url: "${base}/b?owner-${id}" })`);
+    for (const id of [work, play]) await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(id)}, url: ${jsLiteral(`${base}/b?owner-${id}`)} })`);
     const listIn = async (p) => {
-      const result = await exts(`list(${JSON.stringify(p)})`);
+      const result = await exts(`list(${jsLiteral(p)})`);
       if (result?.error) throw new Error(`list ${p}: ${result.error}`);
       return (result?.extensions ?? []).filter((x) => names.includes(x.name));
     };
     const pinnedNames = (list) => list.filter((x) => x.pinned).map((x) => x.name).sort();
-    const shownPins = (p) => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => lists[${JSON.stringify(p)}]?.filter((e) => ${JSON.stringify(names)}.includes(e.name) && e.pinned).map((e) => e.name).sort() ?? null);`);
+    const shownPins = (p) => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => lists[${jsLiteral(p)}]?.filter((e) => ${jsLiteral(names)}.includes(e.name) && e.pinned).map((e) => e.name).sort() ?? null);`);
     const want = { personal: names.slice(), work: [names[0], names[2]], play: [names[3]] };
     const ids = {};
     for (const [key, p] of Object.entries(profiles)) {
       ids[key] = {};
       for (const dir of dirs) {
-        const installed = await exts(`install(${JSON.stringify(dir)}, ${JSON.stringify(p)})`);
+        const installed = await exts(`install(${jsLiteral(dir)}, ${jsLiteral(p)})`);
         if (!installed?.id) throw new Error(`install in ${key}: ${JSON.stringify(installed)}`);
         ids[key][installed.name ?? ""] = installed.id;
       }
@@ -8735,7 +8743,7 @@ try {
         const l = await listIn(p);
         return l.length === 4 && l.every((x) => x.hasAction !== false) ? l : null;
       }, 15000);
-      for (const ext of list) await exts(`configure("${ext.id}", ${JSON.stringify(p)}, { pinned: ${want[key].includes(ext.name)} })`);
+      for (const ext of list) await exts(`configure(${jsLiteral(ext.id)}, ${jsLiteral(p)}, { pinned: ${jsLiteral(want[key].includes(ext.name))} })`);
     }
     const before = {};
     for (const [key, p] of Object.entries(profiles)) before[key] = pinnedNames(await listIn(p));
@@ -8762,7 +8770,7 @@ try {
     const engineAfter = {};
     for (const [key, p] of Object.entries(profiles)) engineAfter[key] = pinnedNames(await listIn(p));
     const toggled = (await listIn(work)).find((x) => x.name === names[1]);
-    await evalApp(`return ac.extensions.setPinned(${JSON.stringify(work)}, ${JSON.stringify(toggled.id)}, true).then(() => true)`);
+    await evalApp(`return ac.extensions.setPinned(${jsLiteral(work)}, ${jsLiteral(toggled.id)}, true).then(() => true)`);
     await sleep(2000);
     const afterToggle = { work: await shownPins(work), workEngine: pinnedNames(await listIn(work)), personal: await shownPins(""), play: await shownPins(play) };
     const out = { windows, before, firstShown, shownAfter, engineAfter, afterToggle };
@@ -8783,7 +8791,7 @@ try {
   await check("extension-pins-after-relaunch", async () => {
     await appUp("app-pins.out.log");
     await showPersonalProfile();
-    const installed = await exts(`install(${JSON.stringify(extPath)}, "")`);
+    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
     const listed = async () => {
       const result = await exts(`list("")`);
       if (result?.error) throw new Error(`list: ${result.error}`);
@@ -8791,7 +8799,7 @@ try {
     };
     try {
       await until("the fixture listed with its action", async () => ((await listed())?.hasAction ? true : null), 10000);
-      await exts(`configure("${installed.id}", "", { pinned: true })`);
+      await exts(`configure(${jsLiteral(installed.id)}, "", { pinned: true })`);
       const pinnedBefore = (await listed())?.pinned === true;
       await stopApp();
       await launch("app-pins.out.log");
@@ -8805,7 +8813,7 @@ try {
       }, 90000);
       mainWindow = await until("a window", async () => (await state()).windowId, 30000);
       await until("the Personal window restored", personalWindow, 30000);
-      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => { const x = lists[""]?.find((e) => e.id === "${installed.id}"); return x ? { pinned: !!x.pinned } : null; });`);
+      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => { const x = lists[""]?.find((e) => e.id === ${jsLiteral(installed.id)}); return x ? { pinned: !!x.pinned } : null; });`);
       await until("the app's first extension list", shown, 20000);
       await sleep(3000);
       const afterRelaunch = await shown();
@@ -8814,7 +8822,7 @@ try {
       if (afterRelaunch?.pinned !== true || !engineAfter) throw new Error(`the Personal pin was lost after relaunch: ${JSON.stringify({ afterRelaunch, engineAfter })}`);
       return { pinnedBefore, afterRelaunch, engineAfter };
     } finally {
-      await exts(`uninstall("${installed.id}", "")`).catch(() => null);
+      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
     }
   });
 
@@ -8832,9 +8840,9 @@ try {
       }
     }, 90000);
     mainWindow = await until("a window", async () => (await state()).windowId, 30000);
-    await evalApp(`ac.actions.openUrls(["${base}/a?menu"], ${JSON.stringify(mainWindow)}); return true`);
+    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/a?menu`)}], ${jsLiteral(mainWindow)}); return true`);
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
     await sleep(500);
     const t = await pageFor(tab.id, "/a?menu");
     const rightClick = async () => {
@@ -8860,7 +8868,7 @@ try {
   await check("context-menu-incognito", async () => {
     const menuLog = join(scratch, "context-menu.json");
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
     const t = await pageFor(tab.id, "/a?menu");
     const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('next').getBoundingClientRect())", returnByValue: true })).result.value);
     const at = { x: box.x + 3, y: box.y + box.height / 2, button: "right", clickCount: 1 };
@@ -8870,32 +8878,32 @@ try {
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
     await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at });
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at });
-    const newTabs = () => evalApp(`const s = ac.store.getState(), before = new Set(${JSON.stringify(tabsBefore)});
+    const newTabs = () => evalApp(`const s = ac.store.getState(), before = new Set(${jsLiteral(tabsBefore)});
       return Object.values(s.tabs).filter((t) => !before.has(t.id)).map((t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId,
-        incognito: !!s.windows[t.windowId]?.incognito, newWindow: !${JSON.stringify(windowsBefore)}.includes(t.windowId) }))`);
+        incognito: !!s.windows[t.windowId]?.incognito, newWindow: !${jsLiteral(windowsBefore)}.includes(t.windowId) }))`);
     const landed = await until("the link's page in the app", async () => (await newTabs()).find((t) => t.url?.endsWith("/b") && t.title === "Page B") ?? null, 15000)
       .catch(async (e) => { throw new Error(`${e.message}; new tabs ${JSON.stringify(await newTabs())}`); });
     await sleep(500);
     const all = await newTabs();
     if (!landed.incognito || !landed.newWindow || all.some((x) => !x.incognito)) throw new Error(`Open Link in Incognito Window: ${JSON.stringify(all)}`);
-    await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(landed.windowId)}); return true`);
+    await evalApp(`ac.store.getState().closeWindow(${jsLiteral(landed.windowId)}); return true`);
     return landed;
   });
 
   await check("context-menu-split", async () => {
     const menuLog = join(scratch, "context-menu.json");
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
     await sleep(500);
     const t = await pageFor(tab.id, "/a?menu");
     const tabsBefore = await evalApp(`return Object.keys(ac.store.getState().tabs)`);
     const groupsBefore = await evalApp(`return Object.keys(ac.store.getState().groups)`);
-    const result = () => evalApp(`const s = ac.store.getState(), before = new Set(${JSON.stringify(tabsBefore)}), groupsBefore = new Set(${JSON.stringify(groupsBefore)});
+    const result = () => evalApp(`const s = ac.store.getState(), before = new Set(${jsLiteral(tabsBefore)}), groupsBefore = new Set(${jsLiteral(groupsBefore)});
       const opened = Object.values(s.tabs).filter((t) => !before.has(t.id)).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId }));
-      const split = Object.values(s.splits).find((v) => v.tabIds.includes(${JSON.stringify(tab.id)})) ?? null;
+      const split = Object.values(s.splits).find((v) => v.tabIds.includes(${jsLiteral(tab.id)})) ?? null;
       return { opened, split, newGroups: Object.keys(s.groups).filter((g) => !groupsBefore.has(g)) }`);
     const openInSplit = async (path) => {
-      const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: `(() => { const a = document.getElementById('next'); a.setAttribute('href', ${JSON.stringify(path)}); return JSON.stringify(a.getBoundingClientRect()); })()`, returnByValue: true })).result.value);
+      const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: `(() => { const a = document.getElementById('next'); a.setAttribute('href', ${jsLiteral(path)}); return JSON.stringify(a.getBoundingClientRect()); })()`, returnByValue: true })).result.value);
       const at = { x: box.x + 3, y: box.y + box.height / 2, button: "right", clickCount: 1 };
       writeFileSync(`${menuLog}.pick`, "Open Link in Split View\t0\n");
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
@@ -8914,7 +8922,7 @@ try {
     const c = second.r.opened.find((x) => x.url?.endsWith("/b?split-2"));
     if (second.r.opened.length !== 2 || second.r.split?.tabIds.join() !== [tab.id, c.id].join() || second.r.newGroups.length || second.requests !== 1 || !second.referer?.endsWith("/a?menu"))
       throw new Error(`Open Link in Split View from a split page: ${JSON.stringify(second)}`);
-    await evalApp(`ac.store.getState().closeTabs(${JSON.stringify([b.id, c.id])}); return true`);
+    await evalApp(`ac.store.getState().closeTabs(${jsLiteral([b.id, c.id])}); return true`);
     return { split: second.r.split.tabIds, kept: b.id, requests: [first.requests, second.requests], referer: second.referer };
   });
   // MARK: Camera and microphone (the 0.2.21 crash: Allow on a camera + microphone prompt aborted the app)
@@ -8948,9 +8956,9 @@ try {
         async open(path, title) {
           const url = `http://media${++site}.localhost:${port}${path}`;
           const before = new Set((await state()).tabs.map((t) => t.id));
-          await evalApp(`ac.actions.openUrls([${JSON.stringify(url)}], ${JSON.stringify(mainWindow)}); return true`);
+          await evalApp(`ac.actions.openUrls([${jsLiteral(url)}], ${jsLiteral(mainWindow)}); return true`);
           const tab = await until(`a tab for ${url}`, async () => (await state()).tabs.find((t) => !before.has(t.id) && t.title === title && !t.loading), 15000);
-          await evalApp(`ac.actions.switchToTab("${tab.id}"); return true`);
+          await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
           await until("it shown", async () => (await state()).active === tab.id);
           return { ...tab, target: await until("its page", () => pageTarget(url), 10000) };
         },
@@ -9000,8 +9008,8 @@ try {
         const request = await until("the prompt", () => media.prompt(tab.id), 10000);
         await promptAnswer(tab.id, "permission", request.id, "accept");
         await promptAnswer(tab.id, "permission", request.id, "accept");
-        await cef(`resolvePermission("${request.id}", "accept", true)`);
-        await cef(`resolvePermission("${request.id}", "deny", true)`);
+        await cef(`resolvePermission(${jsLiteral(request.id)}, "accept", true)`);
+        await cef(`resolvePermission(${jsLiteral(request.id)}, "deny", true)`);
         const answer = await media.answered(tab.target);
         if (answer.state !== "ok" || answer.audio?.[0] !== "live" || answer.video?.[0] !== "live") throw new Error(`getUserMedia: ${JSON.stringify(answer)}`);
         await media.js(tab.target, `navigator.requestMIDIAccess({ sysex: true }).then(() => (window.__midi = "granted"), (e) => (window.__midi = e.name)); true`);

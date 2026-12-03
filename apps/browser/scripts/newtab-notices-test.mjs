@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -55,23 +56,23 @@ const until = async (name, sample, accept, ms = 5000) => {
   const diagnostics = name === "postcard dismissed" ? await noticeDiagnostics() : null;
   throw new Error(`${name}: ${JSON.stringify(last)}${diagnostics ? " diagnostics=" + JSON.stringify(diagnostics) : ""}`);
 };
-const banner = (action = "state", argument = null, windowId = "w1") => run(`return globalThis.expo.modules.SolaraHosted.devCheckInBanner(${JSON.stringify(windowId)},${JSON.stringify(action)},${JSON.stringify(argument)}).then(JSON.parse);`);
-const postcard = (kind = "releaseNotesPostcard", action = "state", argument = null, windowId = "w1") => run(`return globalThis.expo.modules.SolaraHosted.devPostcard(${JSON.stringify(windowId)},${JSON.stringify(kind)},${JSON.stringify(action)},${JSON.stringify(argument)}).then(JSON.parse);`);
+const banner = (action = "state", argument = null, windowId = "w1") => run(`return globalThis.expo.modules.SolaraHosted.devCheckInBanner(${jsLiteral(windowId)},${jsLiteral(action)},${jsLiteral(argument)}).then(JSON.parse);`);
+const postcard = (kind = "releaseNotesPostcard", action = "state", argument = null, windowId = "w1") => run(`return globalThis.expo.modules.SolaraHosted.devPostcard(${jsLiteral(windowId)},${jsLiteral(kind)},${jsLiteral(action)},${jsLiteral(argument)}).then(JSON.parse);`);
 const postcardDismissReady = () => until("postcard dismiss control ready", () => postcard("releaseNotesPostcard", "find", "Dismiss release notes"), value => value.found && value.enabled);
 const focusPostcardDismiss = async () => {
   assert.equal((await postcard("releaseNotesPostcard", "focus", "What's new in Solara")).accepted, true);
   await postcardDismissReady();
   assert.equal((await postcard("releaseNotesPostcard", "focus", "Dismiss release notes")).accepted, true);
 };
-const hero = (windowId = "w1") => run(`const fiber=acPerf.findFibers("NativeNewTabHero",50).find(f=>f.memoizedProps?.windowId===${JSON.stringify(windowId)}); for(let hook=fiber?.memoizedState;hook;hook=hook.next){const ref=hook.memoizedState?.current;if(ref&&typeof ref.driverState==="function")return ref.driverState().then(JSON.parse);}return null;`);
+const hero = (windowId = "w1") => run(`const fiber=acPerf.findFibers("NativeNewTabHero",50).find(f=>f.memoizedProps?.windowId===${jsLiteral(windowId)}); for(let hook=fiber?.memoizedState;hook;hook=hook.next){const ref=hook.memoizedState?.current;if(ref&&typeof ref.driverState==="function")return ref.driverState().then(JSON.parse);}return null;`);
 const prepareEditor = async (windowId = "w1", text = "notice selection fixture") => {
-  await run(`ac.store.getState().setFocusedWindow(${JSON.stringify(windowId)});return true;`);
+  await run(`ac.store.getState().setFocusedWindow(${jsLiteral(windowId)});return true;`);
   await sleep(60);
-  await run(`const fiber=acPerf.findFibers("NativeNewTabHero",50).find(f=>f.memoizedProps?.windowId===${JSON.stringify(windowId)});for(let hook=fiber?.memoizedState;hook;hook=hook.next){const ref=hook.memoizedState?.current;if(ref&&typeof ref.driverState==="function")return ref.focus().then(()=>ref.clear()).then(()=>ref.type(${JSON.stringify(text)})).then(()=>ref.applyMenu("selectAll")).then(()=>true);}throw new Error("missing hero ref");`);
-  await run(`return [["\\uf702",123,false],...Array.from({length:3},()=>["\\uf703",124,false]),...Array.from({length:6},()=>["\\uf703",124,true])].reduce((previous,[key,keyCode,shift])=>previous.then(()=>ac.shell.devKeyEquivalent(${JSON.stringify(windowId)},{key,keyCode,modifiers:shift?["shift","function"]:["function"],send:true,asKey:true,wait:1})).then(result=>{if(result.error||result.handledBy!=="sent")throw new Error(JSON.stringify(result));}),Promise.resolve()).then(()=>true);`);
+  await run(`const fiber=acPerf.findFibers("NativeNewTabHero",50).find(f=>f.memoizedProps?.windowId===${jsLiteral(windowId)});for(let hook=fiber?.memoizedState;hook;hook=hook.next){const ref=hook.memoizedState?.current;if(ref&&typeof ref.driverState==="function")return ref.focus().then(()=>ref.clear()).then(()=>ref.type(${jsLiteral(text)})).then(()=>ref.applyMenu("selectAll")).then(()=>true);}throw new Error("missing hero ref");`);
+  await run(`return [["\\uf702",123,false],...Array.from({length:3},()=>["\\uf703",124,false]),...Array.from({length:6},()=>["\\uf703",124,true])].reduce((previous,[key,keyCode,shift])=>previous.then(()=>ac.shell.devKeyEquivalent(${jsLiteral(windowId)},{key,keyCode,modifiers:shift?["shift","function"]:["function"],send:true,asKey:true,wait:1})).then(result=>{if(result.error||result.handledBy!=="sent")throw new Error(JSON.stringify(result));}),Promise.resolve()).then(()=>true);`);
   return until("hero edit selected", () => hero(windowId), value => value?.focused && value.fieldValue === text && value.fieldSelection?.start === 3 && value.fieldSelection?.end === 9);
 };
-const nativeNotices = (action, argument = null) => run(`return globalThis.expo.modules.SolaraHosted.devNewTabNotices(${JSON.stringify(action)},${JSON.stringify(argument && JSON.stringify(argument))}).then(JSON.parse);`);
+const nativeNotices = (action, argument = null) => run(`return globalThis.expo.modules.SolaraHosted.devNewTabNotices(${jsLiteral(action)},${jsLiteral(argument && JSON.stringify(argument))}).then(JSON.parse);`);
 const fixture = () => baseline
   ? run('acCheckIn.store.setState({trialStartedAt:Date.now()-8*86400000,doneAt:null}); acReleaseNotes.store.setState({page:null}); acReleaseNotes.queue("1.0"); return true;')
   : nativeNotices("fixture");
@@ -79,7 +80,7 @@ const noticeState = () => baseline
   ? run('return {...acReleaseNotes.store.getState(), doneAt: acCheckIn.store.getState().doneAt};')
   : nativeNotices("state");
 const openNotes = (windowId) => baseline
-  ? run(`acReleaseNotes.open(${JSON.stringify(windowId)}, "1.0"); return true;`)
+  ? run(`acReleaseNotes.open(${jsLiteral(windowId)}, "1.0"); return true;`)
   : nativeNotices("open", { windowId, version: "1.0" });
 const closeNotes = () => baseline
   ? run('acReleaseNotes.store.setState({page:null}); return true;')
@@ -88,16 +89,16 @@ const queueNotes = () => baseline
   ? run('acReleaseNotes.queue("1.0"); return true;')
   : nativeNotices("queue", { version: "1.0" });
 const noticeDiagnostics = async () => ({ native: await postcard(), notices: await noticeState() });
-const hoverRN = async (name, on) => run(`const f=acPerf.findFibers(${JSON.stringify(name)},10).find(noticeInWindow); const visit=n=>{if(!n)return false;if(n.memoizedProps?.onMouseEnter){n.memoizedProps[${JSON.stringify(on ? "onMouseEnter" : "onMouseLeave")}]();return true;}return visit(n.child)||visit(n.sibling)}; return visit(f?.child);`);
+const hoverRN = async (name, on) => run(`const f=acPerf.findFibers(${jsLiteral(name)},10).find(noticeInWindow); const visit=n=>{if(!n)return false;if(n.memoizedProps?.onMouseEnter){n.memoizedProps[${jsLiteral(on ? "onMouseEnter" : "onMouseLeave")}]();return true;}return visit(n.child)||visit(n.sibling)}; return visit(f?.child);`);
 const capture = async name => {
-  assert.equal(await run(`return ac.shell.devSnapshotWindow("w1",${JSON.stringify(join(captures, name + ".png"))});`), true);
+  assert.equal(await run(`return ac.shell.devSnapshotWindow("w1",${jsLiteral(join(captures, name + ".png"))});`), true);
   const rnFrames = baseline ? await run('const out=[]; const labels=new Set(["How are you liking Solara? Leave us feedback","Dismiss","What\'s new in Solara","Latest Release Notes","Dismiss release notes","Close release notes"]); const visit=n=>{if(!n)return;const label=n.memoizedProps?.accessibilityLabel;if(labels.has(label)&&typeof n.stateNode?.measureInWindow === "function")out.push(new Promise(done=>n.stateNode.measureInWindow((x,y,width,height)=>done({label,frame:[x,y,width,height]}))));visit(n.child);visit(n.sibling);};for(const name of ["CheckInBanner","ReleaseNotesPostcard","ReleaseNotesPage"])for(const f of acPerf.findFibers(name,10).filter(noticeInWindow))visit(f.child);return Promise.all(out);') : null;
   const state = { snapshot: await app.snapshot(), ...(baseline ? { rnFrames } : { banner: await banner(), postcard: await postcard(), page: await postcard("releaseNotesPage") }) };
   writeFileSync(join(captures, name + ".json"), JSON.stringify(state, null, 2));
   if (name === "dark-rest" || name === "dark-page") {
     const directory = join(captures, name + "-metal");
     mkdirSync(directory, { recursive: true });
-    const shaders = await run(`return globalThis.expo.modules.SolaraAreaLight.debugSnapshot(${JSON.stringify(directory)});`);
+    const shaders = await run(`return globalThis.expo.modules.SolaraAreaLight.debugSnapshot(${jsLiteral(directory)});`);
     writeFileSync(join(captures, name + "-metal.json"), JSON.stringify(shaders, null, 2));
   }
 };
@@ -123,7 +124,7 @@ try {
   if (!baseline) await until("native notices mounted", async () => [await banner(), await postcard()], value => value.every(item => item.active));
   await check("due check-in and queued 1.0 postcard match the light and dark fixture captures", async () => {
     for (const appearance of ["dark", "light"]) {
-      await run(`ac.store.getState().updateSettings({appearance:${JSON.stringify(appearance)}}); return true;`);
+      await run(`ac.store.getState().updateSettings({appearance:${jsLiteral(appearance)}}); return true;`);
       await sleep(1200);
       await capture(`${appearance}-rest`);
       if (baseline) { await hoverRN("Card", true); await hoverRN("ReleaseNotesPostcard", true); }
@@ -201,16 +202,16 @@ try {
         } else {
           await focusPostcardDismiss();
         }
-        const action = kind === "checkInBanner"
-          ? 'hosted.devCheckInBanner("w1", "key", "Dismiss|Return")'
-          : 'hosted.devPostcard("w1", "releaseNotesPostcard", "key", "Dismiss release notes|Space")';
         assert.equal(await run(`
           const hosted = globalThis.expo.modules.SolaraHosted;
           const fiber = acPerf.findFibers("NativeNewTabHero", 50).find(f => f.memoizedProps?.windowId === "w2");
           for (let hook = fiber?.memoizedState; hook; hook = hook.next) {
             const field = hook.memoizedState?.current;
             if (typeof field?.driverState !== "function") continue;
-            return ${action}.then(JSON.parse).then(result => {
+            const action = ${jsLiteral(kind === "checkInBanner")}
+              ? hosted.devCheckInBanner("w1", "key", "Dismiss|Return")
+              : hosted.devPostcard("w1", "releaseNotesPostcard", "key", "Dismiss release notes|Space");
+            return action.then(JSON.parse).then(result => {
               if (!result.accepted) return false;
               ac.store.getState().setFocusedWindow("w2");
               return field.focus().then(() => true);

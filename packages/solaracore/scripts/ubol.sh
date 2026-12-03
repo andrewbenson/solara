@@ -10,7 +10,7 @@ UBOL_VERSION="$(sed -n "s/^export const version = '\(.*\)';$/\1/p" "$converter")
 UBOL_SHA256="$(sed -n "s/^export const archiveSHA256 = '\([0-9a-f]\{64\}\)';$/\1/p" "$converter")"
 [ -n "$UBOL_VERSION" ] && [ -n "$UBOL_SHA256" ] || { echo "error: no uBOL pin in $converter" >&2; exit 1; }
 [ -f "$assets" ] || { echo "error: uBlock Origin isn't installed ($here/ubo.sh): the WebKit lists take their names from its assets.json" >&2; exit 1; }
-stamp="$(cat "$converter" "$here/ubol-cosmetics.mjs" "$here/ubol-regex.mjs" "$here/ubol-verify.mjs" "$here/ubol-pack.mjs" "$assets" | shasum -a 256 | cut -d' ' -f1)"
+stamp="$(cat "$converter" "$here/ubol-cosmetics.mjs" "$here/ubol-regex.mjs" "$here/../../../scripts/lib/evalArgs.mjs" "$here/ubol-verify.mjs" "$here/ubol-pack.mjs" "$assets" | shasum -a 256 | cut -d' ' -f1)"
 installed() { [ -f "$ubol/.stamp" ] && [ "$(cat "$ubol/.stamp")" = "$UBOL_VERSION-$stamp" ] && [ -f "$ubol/webkit/manifest.json" ] && [ -f "$ubol/bundle/manifest.json" ]; }
 installed && exit 0
 mkdir -p "$ubol"

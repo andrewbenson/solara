@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,8 +65,8 @@ const sync = async (...names) => {
   for (const n of names) await ev(n, "return acSync.syncNow()");
 };
 const save = (name, origin, user, password) =>
-  ev(name, `const c = globalThis.expo.modules.SolaraCEF; return c.deletePassword("", ${text(origin)}, ${text(user)}).then(() => c.savePassword("", ${text(origin)}, ${text(user)}, ${text(password)}));`);
-const remove = (name, origin, user) => ev(name, `return globalThis.expo.modules.SolaraCEF.deletePassword("", ${text(origin)}, ${text(user)})`);
+  ev(name, `const c = globalThis.expo.modules.SolaraCEF; return c.deletePassword("", ${jsLiteral(origin)}, ${jsLiteral(user)}).then(() => c.savePassword("", ${jsLiteral(origin)}, ${jsLiteral(user)}, ${jsLiteral(password)}));`);
+const remove = (name, origin, user) => ev(name, `return globalThis.expo.modules.SolaraCEF.deletePassword("", ${jsLiteral(origin)}, ${jsLiteral(user)})`);
 async function passwords(name) {
   const answer = await ev(
     name,
@@ -106,10 +107,10 @@ const heldCount = async (name) => Math.max(0, ...Object.values((await status(nam
 try {
   await start("A", false);
   await start("B", true);
-  check("A, the older build, turns on sync", text(await ev("A", `return acSync.turnOnSync(${text(FOLDER)})`)) === '{"ok":true}');
+  check("A, the older build, turns on sync", text(await ev("A", `return acSync.turnOnSync(${jsLiteral(FOLDER)})`)) === '{"ok":true}');
   const phrase = (await ev("A", "return acSync.native.recoveryWords()")).join(" ");
   await sync("A");
-  check("B, the newer build, joins", text(await ev("B", `return acSync.enterRecoveryPhrase(${text(FOLDER)}, ${text(phrase)})`)) === '{"ok":true}');
+  check("B, the newer build, joins", text(await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(phrase)})`)) === '{"ok":true}');
 
   await save("A", BANK, "alice", "from-old-A");
   await save("B", MAIL, "bob", "from-new-B");

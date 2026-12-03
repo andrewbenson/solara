@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -74,17 +75,17 @@ const readTiles = async () => {
 };
 
 async function layoutWith(addressBar) {
-  await run(`st().updateSettings({ addressBar: ${JSON.stringify(addressBar)}, tabLayout: "sidebar" }); return settle(900).then(() => scrollTo(0));`);
+  await run(`st().updateSettings({ addressBar: ${jsLiteral(addressBar)}, tabLayout: "sidebar" }); return settle(900).then(() => scrollTo(0));`);
 }
 
 async function rowInView(min = 0) {
-  return run(`return viewport().then((v) => Promise.all(${JSON.stringify(LOOSE)}.map((id) => frameOf(id).then((f) => f && { id, ...f }))).then((fs) =>
-    fs.filter((f) => f && !st().tabs[f.id].pinned && f.y >= v.y + 20 && f.y + f.h <= v.y + v.h - 20 && f.y >= ${min})[2]));`);
+  return run(`return viewport().then((v) => Promise.all(${jsLiteral(LOOSE)}.map((id) => frameOf(id).then((f) => f && { id, ...f }))).then((fs) =>
+    fs.filter((f) => f && !st().tabs[f.id].pinned && f.y >= v.y + 20 && f.y + f.h <= v.y + v.h - 20 && f.y >= ${jsLiteral(min)})[2]));`);
 }
 
 async function dragRowOntoTile(addressBar) {
   await layoutWith(addressBar);
-  await run(`st().pinTabs(tiles().filter((id) => !${JSON.stringify(PINS)}.includes(id)), false); return settle(600);`);
+  await run(`st().pinTabs(tiles().filter((id) => !${jsLiteral(PINS)}.includes(id)), false); return settle(600);`);
   const at0 = await run(`return frameOf("p2");`);
   const scrolled = await run(`return scrollTo(260);`);
   assert.ok(scrolled > 200, `the list scrolled (${scrolled})`);
@@ -95,11 +96,11 @@ async function dragRowOntoTile(addressBar) {
   const sx = Math.round(row.x + 40), sy = Math.round(row.y + row.h / 2);
   const tx = Math.round(tile.x + 6), ty = Math.round(tile.y + tile.h / 2);
   const steps = [[sx, sy], [sx + 6, sy - 10], [sx + 10, sy - 40], [tx, Math.round((sy + ty) / 2)], [tx, ty + 6], [tx, ty + 2], [tx, ty]];
-  await run(`return act("drag:${steps.map((p) => p.join(",")).join(";")}").then(() => settle(1500));`);
+  await run(`return act(${jsLiteral(`drag:${steps.map((p) => p.join(",")).join(";")}`)}).then(() => settle(1500));`);
   const after = await readTiles();
   assert.ok(after.includes(row.id), `${row.id} dragged from the scrolled list onto p2 is pinned (tiles ${after.join(",")})`);
   assert.equal(after.indexOf(row.id), after.indexOf("p2") - 1, `it lands before p2, where it was let go (tiles ${after.join(",")})`);
-  await run(`st().placeTabs([${JSON.stringify(row.id)}], { pinned: false, beforeId: null }); return settle(600);`);
+  await run(`st().placeTabs([${jsLiteral(row.id)}], { pinned: false, beforeId: null }); return settle(600);`);
   return `${row.id} pinned before p2 after a ${scrolled} pt scroll`;
 }
 
@@ -149,7 +150,7 @@ try {
     if (shown !== "p3") {
       const tile = await run(`return frameOf("p3");`);
       const x = Math.round(tile.x + tile.w / 2), y = Math.round(tile.y + tile.h / 2);
-      await run(`return ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} }).then(() => act("mouse:down:${x},${y}")).then(() => settle(70)).then(() => act("mouse:up:${x},${y}")).then(() => settle(900));`);
+      await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} }).then(() => act(${jsLiteral(`mouse:down:${x},${y}`)})).then(() => settle(70)).then(() => act(${jsLiteral(`mouse:up:${x},${y}`)})).then(() => settle(900));`);
     }
     const selected = await run(`return st().windows.w1.activeTabIds[st().windows.w1.profileId];`);
     assert.equal(selected, "p3", "p3 selected");
@@ -161,7 +162,7 @@ try {
   await rep.check("twenty rows dragged onto three tiles: the dock's preview stops at its share of the sidebar, the list keeps its room, and all twenty pin", async () => {
     await layoutWith("sidebar");
     const many = LOOSE.slice(1, 21);
-    await run(`st().setSelection("w1", ${JSON.stringify(many)}); return settle(300);`);
+    await run(`st().setSelection("w1", ${jsLiteral(many)}); return settle(300);`);
     const row = await run(`return frameOf("t3");`);
     const tile = await run(`return frameOf("p2");`);
     const room = (await run(`return viewport();`)).h;
@@ -169,7 +170,7 @@ try {
     const tx = Math.round(tile.x + 6), ty = Math.round(tile.y + tile.h / 2);
     const steps = [[sx, sy], [sx + 6, sy - 10], [sx + 10, sy - 40], [tx, Math.round((sy + ty) / 2)], [tx, ty + 6], [tx, ty + 2], [tx, ty], [tx, ty]];
     const during = await run(`const seen = []; const iv = setInterval(() => viewport().then((v) => seen.push(v && v.h)), 80);
-      return act("drag:${steps.map((p) => p.join(",")).join(";")}").then(() => settle(3000)).then(() => { clearInterval(iv); return seen; });`);
+      return act(${jsLiteral(`drag:${steps.map((p) => p.join(",")).join(";")}`)}).then(() => settle(3000)).then(() => { clearInterval(iv); return seen; });`);
     const after = await readTiles();
     assert.equal(after.length, 23, `all twenty pinned (tiles ${after.join(",")})`);
     for (const id of many) assert.ok(after.includes(id), `${id} pinned`);
@@ -177,19 +178,19 @@ try {
     const top = await run(`return scrollTo(0).then(() => frameOf("p1"));`);
     const moved = await run(`return scrollTo(120).then(() => frameOf("p1"));`);
     assert.ok(moved.y < top.y - 100, `23 tiles scroll with the tabs (${top.y} -> ${moved.y})`);
-    await run(`st().setSelection("w1", []); st().pinTabs(${JSON.stringify(many)}, false); return settle(900).then(() => scrollTo(0));`);
+    await run(`st().setSelection("w1", []); st().pinTabs(${jsLiteral(many)}, false); return settle(900).then(() => scrollTo(0));`);
   });
 
   await rep.check("a dock too tall for the window scrolls with the tabs, so every tile and tab stays reachable", async () => {
     await layoutWith("sidebar");
-    await run(`st().pinTabs(${JSON.stringify(LOOSE.slice(1, 22))}, true); return settle(900).then(() => scrollTo(0));`);
+    await run(`st().pinTabs(${jsLiteral(LOOSE.slice(1, 22))}, true); return settle(900).then(() => scrollTo(0));`);
     const count = (await readTiles()).length;
     assert.equal(count, 24, "24 tiles");
     const top = await run(`return frameOf("p1");`);
     await run(`return scrollTo(120);`);
     const moved = await run(`return frameOf("p1");`);
     assert.ok(moved.y < top.y - 100, `the tiles scroll with the tabs (${top.y} -> ${moved.y})`);
-    await run(`st().pinTabs(${JSON.stringify(LOOSE.slice(1, 22))}, false); return settle(900).then(() => scrollTo(0));`);
+    await run(`st().pinTabs(${jsLiteral(LOOSE.slice(1, 22))}, false); return settle(900).then(() => scrollTo(0));`);
     const back = await run(`return frameOf("p1");`);
     await run(`return scrollTo(120);`);
     const fixed = await run(`return frameOf("p1");`);

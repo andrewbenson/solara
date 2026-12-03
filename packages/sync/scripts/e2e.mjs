@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -50,15 +51,15 @@ async function ev(name, body, timeout = 90_000) {
 async function inHistory(name, url) {
   const end = Date.now() + 30_000;
   while (Date.now() < end) {
-    if (await ev(name, `return (ac.store.getState().history.default || []).some((h) => h.url === ${JSON.stringify(url)})`)) return;
+    if (await ev(name, `return (ac.store.getState().history.default || []).some((h) => h.url === ${jsLiteral(url)})`)) return;
     await sleep(300);
   }
   throw new Error(`${name}: ${url} never reached Chrome's history`);
 }
 async function visit(name, url) {
-  const tab = await ev(name, `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${JSON.stringify(url)} });`);
+  const tab = await ev(name, `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${jsLiteral(url)} });`);
   await inHistory(name, url);
-  await ev(name, `ac.store.getState().closeTab(${JSON.stringify(tab)}); return true;`);
+  await ev(name, `ac.store.getState().closeTab(${jsLiteral(tab)}); return true;`);
 }
 
 const sync = async (...names) => {
@@ -70,7 +71,7 @@ const syncedDevicesMenu = (name) =>
 
 const EXT = "hkgfoiooedgoejojocmhlaklaeopbecg";
 const engine = (name, call, args = null) =>
-  ev(name, `return globalThis.expo.modules.SolaraCEF.engineCall(${JSON.stringify(call)}, "", ${JSON.stringify(args === null ? null : JSON.stringify(args))}).then(JSON.parse)`);
+  ev(name, `return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(call)}, "", ${jsLiteral(args === null ? null : JSON.stringify(args))}).then(JSON.parse)`);
 const extension = async (name) => (await engine(name, "ac_extensions_sync_state")).extensions?.find((e) => e.id === EXT) ?? null;
 async function until(what, test, names = [], timeout = 120_000) {
   const end = Date.now() + timeout;
@@ -110,7 +111,8 @@ async function state(name) {
   `,
   );
 }
-const data = (x) => ({ bookmarks: x.bookmarks, history: x.history, settings: x.settings, pinned: x.pinned, rows: x.rows, groups: x.groups, passwords: x.passwords });
+const publicState = (x) => ({ bookmarks: x.bookmarks, history: x.history, settings: x.settings, pinned: x.pinned, rows: x.rows, groups: x.groups });
+const data = (x) => ({ ...publicState(x), passwords: x.passwords });
 const same = (a, b) => JSON.stringify(data(a)) === JSON.stringify(data(b));
 const text = (x) => JSON.stringify(x);
 
@@ -142,7 +144,7 @@ try {
   const notStarted = started.find((r) => r.status === "rejected");
   if (notStarted) throw notStarted.reason;
 
-  check("A turns on sync", text(await ev("A", `return acSync.turnOnSync(${JSON.stringify(FOLDER)})`)) === '{"ok":true}');
+  check("A turns on sync", text(await ev("A", `return acSync.turnOnSync(${jsLiteral(FOLDER)})`)) === '{"ok":true}');
   const phrase = (await ev("A", "return acSync.native.recoveryWords()")).join(" ");
   check("the phrase is 24 words", phrase.split(" ").length === 24);
   await ev(
@@ -176,7 +178,7 @@ try {
     "23 words": [words.slice(0, 23).join(" "), "wordCount"],
   };
   for (const [name, [p, error]] of Object.entries(wrong)) {
-    const r = await ev("B", `return acSync.enterRecoveryPhrase(${JSON.stringify(FOLDER)}, ${JSON.stringify(p)})`);
+    const r = await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(p)})`);
     const enabled = await ev("B", "return acSync.useSync.getState().enabled");
     check(`B rejects the wrong phrase: ${name}`, r.error === error && !enabled, text(r));
   }
@@ -192,15 +194,15 @@ try {
   );
   await ev("B", savePassword("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass"));
   const typed = words.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join("\n");
-  check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${JSON.stringify(FOLDER)}, ${JSON.stringify(typed)})`)) === '{"ok":true}');
+  check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(typed)})`)) === '{"ok":true}');
   for (let i = 0; i < 3; i++) await sync("B", "A");
   let [a, b] = [await state("A"), await state("B")];
-  check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.some((p) => p.includes("ACE2E-hunter2-secret")), text(data(b)));
+  check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.some((p) => p.includes("ACE2E-hunter2-secret")), text(publicState(b)));
   check("B's own bookmark and password reach A (joining merges, nothing is lost)", text(a).includes("Gamma from B") && a.passwords.some((p) => p.includes("ACE2E-B-shop-pass")));
   check("Chrome's password manager on B lists A's login", b.chromePasswords.includes("https://nne2e-bank.example nne2e-alice"));
   check("B took the synced settings when it joined", b.settings.appearance === "dark" && b.settings.searchEngine === "duckduckgo", text(b.settings));
   check("synced pinned tabs arrive unloaded", b.unloadedPins === 1);
-  check("A and B converge", same(a, b), text({ a: data(a), b: data(b) }));
+  check("A and B converge", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("A sees B's open tabs (not its pinned tabs)", a.remoteTabs.length === 1 && text(a.remoteTabs).includes("tabB") && !text(a.remoteTabs).includes("pin1"), text(a.remoteTabs));
   const bMenu = await syncedDevicesMenu("B");
   check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") && bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
@@ -226,7 +228,7 @@ try {
   check("B's rename, delete and new bookmark reach A", text(a.bookmarks).includes("Beta Renamed on B") && !text(a.bookmarks).includes("Gamma from B") && text(a.bookmarks).includes("Delta from B"));
   check("B's history delete and new visit reach A", !a.history.some((u) => u.includes("hist1")) && a.history.some((u) => u.includes("hist2")));
   check("B's settings reach A", a.settings.showFullUrl === true && a.settings.cleanUp === 24);
-  check("B's password change and deletion reach A", text(a.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]), text(a.passwords));
+  check("B's password change and deletion reach A", text(a.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
 
   await ev(
     "A",
@@ -266,7 +268,7 @@ try {
   await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B"));
   await sync("A", "B", "A", "B", "A", "B");
   [a, b] = [await state("A"), await state("B")];
-  check("concurrent edits converge on both Macs", same(a, b), text({ a: data(a), b: data(b) }));
+  check("concurrent edits converge on both Macs", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("the later edit wins (bookmark, setting, password)", text(a.bookmarks).includes("ACE2E Concurrent B") && a.settings.searchEngine === "google" && a.passwords.some((p) => p.includes("ACE2E-concurrent-B")));
 
   check("the Extensions data type is on by default", (await ev("A", "return acSync.useSync.getState().types.extensions")) === true);
@@ -277,7 +279,7 @@ try {
     await ev("A", `ac.extensions.setEnabled("", "${EXT}", true); return true`);
     const receipt = await until("A shows Chrome's re-enable prompt", () =>
       ev("A", 'return expo.modules.SolaraToolbar.devExtensionSheet("read", null, null)'));
-    await ev("A", `return expo.modules.SolaraToolbar.devExtensionSheet("accept", ${JSON.stringify(receipt.requestId)}, null)`);
+    await ev("A", `return expo.modules.SolaraToolbar.devExtensionSheet("accept", ${jsLiteral(receipt.requestId)}, null)`);
     extA = await until("A's permissions are approved", async () => ((await extension("A"))?.approved ? extension("A") : null));
   }
   check("A's approval: its permissions are granted and it's on", extA.approved && extA.enabled, text(extA));
@@ -365,13 +367,13 @@ try {
   await start("B");
   await sync("B", "A", "B");
   [a, b] = [await state("A"), await state("B")];
-  check("B, quit and relaunched, catches up: a new and a deleted bookmark, a row made a tile, a renamed group", text(b.bookmarks).includes("Made While B Was Quit") && !text(b.bookmarks).includes("ACE2E Second from A") && b.rows.length === 0 && b.pinned.some((u) => u.includes("row1")) && text(b.groups).includes("ACE2E Group Renamed"), text(data(b)));
-  check("A and B converge after B's relaunch", same(a, b), text({ a: data(a), b: data(b) }));
+  check("B, quit and relaunched, catches up: a new and a deleted bookmark, a row made a tile, a renamed group", text(b.bookmarks).includes("Made While B Was Quit") && !text(b.bookmarks).includes("ACE2E Second from A") && b.rows.length === 0 && b.pinned.some((u) => u.includes("row1")) && text(b.groups).includes("ACE2E Group Renamed"), text(publicState(b)));
+  check("A and B converge after B's relaunch", same(a, b), text({ a: publicState(a), b: publicState(b) }));
 
   await start("C");
   await ev("C", `ac.store.getState().newTab(ac.store.getState().windowOrder[0], { url: "${W}/openc.html?nne2e=tabC" }); return true`);
   await inHistory("C", `${W}/openc.html?nne2e=tabC`);
-  check("C joins", text(await ev("C", `return acSync.enterRecoveryPhrase(${JSON.stringify(FOLDER)}, ${JSON.stringify(phrase)})`)) === '{"ok":true}');
+  check("C joins", text(await ev("C", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(phrase)})`)) === '{"ok":true}');
   await sync("C", "C", "A", "B", "C");
   let c = await state("C");
   a = await state("A");
@@ -386,7 +388,7 @@ try {
       ["C", "A", "C"],
     );
   } catch {}
-  check("C converges with A", same(a, c), text({ a: data(a), c: data(c) }));
+  check("C converges with A", same(a, c), text({ a: publicState(a), c: publicState(c) }));
   const aMenu = await syncedDevicesMenu("A");
   check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
 

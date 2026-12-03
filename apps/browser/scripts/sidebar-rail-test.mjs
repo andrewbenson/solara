@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { sidebarSession, assertSidebarPosition, assertSidebarTrafficLights } from "./sidebar-position-test.mjs";
 import { tmpdir } from "node:os";
@@ -67,7 +68,7 @@ const inside = (r, width) => r[0] >= 0 && r[0] + r[2] <= width;
 const capture = async (name) => {
   if (!shots) return null;
   const file = join(shots, `${name}.png`);
-  const saved = await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(file)});`);
+  const saved = await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(file)});`);
   if (saved === false) throw new Error(`the window snapshot ${name} failed`);
   return `${Math.round(statSync(file).size / 1024)} KB`;
 };
@@ -107,7 +108,7 @@ try {
     });
     await run(`st().activate("a"); return true;`);
     const after = await until("the rail placeholder discarded", async () => {
-      const state = await run(`return { ids: st().windows.w1.tabIds, closed: st().closedTabs.map((tab) => tab.id), gone: !st().tabs[${JSON.stringify(opened.tab.id)}] };`);
+      const state = await run(`return { ids: st().windows.w1.tabIds, closed: st().closedTabs.map((tab) => tab.id), gone: !st().tabs[${jsLiteral(opened.tab.id)}] };`);
       return { ok: state.gone, ...state };
     });
     if (JSON.stringify(after.ids) !== JSON.stringify(before.ids) || JSON.stringify(after.closed) !== JSON.stringify(before.closed)) throw new Error(`placeholder changed retained tabs or reopen entries: ${JSON.stringify({ before, after })}`);
@@ -131,7 +132,7 @@ try {
 
   await rep.check("the single rail button follows the current profile's symbol emoji and cleared icon", async () => {
     for (const icon of ["symbol:briefcase.fill", "🍌", null]) {
-      await run(`st().updateProfile("default", { icon: ${JSON.stringify(icon)} }); return true;`);
+      await run(`st().updateProfile("default", { icon: ${jsLiteral(icon)} }); return true;`);
       await until("the rail profile icon", async () => {
         const c = await column();
         const button = c?.chrome?.profileSwitcher;
@@ -176,27 +177,27 @@ try {
       return { ok: !!group && !!loose && group.y < loose.y, group, loose };
     });
     const { group, loose } = found;
-    await run(`return win("w1").then((n) => C.devWindow(n, "click:${Math.round(group.x + group.w / 2)},${Math.round(group.y + group.h / 2)}"));`);
+    await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`click:${Math.round(group.x + group.w / 2)},${Math.round(group.y + group.h / 2)}`)}));`);
     const pop = await until("the group popover", async () => {
       const ns = await run(`return popovers();`);
       return { ok: ns.length === 1, number: ns[0], all: ns };
     });
     const row = await run(`const ys = []; for (let y = 0; y < 300; y += 2) ys.push(y);
-      return Promise.all(ys.map((y) => C.devWindow(${pop.number}, "hit:80," + y))).then((hits) => {
+      return Promise.all(ys.map((y) => C.devWindow(${jsLiteral(pop.number)}, "hit:80," + y))).then((hits) => {
         const at = ys.filter((y, i) => /SidebarRailPopoverRowView|FadeLabel|TabIconView/.test(hits[i]));
         return at.length ? at[Math.floor(at.length / 2)] : null; });`);
     if (row == null) throw new Error("no row in the group popover");
     const tx = Math.round(loose.x + loose.w / 2);
     const ty = Math.round(loose.y + loose.h + 6);
-    await run(`const n = ${pop.number};
-      return C.devWindow(n, "mouse:down:80,${row}").then(() => C.devWindow(n, "mouse:dragged:72,${row}")).then(() => C.devWindow(n, "mouse:dragged:60,${row}"));`);
+    await run(`const n = ${jsLiteral(pop.number)};
+      return C.devWindow(n, ${jsLiteral(`mouse:down:80,${row}`)}).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:72,${row}`)})).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:60,${row}`)}));`);
     const closed = await until("the popover closing as the drag starts", async () => {
       const ns = await run(`return popovers();`);
       return { ok: ns.length === 0, all: ns };
     });
-    await run(`return win("w1").then((n) => C.devWindow(n, "mouse:dragged:${tx},${Math.round(group.y + group.h)}").then(() => C.devWindow(n, "mouse:dragged:${tx},${ty}")).then(() => C.devWindow(n, "mouse:up:${tx},${ty}")));`);
+    await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`mouse:dragged:${tx},${Math.round(group.y + group.h)}`)}).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:${tx},${ty}`)})).then(() => C.devWindow(n, ${jsLiteral(`mouse:up:${tx},${ty}`)})));`);
     const after = await until("the tab out of the group", async () => {
-      const s = await run(`return { members: st().groups["${groupId}"]?.tabIds ?? null, order: st().windows.w1.tabIds };`);
+      const s = await run(`return { members: st().groups[${jsLiteral(groupId)}]?.tabIds ?? null, order: st().windows.w1.tabIds };`);
       return { ok: !!s.members && !s.members.includes("b") && s.order.includes("b"), ...s };
     });
     return { popoverClosed: closed.ok, members: after.members, order: after.order };

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -116,7 +117,7 @@ export async function waitFor(what, read, { timeout = 10000, alive = () => true 
     if (last) return last;
     await pause(Math.min(75, Math.max(0, deadline - Date.now())));
   }
-  throw new Error(`${what}: deadline after ${timeout} ms; last ${json(last)}${lastError ? `; last error ${lastError}` : ""}`);
+  throw new Error(`${what}: deadline after ${timeout} ms; last ${jsLiteral(last)}${lastError ? `; last error ${lastError}` : ""}`);
 }
 
 export class Run {
@@ -147,7 +148,7 @@ export class Run {
     this.data = realpathSync(this.data);
     await this.wait("native workspace and UI harness", (timeout) => this.eval(`return typeof ac !== "undefined" && !!ac.store && !!N;`, timeout), 20000);
     const status = await this.eval(`return N.status();`);
-    assert.ok(status.active && status.frozen === false && !status.safeMode, `native workspace required: ${json(status)}`);
+    assert.ok(status.active && status.frozen === false && !status.safeMode, `native workspace required: ${jsLiteral(status)}`);
     const info = await this.eval(`return globalThis.expo.modules.SolaraApp.systemInfo();`);
     assert.equal(info.configuration, "Debug", "pass a Debug app");
     this.bundleId = info.bundleId;
@@ -156,21 +157,21 @@ export class Run {
     this.window = await this.wait("main window", (timeout) => this.eval(`return Object.keys(S().windows).find((id) => !S().windows[id].incognito) ?? false;`, timeout));
   }
   async bookmarkSnapshot(profileId) {
-    return this.eval(`const snapshot = globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${json(profileId)});
+    return this.eval(`const snapshot = globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${jsLiteral(profileId)});
       return { ...snapshot, document: JSON.parse(snapshot.document) };`);
   }
   async applyBookmarks(profileId, ops) {
     await this.wait(`${profileId} native bookmark writer ready`, (timeout) => this.eval(`const B = globalThis.expo.modules.SolaraSettings;
       if (B.bookmarkWriterState().state !== "owned") return false;
-      const snapshot = B.bookmarkWriterSnapshot(${json(profileId)}); return snapshot.readyForSync ?? snapshot.ready;`, timeout), 20000);
+      const snapshot = B.bookmarkWriterSnapshot(${jsLiteral(profileId)}); return snapshot.readyForSync ?? snapshot.ready;`, timeout), 20000);
     const mutations = [{ method: "applyBookmarkOperations", args: [ops] }];
     return this.eval(`const B = globalThis.expo.modules.SolaraSettings;
-      const binding = B.bookmarkWriterSnapshot(${json(profileId)});
-      return B.submitBookmarkMutations(${json(profileId)}, ${json(json(mutations))}, binding.engine, binding.generation, ${json(`profile-delete-${randomUUID()}`)})
+      const binding = B.bookmarkWriterSnapshot(${jsLiteral(profileId)});
+      return B.submitBookmarkMutations(${jsLiteral(profileId)}, ${jsLiteral(json(mutations))}, binding.engine, binding.generation, ${jsLiteral(`profile-delete-${randomUUID()}`)})
         .then((receipt) => JSON.parse(receipt.results)[0]);`, 10000);
   }
   bookmarkTree(engine) {
-    return this.eval(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${json(json({ operation: "tree", engine }))}).then(JSON.parse);`);
+    return this.eval(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${jsLiteral(json({ operation: "tree", engine }))}).then(JSON.parse);`);
   }
   persistedBookmarks(record) {
     return JSON.parse(readFileSync(join(record.dirs.chromium, "Bookmarks"), "utf8"));
@@ -192,7 +193,7 @@ export class Run {
     return native;
   }
   async create(name, shareWith) {
-    const id = await this.eval(`return S().createProfile(${json({ name, ...(shareWith ? { shareWith } : {}) })});`);
+    const id = await this.eval(`return S().createProfile(${jsLiteral({ name, ...(shareWith ? { shareWith } : {}) })});`);
     const state = await this.profilesMatch();
     assert.equal(state.profiles[id]?.name, name);
     return state.profiles[id];
@@ -206,14 +207,14 @@ export class Run {
     return { engine, chromium: join(this.data, "Chromium", engine ? `Profile ${engine}` : "Default"), webkit };
   }
   async page(profile, engine, suffix) {
-    return this.eval(`const id = S().newTab(${json(this.window)}, { profileId: ${json(profile.id)}, url: "solara://newtab" });
-      S().updateTab(id, { engine: ${json(engine)}, navigation: { url: ${json(`${this.origin}/${suffix}`)}, seq: 1, fresh: true } });
-      S().switchProfile(${json(this.window)}, ${json(profile.id)}); S().activate(id); return id;`);
+    return this.eval(`const id = S().newTab(${jsLiteral(this.window)}, { profileId: ${jsLiteral(profile.id)}, url: "solara://newtab" });
+      S().updateTab(id, { engine: ${jsLiteral(engine)}, navigation: { url: ${jsLiteral(`${this.origin}/${suffix}`)}, seq: 1, fresh: true } });
+      S().switchProfile(${jsLiteral(this.window)}, ${jsLiteral(profile.id)}); S().activate(id); return id;`);
   }
   async readPage(tab, expression, suffix) {
-    await this.eval(`S().switchProfile(${json(this.window)}, S().tabs[${json(tab)}].profileId); S().activate(${json(tab)}); return true;`);
-    await this.wait(`page ${suffix}`, (timeout) => this.eval(`const p = ac.webviews.get(${json(tab)}); return p ? p.evaluate(${json(`post('result', JSON.stringify(location.href === ${json(`${this.origin}/${suffix}`)} && document.readyState === 'complete'))`)}) : false;`, timeout));
-    return this.eval(`return ac.webviews.get(${json(tab)}).evaluate(${json(`post('result', JSON.stringify(${expression}))`)});`);
+    await this.eval(`S().switchProfile(${jsLiteral(this.window)}, S().tabs[${jsLiteral(tab)}].profileId); S().activate(${jsLiteral(tab)}); return true;`);
+    await this.wait(`page ${suffix}`, (timeout) => this.eval(`const p = ac.webviews.get(${jsLiteral(tab)}); return p ? p.evaluate(${jsLiteral(`post('result', JSON.stringify(location.href === ${jsLiteral(`${this.origin}/${suffix}`)} && document.readyState === 'complete'))`)}) : false;`, timeout));
+    return this.eval(`return ac.webviews.get(${jsLiteral(tab)}).evaluate(${jsLiteral(`post('result', JSON.stringify(${expression}))`)});`);
   }
   async seed(profile, name) {
     const record = { profile, name, dirs: this.directories(profile), pages: {} };
@@ -245,7 +246,7 @@ export class Run {
   }
   ledger() { return retiredEngines(JSON.parse(readFileSync(join(this.data, "profile-data-tombstones.json"), "utf8"))); }
   async flush() { assert.equal(await this.eval(`return N.flush(2);`, 4000), "saved", "native store durably flushed"); }
-  async remove(profile) { await this.eval(`S().deleteProfile(${json(profile.id)}); return true;`); }
+  async remove(profile) { await this.eval(`S().deleteProfile(${jsLiteral(profile.id)}); return true;`); }
   async drained(engine) {
     await this.wait(`orphan ${engine || "Default"} acknowledged by native cleanup`, async () => {
       const state = await this.native();
@@ -267,7 +268,7 @@ export class Run {
   }
   async webkitGone(record) {
     for (const path of record.dirs.webkit) assert.ok(!existsSync(path), `deleted WebKit directory absent: ${path}`);
-    assert.equal(await this.eval(`return globalThis.expo.modules.SolaraWebKit.devStoreExists(${json(record.dirs.engine)});`), false, "WebKit identifier removed");
+    assert.equal(await this.eval(`return globalThis.expo.modules.SolaraWebKit.devStoreExists(${jsLiteral(record.dirs.engine)});`), false, "WebKit identifier removed");
   }
   async pendingLoaded(record) {
     await this.wait("loaded Chromium cleanup completed pending restart", async () => pendingRestartLogged(this.app.output(), record.dirs.engine), 15000);
@@ -280,9 +281,9 @@ export class Run {
     assert.ok(this.ledger().includes(record.dirs.engine), "unloaded profile identity retired");
   }
   async closePages(record, fallback) {
-    await this.eval(`S().reorderProfiles([${json(record.profile.id)}, ...S().profileOrder.filter(id => id !== ${json(record.profile.id)})]);
-      S().switchProfile(${json(this.window)}, ${json(fallback.profile.id)});
-      S().closeTabs(Object.values(S().tabs).filter(t => t.profileId === ${json(record.profile.id)}).map(t => t.id), { lastClosesWindow: false }); return true;`);
+    await this.eval(`S().reorderProfiles([${jsLiteral(record.profile.id)}, ...S().profileOrder.filter(id => id !== ${jsLiteral(record.profile.id)})]);
+      S().switchProfile(${jsLiteral(this.window)}, ${jsLiteral(fallback.profile.id)});
+      S().closeTabs(Object.values(S().tabs).filter(t => t.profileId === ${jsLiteral(record.profile.id)}).map(t => t.id), { lastClosesWindow: false }); return true;`);
     await this.pagesClosed(record);
   }
   async pagesClosed(record) {

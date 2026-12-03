@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -73,7 +74,7 @@ const until = async (what, test, ms = 3000) => {
   }
 };
 const openPicker = (run, kind, id) =>
-  run(`return ac.sidebarRows.measureRow("w1", ${JSON.stringify(id)}).then((anchor) => { ac.sidebarRows.setSidebarUi({ iconPicker: { windowId: "w1", kind: ${JSON.stringify(kind)}, id: ${JSON.stringify(id)}, anchor } }); return true; })`);
+  run(`return ac.sidebarRows.measureRow("w1", ${jsLiteral(id)}).then((anchor) => { ac.sidebarRows.setSidebarUi({ iconPicker: { windowId: "w1", kind: ${jsLiteral(kind)}, id: ${jsLiteral(id)}, anchor } }); return true; })`);
 
 let native;
 try {
@@ -81,9 +82,9 @@ try {
   const { run } = native;
   await sleep(2500);
   const picker = async () => JSON.parse(await run(`return globalThis.expo.modules.SolaraHosted.sidebarIconPicker("w1")`));
-  const input = (action) => run(`return globalThis.expo.modules.SolaraHosted.sidebarIconPickerInput("w1", ${JSON.stringify(action)})`);
-  const click = (x, y) => run(`return ac.shell.devClick("w1", { x: ${x}, y: ${y} })`);
-  const point = (x, y) => run(`return ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} })`);
+  const input = (action) => run(`return globalThis.expo.modules.SolaraHosted.sidebarIconPickerInput("w1", ${jsLiteral(action)})`);
+  const click = (x, y) => run(`return ac.shell.devClick("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
+  const point = (x, y) => run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
   const open = async (kind, id) => {
     await openPicker(run, kind, id);
     let p;
@@ -99,7 +100,7 @@ try {
     await untilSnapshot(native.app, "native picker dismissed", async (state) => (await picker()) === null &&
       (await run(`return ac.sidebarRows.useSidebarUi.getState().iconPicker`)) === null && nativePicker(state) === null);
   };
-  const icon = (id) => run(`return ac.store.getState().tabs[${JSON.stringify(id)}].customIcon ?? null`);
+  const icon = (id) => run(`return ac.store.getState().tabs[${jsLiteral(id)}].customIcon ?? null`);
   const cellCenter = (panel, index) => [panel[0] + INSET + (index % 7) * CELL + CELL / 2, panel[1] + GRID_TOP + Math.floor(index / 7) * CELL + CELL / 2];
   const showSection = async (name) => {
     await input(`section:${name}`);
@@ -233,7 +234,7 @@ try {
     assert.deepEqual(p.footer, ["No Icon"]);
     await click(...footerCenter(p.panel));
     await closed();
-    assert.equal(await run(`return ac.store.getState().groups[${JSON.stringify(groupId)}].icon`), "symbol:square.stack.fill");
+    assert.equal(await run(`return ac.store.getState().groups[${jsLiteral(groupId)}].icon`), "symbol:square.stack.fill");
   });
 
   await rep.check("a click outside closes it without a change", async () => {

@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { createServer } from "node:http";
@@ -76,7 +77,7 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   }
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
-const bar = (id) => run(`return bar(${JSON.stringify(id)});`);
+const bar = (id) => run(`return bar(${jsLiteral(id)});`);
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
 
 let little = null;
@@ -92,11 +93,11 @@ try {
     const before = await run(`return C.chromeWindows().then((ws) => ws.map((w) => w.window));`);
     await run(`ac.runCommand({ command: "newLittleSolara" }); return true;`);
     const id = await until("a Little Solara window", `return small()?.id ?? null;`);
-    const tab = await until("its tab", `return st().windows[${JSON.stringify(id)}]?.tabIds[0] ?? null;`);
-    await run(`st().navigate(${JSON.stringify(tab)}, ${JSON.stringify(url("b"))}, { userInitiated: true }); return true;`);
-    await until("page B", `return st().tabs[${JSON.stringify(tab)}]?.title === "B" && !st().windowUi[${JSON.stringify(id)}]?.panel.open ? true : (st().windowUi[${JSON.stringify(id)}]?.panel.open && st().closePanel(${JSON.stringify(id)}), null);`, 15000);
-    const number = await until("its window", `return C.chromeWindows().then((ws) => ws.find((w) => !${JSON.stringify(before)}.includes(w.window) && w.visible)?.window ?? null);`);
-    const frame = await run(`return win(${number}).then((w) => w.frame);`);
+    const tab = await until("its tab", `return st().windows[${jsLiteral(id)}]?.tabIds[0] ?? null;`);
+    await run(`st().navigate(${jsLiteral(tab)}, ${jsLiteral(url("b"))}, { userInitiated: true }); return true;`);
+    await until("page B", `return st().tabs[${jsLiteral(tab)}]?.title === "B" && !st().windowUi[${jsLiteral(id)}]?.panel.open ? true : (st().windowUi[${jsLiteral(id)}]?.panel.open && st().closePanel(${jsLiteral(id)}), null);`, 15000);
+    const number = await until("its window", `return C.chromeWindows().then((ws) => ws.find((w) => !${jsLiteral(before)}.includes(w.window) && w.visible)?.window ?? null);`);
+    const frame = await run(`return win(${jsLiteral(number)}).then((w) => w.frame);`);
     const [, , w, h] = frame.match(/[-\d.]+/g).map(Number);
     little = { id, tab, number, width: w, height: h };
     const nativeWindow = await untilSnapshot("native Little Solara window", (state) => state.windows.some((entry) => entry.id === id && entry.kind === "small" && entry.tabIds.includes(tab)) && state.tabs.some((entry) => entry.id === tab && entry.url === url("b")));
@@ -106,10 +107,10 @@ try {
   });
 
   await rep.check("shell", async () => {
-    const active = await run(`return !!M && !!M.littleActive && M.littleActive(${JSON.stringify(little.id)});`);
+    const active = await run(`return !!M && !!M.littleActive && M.littleActive(${jsLiteral(little.id)});`);
     if (!active) throw new Error("the native Little Solara shell is inactive");
 
-    const info = await until("the shell's bar", `return M.describeLittle(${JSON.stringify(little.id)}).then(JSON.parse).then((d) => d && d.barShown && d.backdrop ? d : null);`);
+    const info = await until("the shell's bar", `return M.describeLittle(${jsLiteral(little.id)}).then(JSON.parse).then((d) => d && d.barShown && d.backdrop ? d : null);`);
     const slots = info.slots.map(([slot]) => slot).join(",");
     if (slots !== "backdrop,bar,react,overlay") throw new Error(`slots ${slots}`);
     const [, , w, h] = info.bounds;
@@ -129,30 +130,30 @@ try {
     try {
       await page.eval('globalThis.smallWindowCardReceipt = "same-page"', { timeout: 3000 });
       for (const [appearance, fill] of [["light", "rgba(255,255,255,0.7)"], ["dark", "rgba(18,18,18,0.5)"]]) {
-        await run(`st().updateSettings({ appearance: ${JSON.stringify(appearance)} }); return true;`);
-        const card = await until(`${appearance} native card fill`, `return globalThis.expo.modules.SolaraHosted.devSmallWindowCards(${JSON.stringify(little.id)}).then(JSON.parse).then((entries) => entries.find((entry) => entry.tabId === ${JSON.stringify(little.tab)} && entry.fill === ${JSON.stringify(fill)}) ?? null);`);
-        const shell = await run(`return M.describeLittle(${JSON.stringify(little.id)}).then(JSON.parse);`);
+        await run(`st().updateSettings({ appearance: ${jsLiteral(appearance)} }); return true;`);
+        const card = await until(`${appearance} native card fill`, `return globalThis.expo.modules.SolaraHosted.devSmallWindowCards(${jsLiteral(little.id)}).then(JSON.parse).then((entries) => entries.find((entry) => entry.tabId === ${jsLiteral(little.tab)} && entry.fill === ${jsLiteral(fill)}) ?? null);`);
+        const shell = await run(`return M.describeLittle(${jsLiteral(little.id)}).then(JSON.parse);`);
         if (!near(card.frame, shell.card) || card.radius !== 10) throw new Error(`native card geometry ${JSON.stringify(card)}, shell ${JSON.stringify(shell.card)}`);
         if (card.interceptsInput || card.focusable || card.accessibilityElement) throw new Error(`the card decoration claims interaction: ${JSON.stringify(card)}`);
         if (!card.pageHosted || !card.clipsPage || card.pageRadius !== 10 || card.contentCount < 1 || !card.owner.endsWith("SmallWindowPageHost")) throw new Error(`native page host missing: ${JSON.stringify(card)}`);
-        const rn = await run(`const card = acPerf.findFibers("SmallWindowCard", 20).find((f) => f.memoizedProps.tabId === ${JSON.stringify(little.tab)});
+        const rn = await run(`const card = acPerf.findFibers("SmallWindowCard", 20).find((f) => f.memoizedProps.tabId === ${jsLiteral(little.tab)});
           const style = card?.memoizedProps?.style;
           return { found: !!card, nativeSmall: card?.memoizedProps.nativeSmall, fill: style?.backgroundColor ?? null, radius: style?.borderRadius ?? null, clip: style?.overflow ?? null };`);
         if (!rn.found || !rn.nativeSmall || rn.fill !== null || rn.radius !== null || rn.clip !== null) throw new Error(`RN still paints or clips the small-window card: ${JSON.stringify(rn)}`);
         if (await page.eval('globalThis.smallWindowCardReceipt', { timeout: 3000 }) !== "same-page") throw new Error("changing the card fill replaced the page");
         const path = join(scratch, `little-card-${appearance}.png`);
-        if (!await run(`return ac.shell.devSnapshotWindow(${JSON.stringify(little.id)}, ${JSON.stringify(path)});`)) throw new Error(`failed to capture ${appearance} card`);
+        if (!await run(`return ac.shell.devSnapshotWindow(${jsLiteral(little.id)}, ${jsLiteral(path)});`)) throw new Error(`failed to capture ${appearance} card`);
         evidence.push({ appearance, card, rn, path });
       }
       return evidence;
     } finally {
-      await run(`st().updateSettings({ appearance: ${JSON.stringify(original)} }); return true;`);
+      await run(`st().updateSettings({ appearance: ${jsLiteral(original)} }); return true;`);
       page.close();
     }
   });
 
   const fieldRect = async () => {
-    return (await until("native bar frames", `return bar(${JSON.stringify(little.id)}).then((r) => r && r.frames.field ? r.frames : null);`)).field;
+    return (await until("native bar frames", `return bar(${jsLiteral(little.id)}).then((r) => r && r.frames.field ? r.frames : null);`)).field;
   };
 
   await rep.check("bar-layout", async () => {
@@ -166,42 +167,42 @@ try {
 
   await rep.check("field-opens-panel", async () => {
     const field = await fieldRect();
-    await run(`return click(${JSON.stringify(little.id)}, ${little.number}, ${JSON.stringify(centre(field))}).then(() => true);`);
-    await until("command panel open", `return st().windowUi[${JSON.stringify(little.id)}]?.panel.open || null;`, 3000);
-    await run(`st().closePanel(${JSON.stringify(little.id)}); return true;`);
-    await until("command panel closed", `return !st().windowUi[${JSON.stringify(little.id)}]?.panel.open || null;`, 3000);
+    await run(`return click(${jsLiteral(little.id)}, ${jsLiteral(little.number)}, ${jsLiteral(centre(field))}).then(() => true);`);
+    await until("command panel open", `return st().windowUi[${jsLiteral(little.id)}]?.panel.open || null;`, 3000);
+    await run(`st().closePanel(${jsLiteral(little.id)}); return true;`);
+    await until("command panel closed", `return !st().windowUi[${jsLiteral(little.id)}]?.panel.open || null;`, 3000);
     return true;
   });
 
   await rep.check("panel-frame-and-hits", async () => {
     const field = await fieldRect();
-    const id = JSON.stringify(little.id);
-    await run(`st().openPanel(${id}, st().tabs[${JSON.stringify(little.tab)}].url); return true;`);
+    const id = jsLiteral(little.id);
+    await run(`st().openPanel(${id}, st().tabs[${jsLiteral(little.tab)}].url); return true;`);
     const grow = await until("the native panel", `return M.describeLittle(${id}).then(JSON.parse).then((shell) => shell?.panel);`, 3000);
     if (grow.variant !== "sidebar") throw new Error(`the native panel's variant is ${grow.variant}, expected sidebar`);
     const width = Math.min(Math.max(350, field[2] + 137), little.width - field[0] - 12);
     const from = grow.from;
     if (!near(from, field)) throw new Error(`grows from ${from}, the field is at ${field}`);
     if (!near(grow.frame, [field[0], field[1], width]) || grow.radius !== 12) throw new Error(`panel ${JSON.stringify(grow)}, expected ${[field[0], field[1], width]} radius 12`);
-    await run(`return click(${id}, ${little.number}, [${Math.round(field[0] + width / 2)}, 19]).then(() => settle(300)).then(() => true);`);
+    await run(`return click(${id}, ${jsLiteral(little.number)}, [${jsLiteral(Math.round(field[0] + width / 2))}, 19]).then(() => settle(300)).then(() => true);`);
     if (!(await run(`return !!st().windowUi[${id}]?.panel.open;`))) throw new Error("a click on the panel's field inside the bar closed the panel");
-    await run(`return click(${id}, ${little.number}, [${Math.round(little.width / 2)}, ${Math.round(little.height - 40)}]).then(() => settle(300)).then(() => true);`);
+    await run(`return click(${id}, ${jsLiteral(little.number)}, [${jsLiteral(Math.round(little.width / 2))}, ${jsLiteral(Math.round(little.height - 40))}]).then(() => settle(300)).then(() => true);`);
     if (await run(`return !!st().windowUi[${id}]?.panel.open;`)) throw new Error("a click on the card left the panel open");
     return { from, frame: grow.frame, radius: grow.radius };
   });
 
   await rep.check("blank-bar-click", async () => {
-    await run(`return click(${JSON.stringify(little.id)}, ${little.number}, [60, 19]).then(() => settle(300)).then(() => true);`);
-    const state = await run(`return { open: !!st().windowUi[${JSON.stringify(little.id)}]?.panel.open, alive: !!st().windows[${JSON.stringify(little.id)}] };`);
+    await run(`return click(${jsLiteral(little.id)}, ${jsLiteral(little.number)}, [60, 19]).then(() => settle(300)).then(() => true);`);
+    const state = await run(`return { open: !!st().windowUi[${jsLiteral(little.id)}]?.panel.open, alive: !!st().windows[${jsLiteral(little.id)}] };`);
     if (state.open || !state.alive) throw new Error(JSON.stringify(state));
     return state;
   });
 
   await rep.check("open-in-main", async () => {
     const frames = (await bar(little.id)).frames;
-    await run(`return click(${JSON.stringify(little.id)}, ${little.number}, ${JSON.stringify(centre(frames.open))}).then(() => true);`);
-    await until("the small window closes", `return !st().windows[${JSON.stringify(little.id)}] || null;`, 5000);
-    const moved = await until("the tab in the main window", `return st().windows.w1.tabIds.includes(${JSON.stringify(little.tab)}) || null;`, 5000);
+    await run(`return click(${jsLiteral(little.id)}, ${jsLiteral(little.number)}, ${jsLiteral(centre(frames.open))}).then(() => true);`);
+    await until("the small window closes", `return !st().windows[${jsLiteral(little.id)}] || null;`, 5000);
+    const moved = await until("the tab in the main window", `return st().windows.w1.tabIds.includes(${jsLiteral(little.tab)}) || null;`, 5000);
     await untilSnapshot("native tab moved to main", (state) => !state.windows.some((entry) => entry.id === little.id) && state.windows.some((entry) => entry.id === "w1" && entry.tabIds.includes(little.tab)) && state.tabs.some((entry) => entry.id === little.tab && entry.windowId === "w1"));
     return { moved };
   });
@@ -232,13 +233,13 @@ try {
       })()`, { userGesture: true, timeout: 5000 });
       await run(`ac.runCommand({ command: "newLittleSolara" }); return true;`);
       const id = await until("replacement small window", `return small()?.id ?? null;`);
-      const windowId = JSON.stringify(id);
-      const number = await until("visible small window", `return C.chromeWindows().then((windows) => windows.find((w) => w.visible && !${JSON.stringify(numberBefore)}.includes(w.window))?.window ?? null);`);
+      const windowId = jsLiteral(id);
+      const number = await until("visible small window", `return C.chromeWindows().then((windows) => windows.find((w) => w.visible && !${jsLiteral(numberBefore)}.includes(w.window))?.window ?? null);`);
       await run(`st().openPanel(${windowId}, "queued"); return true;`);
       const before = await page.eval("({ time: globalThis.closeTestVideo.currentTime, pauses: globalThis.closeTestPauses })");
       const priorKeys = await keyWindows();
       if (!priorKeys.includes(number)) throw new Error("Little Solara must be key before closing");
-      await run(`return act(${number}, "close-button");`);
+      await run(`return act(${jsLiteral(number)}, "close-button");`);
       await until("closed small window and native overlay registry", `return M.describeLittle(${windowId}).then(JSON.parse).then((shell) => !shell && !M.littleActive(${windowId}) && !st().windows[${windowId}] ? true : null);`, 5000);
       await sleep(300);
       const after = await page.eval("({ time: globalThis.closeTestVideo.currentTime, pauses: globalThis.closeTestPauses, paused: globalThis.closeTestVideo.paused, pip: document.pictureInPictureElement === globalThis.closeTestVideo })");
@@ -268,14 +269,14 @@ try {
       await until("the link's window before relaunching", `return small()?.id ?? null;`, 15000);
     }
     const id = await until("Little Solara for the link", `return small()?.id ?? null;`, 15000);
-    const tab = await until("page C in it", `const t = st().tabs[st().windows[${JSON.stringify(id)}]?.tabIds[0]]; return t && t.title === "C" ? t.id : null;`, 15000);
+    const tab = await until("page C in it", `const t = st().tabs[st().windows[${jsLiteral(id)}]?.tabIds[0]]; return t && t.title === "C" ? t.id : null;`, 15000);
     const main = await run(`return st().windows.w1.tabIds.map((t) => st().tabs[t].url);`);
     if (main.includes(url("c"))) throw new Error(`the link opened in the main window too: ${main}`);
-    const active = await run(`return !!M && !!M.littleActive && M.littleActive(${JSON.stringify(id)});`);
+    const active = await run(`return !!M && !!M.littleActive && M.littleActive(${jsLiteral(id)});`);
     if (!active) throw new Error("the native Little Solara shell is inactive");
     const early = outcomes.at(-1);
     if (early !== "shown") throw new Error(`the early link window's outcomes were ${outcomes.join(", ")}, so the JS path opened this window, not the early one`);
-    const shell = await until("the shell's bar", `return M.describeLittle(${JSON.stringify(id)}).then(JSON.parse).then((d) => d && d.barShown && d.blankBarHit === "SolaraUI.LittleSolaraDragStrip" ? d : null);`);
+    const shell = await until("the shell's bar", `return M.describeLittle(${jsLiteral(id)}).then(JSON.parse).then((d) => d && d.barShown && d.blankBarHit === "SolaraUI.LittleSolaraDragStrip" ? d : null);`);
     return { id, tab, early, outcomes, slots: shell?.slots.map(([slot]) => slot) };
   });
   const relaunchWithLink = async (env) => {
@@ -288,7 +289,7 @@ try {
       ready: "return !!ac.store.getState().windows.w1",
     });
     const id = await until("Little Solara for the link", `return small()?.id ?? null;`, 15000);
-    await until("page C in it", `const t = st().tabs[st().windows[${JSON.stringify(id)}]?.tabIds[0]]; return t && t.title === "C" ? t.id : null;`, 15000);
+    await until("page C in it", `const t = st().tabs[st().windows[${jsLiteral(id)}]?.tabIds[0]]; return t && t.title === "C" ? t.id : null;`, 15000);
     await sleep(2000);
     const windows = await run(`return Object.values(st().windows).filter((w) => w.kind === "small").map((w) => w.id);`);
     if (windows.length !== 1) throw new Error(`${windows.length} Little Solara windows for one link: ${windows}`);
@@ -322,15 +323,15 @@ try {
         env: { SOLARA_ACCEPT_EXTERNAL_URLS: "1", SOLARA_TEST_EARLY_LINK_IGNORE_SETTING: "1" },
         ready: "return !!ac.store.getState().windows.w1",
       });
-      const tab = await until("page C loaded in the main window", `const id = st().windows.w1?.tabIds.find((t) => st().tabs[t]?.url === ${JSON.stringify(url("c"))}); return id && st().tabs[id].title === "C" ? id : null;`, 15000);
+      const tab = await until("page C loaded in the main window", `const id = st().windows.w1?.tabIds.find((t) => st().tabs[t]?.url === ${jsLiteral(url("c"))}); return id && st().tabs[id].title === "C" ? id : null;`, 15000);
       const outcome = await run(`return C.engineInfo().then((i) => i.earlyLinkWindow ?? null);`);
       if (outcome !== "shown") throw new Error(`outcome ${outcome}, expected the early window shown before JS adopted the link`);
       await until("the early window closed", `return C.engineInfo().then((i) => i.unclaimedEarlyLinkWindows === 0 ? true : null);`, 1000);
       if (await run(`return !!small();`)) throw new Error("a Little Solara window opened for a link the main window took");
       await sleep(1000);
-      const kept = await run(`return st().windows.w1.tabIds.includes(${JSON.stringify(tab)});`);
+      const kept = await run(`return st().windows.w1.tabIds.includes(${jsLiteral(tab)});`);
       if (!kept) throw new Error("page C's tab left the main window");
-      const holders = await run(`return C.tabStrips().then((tx) => tx.strips.filter((s) => s.tabs.some((t) => t.key === ${JSON.stringify(tab)})).map((s) => s.appWindow ?? null));`);
+      const holders = await run(`return C.tabStrips().then((tx) => tx.strips.filter((s) => s.tabs.some((t) => t.key === ${jsLiteral(tab)})).map((s) => s.appWindow ?? null));`);
       if (holders.length !== 1 || holders[0] !== "w1") throw new Error(`page C's tab is in the strips of ${JSON.stringify(holders)}, expected only w1's`);
       const page = await app.page((t) => t.url === url("c"), { timeout: 3000 });
       try {

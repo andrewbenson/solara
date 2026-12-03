@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,8 +57,8 @@ function compare({ first, settled }) {
 
 const NATIVE_SWITCH = (pane, from, idleMs) => `
 const S = globalThis.expo.modules.SolaraSettings;
-ac.openSettings(${JSON.stringify(from)});
-return new Promise((r) => setTimeout(r, ${idleMs} + 300)).then(() => S.devSettingsSwitch(${JSON.stringify(pane)})).then((t) => JSON.parse(t));`;
+ac.openSettings(${jsLiteral(from)});
+return new Promise((r) => setTimeout(r, ${jsLiteral(idleMs)} + 300)).then(() => S.devSettingsSwitch(${jsLiteral(pane)})).then((t) => JSON.parse(t));`;
 
 const NATIVE_SEARCH = (query, id, downs = 0) => `
 const S = globalThis.expo.modules.SolaraSettings;
@@ -72,15 +73,15 @@ return wait(400)
   .then(() => until((s) => s.focusRequest !== before, 2000))
   .then((focused) => {
     if (!focused) throw new Error("⌘F didn't focus the search field");
-    return wait(150).then(() => ac.shell.devTypeKeys("settings", ${JSON.stringify(query)}, 15));
+    return wait(150).then(() => ac.shell.devTypeKeys("settings", ${jsLiteral(query)}, 15));
   })
-  .then(() => until((s) => s.query === ${JSON.stringify(query)}, 2000))
+  .then(() => until((s) => s.query === ${jsLiteral(query)}, 2000))
   .then((typed) => {
     if (!typed) throw new Error("typing didn't reach the search field");
-    if (typed.results[${downs}] !== ${JSON.stringify(id)}) throw new Error("result ${downs + 1} is " + typed.results[${downs}] + ", not ${id}");
+    if (typed.results[${downs}] !== ${jsLiteral(id)}) throw new Error("result ${downs + 1} is " + typed.results[${downs}] + ", not ${id}");
     const press = (key, keyCode) => ac.shell.devKeyEquivalent("settings", { key, keyCode, modifiers: [], send: true, asKey: true, wait: 30 });
     const downs = Array.from({ length: ${downs} }).reduce((p) => p.then(() => press("\\uF701", 125)), Promise.resolve());
-    return downs.then(() => press("\\r", 36)).then(() => until((s) => s.flash === ${JSON.stringify(id)} && s.anchor, 3000)).then((s) => s ? wait(600).then(state).then((later) => ({ results: typed.results, s: later && later.anchor ? later : s })) : { results: typed.results, s });
+    return downs.then(() => press("\\r", 36)).then(() => until((s) => s.flash === ${jsLiteral(id)} && s.anchor, 3000)).then((s) => s ? wait(600).then(state).then((later) => ({ results: typed.results, s: later && later.anchor ? later : s })) : { results: typed.results, s });
   })
   .then(({ results, s }) => {
     if (!s) throw new Error("${id} wasn't highlighted");
@@ -89,7 +90,7 @@ return wait(400)
 
 async function checkArcThemePicker(ac) {
   const probe = (choose) => ac(`
-    return globalThis.expo.modules.SolaraSettings.devSettingsWrites("arcThemeChoices", ${JSON.stringify(JSON.stringify({ id: "default", choose }))}).then(JSON.parse);
+    return globalThis.expo.modules.SolaraSettings.devSettingsWrites("arcThemeChoices", ${jsLiteral(JSON.stringify({ id: "default", choose }))}).then(JSON.parse);
   `);
   const waitForChoices = async (test) => {
     const deadline = Date.now() + 8000;
@@ -152,14 +153,14 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
 };
 async function checkProfileDeletion(ac) {
   const settings = (action, args) => ac(
-    `return globalThis.expo.modules.SolaraSettings.devSettingsWrites(${JSON.stringify(action)}, ${JSON.stringify(JSON.stringify(args))}).then(JSON.parse);`,
+    `return globalThis.expo.modules.SolaraSettings.devSettingsWrites(${jsLiteral(action)}, ${jsLiteral(JSON.stringify(args))}).then(JSON.parse);`,
   );
   const { id } = await settings("create", { name: "Settings deletion fixture" });
   assert.ok(id, "fixture profile created");
   await ac(`
     const s = ac.store.getState();
-    s.switchProfile(s.windowOrder[0], ${JSON.stringify(id)});
-    return globalThis.expo.modules.SolaraSettings.navigate("profiles", ${JSON.stringify(id)}, null).then(() => true);
+    s.switchProfile(s.windowOrder[0], ${jsLiteral(id)});
+    return globalThis.expo.modules.SolaraSettings.navigate("profiles", ${jsLiteral(id)}, null).then(() => true);
   `);
   const canceled = await settings("delete", { id, confirmed: false });
   assert.equal(canceled.direct, true);

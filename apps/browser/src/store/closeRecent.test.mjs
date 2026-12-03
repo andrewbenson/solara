@@ -19,6 +19,7 @@ let clock = 1_000_000;
 const tick = () => (clock += 1000);
 const short = (id) => S().tabs[id].url.replace(/^https:\/\/|\.com$/g, "");
 const shown = (w) => short(model.activeTabId(S(), w));
+const hasHost = (url, host) => url === host || URL.parse(url)?.hostname === host;
 
 const reset = () => {
   Date.now = () => clock;
@@ -253,7 +254,7 @@ check("reopening a closed window keeps when each tab was last shown", () => {
   step(() => S().closeWindow(w));
   step(() => S().reopenClosedWindow());
   const back = Object.values(S().tabs).filter((t) => t.windowId !== other);
-  const byUrl = (u) => back.find((t) => t.url === `https://${u}.com/` || t.url === `${u}.com` || t.url.includes(`${u}.com`));
+  const byUrl = (u) => back.find((t) => hasHost(t.url, `${u}.com`));
   assert.equal(byUrl("b").shownAt, 0, "never shown stays never shown");
   assert.equal(byUrl("c").shownAt, keptC);
 });
@@ -269,7 +270,7 @@ check("a window closed before shownAt existed comes back with its other tabs cou
   useBrowser.setState({ closedWindows });
   step(() => S().reopenClosedWindow());
   const back = Object.values(S().tabs).filter((t) => t.windowId !== other);
-  const byUrl = (u) => back.find((t) => t.url.includes(`${u}.com`));
+  const byUrl = (u) => back.find((t) => hasHost(t.url, `${u}.com`));
   assert.equal(byUrl("b").shownAt, 0);
   assert.equal(byUrl("c").shownAt, 0);
   assert.equal(byUrl("a").shownAt, undefined, "the shown tab is activated");
@@ -282,7 +283,7 @@ check("a tab cleared before shownAt existed comes back from Undo Clear as never 
   const cleared = step(() => S().clearUnpinnedTabs(w));
   const old = { ...cleared, entries: cleared.entries.map(({ shownAt: _, ...e }) => e) };
   step(() => S().undoClearTabs(old));
-  const back = Object.values(S().tabs).filter((t) => t.windowId === w && t.url.includes("b.com"));
+  const back = Object.values(S().tabs).filter((t) => t.windowId === w && hasHost(t.url, "b.com"));
   assert.equal(back.length, 1);
   assert.equal(back[0].shownAt, 0);
   assert.equal(shown(w), "a");

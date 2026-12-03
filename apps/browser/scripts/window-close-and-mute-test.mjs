@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -87,46 +88,46 @@ try {
   });
 
   await rep.check("with no pins, ⌘W on the New Tab page left by the last tab closes the window", async () => {
-    const w = await run(`const s = S(); const work = s.createProfile({ name: "Work" }); return s.createWindow({ profileId: work, url: ${json(url("work"))} });`);
-    await until("work page", `return S().tabs[regular(${json(w)})[0]]?.title === "work" || null;`, 15000);
-    await run(`S().setFocusedWindow(${json(w)}); closeActive(${json(w)}); return true;`);
-    await until("New Tab page", `const r = regular(${json(w)}); return r && r.length === 1 && S().tabs[r[0]].url === "" ? true : null;`);
-    await run(`closeActive(${json(w)}); return true;`);
-    await until("window closed", `return S().windows[${json(w)}] ? null : true;`);
+    const w = await run(`const s = S(); const work = s.createProfile({ name: "Work" }); return s.createWindow({ profileId: work, url: ${jsLiteral(url("work"))} });`);
+    await until("work page", `return S().tabs[regular(${jsLiteral(w)})[0]]?.title === "work" || null;`, 15000);
+    await run(`S().setFocusedWindow(${jsLiteral(w)}); closeActive(${jsLiteral(w)}); return true;`);
+    await until("New Tab page", `const r = regular(${jsLiteral(w)}); return r && r.length === 1 && S().tabs[r[0]].url === "" ? true : null;`);
+    await run(`closeActive(${jsLiteral(w)}); return true;`);
+    await until("window closed", `return S().windows[${jsLiteral(w)}] ? null : true;`);
     return { window: w, firstWindowStillOpen: await run(`return !!S().windows.w1;`) };
   });
 
   await rep.check("New Window opens on the profile of the window it's chosen in", async () => {
     const work = await run(`return S().profileOrder.find((id) => S().profiles[id].name === "Work");`);
-    const w = await run(`return S().createWindow({ profileId: ${json(work)} });`);
-    await run(`S().setFocusedWindow(${json(w)}); return true;`);
+    const w = await run(`return S().createWindow({ profileId: ${jsLiteral(work)} });`);
+    await run(`S().setFocusedWindow(${jsLiteral(w)}); return true;`);
     const before = await run(`return Object.keys(S().windows);`);
-    await run(`ac.runCommand({ command: "newWindow", arg: null, windowId: ${json(w)} }); return true;`);
-    const made = await until("new window", `const ids = Object.keys(S().windows).filter((id) => !${json(before)}.includes(id)); return ids.length ? ids[0] : null;`);
-    const profile = await run(`return S().windows[${json(made)}].profileId;`);
+    await run(`ac.runCommand({ command: "newWindow", arg: null, windowId: ${jsLiteral(w)} }); return true;`);
+    const made = await until("new window", `const ids = Object.keys(S().windows).filter((id) => !${jsLiteral(before)}.includes(id)); return ids.length ? ids[0] : null;`);
+    const profile = await run(`return S().windows[${jsLiteral(made)}].profileId;`);
     if (profile !== work) throw new Error(`new window is on ${profile}, not ${work}`);
-    await run(`S().closeWindow(${json(made)}); S().closeWindow(${json(w)}); return true;`);
+    await run(`S().closeWindow(${jsLiteral(made)}); S().closeWindow(${jsLiteral(w)}); return true;`);
     return { work, made };
   });
 
   await rep.check("a muted site's notification is delivered without sound, an unmuted one with sound", async () => {
     const mode = (await run(`return globalThis.expo.modules.SolaraCEF.notificationDebugSnapshot();`))?.hub?.mode;
-    await run(`return globalThis.expo.modules.SolaraCEF.setSiteSetting("", ${json(origin)}, "notifications", "allow").then(() => true);`);
+    await run(`return globalThis.expo.modules.SolaraCEF.setSiteSetting("", ${jsLiteral(origin)}, "notifications", "allow").then(() => true);`);
     const post = async (title) => {
-      const id = await run(`return S().newTab("w1", { url: ${json(url(title))} });`);
-      await until(`${title} page`, `return S().tabs[${json(id)}]?.title === ${json(title)} || null;`, 15000);
+      const id = await run(`return S().newTab("w1", { url: ${jsLiteral(url(title))} });`);
+      await until(`${title} page`, `return S().tabs[${jsLiteral(id)}]?.title === ${jsLiteral(title)} || null;`, 15000);
       return id;
     };
     const deliver = async (title) => {
       const target = await app.page((t) => t.url === url(title), { timeout: 15000 });
-      await target.eval(`new Notification(${json(title)}, { body: ${json(title)} }); true`);
-      return until(`delivered ${title}`, `return globalThis.expo.modules.SolaraCEF.notificationDebugSnapshot().then((v) => v.hub?.delivered?.find((r) => r.title === ${json(title)}) ?? null);`, 15000);
+      await target.eval(`new Notification(${jsLiteral(title)}, { body: ${jsLiteral(title)} }); true`);
+      return until(`delivered ${title}`, `return globalThis.expo.modules.SolaraCEF.notificationDebugSnapshot().then((v) => v.hub?.delivered?.find((r) => r.title === ${jsLiteral(title)}) ?? null);`, 15000);
     };
     await post("loud");
     const loudRow = await deliver("loud");
     const quiet = await post("quiet");
-    await run(`S().setSiteMuted(${json(quiet)}, true); return true;`);
-    await until("muted", `return S().tabs[${json(quiet)}].muted === true || null;`);
+    await run(`S().setSiteMuted(${jsLiteral(quiet)}, true); return true;`);
+    await until("muted", `return S().tabs[${jsLiteral(quiet)}].muted === true || null;`);
     const quietRow = await deliver("quiet");
     if (loudRow.sound !== true) throw new Error(`unmuted site delivered without sound: ${json(loudRow)}`);
     if (quietRow.sound !== false) throw new Error(`muted site delivered with sound: ${json(quietRow)}`);

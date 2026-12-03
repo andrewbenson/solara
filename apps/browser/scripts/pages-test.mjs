@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -46,7 +47,7 @@ const downloads = [download("d1", "report.pdf", "finished"), download("d2", "pho
 let app = null;
 let nativePrompts = null;
 const dev = (action) =>
-  app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${JSON.stringify(action)}))`);
+  app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${jsLiteral(action)}))`);
 const untilSnapshot = async (instance, what, accept, ms = 3000, args = {}) => {
   const end = Date.now() + ms;
   let last;
@@ -117,7 +118,7 @@ const page = async () => (await readPages(app))[0];
 const readFrame = async (instance, windowNumber, needle) => {
   let js;
   await untilSnapshot(instance, `${needle} frame`, async (snapshot, remaining) => {
-    js = JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraPages.devViewFrame(${windowNumber}, ${JSON.stringify(needle)})`, { timeout: remaining() }));
+    js = JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraPages.devViewFrame(${jsLiteral(windowNumber)}, ${jsLiteral(needle)})`, { timeout: remaining() }));
     const row = snapshot.windows.find((window) => window.chromeWindowNumber === windowNumber)?.viewFrames?.[needle];
     return row?.found === js.found && (!js.found || row.class === js.class && row.alpha === js.alpha && row.transformed === js.transformed && nearFrame(row, js));
   }, 3000, { viewFrames: [needle], fields: ["windows.chromeWindowNumber", "windows.viewFrames"] });
@@ -161,12 +162,12 @@ const frameOf = (current, label) => current.frames.find((f) => f.label === label
 const click = (frame) => dev(`click:${frame.x + frame.width / 2},${frame.y + frame.height / 2}`);
 
 const PROMPT_FIELDS = {
-  password: ["passwordPrompt", `{ state: "save", origin: "https://example.com", username: "ada@example.com", passwordLength: 12, federation: "", usernames: ["ada@example.com"] }`],
-  autofill: ["autofillPrompt", `{ id: 7, kind: "saveAddress", origin: "https://example.com", title: "Save address?", message: "", accept: "Save", decline: "No thanks", footer: "", lines: ["Ada Lovelace", "1 Analytical Way"] }`],
-  externalApp: ["externalApp", `{ id: "probe-ext", url: "zoommtg://x", scheme: "zoommtg", origin: "https://example.com", app: "zoom.us", appPath: null, icon: null, title: "Open zoom.us?", message: "https://example.com wants to open this application.", remember: "Always allow example.com to open links of this type" }`],
+  password: ["passwordPrompt", { state: "save", origin: "https://example.com", username: "ada@example.com", passwordLength: 12, federation: "", usernames: ["ada@example.com"] }],
+  autofill: ["autofillPrompt", { id: 7, kind: "saveAddress", origin: "https://example.com", title: "Save address?", message: "", accept: "Save", decline: "No thanks", footer: "", lines: ["Ada Lovelace", "1 Analytical Way"] }],
+  externalApp: ["externalApp", { id: "probe-ext", url: "zoommtg://x", scheme: "zoommtg", origin: "https://example.com", app: "zoom.us", appPath: null, icon: null, title: "Open zoom.us?", message: "https://example.com wants to open this application.", remember: "Always allow example.com to open links of this type" }],
 };
 const PROMPT_NAMES = ["permission", ...Object.keys(PROMPT_FIELDS), "engine", "chooser", "popups"];
-const PAGE_EVENTS = { password: ["onPasswordPrompt", '{ state: "saved" }'], autofill: ["onAutofillPrompt", "{ id: 7, closed: true }"], externalApp: ["onExternalApp", null] };
+const PAGE_EVENTS = { password: ["onPasswordPrompt", { state: "saved" }], autofill: ["onAutofillPrompt", { id: 7, closed: true }], externalApp: ["onExternalApp", null] };
 const POOL_PROMPTS = new Set(["onPasswordPrompt", "onAutofillPrompt"]);
 const PANE_KEYS = { permission: "permission", password: "password", autofill: "autofill", externalApp: "externalApp", engine: "engineOffer", chooser: "deviceChooser", popups: "popups" };
 const panePromptsHosted = async (instance) => {
@@ -197,38 +198,40 @@ const POPUPS = JSON.stringify([1, 2, 3].map((n) => ({ id: `pop${n}`, url: `https
 
 async function promptOutcomes(instance) {
   const run = (action) =>
-    instance.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${JSON.stringify(action)}))`);
+    instance.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${jsLiteral(action)}))`);
   const ids = JSON.parse(await instance.eval(`const C = globalThis.expo.modules.SolaraCEF; const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-    const tab = s.newTab(w, { url: ${JSON.stringify(`${base}/prompts`)} });
+    const tab = s.newTab(w, { url: ${jsLiteral(`${base}/prompts`)} });
     return C.chromeWindows().then((ws) => JSON.stringify({ tab, win: ws.find((x) => x.hasRoot).window }))`));
   await run("fakeActiveClicks");
   await sleep(2000);
-  const tab = JSON.stringify(ids.tab);
+  const tab = jsLiteral(ids.tab);
   await panePromptsHosted(instance);
   let visit = 0;
   let externalId = 0;
   const pageEvent = async (name, payload) => {
-    const event = POOL_PROMPTS.has(name) ? "SolaraTabPool.devPageEvent" : "SolaraMedia.devPromptFixture";
-    const accepted = await instance.eval(`return globalThis.expo.modules.${event}(${tab}, ${JSON.stringify(name)}, ${payload})`);
+    const accepted = await instance.eval(`const M = globalThis.expo.modules;
+      return ${jsLiteral(POOL_PROMPTS.has(name))}
+        ? M.SolaraTabPool.devPageEvent(${tab}, ${jsLiteral(name)}, ${jsLiteral(payload)})
+        : M.SolaraMedia.devPromptFixture(${tab}, ${jsLiteral(name)}, ${jsLiteral(payload)})`);
     assert.equal(accepted, true, `${name}: the current page accepts the fixture event`);
   };
   const plant = async (name) => {
-    if (name === "engine") return pageEvent("onPageMessage", JSON.stringify({ kind: "drm", data: { keySystem: "com.widevine.alpha" } }));
+    if (name === "engine") return pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });
     if (name === "popups") {
-      for (const popup of JSON.parse(POPUPS)) await pageEvent("onPopupBlocked", JSON.stringify(popup));
+      for (const popup of JSON.parse(POPUPS)) await pageEvent("onPopupBlocked", popup);
       return instance.eval(`globalThis.expo.modules.SolaraSettings.setPanePopover(${tab}, "popups"); return true`);
     }
     return false;
   };
   const unplant = (name) => name === "engine"
-    ? pageEvent("onDocumentCommitted", "{}")
-    : name === "popups" ? pageEvent("onDocumentCommitted", "{}") : true;
+    ? pageEvent("onDocumentCommitted", {})
+    : name === "popups" ? pageEvent("onDocumentCommitted", {}) : true;
   const present = (name, timeout) =>
     instance.eval(
       name === "engine" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data).engineOffer)`
       : name === "popups" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => ac.pageState.getState().popover[${tab}] === "popups" ? JSON.parse(data).popups.map((p) => p.id).join(",") : false)`
-      : POOL_PROMPTS.has(PAGE_EVENTS[name]?.[0]) ? `return !!ac.pageState.getState().pages[${tab}]?.[${JSON.stringify(PROMPT_FIELDS[name][0])}]`
-      : `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data)[${JSON.stringify(PANE_KEYS[name])}])`,
+      : POOL_PROMPTS.has(PAGE_EVENTS[name]?.[0]) ? `return !!ac.pageState.getState().pages[${tab}]?.[${jsLiteral(PROMPT_FIELDS[name][0])}]`
+      : `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data)[${jsLiteral(PANE_KEYS[name])}])`,
       { timeout },
     );
   const show = async (name) => {
@@ -238,13 +241,13 @@ async function promptOutcomes(instance) {
       for (let i = 0; i < 25 && !(await present(name)); i++) await sleep(200);
       return true;
     }
-    if (name === "externalApp") return pageEvent("onExternalApp", PROMPT_FIELDS[name][1].replace("probe-ext", `probe-ext-${++externalId}`));
+    if (name === "externalApp") return pageEvent("onExternalApp", { ...PROMPT_FIELDS[name][1], id: `probe-ext-${++externalId}` });
     if (PAGE_EVENTS[name]) return pageEvent(PAGE_EVENTS[name][0], PROMPT_FIELDS[name][1]);
     return plant(name);
   };
   const clear = async (name) => {
     if (name === "permission") {
-      await instance.eval(`ac.store.getState().navigate(${tab}, ${JSON.stringify(`${base}/prompts?visit=`)} + ${++visit}, { userInitiated: true }); return true`);
+      await instance.eval(`ac.store.getState().navigate(${tab}, ${jsLiteral(`${base}/prompts?visit=`)} + ${jsLiteral(++visit)}, { userInitiated: true }); return true`);
       for (let i = 0; i < 25 && (await present(name)); i++) await sleep(200);
       await sleep(800);
       return true;
@@ -311,7 +314,7 @@ try {
   app = await launch(resolve(appArg), { data, onboarded: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_CALENDAR_FIXTURE: "1" } });
   await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
   await sleep(5000);
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; for (const d of ${JSON.stringify(downloads)}) s.upsertDownload(d); s.setDownloadsOpen(w, false); ac.pages.openInternalPage("downloads", w); return true`);
+  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; for (const d of ${jsLiteral(downloads)}) s.upsertDownload(d); s.setDownloadsOpen(w, false); ac.pages.openInternalPage("downloads", w); return true`);
   await dev("fakeActiveClicks");
 
   await rep.check("Downloads lists the window's downloads, newest first", async () => {
@@ -367,7 +370,7 @@ try {
   const now = Date.now();
   const sites = ["https://news.example.com/", "https://github.com/solara", "https://en.wikipedia.org/wiki/Sun", "https://apple.example.net/mac"];
   const history = Array.from({ length: 8 }, (_, i) => ({ url: `${sites[i % 4]}?p=${i}`, title: `Page ${i}`, visits: 1, lastVisit: now - i * 5 * 3600_000 }));
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.importHistory(s.windows[w].profileId, ${JSON.stringify(history)}); ac.pages.openInternalPage("history", w); return true`);
+  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.importHistory(s.windows[w].profileId, ${jsLiteral(history)}); ac.pages.openInternalPage("history", w); return true`);
 
   await rep.check("History lists every visit, newest first", async () => {
     const shown = await until(async () => {
@@ -400,7 +403,7 @@ try {
     assert.ok(ready.ok, `row frames: ${ready.now.frames.map((f) => f.label).join(" | ")}`);
     let p = ready.now;
     const first = rowFrame(p, history[1].url);
-    await app.eval(`return globalThis.expo.modules.SolaraPages.devPageHover(${JSON.stringify(history[1].url)})`);
+    await app.eval(`return globalThis.expo.modules.SolaraPages.devPageHover(${jsLiteral(history[1].url)})`);
     const hovered = await until(async () => {
       const now = await page();
       return { ok: now.frames.some((f) => f.label === "Select" && Math.abs(f.y + f.height / 2 - (first.y + first.height / 2)) < 4), now };
@@ -464,7 +467,7 @@ try {
         })));`);
   const marks = JSON.parse(seeded);
   const barIds = () => crossRead(app, "bookmark bar order", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === marks.bar)?.children.join(",") ?? null,
-    (timeout) => app.eval(`const s = ac.store.getState(); return s.bookmarks.nodes[${JSON.stringify(marks.bar)}].children.join(",")`, { timeout }));
+    (timeout) => app.eval(`const s = ac.store.getState(); return s.bookmarks.nodes[${jsLiteral(marks.bar)}].children.join(",")`, { timeout }));
 
   await rep.check("Bookmarks lists the bar's bookmarks and folders", async () => {
     const shown = await until(async () => {
@@ -558,11 +561,11 @@ try {
   });
   const formPage = async () => (await readPages(app)).find((p) => p.kind === "bookmarkForm") ?? null;
   const bookmarkTitle = (id) => crossRead(app, "bookmark title", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.title ?? null,
-    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${JSON.stringify(id)}]?.title ?? null`, { timeout }));
+    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.title ?? null`, { timeout }));
   const bookmarkParent = (id) => crossRead(app, "bookmark parent", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.parentId ?? null,
-    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${JSON.stringify(id)}]?.parentId ?? null`, { timeout }));
+    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.parentId ?? null`, { timeout }));
   const openPopover = async (id) => {
-    const shown = await app.eval(`const s = ac.store.getState(); return expo.modules.SolaraPages.devBookmarkForm(Object.keys(s.windows)[0], ${JSON.stringify(id)}, true)`);
+    const shown = await app.eval(`const s = ac.store.getState(); return expo.modules.SolaraPages.devBookmarkForm(Object.keys(s.windows)[0], ${jsLiteral(id)}, true)`);
     assert.equal(shown, "shown", "bookmark popover admission");
     return until(async () => {
       const now = await formPage();
@@ -610,7 +613,7 @@ try {
   await rep.check("the editor needs a URL, saves with Return, and Esc or a click outside cancels", async () => {
     const id = marks.ids[3];
     const openEditor = async () => {
-      const shown = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return expo.modules.SolaraPages.devBookmarkForm(w, ${JSON.stringify(id)}, false)`);
+      const shown = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return expo.modules.SolaraPages.devBookmarkForm(w, ${jsLiteral(id)}, false)`);
       assert.equal(shown, "shown", "bookmark editor admission");
       return until(async () => {
         const now = await formPage();
@@ -631,9 +634,9 @@ try {
     await dev("type:delta.example.net");
     await dev("keys:0:\r:36");
     assert.ok((await closed()).ok, "closed after Return");
-    assert.equal(await app.eval(`return ac.store.getState().bookmarks.nodes[${JSON.stringify(id)}]?.url`), "https://delta.example.net/");
+    assert.equal(await app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.url`), "https://delta.example.net/");
     const savedURL = await crossRead(app, "saved bookmark URL", (snapshot) => canonicalURL(snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.url),
-      async (timeout) => canonicalURL(await app.eval(`return ac.store.getState().bookmarks.nodes[${JSON.stringify(id)}]?.url`, { timeout })));
+      async (timeout) => canonicalURL(await app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.url`, { timeout })));
     assert.equal(savedURL, "https://delta.example.net/");
     shown = await openEditor();
     await dev("type:Delta Esc");
@@ -649,7 +652,7 @@ try {
   await rep.check("Create a Profile: Return creates it, a preset shares data, Esc and a click outside create nothing", async () => {
     const count = () => crossRead(app, "profile count", (snapshot) => snapshot.profiles.length, (timeout) => app.eval(`return ac.store.getState().profileOrder.length`, { timeout }));
     const open = async (preset) => {
-      const pending = app.eval(`const s = ac.store.getState(); globalThis.__created = undefined; ac.actions.createProfile(Object.keys(s.windows)[0], ${JSON.stringify(preset ?? {})}).then((id) => { globalThis.__created = id; }); return true`);
+      const pending = app.eval(`const s = ac.store.getState(); globalThis.__created = undefined; ac.actions.createProfile(Object.keys(s.windows)[0], ${jsLiteral(preset ?? {})}).then((id) => { globalThis.__created = id; }); return true`);
       await pending;
       return until(async () => {
         const all = (await readPages(app));
@@ -692,7 +695,7 @@ try {
       const profile = snapshot.profiles.find((profile) => profile.name === shared.name);
       return { name: profile?.name ?? null, data: profile?.dataId ?? null, head: snapshot.profiles.find((profile) => profile.id === head)?.dataId ?? null };
     }, async (timeout) => {
-      shared = JSON.parse(await app.eval(`const s = ac.store.getState(); const p = s.profiles[globalThis.__created]; return JSON.stringify({ name: p?.name, data: p?.dataId ?? p?.id, head: s.profiles[${JSON.stringify(head)}]?.dataId ?? ${JSON.stringify(head)} })`, { timeout }));
+      shared = JSON.parse(await app.eval(`const s = ac.store.getState(); const p = s.profiles[globalThis.__created]; return JSON.stringify({ name: p?.name, data: p?.dataId ?? p?.id, head: s.profiles[${jsLiteral(head)}]?.dataId ?? ${jsLiteral(head)} })`, { timeout }));
       return { name: shared.name ?? null, data: shared.data ?? null, head: shared.head ?? null };
     });
     assert.equal(shared.name, "Shared");
@@ -704,7 +707,7 @@ try {
       const hover = snapshot.windows.find((window) => window.id === windowId)?.hoverCard;
       return hover?.kind === "calendar" ? hover.events : null;
     }, async (timeout) => {
-      card = JSON.parse(await app.eval(`return globalThis.expo.modules.SolaraHosted?.sidebarHoverCard?.(${JSON.stringify(windowId)}) ?? "null"`, { timeout }));
+      card = JSON.parse(await app.eval(`return globalThis.expo.modules.SolaraHosted?.sidebarHoverCard?.(${jsLiteral(windowId)}) ?? "null"`, { timeout }));
       return card?.kind === "calendar" ? card.events : null;
     });
     if (card?.kind === "calendar") return Object.entries(card.events ?? {}).map(([label, [x, y, width, height]]) => ({ label, x, y, width, height }));
@@ -725,12 +728,12 @@ try {
     await untilSnapshot(app, "native calendar event count", (snapshot) => snapshot.calendar.count >= 2, 5000,
       { fields: ["root.calendar"] });
     const target = await until(async () => {
-      const frame = await app.eval(`return ac.sidebarRows.measureRow(${JSON.stringify(ids.w)}, ${JSON.stringify(ids.tab)})`);
+      const frame = await app.eval(`return ac.sidebarRows.measureRow(${jsLiteral(ids.w)}, ${jsLiteral(ids.tab)})`);
       return { ok: !!frame, frame };
     });
     assert.ok(target.ok, "the native calendar tab row has a frame");
     const point = { x: target.frame.x + Math.min(60, target.frame.width / 2), y: target.frame.y + target.frame.height / 2 };
-    assert.equal(await app.eval(`return ac.shell.devSetPointer(${JSON.stringify(ids.w)}, ${JSON.stringify(point)})`), true);
+    assert.equal(await app.eval(`return ac.shell.devSetPointer(${jsLiteral(ids.w)}, ${jsLiteral(point)})`), true);
     const shown = await until(async () => {
       const now = await calendarRows(ids.w);
       return { ok: !!now && now.some((f) => f.label.startsWith("event:standup")), now };
@@ -739,11 +742,11 @@ try {
     await sleep(800);
     const row = shown.now.find((f) => f.label.startsWith("event:review"));
     const hit = await click(row);
-    const active = await until(async () => ({ ok: (await app.eval(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(ids.w)}]; return w.activeTabIds[w.profileId]`)) === ids.tab }));
+    const active = await until(async () => ({ ok: (await app.eval(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(ids.w)}]; return w.activeTabIds[w.profileId]`)) === ids.tab }));
     assert.ok(active.ok, `the calendar tab is shown (clicked ${JSON.stringify(row)} on ${hit})`);
     assert.equal(await crossRead(app, "calendar tab selection", (snapshot) => snapshot.windows.find((window) => window.id === ids.w)?.selectedTabId,
-      (timeout) => app.eval(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(ids.w)}]; return w.activeTabIds[w.profileId]`, { timeout })), ids.tab);
-    await app.eval(`return ac.shell.devSetPointer(${JSON.stringify(ids.w)}, null)`);
+      (timeout) => app.eval(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(ids.w)}]; return w.activeTabIds[w.profileId]`, { timeout })), ids.tab);
+    await app.eval(`return ac.shell.devSetPointer(${jsLiteral(ids.w)}, null)`);
   });
 
   await rep.check("the meeting alert's Join opens the meeting and Ignore dismisses it", async () => {
@@ -796,11 +799,11 @@ try {
 
   await rep.check("a click on the native frame's Allow within 0.5 s of the prompt is ignored, and 0.8 s later it answers", async () => {
     const ids = JSON.parse(await app.eval(`const C = globalThis.expo.modules.SolaraCEF; const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      const tab = s.newTab(w, { url: ${JSON.stringify(`${base}/guard`)} });
+      const tab = s.newTab(w, { url: ${jsLiteral(`${base}/guard`)} });
       return C.chromeWindows().then((ws) => JSON.stringify({ tab, win: ws.find((x) => x.hasRoot).window }))`));
     await sleep(2000);
     await panePromptsHosted(app);
-    const tab = JSON.stringify(ids.tab);
+    const tab = jsLiteral(ids.tab);
     const asked = (timeout) => app.eval(`return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data).permission)`, { timeout });
     const shownPermission = (snapshot) => snapshot.windows.map((window) => window.paneOverlays?.tabs?.[ids.tab]?.permission)
       .find((entry) => entry && !entry.hidden && entry.card) ?? null;
@@ -833,8 +836,8 @@ try {
   });
   await rep.check("Bookmark This Page and Bookmark All Tabs use native commands", async () => {
     const windowId = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      s.newTab(w, { url: ${JSON.stringify(base)} + "/bookmark-command" }); return w;`);
-    const result = await app.eval(`const menu = (command) => expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, command, null);
+      s.newTab(w, { url: ${jsLiteral(base)} + "/bookmark-command" }); return w;`);
+    const result = await app.eval(`const menu = (command) => expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, command, null);
       const before = ac.commandHandlers.stats();
       ac.commandHandlers.setEnabled(false);
       return menu("bookmarkPage").then(() => before).finally(() => ac.commandHandlers.setEnabled(before.enabled));`);
@@ -843,7 +846,7 @@ try {
     assert.ok((await closed()).ok);
     const after = await app.eval(`const before = ac.commandHandlers.stats();
       ac.commandHandlers.setEnabled(false);
-      return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, "bookmarkAllTabs", null)
+      return expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, "bookmarkAllTabs", null)
         .then(() => ac.commandHandlers.stats()).finally(() => ac.commandHandlers.setEnabled(before.enabled));`);
     assert.ok((await until(async () => ({ ok: !!(await formPage())?.frames.find((frame) => frame.label === "Save") }))).ok);
     assert.equal(after.calls, result.calls);
@@ -898,15 +901,15 @@ try {
         && rows.some((row) => row.tabId === split.tabId && row.kind === "bookmarks"), rows };
     }, 5000);
     assert.ok(first.ok, "both native pages are mounted in the split");
-    await app.eval(`ac.store.getState().navigate(${JSON.stringify(history)}, "solara://history?q=second%20query"); return true;`);
+    await app.eval(`ac.store.getState().navigate(${jsLiteral(history)}, "solara://history?q=second%20query"); return true;`);
     const updated = await until(async () => {
       const rows = await shown();
       return { ok: rows.some((row) => row.tabId === history && row.query === "second query"), rows };
     });
     assert.ok(updated.ok);
     await app.eval(`const s = ac.store.getState();
-      s.closeTab(${JSON.stringify(split.tabId)}); s.activate(${JSON.stringify(history)});
-      return s.windows[${JSON.stringify(windowId)}] != null;`);
+      s.closeTab(${jsLiteral(split.tabId)}); s.activate(${jsLiteral(history)});
+      return s.windows[${jsLiteral(windowId)}] != null;`);
     const closed = await until(async () => ({ ok: !(await shown()).some((row) => row.tabId === split.tabId) }));
     assert.ok(closed.ok, "the closed pane no longer has a Library view");
   });
@@ -925,7 +928,7 @@ try {
     } finally {
       await app.eval(`return expo.modules.SolaraSettings.devSettings("close", null);`);
     }
-    const routed = await app.eval(`const { windowId, id } = ${JSON.stringify(source)};
+    const routed = await app.eval(`const { windowId, id } = ${jsLiteral(source)};
       const before = ac.store.getState();
       const sourceUrl = before.tabs[id].url;
       const sourceCount = before.windows[windowId].tabIds.length;
@@ -952,7 +955,7 @@ try {
   await sleep(4000);
   await rep.check("the native meeting alert uses the window corner, Join opens the meeting and Ignore dismisses it", async () => {
     const win = await shell.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
-    const run = (action) => shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${win}, ${JSON.stringify(action)})`);
+    const run = (action) => shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(win)}, ${jsLiteral(action)})`);
     const press = async (x, y) => {
       await run(`mouse:down:${x},${y}`);
       await sleep(60);
@@ -972,7 +975,7 @@ try {
     assert.ok(shown.ok, `a native frame: ${JSON.stringify(shown.f)}`);
     const windowWidth = await crossRead(shell, "meeting window width", (snapshot) => snapshot.windows.find((window) => window.chromeWindowNumber === win)?.frame.width,
       async (timeout) => {
-        const width = await shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${win}, "winfo").then((s) => JSON.parse(s).frame)`, { timeout });
+        const width = await shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(win)}, "winfo").then((s) => JSON.parse(s).frame)`, { timeout });
         const value = Number(String(width).replace(/[{}]/g, "").split(",")[2]);
         assert.ok(Number.isFinite(value), "the meeting window width is finite");
         return value;

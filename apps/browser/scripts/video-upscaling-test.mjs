@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 const HELP = `Video upscaling (Settings › Tabs › Video upscaling) end to end, in a hidden instance: what the GPU process upscales
 in every state the gate decides, read from its trace events (SolaraVSR.* in the "gpu" category) and the engine's gate.
 
@@ -161,16 +162,19 @@ const until = async (what, test, ms = 15000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 const main = await store();
-const browserNumber = (tabId) => evalApp(`return Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${JSON.stringify(tabId)})?.[0] ?? null`);
-const windowNumber = async (tabId) => cef(`devWindowNumber(${await browserNumber(tabId)})`);
+const browserNumber = (tabId) => evalApp(`
+  const key = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0];
+  return key == null ? null : Number(key);
+`);
+const windowNumber = async (tabId) => cef(`devWindowNumber(${jsLiteral(await browserNumber(tabId))})`);
 const win = async (tabId, action) => cef(`devWindow(${await windowNumber(tabId)}, ${JSON.stringify(action)})`);
 
 await win(main.tabs[0].id, "fakeOcclusion:visible");
 
 async function openVideo(query, windowId = main.windowId) {
   const url = `${base}/index.html?${query}&n=${Date.now()}`;
-  const id = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(url)} })`);
-  await evalApp(`ac.actions.switchToTab(${JSON.stringify(id)}); return true`);
+  const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(url)} })`);
+  await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
   const page = await until(`the page ${query}`, () => instance.page(url, { timeout: 2000 }));
   await until("the page's script", async () => (await page.eval("typeof window.ready")) === "object");
   const ready = await page.eval("window.ready", { timeout: 15000 });
@@ -178,7 +182,7 @@ async function openVideo(query, windowId = main.windowId) {
   await until("frames", async () => (await page.eval("window.frames_")) > 10);
   return { id, page, url };
 }
-const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${JSON.stringify(id)}); return true`);
+const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -391,10 +395,10 @@ await check("fullscreen", async () => {
 await check("little-solara", async () => {
   const before = await evalApp("return Object.keys(ac.store.getState().windows)");
   await evalApp(`ac.runCommand({ command: "newLittleSolara", arg: null, windowId: null }); return true`);
-  const small = await until("a Little Solara window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.windows).find((w) => w.kind === "small" && !${JSON.stringify(before)}.includes(w.id))?.id ?? null`));
+  const small = await until("a Little Solara window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.windows).find((w) => w.kind === "small" && !${jsLiteral(before)}.includes(w.id))?.id ?? null`));
   const url = `${base}/index.html?${q480}&n=${Date.now()}`;
-  const smallTab = await until("its tab", () => evalApp(`return ac.store.getState().windows[${JSON.stringify(small)}]?.tabIds?.[0] ?? null`));
-  await evalApp(`ac.store.getState().navigate(${JSON.stringify(smallTab)}, ${JSON.stringify(url)}, { userInitiated: true }); return true`);
+  const smallTab = await until("its tab", () => evalApp(`return ac.store.getState().windows[${jsLiteral(small)}]?.tabIds?.[0] ?? null`));
+  await evalApp(`ac.store.getState().navigate(${jsLiteral(smallTab)}, ${jsLiteral(url)}, { userInitiated: true }); return true`);
   const page = await until("its page", () => instance.page(url, { timeout: 2000 }));
   await until("the page's script", async () => (await page.eval("typeof window.ready")) === "object");
   if ((await page.eval("window.ready", { timeout: 15000 })) !== "ok") throw new Error("the video didn't play");
@@ -405,7 +409,7 @@ await check("little-solara", async () => {
   if (!g.state.windows.some((w) => w.littleSolara && w.key && w.occlusionVisible)) throw new Error(`Little Solara isn't the focused, visible window: ${JSON.stringify(g.state.windows)}`);
   if (g.allowed) throw new Error("the gate is open in Little Solara");
   const w = await watch();
-  await evalApp(`ac.store.getState().closeWindow?.(${JSON.stringify(small)}); return true`).catch(() => null);
+  await evalApp(`ac.store.getState().closeWindow?.(${jsLiteral(small)}); return true`).catch(() => null);
   if (w.jobs || w.setups.length) throw new Error(`work in Little Solara: ${fmt(w)}`);
   return fmt(w);
 });

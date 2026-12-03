@@ -1,3 +1,6 @@
+import { escapeRegex } from "../../../packages/solaracore/scripts/ubol-regex.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -9,7 +12,7 @@ import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.
 const args = process.argv.slice(2);
 const positional = args.filter((arg) => !arg.startsWith("--"));
 if (positional.length !== 2) {
-  console.error("usage: node drag-carry-test.mjs <Solara.app> <scratch directory> [--only=keys|hover|controls|inputs] [--matrix] [--in-process] [--case=regex] [--repeat=1] [--skip-controls] [--post-hold-ms=0] [--hover-ms=650] [--baseline]");
+  console.error("usage: node drag-carry-test.mjs <Solara.app> <scratch directory> [--only=keys|hover|controls|inputs] [--matrix] [--in-process] [--case=text] [--repeat=1] [--skip-controls] [--post-hold-ms=0] [--hover-ms=650] [--baseline]");
   process.exit(64);
 }
 const [appPath, scratch] = positional.map((value) => resolve(value));
@@ -18,7 +21,7 @@ const baseline = args.includes("--baseline");
 const matrix = args.includes("--matrix");
 const inProcess = args.includes("--in-process");
 const caseFilter = args.find((arg) => arg.startsWith("--case="))?.slice(7);
-const casePattern = caseFilter === undefined ? null : new RegExp(caseFilter);
+const casePattern = caseFilter === undefined ? null : new RegExp(escapeRegex(caseFilter));
 const repeat = Number(args.find((arg) => arg.startsWith("--repeat="))?.slice(9) ?? 1);
 const skipControls = args.includes("--skip-controls");
 const postHoldMs = Number(args.find((arg) => arg.startsWith("--post-hold-ms="))?.slice(15) ?? 0);
@@ -85,7 +88,7 @@ const server = createServer((request, response) => {
     response.end(png);
   } else {
     response.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
-    response.end(html(request.url.slice(1)));
+    response.end(html(escapeHtml(request.url.slice(1))));
   }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -106,7 +109,7 @@ const until = async (name, read, accept, timeout = 8000) => {
 };
 const state = () => run("const w=st().windows.w1;return {profile:w.profileId,active:w.activeTabIds[w.profileId]};");
 const select = async (id, profile = "default") => {
-  await run(`st().switchProfile("w1",${JSON.stringify(profile)});st().activate(${JSON.stringify(id)});return true;`);
+  await run(`st().switchProfile("w1",${jsLiteral(profile)});st().activate(${jsLiteral(id)});return true;`);
   await until(`select ${id}`, state, (value) => value.profile === profile && value.active === id);
   await sleep(500);
 };
@@ -155,7 +158,7 @@ let malformedChecked = false;
 const keySteps = (at, code, flags) => [{ at, type: "keyDown", code, flags }, { at: at + 40, type: "keyUp", code, flags }];
 const move = (at, type, point) => ({ at, type, x: point[0], y: point[1] });
 const carry = async (name, { layout = "sidebar", target = "b", profile = "default", sourceTab = "a", sourceProfile = "default", key = null, swipe = false, mayBegin = false, control = false, link = false, cancel = false, cancelAt = null } = {}) => {
-  await run(`st().updateSettings({tabLayout:${JSON.stringify(layout)},sidebarIconsOnly:false});return true;`);
+  await run(`st().updateSettings({tabLayout:${jsLiteral(layout)},sidebarIconsOnly:false});return true;`);
   await select(target, profile);
   const destination = await pageGeometry(target);
   await select(sourceTab, sourceProfile);
@@ -168,7 +171,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   assert.ok(windowNumber, JSON.stringify(nativeWindows));
   for (const page of pages.values()) await page.eval('carryEvents=[];carryImageReceipt=null;document.querySelector("#received")?.remove();document.querySelector("#field").value="";true');
   await run('globalThis.__carrySwitches=[];globalThis.__carryStop?.();globalThis.__carryStop=ac.store.subscribe((s)=>{const w=s.windows.w1;__carrySwitches.push({time:Date.now(),profile:w.profileId,active:w.activeTabIds[w.profileId]});});return true;');
-  const traceStart = await run(`return M.SolaraCEF.devWindow(${windowNumber},"dragCarry:start");`);
+  const traceStart = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:start");`);
   const from = [source.x + 124, source.y + (link ? 222 : 130)];
   const to = link ? [destination.x + 500, destination.y + 310] : [destination.x + destination.width * 0.65, destination.y + destination.height * 0.6];
   const initial = [move(300, "down", from), move(460, "dragged", [from[0] + 8, from[1] + 8]), move(500, "dragged", [from[0] + 24, from[1] + 24])];
@@ -189,7 +192,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   const nativeAction = async (op, point) => {
     const request = { op, ...(point ? { x: point[0], y: point[1] } : {}) };
     try {
-      const response = await run(`return M.SolaraCEF.devWindow(${windowNumber},${JSON.stringify(`dragCarry:native:${JSON.stringify(request)}`)});`);
+      const response = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},${jsLiteral(`dragCarry:native:${JSON.stringify(request)}`)});`);
       const receipt = typeof response === "string" ? JSON.parse(response) : response;
       nativeReceipts.push({ op, receivedAt: Date.now(), ...receipt });
       writeFileSync(join(scratch, `${name}-native-receipts.json`), JSON.stringify(nativeReceipts, null, 2));
@@ -213,7 +216,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   if (inProcess && !malformedChecked) {
     malformedChecked = true;
     for (const body of ['{"op":1}', '{"op":"enter","x":null,"y":5}', '{"op":"drop","x":"1","y":2}', '[1,2]', "not json"]) {
-      const response = await run(`return M.SolaraCEF.devWindow(${windowNumber},${JSON.stringify(`dragCarry:native:${body}`)});`);
+      const response = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},${jsLiteral(`dragCarry:native:${body}`)});`);
       const receipt = typeof response === "string" ? JSON.parse(response) : response;
       assert.equal(receipt.error, "malformed destination request", `a malformed adapter request fails cleanly: ${body}`);
     }
@@ -265,13 +268,13 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
       const release = join(scratch, `${name}-emergency-release.json`);
       writeFileSync(release, JSON.stringify([move(0, "up", to)]));
       try { execFileSync(helper, [String(app.pid), String(windowNumber), release], { timeout: 3000 }); } catch {}
-      await run(`return M.SolaraCEF.devWindow(${windowNumber},"dragCarry:stop");`).catch(() => {});
+      await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:stop");`).catch(() => {});
     }
     await run('globalThis.__carryStop?.();globalThis.__carryStop=null;return true;').catch(() => {});
   }
-  const traceText = await run(`return M.SolaraCEF.devWindow(${windowNumber},"dragCarry:read");`);
+  const traceText = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:read");`);
   const trace = Array.isArray(traceText) ? traceText : typeof traceText === "string" && traceText.startsWith("[") ? JSON.parse(traceText) : [];
-  await run(`return M.SolaraCEF.devWindow(${windowNumber},"dragCarry:stop");`);
+  await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:stop");`);
   if (!cancel) {
     await until("dropped file metadata settles", () => pages.get(target).eval("carryEvents"), (events) => events.some((event) => event.type === "drop" && event.fileHashesComplete), 2000).catch(() => {});
     if (!link) await until("received image decodes and displays", () => pages.get(target).eval("carryImageReceipt"), (value) => value?.complete, 2000).catch(() => {});
@@ -391,12 +394,12 @@ try {
   }
   const windows = await run('return M.SolaraCEF.chromeWindows();');
   const number = windows.find((window) => window.hasRoot).window;
-  const tracing = await run(`return M.SolaraCEF.devWindow(${number},"dragCarry:start");`);
+  const tracing = await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:start");`);
   await post("ordinary-key-sentinel", keySteps(0, 7, 0), number);
   await sleep(200);
-  const sentinel = await run(`return M.SolaraCEF.devWindow(${number},"dragCarry:read");`);
+  const sentinel = await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:read");`);
   writeFileSync(join(scratch, "ordinary-key-sentinel.json"), typeof sentinel === "string" ? sentinel : JSON.stringify(sentinel));
-  await run(`return M.SolaraCEF.devWindow(${number},"dragCarry:stop");`);
+  await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:stop");`);
   rep.log("ordinary-key-sentinel", sentinel);
   const sentinelTrace = Array.isArray(sentinel) ? sentinel : typeof sentinel === "string" && sentinel.startsWith("[") ? JSON.parse(sentinel) : [];
   rep.log("ordinary-key-sentinel-delivery", { delivered: sentinelTrace.some((event) => /app\.(nextEvent|sendEvent)$/.test(event.stage) && event.type === 10 && event.keyCode === 7), tracing });

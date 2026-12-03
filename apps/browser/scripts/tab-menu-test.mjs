@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -27,17 +29,15 @@ const tone = (() => {
   for (let i = 0; i < samples; i++) bytes.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * i / rate) * 32), 44 + i * 2);
   return bytes;
 })();
-const loads = new Map();
+let loadToken = 0;
 const server = createServer((req, res) => {
   if (req.url === "/tone.wav") {
     res.writeHead(200, { "content-type": "audio/wav", "content-length": String(tone.length) });
     return res.end(tone);
   }
-  const count = (loads.get(req.url) ?? 0) + 1;
-  loads.set(req.url, count);
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  res.end(`<!doctype html><title>${req.url}</title><link rel="icon" href="data:,"><audio id="tone" src="/tone.wav" loop></audio><script>
-window.loadToken = ${JSON.stringify(`${req.url}:${count}`)};
+  res.end(`<!doctype html><title>${escapeHtml(req.url)}</title><link rel="icon" href="data:,"><audio id="tone" src="/tone.wav" loop></audio><script>
+window.loadToken = ${jsLiteral(++loadToken)};
 window.pauseCount = 0;
 navigator.mediaSession.metadata = new MediaMetadata({ title: "Tab Menu Fixture" });
 tone.addEventListener("play", () => { navigator.mediaSession.playbackState = "playing"; });
@@ -88,7 +88,7 @@ const until = async (what, read, accept = Boolean, ms = 10000) => {
 const shape = () => run("return projection(snap().data);");
 const capture = () => run(`const s = snap().data; return Object.fromEntries(["tabs","windows","groups","splits","windowOrder","closedTabs","closedWindows","closedGroups","deletedGroups","cleanedTabs","parkedPins","pinChoices","pinSync","peeks","ui"].filter((k) => s[k] !== undefined).map((k) => [k,s[k]]));`);
 const reverse = async (before, expected) => {
-  const response = await run(`return JSON.parse(A.dispatch(JSON.stringify({name:"applyState", args:[${JSON.stringify(before)}]}), snap().rev));`);
+  const response = await run(`return JSON.parse(A.dispatch(JSON.stringify({name:"applyState", args:[${jsLiteral(before)}]}), snap().rev));`);
   assert.ok(!response.error, `inverse transaction: ${JSON.stringify(response)}`);
   await until("one inverse transaction restores store structure", shape, (got) => {
     try { assert.deepEqual(got, expected); return true; } catch { return false; }
@@ -96,8 +96,8 @@ const reverse = async (before, expected) => {
 };
 const open = async (tabId, choice, windowId = "w1") => {
   const before = await run("return D.devTabMenus();");
-  await run(`return M.devContextMenu("arm", ${JSON.stringify(choice)});`);
-  assert.equal(await run(`return D.devTabMenu(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`), true, "native store owns the menu");
+  await run(`return M.devContextMenu("arm", ${jsLiteral(choice)});`);
+  assert.equal(await run(`return D.devTabMenu(${jsLiteral(windowId)}, ${jsLiteral(tabId)});`), true, "native store owns the menu");
   const menu = await until("context menu captured", () => run('return M.devContextMenu("read", null);'), (menu) => Array.isArray(menu.items));
   if (choice) assert.equal(menu.accepted, true, `menu accepted ${choice}: ${JSON.stringify(menu)}`);
   assert.equal(await run("return D.devTabMenus();"), before + 1, "Swift presented exactly one menu");
@@ -133,7 +133,7 @@ const multiLeg = async (choice, setup, check) => rep.check(`selection ${choice} 
       throw error;
     });
     await sleep(300);
-    const commits = JSON.parse(await run(`return A.catchUp(${rev});`));
+    const commits = JSON.parse(await run(`return A.catchUp(${jsLiteral(rev)});`));
     assert.ok(Array.isArray(commits.patches), `${choice}: the commits after ${rev} come back as patches`);
     const summary = commits.patches.map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
     rep.log(`${choice} commits after ${rev}: ${JSON.stringify(summary)}`);
@@ -178,7 +178,7 @@ const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: play
   const expectedProfile = target.startsWith("profile:") ? target.slice(8) : "default";
   const observations = [];
   for (const path of ["JavaScript", "Swift"]) {
-    await run(`st().activate(${JSON.stringify(tabId)}); return settle(400);`);
+    await run(`st().activate(${jsLiteral(tabId)}); return settle(400);`);
     if (tabId === "split") await run('st().createSplit(["split","mate"]); return settle(300);');
     await until("playing fixture loaded", () => inPage(tabId, "!!window.loadToken"));
     await inPage(tabId, "tone.play().then(() => true)");
@@ -194,12 +194,12 @@ const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: play
     const expected = await shape();
     if (path === "Swift") await open(tabId, target);
     else if (target.startsWith("window:")) await run(`
-      const windowId = st().moveTabsToWindow([${JSON.stringify(tabId)}], ${JSON.stringify(expectedWindow)});
+      const windowId = st().moveTabsToWindow([${jsLiteral(tabId)}], ${jsLiteral(expectedWindow)});
       if (windowId) ac.actions.focus(windowId);
       return true;
     `);
-    else await run(`return ac.actions.moveTabToProfile(${JSON.stringify(tabId)}, ${JSON.stringify(expectedProfile)}).then(() => true);`);
-    await until("moved tab owner", () => run(`const t = st().tabs[${JSON.stringify(tabId)}]; return t && t.windowId === ${JSON.stringify(expectedWindow)} && t.profileId === ${JSON.stringify(expectedProfile)};`));
+    else await run(`return ac.actions.moveTabToProfile(${jsLiteral(tabId)}, ${jsLiteral(expectedProfile)}).then(() => true);`);
+    await until("moved tab owner", () => run(`const t = st().tabs[${jsLiteral(tabId)}]; return t && t.windowId === ${jsLiteral(expectedWindow)} && t.profileId === ${jsLiteral(expectedProfile)};`));
     await until("moved page available", () => pageState(tabId));
     await sleep(800);
     const afterPage = await pageState(tabId);
@@ -208,7 +208,7 @@ const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: play
     const focusedWindow = await run("return st().ui.focusedWindowId;");
     observations.push({ sibling: beforeMate ? { reloaded: afterMate.token !== beforeMate.token, paused: afterMate.paused, extraPause: afterMate.token === beforeMate.token ? afterMate.pauses - beforeMate.pauses : 0 } : null, focusedWindow, reloaded: afterPage.token !== beforePage.token, paused: afterPage.paused, extraPause: afterPage.token === beforePage.token ? afterPage.pauses - beforePage.pauses : 0, groupIds: Object.keys(storeState.groups), split: Object.values(storeState.splits).filter((split) => split.tabIds.includes(tabId)).map((split) => split.tabIds), mateWindow: storeState.tabs.mate?.windowId, active: storeState.windows[expectedWindow].activeTabIds[expectedProfile] });
     await reverse(before, expected);
-    await run(`st().activate(${JSON.stringify(tabId)}); return settle(600);`);
+    await run(`st().activate(${jsLiteral(tabId)}); return settle(600);`);
   }
   assert.deepEqual(observations[1], observations[0], JSON.stringify({ js: observations[0], swift: observations[1] }));
   rep.log(`${tabId} ${target}: ${JSON.stringify(observations[1])}`);
@@ -232,7 +232,7 @@ const multiMediaLeg = async () => rep.check("three-tab window move preserves pla
     else await run('const ids = ["media","split","mate"]; const profile = st().tabs[ids[0]].profileId; const target = st().moveTabsToWindow(ids,"w2"); if (target) ac.actions.switchToTab(st().windows[target]?.activeTabIds[profile] ?? ids[0]); st().setSelection("w1", []); return true;');
     await until("all selected tabs moved", () => run('return ["media","split","mate"].every((id) => st().tabs[id]?.windowId === "w2") && !st().selection.w1?.length;'));
     if (path === "Swift") {
-      const commits = JSON.parse(await run(`return A.catchUp(${rev});`));
+      const commits = JSON.parse(await run(`return A.catchUp(${jsLiteral(rev)});`));
       const summary = (commits.patches ?? []).map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
       assert.equal(summary[0]?.rev, rev + 1, "the move is the next commit");
       assert.ok(summary[0].keys.includes("selection"), `the move's commit clears the selection: ${JSON.stringify(summary)}`);
@@ -304,8 +304,8 @@ try {
   await multiFallbackLeg("close", '!["a","b","c"].some((id) => s.tabs[id])');
   const bookmarkIds = await run('return ac.bookmarks.addBookmarkFolder({profileId:"default",title:"Multi menu folder"}).then((folder) => ({folder,bar:st().bookmarks.roots.default.bar}));');
   for (const [choice, parent] of [["bar", bookmarkIds.bar], ["folder:bar", bookmarkIds.bar], [`folder:${bookmarkIds.folder}`, bookmarkIds.folder]]) {
-    await run(`const parent = ${JSON.stringify(parent)}; const nodes = st().bookmarks.nodes; globalThis.multiBookmarksBefore = new Set(nodes[parent]?.children ?? []); return true;`);
-    await multiFallbackLeg(choice, `!s.selection.w1?.length && ["a","b","c"].every((id) => Object.values(s.bookmarks.nodes).some((node) => node.kind === "url" && node.parentId === ${JSON.stringify(parent)} && node.url === s.tabs[id]?.url && !globalThis.multiBookmarksBefore.has(node.id)))`);
+    await run(`const parent = ${jsLiteral(parent)}; const nodes = st().bookmarks.nodes; globalThis.multiBookmarksBefore = new Set(nodes[parent]?.children ?? []); return true;`);
+    await multiFallbackLeg(choice, `!s.selection.w1?.length && ["a","b","c"].every((id) => Object.values(s.bookmarks.nodes).some((node) => node.kind === "url" && node.parentId === ${jsLiteral(parent)} && node.url === s.tabs[id]?.url && !globalThis.multiBookmarksBefore.has(node.id)))`);
   }
   await run('globalThis.multiMenuPrompt = M.prompt; M.prompt = () => Promise.resolve("Multi selection folder"); return true;');
   try {
@@ -323,7 +323,7 @@ try {
     const expected = await shape();
     const count = await run('return D.devTabMenus();');
     await run('return M.devContextMenu("arm", "pin");');
-    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, "click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right"); });`);
+    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, ${jsLiteral(`click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right`)}); });`);
     await until("top strip native menu", () => run('return D.devTabMenus();'), (got) => got === count + 1);
     await until("strip Pin store result", () => run('return st().tabs.a.pinned;'));
     await reverse(before, expected);
@@ -331,7 +331,7 @@ try {
     const multiRev = await run('return snap().rev;');
     const multiCount = await run('return D.devTabMenus();');
     await run('return M.devContextMenu("arm", "pin");');
-    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, "click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right"); });`);
+    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, ${jsLiteral(`click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right`)}); });`);
     await until("top strip multi menu", () => run('return D.devTabMenus();'), (got) => got === multiCount + 1);
     await until("strip multi Pin result", () => run('return ["a","b","c"].every((id) => st().tabs[id].pinned) && !st().selection.w1?.length;'));
     assert.equal(await run('return snap().rev;'), multiRev + 1);

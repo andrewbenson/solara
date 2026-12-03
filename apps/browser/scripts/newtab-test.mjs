@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -116,10 +117,10 @@ const until = async (what, sample, accept, ms = 4500) => {
   } while (Date.now() < end);
   throw new Error(`${what}: ${JSON.stringify(last)}`);
 };
-const chromeTab = (tabId) => run(`return globalThis.expo.modules.SolaraCEF.tabStrips().then((transaction) => transaction.strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === ${JSON.stringify(tabId)}) ?? null);`, 1000);
+const chromeTab = (tabId) => run(`return globalThis.expo.modules.SolaraCEF.tabStrips().then((transaction) => transaction.strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === ${jsLiteral(tabId)}) ?? null);`, 1000);
 const view = (w, t, end) => {
   if (end - Date.now() < 1000) return null;
-  return run(`const ref = heroRef(${JSON.stringify(w)}, ${JSON.stringify(t)}); return ref ? ref.driverState().then(JSON.parse).then((native) => ({ native, js: ac.omnibox.get(${JSON.stringify(`${w}:hero`)})?.state() ?? null })) : null;`, 1000);
+  return run(`const ref = heroRef(${jsLiteral(w)}, ${jsLiteral(t)}); return ref ? ref.driverState().then(JSON.parse).then((native) => ({ native, js: ac.omnibox.get(${jsLiteral(`${w}:hero`)})?.state() ?? null })) : null;`, 1000);
 };
 const snapshot = (what, accept) => until(what, () => app.snapshot({}, { timeout: 1000 }), (state, end) => state.consistent && accept(state, end));
 const checkedView = async (w, t, text, { focused = true, title = null, absentTitle = null, compareJS = false } = {}) => {
@@ -188,20 +189,20 @@ const observeEnter = async (stage) => {
   rep.log("Enter observation", evidence);
 };
 const editorKey = async (key, keyCode, modifiers = []) => {
-  const press = await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ key, keyCode, modifiers, send: true, asKey: true, wait: 30 })});`);
+  const press = await run(`return ac.shell.devKeyEquivalent("w1", ${jsLiteral({ key, keyCode, modifiers, send: true, asKey: true, wait: 30 })});`);
   assert.ok(!press?.error, JSON.stringify(press));
   assert.equal(press.handledBy, "sent");
   assert.match(press.firstResponder, /NSTextView|FieldEditor/);
 };
 const type = async (w, t, text) => {
-  await run(`const d = ac.omnibox.get(${JSON.stringify(`${w}:hero`)}); if (!heroRef(${JSON.stringify(w)}, ${JSON.stringify(t)}) || !d) throw new Error("missing hero driver"); d.clear(); return true;`);
+  await run(`const d = ac.omnibox.get(${jsLiteral(`${w}:hero`)}); if (!heroRef(${jsLiteral(w)}, ${jsLiteral(t)}) || !d) throw new Error("missing hero driver"); d.clear(); return true;`);
   await checkedView(w, t, "");
-  await run(`ac.omnibox.get(${JSON.stringify(`${w}:hero`)}).type(${JSON.stringify(text)}); return true;`);
+  await run(`ac.omnibox.get(${jsLiteral(`${w}:hero`)}).type(${jsLiteral(text)}); return true;`);
   return checkedView(w, t, text, { compareJS: true });
 };
 const activate = async (w, t) => {
-  await run(`S().activate(${JSON.stringify(t)}); return true;`);
-  await until(`${w}/${t} mounted`, () => run(`return !!heroRef(${JSON.stringify(w)}, ${JSON.stringify(t)});`), Boolean);
+  await run(`S().activate(${jsLiteral(t)}); return true;`);
+  await until(`${w}/${t} mounted`, () => run(`return !!heroRef(${jsLiteral(w)}, ${jsLiteral(t)});`), Boolean);
   await snapshot(`${w}/${t} selected`, (state) => state.windows.some((entry) => entry.id === w && entry.selectedTabId === t));
 };
 const check = async (name, body) => {
@@ -235,7 +236,7 @@ try {
   if (placement !== null) {
     const [newTabPosition, newTabButtonPosition] = placements.get(placement);
     const settings = { newTabPosition, newTabButtonPosition };
-    await run(`S().updateSettings(${JSON.stringify(settings)}); return true;`);
+    await run(`S().updateSettings(${jsLiteral(settings)}); return true;`);
     await until("explicit placement applied after launch", () => run(`return { newTabPosition: S().settings.newTabPosition, newTabButtonPosition: S().settings.newTabButtonPosition };`), (state) => isDeepStrictEqual(state, settings));
   }
 
@@ -245,9 +246,9 @@ try {
     const ids = await run(`return Object.keys(S().tabs).sort();`);
     const press = await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
     assert.ok(!press?.error, JSON.stringify(press));
-    const opened = await until("fresh tab selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id && !${JSON.stringify(ids)}.includes(id) && s.tabs[id]?.url === "" ? id : null;`), Boolean);
+    const opened = await until("fresh tab selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id && !${jsLiteral(ids)}.includes(id) && s.tabs[id]?.url === "" ? id : null;`), Boolean);
     await checkedView("w1", opened, "");
-    assert.equal(await run(`return S().tabs[${JSON.stringify(opened)}]?.newTabPlaceholder;`), true, "Cmd-T selects an untouched placeholder");
+    assert.equal(await run(`return S().tabs[${jsLiteral(opened)}]?.newTabPlaceholder;`), true, "Cmd-T selects an untouched placeholder");
     const live = await until("the untouched placeholder is a real Chrome tab", () => chromeTab(opened), (tab) => !!tab?.browser);
     const order = await run(`return S().windows.w1.tabIds;`);
     const position = await run(`return S().settings.newTabPosition;`);
@@ -256,10 +257,10 @@ try {
     else assert.equal(order.at(-1), opened, "placeholder keeps the bottom insertion slot");
     await run(`return ac.shell.devTypeKeys("w1", "opened by command", 5);`);
     await checkedView("w1", opened, "opened by command", { compareJS: true });
-    assert.notEqual(await run(`return S().tabs[${JSON.stringify(opened)}]?.newTabPlaceholder;`), true, "typing settles the same tab before navigation");
+    assert.notEqual(await run(`return S().tabs[${jsLiteral(opened)}]?.newTabPlaceholder;`), true, "typing settles the same tab before navigation");
     assert.equal((await chromeTab(opened))?.browser, live.browser, "typing retains the same Chrome tab");
     assert.equal(await run(`return Object.keys(S().tabs).length;`), ids.length + 1);
-    await run(`S().closeTab(${JSON.stringify(opened)}); S().activate("a"); return true;`);
+    await run(`S().closeTab(${jsLiteral(opened)}); S().activate("a"); return true;`);
     await checkedView("w1", "a", "");
     return { opened, keyRoute: press.handledBy };
   });
@@ -283,15 +284,15 @@ try {
     const first = await run(`return S().newTab("w1", { newTabCommand: true });`);
     await checkedView("w1", first, "");
     await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
-    const second = await until("second placeholder selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id !== ${JSON.stringify(first)} && s.tabs[id]?.newTabPlaceholder === true ? id : null;`), Boolean);
+    const second = await until("second placeholder selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id !== ${jsLiteral(first)} && s.tabs[id]?.newTabPlaceholder === true ? id : null;`), Boolean);
     await checkedView("w1", second, "");
-    const retained = await run(`return S().tabs[${JSON.stringify(first)}];`);
+    const retained = await run(`return S().tabs[${jsLiteral(first)}];`);
     assert.ok(retained, "the first empty tab stays in the list");
     assert.equal(retained.url, "");
     assert.notEqual(retained.newTabPlaceholder, true);
     await run(`S().activate("pa"); return true;`);
     await snapshot("only the fresh untouched placeholder discarded", (state) => state.tabs.some((tab) => tab.id === first) && !state.tabs.some((tab) => tab.id === second));
-    await run(`S().closeTab(${JSON.stringify(first)}); S().activate("a"); return true;`);
+    await run(`S().closeTab(${jsLiteral(first)}); S().activate("a"); return true;`);
     await checkedView("w1", "a", "");
     return { settled: first, discarded: second };
   });

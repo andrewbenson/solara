@@ -34,7 +34,7 @@ assert recent and max(recent) < 90, max(recent)
 firefox = ages(os.path.join(support, "Firefox", "Profiles", "abcd1234.default-release", "places.sqlite"),
                "SELECT url, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL", lambda t: t / 1e6)
 assert firefox and all(0 < age < 90 for age in firefox.values()), firefox
-assert "https://in-wal.example/" in firefox, sorted(firefox)
+assert any(url == "https://in-wal.example/" for url in firefox), sorted(firefox)
 safari = ages(os.path.join(home, "Library", "Safari", "History.db"),
               "SELECT id, visit_time FROM history_visits", lambda t: t + 978_307_200)
 assert safari and all(0 < age < 90 for age in safari.values()), safari

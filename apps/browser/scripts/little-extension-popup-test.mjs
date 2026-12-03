@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -19,7 +21,7 @@ writeFileSync(join(fixturePath, "popup.html"), '<!doctype html><title>Little pop
 writeFileSync(join(fixturePath, "popup.js"), "document.getElementById('press').addEventListener('click',()=>{document.body.dataset.pressed='yes'});");
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(`<title>Little popup page</title><body style="background:white">${req.url}</body>`);
+  res.end(`<title>Little popup page</title><body style="background:white">${escapeHtml(req.url)}</body>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -39,8 +41,8 @@ const until = async (name, test, timeout = 10000) => {
   }
   throw new Error(`${name}: deadline; ${JSON.stringify(last)}`);
 };
-const popup = (windowId) => run(`return globalThis.expo.modules.SolaraToolbar.devExtensionPopup(${JSON.stringify(windowId)}).then(JSON.parse)`);
-const act = (number, action) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${number}, ${JSON.stringify(action)})`);
+const popup = (windowId) => run(`return globalThis.expo.modules.SolaraToolbar.devExtensionPopup(${jsLiteral(windowId)}).then(JSON.parse)`);
+const act = (number, action) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(number)}, ${jsLiteral(action)})`);
 const click = async (number, x, y) => {
   for (const kind of ["moved", "down", "up"]) {
     await act(number, `mouse:${kind}:${Math.round(x)},${Math.round(y)}`);
@@ -52,7 +54,7 @@ const closed = (id) => until("popup fully released", async () => {
   return !info.frame && info.liveViews === 0 && !(await app.targets()).some((target) => target.url.includes(`${extensionId}/popup.html`));
 });
 const open = async (windowId, tabId) => {
-  await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(windowId)}, id: ${JSON.stringify(extensionId)}, tabId: ${JSON.stringify(tabId)} })).then(() => true)`);
+  await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(windowId)}, id: ${jsLiteral(extensionId)}, tabId: ${jsLiteral(tabId)} })).then(() => true)`);
   const info = await until("native popup appeared", async () => {
     const value = await popup(windowId);
     return value.frame?.[2] > 100 && value.appeared ? value : null;
@@ -66,7 +68,7 @@ const open = async (windowId, tabId) => {
 const capture = async (id, label, info) => {
   await sleep(200);
   const path = join(scratch, `${label}.png`);
-  assert.equal(await run(`return ac.shell.devSnapshotWindow(${JSON.stringify(id)}, ${JSON.stringify(path)})`), true);
+  assert.equal(await run(`return ac.shell.devSnapshotWindow(${jsLiteral(id)}, ${jsLiteral(path)})`), true);
   writeFileSync(join(scratch, `${label}.json`), JSON.stringify(info, null, 2));
   const page = await app.page(`${extensionId}/popup.html`);
   try {
@@ -76,9 +78,9 @@ const capture = async (id, label, info) => {
 };
 const createLittle = async () => {
   const before = await run("return globalThis.expo.modules.SolaraCEF.chromeWindows().then(ws => ws.map(w => w.window))");
-  const id = await run(`return ac.store.getState().createWindow({ small:true, url:${JSON.stringify(`${url}/little`)} })`);
-  const tabId = await until("Little page loaded", async () => run(`const s=ac.store.getState(); const id=s.windows[${JSON.stringify(id)}]?.tabIds[0]; return id && s.tabs[id]?.title === 'Little popup page' && !s.live[id]?.isLoading ? id : null`));
-  const number = await until("Little native window", async () => run(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then(ws=>ws.find(w=>!${JSON.stringify(before)}.includes(w.window) && w.visible)?.window)`));
+  const id = await run(`return ac.store.getState().createWindow({ small:true, url:${jsLiteral(`${url}/little`)} })`);
+  const tabId = await until("Little page loaded", async () => run(`const s=ac.store.getState(); const id=s.windows[${jsLiteral(id)}]?.tabIds[0]; return id && s.tabs[id]?.title === 'Little popup page' && !s.live[id]?.isLoading ? id : null`));
+  const number = await until("Little native window", async () => run(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then(ws=>ws.find(w=>!${jsLiteral(before)}.includes(w.window) && w.visible)?.window)`));
   await act(number, "fakeActiveClicks");
   return { id, tabId, number };
 };
@@ -89,7 +91,7 @@ try {
     ready: "return !!ac.store.getState().windows.main",
   });
   await rep.check("fixture", async () => {
-    const installed = await run(`return globalThis.expo.modules.SolaraExtensions.install(${JSON.stringify(fixturePath)}, '')`);
+    const installed = await run(`return globalThis.expo.modules.SolaraExtensions.install(${jsLiteral(fixturePath)}, '')`);
     extensionId = installed.id;
     assert.ok(extensionId, JSON.stringify(installed));
     await run("return ac.extensions.refreshExtensions('')");
@@ -156,7 +158,7 @@ try {
     const page = await app.page(`${extensionId}/popup.html`);
     try {
       for (const [width, height] of [[420, 230], [60, 30]]) {
-        await page.eval(`document.body.style.width='${width}px';document.body.style.height='${height}px';true`);
+        await page.eval(`document.body.style.width=${jsLiteral(`${width}px`)};document.body.style.height=${jsLiteral(`${height}px`)};true`);
         await until("popup follows preferred size", async () => {
           const info = await popup(little.id);
           return info.frame && Math.abs(info.frame[2] - width - 1) <= 0.5 && Math.abs(info.frame[3] - height - 1) <= 0.5;
@@ -170,12 +172,12 @@ try {
   });
   await rep.check("toggle-and-navigation", async () => {
     await open(little.id, little.tabId);
-    await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(little.id)}, id: ${JSON.stringify(extensionId)}, tabId: ${JSON.stringify(little.tabId)} })).then(() => true)`);
+    await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(little.id)}, id: ${jsLiteral(extensionId)}, tabId: ${jsLiteral(little.tabId)} })).then(() => true)`);
     await closed(little.id);
     await open(little.id, little.tabId);
-    await run(`ac.store.getState().navigate(${JSON.stringify(little.tabId)}, ${JSON.stringify(`${url}/navigated`)}); return true`);
+    await run(`ac.store.getState().navigate(${jsLiteral(little.tabId)}, ${jsLiteral(`${url}/navigated`)}); return true`);
     await closed(little.id);
-    await until("navigated Little page", async () => run(`return !ac.store.getState().live[${JSON.stringify(little.tabId)}]?.isLoading`));
+    await until("navigated Little page", async () => run(`return !ac.store.getState().live[${jsLiteral(little.tabId)}]?.isLoading`));
     return true;
   });
   await rep.check("escape-keeps-little-open", async () => {
@@ -185,13 +187,13 @@ try {
       for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53 }).catch(() => null);
     } finally { page.close(); }
     await closed(little.id);
-    assert.ok(await run(`return !!ac.store.getState().windows[${JSON.stringify(little.id)}]`));
+    assert.ok(await run(`return !!ac.store.getState().windows[${jsLiteral(little.id)}]`));
     return true;
   });
   await rep.check("inactive-api-refused", async () => {
     await act(little.number, "fakeAppActive:0");
     try {
-      await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${JSON.stringify(little.id)}, id: ${JSON.stringify(extensionId)}, tabId: ${JSON.stringify(little.tabId)}, requiresActive: true })).then(() => true)`);
+      await run(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(little.id)}, id: ${jsLiteral(extensionId)}, tabId: ${jsLiteral(little.tabId)}, requiresActive: true })).then(() => true)`);
       assert.equal((await popup(little.id)).extensionId, null);
       await closed(little.id);
       await open(little.id, little.tabId);
@@ -204,15 +206,15 @@ try {
     const info = await open(little.id, little.tabId);
     await click(little.number, info.window[0] - 20, 19);
     await closed(little.id);
-    assert.ok(await run(`return !!ac.store.getState().windows[${JSON.stringify(little.id)}]`), "the first chrome click should only dismiss the popup");
+    assert.ok(await run(`return !!ac.store.getState().windows[${jsLiteral(little.id)}]`), "the first chrome click should only dismiss the popup");
     await click(little.number, info.window[0] - 20, 19);
-    await until("Open in Solara moves the source", async () => run(`const s=ac.store.getState();return !s.windows[${JSON.stringify(little.id)}] && s.tabs[${JSON.stringify(little.tabId)}]?.windowId === 'main'`));
+    await until("Open in Solara moves the source", async () => run(`const s=ac.store.getState();return !s.windows[${jsLiteral(little.id)}] && s.tabs[${jsLiteral(little.tabId)}]?.windowId === 'main'`));
     return true;
   });
   await rep.check("closing-little-releases-popup", async () => {
     little = await createLittle();
     await open(little.id, little.tabId);
-    await run(`ac.store.getState().closeWindow(${JSON.stringify(little.id)}); return true`);
+    await run(`ac.store.getState().closeWindow(${jsLiteral(little.id)}); return true`);
     await closed(little.id);
     return true;
   });

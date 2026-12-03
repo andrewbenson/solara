@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { sidebarPosition, sidebarPositionSpecified, sidebarDirection, sidebarSession, sidebarPointX, assertSidebarPosition, assertSidebarTrafficLights } from "./sidebar-position-test.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -104,20 +105,20 @@ try {
     const beforeCount = beforeDrag.windowDragCount;
     const header = await run(`return col();`);
     const hx = Math.round(header.frame[0] + header.frame[2] - 18), hy = Math.round(header.frame[1] + 20);
-    const out = await run(`const x = ${hx}, y = ${hy};
+    const out = await run(`const x = ${jsLiteral(hx)}, y = ${jsLiteral(hy)};
       const o = {};
       return act("hit:" + x + "," + y).then((h) => { o.hit = h; return act("windowDrags"); })
         .then(() => click(x, y)).then(() => settle(300)).then(() => act("windowDrags")).then((d) => { o.drags = Number(String(d).split("\\n")[0]); return frame(); })
         .then((f) => { o.before = f; return o; });`);
     await untilSnapshot("header drag counter after click", (_, snapshot) => snapshot.windowDragCount - beforeCount === out.drags);
-    out.after = await run(`return click(${hx}, ${hy}).then(() => click(${hx}, ${hy}, 2)).then(() => settle(900)).then(frame);`);
+    out.after = await run(`return click(${jsLiteral(hx)}, ${jsLiteral(hy)}).then(() => click(${jsLiteral(hx)}, ${jsLiteral(hy)}, 2)).then(() => settle(900)).then(frame);`);
     if (!/SidebarChromeView/.test(out.hit) || out.drags !== 1 || isDeepStrictEqual(out.after, out.before)) throw new Error(JSON.stringify(out));
     const afterFrame = out.after.replace(/[{}]/g, "").split(",").map(Number);
     await untilSnapshot("header drag window frame", (window) => window?.sidebarShell?.chrome?.header === 46 &&
       Math.abs(window.frame.width - afterFrame[2]) <= 0.5 && Math.abs(window.frame.height - afterFrame[3]) <= 0.5);
     const zoomed = await run(`return col();`);
     const zx = Math.round(zoomed.frame[0] + zoomed.frame[2] - 18), zy = Math.round(zoomed.frame[1] + 20);
-    await run(`return click(${zx}, ${zy}).then(() => click(${zx}, ${zy}, 2)).then(() => settle(900)).then(() => { st().updateSettings({ addressBar: "sidebar" }); return settle(900); });`);
+    await run(`return click(${jsLiteral(zx)}, ${jsLiteral(zy)}).then(() => click(${jsLiteral(zx)}, ${jsLiteral(zy)}, 2)).then(() => settle(900)).then(() => { st().updateSettings({ addressBar: "sidebar" }); return settle(900); });`);
     return out;
   });
   await canary("(a)");
@@ -149,7 +150,7 @@ try {
       return window?.sidebarAddressBar?.claimed === reloaded?.claimed && window?.sidebarAddressBar?.inWindow === reloaded?.inWindow;
     });
     let c = await run(`return col();`);
-    const opened = await run(`const [x, y] = [${Math.round(c.frame[0] + 80)}, ${Math.round(c.frame[1] + 62)}];
+    const opened = await run(`const [x, y] = [${jsLiteral(Math.round(c.frame[0] + 80))}, ${jsLiteral(Math.round(c.frame[1] + 62))}];
       return click(x, y).then(() => settle(700)).then(() => ({ panel: !!st().windowUi.w1?.panel.open }));`);
     await untilSnapshot("address panel opened", async (window) => {
       c = await run(`return col();`);
@@ -168,14 +169,14 @@ try {
     await run(`st().upsertDownload({ id: "d1", url: "https://example.com/a.pdf", filename: "a.pdf", path: "/tmp/a.pdf", state: "finished", paused: false, received: 1, total: 1, speed: 0, mimeType: "application/pdf" }); return settle(300).then(() => { st().setDownloadsOpen("w1", false); return settle(900); });`);
     await untilSnapshot("seeded download", (_, state) => state.downloads.count === 1 && state.downloads.finished === 1);
     for (const mode of ["sidebar", "toolbar"]) {
-      await run(`st().updateSettings({ addressBar: "${mode}" }); return settle(900);`);
+      await run(`st().updateSettings({ addressBar: ${jsLiteral(mode)} }); return settle(900);`);
       const c = await run(`return col();`);
       const r = c?.chrome?.headerDownloads ?? c?.chrome?.footerDownloads;
       if (!r) { out[mode] = { missing: c?.chrome }; continue; }
       await checkColumn(`downloads button in ${mode}`, c);
       await assertSidebarTrafficLights(inst);
       const [x, y] = centre(c, r);
-      out[mode] = await run(`return click(${x}, ${y}).then(() => settle(500)).then(() => !!st().windowUi.w1?.downloadsOpen);`);
+      out[mode] = await run(`return click(${jsLiteral(x)}, ${jsLiteral(y)}).then(() => settle(500)).then(() => !!st().windowUi.w1?.downloadsOpen);`);
       await untilSnapshot(`downloads open in ${mode}`, (window) => window?.overlays?.some((overlay) => overlay.kind === "downloads"));
       await run(`st().setDownloadsOpen("w1", false); return settle(300);`);
     }
@@ -193,7 +194,7 @@ try {
       if (Math.abs(x - edge) > c.chrome.resize[2]) throw new Error(`resize handle is not on the inward edge: ${JSON.stringify(c)}`);
     }
     const out = await run(`const o = { saved: savedWidth() };
-      return act("mouse:down:${x},${y},1").then(() => act("mouse:dragged:${x + sidebarDirection * 20},${y}")).then(() => act("mouse:dragged:${x + sidebarDirection * 40},${y}")).then(() => settle(200))
+      return act(${jsLiteral(`mouse:down:${x},${y},1`)}).then(() => act(${jsLiteral(`mouse:dragged:${x + sidebarDirection * 20},${y}`)})).then(() => act(${jsLiteral(`mouse:dragged:${x + sidebarDirection * 40},${y}`)})).then(() => settle(200))
         .then(() => col()).then((c) => ({ ...o, live: c.frame[2] }));`);
     try {
       await untilSnapshot("sidebar resize live width", async (window) => {
@@ -203,14 +204,14 @@ try {
           Math.abs(window?.sidebarChromeMetrics?.committedWidth - out.saved) <= 0.5;
       });
     } finally {
-      await run(`return act("mouse:up:${x + sidebarDirection * 40},${y},1").then(() => settle(500));`);
+      await run(`return act(${jsLiteral(`mouse:up:${x + sidebarDirection * 40},${y},1`)}).then(() => settle(500));`);
     }
     await untilSnapshot("sidebar resize committed width", async (window) => {
       Object.assign(out, await run(`const committed = savedWidth(); return col().then((c) => ({ committed, after: c.frame[2] }));`));
       return Math.abs(window?.sidebarChromeMetrics?.liveWidth - out.after) <= 0.5 &&
         Math.abs(window?.sidebarChromeMetrics?.committedWidth - out.committed) <= 0.5;
     });
-    out.reset = await run(`return click(${x + sidebarDirection * 40}, ${y}).then(() => click(${x + sidebarDirection * 40}, ${y}, 2)).then(() => settle(600)).then(() => savedWidth());`);
+    out.reset = await run(`return click(${jsLiteral(x + sidebarDirection * 40)}, ${jsLiteral(y)}).then(() => click(${jsLiteral(x + sidebarDirection * 40)}, ${jsLiteral(y)}, 2)).then(() => settle(600)).then(() => savedWidth());`);
     if (!(out.live > out.saved + 30) || !(Math.abs(out.committed - out.after) < 1) || out.reset !== 190) throw new Error(JSON.stringify(out));
     await untilSnapshot("sidebar resize reset", async (window) => {
       const read = await run(`const committed = savedWidth(); return col().then((c) => ({ committed, after: c.frame[2] }));`);
@@ -231,7 +232,7 @@ try {
     const dot = c.chrome.dots.find((d) => d.id === "work");
     if (!dot) throw new Error(`no dot: ${JSON.stringify(c.chrome.dots)}`);
     const [x, y] = centre(c, dot.rect);
-    const out = await run(`return click(${x}, ${y}).then(() => settle(1200)).then(() => st().windows.w1.profileId);`);
+    const out = await run(`return click(${jsLiteral(x)}, ${jsLiteral(y)}).then(() => settle(1200)).then(() => st().windows.w1.profileId);`);
     await untilSnapshot("profile dot selects work", (window) => window?.profileId === out);
     await run(`st().switchProfile("w1", "default"); return settle(1200);`);
     if (out !== "work") throw new Error(`profile ${out}`);
@@ -244,18 +245,18 @@ try {
     const out = {};
     try {
       for (const width of [160, 400]) {
-        await run(`st().setWindowSidebar("w1", { sidebarWidth: ${width}, sidebarIconsOnly: false }); return settle(600);`);
+        await run(`st().setWindowSidebar("w1", { sidebarWidth: ${jsLiteral(width)}, sidebarIconsOnly: false }); return settle(600);`);
         await untilSnapshot(`tooltip sidebar width ${width}`, (window) => Math.abs(window?.sidebarShell?.frame?.[2] - width) <= 0.5);
         const c = await run(`return col();`);
         out[width] = {};
         for (const [index, dot] of c.chrome.dots.entries()) {
           if (dot.hidden) throw new Error(`profile ${dot.id} hidden at width ${width}`);
           const [x, y] = centre(c, dot.rect);
-          const expectedName = await run(`return st().profiles[${JSON.stringify(dot.id)}]?.name;`);
+          const expectedName = await run(`return st().profiles[${jsLiteral(dot.id)}]?.name;`);
           const tip = await run(`const end = Date.now() + 3000;
-            const poll = () => ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} }).then(() => act("mouse:moved:${x},${y}")).then(() => settle(150)).then(() => col()).then((c) => {
+            const poll = () => ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} }).then(() => act(${jsLiteral(`mouse:moved:${x},${y}`)})).then(() => settle(150)).then(() => col()).then((c) => {
               const t = c.chrome.tooltip;
-              if (t && t.text === ${JSON.stringify(expectedName)}) return t;
+              if (t && t.text === ${jsLiteral(expectedName)}) return t;
               if (Date.now() > end) return { missing: true };
               return poll();
             });
@@ -276,10 +277,10 @@ try {
           });
           out[width][dot.id] = tip;
         }
-        await run(`return ac.shell.devSetPointer("w1", { x: ${c.frame[0] + 20}, y: ${c.frame[1] + 120} }).then(() => act("mouse:moved:${c.frame[0] + 20},${c.frame[1] + 120}")).then(() => settle(300));`);
+        await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(c.frame[0] + 20)}, y: ${jsLiteral(c.frame[1] + 120)} }).then(() => act(${jsLiteral(`mouse:moved:${c.frame[0] + 20},${c.frame[1] + 120}`)})).then(() => settle(300));`);
       }
     } finally {
-      await run(`st().setWindowSidebar("w1", { sidebarWidth: ${saved}, sidebarIconsOnly: false }); return settle(600);`);
+      await run(`st().setWindowSidebar("w1", { sidebarWidth: ${jsLiteral(saved)}, sidebarIconsOnly: false }); return settle(600);`);
     }
     return out;
   });
@@ -290,10 +291,10 @@ try {
     try {
       await run(`st().setWindowSidebar("w1", { sidebarWidth: 240, sidebarIconsOnly: false }); st().switchProfile("w1", "default"); return settle(800);`);
       for (const theme of ["dark", "light"]) {
-        await run(`st().updateSettings({ appearance: ${JSON.stringify(theme)} }); st().updateProfile("default", { icon: "symbol:star.fill" }); return settle(600);`);
+        await run(`st().updateSettings({ appearance: ${jsLiteral(theme)} }); st().updateProfile("default", { icon: "symbol:star.fill" }); return settle(600);`);
         out[theme] = [];
         for (const icon of ["symbol:briefcase.fill", "🧭", null]) {
-          await run(`st().updateProfile("work", { icon: ${JSON.stringify(icon)} }); return settle(300);`);
+          await run(`st().updateProfile("work", { icon: ${jsLiteral(icon)} }); return settle(300);`);
           const c = await run(`return col();`);
           const dots = c.chrome.dots;
           const selected = dots.find((dot) => dot.id === "default"), other = dots.find((dot) => dot.id === "work");
@@ -303,15 +304,15 @@ try {
           const [r, g, b, a] = selected.fill;
           if ([r, g, b].some((channel) => Math.abs(channel - 1) > 1e-6) || Math.abs(a - (theme === "dark" ? 0.16 : 0.55)) > 1e-6) throw new Error(`selection must composite lighter: ${JSON.stringify(selected)}`);
           const [x, y] = centre(c, other.rect);
-          await run(`return ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} }).then(() => act("mouse:moved:${x},${y}")).then(() => settle(100));`);
+          await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} }).then(() => act(${jsLiteral(`mouse:moved:${x},${y}`)})).then(() => settle(100));`);
           const hovered = await run(`return col().then((c) => c.chrome.dots.find((dot) => dot.id === "work"));`);
           if (hovered.selected || Math.abs(hovered.glyphOpacity - 0.85) > 1e-6 || hovered.icon !== icon) throw new Error(`hover changed selection or identity: ${JSON.stringify(hovered)}`);
-          await run(`return ac.shell.devSetPointer("w1", { x: ${c.frame[0] + 20}, y: ${c.frame[1] + 120} }).then(() => act("mouse:moved:${c.frame[0] + 20},${c.frame[1] + 120}")).then(() => settle(100));`);
+          await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(c.frame[0] + 20)}, y: ${jsLiteral(c.frame[1] + 120)} }).then(() => act(${jsLiteral(`mouse:moved:${c.frame[0] + 20},${c.frame[1] + 120}`)})).then(() => settle(100));`);
           out[theme].push({ selected, other, hovered });
         }
       }
     } finally {
-      await run(`for (const profile of ${JSON.stringify(saved.profiles)}) { const { id, ...values } = profile; st().updateProfile(id, values); } st().updateSettings({ appearance: ${JSON.stringify(saved.appearance)} }); st().setWindowSidebar("w1", { sidebarWidth: ${saved.width}, sidebarIconsOnly: false }); return settle(700);`);
+      await run(`for (const profile of ${jsLiteral(saved.profiles)}) { const { id, ...values } = profile; st().updateProfile(id, values); } st().updateSettings({ appearance: ${jsLiteral(saved.appearance)} }); st().setWindowSidebar("w1", { sidebarWidth: ${jsLiteral(saved.width)}, sidebarIconsOnly: false }); return settle(700);`);
     }
     return out;
   });
@@ -329,7 +330,7 @@ try {
         const positions = [];
         for (const dx of [-1000, -1000, 1000, 1000]) {
           const steps = trackpad ? [{ phase: "began", dx: 0, dy: 0, dispatch: "app" }, { phase: "changed", dx, dy: 0, dispatch: "app" }, { phase: "ended", dx: 0, dy: 0, dispatch: "app" }] : [{ phase: "wheel", dx, dy: 0, dispatch: "app" }];
-          const result = await run(`return win().then((number) => globalThis.expo.modules.SolaraSwipe.devSimulate(${x}, ${y}, number, ${JSON.stringify(steps)}, true)).then(() => settle(250)).then(() => col()).then((column) => ({ id: st().windows.w1.profileId, dots: column.chrome.dots }));`);
+          const result = await run(`return win().then((number) => globalThis.expo.modules.SolaraSwipe.devSimulate(${jsLiteral(x)}, ${jsLiteral(y)}, number, ${jsLiteral(steps)}, true)).then(() => settle(250)).then(() => col()).then((column) => ({ id: st().windows.w1.profileId, dots: column.chrome.dots }));`);
           if (result.id !== "default") throw new Error(`overflow gesture paged to ${result.id}`);
           positions.push(result.dots[0].rect[0]);
         }
@@ -337,7 +338,7 @@ try {
         out.push({ trackpad, positions });
       }
     } finally {
-      await run(`st().switchProfile("w1", "default"); for (const id of st().profileOrder.slice()) if (!${JSON.stringify(saved.ids)}.includes(id)) st().deleteProfile(id); st().setWindowSidebar("w1", { sidebarWidth: ${saved.width}, sidebarIconsOnly: false }); return settle(1000);`);
+      await run(`st().switchProfile("w1", "default"); for (const id of st().profileOrder.slice()) if (!${jsLiteral(saved.ids)}.includes(id)) st().deleteProfile(id); st().setWindowSidebar("w1", { sidebarWidth: ${jsLiteral(saved.width)}, sidebarIconsOnly: false }); return settle(1000);`);
     }
     return out;
   });
@@ -349,8 +350,8 @@ try {
     const dropX = sidebarPointX(column);
     for (const [name, y] of [["header", column.frame[1] + 30], ["footer", column.frame[1] + column.frame[3] - 12]]) {
       out[name] = await run(`const FD = ac.shell.devFileDrag; const before = Object.keys(st().tabs).length;
-        return FD.drag("w1", "move", ${dropX}, ${y}, { urls: ["https://example.com/${name}"] }).then(() => settle(400))
-          .then(() => FD.drag("w1", "drop", ${dropX}, ${y})).then(() => settle(900)).then(() => ({ added: Object.keys(st().tabs).length - before }));`);
+        return FD.drag("w1", "move", ${jsLiteral(dropX)}, ${jsLiteral(y)}, { urls: [${jsLiteral(`https://example.com/${name}`)}] }).then(() => settle(400))
+          .then(() => FD.drag("w1", "drop", ${jsLiteral(dropX)}, ${jsLiteral(y)})).then(() => settle(900)).then(() => ({ added: Object.keys(st().tabs).length - before }));`);
     }
     await untilSnapshot("header and footer dropped tabs", async (_, state) => {
       out.total = await run(`return Object.keys(st().tabs).length;`);
@@ -384,7 +385,7 @@ try {
     const [px, py] = [sidebarPointX(column), Math.round(column.frame[1] + column.frame[3] / 2)];
     const out = await run(`const page = (n) => "data:text/html,<title>" + n + "</title>" + n;
       const f = st().windows.w1.frame;
-      const right = ${JSON.stringify(sidebarPosition)} !== "right";
+      const right = ${jsLiteral(sidebarPosition)} !== "right";
       const w2 = st().createWindow({ frame: [right ? f[0] + f[2] - 560 : f[0], f[1] + 80, 560, 420], url: page("g1") });
       const id = st().newTab(w2, { url: page("g2"), background: true });
       const numbered = () => C.chromeWindows().then((ws) => ws.filter((w) => w.hasRoot).map((w) => ({ n: w.window, r: w.frame.match(/[-\\d.]+/g).map(Number) })));
@@ -395,7 +396,7 @@ try {
         const row = probe.items.find((i) => i.kind === "row" && i.tabIds.length === 1 && i.tabIds[0] === id);
         if (!a || !b || !row) return { error: "setup", ws, w2, row: row ?? null };
         const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-        const tx = Math.round(a.r[0] + ${px} - b.r[0]), ty = Math.round(b.r[1] + b.r[3] - a.r[1] - a.r[3] + ${py});
+        const tx = Math.round(a.r[0] + ${jsLiteral(px)} - b.r[0]), ty = Math.round(b.r[1] + b.r[3] - a.r[1] - a.r[3] + ${jsLiteral(py)});
         const points = [[sx, sy], [sx + 10, sy + 6], [right ? -60 : b.r[2] + 60, sy], [tx, ty], [tx + 2, ty + 2], [tx, ty]];
         const steps = [["down", points[0]]];
         for (let i = 1; i < points.length; i++) for (let k = 1; k <= 12; k++) steps.push(["dragged", [points[i - 1][0] + (points[i][0] - points[i - 1][0]) * k / 12, points[i - 1][1] + (points[i][1] - points[i - 1][1]) * k / 12]]);
@@ -409,7 +410,7 @@ try {
           .then(() => settle(1600)).then(() => { clearInterval(iv); return col(); })
           .then((c) => ({ w2, id, glow, after: c?.chrome?.dropGlow ?? null, moved: st().windows.w1.tabIds.includes(id) }));
       });`);
-    await run(`if (st().windows[${JSON.stringify(out.w2 ?? "")}]) st().closeWindow(${JSON.stringify(out.w2 ?? "")}); return settle(900);`);
+    await run(`if (st().windows[${jsLiteral(out.w2 ?? "")}]) st().closeWindow(${jsLiteral(out.w2 ?? "")}); return settle(900);`);
     if (out.error || !out.moved || !out.glow.some((g) => g > 0.9) || !(out.after < 0.1)) throw new Error(JSON.stringify({ ...out, glow: [...new Set(out.glow)] }));
     return { peak: Math.max(...out.glow.filter((g) => g !== null)), after: out.after, samples: out.glow.length };
   });
@@ -467,8 +468,8 @@ try {
     const [x, y] = centre(c, c.chrome.resize);
     await run(`const w1 = () => globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory", false).then((inventory) => inventory.windows.find((w) => w.id === "w1").number);
       const drag = (a) => w1().then((n) => C.devWindow(n, a));
-      return drag("mouse:down:${x},${y},1").then(() => drag("mouse:dragged:${x + sidebarDirection * 20},${y}")).then(() => drag("mouse:dragged:${x + sidebarDirection * 40},${y}"))
-        .then(() => settle(200)).then(() => drag("mouse:up:${x + sidebarDirection * 40},${y},1")).then(() => settle(800));`);
+      return drag(${jsLiteral(`mouse:down:${x},${y},1`)}).then(() => drag(${jsLiteral(`mouse:dragged:${x + sidebarDirection * 20},${y}`)})).then(() => drag(${jsLiteral(`mouse:dragged:${x + sidebarDirection * 40},${y}`)}))
+        .then(() => settle(200)).then(() => drag(${jsLiteral(`mouse:up:${x + sidebarDirection * 40},${y},1`)})).then(() => settle(800));`);
     const dragged = await widths();
     if (!(dragged[0] > before[0] + 30)) throw new Error(`the drag in w1 didn't widen it: ${JSON.stringify({ before, dragged })}`);
     const resized = await matchesColumns("w1 wider after its drag, w2 as it was", [dragged[0], 238]);

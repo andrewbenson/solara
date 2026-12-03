@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -17,7 +19,7 @@ const results = [];
 let app;
 const server = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html" });
-  response.end(`<!doctype html><title>first</title><p>${request.url}</p>`);
+  response.end(`<!doctype html><title>first</title><p>${escapeHtml(request.url)}</p>`);
 });
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const pageUrl = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
@@ -50,18 +52,18 @@ const watchPagesAround = (action, ms) => run(`
   });
 `, ms + 4000);
 const key = (key, keyCode, after = 0, modifiers = ["command"]) => ({ key, keyCode, modifiers, after });
-const postKeys = (windowId, presses) => run(`return expo.modules.SolaraApp.devPostKeys(${JSON.stringify(windowId)}, ${JSON.stringify(presses)});`);
+const postKeys = (windowId, presses) => run(`return expo.modules.SolaraApp.devPostKeys(${jsLiteral(windowId)}, ${jsLiteral(presses)});`);
 const placeholders = (state, windowId = "w1") => state.windows[windowId]?.tabIds.filter((id) => state.tabs[id]?.newTabPlaceholder === true) ?? [];
 async function closePlaceholders(windowId = "w1") {
   for (const id of placeholders(await nativeState(), windowId)) {
-    await run(`ac.store.getState().activate(${JSON.stringify(id)}); return true;`);
-    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, "closeTab", null);`);
+    await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
+    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, "closeTab", null);`);
     await until(`${id} closed`, async () => !(await nativeState()).tabs[id]);
   }
 }
 const firstResponder = async (windowId = "w1") => (await app.snapshot({ windowId }, { timeout: 2000 })).windows.find((window) => window.id === windowId)?.firstResponder ?? "";
 const heroState = (tabId, windowId = "w1") => run(`
-  const fiber = acPerf.findFibers("NativeNewTabHero", 50).find(fiber => fiber.memoizedProps?.windowId === ${JSON.stringify(windowId)} && fiber.memoizedProps?.tabId === ${JSON.stringify(tabId)});
+  const fiber = acPerf.findFibers("NativeNewTabHero", 50).find(fiber => fiber.memoizedProps?.windowId === ${jsLiteral(windowId)} && fiber.memoizedProps?.tabId === ${jsLiteral(tabId)});
   for (let hook = fiber?.memoizedState; hook; hook = hook.next) {
     const ref = hook.memoizedState?.current;
     if (ref && typeof ref.driverState === "function") return ref.driverState().then(JSON.parse);
@@ -122,7 +124,7 @@ try {
     const before = await nativeState();
     const pagesBefore = await pageIds();
     const engineBefore = await engineKeys();
-    const watched = await watchPagesAround(`expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([key("t", 17), key("w", 13, 5)])})`, 1500);
+    const watched = await watchPagesAround(`expo.modules.SolaraApp.devPostKeys("w1", ${jsLiteral([key("t", 17), key("w", 13, 5)])})`, 1500);
     const seen = watched.seen;
     const posted = watched.firstSeen;
     const after = await until("placeholder closed", async () => {
@@ -145,7 +147,7 @@ try {
     const timeline = await run(`
       const pool = expo.modules.SolaraTabPool;
       const store = expo.modules.SolaraStoreAdapter;
-      const known = new Set(${JSON.stringify(before.windows.w1.tabIds)});
+      const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
       const started = Date.now();
       return new Promise((done) => {
         let tabId = null;
@@ -161,7 +163,7 @@ try {
           if ((pageAt !== null && settledAt !== null) || now > 4000) done({ tabId, madeAt, settledAt, pageAt });
           else setTimeout(tick, 10);
         });
-        tick().then(() => expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([key("t", 17), key("h", 4, 20, []), key("i", 34, 10, [])])}));
+        tick().then(() => expo.modules.SolaraApp.devPostKeys("w1", ${jsLiteral([key("t", 17), key("h", 4, 20, []), key("i", 34, 10, [])])}));
       });
     `, 8000);
     Object.assign(partial, timeline);
@@ -194,7 +196,7 @@ try {
   };
   const canGoBack = async (tabId) => {
     await sleep(300);
-    return (await run(`return !!ac.store.getState().live[${JSON.stringify(tabId)}]?.canGoBack;`)) === true;
+    return (await run(`return !!ac.store.getState().live[${jsLiteral(tabId)}]?.canGoBack;`)) === true;
   };
   const openWithCommandT = async () => {
     await closePlaceholders();
@@ -210,11 +212,11 @@ try {
     await sleep(1500);
     partial.pageBefore = (await pageIds()).includes(tabId);
     const url = pageUrl("first?from-new-tab");
-    await run(`ac.store.getState().navigate(${JSON.stringify(tabId)}, ${JSON.stringify(url)}); return true;`);
+    await run(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(url)}); return true;`);
     const entries = await firstPageHistory(tabId, url);
     const back = await canGoBack(tabId);
     Object.assign(partial, { tabId, entries, back });
-    await run(`ac.store.getState().closeTab(${JSON.stringify(tabId)}); return true;`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
     assert.deepEqual(entries, [url], `only the first page is in the history (${JSON.stringify(entries)})`);
     assert.equal(back, false, "Back is off");
     return partial;
@@ -224,13 +226,13 @@ try {
     const tabId = await openWithCommandT();
     const url = pageUrl("typed?from-new-tab");
     await until("the New Tab field has focus", async () => /NSTextView|FieldEditor/.test(await firstResponder()) ? true : null, 4000);
-    await run(`return ac.shell.devTypeKeys("w1", ${JSON.stringify(url)}, 5);`);
+    await run(`return ac.shell.devTypeKeys("w1", ${jsLiteral(url)}, 5);`);
     await sleep(200);
     await run('return ac.shell.devKeyEquivalent("w1", { key: "\\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 });');
     const entries = await firstPageHistory(tabId, url);
     const back = await canGoBack(tabId);
     Object.assign(partial, { tabId, entries, back });
-    await run(`ac.store.getState().closeTab(${JSON.stringify(tabId)}); return true;`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
     assert.deepEqual(entries, [url], `only the typed page is in the history (${JSON.stringify(entries)})`);
     assert.equal(back, false, "Back is off");
     return partial;
@@ -247,7 +249,7 @@ try {
         const timeline = run(`
           const pool = expo.modules.SolaraTabPool;
           const store = expo.modules.SolaraStoreAdapter;
-          const known = new Set(${JSON.stringify(before.windows.w1.tabIds)});
+          const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
           const started = Date.now();
           return new Promise((done) => {
             let tabId = null;
@@ -259,7 +261,7 @@ try {
               if (tabId && !data.tabs[tabId] && goneAt === null) goneAt = Date.now() - started;
               const pageAt = tabId && ids.includes(tabId) ? Date.now() - started : null;
               if (tabId && madeAt === null && data.tabs[tabId]) madeAt = Date.now() - started;
-              if (pageAt !== null || Date.now() - started > 4000) done({ tabId, madeAt, pageAt, goneAt, extra: ids.filter((id) => !${JSON.stringify(pagesBefore)}.includes(id)) });
+              if (pageAt !== null || Date.now() - started > 4000) done({ tabId, madeAt, pageAt, goneAt, extra: ids.filter((id) => !${jsLiteral(pagesBefore)}.includes(id)) });
               else setTimeout(tick, 10);
             });
             tick().then(() => expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "newTab", "create"))
@@ -292,7 +294,7 @@ try {
     await closePlaceholders();
     await run('ac.store.getState().activate("a"); ac.store.getState().updateSettings({ newTabOpens: "commandBar" }); return true;');
     await until("a active", async () => active(await nativeState()) === "a");
-    const plus = () => run(`expo.modules.SolaraSettings.emit("onSettingsCall", { id: 2147483001, name: "sidebar.action", args: ${JSON.stringify(JSON.stringify(["w1", "newTab", "", {}]))} }); return true;`);
+    const plus = () => run(`expo.modules.SolaraSettings.emit("onSettingsCall", { id: 2147483001, name: "sidebar.action", args: ${jsLiteral(JSON.stringify(["w1", "newTab", "", {}]))} }); return true;`);
     const panelOpen = async () => (await nativeState()).windowUi?.w1?.panel?.newTab != null && (await nativeState()).windowUi?.w1?.panel?.open === true;
     const before = await nativeState();
     try {
@@ -315,7 +317,7 @@ try {
       await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
       await closePlaceholders();
       const left = (await nativeState()).windows.w1.tabIds.filter((id) => !before.windows.w1.tabIds.includes(id));
-      for (const id of left) await run(`ac.store.getState().closeTab(${JSON.stringify(id)}); return true;`);
+      for (const id of left) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
       await run('ac.store.getState().activate("a"); return true;');
     }
   });
@@ -411,7 +413,7 @@ try {
       await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
       await closePlaceholders();
       const left = (await nativeState()).windows.w1.tabIds.filter((id) => !before.windows.w1.tabIds.includes(id));
-      for (const id of left) await run(`ac.store.getState().closeTab(${JSON.stringify(id)}); return true;`);
+      for (const id of left) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
       await run('ac.store.getState().activate("a"); return true;');
     }
   });
@@ -439,7 +441,7 @@ try {
     const settled = samples.slice(3);
     assert.ok(settled.every((sample) => sample.bar === true && /NSTextView|FieldEditor/.test(sample.responder ?? "")), `the Command Bar keeps focus: ${JSON.stringify(samples)}`);
     await run('ac.store.getState().closePanel("w1"); return true;');
-    await run(`ac.store.getState().closeTab(${JSON.stringify(tabId)}); return true;`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
     await until("link tab closed", async () => !(await nativeState()).tabs[tabId]);
     return partial;
   });
@@ -449,7 +451,7 @@ try {
     const raced = await run(`
       const store = expo.modules.SolaraStoreAdapter;
       const pool = expo.modules.SolaraTabPool;
-      const known = new Set(${JSON.stringify(before.windows.w1.tabIds)});
+      const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
       const findPlaceholder = () => new Promise((done) => {
         const deadline = Date.now() + 3000;
         const look = () => {
@@ -600,7 +602,7 @@ try {
     const before = await nativeState();
     await postKeys("w1", [key("t", 17)]);
     const tabId = await until("placeholder", async () => placeholders(await nativeState())[0]);
-    for (const id of before.windows.w1.tabIds) await run(`ac.store.getState().closeTab(${JSON.stringify(id)}); return true;`);
+    for (const id of before.windows.w1.tabIds) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
     const only = await until("only the placeholder left", async () => {
       const state = await nativeState();
       return JSON.stringify(state.windows.w1?.tabIds) === JSON.stringify([tabId]) && state.tabs[tabId]?.newTabPlaceholder === true ? state : null;

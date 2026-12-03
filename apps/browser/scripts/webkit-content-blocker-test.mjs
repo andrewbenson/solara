@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -51,7 +53,13 @@ const server = createServer((req, res) => {
   }
   const query = new URL(req.url, 'http://127.0.0.1').searchParams;
   if (req.url.startsWith('/redirect')) {
-    res.writeHead(302, { location: query.get('to') });
+    if (req.url === '/redirect-to-trusted' && req.headers.host === new URL(origin).host) {
+      res.writeHead(302, { location: otherURL('redirect-to-trusted') });
+    } else if (req.url === '/redirect-to-untrusted' && req.headers.host === new URL(otherOrigin).host) {
+      res.writeHead(302, { location: makeURL('redirect-to-untrusted') });
+    } else {
+      res.writeHead(404);
+    }
     return res.end();
   }
   if (req.url.startsWith('/download')) {
@@ -59,12 +67,19 @@ const server = createServer((req, res) => {
     return res.end('fixture');
   }
   if (req.url.startsWith('/frame')) {
+    const inner = req.headers.host === new URL(origin).host
+      ? otherURL('frame-trusted-inner')
+      : makeURL('frame-untrusted-inner');
+    if (query.get('inner') !== inner) {
+      res.writeHead(400);
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'text/html' });
-    return res.end(`<!doctype html><title>Frame ${query.get('tag')}</title><iframe src="${query.get('inner')}"></iframe>`);
+    return res.end(`<!doctype html><title>Frame ${escapeHtml(query.get('tag') ?? '')}</title><iframe src="${escapeHtml(inner)}"></iframe>`);
   }
   const tag = query.get('tag') ?? 'first';
   res.writeHead(200, { 'content-type': 'text/html' });
-  res.end(`<!doctype html><title>Fixture ${tag}</title><body><div id="AC_ad" style="width:100px;height:40px">Cosmetic fixture</div><div id="allowed">Allowed content</div><script src="/allowed.js?tag=${tag}"></script><script src="/xpopup/xpopup.js?tag=${tag}"></script></body>`);
+  res.end(`<!doctype html><title>Fixture ${escapeHtml(tag)}</title><body><div id="AC_ad" style="width:100px;height:40px">Cosmetic fixture</div><div id="allowed">Allowed content</div><script src="/allowed.js?tag=${escapeHtml(encodeURIComponent(tag))}"></script><script src="/xpopup/xpopup.js?tag=${escapeHtml(encodeURIComponent(tag))}"></script></body>`);
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -109,14 +124,14 @@ const loaded = (tag, url = makeURL(tag)) => poll(`page ${tag}`, async () => {
   const state = await pageState();
   return state?.url === url && state.app === 'yes' ? state : null;
 }, 30000);
-const page = (method, ...args) => run(`return ac.webviews.get("fixture").${method}(${args.map((arg) => JSON.stringify(arg)).join(',')}).then(()=>true)`);
+const page = (method, ...args) => run(`return ac.webviews.get("fixture")[${jsLiteral(method)}](...${jsLiteral(args)}).then(()=>true)`);
 const lazyAd = async (tag) => {
-  await run(`return ac.webviews.get("fixture").evaluate(${JSON.stringify(`(() => { const s = document.createElement('script'); s.src = '/xpopup/xpopup.js?tag=${tag}'; document.head.appendChild(s); return true; })()`)})`);
+  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`(() => { const s = document.createElement('script'); s.src = ${jsLiteral(`/xpopup/xpopup.js?tag=${tag}`)}; document.head.appendChild(s); return true; })()`)})`);
   await settle();
   return requested(tag);
 };
 const trust = async (host, on) => {
-  await changed(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed(${JSON.stringify(host)}, ${on}).then(()=>true)`);
+  await changed(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed(${jsLiteral(host)}, ${jsLiteral(on)}).then(()=>true)`);
 };
 const expectRequest = (name, tag, wanted, extra = {}) => {
   const got = requested(tag);
@@ -124,7 +139,7 @@ const expectRequest = (name, tag, wanted, extra = {}) => {
   record(name, { adRequested: got, ...extra });
 };
 const navigate = async (tag) => {
-  await run(`return ac.webviews.get("fixture").loadUrl(${JSON.stringify(makeURL(tag))}).then(()=>true)`);
+  await run(`return ac.webviews.get("fixture").loadUrl(${jsLiteral(makeURL(tag))}).then(()=>true)`);
   return loaded(tag);
 };
 const expectBlocked = async (tag, navigatePage = true) => {
@@ -143,7 +158,7 @@ const expectAllowed = async (tag) => {
 };
 const mutate = async (method, args) => {
   const started = Date.now();
-  const applied = await changed(`return globalThis.expo.modules.SolaraCEF.${method}(${args.map(JSON.stringify).join(',')}).then(()=>true)`);
+  const applied = await changed(`return globalThis.expo.modules.SolaraCEF[${jsLiteral(method)}](...${jsLiteral(args)}).then(()=>true)`);
   record(`apply-${method}-${args.join('-')}`, { applyMs: Date.now() - started, preparationMs: applied.preparationMs, compiled: applied.ruleListCount ? applied.compilations.slice(-applied.ruleListCount).filter((row) => !row.cached).length : 0 });
 };
 const settingsList = async (on) => {
@@ -154,7 +169,7 @@ const settingsList = async (on) => {
     return state.pane === 'privacy' ? state : null;
   }, 10000);
   const before = (await status()).generation;
-  const started = JSON.parse(await run(`return globalThis.expo.modules.SolaraSettings.devSettings("filterList", ${JSON.stringify(command)})`));
+  const started = JSON.parse(await run(`return globalThis.expo.modules.SolaraSettings.devSettings("filterList", ${jsLiteral(command)})`));
   assert.ok(started.pending, JSON.stringify(started));
   const changed = await poll('native Settings filter-list action', async () => {
     const result = JSON.parse(await run('return globalThis.expo.modules.SolaraSettings.devSettings("filterListResult", null)'));
@@ -226,7 +241,7 @@ try {
   record('cached-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - cachedLaunch.started, harnessReadyMs: cachedLaunch.harnessReadyMs, processFamilyRSS: rss(), before, blocker: cached });
   for (const [on, tag] of [[true, 'trusted'], [false, 'untrusted']]) {
     const started = Date.now();
-    await run(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("127.0.0.1", ${on}).then(()=>true)`);
+    await run(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("127.0.0.1", ${jsLiteral(on)}).then(()=>true)`);
     await (on ? expectAllowed : expectBlocked)(tag);
     record(`reload-right-after-${tag}`, { msUntilLoaded: Date.now() - started, ruleListCount: (await status()).ruleListCount });
   }
@@ -248,7 +263,7 @@ try {
   await trust('localhost', true);
   await navigate('popup-opener');
   const tabsBefore = await run('return Object.keys(ac.store.getState().tabs)');
-  await run(`return ac.webviews.get("fixture").evaluate(${JSON.stringify(`window.open(${JSON.stringify(otherURL('popup-trusted'))}) ? true : false`)})`);
+  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`window.open(${jsLiteral(otherURL('popup-trusted'))}) ? true : false`)})`);
   await poll('trusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-trusted') || null, 30000);
   await settle();
   expectRequest('popup-trusted-from-untrusted-opener', 'popup-trusted', true);
@@ -258,7 +273,7 @@ try {
   await page('loadUrl', otherURL('trusted-opener'));
   await loaded('trusted-opener', otherURL('trusted-opener'));
   expectRequest('trusted-opener', 'trusted-opener', true);
-  await run(`return ac.webviews.get("fixture").evaluate(${JSON.stringify(`window.open(${JSON.stringify(makeURL('popup-untrusted'))}) ? true : false`)})`);
+  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`window.open(${jsLiteral(makeURL('popup-untrusted'))}) ? true : false`)})`);
   await poll('untrusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-untrusted') || null, 30000);
   await settle();
   expectRequest('popup-untrusted-from-trusted-opener', 'popup-untrusted', false);
@@ -275,11 +290,11 @@ try {
   await settle();
   expectRequest('untrusted-iframe-in-trusted-top', 'frame-untrusted-inner', true);
 
-  await page('loadUrl', `${origin}/redirect?to=${encodeURIComponent(otherURL('redirect-to-trusted'))}`);
+  await page('loadUrl', `${origin}/redirect-to-trusted`);
   await loaded('redirect-to-trusted', otherURL('redirect-to-trusted'));
   await settle();
   expectRequest('redirect-untrusted-to-trusted', 'redirect-to-trusted', true);
-  await page('loadUrl', `${otherOrigin}/redirect?to=${encodeURIComponent(makeURL('redirect-to-untrusted'))}`);
+  await page('loadUrl', `${otherOrigin}/redirect-to-untrusted`);
   await loaded('redirect-to-untrusted');
   await settle();
   expectRequest('redirect-trusted-to-untrusted', 'redirect-to-untrusted', false);
@@ -301,7 +316,7 @@ try {
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download replaced the page');
   assert.equal(await lazyAd('download-lazy'), false, 'a download from a trusted host unblocked the untrusted page');
   record('download-navigation', {});
-  await run(`return ac.webviews.get("fixture").evaluate(${JSON.stringify(`(() => { const a = document.createElement('a'); a.href = ${JSON.stringify(`${otherOrigin}/download?tag=dl-attr`)}; a.download = 'fixture.bin'; document.body.appendChild(a); a.click(); return true; })()`)})`);
+  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`(() => { const a = document.createElement('a'); a.href = ${jsLiteral(`${otherOrigin}/download?tag=dl-attr`)}; a.download = 'fixture.bin'; document.body.appendChild(a); a.click(); return true; })()`)})`);
   await poll('download-attribute request', async () => requests.some((r) => r.url === '/download?tag=dl-attr') || null, 30000);
   await settle();
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download link replaced the page');

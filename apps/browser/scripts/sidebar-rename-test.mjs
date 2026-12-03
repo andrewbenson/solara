@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -64,13 +65,13 @@ const assertNativeRename = async (id, title, count) => {
   assert.equal(snapshot.tabs.find((tab) => tab.id === id)?.customTitle, title);
   assert.equal(snapshot.windows.find((window) => window.id === "w1")?.tabIds.length, count);
 };
-const devWindow = (action) => run(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow((ws.find((w) => w.hasRoot && w.frame.includes("{1200, ")) ?? ws.find((w) => w.hasRoot)).window, ${JSON.stringify(action)}));`);
-const nativeGroup = (id) => run(`const m = globalThis.expo.modules.SolaraStoreAdapter; if (!m || typeof m.snapshot !== "function" || !(m.status().active && m.status().frozen === false)) return null; const g = JSON.parse(m.snapshot()).data.groups?.[${JSON.stringify(id)}]; return g ? { name: g.name, collapsed: !!g.collapsed } : null;`, 1000);
+const devWindow = (action) => run(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow((ws.find((w) => w.hasRoot && w.frame.includes("{1200, ")) ?? ws.find((w) => w.hasRoot)).window, ${jsLiteral(action)}));`);
+const nativeGroup = (id) => run(`const m = globalThis.expo.modules.SolaraStoreAdapter; if (!m || typeof m.snapshot !== "function" || !(m.status().active && m.status().frozen === false)) return null; const g = JSON.parse(m.snapshot()).data.groups?.[${jsLiteral(id)}]; return g ? { name: g.name, collapsed: !!g.collapsed } : null;`, 1000);
 const doubleClick = async (id) => {
-  const row = await run(`return ac.sidebarRows.measureRow("w1", ${JSON.stringify(id)})`);
+  const row = await run(`return ac.sidebarRows.measureRow("w1", ${jsLiteral(id)})`);
   assert.ok(row, `row ${id} measured`);
   const x = Math.round(row.x + Math.min(row.width / 2, 70)), y = Math.round(row.y + row.height / 2);
-  await run(`return ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} })`);
+  await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
   for (const n of [1, 2]) {
     await devWindow(`mouse:down:${x},${y},${n}`);
     await sleep(40);
@@ -95,7 +96,7 @@ try {
     await startRename("t1");
     await run(`return ac.shell.devTypeKeys("w1", "Renamed", 10)`);
     await sleep(200);
-    const click = await run(`return ac.shell.devClick("w1", { x: ${blank.x}, y: ${blank.y} })`);
+    const click = await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(blank.x)}, y: ${jsLiteral(blank.y)} })`);
     rep.say(`clicked ${JSON.stringify(click)}`);
     await until("the field to close", async () => (await renaming()) === null);
     assert.equal(await run(`return ac.store.getState().tabs.t1.customTitle`), "Renamed");
@@ -109,8 +110,8 @@ try {
     await startRename("t2");
     await run(`return ac.shell.devTypeKeys("w1", "Second", 10)`);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${blank.x}, y: ${blank.y} })`);
-    await run(`return ac.shell.devClick("w1", { x: ${blank.x}, y: ${blank.y} })`);
+    await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(blank.x)}, y: ${jsLiteral(blank.y)} })`);
+    await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(blank.x)}, y: ${jsLiteral(blank.y)} })`);
     await until("the field to close", async () => (await renaming()) === null);
     assert.equal(await run(`return ac.store.getState().tabs.t2.customTitle`), "Second");
     await sleep(500);
@@ -124,7 +125,7 @@ try {
     await startRename("t1");
     await run(`return ac.shell.devTypeKeys("w1", "Away", 10)`);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${Math.round(row.x + row.width / 2)}, y: ${Math.round(row.y + row.height / 2)} })`);
+    await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(Math.round(row.x + row.width / 2))}, y: ${jsLiteral(Math.round(row.y + row.height / 2))} })`);
     await until("the field to close", async () => (await renaming()) === null);
     assert.equal(await run(`return ac.store.getState().tabs.t1.customTitle`), "Away");
     await until("t2 to be the active tab", async () => await run(`return Object.values(ac.store.getState().windows.w1.activeTabIds).includes("t2")`));
@@ -169,18 +170,18 @@ try {
   try {
     await sleep(2500);
     const owned = await run(`return !!globalThis.expo.modules.SolaraHosted?.beginRename`);
-    const windowNumber = (width) => run(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot && w.frame.includes("{${width}, "))?.window ?? null)`);
+    const windowNumber = (width) => run(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot && w.frame.includes(${jsLiteral(`{${width}, `)}))?.window ?? null)`);
     const numbers = { w1: await windowNumber(1200), w2: await windowNumber(1000) };
     rep.log(`window numbers ${JSON.stringify(numbers)}`);
     const doubleClickIn = async (windowId, id) => {
-      const row = await run(`return ac.sidebarRows.measureRow(${JSON.stringify(windowId)}, ${JSON.stringify(id)})`);
+      const row = await run(`return ac.sidebarRows.measureRow(${jsLiteral(windowId)}, ${jsLiteral(id)})`);
       assert.ok(row, `row ${id} in ${windowId}`);
       const x = Math.round(row.x + Math.min(row.width / 2, 70)), y = Math.round(row.y + row.height / 2);
-      await run(`return ac.shell.devSetPointer(${JSON.stringify(windowId)}, { x: ${x}, y: ${y} })`);
+      await run(`return ac.shell.devSetPointer(${jsLiteral(windowId)}, { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
       for (const n of [1, 2]) {
-        await run(`return globalThis.expo.modules.SolaraCEF.devWindow(${numbers[windowId]}, "mouse:down:${x},${y},${n}")`);
+        await run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(numbers[windowId])}, ${jsLiteral(`mouse:down:${x},${y},${n}`)})`);
         await sleep(40);
-        await run(`return globalThis.expo.modules.SolaraCEF.devWindow(${numbers[windowId]}, "mouse:up:${x},${y},${n}")`);
+        await run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(numbers[windowId])}, ${jsLiteral(`mouse:up:${x},${y},${n}`)})`);
         await sleep(60);
       }
     };
@@ -241,7 +242,7 @@ if (sheets) {
   try {
     await sleep(2500);
     assert.equal(await devWindow("alertSheets:1"), "1", "real sheets in this test instance");
-    const begin = (kind, id) => run(`return globalThis.expo.modules.SolaraHosted.beginRename("w1", ${JSON.stringify(kind)}, ${JSON.stringify(id)})`);
+    const begin = (kind, id) => run(`return globalThis.expo.modules.SolaraHosted.beginRename("w1", ${jsLiteral(kind)}, ${jsLiteral(id)})`);
     const sheet = async () => JSON.parse(await devWindow("winfo"));
     const untilSheet = async (what, want) => {
       const end = Date.now() + 6000;
@@ -252,7 +253,7 @@ if (sheets) {
         await sleep(100);
       }
     };
-    const sheetKey = (info, chars, code) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${info.sheetWindow}, "keys:0:${chars}:${code}")`);
+    const sheetKey = (info, chars, code) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`keys:0:${chars}:${code}`)})`);
     const groups = () => run(`const g = ac.store.getState().groups; return { outer: g.outer?.collapsed ?? null, inner: g.inner?.collapsed ?? null, innerName: g.inner?.name ?? null }`);
 
     await rep.check("renaming a tab inside collapsed nested groups expands them and opens its field", async () => {

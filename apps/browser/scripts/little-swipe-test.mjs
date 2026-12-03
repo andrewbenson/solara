@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -36,18 +37,18 @@ try {
     session: session({ windows: [{ id: "w1" }], tabs: [{ id: "a", url: url("main") }], settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }),
     ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acSwipe;",
   });
-  const windowId = await run(`return ac.store.getState().createWindow({ small: true, url: ${JSON.stringify(url("one"))} });`);
-  const tabId = await until(`return ac.store.getState().windows[${JSON.stringify(windowId)}]?.tabIds[0];`);
-  const readTitle = `ac.store.getState().tabs[${JSON.stringify(tabId)}]?.title`;
+  const windowId = await run(`return ac.store.getState().createWindow({ small: true, url: ${jsLiteral(url("one"))} });`);
+  const tabId = await until(`return ac.store.getState().windows[${jsLiteral(windowId)}]?.tabIds[0];`);
+  const readTitle = `ac.store.getState().tabs[${jsLiteral(tabId)}]?.title`;
   await until(`return ${readTitle} === "ONE";`);
   for (const name of ["two", "three"]) {
-    await run(`ac.store.getState().navigate(${JSON.stringify(tabId)}, ${JSON.stringify(url(name))}, { userInitiated: true }); return true;`);
-    await until(`return ${readTitle} === ${JSON.stringify(name.toUpperCase())};`);
+    await run(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(url(name))}, { userInitiated: true }); return true;`);
+    await until(`return ${readTitle} === ${jsLiteral(name.toUpperCase())};`);
   }
   await sleep(600);
   const helpers = `
-    const tabId = ${JSON.stringify(tabId)};
-    const windowId = ${JSON.stringify(windowId)};
+    const tabId = ${jsLiteral(tabId)};
+    const windowId = ${jsLiteral(windowId)};
     const hostOf = (fiber) => { let f = fiber; while (f && !(f.stateNode && f.stateNode.measureInWindow)) f = f.child; return f?.stateNode; };
     const measure = (fiber) => new Promise((resolve) => { const node = hostOf(fiber); return node ? node.measureInWindow((...rect) => resolve(rect)) : resolve(null); });
     const overlay = () => acPerf.findFibers("SwipeOverlay", 500).find((f) => f.memoizedProps.tabId === tabId);
@@ -70,8 +71,8 @@ try {
       const state = await run(`${helpers}
         return new Promise((resolve, reject) => {
           let sampled;
-          setTimeout(() => sample().then((value) => ac.shell.devSnapshotWindow(windowId, ${JSON.stringify(capture)}).then((written) => { sampled = { ...value, snapshot: written }; })).catch(reject), ${at});
-          globalThis.acSwipe.pane(tabId).devSimulate(${JSON.stringify(steps)}, { ignorePreference: true }).then(() => setTimeout(() => resolve(sampled), 150), reject);
+          setTimeout(() => sample().then((value) => ac.shell.devSnapshotWindow(windowId, ${jsLiteral(capture)}).then((written) => { sampled = { ...value, snapshot: written }; })).catch(reject), ${jsLiteral(at)});
+          globalThis.acSwipe.pane(tabId).devSimulate(${jsLiteral(steps)}, { ignorePreference: true }).then(() => setTimeout(() => resolve(sampled), 150), reject);
         });`);
       assert.ok(state && state.snapshot, `snapshot failed: ${JSON.stringify(state)}`);
       const frame = state.native?.frame ?? state.rn;
@@ -92,14 +93,14 @@ try {
   }
   if (wantsNative) await rep.check("little-new-tab-destination", async () => {
     const markWindow = await run(`return ac.store.getState().createWindow({ small: true });`);
-    const markTab = await until(`return ac.store.getState().windows[${JSON.stringify(markWindow)}]?.tabIds[0];`);
-    await run(`ac.store.getState().closePanel(${JSON.stringify(markWindow)}); return true;`);
+    const markTab = await until(`return ac.store.getState().windows[${jsLiteral(markWindow)}]?.tabIds[0];`);
+    await run(`ac.store.getState().closePanel(${jsLiteral(markWindow)}); return true;`);
     await sleep(300);
     for (const name of ["one", "two"]) {
-      await run(`ac.store.getState().navigate(${JSON.stringify(markTab)}, ${JSON.stringify(url(name))}, { userInitiated: true }); return true;`);
-      await until(`return ac.store.getState().tabs[${JSON.stringify(markTab)}]?.title === ${JSON.stringify(name.toUpperCase())};`);
+      await run(`ac.store.getState().navigate(${jsLiteral(markTab)}, ${jsLiteral(url(name))}, { userInitiated: true }); return true;`);
+      await until(`return ac.store.getState().tabs[${jsLiteral(markTab)}]?.title === ${jsLiteral(name.toUpperCase())};`);
     }
-    const entries = await run(`return globalThis.acSwipe.history.items(${JSON.stringify(markTab)}, -1);`);
+    const entries = await run(`return globalThis.acSwipe.history.items(${jsLiteral(markTab)}, -1);`);
     assert.deepEqual(entries.map((entry) => entry.title), ["ONE", "New Tab"]);
     const steps = [{ phase: "began", dx: 0, dy: 0, atMs: 0 }, ...pushes,
       { phase: "changed", dx: 0, dy: 75, atMs: 850 }, { phase: "ended", dx: 0, dy: 0, atMs: 1300 }].map((step) => ({ ...step, timestampMs: step.atMs }));
@@ -108,16 +109,16 @@ try {
     const state = await run(`${markHelpers}
       return new Promise((resolve, reject) => {
         let sampled;
-        setTimeout(() => sample().then((value) => ac.shell.devSnapshotWindow(windowId, ${JSON.stringify(capture)}).then((written) => { sampled = { ...value, snapshot: written }; })).catch(reject), 1050);
-        globalThis.acSwipe.pane(tabId).devSimulate(${JSON.stringify(steps)}, { ignorePreference: true }).then(() => setTimeout(() => resolve(sampled), 150), reject);
+        setTimeout(() => sample().then((value) => ac.shell.devSnapshotWindow(windowId, ${jsLiteral(capture)}).then((written) => { sampled = { ...value, snapshot: written }; })).catch(reject), 1050);
+        globalThis.acSwipe.pane(tabId).devSimulate(${jsLiteral(steps)}, { ignorePreference: true }).then(() => setTimeout(() => resolve(sampled), 150), reject);
       });`);
     assert.ok(state?.snapshot && state.native?.newTabMark, `new-tab mark absent: ${JSON.stringify(state)}`);
     assert.deepEqual(state.native.items, ["ONE", "New Tab"]);
     assert.equal(state.native.selected, 1);
     assert.equal(state.lists, 0);
-    const outcome = await run(`return { tab: ac.store.getState().tabs[${JSON.stringify(markTab)}], page: ac.pageState.getState().pages[${JSON.stringify(markTab)}] };`);
+    const outcome = await run(`return { tab: ac.store.getState().tabs[${jsLiteral(markTab)}], page: ac.pageState.getState().pages[${jsLiteral(markTab)}] };`);
     writeFileSync(join(scratch, "new-tab-list.json"), JSON.stringify({ ...state, outcome }, null, 2));
-    const blank = await until(`const tab = ac.store.getState().tabs[${JSON.stringify(markTab)}]; return tab?.url === "" ? { tab, page: ac.pageState.getState().pages[${JSON.stringify(markTab)}] } : null;`);
+    const blank = await until(`const tab = ac.store.getState().tabs[${jsLiteral(markTab)}]; return tab?.url === "" ? { tab, page: ac.pageState.getState().pages[${jsLiteral(markTab)}] } : null;`);
     assert.equal(blank.tab.url, "", `New Tab destination did not display a blank tab: ${JSON.stringify(blank)}`);
     return { ...state, outcome: blank };
   });

@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { escapeRegex } from './ubol-regex.mjs';
@@ -419,7 +420,7 @@ function safeArguments(args) {
 }
 
 function removeAttributeSource(argumentsList, hosts, exceptions) {
-  const data = JSON.stringify({ argumentsList, hosts, exceptions });
+  const data = jsLiteral({ argumentsList, hosts, exceptions });
   return `(()=>{"use strict";if(globalThis.top!==globalThis||!/^https?:$/.test(location.protocol))return;const data=${data};const hostname=location.hostname.toLowerCase();const matches=domain=>hostname===domain||hostname.endsWith("."+domain);const excluded=new Set(data.exceptions.filter(entry=>matches(entry[0])).flatMap(entry=>entry[1]));const selected=new Set(data.hosts.filter(entry=>matches(entry[0])).flatMap(entry=>entry[1]));const registryKey=Symbol.for("solara.ubol.cleanup");if(globalThis[registryKey]!==undefined&&!Array.isArray(globalThis[registryKey]))return;const registry=globalThis[registryKey]||(globalThis[registryKey]=[]);const pending=new Set();const observers=new Set();let active=true;const stop=()=>{if(!active)return;active=false;for(const callback of pending)document.removeEventListener("DOMContentLoaded",callback);pending.clear();for(const observer of observers)observer.disconnect();observers.clear();};registry.push({version:globalThis[Symbol.for("solara.ubol.version")],stop});for(const index of selected){if(excluded.has(index))continue;const entry=data.argumentsList[index];if(!entry)continue;const run=()=>{if(!active)return;try{for(const element of document.querySelectorAll(entry.selector)){for(const name of entry.names)element.removeAttribute(name);}}catch{}};const start=()=>{if(!active)return;pending.delete(start);run();if(entry.stay&&active){const observer=new MutationObserver(run);observers.add(observer);observer.observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:entry.names});}};if(document.readyState==="loading"){pending.add(start);document.addEventListener("DOMContentLoaded",start,{once:true});}else start();}})();`;
 }
 

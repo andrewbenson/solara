@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -24,14 +26,14 @@ if (!appPath || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data"
 const scratch = mkdtempSync(join(tmpdir(), "solara-last-window-"));
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(`<title>${req.url}</title><input id="draft"><script>window.nonce=crypto.randomUUID();window.unloads=0;addEventListener("beforeunload",()=>window.unloads++);</script>`);
+  res.end(`<title>${escapeHtml(req.url)}</title><input id="draft"><script>window.nonce=crypto.randomUUID();window.unloads=0;addEventListener("beforeunload",()=>window.unloads++);</script>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const pageURL = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
 let app;
 let passed = false;
 const run = (body) => app.eval(body, { timeout: 8000 });
-const lifecycle = (action = "inventory", foreground = false) => run(`return expo.modules.SolaraApp.devWindowLifecycle(${JSON.stringify(action)},${foreground});`);
+const lifecycle = (action = "inventory", foreground = false) => run(`return expo.modules.SolaraApp.devWindowLifecycle(${jsLiteral(action)},${jsLiteral(foreground)});`);
 const state = () => run(`const s=ac.native.state(); const w=s.windows.w1; return {window:w&&{id:w.id,profileId:w.profileId,tabIds:w.tabIds,activeTabIds:w.activeTabIds,sidebarOpen:w.sidebarOpen,keptOnClose:w.keptOnClose},tabs:Object.fromEntries(Object.entries(s.tabs).filter(([,t])=>t.windowId==="w1").map(([id,t])=>[id,{id:t.id,windowId:t.windowId,profileId:t.profileId,url:t.url,pinned:t.pinned}])),groups:Object.fromEntries(Object.entries(s.groups).filter(([,g])=>g.windowId==="w1")),splits:Object.fromEntries(Object.entries(s.splits).filter(([,g])=>g.windowId==="w1")),selection:s.selection.w1,closedWindows:s.closedWindows,parkedPins:s.parkedPins};`);
 const withoutMarker = (value) => {
   const copy = structuredClone(value);
@@ -54,16 +56,16 @@ const newWindow = async (privateWindow = false) => {
   const before = await run("return ac.native.state().windowOrder;");
   if (privateWindow) await run('return expo.modules.SolaraApp.devMenuCommand("newIncognitoWindow",null);');
   else assert.equal(await run('return expo.modules.SolaraApp.devPostKey("w1","menu:n",45,["command"]);'), true);
-  const id = await until("new store window", () => run(`return ac.native.state().windowOrder.find(id=>!${JSON.stringify(before)}.includes(id));`));
+  const id = await until("new store window", () => run(`return ac.native.state().windowOrder.find(id=>!${jsLiteral(before)}.includes(id));`));
   await waitVisible(id, true);
   return id;
 };
 const closeNative = async (id, action = "close-button") => {
   const window = await nativeWindow(id);
   assert.ok(window, `missing ${id}`);
-  await run(`return expo.modules.SolaraCEF.devWindow(${window.number},${JSON.stringify(action)});`);
+  await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(window.number)},${jsLiteral(action)});`);
 };
-const closed = async (id) => until(`${id} physically closed`, async () => !await nativeWindow(id) && await run(`return !ac.native.state().windows[${JSON.stringify(id)}];`));
+const closed = async (id) => until(`${id} physically closed`, async () => !await nativeWindow(id) && await run(`return !ac.native.state().windows[${jsLiteral(id)}];`));
 const pass = (name) => console.log(`PASS ${name}`);
 const monitorExit = async (pid) => {
   const source = `import json,os,select,sys
@@ -188,7 +190,7 @@ try {
     pass(`Command N creates a distinct window and closing it leaves retained w1 hidden, restoreSession=${restoreSession}`);
     await lifecycle("dock", true);
     const privateId = await newWindow(true);
-    assert.equal(await run(`return ac.native.state().windows[${JSON.stringify(privateId)}].incognito;`), true);
+    assert.equal(await run(`return ac.native.state().windows[${jsLiteral(privateId)}].incognito;`), true);
     await closeNative(privateId);
     await closed(privateId);
     assert.equal((await lifecycle()).retained, null);
@@ -204,18 +206,18 @@ try {
     pass(`with two windows only the last is retained, restoreSession=${restoreSession}`);
     await lifecycle("dock", true);
     const popupURL = pageURL("quit-activation");
-    await page.eval(`window.quitActivationTarget=window.open(${JSON.stringify(popupURL)},"_blank");!!window.quitActivationTarget`, { userGesture: true });
-    const popupId = await until("quit activation popup", () => run(`return Object.values(ac.native.state().tabs).find(t=>t.url===${JSON.stringify(popupURL)})?.id;`));
+    await page.eval(`window.quitActivationTarget=window.open(${jsLiteral(popupURL)},"_blank");!!window.quitActivationTarget`, { userGesture: true });
+    const popupId = await until("quit activation popup", () => run(`return Object.values(ac.native.state().tabs).find(t=>t.url===${jsLiteral(popupURL)})?.id;`));
     await run('ac.store.getState().activate("a");return true;');
     await page.eval('document.querySelector("#draft").focus();document.querySelector("#draft").setSelectionRange(2,7);true');
-    const popupBrowser = await until("quit popup renderer", () => run(`return Object.entries(ac.pageState.getState().browsers).find(([,id])=>id===${JSON.stringify(popupId)})?.[0];`));
-    const activationEvents = () => run(`return expo.modules.SolaraCEF.devEvents(${Number(popupBrowser)}).then(events=>events.filter(e=>e.name==="activateRequest"));`);
+    const popupBrowser = await until("quit popup renderer", () => run(`return Object.entries(ac.pageState.getState().browsers).find(([,id])=>id===${jsLiteral(popupId)})?.[0];`));
+    const activationEvents = () => run(`return expo.modules.SolaraCEF.devEvents(${jsLiteral(Number(popupBrowser))}).then(events=>events.filter(e=>e.name==="activateRequest"));`);
     const activationIndex = async () => (await activationEvents()).at(-1)?.t ?? 0;
     const activationAfter = async (since) => (await activationEvents()).find(event => event.t > since && event.payload.reason === "page");
     const focusPopup = "window.quitActivationTarget.focus(); true";
     await until("popup is a placed background renderer in the live window", async () =>
       !(await state()).window.keptOnClose && (await nativeWindow("w1")).visible &&
-      await run(`return expo.modules.SolaraCEF.devWindowNumber(${Number(popupBrowser)});`) === original.number);
+      await run(`return expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(Number(popupBrowser))});`) === original.number);
     const active = (snapshot) => snapshot.window.activeTabIds[snapshot.window.profileId];
     const selectSource = () => run('ac.store.getState().activate("a");return true;');
     let since = await activationIndex();
@@ -255,7 +257,7 @@ try {
     }
     const rapid = await newWindow();
     const rapidNumber = (await nativeWindow(rapid)).number;
-    await run(`return expo.modules.SolaraCEF.devWindow(${rapidNumber},"close-button").then(()=>new Promise(resolve=>setTimeout(resolve,100))).then(()=>expo.modules.SolaraCEF.devWindow(${original.number},"close-button"));`);
+    await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(rapidNumber)},"close-button").then(()=>new Promise(resolve=>setTimeout(resolve,100))).then(()=>expo.modules.SolaraCEF.devWindow(${jsLiteral(original.number)},"close-button"));`);
     await closed(rapid);
     await waitVisible("w1", false);
     assert.equal((await state()).window.keptOnClose, true);
@@ -294,11 +296,11 @@ try {
       assert.deepEqual(await page.eval('[window.nonce,document.querySelector("#draft").value]'), [nonce, "unsent draft"]);
       assert.equal(await run("return ac.native.state().windowOrder.length;"), 1);
       const backgroundURL = pageURL("chrome-background");
-      const link = await page.eval(`const link=document.createElement("a");link.href=${JSON.stringify(backgroundURL)};link.textContent="Background tab";document.body.append(link);const box=link.getBoundingClientRect();({x:box.x+box.width/2,y:box.y+box.height/2});`);
+      const link = await page.eval(`const link=document.createElement("a");link.href=${jsLiteral(backgroundURL)};link.textContent="Background tab";document.body.append(link);const box=link.getBoundingClientRect();({x:box.x+box.width/2,y:box.y+box.height/2});`);
       for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: link.x, y: link.y, button: "left", clickCount: 1, modifiers: 4 });
-      const backgroundId = await until("Chrome-origin background tab", () => run(`return Object.values(ac.native.state().tabs).find(tab=>tab.url===${JSON.stringify(backgroundURL)})?.id;`));
+      const backgroundId = await until("Chrome-origin background tab", () => run(`return Object.values(ac.native.state().tabs).find(tab=>tab.url===${jsLiteral(backgroundURL)})?.id;`));
       await sleep(500);
-      assert.equal(await run(`return ac.native.state().tabs[${JSON.stringify(backgroundId)}].windowId;`), "w1");
+      assert.equal(await run(`return ac.native.state().tabs[${jsLiteral(backgroundId)}].windowId;`), "w1");
       assert.deepEqual(await run("return ac.native.state().windowOrder;"), ["w1"]);
       assert.deepEqual((await lifecycle()).windows.map((window) => [window.id, window.number, window.visible]), [["w1", original.number, false]]);
       assert.equal((await lifecycle()).retained, "w1");
@@ -312,7 +314,7 @@ try {
       stopDialogs();
       if (app.alive) await run("__lastWindowTraceSubscription.remove();return true;").catch(() => {});
     }
-    await run(`ac.store.getState().closeTab(${JSON.stringify(popupId)});ac.native.command("updateSettings",{restoreSession:${restoreSession}});return true;`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(popupId)});ac.native.command("updateSettings",{restoreSession:${jsLiteral(restoreSession)}});return true;`);
     const expected = await state();
     const observedExit = await monitorExit(app.pid);
     const quitStart = Date.now();
@@ -376,7 +378,7 @@ try {
   const reverseTarget = (await app.pageTarget(pageURL("rapid-last"))).id;
   const reverseWindow = await nativeWindow("w2");
   const firstWindow = await nativeWindow("w1");
-  await run(`return expo.modules.SolaraCEF.devWindow(${firstWindow.number},"close-button").then(()=>new Promise(resolve=>setTimeout(resolve,100))).then(()=>expo.modules.SolaraCEF.devWindow(${reverseWindow.number},"close-button"));`);
+  await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(firstWindow.number)},"close-button").then(()=>new Promise(resolve=>setTimeout(resolve,100))).then(()=>expo.modules.SolaraCEF.devWindow(${jsLiteral(reverseWindow.number)},"close-button"));`);
   await closed("w1");
   await waitVisible("w2", false);
   assert.equal((await lifecycle()).retained, "w2");

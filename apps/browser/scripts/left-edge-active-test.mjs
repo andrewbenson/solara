@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { sidebarSession, sidebarEdgeX, assertSidebarPosition, assertSidebarPeekCoverage } from "./sidebar-position-test.mjs";
 import { tmpdir } from "node:os";
@@ -44,26 +45,26 @@ try {
 
   await rep.check("with another app in front, the pointer at the window's left edge doesn't peek", async () => {
     await run(`return ac.shell.devLeftEdgePointer("w1", null).then(() => active(false));`);
-    const out = await run(`return pointer({ x: ${sidebarEdgeX(windowWidth, 3)}, y: 300 });`);
+    const out = await run(`return pointer({ x: ${jsLiteral(sidebarEdgeX(windowWidth, 3))}, y: 300 });`);
     if (out) throw new Error("the sidebar peeked out while Solara wasn't the active app");
     return { peeking: out };
   });
 
   await rep.check("with another app in front, the pointer just beside the window doesn't peek", async () => {
-    const out = await run(`return pointer({ x: ${sidebarEdgeX(windowWidth, -6)}, y: 300 });`);
+    const out = await run(`return pointer({ x: ${jsLiteral(sidebarEdgeX(windowWidth, -6))}, y: 300 });`);
     if (out) throw new Error("the sidebar peeked out from beside the window while Solara wasn't the active app");
     return { peeking: out };
   });
 
   await rep.check("once Solara is active, the pointer at the edge peeks", async () => {
-    const out = await run(`return pointer({ x: ${sidebarEdgeX(windowWidth, 3)}, y: 300 }).then(() => active(true));`);
+    const out = await run(`return pointer({ x: ${jsLiteral(sidebarEdgeX(windowWidth, 3))}, y: 300 }).then(() => active(true));`);
     if (!out) throw new Error("no peek with Solara active and the pointer at the edge");
     await assertSidebarPeekCoverage(app, "w1", [sidebarEdgeX(windowWidth, 30), 300]);
     return { peeking: out };
   });
 
   await rep.check("a peek that is out slides away when another app comes to the front", async () => {
-    const out = await run(`return pointer({ x: ${sidebarEdgeX(windowWidth, 120)}, y: 300 }).then((held) => active(false).then((after) => ({ held, after })));`);
+    const out = await run(`return pointer({ x: ${jsLiteral(sidebarEdgeX(windowWidth, 120))}, y: 300 }).then((held) => active(false).then((after) => ({ held, after })));`);
     if (!out.held || out.after) throw new Error(`peek held ${out.held}, after Solara stopped being active ${out.after}`);
     return out;
   });
@@ -85,7 +86,7 @@ try {
     while (deadline - Date.now() >= 1000) {
       if (!app.alive) throw new Error("the owned instance exited during edge-watch teardown");
       const state = await app.snapshot({}, { timeout: 1000 });
-      last = await app.eval(`return globalThis.expo.modules.SolaraApp.devLeftEdgeStats(false).then((stats) => ({ stats, closed: !ac.store.getState().windows.w1, live: !!ac.store.getState().windows[${JSON.stringify(other)}] }));`, { timeout: 1000 });
+      last = await app.eval(`return globalThis.expo.modules.SolaraApp.devLeftEdgeStats(false).then((stats) => ({ stats, closed: !ac.store.getState().windows.w1, live: !!ac.store.getState().windows[${jsLiteral(other)}] }));`, { timeout: 1000 });
       if (state.consistent && !state.windows.some((window) => window.id === "w1") && state.windows.some((window) => window.id === other) && last.closed && last.live && last.stats.watched === 0 && !last.stats.global) return last;
       await sleep(100);
     }

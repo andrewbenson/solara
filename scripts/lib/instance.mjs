@@ -421,6 +421,22 @@ export async function devtools(target, { name = target.url } = {}) {
       if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
       return r.result?.value;
     },
+    async call(fn, args, { timeout } = {}) {
+      const { result: { objectId } } = await send("Runtime.evaluate", { expression: "globalThis" }, { timeout });
+      try {
+        const r = await send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn.toString(),
+          arguments: args.map((value) => ({ value })),
+          returnByValue: true,
+          awaitPromise: true,
+        }, { timeout });
+        if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+        return r.result?.value;
+      } finally {
+        await send("Runtime.releaseObject", { objectId }, { timeout }).catch(() => {});
+      }
+    },
     on(event, fn) {
       listeners.set(event, [...(listeners.get(event) ?? []), fn]);
       return () => listeners.set(event, (listeners.get(event) ?? []).filter((f) => f !== fn));

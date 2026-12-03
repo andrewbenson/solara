@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,11 +45,11 @@ const range = (from, count) => Array.from({ length: Math.max(0, Math.ceil(count)
 let swiftOwned = null;
 
 const header = async (windowId, groupId) => {
-  const probe = JSON.parse(await run(`return D.startProbe(${JSON.stringify(windowId)});`));
+  const probe = JSON.parse(await run(`return D.startProbe(${jsLiteral(windowId)});`));
   const item = probe?.items.find((i) => i.kind === "group" && (i.groupId === groupId || String(i.key).includes(groupId)));
   assert.ok(item && item.w > 0, `a header for ${groupId}: ${JSON.stringify(probe?.items.map((i) => [i.kind, i.groupId, i.key]))}`);
   const x = Math.round(item.x + Math.min(60, item.w / 3));
-  const column = await run(`return hits(${JSON.stringify(windowId)}, [${x}], ${JSON.stringify(range(item.y, Math.min(item.h, 60)))});`);
+  const column = await run(`return hits(${jsLiteral(windowId)}, [${jsLiteral(x)}], ${jsLiteral(range(item.y, Math.min(item.h, 60)))});`);
   const ys = column.filter(([, , h]) => /GroupHeaderView/.test(h)).map(([, y]) => y);
   assert.ok(ys.length, `the header row of ${groupId}`);
   return [x, Math.round((ys[0] + ys.at(-1)) / 2)];
@@ -57,7 +58,7 @@ const header = async (windowId, groupId) => {
 const menuRead = () => run(`return M.devContextMenu("read", null);`);
 const opened = async (what, open, choice, delayMs = 0) => {
   const before = await run(`return menus();`);
-  const arm = delayMs ? `M.devContextMenu("arm", ${JSON.stringify(choice)}, ${delayMs})` : `M.devContextMenu("arm", ${JSON.stringify(choice)})`;
+  const arm = delayMs ? `M.devContextMenu("arm", ${jsLiteral(choice)}, ${jsLiteral(delayMs)})` : `M.devContextMenu("arm", ${jsLiteral(choice)})`;
   assert.equal(typeof (await run(`return ${arm};`)), "object");
   await open();
   const deadline = Date.now() + 4000 + delayMs;
@@ -79,10 +80,10 @@ const opened = async (what, open, choice, delayMs = 0) => {
 };
 const onHeader = (groupId, choice, delayMs) => opened(`${choice ?? "read"} on ${groupId}`, async () => {
   const [x, y] = await header("w1", groupId);
-  await run(`return rightClick("w1", ${x}, ${y});`);
+  await run(`return rightClick("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`);
 }, choice, delayMs);
-const group = (ids, name) => run(`const id = st().createGroup(${JSON.stringify(ids)}, { name: ${JSON.stringify(name)} }); return settle(1300).then(() => id);`);
-const g = (id) => run(`return st().groups[${JSON.stringify(id)}] ?? null;`);
+const group = (ids, name) => run(`const id = st().createGroup(${jsLiteral(ids)}, { name: ${jsLiteral(name)} }); return settle(1300).then(() => id);`);
+const g = (id) => run(`return st().groups[${jsLiteral(id)}] ?? null;`);
 
 try {
   app = await launch(appPath, { data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_DRAW_WINDOWS: "1" }, ready: "return !!ac.store.getState().windows.w1" });
@@ -155,7 +156,7 @@ try {
   await rep.check("New Nested Group makes a child and selects its tab", async () => {
     const before = new Set(Object.keys(await run(`return st().groups;`)));
     await onHeader(work, "nest");
-    const child = (await run(`return Object.values(st().groups).filter((x) => x.parentId === ${JSON.stringify(work)}).map((x) => x.id);`)).find((id) => !before.has(id));
+    const child = (await run(`return Object.values(st().groups).filter((x) => x.parentId === ${jsLiteral(work)}).map((x) => x.id);`)).find((id) => !before.has(id));
     assert.ok(child, "a nested group");
     const active = await run(`const w = st().windows.w1; return w.activeTabIds[w.profileId];`);
     assert.ok((await g(child)).tabIds.includes(active), "its tab is active");
@@ -187,7 +188,7 @@ try {
     const items = await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((s) => s.items);`);
     const chip = items.find((i) => i.kind === "group" && i.id === strip);
     assert.ok(chip?.width > 0, JSON.stringify(items.map((i) => [i.kind, i.id])));
-    await opened("strip color:blue", () => run(`return rightClick("w1", ${Math.round(chip.windowX + Math.min(20, chip.width / 2))}, 20);`), "color:blue");
+    await opened("strip color:blue", () => run(`return rightClick("w1", ${jsLiteral(Math.round(chip.windowX + Math.min(20, chip.width / 2)))}, 20);`), "color:blue");
     assert.equal((await g(strip)).color, "blue");
     await run(`st().updateSettings({ tabLayout: "sidebar" }); return settle(1200);`);
   });

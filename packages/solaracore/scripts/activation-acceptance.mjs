@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { activationPage as page, activationPathPage } from "./fixture-pages.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -125,7 +126,7 @@ const js = async (target, expression) => {
 };
 const pageTarget = (urlPart) => until(urlPart, async () => (await targets()).find((t) => t.type === "page" && t.url.includes(urlPart)) ?? null, 10000);
 const cef = (call) => evalApp(`return globalThis.expo.modules.SolaraCEF.${call}`);
-const browserOf = (tabId) => evalApp(`return Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "${tabId}")?.[0] ?? null`);
+const browserOf = (tabId) => evalApp(`return Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0] ?? null`).then((id) => id === null ? null : Number(id));
 
 const appState = () => evalApp(`const s = ac.store.getState();
   return { focused: s.ui.focusedWindowId, windows: Object.fromEntries(Object.values(s.windows).map((w) => {
@@ -213,17 +214,17 @@ async function check(name, fn) {
 let mainWindow;
 const openTab = async (url, title, windowId = mainWindow) => {
   const before = new Set(Object.keys(await evalApp(`return ac.store.getState().tabs`)));
-  await evalApp(`ac.actions.openUrls([${JSON.stringify(url)}], ${JSON.stringify(windowId)}); return true`);
+  await evalApp(`ac.actions.openUrls([${jsLiteral(url)}], ${jsLiteral(windowId)}); return true`);
   return until(`a tab for ${url}`, () => evalApp(`const s = ac.store.getState();
-    return Object.values(s.tabs).find((t) => !${JSON.stringify([...before])}.includes(t.id) && t.title === ${JSON.stringify(title)} && !s.live[t.id]?.isLoading)?.id ?? null`), 20000);
+    return Object.values(s.tabs).find((t) => !${jsLiteral([...before])}.includes(t.id) && t.title === ${jsLiteral(title)} && !s.live[t.id]?.isLoading)?.id ?? null`), 20000);
 };
 const show = async (tabId) => {
-  await evalApp(`ac.actions.switchToTab(${JSON.stringify(tabId)}); return true`);
-  await until(`${tabId} shown`, async () => Object.values((await appState()).windows).some((w) => w.panes.includes(tabId)) && evalApp(`return !!ac.webviews.get(${JSON.stringify(tabId)})`), 10000);
+  await evalApp(`ac.actions.switchToTab(${jsLiteral(tabId)}); return true`);
+  await until(`${tabId} shown`, async () => Object.values((await appState()).windows).some((w) => w.panes.includes(tabId)) && evalApp(`return !!ac.webviews.get(${jsLiteral(tabId)})`), 10000);
 };
-const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${JSON.stringify(id)}); return true`).catch(() => null);
-const prompt = (tabId) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptState(${JSON.stringify(tabId)}).then((s) => JSON.parse(s).permission ?? null)`);
-const answer = (tabId, id, result) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptAnswer(${[tabId, "permission", id, result, ""].map(JSON.stringify).join(",")})`);
+const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`).catch(() => null);
+const prompt = (tabId) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptState(${jsLiteral(tabId)}).then((s) => JSON.parse(s).permission ?? null)`);
+const answer = (tabId, id, result) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptAnswer(${[tabId, "permission", id, result, ""].map(jsLiteral).join(",")})`);
 async function joinedCall(windowId = mainWindow) {
   const url = `${origin()}/conf`;
   const tab = await openTab(url, "Conference", windowId);
@@ -247,7 +248,7 @@ const booted = () => until("the dev harness", async () => {
 }, 90000);
 const setAppActive = async (active) => {
   const n = (await nativeWindows())[0]?.window;
-  const r = await cef(`devWindow(${n}, "fakeAppActive:${active ? 1 : 0}")`);
+  const r = await cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(`fakeAppActive:${active ? 1 : 0}`)})`);
   if (r !== (active ? "1" : "0")) throw new Error(`fakeAppActive: ${JSON.stringify(r)} (a build without the seam?)`);
 };
 const keyWindow = async () => (await nativeWindows()).find((w) => w.key)?.window ?? null;
@@ -257,7 +258,7 @@ try {
     await booted();
     mainWindow = await until("a window", async () => (await appState()).focused ?? Object.keys((await appState()).windows)[0], 30000);
     await evalApp(`ac.store.getState().updateSettings({ warnBeforeQuitting: false }); return true`);
-    const installed = await evalApp(`return globalThis.expo.modules.SolaraExtensions.install(${JSON.stringify(extDir)}, "")`);
+    const installed = await evalApp(`return globalThis.expo.modules.SolaraExtensions.install(${jsLiteral(extDir)}, "")`);
     if (installed?.error) throw new Error(installed.error);
     extId = installed.id;
     worker = await findWorker();
@@ -267,7 +268,7 @@ try {
     const call = await joinedCall();
     const notes = await openTab(`${origin()}/notes?t=Notes`, "Notes");
     try {
-      const split = await evalApp(`return ac.store.getState().createSplit(["${call.tab}", "${notes}"])`);
+      const split = await evalApp(`return ac.store.getState().createSplit(${jsLiteral([call.tab, notes])})`);
       if (!split) throw new Error("no split");
       await show(call.tab);
       await until("both panes shown", async () => {
@@ -279,7 +280,7 @@ try {
       const base = (await pipState(call.t)).pip;
       const focusSteps = [];
       for (const [pane, url] of [[notes, "/notes"], [call.tab, "/conf"], [notes, "/notes"], [call.tab, "/conf"], [notes, "/notes"]]) {
-        await cef(`devFocusPage(${await browserOf(pane)})`);
+        await cef(`devFocusPage(${jsLiteral(await browserOf(pane))})`);
         const chrome = await until(`Chrome selects the ${url} pane`, async () => {
           const c = await ext("chromeState()");
           return c.windows.some((w) => w.active?.includes(url)) ? c : null;
@@ -319,7 +320,7 @@ try {
     const call = await joinedCall();
     const steps = {};
     try {
-      const ntp = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)})`);
+      const ntp = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)})`);
       await until("the New Tab page shown", async () => (await appState()).windows[mainWindow].shown === ntp);
       const out = await until("the call popped out (New Tab)", async () => {
         const p = await pipState(call.t);
@@ -334,7 +335,7 @@ try {
       await closeTab(ntp);
       const personal = (await appState()).windows[mainWindow].profile;
       const work = await evalApp(`return ac.store.getState().createProfile({ name: "Work" })`);
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(mainWindow)}, ${JSON.stringify(work)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(work)}); return true`);
       await until("the Work Space shown", async () => (await appState()).windows[mainWindow].profile === work, 10000);
       await until("the call popped out (Space)", async () => {
         const p = await pipState(call.t);
@@ -343,7 +344,7 @@ try {
       await sleep(1200);
       steps.space = { pip: (await pipState(call.t)).pip };
       if (steps.space.pip !== 2) throw new Error(`Space: the handler ran ${steps.space.pip - 1} times`);
-      await evalApp(`ac.actions.switchProfile(${JSON.stringify(mainWindow)}, ${JSON.stringify(personal)}); return true`);
+      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(personal)}); return true`);
       await show(call.tab);
       await until("closed on return (Space)", async () => !(await pipState(call.t)).open, 8000);
       return steps;
@@ -354,8 +355,8 @@ try {
 
   await check("call-window-covered", async () => {
     const call = await joinedCall();
-    const n = await cef(`devWindowNumber(${await browserOf(call.tab)})`);
-    const win = (action) => cef(`devWindow(${n}, ${JSON.stringify(action)})`);
+    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(call.tab))})`);
+    const win = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
     const out = {};
     try {
       await win("fakeOcclusion:visible");
@@ -404,7 +405,7 @@ try {
     try {
       await js(t, "ask({ video: true })");
       const first = await until("the prompt", () => prompt(tab), 10000);
-      const ntp = await evalApp(`return ac.store.getState().newTab(${JSON.stringify(mainWindow)})`);
+      const ntp = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)})`);
       await until("the New Tab page shown", async () => (await appState()).windows[mainWindow].shown === ntp);
       await sleep(800);
       const kept = await prompt(tab);
@@ -414,7 +415,7 @@ try {
       await answer(tab, first.id, "dismiss");
       await until("the first answered", async () => (await js(t, "__asks[0].state")) !== "pending", 5000);
       out.open = "kept with its page";
-      await evalApp(`ac.actions.switchToTab(${JSON.stringify(ntp)}); return true`);
+      await evalApp(`ac.actions.switchToTab(${jsLiteral(ntp)}); return true`);
       await until("the New Tab page shown", async () => (await appState()).windows[mainWindow].shown === ntp);
       await sleep(600);
       await js(t, "ask({ video: true })");
@@ -427,9 +428,9 @@ try {
       out.hidden = "asked once shown";
       await closeTab(ntp);
       const other = await openTab(`${origin()}/b?t=B`, "B");
-      await evalApp(`return ac.store.getState().createSplit(["${tab}", "${other}"])`);
+      await evalApp(`return ac.store.getState().createSplit(${jsLiteral([tab, other])})`);
       await show(other);
-      await cef(`devFocusPage(${await browserOf(other)})`);
+      await cef(`devFocusPage(${jsLiteral(await browserOf(other))})`);
       await until("Chrome selects the other pane", async () => (await ext("chromeState()")).windows.some((w) => w.active?.includes("/b")), 8000);
       await sleep(600);
       await js(t, "ask({ video: true })");
@@ -452,8 +453,8 @@ try {
     const profileBefore = (await cef("engineInfo()")).lastUsedProfile;
     const logFrom = activationLog().length;
     const numbersBefore = new Set((await nativeWindows()).map((w) => w.window));
-    const behind = await evalApp(`return ac.actions.openWindow({ url: "${origin()}/behind?t=Behind", background: true })`);
-    const first = await until("its tab loaded", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(behind)}];
+    const behind = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${origin()}/behind?t=Behind`)}, background: true })`);
+    const first = await until("its tab loaded", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(behind)}];
       const t = w && s.tabs[w.activeTabIds[w.profileId]]; return t?.title === "Behind" && !s.live[t.id]?.isLoading ? t.id : null`), 20000);
     const second = await openTab(`${origin()}/behind2?t=Behind2`, "Behind2", behind);
     const behindNumber = await until("its native window", async () => (await nativeWindows()).find((w) => !numbersBefore.has(w.window))?.window ?? null);
@@ -472,17 +473,17 @@ try {
     };
     try {
       await verify("made behind");
-      const work = await evalApp(`return Object.keys(ac.store.getState().profiles).find((p) => p !== ac.store.getState().windows[${JSON.stringify(mainWindow)}].profileId) ?? ac.store.getState().createProfile({ name: "Work2" })`);
-      await evalApp(`ac.store.getState().switchProfile(${JSON.stringify(behind)}, ${JSON.stringify(work)}); return true`);
+      const work = await evalApp(`return Object.keys(ac.store.getState().profiles).find((p) => p !== ac.store.getState().windows[${jsLiteral(mainWindow)}].profileId) ?? ac.store.getState().createProfile({ name: "Work2" })`);
+      await evalApp(`ac.store.getState().switchProfile(${jsLiteral(behind)}, ${jsLiteral(work)}); return true`);
       await until("its Space changed", async () => (await appState()).windows[behind]?.profile === work, 10000);
       await verify("Space changed");
-      await evalApp(`ac.store.getState().switchProfile(${JSON.stringify(behind)}, ac.store.getState().windows[${JSON.stringify(mainWindow)}].profileId); return true`);
+      await evalApp(`ac.store.getState().switchProfile(${jsLiteral(behind)}, ac.store.getState().windows[${jsLiteral(mainWindow)}].profileId); return true`);
       await sleep(500);
       await closeTab(second);
       await verify("shown tab closed");
       return { steps, first };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(behind)}); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(behind)}); return true`).catch(() => null);
       await closeTab(home);
     }
   });
@@ -491,13 +492,13 @@ try {
     const home = await openTab(`${origin()}/home2?t=Home2`, "Home2");
     await show(home);
     const numbersBefore = new Set((await nativeWindows()).map((w) => w.window));
-    const other = await evalApp(`return ac.actions.openWindow({ url: "${origin()}/b-window?t=BWindow", background: true })`);
-    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(other)}];
+    const other = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${origin()}/b-window?t=BWindow`)}, background: true })`);
+    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(other)}];
       return s.tabs[w?.activeTabIds[w?.profileId]]?.title === "BWindow" ? true : null`), 20000);
     const bNumber = await until("B's native window", async () => (await nativeWindows()).find((w) => !numbersBefore.has(w.window))?.window ?? null);
     const aNumber = (await nativeWindows()).find((w) => w.window !== bNumber && numbersBefore.has(w.window))?.window;
     try {
-      await evalApp(`ac.actions.focus(${JSON.stringify(mainWindow)}); return true`);
+      await evalApp(`ac.actions.focus(${jsLiteral(mainWindow)}); return true`);
       const s0 = await ext("chromeState()");
       const a = chromeWindowOf(s0, "/home2"), b = chromeWindowOf(s0, "/b-window");
       await until("A Chrome's last focused", async () => ((await ext("chromeState()")).lastFocused === a ? true : null), 5000)
@@ -520,7 +521,7 @@ try {
       steps.push({ unfocus: "no change" });
       return steps;
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(other)}); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`).catch(() => null);
       await closeTab(home);
     }
   });
@@ -529,9 +530,9 @@ try {
     const call = await joinedCall();
     const notes = await openTab(`${origin()}/notes2?t=Notes2`, "Notes2");
     try {
-      await evalApp(`return ac.store.getState().createSplit(["${call.tab}", "${notes}"])`);
+      await evalApp(`return ac.store.getState().createSplit(${jsLiteral([call.tab, notes])})`);
       await show(notes);
-      await cef(`devFocusPage(${await browserOf(notes)})`);
+      await cef(`devFocusPage(${jsLiteral(await browserOf(notes))})`);
       await until("Chrome selects the notes pane", async () => (await ext("chromeState()")).windows.some((w) => w.active?.includes("/notes2")), 8000);
       await sleep(800);
       const base = (await pipState(call.t)).pip;
@@ -539,7 +540,7 @@ try {
       const activations = async (from) => (await ext("events()")).slice(from).filter((e) => e.name === "activated" && e.windowId === splitWindow);
       let eventsBefore = (await ext("events()")).length;
       const logFrom = activationLog().length;
-      await evalApp(`return ac.webviews.get(${JSON.stringify(call.tab)}).runPageCommand("savePage")`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(call.tab)}).runPageCommand("savePage")`);
       const saved = await until("the save panel (logged, not shown)", async () => (activationLog().slice(logFrom).includes("save panel") ? true : null), 8000);
       await sleep(800);
       const c = await ext("chromeState()");
@@ -547,14 +548,14 @@ try {
       if (events.length) throw new Error(`Save Page: tabs.onActivated fired: ${JSON.stringify(events)}`);
       if (!c.windows.some((w) => w.active?.includes("/notes2"))) throw new Error(`Chrome's selection moved: ${JSON.stringify(c.windows.map((w) => w.active))}`);
       eventsBefore = (await ext("events()")).length;
-      await evalApp(`return ac.webviews.get(${JSON.stringify(call.tab)}).showDevTools("console")`);
+      await evalApp(`return ac.webviews.get(${jsLiteral(call.tab)}).showDevTools("console")`);
       const devtools = await until("DevTools for the call", async () => (await targets()).find((t) => t.url.startsWith("devtools://")) ?? null, 8000);
       await sleep(1200);
       const p = await pipState(call.t);
       if (p.pip !== base || p.open) throw new Error(`the call popped out: ${JSON.stringify(p)}`);
       return { savePage: { saved, activated: 0 }, devTools: { opened: devtools.url.slice(0, 30), chromeSelections: (await activations(eventsBefore)).length }, pip: p.pip - base };
     } finally {
-      await evalApp(`return ac.webviews.get(${JSON.stringify(call.tab)})?.closeDevTools?.()`).catch(() => null);
+      await evalApp(`return ac.webviews.get(${jsLiteral(call.tab)})?.closeDevTools?.()`).catch(() => null);
       await closeTab(notes);
       await closeTab(call.tab);
     }
@@ -570,7 +571,7 @@ try {
         const started = Date.now();
         return new Promise((resolve, reject) => {
           const poll = () => cef.chromeWindows().then((list) => {
-            if (list.some((x) => !known.has(x.window))) return ac.shell.devTypeKeys("key", ${JSON.stringify(text)}, 15).then(() => resolve(true));
+            if (list.some((x) => !known.has(x.window))) return ac.shell.devTypeKeys("key", ${jsLiteral(text)}, 15).then(() => resolve(true));
             if (Date.now() - started > 5000) return reject(new Error("no new window"));
             setTimeout(poll, 2);
           }, reject);
@@ -584,8 +585,8 @@ try {
     const tab = await openTab(url, "Keys");
     await show(tab);
     const t = await pageTarget(url);
-    await evalApp(`ac.actions.focus(${JSON.stringify(mainWindow)}); return true`);
-    await cef(`devFocusPage(${await browserOf(tab)})`);
+    await evalApp(`ac.actions.focus(${jsLiteral(mainWindow)}); return true`);
+    await cef(`devFocusPage(${jsLiteral(await browserOf(tab))})`);
     await js(t, "__keys = ''; true");
     return { tab, t };
   };
@@ -597,7 +598,7 @@ try {
     try {
       made = await typeIntoNewWindow(text);
       const field = await until("the new window's field to hold the text", async () => {
-        const fields = await evalApp(`return ac.omnibox.ids().filter((id) => id.startsWith(${JSON.stringify(made + ":")})).map((id) => ac.omnibox.get(id).state().typed)`);
+        const fields = await evalApp(`return ac.omnibox.ids().filter((id) => id.startsWith(${jsLiteral(made + ":")})).map((id) => ac.omnibox.get(id).state().typed)`);
         return fields.find((v) => v === text) ?? null;
       }, 5000).catch(async (e) => {
         throw new Error(`${e.message}: fields ${JSON.stringify(await evalApp(`return ac.omnibox.ids().map((id) => [id, ac.omnibox.get(id).state().typed])`))}, old page got ${JSON.stringify(await js(t, "__keys"))}`);
@@ -606,7 +607,7 @@ try {
       if (oldPage) throw new Error(`the old window's page got keys: ${JSON.stringify(oldPage)}`);
       return { field, oldPage };
     } finally {
-      if (made) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(made)}); return true`).catch(() => null);
+      if (made) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(made)}); return true`).catch(() => null);
       await closeTab(tab);
     }
   });
@@ -618,15 +619,15 @@ try {
     try {
       made = await typeIntoNewWindow(`${url}\r`);
       const opened = await until("the typed address in the new window", () => evalApp(`const s = ac.store.getState();
-        return Object.values(s.tabs).find((x) => x.windowId === ${JSON.stringify(made)} && x.url?.includes("/typed"))?.url ?? null`), 10000)
+        return Object.values(s.tabs).find((x) => x.windowId === ${jsLiteral(made)} && x.url?.includes("/typed"))?.url ?? null`), 10000)
         .catch(async (e) => {
-          throw new Error(`${e.message}: its tabs ${JSON.stringify(await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).filter((x) => x.windowId === ${JSON.stringify(made)}).map((x) => x.url)`))}`);
+          throw new Error(`${e.message}: its tabs ${jsLiteral(await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).filter((x) => x.windowId === ${jsLiteral(made)}).map((x) => x.url)`))}`);
         });
       const oldPage = await js(t, "__keys");
       if (oldPage) throw new Error(`the old window's page got keys: ${JSON.stringify(oldPage)}`);
       return { opened: new URL(opened).pathname };
     } finally {
-      if (made) await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(made)}); return true`).catch(() => null);
+      if (made) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(made)}); return true`).catch(() => null);
       await closeTab(tab);
     }
   });
@@ -634,20 +635,20 @@ try {
   await check("plain-key-on-page", async () => {
     const url = `${origin()}/plain?t=Plain`;
     const tab = await openTab(url, "Plain");
-    const n = await cef(`devWindowNumber(${await browserOf(tab)})`);
+    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
     try {
       await show(tab);
-      await evalApp(`ac.actions.focus(${JSON.stringify(mainWindow)}); return true`);
-      await cef(`devFocusPage(${await browserOf(tab)})`);
+      await evalApp(`ac.actions.focus(${jsLiteral(mainWindow)}); return true`);
+      await cef(`devFocusPage(${jsLiteral(await browserOf(tab))})`);
       const logFrom = activationLog().length;
       await evalApp(`return ac.shell.devTypeKeys("key", "f", 20)`);
       await sleep(1500);
-      const w = JSON.parse(await cef(`devWindow(${n}, "fullScreen")`));
+      const w = JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`));
       const toggled = activationLog().slice(logFrom).includes("toggleFullScreen");
       if (w.fullScreen || toggled) throw new Error(`"f" toggled the window's full screen: ${JSON.stringify({ fullScreen: w.fullScreen, toggled })}`);
       return { fullScreen: false };
     } finally {
-      await cef(`devWindow(${n}, "fakeFullScreen:0")`).catch(() => null);
+      await cef(`devWindow(${jsLiteral(n)}, "fakeFullScreen:0")`).catch(() => null);
       await closeTab(tab);
     }
   });
@@ -655,24 +656,24 @@ try {
   await check("chrome-tab-to-front-window", async () => {
     const home = await openTab(`${origin()}/front-a?t=FrontA`, "FrontA");
     await show(home);
-    const other = await evalApp(`return ac.actions.openWindow({ url: "${origin()}/front-b?t=FrontB", background: true })`);
-    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(other)}];
+    const other = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${origin()}/front-b?t=FrontB`)}, background: true })`);
+    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(other)}];
       return s.tabs[w?.activeTabIds[w?.profileId]]?.title === "FrontB" ? true : null`), 20000);
     const steps = [];
     try {
       for (const [win, name] of [[other, "B"], [mainWindow, "A"], [other, "B"]]) {
-        await evalApp(`ac.actions.focus(${JSON.stringify(win)}); return true`);
+        await evalApp(`ac.actions.focus(${jsLiteral(win)}); return true`);
         await sleep(300);
         const path = `/made-${steps.length}`;
         await ext(`chrome.tabs.create({ url: "${origin()}${path}?t=Made" }).then(() => true)`);
-        const placed = await until(`the made tab in the app`, () => evalApp(`return Object.values(ac.store.getState().tabs).find((t) => t.url?.includes(${JSON.stringify(path)}))?.windowId ?? null`), 15000);
+        const placed = await until(`the made tab in the app`, () => evalApp(`return Object.values(ac.store.getState().tabs).find((t) => t.url?.includes(${jsLiteral(path)}))?.windowId ?? null`), 15000);
         steps.push({ front: name, landed: placed === mainWindow ? "A" : placed === other ? "B" : placed });
-        await evalApp(`const t = Object.values(ac.store.getState().tabs).find((t) => t.url?.includes(${JSON.stringify(path)})); if (t) ac.store.getState().closeTab(t.id); return true`);
+        await evalApp(`const t = Object.values(ac.store.getState().tabs).find((t) => t.url?.includes(${jsLiteral(path)})); if (t) ac.store.getState().closeTab(t.id); return true`);
         if (placed !== win) throw new Error(`front ${name}, the tab went to ${placed}: ${JSON.stringify(steps)}`);
       }
       return steps;
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(other)}); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`).catch(() => null);
       await closeTab(home);
     }
   });
@@ -682,7 +683,7 @@ try {
     const b = await openTab(`${origin()}/pane-b?t=PaneB`, "PaneB");
     const rounds = [];
     try {
-      await evalApp(`return ac.store.getState().createSplit(["${a}", "${b}"])`);
+      await evalApp(`return ac.store.getState().createSplit(${jsLiteral([a, b])})`);
       await show(a);
       await until("both panes shown", async () => {
         const w = (await appState()).windows[mainWindow];
@@ -691,10 +692,10 @@ try {
       await sleep(600);
       const bBrowser = await browserOf(b);
       for (let i = 0; i < 3; i++) {
-        await evalApp(`ac.actions.switchToTab(${JSON.stringify(b)});
-          return new Promise((r) => setTimeout(() => { ac.actions.switchToTab(${JSON.stringify(a)}); r(true); }, 40))`);
+        await evalApp(`ac.actions.switchToTab(${jsLiteral(b)});
+          return new Promise((r) => setTimeout(() => { ac.actions.switchToTab(${jsLiteral(a)}); r(true); }, 40))`);
         await sleep(50);
-        await cef(`devFocusPage(${bBrowser})`);
+        await cef(`devFocusPage(${jsLiteral(bBrowser)})`);
         const shown = await until("B active after the click", async () => ((await appState()).windows[mainWindow].shown === b ? b : null), 3000)
           .catch(async () => { throw new Error(`round ${i}: the click into B was dropped (shown ${(await appState()).windows[mainWindow].shown === a ? "A" : "?"})`); });
         rounds.push(shown === b ? "B" : shown);
@@ -711,12 +712,12 @@ try {
     const home = await openTab(`${origin()}/inactive-a?t=InactiveA`, "InactiveA");
     await show(home);
     const numbersBefore = new Set((await nativeWindows()).map((w) => w.window));
-    const other = await evalApp(`return ac.actions.openWindow({ url: "${origin()}/inactive-b?t=InactiveB", background: true })`);
-    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(other)}];
+    const other = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${origin()}/inactive-b?t=InactiveB`)}, background: true })`);
+    await until("B's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(other)}];
       return s.tabs[w?.activeTabIds[w?.profileId]]?.title === "InactiveB" ? true : null`), 20000);
     const bNumber = await until("B's native window", async () => (await nativeWindows()).find((w) => !numbersBefore.has(w.window))?.window ?? null);
     try {
-      await evalApp(`ac.actions.focus(${JSON.stringify(mainWindow)}); return true`);
+      await evalApp(`ac.actions.focus(${jsLiteral(mainWindow)}); return true`);
       const s0 = await ext("chromeState()");
       const a = chromeWindowOf(s0, "/inactive-a"), b = chromeWindowOf(s0, "/inactive-b");
       await until("A Chrome's last focused", async () => ((await ext("chromeState()")).lastFocused === a ? true : null), 5000);
@@ -736,7 +737,7 @@ try {
       return { askedAppKit: asked.length, lastFocused: "A", keyBack: "A" };
     } finally {
       await setAppActive(true).catch(() => null);
-      await evalApp(`ac.store.getState().closeWindow(${JSON.stringify(other)}); return true`).catch(() => null);
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`).catch(() => null);
       await closeTab(home);
     }
   });
@@ -745,19 +746,19 @@ try {
     if (!(await appState()).windows[mainWindow]) mainWindow = await evalApp(`return ac.actions.openWindow({})`);
     const ra = await openTab(`${origin()}/restore-a?t=RestoreA`, "RestoreA");
     const rb = await openTab(`${origin()}/restore-b?t=RestoreB`, "RestoreB");
-    await evalApp(`return ac.store.getState().createSplit(["${ra}", "${rb}"])`);
+    await evalApp(`return ac.store.getState().createSplit(${jsLiteral([ra, rb])})`);
     await show(ra);
-    const other = await evalApp(`return ac.actions.openWindow({ url: "${origin()}/restore-c?t=RestoreC", background: true })`);
-    await until("C's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${JSON.stringify(other)}];
+    const other = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${origin()}/restore-c?t=RestoreC`)}, background: true })`);
+    await until("C's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(other)}];
       return s.tabs[w?.activeTabIds[w?.profileId]]?.title === "RestoreC" ? true : null`), 20000);
     const rd = await openTab(`${origin()}/restore-d?t=RestoreD`, "RestoreD", other);
-    await evalApp(`ac.actions.switchToTab(${JSON.stringify(rd)}); return true`);
+    await evalApp(`ac.actions.switchToTab(${jsLiteral(rd)}); return true`);
     await until("D shown", async () => (await appState()).windows[other]?.shown === rd);
     await sleep(1500);
     const pathOf = (url) => new URL(url).pathname;
     const before = await appState();
     const want = { "/restore-a": pathOf(before.windows[mainWindow].url), "/restore-d": pathOf(before.windows[other].url) };
-    await evalApp(`return ac.shell.devKeyEquivalent(${JSON.stringify(mainWindow)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
+    await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(mainWindow)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
     await until("the app to exit", async () => !alive(), 30000);
     const relaunched = Date.now();
     await launch("app-restored.out.log");

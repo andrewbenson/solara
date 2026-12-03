@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -59,8 +61,8 @@ const server = createServer((req, res) => {
   if (req.url === "/video-v" || req.url === "/video-w") {
     const name = req.url.slice(1);
     res.writeHead(200, { "content-type": "text/html" });
-    return res.end(`<!doctype html><title>${name}</title><link rel="icon" href="data:,"><video id="v" src="/clip.webm" loop playsinline style="width: 320px; height: 180px"></video>
-<script>navigator.mediaSession.metadata = new MediaMetadata({ title: "Track ${name}", artist: "Fixture Artist" });
+    return res.end(`<!doctype html><title>${escapeHtml(name)}</title><link rel="icon" href="data:,"><video id="v" src="/clip.webm" loop playsinline style="width: 320px; height: 180px"></video>
+<script>navigator.mediaSession.metadata = new MediaMetadata({ title: ${jsLiteral(`Track ${name}`)}, artist: "Fixture Artist" });
 const v = document.getElementById("v");
 v.addEventListener("play", () => { navigator.mediaSession.playbackState = "playing"; });
 v.addEventListener("pause", () => { navigator.mediaSession.playbackState = "paused"; });</script>`);
@@ -72,8 +74,8 @@ v.addEventListener("pause", () => { navigator.mediaSession.playbackState = "paus
   const name = req.url.slice(1) || "root";
   res.writeHead(200, { "content-type": "text/html" });
   if (name.startsWith("player-"))
-    return res.end(`<!doctype html><title>${name}</title><link rel="icon" href="data:,"><audio id="tone" src="/tone.wav" loop></audio>
-<script>navigator.mediaSession.metadata = new MediaMetadata({ title: ${JSON.stringify(`Track ${name}`)}, artist: "Fixture Artist" });
+    return res.end(`<!doctype html><title>${escapeHtml(name)}</title><link rel="icon" href="data:,"><audio id="tone" src="/tone.wav" loop></audio>
+<script>navigator.mediaSession.metadata = new MediaMetadata({ title: ${jsLiteral(`Track ${name}`)}, artist: "Fixture Artist" });
 const tone = document.getElementById("tone");
 tone.addEventListener("play", () => { navigator.mediaSession.playbackState = "playing"; });
 tone.addEventListener("pause", () => { navigator.mediaSession.playbackState = "paused"; });</script>`);
@@ -146,12 +148,12 @@ const inPage = async (name, expression) => {
 const play = async (name) => {
   const started = await inPage(name, "Promise.race([document.getElementById('tone').play().then(() => 'played', (e) => 'rejected ' + e.name), new Promise((r) => setTimeout(() => r('pending ' + document.getElementById('tone').readyState + ' ' + document.visibilityState), 3000))])");
   const tab = ["a", "c", "d", "e"].map((id) => `player-${id}`).includes(name) ? name.slice(7) : null;
-  if (tab) await until(`${tab} reports playing`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${JSON.stringify(tab)} && e.playbackState === "playing" && e.controllable && !e.removed) || null);`, 10000).catch((e) => { throw new Error(`${e.message} (play: ${started})`); });
+  if (tab) await until(`${tab} reports playing`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${jsLiteral(tab)} && e.playbackState === "playing" && e.controllable && !e.removed) || null);`, 10000).catch((e) => { throw new Error(`${e.message} (play: ${started})`); });
   await sleep(50);
 };
 const paused = async (name) => (await inPage(name, "document.getElementById('tone').paused")) === true;
 const stackIs = (windowId, want, ms = 6000) =>
-  until(`${windowId} stack ${JSON.stringify(want)}`, `return ids(${JSON.stringify(windowId)}).then((got) => JSON.stringify(got) === ${JSON.stringify(JSON.stringify(want))} ? got : M.probe("media.nowPlaying", "w1").then((np) => ({ error: JSON.stringify({ got, np: JSON.parse(np).map((e) => [e.tabId, e.playbackState, e.controllable, e.removed, Math.round(e.touchedAt % 100000)]), w: Object.values(st().windows).map((w) => [w.id, w.profileId, w.activeTabIds, w.incognito]) }) })));`, ms);
+  until(`${windowId} stack ${JSON.stringify(want)}`, `return ids(${jsLiteral(windowId)}).then((got) => JSON.stringify(got) === ${jsLiteral(JSON.stringify(want))} ? got : M.probe("media.nowPlaying", "w1").then((np) => ({ error: JSON.stringify({ got, np: JSON.parse(np).map((e) => [e.tabId, e.playbackState, e.controllable, e.removed, Math.round(e.touchedAt % 100000)]), w: Object.values(st().windows).map((w) => [w.id, w.profileId, w.activeTabIds, w.incognito]) }) })));`, ms);
 const centre = (f) => [Math.round(f[0] + f[2] / 2), Math.round(f[1] + f[3] / 2)];
 
 const bezier = (x1, y1, x2, y2) => (x) => {
@@ -185,7 +187,7 @@ const settledAt = (series, to) => {
 async function checkStack() {
   await rep.check("pages-load", async () => {
     for (const [tab, name] of [["a", "player-a"], ["c", "player-c"], ["d", "player-d"]]) {
-      await run(`ac.actions.switchToTab(${JSON.stringify(tab)}); return true;`);
+      await run(`ac.actions.switchToTab(${jsLiteral(tab)}); return true;`);
       const end = Date.now() + 15000;
       while (Date.now() < end && (await inPage(name, "!!document.getElementById('tone')").catch(() => false)) !== true) await sleep(200);
     }
@@ -209,8 +211,8 @@ async function checkStack() {
     const swipe = (sign, end) => run(`
       const H = globalThis.expo.modules.SolaraHosted;
       const steps = [
-        { phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: ${18 * sign}, dy: 0 }, { phase: "changed", dx: ${22 * sign}, dy: 0 },
-        { phase: "changed", dx: ${22 * sign}, dy: 0 }, { phase: "changed", dx: ${22 * sign}, dy: 0 }, { phase: ${JSON.stringify(end)}, dx: 0, dy: 0 },
+        { phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: ${jsLiteral(18 * sign)}, dy: 0 }, { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 },
+        { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 }, { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 }, { phase: ${jsLiteral(end)}, dx: 0, dy: 0 },
       ].map((step, i) => ({ ...step, atMs: i * 16, timestampMs: i * 16 }));
       const samples = [];
       let done = false;
@@ -255,7 +257,7 @@ async function checkStack() {
   });
 
   await rep.check("front-video-on-screen-hides-the-stack-only-there", async () => {
-    const shown = (id) => `return globalThis.expo.modules.SolaraHosted.sidebarPages(${JSON.stringify(id)}).then(JSON.parse).then((pages) => pages.find((entry) => entry.player)?.player ?? null).then((p) => !!p?.made && !p.hidden && p.alpha > 0)`;
+    const shown = (id) => `return globalThis.expo.modules.SolaraHosted.sidebarPages(${jsLiteral(id)}).then(JSON.parse).then((pages) => pages.find((entry) => entry.player)?.player ?? null).then((p) => !!p?.made && !p.hidden && p.alpha > 0)`;
     await run(`ac.actions.switchToTab("a"); return true;`);
     const w1 = await stackIs("w1", ["d", "c", "a"]);
     await stackIs("w2", ["d", "c", "a"]);
@@ -271,22 +273,26 @@ async function checkStack() {
   });
 
   await rep.check("private-shows-only-private", async () => {
-    const pw = await run(`return st().createWindow({ incognito: true, frame: [240, 140, 900, 600], url: ${JSON.stringify(url("player-x"))} });`);
-    const pw2 = await run(`return st().createWindow({ incognito: true, frame: [260, 160, 900, 600], url: ${JSON.stringify(url("x3"))} });`);
+    const pw = await run(`return st().createWindow({ incognito: true, frame: [240, 140, 900, 600], url: ${jsLiteral(url("player-x"))} });`);
+    const pw2 = await run(`return st().createWindow({ incognito: true, frame: [260, 160, 900, 600], url: ${jsLiteral(url("x3"))} });`);
     try {
-      await until("private page", `return Object.values(st().tabs).some((t) => t.windowId === ${JSON.stringify(pw)} && !st().live[t.id]?.isLoading) || null;`, 15000);
+      await until("private page", `return Object.values(st().tabs).some((t) => t.windowId === ${jsLiteral(pw)} && !st().live[t.id]?.isLoading) || null;`, 15000);
+      const deadline = Date.now() + 15000;
+      let toneReady = false;
+      while (Date.now() < deadline && !(toneReady = await inPage("player-x", "!!document.getElementById('tone')").catch(() => false))) await sleep(200);
+      assert.ok(toneReady, "the private audio fixture loaded");
       await play("player-x");
-      const px = await run(`return st().windows[${JSON.stringify(pw)}].tabIds[0];`);
-      await run(`st().newTab(${JSON.stringify(pw)}, { url: ${JSON.stringify(url("x2"))} }); return true;`);
-      await until("private window shows another tab", `const w = st().windows[${JSON.stringify(pw)}]; return w.activeTabIds[w.profileId] !== ${JSON.stringify(px)} || null;`, 5000);
+      const px = await run(`return st().windows[${jsLiteral(pw)}].tabIds[0];`);
+      await run(`st().newTab(${jsLiteral(pw)}, { url: ${jsLiteral(url("x2"))} }); return true;`);
+      await until("private window shows another tab", `const w = st().windows[${jsLiteral(pw)}]; return w.activeTabIds[w.profileId] !== ${jsLiteral(px)} || null;`, 5000);
       const privateIds = await stackIs(pw, [px]);
       const second = await stackIs(pw2, [px]);
       const w1 = await stackIs("w1", ["d", "c", "a"]);
       const w2 = await stackIs("w2", ["d", "c", "a"]);
       return { private: privateIds, second, w1, w2 };
     } finally {
-      await run(`st().closeWindow(${JSON.stringify(pw)}); st().closeWindow(${JSON.stringify(pw2)}); return true;`);
-      await until("private windows close", `return (!st().windows[${JSON.stringify(pw)}] && !st().windows[${JSON.stringify(pw2)}]) || null;`, 5000);
+      await run(`st().closeWindow(${jsLiteral(pw)}); st().closeWindow(${jsLiteral(pw2)}); return true;`);
+      await until("private windows close", `return (!st().windows[${jsLiteral(pw)}] && !st().windows[${jsLiteral(pw2)}]) || null;`, 5000);
     }
   });
 
@@ -302,7 +308,7 @@ async function checkStack() {
     const r = await run(`return rows("w1");`);
     assert.equal(r[0].tabId, "d");
     const p = centre(r[0].frames.play);
-    const after = await run(`return hover("w1", ${JSON.stringify(p)}).then(() => act("w1", "mouse:down:${p[0]},${p[1]}")).then(() => settle(20)).then(() => act("w1", "mouse:up:${p[0]},${p[1]}")).then(() => rows("w1")).then((r) => r.map((row) => row.peeking));`);
+    const after = await run(`return hover("w1", ${jsLiteral(p)}).then(() => act("w1", ${jsLiteral(`mouse:down:${p[0]},${p[1]}`)})).then(() => settle(20)).then(() => act("w1", ${jsLiteral(`mouse:up:${p[0]},${p[1]}`)})).then(() => rows("w1")).then((r) => r.map((row) => row.peeking));`);
     assert.deepEqual(after, [false, true, true], "the click opened the stack instead of reaching the front card");
     const end = Date.now() + 3000;
     let stopped = false;
@@ -319,7 +325,7 @@ async function checkStack() {
   await rep.check("hover-opens-at-60fps", async () => {
     const r = await run(`return rows("w1");`);
     const target = centre(r[0].frames.title);
-    const { out, marks } = await run(`return sample("w1", 900, (mark) => settle(80).then(() => hover("w1", ${JSON.stringify(target)})).then(() => mark("hover")));`, 8000);
+    const { out, marks } = await run(`return sample("w1", 900, (mark) => settle(80).then(() => hover("w1", ${jsLiteral(target)})).then(() => mark("hover")));`, 8000);
     const pace = cadence(out);
     const other = await run(`return rows("w2").then((r) => r.map((row) => row.peeking));`);
     assert.deepEqual(other, [false, true, true], "hovering w1's stack opened w2's");
@@ -369,8 +375,8 @@ async function checkStack() {
 
   await rep.check("peek-click-opens-escape-closes", async () => {
     const top = await run(`return rows("w1").then((r) => { const f = r[0].frames; return [Math.round(f.seek[0] + f.seek[2] / 2), Math.round(f.art[1] - 7.5 - 3)]; });`);
-    const hit = await run(`return act("w1", "hit:" + ${top[0]} + "," + ${top[1]});`);
-    await run(`return click("w1", ${JSON.stringify(top)}).then(() => true);`);
+    const hit = await run(`return act("w1", "hit:" + ${jsLiteral(top[0])} + "," + ${jsLiteral(top[1])});`);
+    await run(`return click("w1", ${jsLiteral(top)}).then(() => true);`);
     await until("stack open", `return rows("w1").then((r) => r.every((row) => !row.peeking) || null);`, 2000);
     await run(`return act("w1", "keys:0:\\u001b:53").then(() => true);`);
     await until("stack closed", `return rows("w1").then((r) => r[1]?.peeking || null);`, 2000);
@@ -405,7 +411,7 @@ async function checkStack() {
     const r = await run(`return rows("w1");`);
     const closing = r[0].tabId;
     const point = [Math.round(r[0].frames.close[0] + r[0].frames.close[2] / 2), Math.round(r[0].frames.close[1] + r[0].frames.close[3] / 2)];
-    const { out, marks } = await run(`return sample("w1", 500, (mark) => mark("press").then(() => click("w1", ${JSON.stringify(point)})).then(() => mark("up")));`, 8000);
+    const { out, marks } = await run(`return sample("w1", 500, (mark) => mark("press").then(() => click("w1", ${jsLiteral(point)})).then(() => mark("up")));`, 8000);
     const pace = cadence(out);
     const leaving = out.flatMap((frame) => frame.filter((card) => card.id === closing)).map((card) => ({ ...card, t: card.t * 1000 }));
     const gone = leaving.length ? leaving.length - 1 : -1;
@@ -455,7 +461,7 @@ async function checkStack() {
   await rep.check("picture-in-picture-from-the-card", async () => {
     const holder = () => run(`return C.devPictureInPictureHolder();`);
     const state = () => run(`return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.find((e) => e.tabId === "v") || null);`);
-    const front = (id) => run(`return rows(${JSON.stringify(id)}).then((r) => r.find((row) => row.tabId === "v") || null);`);
+    const front = (id) => run(`return rows(${jsLiteral(id)}).then((r) => r.find((row) => row.tabId === "v") || null);`);
     await run(`ac.actions.switchToTab("v"); return true;`);
     const end = Date.now() + 15000;
     while (Date.now() < end && (await inPage("video-v", "!!document.getElementById('v')").catch(() => false)) !== true) await sleep(200);
@@ -496,16 +502,16 @@ async function checkStack() {
   });
   await rep.check("picture-in-picture-takeover-pauses-the-old-card", async () => {
     const holder = () => run(`return C.devPictureInPictureHolder();`);
-    const reported = (tab) => run(`return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.find((e) => e.tabId === ${JSON.stringify(tab)})?.playbackState ?? null);`);
+    const reported = (tab) => run(`return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.find((e) => e.tabId === ${jsLiteral(tab)})?.playbackState ?? null);`);
     await run(`ac.actions.switchToTab("w"); return true;`);
     const end = Date.now() + 15000;
     while (Date.now() < end && (await inPage("video-w", "!!document.getElementById('v')").catch(() => false)) !== true) await sleep(200);
     await run(`ac.actions.switchToTab("d2"); return true;`);
     for (const [tab, name] of [["v", "video-v"], ["w", "video-w"]]) {
       await inPage(name, "(document.getElementById('v').play().catch(() => {}), true)");
-      await until(`${tab} playing`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${JSON.stringify(tab)} && e.playbackState === "playing" && e.controllable && e.hasVideo && !e.removed) || null);`, 10000);
+      await until(`${tab} playing`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${jsLiteral(tab)} && e.playbackState === "playing" && e.controllable && e.hasVideo && !e.removed) || null);`, 10000);
     }
-    const pressPip = (tab) => run(`return rows("w1").then((r) => { const row = r.find((x) => x.tabId === ${JSON.stringify(tab)}); if (!row?.frames.pip) throw new Error("no PiP button on " + ${JSON.stringify(tab)} + "'s card: " + JSON.stringify(r.map((x) => [x.tabId, x.peeking]))); return click("w1", centre(row.frames.pip)); }).then(() => true);`);
+    const pressPip = (tab) => run(`return rows("w1").then((r) => { const row = r.find((x) => x.tabId === ${jsLiteral(tab)}); if (!row?.frames.pip) throw new Error("no PiP button on " + ${jsLiteral(tab)} + "'s card: " + JSON.stringify(r.map((x) => [x.tabId, x.peeking]))); return click("w1", centre(row.frames.pip)); }).then(() => true);`);
     const openFor = async (tab) => {
       const r = await run(`return rows("w1");`);
       const row = r.find((x) => x.tabId === tab);
@@ -514,7 +520,7 @@ async function checkStack() {
         await until("w1 open", `return rows("w1").then((r) => r.every((row) => !row.peeking) || null);`, 2000);
       }
       await pressPip(tab);
-      return until(`${tab} holds the PiP`, `return C.devPictureInPictureHolder().then((h) => h === ${JSON.stringify(tab)} ? h : null);`, 6000);
+      return until(`${tab} holds the PiP`, `return C.devPictureInPictureHolder().then((h) => h === ${jsLiteral(tab)} ? h : null);`, 6000);
     };
     const out = { first: await openFor("v") };
     out.second = await openFor("w");
@@ -536,7 +542,7 @@ async function checkStack() {
   await rep.check("front-card-is-the-same-on-every-profile", async () => {
     const touch = async (name, tab) => {
       await inPage(name, "(document.getElementById('tone').pause(), true)");
-      await until(`${tab} paused`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${JSON.stringify(tab)} && e.playbackState === "paused") || null);`, 6000);
+      await until(`${tab} paused`, `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => rows.some((e) => e.tabId === ${jsLiteral(tab)} && e.playbackState === "paused") || null);`, 6000);
       await play(name);
     };
     await run(`ac.actions.switchToTab("d2"); return true;`);
@@ -550,8 +556,8 @@ async function checkStack() {
     const swipe = (sign) => run(`
       const H = globalThis.expo.modules.SolaraHosted;
       const steps = [
-        { phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: ${18 * sign}, dy: 0 }, { phase: "changed", dx: ${22 * sign}, dy: 0 },
-        { phase: "changed", dx: ${22 * sign}, dy: 0 }, { phase: "changed", dx: ${22 * sign}, dy: 0 }, { phase: "ended", dx: 0, dy: 0 },
+        { phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: ${jsLiteral(18 * sign)}, dy: 0 }, { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 },
+        { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 }, { phase: "changed", dx: ${jsLiteral(22 * sign)}, dy: 0 }, { phase: "ended", dx: 0, dy: 0 },
       ].map((step, i) => ({ ...step, atMs: i * 16, timestampMs: i * 16 }));
       const samples = [];
       let done = false;
@@ -583,11 +589,12 @@ async function checkStack() {
   });
   await rep.check("peek and Little Solara media teardown", async () => {
     const source = "a2";
-    await run(`ac.actions.switchToTab(${JSON.stringify(source)}); return true;`);
-    const peek = await run(`return st().openPeek(${JSON.stringify(source)}, ${JSON.stringify(url("player-peek"))});`);
-    const report = (tab, playing) => `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) => ${playing ? "" : "!"}rows.some((row) => row.tabId === ${JSON.stringify(tab)} ${playing ? '&& row.playbackState === "playing"' : ""}));`;
+    await run(`ac.actions.switchToTab(${jsLiteral(source)}); return true;`);
+    const peek = await run(`return st().openPeek(${jsLiteral(source)}, ${jsLiteral(url("player-peek"))});`);
+    const report = (tab, playing) => `return M.probe("media.nowPlaying", "w1").then(JSON.parse).then((rows) =>
+      rows.some((row) => row.tabId === ${jsLiteral(tab)} && (!${jsLiteral(playing)} || row.playbackState === "playing")) === ${jsLiteral(playing)});`;
     try {
-      await until("Peek fixture ready", `return st().tabs[${JSON.stringify(peek)}]?.title === "player-peek";`, 12000);
+      await until("Peek fixture ready", `return st().tabs[${jsLiteral(peek)}]?.title === "player-peek";`, 12000);
       await play("player-peek");
       await until("Peek is playing in Swift", report(peek, true));
     } finally {
@@ -599,15 +606,15 @@ async function checkStack() {
     await run(`ac.runCommand({ command: "newLittleSolara" }); return true;`);
     const small = await until("Little Solara tab", `return Object.values(st().windows).find((w) => w.kind === "small")?.tabIds[0] ?? null;`);
     try {
-      await run(`st().navigate(${JSON.stringify(small)}, ${JSON.stringify(url("player-little"))}, { userInitiated: true }); return true;`);
-      await until("Little Solara fixture ready", `return st().tabs[${JSON.stringify(small)}]?.title === "player-little";`, 12000);
+      await run(`st().navigate(${jsLiteral(small)}, ${jsLiteral(url("player-little"))}, { userInitiated: true }); return true;`);
+      await until("Little Solara fixture ready", `return st().tabs[${jsLiteral(small)}]?.title === "player-little";`, 12000);
       await play("player-little");
       await until("Little Solara is playing in Swift", report(small, true));
-      await run(`st().navigate(${JSON.stringify(small)}, ${JSON.stringify(url("replacement"))}, { userInitiated: true }); return true;`);
-      await until("replacement committed", `return st().tabs[${JSON.stringify(small)}]?.title === "REPLACEMENT";`, 12000);
+      await run(`st().navigate(${jsLiteral(small)}, ${jsLiteral(url("replacement"))}, { userInitiated: true }); return true;`);
+      await until("replacement committed", `return st().tabs[${jsLiteral(small)}]?.title === "REPLACEMENT";`, 12000);
       await until("replacement cleared the old media", report(small, false));
     } finally {
-      await run(`st().closeTab(${JSON.stringify(small)}); return true;`);
+      await run(`st().closeTab(${jsLiteral(small)}); return true;`);
     }
     return { peek, small };
   });
@@ -630,12 +637,12 @@ try {
     assert.equal(status.safeMode, "option");
     assert.equal(status.active, true);
     const window = await run(`return Object.keys(st().windows)[0];`);
-    const tab = await run(`return st().newTab(${JSON.stringify(window)}, { url: ${JSON.stringify(url("player-safe"))} });`);
-    const session = `M.probe("media.nowPlaying", ${JSON.stringify(window)}).then(JSON.parse).then((rows) => rows.find((row) => row.tabId === ${JSON.stringify(tab)}))`;
-    await until("safe mode fixture ready", `return st().tabs[${JSON.stringify(tab)}]?.title === "player-safe";`, 12000);
+    const tab = await run(`return st().newTab(${jsLiteral(window)}, { url: ${jsLiteral(url("player-safe"))} });`);
+    const session = `M.probe("media.nowPlaying", ${jsLiteral(window)}).then(JSON.parse).then((rows) => rows.find((row) => row.tabId === ${jsLiteral(tab)}))`;
+    await until("safe mode fixture ready", `return st().tabs[${jsLiteral(tab)}]?.title === "player-safe";`, 12000);
     await play("player-safe");
     await until("safe mode is playing in Swift", `return ${session}.then((row) => row?.playbackState === "playing");`);
-    await run(`st().closeTab(${JSON.stringify(tab)}); return true;`);
+    await run(`st().closeTab(${jsLiteral(tab)}); return true;`);
     await until("safe mode cleared media", `return ${session}.then((row) => !row);`);
     return { window, tab };
   });

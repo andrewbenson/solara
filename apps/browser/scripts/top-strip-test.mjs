@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { assertDockTrace } from "./top-strip-dock.mjs";
 import { screenMatrix, failedConditions, downloadSamples } from "./top-strip-support.mjs";
@@ -243,7 +244,7 @@ const SWIPE = [{ phase: "began", dx: 0, dy: 0 }, ...[-30, -30, -30, -30].map((dx
 const LOOKS = [
   [
     "paging",
-    `win("w1").then((n) => { globalThis.expo.modules.SolaraSwipe.devSimulate(700, 22, n, ${JSON.stringify(SWIPE)}, true); return true; });`,
+    `win("w1").then((n) => { globalThis.expo.modules.SolaraSwipe.devSimulate(700, 22, n, ${jsLiteral(SWIPE)}, true); return true; });`,
     `win("w1").then((n) => globalThis.expo.modules.SolaraSwipe.devSimulate(700, 22, n, [{ phase: "changed", dx: 60, dy: 0, atMs: 0, timestampMs: 0 }, { phase: "ended", dx: 0, dy: 0, atMs: 16, timestampMs: 16 }], true)).then(() => st().switchProfile("w1", "default"));`,
   ],
   ["flipped", `st().updateSettings({ appearance: st().ui.appDark ? "light" : "dark" });`, `st().updateSettings({ appearance: "light" });`],
@@ -287,7 +288,7 @@ async function measure(native) {
       await app.quit();
       return null;
     }
-    assert.equal(await run(`return globalThis.expo.modules.SolaraTopStrip.devResizeWindow("w1", ${W}, ${H});`), true, "the strip fixture sets a content size within the screen visible frame");
+    assert.equal(await run(`return globalThis.expo.modules.SolaraTopStrip.devResizeWindow("w1", ${jsLiteral(W)}, ${jsLiteral(H)});`), true, "the strip fixture sets a content size within the screen visible frame");
     const resized = nativeWindow(await untilSnapshot(app, `the actual strip fixture is ${W} by ${H}`, (w) => ({
       "Math.abs((w?.frame?.width ?? w?.frame?.[2]) - W) <= 0.5": () => Math.abs((w?.frame?.width ?? w?.frame?.[2]) - W) <= 0.5,
       "Math.abs(w?.shell?.contract?.bounds?.[2] - W) <= 0.5": () => Math.abs(w?.shell?.contract?.bounds?.[2] - W) <= 0.5,
@@ -315,14 +316,14 @@ async function measure(native) {
       try {
         await run(`st().switchProfile("w1", "work"); st().updateSettings({ newTabPosition: "bottom" }); return true;`);
         for (const opens of ["page", "commandBar"]) {
-          await run(`st().updateSettings({ newTabOpens: ${JSON.stringify(opens)} }); st().activate("k1"); return true;`);
+          await run(`st().updateSettings({ newTabOpens: ${jsLiteral(opens)} }); st().activate("k1"); return true;`);
           const ready = await untilSnapshot(app, "the work strip's + is visible", (w) => ({
             "the Work profile is selected": () => w?.profileId === "work",
             "one + control is mounted": () => w?.topStrip?.items?.items.filter((item) => item.kind === "newTab").length === 1
           }));
           const button = nativeWindow(ready).topStrip.items.items.find((item) => item.kind === "newTab");
           assert.ok(button.windowX >= 0 && button.windowX + button.width <= W, "the + click is inside the actual window");
-          await run(`return act("w1", "click:${button.windowX + button.width / 2},${button.windowY + button.height / 2}");`);
+          await run(`return act("w1", ${jsLiteral(`click:${button.windowX + button.width / 2},${button.windowY + button.height / 2}`)});`);
           if (opens === "commandBar") {
             const poll = async (what, read, accept) => {
               const end = Date.now() + 8000;
@@ -337,7 +338,7 @@ async function measure(native) {
             const barOpen = () => run(`const p = st().windowUi.w1?.panel; return { open: p?.open === true && p?.newTab != null, active: st().windows.w1.activeTabIds.work, placeholders: Object.values(st().tabs).filter((t) => t.newTabPlaceholder).length };`);
             const opened = await poll("the strip's + opens the Command Bar over k1", barOpen, (got) => got.open);
             assert.deepEqual(opened, { open: true, active: "k1", placeholders: 0 }, "in Command Bar mode the strip's + toggles the bar as on main and makes no tab");
-            await run(`return act("w1", "click:${button.windowX + button.width / 2},${button.windowY + button.height / 2}");`);
+            await run(`return act("w1", ${jsLiteral(`click:${button.windowX + button.width / 2},${button.windowY + button.height / 2}`)});`);
             const closed = await poll("a second + closes the Command Bar", barOpen, (got) => !got.open);
             assert.deepEqual(closed, { open: false, active: "k1", placeholders: 0 }, "closing the bar leaves k1 selected and no placeholder");
             continue;
@@ -349,7 +350,7 @@ async function measure(native) {
           }));
           const first = nativeWindow(selected).selectedTabId;
           made.push(first);
-          assert.equal(await run(`return st().tabs[${JSON.stringify(first)}]?.newTabPlaceholder;`), true);
+          assert.equal(await run(`return st().tabs[${jsLiteral(first)}]?.newTabPlaceholder;`), true);
           await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
           const repeated = await untilSnapshot(app, "repeated Cmd-T keeps the prior empty strip row", (w) => ({
             "a fresh placeholder is selected": () => !!w?.selectedTabId && w.selectedTabId !== first && !["k1", "k2", "k3"].includes(w.selectedTabId),
@@ -358,14 +359,14 @@ async function measure(native) {
           }));
           const second = nativeWindow(repeated).selectedTabId;
           made.push(second);
-          assert.notEqual(await run(`return st().tabs[${JSON.stringify(first)}]?.newTabPlaceholder;`), true);
+          assert.notEqual(await run(`return st().tabs[${jsLiteral(first)}]?.newTabPlaceholder;`), true);
           await run(`st().activate("k1"); return true;`);
-          assert.equal(await run(`return !!st().tabs[${JSON.stringify(second)}];`), false, "leaving the strip's untouched placeholder discards it");
-          await run(`st().closeTab(${JSON.stringify(first)}); return true;`);
+          assert.equal(await run(`return !!st().tabs[${jsLiteral(second)}];`), false, "leaving the strip's untouched placeholder discards it");
+          await run(`st().closeTab(${jsLiteral(first)}); return true;`);
         }
         return { settings: ["page", "commandBar"], tabs: made };
       } finally {
-        await run(`st().activate("k1"); for (const id of ${JSON.stringify(made)}) if (st().tabs[id]) st().closeTab(id); st().updateSettings({ newTabOpens: ${JSON.stringify(before.newTabOpens)}, newTabPosition: ${JSON.stringify(before.newTabPosition)} }); st().switchProfile("w1", ${JSON.stringify(before.profileId)}); st().activate(${JSON.stringify(before.active)}); return true;`);
+        await run(`st().activate("k1"); for (const id of ${jsLiteral(made)}) if (st().tabs[id]) st().closeTab(id); st().updateSettings({ newTabOpens: ${jsLiteral(before.newTabOpens)}, newTabPosition: ${jsLiteral(before.newTabPosition)} }); st().switchProfile("w1", ${jsLiteral(before.profileId)}); st().activate(${jsLiteral(before.active)}); return true;`);
       }
     });
     const out = { width: W, height: H, spans: await run(`return runs("w1", 21);`) };
@@ -391,13 +392,13 @@ async function measure(native) {
       assert.deepEqual(strip.keys, out.keys);
     }
     const png = join(scratch, native ? "native.png" : "rn.png");
-    out.snapshot = (await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(png)});`)) ? png : null;
+    out.snapshot = (await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(png)});`)) ? png : null;
     await nativeCapture(app, out.snapshot);
     out.looks = {};
     for (const [look, setup, undo] of LOOKS) {
       const shot = join(scratch, `${native ? "native" : "rn"}-${look}.png`);
       await run(`return Promise.resolve((() => { ${setup} })()).then(() => settle(900));`);
-      out.looks[look] = (await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(shot)});`)) ? shot : null;
+      out.looks[look] = (await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(shot)});`)) ? shot : null;
       await nativeCapture(app, out.looks[look], look === "peek" ? 56 : 42);
       if (look === "peek") {
         out.peekHit = await run(`return act("w1", "hit:200,22");`);
@@ -429,12 +430,12 @@ async function measure(native) {
       const seen = {};
       st().toggleSidebar("w1");
       return settle(600).then(() => peek().show()).then(() => settle(400))
-        .then(() => act("w1", "hit:${W - 31},27")).then((hit) => (seen.hit = hit)).then(() => seen);`);
+        .then(() => act("w1", ${jsLiteral(`hit:${W - 31},27`)})).then((hit) => (seen.hit = hit)).then(() => seen);`);
     await untilSnapshot(app, "native hit before the click", (w) => ({
       "!w.topStrip.downloadsOpen": () => !w.topStrip.downloadsOpen,
       "w.stripPoints.some((p) => p.x === W - 31 && p.y === 27 && p.hit === out.peekHeld.hit)": () => w.stripPoints.some((p) => p.x === W - 31 && p.y === 27 && p.hit === out.peekHeld.hit)
     }), 8000, { stripPoints: [[W - 31, 27]] });
-    Object.assign(out.peekHeld, await run(`return act("w1", "click:${W - 31},27").then(() => settle(400)).then(() => ({ open: !!st().windowUi.w1?.downloadsOpen, panel: !!st().windowUi.w1?.panel.open }));`));
+    Object.assign(out.peekHeld, await run(`return act("w1", ${jsLiteral(`click:${W - 31},27`)}).then(() => settle(400)).then(() => ({ open: !!st().windowUi.w1?.downloadsOpen, panel: !!st().windowUi.w1?.panel.open }));`));
     writeFileSync(join(scratch, `${native ? "native" : "rn"}-peek-held.json`), JSON.stringify(out.peekHeld, null, 2));
     assert.equal(out.peekHeld.open, true, `peek downloads click opens the list: ${JSON.stringify(out.peekHeld)}`);
     await untilSnapshot(app, "native downloads open", (w) => ({
@@ -459,17 +460,17 @@ async function measure(native) {
     out.peekPress = { presses: [] };
     const peekTabX = await run(`
       return act("w1", "mouse:moved:600,22").then(() => settle(0)).then(() => win("w1")).then((n) => {
-        const xs = Array.from({ length: ${W} }, (_, x) => x);
+        const xs = Array.from({ length: ${jsLiteral(W)} }, (_, x) => x);
         return Promise.all(xs.map((x) => C.devWindow(n, "ax:" + x + ",22"))).then((labels) => {
           const matches = xs.filter((x) => labels[x].split(" < ")[0].startsWith("AXRadioButton|g1a.example|"));
           return matches.length ? (matches[0] + matches.at(-1)) / 2 : null;
         });
       });`);
     assert.ok(Number.isFinite(peekTabX), "the live peek exposes the g1a tab's accessibility span");
-    const press = (x, y) => run(`return act("w1", "mouse:down:${x},${y}").then(() => settle(100)).then(() => act("w1", "mouse:up:${x},${y}")).then(() => settle(500))
+    const press = (x, y) => run(`return act("w1", ${jsLiteral(`mouse:down:${x},${y}`)}).then(() => settle(100)).then(() => act("w1", ${jsLiteral(`mouse:up:${x},${y}`)})).then(() => settle(500))
       .then(() => ({ panel: !!st().windowUi.w1?.panel.open, active: st().windows.w1.activeTabIds.default, downloads: !!st().windowUi.w1?.downloadsOpen }));`);
     for (const [x, y, what] of [[peekTabX, 22, "tab"], [W - 31, 27, "downloads"]]) {
-      const hit = await run(`return act("w1", "hit:${x},${y}");`);
+      const hit = await run(`return act("w1", ${jsLiteral(`hit:${x},${y}`)});`);
       await untilSnapshot(app, `${what} native hit before press`, (w) => ({
         "(!native || w?.topStrip?.peek?.live === true)": () => (!native || w?.topStrip?.peek?.live === true),
         "w.stripPoints.some((p) => p.x === x && p.y === y && p.hit === hit)": () => w.stripPoints.some((p) => p.x === x && p.y === y && p.hit === hit)
@@ -549,12 +550,12 @@ async function measure(native) {
         "dropped tab follows the expected predecessor": () => !!added && (w.tabIds[w.tabIds.indexOf(added.id) - 1] ?? null) === out.peekFile.after,
       };
     }, 8000, { fields: [...STRIP_FIELDS, "tabs.url"] });
-    await run(`st().closeTab(${JSON.stringify(out.peekFile.added)}); st().activate("t1"); st().toggleSidebar("w1"); return settle(600);`);
+    await run(`st().closeTab(${jsLiteral(out.peekFile.added)}); st().activate("t1"); st().toggleSidebar("w1"); return settle(600);`);
     out.peekFrames = {};
     for (const value of [0.25, 0.5, 0.75]) {
       const shot = join(scratch, `${native ? "native" : "rn"}-peek-${value}.png`);
-      await run(`st().toggleSidebar("w1"); return settle(600).then(() => globalThis.acLayout.peek["strip:w1"].show()).then(() => settle(400)).then(() => globalThis.acLayout.peek["strip:w1"].pin(${value})).then(() => settle(200));`);
-      out.peekFrames[value] = (await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(shot)});`)) ? shot : null;
+      await run(`st().toggleSidebar("w1"); return settle(600).then(() => globalThis.acLayout.peek["strip:w1"].show()).then(() => settle(400)).then(() => globalThis.acLayout.peek["strip:w1"].pin(${jsLiteral(value)})).then(() => settle(200));`);
+      out.peekFrames[value] = (await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(shot)});`)) ? shot : null;
       await nativeCapture(app, out.peekFrames[value], 80);
       await run(`globalThis.acLayout.peek["strip:w1"].pin(1); globalThis.acLayout.peek["strip:w1"].hide(); return settle(600).then(() => { st().toggleSidebar("w1"); return settle(600); });`);
     }
@@ -563,12 +564,12 @@ async function measure(native) {
       const peek = () => globalThis.acLayout.peek["strip:w1"];
       st().toggleSidebar("w1");
       return settle(600).then(() => peek().show()).then(() => settle(400))
-        .then(() => act("w1", "click:${W - 31},27")).then(() => settle(100)).then(() => st().closePanel("w1")).then(() => settle(600)).then(() => win("w1"))
+        .then(() => act("w1", ${jsLiteral(`click:${W - 31},27`)})).then(() => settle(100)).then(() => st().closePanel("w1")).then(() => settle(600)).then(() => win("w1"))
         .then((n) => {
-          const points = ${JSON.stringify(downloadsPoints)};
+          const points = ${jsLiteral(downloadsPoints)};
           return Promise.all(points.map(([x, y]) => C.devWindow(n, "hit:" + x + "," + y))).then((hits) => {
             const edges = []; let prev = null;
-            hits.forEach((h, i) => { if (i === ${verticalCount} || h !== prev) edges.push(points[i].join(",") + " " + h); prev = h; });
+            hits.forEach((h, i) => { if (i === ${jsLiteral(verticalCount)} || h !== prev) edges.push(points[i].join(",") + " " + h); prev = h; });
             return edges;
           });
         })
@@ -628,7 +629,7 @@ async function measure(native) {
         "dropped tab follows the expected predecessor": () => !!added && (w.tabIds[w.tabIds.indexOf(added.id) - 1] ?? null) === out.docked.dropped,
       };
     }, 8000, { fields: [...STRIP_FIELDS, "tabs.url"] });
-    await run(`st().closeTab(${JSON.stringify(out.docked.added)}); st().activate("t1"); return settle(500);`);
+    await run(`st().closeTab(${jsLiteral(out.docked.added)}); st().activate("t1"); return settle(500);`);
     await preparePointLabels(app);
     out.labels = await run(`
       const W = st().windows.w1.frame[2];
@@ -656,14 +657,14 @@ async function measure(native) {
       ["rest", ``, ``],
       ["hoverDownloads", `return movePointer("w1", ${W - 25}, 21);`, `return movePointer("w1", 600, 400).then(() => ac.shell.devSetPointer("w1", null));`],
       ["hoverName", `return movePointer("w1", ${nameX}, 21);`, `return movePointer("w1", 600, 400).then(() => ac.shell.devSetPointer("w1", null));`],
-      ["pressDownloads", `return act("w1", "mouse:down:${W - 25},21");`, `return act("w1", "mouse:up:${W - 25},21").then(() => settle(300)).then(() => { st().setDownloadsOpen("w1", false); st().closePanel("w1"); });`],
+      ["pressDownloads", `return act("w1", ${jsLiteral(`mouse:down:${W - 25},21`)});`, `return act("w1", ${jsLiteral(`mouse:up:${W - 25},21`)}).then(() => settle(300)).then(() => { st().setDownloadsOpen("w1", false); st().closePanel("w1"); });`],
       ["downloadsOpen", `st().setDownloadsOpen("w1", true);`, `st().setDownloadsOpen("w1", false);`],
       ["glow", `globalThis.acTabDrag.setState({ overWindow: "w1" });`, `globalThis.acTabDrag.setState({ overWindow: null });`],
     ];
     for (const [look, setup, undo] of dockedLooks) {
       const shot = join(scratch, `${native ? "native" : "rn"}-docked-${look}.png`);
       await run(`return Promise.resolve((() => { ${setup} })()).then(() => settle(500));`);
-      out.dockedShots[look] = (await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(shot)});`)) ? shot : null;
+      out.dockedShots[look] = (await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(shot)});`)) ? shot : null;
       if (look !== "pressDownloads") await nativeCapture(app, out.dockedShots[look]);
       await run(`return Promise.resolve((() => { ${undo} })()).then(() => settle(600));`);
     }
@@ -672,7 +673,7 @@ async function measure(native) {
     out.glowMotion = {};
     for (const [name, hold] of [["full", 400], ["cut", 60]]) {
       out.glowMotion[name] = await run(`
-        return ${glowArm}.then(() => settle(50)).then(() => { globalThis.acTabDrag.setState({ overWindow: "w1" }); return settle(${hold}); })
+        return ${glowArm}.then(() => settle(50)).then(() => { globalThis.acTabDrag.setState({ overWindow: "w1" }); return settle(${jsLiteral(hold)}); })
           .then(() => { globalThis.acTabDrag.setState({ overWindow: null }); return settle(400); }).then(() => ${glowRead});`);
       if (native) {
         const state = await untilSnapshot(app, "native drop glow trace", (w) => ({
@@ -682,12 +683,12 @@ async function measure(native) {
       }
     }
     out.dockedDownloadsAt = await run(`
-      return act("w1", "click:${W - 25},21").then(() => settle(100)).then(() => st().closePanel("w1")).then(() => settle(600)).then(() => win("w1"))
+      return act("w1", ${jsLiteral(`click:${W - 25},21`)}).then(() => settle(100)).then(() => st().closePanel("w1")).then(() => settle(600)).then(() => win("w1"))
         .then((n) => {
-          const points = ${JSON.stringify(downloadsPoints)};
+          const points = ${jsLiteral(downloadsPoints)};
           return Promise.all(points.map(([x, y]) => C.devWindow(n, "hit:" + x + "," + y))).then((hits) => {
             const edges = []; let prev = null;
-            hits.forEach((h, i) => { if (i === ${verticalCount} || h !== prev) edges.push(points[i].join(",") + " " + h); prev = h; });
+            hits.forEach((h, i) => { if (i === ${jsLiteral(verticalCount)} || h !== prev) edges.push(points[i].join(",") + " " + h); prev = h; });
             return edges;
           });
         })
@@ -698,17 +699,17 @@ async function measure(native) {
       out.hiddenTop = { points: [] };
       await run(`st().toggleSidebar("w1"); return settle(800);`);
       for (const [x, y] of [[600, 2], [600, 24], [W - 31, 27]]) {
-        const point = { x, y, hit: await run(`return act("w1", "hit:${x},${y}");`) };
+        const point = { x, y, hit: await run(`return act("w1", ${jsLiteral(`hit:${x},${y}`)});`) };
         const beforeDrag = await untilSnapshot(app, "hidden top hit before drag", (w) => ({
           "w?.topStrip?.peek?.live === false": () => w?.topStrip?.peek?.live === false,
           "w.stripPoints.some((p) => p.x === x && p.y === y && p.hit === point.hit)": () => w.stripPoints.some((p) => p.x === x && p.y === y && p.hit === point.hit)
         }), 8000, { stripPoints: [[x, y]], fields: [...STRIP_FIELDS, "root.fileDropSequence"] });
         assert.doesNotMatch(point.hit, /StripPeek|SolaraHostedView|FileDropView|SwipeArea/, `the click at ${x},${y} reaches ${point.hit}`);
-        point.drag = await run(`return globalThis.expo.modules.SolaraFileDrop.devDrag("w1", "move", ${x}, ${y}, { urls: ["https://dropped.example/"] });`);
+        point.drag = await run(`return globalThis.expo.modules.SolaraFileDrop.devDrag("w1", "move", ${jsLiteral(x)}, ${jsLiteral(y)}, { urls: ["https://dropped.example/"] });`);
         const destination = /^(\S+) ([0-9]+)$/.exec(point.drag);
         assert.ok(destination, `drag move result: ${point.drag}`);
         assert.doesNotMatch(point.drag, /FileDropView/, `the drop at ${x},${y} goes to ${point.drag}`);
-        const target = JSON.parse(await run(`return win("w1").then((n) => globalThis.expo.modules.SolaraPages.devDropTarget(n, ${x}, ${y}, "public.url"));`));
+        const target = JSON.parse(await run(`return win("w1").then((n) => globalThis.expo.modules.SolaraPages.devDropTarget(n, ${jsLiteral(x)}, ${jsLiteral(y)}, "public.url"));`));
         assert.ok(Object.hasOwn(target, "view") && Array.isArray(target.chain), `drop target result: ${JSON.stringify(target)}`);
         const duringDrag = await untilSnapshot(app, "hidden top drop during move", (w, state) => ({
           "w?.topStrip?.peek?.live === false": () => w?.topStrip?.peek?.live === false,
@@ -720,11 +721,11 @@ async function measure(native) {
           8000, { dropTargets: [{ x, y, type: "public.url" }], tabDrag: true, fileDropAfter: beforeDrag.fileDropSequence,
             fields: [...STRIP_FIELDS, "root.fileDropSequence", "root.fileDropResults"] });
         assert.deepEqual(nativeWindow(duringDrag).dropTargets, [{ x, y, type: "public.url", view: target.view, chain: target.chain }]);
-        await run(`return globalThis.expo.modules.SolaraFileDrop.devDrag("w1", "cancel", ${x}, ${y}, {});`);
+        await run(`return globalThis.expo.modules.SolaraFileDrop.devDrag("w1", "cancel", ${jsLiteral(x)}, ${jsLiteral(y)}, {});`);
         const before = await untilSnapshot(app, "before hidden top swipe", () => ({}));
         Object.assign(point, await run(`
           const flick = [["began", 0], ["changed", -18], ["changed", -22], ["changed", -22], ["ended", 0]].map(([phase, dx], i) => ({ phase, dx, dy: 0, atMs: i * 16, timestampMs: i * 16, dispatch: "app" }));
-          return win("w1").then((n) => globalThis.expo.modules.SolaraSwipe.devSimulate(${x}, ${y}, n, flick, true)).then((r) => settle(500)
+          return win("w1").then((n) => globalThis.expo.modules.SolaraSwipe.devSimulate(${jsLiteral(x)}, ${jsLiteral(y)}, n, flick, true)).then((r) => settle(500)
             .then(() => ({ swipe: r.where, profile: st().windows.w1.profileId, live: globalThis.acLayout.peek["strip:w1"]?.live ?? null })));`));
         await untilSnapshot(app, "hidden top swipe and peek visibility", (w, state) => ({
           "state.swipeSimulation.count === before.swipeSimulation.count + 1": () => state.swipeSimulation.count === before.swipeSimulation.count + 1,
@@ -770,8 +771,8 @@ async function measure(native) {
       const stripRestored = await untilSnapshot(app, "native peek monitors after strip restore", (w) => ({
         "w?.topStrip?.peekMonitors === out.peekHover.afterStripBack": () => w?.topStrip?.peekMonitors === out.peekHover.afterStripBack
       }));
-      out.peekHover.w2 = await run(`const id = st().createWindow({ frame: [200, 160, ${Math.min(1200, W)}, ${Math.min(700, H)}] }); return settle(2500).then(() => id);`);
-      const w2 = JSON.stringify(out.peekHover.w2);
+      out.peekHover.w2 = await run(`const id = st().createWindow({ frame: [200, 160, ${jsLiteral(Math.min(1200, W))}, ${jsLiteral(Math.min(700, H))}] }); return settle(2500).then(() => id);`);
+      const w2 = jsLiteral(out.peekHover.w2);
       out.peekHover.secondOut = await run(`st().toggleSidebar(${w2}); return settle(600).then(() => globalThis.acLayout.peek["strip:" + ${w2}]?.show()).then(() => settle(500))
         .then(() => globalThis.expo.modules.SolaraTopStrip.peekMonitors());`);
       await untilSnapshot(app, "native second window peek monitors", (_, state) => ({
@@ -788,7 +789,7 @@ async function measure(native) {
       await run(`return ac.shell.devSetPointer("w1", null);`);
     }
     const t2 = out.spans.filter(([, , k]) => k !== "SolaraUI.StripNewTabButton").at(-1);
-    await run(`return act("w1", "click:${t2[0] + 70},21").then(() => settle(400));`);
+    await run(`return act("w1", ${jsLiteral(`click:${t2[0] + 70},21`)}).then(() => settle(400));`);
     out.clicked = await run(`return st().windows.w1.activeTabIds.default;`);
     await untilSnapshot(app, "clicked native tab", (w) => ({
       "w?.selectedTabId === out.clicked": () => w?.selectedTabId === out.clicked
@@ -824,7 +825,7 @@ async function measure(native) {
       const key = "g1a,g1b";
       const trace = ${native ? `() => globalThis.expo.modules.SolaraTopStrip.slotTrace("w1")` : `() => Promise.resolve(globalThis.acStrip.slotTrace(key))`};
       const arm = ${native ? `globalThis.expo.modules.SolaraTopStrip.traceSlot("w1", key)` : `Promise.resolve(globalThis.acStrip.traceSlot(key))`};
-      const path = ["${dragStart},21", "${dragStart + 10},21", "${dragEnd},21", ...Array(4).fill("${dragEnd},21")].join(";");
+      const path = ${jsLiteral([dragStart, dragStart + 10, dragEnd, ...Array(4).fill(dragEnd)].map((x) => `${x},21`).join(";"))};
       return arm.then(() => postDrag("w1", path)).then(() => settle(150 + 74 * 16 + 700)).then(trace).then((samples) => {
         const moved = st().windows.w1.tabIds.indexOf("t1") > st().windows.w1.tabIds.indexOf("g1b");
         return { moved, samples, tabIds: st().windows.w1.tabIds.slice() };
@@ -878,7 +879,7 @@ async function trailingControls() {
     for (const width of matrix.skipped) rep.record(`${context}: ${width} pt width`, { skip: `screen visibleFrame supports at most ${matrix.maximum} pt` });
     return matrix.widths;
   };
-  const resize = async (width) => assert.equal(await run(`return globalThis.expo.modules.SolaraTopStrip.devResizeWindow("w1", ${width}, ${height});`), true, `the hidden test window accepts ${width} by ${height} pt`);
+  const resize = async (width) => assert.equal(await run(`return globalThis.expo.modules.SolaraTopStrip.devResizeWindow("w1", ${jsLiteral(width)}, ${jsLiteral(height)});`), true, `the hidden test window accepts ${width} by ${height} pt`);
   const maxX = (rect) => rect[0] + rect[2];
   const maxY = (rect) => rect[1] + rect[3];
   const contains = (outer, inner) => inner[0] >= outer[0] - 0.5 && inner[1] >= outer[1] - 0.5 && maxX(inner) <= maxX(outer) + 0.5 && maxY(inner) <= maxY(outer) + 0.5;
@@ -975,7 +976,7 @@ async function trailingControls() {
     const inventory = await run(`return globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory", false);`);
     const number = inventory.windows.find((window) => window.id === "w1")?.number;
     assert.ok(Number.isInteger(number), "the owned strip window has a native window number");
-    const fullscreen = (on) => run(`return C.devWindow(${number}, "fakeFullScreen:${on ? 1 : 0}:0");`);
+    const fullscreen = (on) => run(`return C.devWindow(${jsLiteral(number)}, ${jsLiteral(`fakeFullScreen:${on ? 1 : 0}:0`)});`);
     for (const entered of [false, true, false]) {
       await fullscreen(entered);
       for (const width of widthsFor([800, 1000, 1600, 2000], `Work fullscreen=${entered}`)) {
@@ -989,7 +990,7 @@ async function trailingControls() {
     await run(`st().switchProfile("w1", "work"); return true;`);
     await check("Work", profileWidth, false);
     const title = "Work projects and research across all teams with a deliberately long profile name";
-    await run(`st().updateProfile("work", { name: ${JSON.stringify(title)} }); return true;`);
+    await run(`st().updateProfile("work", { name: ${jsLiteral(title)} }); return true;`);
     for (const entered of [false, true]) {
       await fullscreen(entered);
       for (const width of widthsFor([entered ? 280 : 360, 800, 1600], `long name fullscreen=${entered}`)) {
@@ -1132,7 +1133,7 @@ try {
     await rep.check("a click on a tab selects it", async () => assert.equal(native.clicked, "t2"));
     await rep.check("a click on a group's chip collapses it", async () => {
       const g1 = native.items.items.find((i) => i.kind === "groupChip" && i.id === "g1");
-      await native.run(`return act("w1", "click:${g1.windowX + g1.width / 2},21").then(() => settle(500));`);
+      await native.run(`return act("w1", ${jsLiteral(`click:${g1.windowX + g1.width / 2},21`)}).then(() => settle(500));`);
       assert.equal(await native.run(`return st().groups.g1.collapsed;`), true);
       await untilSnapshot(native.app, "collapsed native group", (w) => ({
         "w?.topStrip?.groups.some((g) => g.id === \"g1\" && g.collapsed)": () => w?.topStrip?.groups.some((g) => g.id === "g1" && g.collapsed)

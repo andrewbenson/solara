@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -37,11 +38,11 @@ const until = async (name, body, accept = Boolean, timeout = 8000) => {
   throw new Error(`${name}: timed out ${JSON.stringify(last)}`);
 };
 const menuRead = () => run('return D.devContextMenu("read", null);');
-const menuArm = (choice = null) => run(`return D.devContextMenu("arm", ${JSON.stringify(choice)});`);
+const menuArm = (choice = null) => run(`return D.devContextMenu("arm", ${jsLiteral(choice)});`);
 const menuWait = () => until("native menu model", 'return D.devContextMenu("read", null);', (value) => Array.isArray(value.items));
 const rows = (value) => value.items.map((row) => row.separator ? "separator" : `${row.id}:${row.title}:${row.enabled}`);
 let windowNumber;
-const act = (action) => run(`return C.devWindow(${windowNumber}, ${JSON.stringify(action)});`);
+const act = (action) => run(`return C.devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)});`);
 const toolbar = () => run('return T.devToolbar("w1", "a").then(JSON.parse);');
 const nativeButton = async (id) => until(`native ${id}`, 'return T.devToolbar("w1", "a").then(JSON.parse);', (value) => value.extensions?.some((item) => item.id === id)).then((value) => value.extensions.find((item) => item.id === id));
 const click = async (button, right = false) => {
@@ -70,17 +71,17 @@ try {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, "manifest.json"), JSON.stringify({ manifest_version: 3, name: `Menu Fixture ${index}`, version: "1.0", action: { default_popup: "popup.html" }, options_page: "options.html", side_panel: { default_path: "panel.html" }, permissions: ["sidePanel"] }));
     for (const name of ["popup", "options", "panel"]) writeFileSync(join(directory, `${name}.html`), `<title>${name}</title><body style="margin:0;width:180px;height:80px">${name}</body>`);
-    const result = await run(`return X.install(${JSON.stringify(directory)}, "");`);
+    const result = await run(`return X.install(${jsLiteral(directory)}, "");`);
     assert.ok(result?.id && !result.error, JSON.stringify(result));
     installed.push(result.id);
   }
   await run('return E.refreshExtensions("").then(() => true);');
-  for (const id of installed) await run(`return T.extensionCommand(JSON.stringify({ command: "setPinned", profile: "", id: ${JSON.stringify(id)}, pinned: true })).then(() => true);`);
+  for (const id of installed) await run(`return T.extensionCommand(JSON.stringify({ command: "setPinned", profile: "", id: ${jsLiteral(id)}, pinned: true })).then(() => true);`);
   assert.equal(await run('return T.devExtensionCatalog().then((catalog) => catalog.native);'), true, "native catalog owns the workspace");
   if (process.env.SOLARA_EXTENSION_ACTION_POLL === "on") assert.equal(await run('return T.devExtensionCatalog().then((catalog) => catalog.polling);'), true, "polling override is native");
   const id = installed[0];
   await rep.check("popup-without-js-lifetime", async () => {
-    await run(`return T.extensionCommand(JSON.stringify({ command: "openExtension", windowId: "w1", tabId: "a", id: ${JSON.stringify(id)} })).then(() => true);`);
+    await run(`return T.extensionCommand(JSON.stringify({ command: "openExtension", windowId: "w1", tabId: "a", id: ${jsLiteral(id)} })).then(() => true);`);
     const opened = await until("native popup", 'return T.devExtensionPopup("w1").then(JSON.parse);', (value) => value?.extensionId === id && value?.frame?.[2] > 100);
     await run('S().navigate("a", "data:text/html,<title>Popup dismissed</title>"); return true;');
     await until("native navigation dismissal", 'return T.devExtensionPopup("w1").then(JSON.parse);', (value) => !value?.frame && value?.liveViews === 0);
@@ -93,7 +94,7 @@ try {
     assert.equal(model.items.find((item) => item.id === "pin").title, "Unpin from Toolbar");
     assert.equal(model.items.find((item) => item.id === "pin").image, true);
     const shot = join(scratch, "native-extension-toolbar.png");
-    assert.equal(await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(shot)});`, 20000), true);
+    assert.equal(await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(shot)});`, 20000), true);
     return { rows: rows(model), capture: shot };
   });
   await rep.check("disabled-native-choice-refused", async () => {
@@ -105,16 +106,16 @@ try {
   });
   await rep.check("context-unpin-and-repin", async () => {
     await context(id, "pin");
-    await until("unpinned", `return ext(${JSON.stringify(id)}).then((item) => item?.pinned === false);`);
+    await until("unpinned", `return ext(${jsLiteral(id)}).then((item) => item?.pinned === false);`);
     await menuArm("pin");
-    await run(`T.extensionCommand(JSON.stringify({ command: "menu", windowId: "w1", id: ${JSON.stringify(id)} })); return true;`);
+    await run(`T.extensionCommand(JSON.stringify({ command: "menu", windowId: "w1", id: ${jsLiteral(id)} })); return true;`);
     assert.equal((await menuWait()).accepted, true);
-    await until("repinned", `return ext(${JSON.stringify(id)}).then((item) => item?.pinned === true);`);
+    await until("repinned", `return ext(${jsLiteral(id)}).then((item) => item?.pinned === true);`);
     return { pinned: true };
   });
   await rep.check("context-side-panel-toggle", async () => {
     await context(id, "sidePanel");
-    await until("side panel", `return T.devSidePanel("w1", "read", null).then((panel) => panel?.extensionId === ${JSON.stringify(id)});`);
+    await until("side panel", `return T.devSidePanel("w1", "read", null).then((panel) => panel?.extensionId === ${jsLiteral(id)});`);
     const model = await context(id, "sidePanel");
     assert.equal(model.items.find((item) => item.id === "sidePanel").title, "Close Side Panel");
     await until("side panel closed", 'return T.devSidePanel("w1", "read", null).then((panel) => !panel);');
@@ -122,18 +123,18 @@ try {
   });
   await rep.check("context-options", async () => {
     await context(id, "options");
-    const opened = await until("options tab", `return Object.values(S().tabs).find((tab) => tab.url?.includes(${JSON.stringify(`${id}/options.html`)}))?.id ?? null;`);
-    await run(`S().closeTab(${JSON.stringify(opened)}); S().activate("a"); return true;`);
+    const opened = await until("options tab", `return Object.values(S().tabs).find((tab) => tab.url?.includes(${jsLiteral(`${id}/options.html`)}))?.id ?? null;`);
+    await run(`S().closeTab(${jsLiteral(opened)}); S().activate("a"); return true;`);
     return { opened };
   });
   await rep.check("context-enable-toggle", async () => {
     await context(id, "enable");
-    await until("disabled extension", `return ext(${JSON.stringify(id)}).then((item) => item?.enabled === false);`);
+    await until("disabled extension", `return ext(${jsLiteral(id)}).then((item) => item?.enabled === false);`);
     await menuArm("enable");
-    await run(`T.extensionCommand(JSON.stringify({ command: "menu", windowId: "w1", id: ${JSON.stringify(id)} })); return true;`);
+    await run(`T.extensionCommand(JSON.stringify({ command: "menu", windowId: "w1", id: ${jsLiteral(id)} })); return true;`);
     const model = await menuWait();
     assert.equal(model.items.find((item) => item.id === "enable").title, "Turn On");
-    await until("enabled extension", `return ext(${JSON.stringify(id)}).then((item) => item?.enabled === true);`);
+    await until("enabled extension", `return ext(${jsLiteral(id)}).then((item) => item?.enabled === true);`);
     return { enabled: true };
   });
   await rep.check("native-overflow-menu-and-pin-sheet", async () => {
@@ -185,7 +186,7 @@ try {
   if (app) {
     await run('return D.devContextMenu("clear", null);').catch(() => null);
     await run('return E.closeExtensionPopup().then(() => T.devExtensionSheet("dismissPins", null, "w1")).then(() => T.devSidePanel("w1", "close", null));').catch(() => null);
-    for (const id of installed) await run(`return X.uninstall(${JSON.stringify(id)}, "");`).catch(() => null);
+    for (const id of installed) await run(`return X.uninstall(${jsLiteral(id)}, "");`).catch(() => null);
     await app.quit();
   }
 }

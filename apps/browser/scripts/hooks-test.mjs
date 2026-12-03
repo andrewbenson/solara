@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -65,7 +67,7 @@ const server = createServer((request, response) => {
         (e) => e.name);
     </script>`);
   }
-  html(`<title>Page ${url.pathname}</title><body>page ${url.hostname} ${url.pathname}${url.search}`);
+  html(`<title>Page ${escapeHtml(url.pathname)}</title><body>page ${escapeHtml(url.hostname)} ${escapeHtml(url.pathname)}${escapeHtml(url.search)}`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const port = server.address().port;
@@ -123,7 +125,7 @@ async function start(name, hooks, { appPath = app, env = {}, profiles = ["Person
 }
 
 const hooksState = async (instance, action, argument = null) =>
-  JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraSettings.devHooks(${JSON.stringify(action)}, ${JSON.stringify(argument)})`));
+  JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraSettings.devHooks(${jsLiteral(action)}, ${jsLiteral(argument)})`));
 const approve = (instance, name) => hooksState(instance, "approve", name);
 const fromApp = (instance, urls, app) => hooksState(instance, "openURLs", JSON.stringify({ urls, app }));
 const tabs = (instance) => instance.eval(`const s = ac.store.getState();
@@ -228,7 +230,7 @@ const groups = {
     mkdirSync(filed, { recursive: true });
     const instance = await start("downloads", [{ name: "file-bins", match: { urls: [`http://127.0.0.1:${port}/dl*`] }, fileInto: filed }]);
     const download = async (path) => {
-      await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}${path}`)}); return true`);
+      await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}${path}`)}); return true`);
       return until(`${path} finishes`, async () => (await downloadsOf(instance)).filter((d) => d.filename?.includes(path.slice(1)) && d.state === "finished").at(-1), 15000);
     };
     try {
@@ -288,7 +290,7 @@ const groups = {
     writeFileSync(program, `#!/bin/sh\nenv > "$1.env"\nprintf "%s\\n" "$SOLARA_URL" >> "$1"\ncat > "$1.stdin"\n`, { mode: 0o700 });
     const rule = { name: "note-loads", on: ["page.loaded"], match: { hosts: ["cmd.localhost"] }, run: [program, output] };
     const instance = await start("commands", [rule]);
-    const load = (path) => instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`http://cmd.localhost:${port}${path}`)}); return true`);
+    const load = (path) => instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`http://cmd.localhost:${port}${path}`)}); return true`);
     try {
       out["an unapproved command doesn't run"] = await check(async () => {
         await load("/before?x=$(touch%20/tmp/hooks-pwned)");
@@ -400,7 +402,7 @@ const groups = {
     const instance = await start("camera", [{ name: "no-cam", match: { hosts: ["cam.localhost"] }, deny: ["camera"] }], { appPath: mediaApp });
     try {
       out["a camera request from a matching site is denied without a prompt"] = await check(async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`http://cam.localhost:${port}/cam`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`http://cam.localhost:${port}/cam`)}); return true`);
         const page = await instance.page((t) => t.url.startsWith(`http://cam.localhost:${port}/cam`), { timeout: 15000 });
         try {
           const answer = await page.eval(`window.ask()`, { userGesture: true });
@@ -440,11 +442,14 @@ const groups = {
         assert.equal(s.lateLoads, 0);
         return { lateLoads: s.lateLoads };
       });
-      await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/links`)}); return true`);
+      await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/links`)}); return true`);
       const click = async (id) => {
         const page = await instance.page((t) => t.url.startsWith(`${local}/links`), { timeout: 15000 });
         try {
-          const rect = await page.eval(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.left + 10, y: r.top + r.height / 2 }; })()`);
+          const rect = await page.call((elementId) => {
+            const r = document.getElementById(elementId).getBoundingClientRect();
+            return { x: r.left + 10, y: r.top + r.height / 2 };
+          }, [id]);
           for (const type of ["mousePressed", "mouseReleased"])
             await page.send("Input.dispatchMouseEvent", { type, x: rect.x, y: rect.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
         } finally {
@@ -452,7 +457,7 @@ const groups = {
         }
       };
       const back = async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/links`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/links`)}); return true`);
         await sleep(800);
       };
       const blocked = (path) => until("blocked", async () => (await events(instance, "block")).some((e) => e.detail.includes(path)));
@@ -473,7 +478,7 @@ const groups = {
         return true;
       });
       out["a userinfo URL to a blocked host is still blocked"] = await check(async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`http://a@blocked.localhost:${port}/userinfo`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`http://a@blocked.localhost:${port}/userinfo`)}); return true`);
         await blocked("/userinfo");
         await sleep(800);
         assert.equal(seen("blocked.localhost", "/userinfo").length, 0);
@@ -502,21 +507,21 @@ const groups = {
         return true;
       });
       out["stripParams needs no approval and keeps the rest of the query"] = await check(async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/clean?utm_source=x&keep=1&utm_medium=y`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/clean?utm_source=x&keep=1&utm_medium=y`)}); return true`);
         await until("cleaned", async () => (await tabs(instance)).some((t) => t.url === `${local}/clean?keep=1`));
         assert.deepEqual(seen("127.0.0.1", "/clean").map((r) => r.query), ["?keep=1"]);
         return true;
       });
       out["a page-chosen capture is encoded and can't pick the host"] = await check(async () => {
         await approve(instance, "escape");
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/go/x@evil.example/?a=1#b`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/go/x@evil.example/?a=1#b`)}); return true`);
         await until("landed", async () => seen("127.0.0.1", "/landed").length > 0);
         assert.equal(seen("127.0.0.1", "/go/x@evil.example/").length, 0, "the original isn't fetched");
         assert.equal(seen("127.0.0.1", "/landed")[0].query, "?to=x%40evil.example%2F%3Fa%3D1%23b");
         return seen("127.0.0.1", "/landed")[0];
       });
       out["a frame from a blocked host isn't fetched"] = await check(async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/frame`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/frame`)}); return true`);
         await blocked("/in-frame");
         await sleep(800);
         assert.equal(seen("blocked.localhost", "/in-frame").length, 0);
@@ -524,14 +529,14 @@ const groups = {
       });
       out["a Critical-CH restart never goes back to the address before the rewrite"] = await check(async () => {
         await approve(instance, "critical");
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`${local}/cch-from?fbclid=1`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`${local}/cch-from?fbclid=1`)}); return true`);
         await until("the target answered", async () => seen("127.0.0.1", "/cch").length > 0);
         await sleep(1500);
         assert.equal(seen("127.0.0.1", "/cch-from").length, 0, "the pre-rewrite address isn't fetched");
         return { cch: seen("127.0.0.1", "/cch").length, blocks: (await events(instance, "block")).length };
       });
       out["a typed address to a blocked host isn't fetched"] = await check(async () => {
-        await instance.eval(`ac.store.getState().navigate("t1", ${JSON.stringify(`http://blocked.localhost:${port}/typed`)}); return true`);
+        await instance.eval(`ac.store.getState().navigate("t1", ${jsLiteral(`http://blocked.localhost:${port}/typed`)}); return true`);
         await blocked("/typed");
         await sleep(800);
         assert.equal(seen("blocked.localhost", "/typed").length, 0);

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,7 +45,7 @@ const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 30000 });
 const range = (from, count) => Array.from({ length: Math.max(0, Math.ceil(count)) }, (_, i) => Math.round(from) + i);
 let swiftOwned = null;
 
-const sheetNow = (windowId) => run(`return sheet(${JSON.stringify(windowId)});`);
+const sheetNow = (windowId) => run(`return sheet(${jsLiteral(windowId)});`);
 const untilSheet = async (windowId, want, ms = 6000) => {
   const deadline = Date.now() + ms;
   let last;
@@ -63,19 +64,19 @@ const noSheetFor = async (windowId, ms = 1200) => {
     await new Promise((r) => setTimeout(r, 120));
   }
 };
-const sheetKey = (info, chars, code) => run(`return C.devWindow(${info.sheetWindow}, "keys:0:${chars}:${code}");`);
+const sheetKey = (info, chars, code) => run(`return C.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`keys:0:${chars}:${code}`)});`);
 const escape = (info) => sheetKey(info, "\\u001b", 53);
 const confirm = (info) => sheetKey(info, "\\r", 36);
 const tickSuppression = async (info) => {
   const [w, h] = info.sheet.match(/[-\d.]+/g).map(Number).slice(2, 4);
-  const hits = await run(`return sheetRows(${info.sheetWindow}, ${w}, ${h});`);
+  const hits = await run(`return sheetRows(${jsLiteral(info.sheetWindow)}, ${jsLiteral(w)}, ${jsLiteral(h)});`);
   const ys = [...new Set(hits.filter(([, , hit]) => /^NSButton\b/.test(hit)).map(([, y]) => y))].sort((a, b) => a - b);
   assert.ok(ys.length, `buttons in the sheet: ${JSON.stringify([...new Set(hits.map(([, , hit]) => hit.split(" < ")[0]))])}`);
   let last = ys[0];
   while (ys.includes(last + 2)) last += 2;
   const y = Math.round((ys[0] + last) / 2);
   const x = hits.find(([, hy, hit]) => hy === ys[0] && /^NSButton\b/.test(hit))[0];
-  await run(`return C.devWindow(${info.sheetWindow}, "mouse:down:${x},${y},1").then(() => settle(60)).then(() => C.devWindow(${info.sheetWindow}, "mouse:up:${x},${y},1")).then(() => settle(200));`);
+  await run(`return C.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`mouse:down:${x},${y},1`)}).then(() => settle(60)).then(() => C.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`mouse:up:${x},${y},1`)})).then(() => settle(200));`);
   rep.log(`ticked the sheet's top button row at ${x},${y} (rows ${ys[0]}..${ys.at(-1)})`);
 };
 
@@ -93,19 +94,19 @@ const counted = async (what, press) => {
 };
 
 const header = async (windowId, groupId) => {
-  const probe = JSON.parse(await run(`return D.startProbe(${JSON.stringify(windowId)});`));
+  const probe = JSON.parse(await run(`return D.startProbe(${jsLiteral(windowId)});`));
   const item = probe?.items.find((i) => i.kind === "group" && (i.groupId === groupId || String(i.key).includes(groupId)));
   assert.ok(item && item.w > 0, `a header for ${groupId}: ${JSON.stringify(probe?.items.map((i) => [i.kind, i.groupId, i.key]))}`);
   const x = Math.round(item.x + item.w / 2);
-  const column = await run(`return hits(${JSON.stringify(windowId)}, [${x}], ${JSON.stringify(range(item.y, Math.min(item.h, 60)))});`);
+  const column = await run(`return hits(${jsLiteral(windowId)}, [${jsLiteral(x)}], ${jsLiteral(range(item.y, Math.min(item.h, 60)))});`);
   const ys = column.filter(([, , h]) => /GroupHeaderView/.test(h)).map(([, y]) => y);
   assert.ok(ys.length, `the header row of ${groupId}: ${JSON.stringify([...new Set(column.map(([, , h]) => h.split(" < ")[0]))])}`);
   return { x: item.x, w: item.w, y: Math.round((ys[0] + ys.at(-1)) / 2) };
 };
 
 const buttonIn = async (windowId, x0, w, y, hoverX, outside) => {
-  await run(`return Promise.resolve(point(${JSON.stringify(windowId)}, ${hoverX}, ${y})).then(() => settle(450));`);
-  const row = await run(`return hits(${JSON.stringify(windowId)}, ${JSON.stringify(range(x0, w))}, [${y}]);`);
+  await run(`return Promise.resolve(point(${jsLiteral(windowId)}, ${jsLiteral(hoverX)}, ${jsLiteral(y)})).then(() => settle(450));`);
+  const row = await run(`return hits(${jsLiteral(windowId)}, ${jsLiteral(range(x0, w))}, [${jsLiteral(y)}]);`);
   const xs = row.filter(([, , h]) => !outside.test(h)).map(([x]) => x);
   assert.ok(xs.length, `a button in the row: ${JSON.stringify([...new Set(row.map(([, , h]) => h.split(" < ")[0]))])}`);
   const last = xs.at(-1);
@@ -119,8 +120,8 @@ const closeButton = async (windowId, groupId) => {
   return buttonIn(windowId, h.x, h.w, h.y, Math.round(h.x + h.w / 2), /^SolaraUI\.GroupHeaderView|^NSView|^SolaraUI\.SidebarDocumentView/);
 };
 
-const group = (ids, name) => run(`const id = st().createGroup(${JSON.stringify(ids)}, { name: ${JSON.stringify(name)} }); return settle(1300).then(() => id);`);
-const exists = (id) => run(`return !!st().groups[${JSON.stringify(id)}];`);
+const group = (ids, name) => run(`const id = st().createGroup(${jsLiteral(ids)}, { name: ${jsLiteral(name)} }); return settle(1300).then(() => id);`);
+const exists = (id) => run(`return !!st().groups[${jsLiteral(id)}];`);
 
 try {
   app = await launch(appPath, { data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_DRAW_WINDOWS: "1" }, ready: "return !!ac.store.getState().windows.w1" });
@@ -131,27 +132,27 @@ try {
   await rep.check("a group header's title takes a click in a background window, like the row it's in", async () => {
     const h = await header("w1", work);
     const x = Math.round(h.x + Math.min(60, h.w / 3));
-    const answer = await run(`return win("w1").then((n) => C.devWindow(n, "firstMouse:${x},${h.y}"));`);
+    const answer = await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`firstMouse:${x},${h.y}`)}));`);
     assert.match(answer, /^1 (SolaraUI\.)?GroupHeaderView\b/, answer);
   });
 
   await rep.check("a click on the sidebar group header collapses it, and another expands it", async () => {
     const h = await header("w1", work);
     const x = Math.round(h.x + Math.min(60, h.w / 3));
-    await counted("sidebar collapse", () => run(`return click("w1", ${x}, ${h.y});`));
-    assert.equal(await run(`return st().groups[${JSON.stringify(work)}].collapsed;`), true);
-    await counted("sidebar expand", () => run(`return click("w1", ${x}, ${h.y});`));
-    assert.equal(await run(`return st().groups[${JSON.stringify(work)}].collapsed;`), false);
+    await counted("sidebar collapse", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(h.y)});`));
+    assert.equal(await run(`return st().groups[${jsLiteral(work)}].collapsed;`), true);
+    await counted("sidebar expand", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(h.y)});`));
+    assert.equal(await run(`return st().groups[${jsLiteral(work)}].collapsed;`), false);
   });
 
   await rep.check("the close button asks first in a window sheet, and Cancel keeps the group", async () => {
     const [x, y] = await closeButton("w1", work);
-    await counted("sidebar close (cancel)", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("sidebar close (cancel)", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     const shown = await untilSheet("w1", true);
     const text = shown.sheetText.join(" | ");
     assert.ok(shown.sheetText.includes("Close “Work”?") && shown.sheetText.includes("Its 2 tabs close with it. History › Recently Closed Groups brings it back."), text);
     for (const b of ["Close Group", "Cancel", SUPPRESS]) assert.ok(shown.sheetText.includes(b), `${b} in ${text}`);
-    await run(`return click("w1", ${x}, ${y});`);
+    await run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`);
     await run(`return settle(400);`);
     assert.equal((await sheetNow("w1")).sheetWindow, shown.sheetWindow, "the same sheet after a second press");
     assert.ok(await exists(work), "the group is still there under the sheet");
@@ -165,9 +166,9 @@ try {
   await rep.check("a group removed while its sheet is open is left alone when the sheet confirms", async () => {
     const gone = await group(["c"], "Gone");
     const [x, y] = await closeButton("w1", gone);
-    await counted("sidebar close (removed meanwhile)", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("sidebar close (removed meanwhile)", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     const shown = await untilSheet("w1", true);
-    await run(`st().ungroup(${JSON.stringify(gone)}); return settle(400);`);
+    await run(`st().ungroup(${jsLiteral(gone)}); return settle(400);`);
     assert.equal(await exists(gone), false, "the group is gone under the sheet");
     const tabs = await run(`return st().windows.w1.tabIds;`);
     await confirm(shown);
@@ -180,7 +181,7 @@ try {
 
   await rep.check("Close with Don't ask again closes the group and turns the warning off", async () => {
     const [x, y] = await closeButton("w1", work);
-    await counted("sidebar close (confirm)", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("sidebar close (confirm)", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     const shown = await untilSheet("w1", true);
     await tickSuppression(shown);
     assert.equal((await sheetNow("w1")).sheetWindow, shown.sheetWindow, "ticking the box leaves the sheet up");
@@ -195,34 +196,34 @@ try {
   await rep.check("with the warning off, the close button closes at once", async () => {
     const solo = await group(["c"], "Solo");
     const [x, y] = await closeButton("w1", solo);
-    await counted("sidebar close (no warning)", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("sidebar close (no warning)", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     await noSheetFor("w1");
     assert.equal(await exists(solo), false);
     await run(`st().updateSettings({ warnBeforeClosingTabGroup: true }); return settle(300);`);
   });
 
   await rep.check("a private window's warning leaves out the Recently Closed hint", async () => {
-    const [pw, gid] = await run(`const pw = st().createWindow({ incognito: true, frame: [240, 140, 900, 600], url: ${JSON.stringify(page("p1"))} });
-      const extra = st().newTab(pw, { url: ${JSON.stringify(page("p2"))}, background: true });
+    const [pw, gid] = await run(`const pw = st().createWindow({ incognito: true, frame: [240, 140, 900, 600], url: ${jsLiteral(page("p1"))} });
+      const extra = st().newTab(pw, { url: ${jsLiteral(page("p2"))}, background: true });
       return settle(2500).then(() => { const id = st().createGroup(st().windows[pw].tabIds.slice(0, 2), { name: "Private" }); return settle(1500).then(() => [pw, id]); });`);
     try {
       const [x, y] = await closeButton(pw, gid);
-      await counted("private close (cancel)", () => run(`return click(${JSON.stringify(pw)}, ${x}, ${y});`));
+      await counted("private close (cancel)", () => run(`return click(${jsLiteral(pw)}, ${jsLiteral(x)}, ${jsLiteral(y)});`));
       const shown = await untilSheet(pw, true);
       assert.ok(shown.sheetText.includes("Close “Private”?") && shown.sheetText.includes("Its 2 tabs close with it."), shown.sheetText.join(" | "));
       await escape(shown);
       await untilSheet(pw, false);
       assert.ok(await exists(gid));
     } finally {
-      await run(`st().closeWindow(${JSON.stringify(pw)}); return settle(900);`);
+      await run(`st().closeWindow(${jsLiteral(pw)}); return settle(900);`);
     }
   });
 
   await rep.check("a pinned group's button unloads its tabs instead of closing the group", async () => {
     const pinned = await group(["g"], "Pinned");
-    await run(`st().updateGroup(${JSON.stringify(pinned)}, { pinned: true }); st().activate("g"); return settle(1200).then(() => { st().activate("f"); return settle(900); });`);
+    await run(`st().updateGroup(${jsLiteral(pinned)}, { pinned: true }); st().activate("g"); return settle(1200).then(() => { st().activate("f"); return settle(900); });`);
     const [x, y] = await closeButton("w1", pinned);
-    await counted("pinned unload", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("pinned unload", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     await noSheetFor("w1");
     assert.ok(await exists(pinned), "the pinned group stays");
     assert.ok(await run(`return !!st().tabs.g;`), "its tab stays");
@@ -234,26 +235,26 @@ try {
     const items = await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((s) => s.items);`);
     const chip = items.find((i) => i.kind === "group" && i.id === strip);
     assert.ok(chip?.width > 0, JSON.stringify(items.map((i) => [i.kind, i.id])));
-    await counted("strip collapse", () => run(`return click("w1", ${Math.round(chip.windowX + Math.min(20, chip.width / 2))}, 20);`));
-    assert.equal(await run(`return st().groups[${JSON.stringify(strip)}].collapsed;`), true);
+    await counted("strip collapse", () => run(`return click("w1", ${jsLiteral(Math.round(chip.windowX + Math.min(20, chip.width / 2)))}, 20);`));
+    assert.equal(await run(`return st().groups[${jsLiteral(strip)}].collapsed;`), true);
   });
 
   await rep.check("a collapsed strip group's visible member tucks to the last-used tab of the group's profile", async () => {
     const strip = await run(`return Object.values(st().groups).find((g) => g.name === "Strip").id;`);
     const other = await run(`const p = st().createProfile({ name: "Other", color: "blue" }); return settle(300).then(() => p);`);
-    await run(`st().activate("f"); return settle(500).then(() => { st().activate("d"); return settle(500); }).then(() => { st().newTab("w1", { url: ${JSON.stringify(page("o1"))}, profileId: ${JSON.stringify(other)}, background: true }); return settle(400); })
-      .then(() => { st().updateGroup(${JSON.stringify(strip)}, { collapsed: true }); return settle(1200); });`);
+    await run(`st().activate("f"); return settle(500).then(() => { st().activate("d"); return settle(500); }).then(() => { st().newTab("w1", { url: ${jsLiteral(page("o1"))}, profileId: ${jsLiteral(other)}, background: true }); return settle(400); })
+      .then(() => { st().updateGroup(${jsLiteral(strip)}, { collapsed: true }); return settle(1200); });`);
     const items = await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((s) => s.items);`);
     const member = items.find((i) => i.kind === "tab" && i.id === "d");
     assert.ok(member?.width > 0, `the collapsed group's visible member: ${JSON.stringify(items.map((i) => [i.kind, i.id, i.windowX, i.width]))}`);
-    await run(`return Promise.resolve(point("w1", ${Math.round(member.windowX + member.width / 2)}, 20)).then(() => settle(450));`);
-    const row = await run(`return hits("w1", ${JSON.stringify(range(member.windowX, member.width))}, [20]);`);
+    await run(`return Promise.resolve(point("w1", ${jsLiteral(Math.round(member.windowX + member.width / 2))}, 20)).then(() => settle(450));`);
+    const row = await run(`return hits("w1", ${jsLiteral(range(member.windowX, member.width))}, [20]);`);
     const xs = row.filter(([, , h]) => /^SolaraUI\.StripIconButton/.test(h)).map(([x]) => x);
     assert.ok(xs.length, `a Hide in Group button on the member: ${JSON.stringify([...new Set(row.map(([, , h]) => h.split(" < ")[0]))])}`);
     let first = xs.at(-1);
     while (xs.includes(first - 1)) first -= 1;
     const [x, y] = [Math.round((first + xs.at(-1)) / 2), 20];
-    await counted("strip tuck", () => run(`return click("w1", ${x}, ${y});`));
+    await counted("strip tuck", () => run(`return click("w1", ${jsLiteral(x)}, ${jsLiteral(y)});`));
     const active = await run(`const w = st().windows.w1; return { id: w.activeTabIds[w.profileId], profile: w.profileId };`);
     assert.equal(active.id, "f", `tucked to the last-used default-profile tab outside the group: ${JSON.stringify(active)}`);
     await run(`st().updateSettings({ tabLayout: "sidebar" }); return settle(1200);`);

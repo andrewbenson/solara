@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -87,7 +89,7 @@ const server = createServer((req, res) => {
     return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#3a7"/></svg>`);
   }
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(`<!doctype html><title>${path}</title><link rel="icon" href="/favicon.ico"><a id="child" target="_blank" href="/child${path.replace(/\//g, "-")}">child</a><p>lazy profile fixture</p>`);
+  res.end(`<!doctype html><title>${escapeHtml(path)}</title><link rel="icon" href="/favicon.ico"><a id="child" target="_blank" href="/child${escapeHtml(path.replace(/\//g, "-"))}">child</a><p>lazy profile fixture</p>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -195,22 +197,22 @@ async function fixture() {
   await until("every profile loads", async () => same(await loadedNow(), profileIds.map(engineOf)), 60000, 250);
   const installed = {};
   for (const id of profileIds) {
-    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.install(${JSON.stringify(extension)}, ${JSON.stringify(engineOf(id))});`, 30000);
+    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.install(${jsLiteral(extension)}, ${jsLiteral(engineOf(id))});`, 30000);
     assert.ok(result && typeof result.id === "string", `extension install into ${id}: ${JSON.stringify(result)}`);
     installed[id] = result.id;
   }
   for (const id of profileIds) {
-    await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${JSON.stringify(id)}, title: ${JSON.stringify(`Mark ${id}`)}, url: ${JSON.stringify(`${origin}/mark-${id}`)} });`, 20000);
+    await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${jsLiteral(id)}, title: ${jsLiteral(`Mark ${id}`)}, url: ${jsLiteral(`${origin}/mark-${id}`)} });`, 20000);
   }
   for (const [index, id] of profileIds.entries()) {
-    await evaluate(`ac.store.getState().switchProfile("w1", ${JSON.stringify(id)}); return true;`);
-    await until(`${id} page title`, () => evaluate(`return ac.store.getState().tabs["tab-${index}"]?.title === "/tab-${index}";`), 30000, 200);
+    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(id)}); return true;`);
+    await until(`${id} page title`, () => evaluate(`return ac.store.getState().tabs[${jsLiteral(`tab-${index}`)}]?.title === ${jsLiteral(`/tab-${index}`)};`), 30000, 200);
   }
   await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
   await sleep(3000);
   const listed = {};
   for (const id of profileIds) {
-    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.list(${JSON.stringify(engineOf(id))});`, 20000);
+    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.list(${jsLiteral(engineOf(id))});`, 20000);
     listed[id] = (result?.extensions ?? []).some((e) => e.id === installed[id]);
   }
   assert.ok(Object.values(listed).every(Boolean), `extension listed in every profile: ${JSON.stringify(listed)}`);
@@ -259,7 +261,7 @@ async function syncFixture(from) {
   mkdirSync(syncFolder);
   await start(data, true, { folder: syncFolder });
   await until("every profile loads", async () => same(await loadedNow(), profileIds.map(engineOf)), 60000, 250);
-  const on = await evaluate(`return acSync.turnOnSync(${JSON.stringify(syncFolder)});`, 90000);
+  const on = await evaluate(`return acSync.turnOnSync(${jsLiteral(syncFolder)});`, 90000);
   assert.deepEqual(on, { ok: true }, `turnOnSync ${JSON.stringify(on)}`);
   for (let i = 0; i < 3; i++) { await evaluate("return acSync.syncNow();", 90000); await sleep(1000); }
   const state = await until("sync settles", async () => { const s = await syncState(); return s.lastSyncedAt && s.status !== "updating" ? s : null; }, 60000, 500);
@@ -299,7 +301,7 @@ async function measureSync(from) {
           const target = profileIds[3];
           const before = folderListing(syncFolder);
           const t0 = Date.now();
-          await evaluate(`ac.store.getState().switchProfile("w1", ${JSON.stringify(target)}); return true;`);
+          await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(target)}); return true;`);
           await until(`${target} loads`, async () => (await loadedNow()).includes(engineOf(target)), 30000, 100);
           const after = await until("a sync cycle after the load", async () => { const s = await syncState(); return s.lastSyncedAt > synced.lastSyncedAt && s.status !== "updating" ? s : null; }, 30000, 250);
           const files = folderListing(syncFolder);
@@ -331,11 +333,11 @@ async function checks(from) {
     return { loaded: await expectOnly("after settle"), processes: processTree(app.pid) };
   });
 
-  const libraryOf = (profileId) => evaluate(`const s = ac.store.getState(); const id = ${JSON.stringify(profileId)};
-    const nodes = Object.values(s.bookmarks?.nodes ?? {}); const mark = ${JSON.stringify(`${origin}/mark-`)} + id;
+  const libraryOf = (profileId) => evaluate(`const s = ac.store.getState(); const id = ${jsLiteral(profileId)};
+    const nodes = Object.values(s.bookmarks?.nodes ?? {}); const mark = ${jsLiteral(`${origin}/mark-`)} + id;
     const history = (s.history?.[id] ?? []).map((e) => e.url);
     return { bookmarkRoot: !!s.bookmarks?.roots?.[id], bookmark: nodes.some((n) => n.url === mark), historyReady: !!s.historyReady?.[id], history: history.length,
-      visited: history.some((u) => u.endsWith("/tab-" + ${JSON.stringify(String(profileIds.indexOf(profileId)))})) };`);
+      visited: history.some((u) => u.endsWith("/tab-" + ${jsLiteral(String(profileIds.indexOf(profileId)))})) };`);
 
   await step("passive reads of an unloaded profile start nothing", async () => {
     const target = profileIds[5];
@@ -345,7 +347,7 @@ async function checks(from) {
     await evaluate(`ac.pages.openInternalPage("bookmarks", "w1"); return true;`);
     await sleep(settle);
     assert.equal(library.bookmark, true, "the unloaded profile's bookmark is in the native projection");
-    const profileStats = await evaluate(`return globalThis.expo.modules.SolaraSettings.devSettings("profileStats", ${JSON.stringify(target)}).then(JSON.parse);`);
+    const profileStats = await evaluate(`return globalThis.expo.modules.SolaraSettings.devSettings("profileStats", ${jsLiteral(target)}).then(JSON.parse);`);
     assert.deepEqual(profileStats, { historyPages: 0, bookmarks: 1 });
     return { library, favicons, profileStats, loaded: await expectOnly("after passive reads") };
   });
@@ -353,16 +355,16 @@ async function checks(from) {
   const switchTimed = async (profileId, tabId, title) => {
     const t0 = Date.now();
     const engine = engineOf(profileId);
-    const committed = await evaluate(`const before = Date.now(); ac.store.getState().switchProfile("w1", ${JSON.stringify(profileId)});
-      const s = ac.store.getState(); const rows = s.windows.w1.tabIds.filter((id) => s.tabs[id]?.profileId === ${JSON.stringify(profileId)}).length;
+    const committed = await evaluate(`const before = Date.now(); ac.store.getState().switchProfile("w1", ${jsLiteral(profileId)});
+      const s = ac.store.getState(); const rows = s.windows.w1.tabIds.filter((id) => s.tabs[id]?.profileId === ${jsLiteral(profileId)}).length;
       const commitMs = Date.now() - before;
-      return globalThis.expo.modules.SolaraCEF.loadedProfiles().then((loaded) => ({ selected: s.windows.w1.profileId, rows, commitMs, engineLoadedAtCommit: loaded.includes(${JSON.stringify(engine)}) }));`);
+      return globalThis.expo.modules.SolaraCEF.loadedProfiles().then((loaded) => ({ selected: s.windows.w1.profileId, rows, commitMs, engineLoadedAtCommit: loaded.includes(${jsLiteral(engine)}) }));`);
     const marks = { evalMs: Date.now() - t0, committed };
     await until(`${profileId} loads`, async () => (await loadedNow()).includes(engine), 30000, 25);
     marks.engineLoadedMs = Date.now() - t0;
     await until(`${profileId} shown in Chrome's window`, async () => (await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows();`)).some((w) => w.profile === engine), 30000, 25);
     marks.chromeShownMs = Date.now() - t0;
-    await until(`${tabId} page arrives`, () => evaluate(`return ac.store.getState().tabs[${JSON.stringify(tabId)}]?.title === ${JSON.stringify(title)};`), 30000, 25);
+    await until(`${tabId} page arrives`, () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === ${jsLiteral(title)};`), 30000, 25);
     marks.pageMs = Date.now() - t0;
     return marks;
   };
@@ -402,13 +404,13 @@ async function checks(from) {
   await step("link opened into an unloaded profile", async () => {
     const target = profileIds[3];
     const t0 = Date.now();
-    const tabId = await evaluate(`return ac.store.getState().newTab("w1", { url: ${JSON.stringify(`${origin}/link-3`)}, profileId: ${JSON.stringify(target)}, background: true });`);
+    const tabId = await evaluate(`return ac.store.getState().newTab("w1", { url: ${jsLiteral(`${origin}/link-3`)}, profileId: ${jsLiteral(target)}, background: true });`);
     expected.add(engineOf(target));
     await until("link's profile loads", async () => (await loadedNow()).includes(engineOf(target)), 30000, 25);
     const engineLoadedMs = Date.now() - t0;
-    await until("link page arrives", () => evaluate(`return ac.store.getState().tabs[${JSON.stringify(tabId)}]?.title === "/link-3";`), 30000, 50);
+    await until("link page arrives", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "/link-3";`), 30000, 50);
     const pageMs = Date.now() - t0;
-    const tab = await evaluate(`const t = ac.store.getState().tabs[${JSON.stringify(tabId)}]; return { profileId: t.profileId, url: t.url };`);
+    const tab = await evaluate(`const t = ac.store.getState().tabs[${jsLiteral(tabId)}]; return { profileId: t.profileId, url: t.url };`);
     assert.equal(tab.profileId, target);
     await sleep(settle);
     return { tabId, engineLoadedMs, pageMs, tab, loaded: await expectOnly("after link") };
@@ -418,7 +420,7 @@ async function checks(from) {
     const page = await app.page("/pin-2");
     try { await page.eval(`document.getElementById("child").click(); true`, { timeout: 5000, userGesture: true }); }
     finally { page.close(); }
-    const child = await until("child tab", () => evaluate(`const t = Object.values(ac.store.getState().tabs).find((t) => t.url === ${JSON.stringify(`${origin}/child-pin-2`)}); return t ? { profileId: t.profileId, title: t.title } : null;`), 15000, 100);
+    const child = await until("child tab", () => evaluate(`const t = Object.values(ac.store.getState().tabs).find((t) => t.url === ${jsLiteral(`${origin}/child-pin-2`)}); return t ? { profileId: t.profileId, title: t.title } : null;`), 15000, 100);
     assert.equal(child.profileId, profileIds[2]);
     return { child, loaded: await expectOnly("after page link") };
   });
@@ -437,8 +439,8 @@ async function checks(from) {
 
   await step("a bookmark added to an unloaded profile", async () => {
     const target = profileIds[4];
-    const id = await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${JSON.stringify(target)}, title: "Cold mark", url: ${JSON.stringify(`${origin}/cold-mark`)} });`, 20000);
-    const shown = await until("bookmark in the projection", () => evaluate(`return Object.values(ac.store.getState().bookmarks?.nodes ?? {}).some((n) => n.url === ${JSON.stringify(`${origin}/cold-mark`)});`), 20000, 200);
+    const id = await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${jsLiteral(target)}, title: "Cold mark", url: ${jsLiteral(`${origin}/cold-mark`)} });`, 20000);
+    const shown = await until("bookmark in the projection", () => evaluate(`return Object.values(ac.store.getState().bookmarks?.nodes ?? {}).some((n) => n.url === ${jsLiteral(`${origin}/cold-mark`)});`), 20000, 200);
     await sleep(settle);
     const loaded = await loadedNow();
     const loadedForWrite = loaded.includes(engineOf(target));
@@ -448,13 +450,13 @@ async function checks(from) {
 
   await step("private window of an unloaded profile", async () => {
     const original = profileIds[6];
-    const windowId = await evaluate(`return ac.store.getState().createWindow({ incognito: true, profileId: ${JSON.stringify(original)} });`);
+    const windowId = await evaluate(`return ac.store.getState().createWindow({ incognito: true, profileId: ${jsLiteral(original)} });`);
     expected.add(engineOf(original));
-    const tabId = await evaluate(`return ac.store.getState().newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(`${origin}/private-6`)} });`);
-    await until("private page arrives", () => evaluate(`return ac.store.getState().tabs[${JSON.stringify(tabId)}]?.title === "/private-6";`), 30000, 100);
+    const tabId = await evaluate(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${origin}/private-6`)} });`);
+    await until("private page arrives", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "/private-6";`), 30000, 100);
     const loadedWhileOpen = await expectOnly("private window open");
-    await evaluate(`ac.store.getState().closeWindow(${JSON.stringify(windowId)}); return true;`);
-    await until("private window closed", () => evaluate(`return !ac.store.getState().windows[${JSON.stringify(windowId)}];`), 10000);
+    await evaluate(`ac.store.getState().closeWindow(${jsLiteral(windowId)}); return true;`);
+    await until("private window closed", () => evaluate(`return !ac.store.getState().windows[${jsLiteral(windowId)}];`), 10000);
     await sleep(2000);
     return { windowId, tabId, loadedWhileOpen, loaded: await expectOnly("after private window") };
   });
@@ -463,8 +465,8 @@ async function checks(from) {
     const target = profileIds[7];
     const dir = chromiumDir(data, target);
     const existedBefore = existsSync(dir);
-    await evaluate(`ac.store.getState().deleteProfile(${JSON.stringify(target)}); return true;`);
-    await until("profile gone from the store", () => evaluate(`return !ac.store.getState().profiles[${JSON.stringify(target)}];`), 10000);
+    await evaluate(`ac.store.getState().deleteProfile(${jsLiteral(target)}); return true;`);
+    await until("profile gone from the store", () => evaluate(`return !ac.store.getState().profiles[${jsLiteral(target)}];`), 10000);
     const removed = await until("Chromium data removed", async () => !existsSync(dir), 20000, 250).catch(() => false);
     await sleep(2000);
     assert.ok(existedBefore, `fixture had ${dir}`);
@@ -532,11 +534,11 @@ async function webkitInUnloadedProfile(from) {
     const status = () => evaluate(`return globalThis.expo.modules.SolaraCEF.devWebKitBlockerStatus("127.0.0.1");`);
     const ready = await until("the WebKit blocker is ready", async () => { const s = await status(); return s.ready && !s.preparing ? s : null; }, 150000, 500);
     const atLaunch = await loadedNow();
-    const hiddenPage = await evaluate(`return !!ac.webviews.get(${JSON.stringify(tabId)});`);
-    await evaluate(`ac.store.getState().switchProfile("w1", ${JSON.stringify(target)}); return true;`);
-    await until("the WebKit page of the switched-to profile is up", () => evaluate(`return !!ac.webviews.get(${JSON.stringify(tabId)});`), 30000, 250);
+    const hiddenPage = await evaluate(`return !!ac.webviews.get(${jsLiteral(tabId)});`);
+    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(target)}); return true;`);
+    await until("the WebKit page of the switched-to profile is up", () => evaluate(`return !!ac.webviews.get(${jsLiteral(tabId)});`), 30000, 250);
     const loadedWhenShown = await loadedNow();
-    const inject = (src) => evaluate(`return ac.webviews.get(${JSON.stringify(tabId)}).evaluate(${JSON.stringify(`(() => { const s = document.createElement('script'); s.src = '${src}'; document.head.appendChild(s); return true; })()`)});`, 20000);
+    const inject = (src) => evaluate(`return ac.webviews.get(${jsLiteral(tabId)}).evaluate(${jsLiteral(`(() => { const s = document.createElement('script'); s.src = ${jsLiteral(src)}; document.head.appendChild(s); return true; })()`)});`, 20000);
     await inject("/allowed.js?tag=webkit-unloaded");
     await inject("/xpopup/xpopup.js?tag=webkit-unloaded");
     await sleep(2500);
@@ -580,7 +582,7 @@ async function warmups(from) {
     const window = await until("Chrome window", async () => (await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows();`)).find((w) => w.hasRoot && w.profile === ""), 10000, 100);
     const steps = [{ phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: -8, dy: 0 }, { phase: "changed", dx: -6, dy: 0 }, { phase: "cancelled", dx: 0, dy: 0 }]
       .map((s, i) => ({ ...s, atMs: i * 16, timestampMs: i * 16 }));
-    const simulated = await evaluate(`return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${window.window}, ${JSON.stringify(steps)}, true);`, 15000);
+    const simulated = await evaluate(`return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${jsLiteral(window.window)}, ${jsLiteral(steps)}, true);`, 15000);
     await sleep(2000);
     const shown = await evaluate(`return ac.store.getState().windows.w1.profileId;`);
     assert.equal(shown, "default", "a cancelled swipe switches nothing");
@@ -602,18 +604,19 @@ async function warmups(from) {
       assert.ok(dot, `dot for ${id}`);
       return { x: column.frame[0] + dot.rect[0] + dot.rect[2] / 2, y: column.frame[1] + dot.rect[1] + dot.rect[3] / 2 };
     };
-    const point = (p) => evaluate(`return ac.shell.devSetPointer("w1", ${JSON.stringify(p)});`);
     const before = await warmupState();
-    assert.equal(await point(center(passed)), true, "devSetPointer");
-    await sleep(60);
-    await point(center(passedAfter));
-    await sleep(60);
-    await point(center(rested));
+    const entered = await evaluate(`const point = (p) => ac.shell.devSetPointer("w1", p);
+      const pass = (p) => new Promise((done) => setTimeout(done, 60)).then(() => point(p));
+      return point(${jsLiteral(center(passed))}).then((first) =>
+        pass(${jsLiteral(center(passedAfter))})
+          .then(() => pass(${jsLiteral(center(rested))}))
+          .then(() => first));`);
+    assert.equal(entered, true, "devSetPointer");
     const t0 = Date.now();
     expected.add(engineOf(rested));
     await loads(engineOf(rested), "the rested-on profile loads");
     const loadedMs = Date.now() - t0;
-    await point(null);
+    await evaluate(`return ac.shell.devSetPointer("w1", null);`);
     await sleep(1500);
     const state = await warmupState();
     assert.deepEqual(state.warmed.slice(before.warmed.length).map((w) => [w.engine, w.source]), [[engineOf(rested), "footer"]]);
@@ -622,7 +625,7 @@ async function warmups(from) {
 
   const recent = profileIds[6];
   await step("warm-up: a switch is remembered, and a relaunch warms exactly that profile once idle", async () => {
-    await evaluate(`ac.store.getState().switchProfile("w1", ${JSON.stringify(recent)}); return true;`);
+    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(recent)}); return true;`);
     await loads(engineOf(recent), "the switched-to profile loads", 30000);
     await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
     await sleep(1000);

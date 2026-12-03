@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -132,7 +133,7 @@ try {
     return responder;
   });
 
-  const label = JSON.stringify(defaultBrowserRow);
+  const label = jsLiteral(defaultBrowserRow);
   const toggles = "a click on the first row's checkbox toggles it";
   const disabled = await run(`return isDisabled(${label});`);
   if (native) await untilSnapshot("default browser checkbox enabled", (snapshot) =>
@@ -169,7 +170,7 @@ try {
         snapshot.windows.some((w) => w.id !== otherId && isField(w.firstResponder) === isField(onboardingFocus)));
       return otherFocus;
     } finally {
-      await run(`ac.store.getState().closeWindow(${JSON.stringify(otherId)}); return settle(500);`);
+      await run(`ac.store.getState().closeWindow(${jsLiteral(otherId)}); return settle(500);`);
     }
   });
 

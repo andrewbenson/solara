@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -15,7 +17,7 @@ mkdirSync(output, { recursive: true });
 process.env.AC_UITEST_WAIT ??= "120";
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(`<!doctype html><title>${req.url}</title><style>html{background:#204060}body{height:9000px;margin:0;color:white;font:24px sans-serif}a{display:block;padding:30px}</style><a href="https://example.com/">presentation ${req.url}</a><input id="field"><script>document.addEventListener('keydown',e=>{if(e.key==='f')document.documentElement.requestFullscreen()});</script>`);
+  res.end(`<!doctype html><title>${escapeHtml(req.url)}</title><style>html{background:#204060}body{height:9000px;margin:0;color:white;font:24px sans-serif}a{display:block;padding:30px}</style><a href="https://example.com/">presentation ${escapeHtml(req.url)}</a><input id="field"><script>document.addEventListener('keydown',e=>{if(e.key==='f')document.documentElement.requestFullscreen()});</script>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -77,7 +79,7 @@ async function scroll(connection, direction) {
   const key = direction === "down" ? { key: "End", code: "End", windowsVirtualKeyCode: 35, nativeVirtualKeyCode: 119 } : { key: "Home", code: "Home", windowsVirtualKeyCode: 36, nativeVirtualKeyCode: 115 };
   for (const type of ["keyDown", "keyUp"]) await connection.send("Input.dispatchKeyEvent", { type, ...key });
 }
-const key = (spec) => run(`return ac.shell.devKeyEquivalent("w1",${JSON.stringify(spec)});`);
+const key = (spec) => run(`return ac.shell.devKeyEquivalent("w1",${jsLiteral(spec)});`);
 async function focusPage() {
   await key({ key: "\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 20 });
 }
@@ -104,7 +106,7 @@ async function engineFullscreen() {
     const inventory = await run('return globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory",false);');
     windowNumber = inventory.windows.find((window) => window.id === "w1").number;
   }
-  return run(`return globalThis.expo.modules.SolaraCEF.devWindow(${windowNumber},"fullScreen").then(JSON.parse);`);
+  return run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"fullScreen").then(JSON.parse);`);
 }
 async function engineFullscreenExited(label) {
   const state = await until(label, engineFullscreen, (state) => state.fullScreen === false && !state.pageFullScreen?.transitioning);
@@ -173,7 +175,7 @@ try {
       await sample("scroll hidden before command", (layout) => layout.toolbarModes.a === "collapsed");
       await key({ ...spec, asKey: true, wait: 20 });
       await sample("command reveal", (layout) => layout.toolbarModes.a === "shown");
-      await run(`ac.store.getState().activate("b");return ac.shell.devKeyEquivalent("w1",${JSON.stringify({ ...spec, asKey: true, wait: 80 })});`);
+      await run(`ac.store.getState().activate("b");return ac.shell.devKeyEquivalent("w1",${jsLiteral({ ...spec, asKey: true, wait: 80 })});`);
       await sample("new command target", (layout) => layout.selectedTabId === "b" && layout.toolbarModes.b === "shown");
       await sleep(450);
       const responder = await key({ key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });
@@ -234,13 +236,13 @@ try {
   });
   await check("Peek fullscreen closes without replacing the source page", async () => {
     const before = (await registrations()).find((row) => row.tabId === "a");
-    const peek = await run(`return ac.store.getState().openPeek("a",${JSON.stringify(`${base}/peek`)});`);
+    const peek = await run(`return ac.store.getState().openPeek("a",${jsLiteral(`${base}/peek`)});`);
     const peekPage = await page("/peek");
-    await run(`return ac.webviews.get(${JSON.stringify(peek)}).focus().then(()=>true);`);
+    await run(`return ac.webviews.get(${jsLiteral(peek)}).focus().then(()=>true);`);
     await enterFullscreen(peekPage, peek);
     const layout = await sample("Peek fullscreen cover", (layout) => layout.fullscreenTabId === peek);
     assert.ok(layout.panes.a, "source pane remains mounted under Peek fullscreen");
-    await run(`ac.store.getState().closeTab(${JSON.stringify(peek)});return true;`);
+    await run(`ac.store.getState().closeTab(${jsLiteral(peek)});return true;`);
     await sample("Peek closed", (layout) => layout.fullscreenTabId === null && layout.selectedTabId === "a" && !layout.presentationFacts[peek]);
     await engineFullscreenExited("engine fullscreen Peek close settled");
     assert.deepEqual((await registrations()).find((row) => row.tabId === "a"), before);
@@ -248,11 +250,11 @@ try {
   await check("resize during acted Spaces transitions keeps window policy separate", async () => {
     const inventory = await run('return globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory",false);');
     const number = inventory.windows.find((window) => window.id === "w1").number;
-    const act = (action) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${number},${JSON.stringify(action)});`);
+    const act = (action) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(number)},${jsLiteral(action)});`);
     for (const entered of [true, false]) {
       await act(`fakeFullScreen:${entered ? 1 : 0}:1200`);
       await sample("Spaces transitioning", (layout) => layout.windowTransitioning);
-      await run(`ac.store.getState().setWindowFrame("w1",[80,80,${entered ? 1140 : 1280},780]);return true;`);
+      await run(`ac.store.getState().setWindowFrame("w1",[80,80,${jsLiteral(entered ? 1140 : 1280)},780]);return true;`);
       const layout = await sample("Spaces settled", (layout) => !layout.windowTransitioning && layout.windowFullscreen === entered);
       assert.equal(layout.fullscreenTabId, null);
       assert.equal(layout.toolbarModes.a, "shown");

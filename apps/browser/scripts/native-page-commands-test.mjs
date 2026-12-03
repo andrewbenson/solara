@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -37,9 +38,9 @@ const nativeState = async () => (await run(`
   return JSON.parse(module.snapshot());
 `)).data;
 const menu = (windowId, command, arg = null) =>
-  run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, ${JSON.stringify(command)}, ${JSON.stringify(arg)});`);
+  run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, ${jsLiteral(command)}, ${jsLiteral(arg)});`);
 const press = async (key, keyCode, modifiers) => {
-  const result = await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ key, keyCode, modifiers, focus: "window", asKey: true, wait: 30 })});`);
+  const result = await run(`return ac.shell.devKeyEquivalent("w1", ${jsLiteral({ key, keyCode, modifiers, focus: "window", asKey: true, wait: 30 })});`);
   assert.equal(result.error, undefined, JSON.stringify(result));
   assert.notEqual(result.handledBy, "none", `${key}: shortcut was not handled`);
   return result;
@@ -53,13 +54,13 @@ const clickToolbar = async (id) => {
   `);
   assert.ok(number > 0, "toolbar fixture has a mounted Chromium window");
   const click = point.map(Math.round).join(",");
-  await run(`return expo.modules.SolaraCEF.devWindow(${number}, "fakeActiveClicks");`);
-  const hit = await run(`return expo.modules.SolaraCEF.devWindow(${number}, "hit:${click}");`);
+  await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(number)}, "fakeActiveClicks");`);
+  const hit = await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(number)}, ${jsLiteral(`hit:${click}`)});`);
   assert.match(String(hit), /ToolbarButtonView/);
-  await run(`return expo.modules.SolaraCEF.devWindow(${number}, "click:${click}");`);
+  await run(`return expo.modules.SolaraCEF.devWindow(${jsLiteral(number)}, ${jsLiteral(`click:${click}`)});`);
 };
 const bridge = (command, windowId = "w1") =>
-  run(`ac.runCommand({ command: ${JSON.stringify(command)}, arg: null, windowId: ${JSON.stringify(windowId)} }); return true;`);
+  run(`ac.runCommand({ command: ${jsLiteral(command)}, arg: null, windowId: ${jsLiteral(windowId)} }); return true;`);
 
 async function until(label, accept, ms = 12000) {
   const deadline = Date.now() + ms;
@@ -135,14 +136,14 @@ try {
     await sleep(100);
   }
   await sleep(500);
-  handlerBaseline = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${baseline}); return stats;`);
+  handlerBaseline = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${jsLiteral(baseline)}); return stats;`);
 
   pass("native layout capability", { layout: await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");') });
   if (!baseline) {
     await run('return expo.modules.SolaraToolbar.devBlockToolbarFallbacks(["reload", "back", "forward", "splitMenu"]);');
     await until("toolbar fixture selected", s => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a" && !s.live?.a?.isLoading);
     await reloads("toolbar reload with its JS fallback disabled", "/a", () => clickToolbar("reload"));
-    await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/toolbar-history`)}); return true;`);
+    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/toolbar-history`)}); return true;`);
     await until("toolbar history committed", s => s.tabs.a.url === `${base}/toolbar-history` && s.live?.a?.canGoBack === true && !s.live?.a?.isLoading);
     await step("toolbar back with its JS fallback disabled", () => clickToolbar("back"), (_, s) => s.tabs.a.url === `${base}/a`);
     await step("toolbar forward with its JS fallback disabled", () => clickToolbar("forward"), (_, s) => s.tabs.a.url === `${base}/toolbar-history`);
@@ -156,10 +157,10 @@ try {
     await run('return expo.modules.SolaraShell.devContextMenu("arm", "flip");');
     await step("inactive toolbar activates once and flips its split with JS disabled", () => clickToolbar("splitMenu"), (_, s) =>
       s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a" && s.splits[splitId]?.tabIds.join() === [...split.splits[splitId].tabIds].reverse().join());
-    await run(`ac.store.getState().separateSplit(${JSON.stringify(splitId)}); return true;`);
+    await run(`ac.store.getState().separateSplit(${jsLiteral(splitId)}); return true;`);
   }
   if (!baseline) {
-    const probe = (action) => run(`return expo.modules.SolaraSettings.devLinkCommands(${JSON.stringify(action)});`);
+    const probe = (action) => run(`return expo.modules.SolaraSettings.devLinkCommands(${jsLiteral(action)});`);
     await probe("begin");
     try {
       await menu("w1", "copyUrl");
@@ -184,11 +185,11 @@ try {
       await menu("w1", "copyUrl");
       await until("quote offer receipt", async () => (await probe("offer")).length > 0);
       const captured = (await probe("read")).length;
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/a?new-document`)}); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a?new-document`)}); return true;`);
       await until("quote source navigated", s => s.tabs.a.url === `${base}/a?new-document`);
       await probe("quote");
       assert.equal((await probe("read")).length, captured, "stale quote action copied from a newer document");
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/a`)}); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
       await until("copy fixture restored", s => s.tabs.a.url === `${base}/a`);
       await page.eval("getSelection().removeAllRanges(); true");
       const count = (await probe("read")).length;
@@ -198,7 +199,7 @@ try {
       pass("native copy and quote effects use scoped clipboard capture");
     } finally { await probe("end"); }
   }
-  const bookmark = await run(`return ac.bookmarks.addBookmark({ profileId: "default", title: "Command bookmark", url: ${JSON.stringify(`${base}/bookmark`)} });`);
+  const bookmark = await run(`return ac.bookmarks.addBookmark({ profileId: "default", title: "Command bookmark", url: ${jsLiteral(`${base}/bookmark`)} });`);
   const folder = await run('return ac.bookmarks.addBookmarkFolder({ profileId: "default", title: "Command folder" });');
   const bookmarkRows = () => run('return expo.modules.SolaraApp.devMenuItems("Bookmarks", null);');
   await until("native Bookmarks menu refresh", async () => {
@@ -231,7 +232,7 @@ try {
     pass("bookmark menu target and consumed no-ops", { windowId, tabId });
   }
   await openBookmarkIn("w1", "a");
-  await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/a`)}); return true;`);
+  await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
   await until("bookmark leaves page ready for existing checks", (s) => s.tabs.a.url === `${base}/a`);
   if (!baseline) {
     await run('ac.store.getState().pinTabs(["a"], true); return true;');
@@ -241,9 +242,9 @@ try {
       shared = Object.values(state.tabs).find(t => t.windowId === pinWindow && t.pinned && (t.pinKey ?? t.id) === (state.tabs.a.pinKey ?? "a") && !t.navigation && !t.adoptId)?.id;
       return !!shared;
     });
-    await run(`ac.store.getState().activate(${JSON.stringify(shared)}); return true;`);
+    await run(`ac.store.getState().activate(${jsLiteral(shared)}); return true;`);
     await until("pin moves with the physical page", state => state.tabs.a.windowId === pinWindow);
-    await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/pin-history`)}); return true;`);
+    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-history`)}); return true;`);
     await until("shared holder has back history", state => state.tabs.a.url === `${base}/pin-history` && state.live?.a?.canGoBack === true);
     await run("ac.commandHandlers.setEnabled(true); return true;");
     try {
@@ -256,12 +257,12 @@ try {
     pass("Back on a frozen copy moves then navigates");
     pass("Forward on a frozen copy moves then navigates");
     const requestsBeforePinRestore = loads("/a");
-    await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/a`)}); return true;`);
+    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
     await until("pin history fixture restored", state =>
       loads("/a") > requestsBeforePinRestore && state.tabs.a.url === `${base}/a` && state.live?.a?.isLoading === false);
     await reloads("shared pin reload is native", "/a", () => menu("w1", "reload"));
     await until("pin reload arrives back in the invoking window", state => state.tabs.a.windowId === "w1");
-    await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/pin-away`)}); return true;`);
+    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-away`)}); return true;`);
     await until("pin navigated away", state => state.tabs.a.url === `${base}/pin-away`);
     await menu("w1", "returnToPinnedUrl");
     await until("native pin home", state => state.tabs.a.url === `${base}/a`);
@@ -270,7 +271,7 @@ try {
   }
   if (!baseline) {
     const engineUrl = `${base}/engine-consent`;
-    const engineTab = await run(`return ac.store.getState().newTab("w1", { url: ${JSON.stringify(engineUrl)}, snapshot: { engine: "chromium" } });`);
+    const engineTab = await run(`return ac.store.getState().newTab("w1", { url: ${jsLiteral(engineUrl)}, snapshot: { engine: "chromium" } });`);
     let page;
     try {
       const ready = await until("clean Chromium consent fixture", state => state.tabs[engineTab]?.url === engineUrl
@@ -303,16 +304,16 @@ try {
       await handledNatively("engine switch menu and bridge");
       const alternateOrigin = base.replace("127.0.0.1", "localhost");
       const alternate = `${alternateOrigin}/engine-rule`;
-      await run(`ac.store.getState().updateSettings({ websiteEngines: { [${JSON.stringify(alternateOrigin)}]: "webkit" } }); return true;`);
+      await run(`ac.store.getState().updateSettings({ websiteEngines: { [${jsLiteral(alternateOrigin)}]: "webkit" } }); return true;`);
       await until("the native website rule is set", state => state.settings.websiteEngines?.[alternateOrigin] === "webkit");
       await until("the Chromium page returns", async state =>
         state.tabs[engineTab]?.url === engineUrl && !!(await app.pageTarget(engineUrl)));
       page.close();
       page = await app.page(t => t.url === engineUrl);
-      await page.eval(`setTimeout(() => location.href = ${JSON.stringify(alternate)}, 0); true`);
+      await page.call((url) => { setTimeout(() => { location.href = url; }, 0); }, [alternate]);
       await until("cross-site rule follows in Swift", async state => state.tabs[engineTab]?.engine === "webkit" && state.tabs[engineTab]?.url === alternate
-        && await run(`return expo.modules.SolaraSettings.engineBackAvailable(${JSON.stringify(engineTab)});`));
-      assert.equal(await run(`return expo.modules.SolaraSettings.engineCommand(${JSON.stringify(engineTab)}, "back", "{}");`), true);
+        && await run(`return expo.modules.SolaraSettings.engineBackAvailable(${jsLiteral(engineTab)});`));
+      assert.equal(await run(`return expo.modules.SolaraSettings.engineCommand(${jsLiteral(engineTab)}, "back", "{}");`), true);
       await until("Back restores the source engine and page", state => state.tabs[engineTab]?.engine === "chromium" && state.tabs[engineTab]?.url === engineUrl);
       await handledNatively("cross-site engine rule and Back");
       pass("cross-site engine rule and Back run in Swift");
@@ -324,7 +325,7 @@ try {
     } finally {
       await run('return expo.modules.SolaraSettings.devEngineCommands("end");');
       page?.close();
-      await run(`ac.store.getState().closeTab(${JSON.stringify(engineTab)}); ac.store.getState().activate("a"); return true;`);
+      await run(`ac.store.getState().closeTab(${jsLiteral(engineTab)}); ac.store.getState().activate("a"); return true;`);
       await until("original page active after engine fixture", state => !state.tabs[engineTab] && state.windows.w1.activeTabIds[state.windows.w1.profileId] === "a");
     }
   }
@@ -353,7 +354,7 @@ try {
   await handledNatively("emailPageLocation builds the mail draft natively (a hidden instance opens no mail app)");
   pass("emailPageLocation builds the mail draft natively (a hidden instance opens no mail app)");
 
-  const small = await run(`return ac.store.getState().createWindow({ url: ${JSON.stringify(`${other}/c`)}, small: true });`);
+  const small = await run(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${other}/c`)}, small: true });`);
   await until("Little Solara window", (s) => s.windows[small]?.kind === "small");
   const smallTab = (s) => s.windows[small].activeTabIds[s.windows[small].profileId];
   const loaded = Date.now() + 15000;
@@ -376,15 +377,15 @@ try {
   const blank = await run('return ac.store.getState().newTab("w1", {});');
   await openBookmarkIn("w1", blank);
   await run('ac.store.getState().activate("a"); return true;');
-  await run(`ac.runCommand({ command: "openBookmark", arg: ${JSON.stringify(bookmark)}, windowId: "w1" }); return true;`);
+  await run(`ac.runCommand({ command: "openBookmark", arg: ${jsLiteral(bookmark)}, windowId: "w1" }); return true;`);
   await until("bookmark direct bridge", (s) => s.tabs.a.url === `${base}/bookmark`);
   await handledNatively("bookmark direct bridge");
-  await run(`ac.store.getState().openPeek("a", ${JSON.stringify(`${base}/peek`)}); return true;`);
+  await run(`ac.store.getState().openPeek("a", ${jsLiteral(`${base}/peek`)}); return true;`);
   const peek = await until("bookmark Peek ready", (s) => !!s.peeks?.w1?.tabId);
   if (!baseline) {
     const peekId = peek.peeks.w1.tabId;
-    const probe = (action) => run(`return expo.modules.SolaraSettings.devLinkCommands(${JSON.stringify(action)});`);
-    const rendererCopy = () => run(`return expo.modules.SolaraTabPool.devPageEvent(${JSON.stringify(peekId)}, "onCommand", { command: "copyLinkToHighlight" });`);
+    const probe = (action) => run(`return expo.modules.SolaraSettings.devLinkCommands(${jsLiteral(action)});`);
+    const rendererCopy = () => run(`return expo.modules.SolaraTabPool.devPageEvent(${jsLiteral(peekId)}, "onCommand", { command: "copyLinkToHighlight" });`);
     const peekPage = await app.page("/peek");
     await peekPage.eval("getSelection().selectAllChildren(document.body); true");
     await probe("begin");
@@ -398,7 +399,7 @@ try {
       await until("Peek renderer returned the quote", async () => (await probe("quoteResult"))[0] === "ready");
       await run('ac.store.getState().closePeek("w1"); return true;');
       await until("the quote source retired", (s) => !s.peeks.w1 && !s.tabs[peekId]);
-      const replacementPeekId = await run(`return ac.store.getState().openPeek("a", ${JSON.stringify(`${base}/peek`)});`);
+      const replacementPeekId = await run(`return ac.store.getState().openPeek("a", ${jsLiteral(`${base}/peek`)});`);
       assert.notEqual(replacementPeekId, peekId);
       await until("another Peek is visible at the same URL", (s) => s.peeks.w1?.tabId === replacementPeekId);
       const beforeDelivery = await probe("read");
@@ -412,11 +413,11 @@ try {
   const privateWindow = await run('return ac.store.getState().createWindow({ incognito: true, profileId: "default", url: "about:blank" });');
   const privateState = await until("private bookmark window", (s) => !!s.windows[privateWindow]);
   await openBookmarkIn(privateWindow, privateState.windows[privateWindow].activeTabIds[privateState.windows[privateWindow].profileId]);
-  await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/slow`)}); return true;`);
+  await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/slow`)}); return true;`);
   await until("the slow page is loading", (s) => s.live?.a?.isLoading === true);
   await step("stop ends the load", () => menu("w1", "stop"), (_, s) => s.live?.a?.isLoading === false);
 
-  const services = (action, urls = []) => run(`return expo.modules.SolaraSettings.devBrowserServiceCommands(${JSON.stringify(action)}, ${JSON.stringify(urls)});`);
+  const services = (action, urls = []) => run(`return expo.modules.SolaraSettings.devBrowserServiceCommands(${jsLiteral(action)}, ${jsLiteral(urls)});`);
   async function pick(windowId, urls, trigger = () => menu(windowId, "openFile"), mutate = null) {
     if (baseline) {
       await run(`globalThis.filePickerOriginal = expo.modules.SolaraShell.pickFiles; expo.modules.SolaraShell.pickFiles = () => new Promise(resolve => { globalThis.finishFilePicker = resolve; }); return true;`);
@@ -426,7 +427,7 @@ try {
       if (baseline) await until("baseline picker pending", async () => await run("return typeof finishFilePicker === 'function';"));
       if (!baseline) assert.deepEqual(await services("read"), ["picker"]);
       if (mutate) await mutate();
-      if (baseline) await run(`finishFilePicker(${JSON.stringify(urls)}); return true;`);
+      if (baseline) await run(`finishFilePicker(${jsLiteral(urls)}); return true;`);
       else await services("complete", urls);
       await handledNatively("Open File picker completion");
     } finally {
@@ -455,12 +456,12 @@ try {
   await until("Open File expands Little Solara without picker", s => !s.windows[small] && s.tabs[promotedSmallTab]?.windowId !== small);
   await handledNatively("Little Solara Open File");
   await run('ac.store.getState().activate("a"); return true;');
-  await run(`ac.store.getState().openPeek("a", ${JSON.stringify(`${base}/service-peek`)}); return true;`);
+  await run(`ac.store.getState().openPeek("a", ${jsLiteral(`${base}/service-peek`)}); return true;`);
   const servicePeek = (await until("service Peek", s => !!s.peeks.w1)).peeks.w1.tabId;
   await menu("w1", "openFile");
   await until("Open File promotes Peek without picker", s => !s.peeks.w1 && s.windows.w1.activeTabIds[s.windows.w1.profileId] === servicePeek);
   await handledNatively("Peek Open File");
-  await until("autofill source ready", async () => !!(await run(`return JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts(${JSON.stringify(servicePeek)}) || "null")?.ready;`)));
+  await until("autofill source ready", async () => !!(await run(`return JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts(${jsLiteral(servicePeek)}) || "null")?.ready;`)));
   if (!baseline) {
     await services("begin");
     try {
@@ -497,7 +498,7 @@ try {
       await run(`expo.modules.SolaraChromeUI.showAutofillSuggestions = autofillOriginals[0]; expo.modules.SolaraSettings.navigate = autofillOriginals[1]; expo.modules.SolaraShell.openWindow = autofillOriginals[2]; delete globalThis.autofillOriginals; delete globalThis.autofillCalls; delete globalThis.autofillShown; return true;`);
     }
   }
-  const pickerWindow = await run(`return ac.store.getState().createWindow({ url: ${JSON.stringify(`${base}/picker-window`)} });`);
+  const pickerWindow = await run(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/picker-window`)} });`);
   await until("second picker window", s => !!s.windows[pickerWindow]);
   const mainTabs = (await nativeState()).windows.w1.tabIds;
   await pick(pickerWindow, ["file:///solara-second-window.html"]);
@@ -511,7 +512,7 @@ try {
   if (baseline) await until("baseline closed picker reroutes", s => Object.values(s.tabs).some(t => t.url === closedURL));
   else assert.ok(!Object.values((await nativeState()).tabs).some(t => t.url === closedURL));
   pass("picker second-window isolation and closed-window receipt");
-  for (const id of [...(await nativeState()).windowOrder]) await run(`ac.store.getState().closeWindow(${JSON.stringify(id)}); return true;`);
+  for (const id of [...(await nativeState()).windowOrder]) await run(`ac.store.getState().closeWindow(${jsLiteral(id)}); return true;`);
   await until("no browser windows", s => s.windowOrder.length === 0);
   const noWindowFiles = ["file:///solara-no-window-one.html", "file:///solara-no-window-two.html"];
   await pick(null, noWindowFiles, () => bridge("openFile", null));

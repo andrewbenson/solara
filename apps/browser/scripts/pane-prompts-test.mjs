@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -91,7 +92,7 @@ const untilSnapshot = async (what, accept, windowId = "w1", ms = 5000, args = {}
 const crossPrompt = (windowId, kind, shown) => {
   let current;
   return untilSnapshot(`${kind} snapshot`, async (window) => {
-    current = await run(`return promptIn(${JSON.stringify(windowId)}, ${JSON.stringify(kind)});`);
+    current = await run(`return promptIn(${jsLiteral(windowId)}, ${jsLiteral(kind)});`);
     if (!current || current.progress !== 1 || current.opacity < 0.99 ||
       (shown.key !== undefined && current.key !== shown.key) || (shown.id !== undefined && current.id !== shown.id)) return false;
     const read = window?.paneOverlays?.tabs?.a?.[kind];
@@ -125,7 +126,7 @@ async function submit(user, pass) {
   const cdp = await devtools(target);
   try {
     for (const [field, text] of [["u", user], ["p", pass]]) {
-      await cdp.send("Runtime.evaluate", { expression: `document.getElementById('${field}').focus()` });
+      await cdp.send("Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
       await cdp.send("Input.insertText", { text });
     }
     const box = JSON.parse(await cdp.eval("JSON.stringify(document.getElementById('go').getBoundingClientRect())"));
@@ -150,7 +151,7 @@ try {
         if (!status?.safeMode) throw new Error("the app did not enter Safe Mode");
         const url = `${base}/other?safe`;
         const { windowId, tabId } = await run(`const initial = ac.store.getState();
-          const windowId = initial.createWindow({ url: ${JSON.stringify(url)} });
+          const windowId = initial.createWindow({ url: ${jsLiteral(url)} });
           const window = ac.store.getState().windows[windowId];
           return { windowId, tabId: window.activeTabIds[window.profileId] };`);
         const target = await until("the Safe Mode page", () => app.pageTarget(url), 15000);
@@ -160,14 +161,14 @@ try {
         } finally {
           cdp.close();
         }
-        const tab = JSON.stringify(tabId);
+        const tab = jsLiteral(tabId);
         const state = `M.devPromptState(${tab}).then((s) => JSON.parse(s).permission ?? null)`;
         const request = await until("the Safe Mode permission receipt", `return ${state};`, 8000);
         await untilSnapshot("the Safe Mode permission view", (window) =>
           window?.paneOverlays?.tabs?.[tabId]?.permission?.hidden === false, windowId, 8000);
         await run(`return ac.webviews.get(${tab}).reload().then(() => true);`);
         await until("the Safe Mode reload retires the receipt", `return ${state}.then((p) => !p || null);`, 8000);
-        if (await run(`return M.devPromptAnswer(${tab}, "permission", ${JSON.stringify(request.id)}, "accept", "");`))
+        if (await run(`return M.devPromptAnswer(${tab}, "permission", ${jsLiteral(request.id)}, "accept", "");`))
           throw new Error("Safe Mode accepted the old permission receipt");
         return { permission: request.permissions };
       });
@@ -196,7 +197,7 @@ try {
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       for (const title of ["Never on This Site", "Not Now", "Save"]) if (!shown.controls[title]) throw new Error(`no ${title}: ${Object.keys(shown.controls)}`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls.Save))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.Save))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 3000);
       await promptGone("w1", "password");
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.passwordPrompt || null;`, 3000);
@@ -213,11 +214,11 @@ try {
     });
 
     if (!inline) await rep.check(`${tag}-password-gone-on-navigation`, async () => {
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/login`)}, { userInitiated: true }); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
       await submit("grace", "an0ther-pass");
       await until("a second prompt", `return ac.pageState.getState().pages.a?.passwordPrompt || null;`, 10000);
       await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.password || null);`, 6000);
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/other`)}, { userInitiated: true }); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.passwordPrompt || null;`, 8000);
       await until("the native prompt goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 4000);
       await promptGone("w1", "password");
@@ -226,7 +227,7 @@ try {
 
     await rep.check(`${tag}-external-app`, async () => {
       const url = `${base}/other`;
-      await run(`const s = ac.store.getState(); if (s.tabs.a?.url !== ${JSON.stringify(url)}) s.navigate("a", ${JSON.stringify(url)}, { userInitiated: true }); return true;`);
+      await run(`const s = ac.store.getState(); if (s.tabs.a?.url !== ${jsLiteral(url)}) s.navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
       const target = await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 10000);
       const cdp = await devtools(target);
       try {
@@ -243,7 +244,7 @@ try {
       if (Math.abs(cw - 340) > 0.5 || Math.abs(fy + 8 - cy) > 0.5 || cx < fx + 8 - 0.5 || cx + cw > fx + fw - 8 + 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls.OK))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.OK))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.externalApp || null);`, 3000);
       await promptGone("w1", "externalApp");
       await until("the native request clears", `return prompts().then((p) => !p.externalApp || null);`, 3000);
@@ -252,7 +253,7 @@ try {
 
     if (!inline) await rep.check(`${tag}-autofill`, async () => {
       const card = (id) => ({ id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Visa ending in 1111", "Ada Lovelace"] });
-      await run(`return pageEvent("onAutofillPrompt", ${JSON.stringify(card(41))});`);
+      await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(41))});`);
       await until("the prompt reaches the store", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === 41 || null;`, 4000);
       const shown = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.autofill && !d.tabs.a.autofill.hidden && d.tabs.a.autofill.controls["No thanks"] ? d.tabs.a.autofill : null);`, 6000);
       await crossPrompt("w1", "autofill", shown);
@@ -263,11 +264,11 @@ try {
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       if (!shown.controls.Save) throw new Error(`no Save: ${Object.keys(shown.controls)}`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls["No thanks"]))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["No thanks"]))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null);`, 3000);
       await promptGone("w1", "autofill");
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.autofillPrompt || null;`, 3000);
-      await run(`return pageEvent("onAutofillPrompt", ${JSON.stringify(card(42))});`);
+      await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(42))});`);
       const secondAutofill = await until("a second native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.autofill || null);`, 4000);
       await crossPrompt("w1", "autofill", secondAutofill);
       await run(`return pageEvent("onAutofillPrompt", { id: 42, closed: true });`);
@@ -281,12 +282,12 @@ try {
       if (!await run(drm)) throw new Error("the native page rejected the DRM fixture");
       const original = await until("the first offer receipt", `return prompts().then((p) => p.engineOffer ?? null);`);
       const replacement = `${base}/other?engine-replacement`;
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(replacement)}, { userInitiated: true }); return true;`);
-      await until("the replacement document", `return ac.store.getState().tabs.a?.url === ${JSON.stringify(replacement)} && !ac.store.getState().live.a?.isLoading || null;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(replacement)}, { userInitiated: true }); return true;`);
+      await until("the replacement document", `return ac.store.getState().tabs.a?.url === ${jsLiteral(replacement)} && !ac.store.getState().live.a?.isLoading || null;`);
       await until("the old offer retires", `return prompts().then((p) => !p.engineOffer || null);`);
       if (!await run(drm)) throw new Error("the replacement page rejected the DRM fixture");
       const current = await until("a fresh offer receipt", `return prompts().then((p) => p.engineOffer ?? null);`);
-      if (current.id === original.id || await run(`return M.devPromptAnswer("a", "engineOffer", ${JSON.stringify(original.id)}, "stay", "");`))
+      if (current.id === original.id || await run(`return M.devPromptAnswer("a", "engineOffer", ${jsLiteral(original.id)}, "stay", "");`))
         throw new Error("the replacement page accepted the old offer receipt");
       const shown = await until("the native offer", `return native().then((d) => d && d.tabs.a && d.tabs.a.engineOffer && !d.tabs.a.engineOffer.hidden && d.tabs.a.engineOffer.controls["Stay on Page"] ? d.tabs.a.engineOffer : null);`, 6000);
       await crossPrompt("w1", "engineOffer", shown);
@@ -297,13 +298,13 @@ try {
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       if (!shown.controls["Open in WebKit"]) throw new Error(`no Open in WebKit: ${Object.keys(shown.controls)}`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls["Stay on Page"]))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Stay on Page"]))}).then(() => true);`);
       await until("the offer goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.engineOffer || null);`, 3000);
       await promptGone("w1", "engineOffer");
       await run(`return pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });`);
       await sleep(600);
       if (await run(`return native().then((d) => !!(d && d.tabs.a && d.tabs.a.engineOffer));`)) throw new Error("the declined site was offered again");
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/other`)}, { userInitiated: true }); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
       return { card: shown.card };
     });
 
@@ -312,7 +313,7 @@ try {
         const target = await until("its DevTools target", async () => (await app.pageTarget(`${base}/other`)) ?? null, 5000);
         const cdp = await devtools(target);
         try {
-          await cdp.send("Runtime.evaluate", { expression: `window.open(${JSON.stringify(path)}, "_blank")` });
+          await cdp.send("Runtime.evaluate", { expression: `window.open(${jsLiteral(path)}, "_blank")` });
         } finally {
           cdp.close();
         }
@@ -330,7 +331,7 @@ try {
       for (const title of ["Always Deny", "Always Allow", "127.0.0.1:" + new URL(base).port + "/popped"]) if (!shown.controls[title]) throw new Error(`no ${title}: ${Object.keys(shown.controls)}`);
       const before = await tabs();
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls["Only Once"]))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Only Once"]))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null);`, 3000);
       await promptGone("w1", "popups");
       await until("the store clears", `return prompts().then((p) => !ac.pageState.getState().popover.a && !p.popups?.length || null);`, 3000);
@@ -341,7 +342,7 @@ try {
       const second = await until("a second native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.popups && !d.tabs.a.popups.hidden ? d.tabs.a.popups : null);`, 6000);
       await crossPrompt("w1", "popups", second);
       await sleep(400);
-      await run(`return click(${number}, ${JSON.stringify([second.frame[0] + 40, second.frame[1] + second.frame[3] - 40])}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral([second.frame[0] + 40, second.frame[1] + second.frame[3] - 40])}).then(() => true);`);
       await until("a click outside dismisses it", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null);`, 3000);
       await promptGone("w1", "popups");
       await until("the popover state clears", `return !ac.pageState.getState().popover.a || null;`, 3000);
@@ -351,8 +352,8 @@ try {
 
     await rep.check(`${tag}-permission`, async () => {
       const other = `${base.replace("127.0.0.1", "localhost")}/other`;
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(other)}, { userInitiated: true }); return true;`);
-      await until("the localhost page", `return ac.store.getState().tabs.a?.url === ${JSON.stringify(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(other)}, { userInitiated: true }); return true;`);
+      await until("the localhost page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
       const inPage = async (expression) => {
         const target = await until("its DevTools target", async () => (await app.pageTarget(other)) ?? null, 5000);
         const cdp = await devtools(target);
@@ -367,7 +368,7 @@ try {
       await until("the request reaches Swift", current, 8000);
       await inPage("navigator.geolocation.getCurrentPosition(() => {}, () => {}); true");
       const shownFor = (request) =>
-        until(`the native prompt for ${request.permissions}`, `return native().then((d) => { const p = d && d.tabs.a && d.tabs.a.permission; return p && !p.hidden && p.controls["Don't Allow"] && p.key === ${JSON.stringify(request.id)} ? p : null; });`, 6000).catch(async (e) => {
+        until(`the native prompt for ${request.permissions}`, `return native().then((d) => { const p = d && d.tabs.a && d.tabs.a.permission; return p && !p.hidden && p.controls["Don't Allow"] && p.key === ${jsLiteral(request.id)} ? p : null; });`, 6000).catch(async (e) => {
           throw new Error(`${e.message}; native shows ${await run("return native().then((d) => d.tabs.a && d.tabs.a.permission && d.tabs.a.permission.key);")}`);
         });
       const first = await run(current);
@@ -379,14 +380,14 @@ try {
       if (Math.abs(cw - 300) > 0.5 || Math.abs(fy + 8 - cy) > 0.5 || cx < fx + 8 - 0.5 || cx + cw > fx + fw - 8 + 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls["Don't Allow"]))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Don't Allow"]))}).then(() => true);`);
       if (first.permissions.includes("notifications")) await until("the page sees the denial", async () => ((await inPage("Notification.permission")) === "denied" ? true : null), 5000);
-      const second = await until("the native queue advances", `return prompts().then(({ permission: p }) => p && p.id !== ${JSON.stringify(first.id)} ? p : null);`, 6000).catch(() => null);
+      const second = await until("the native queue advances", `return prompts().then(({ permission: p }) => p && p.id !== ${jsLiteral(first.id)} ? p : null);`, 6000).catch(() => null);
       if (second) {
         const next = await shownFor(second);
         await crossPrompt("w1", "permission", next);
         await sleep(800);
-        await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/other`)}, { userInitiated: true }); return true;`);
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
         await until("navigation drops the receipt", `return prompts().then((p) => !p.permission || null);`, 8000);
         await until("and natively", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.permission || null);`, 4000);
         await promptGone("w1", "permission");
@@ -401,25 +402,25 @@ try {
       const browserId = await run(`return Number(Object.entries(ac.pageState.getState().browsers).find(([, t]) => t === "a")?.[0]);`);
       const UI = `globalThis.expo.modules.SolaraChromeUI`;
       const chooserId = `return prompts().then((p) => p.deviceChooser?.id ?? null);`;
-      if (!(await run(`return ${UI}.devShowBluetoothChooser(${browserId}, false);`))) throw new Error("the DEBUG chooser hook is missing");
+      if (!(await run(`return ${UI}.devShowBluetoothChooser(${jsLiteral(browserId)}, false);`))) throw new Error("the DEBUG chooser hook is missing");
       const id = await until("the chooser reaches Swift", chooserId, 6000);
-      const shown = await until("the native chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && !d.tabs.a.deviceChooser.hidden && d.tabs.a.deviceChooser.controls.Cancel && d.tabs.a.deviceChooser.id === ${id} ? d.tabs.a.deviceChooser : null);`, 6000);
+      const shown = await until("the native chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && !d.tabs.a.deviceChooser.hidden && d.tabs.a.deviceChooser.controls.Cancel && d.tabs.a.deviceChooser.id === ${jsLiteral(id)} ? d.tabs.a.deviceChooser : null);`, 6000);
       await crossPrompt("w1", "deviceChooser", shown);
       if (await run(`return rnDrawn("DeviceChooser");`)) throw new Error("RN still draws the device chooser");
       const [fx, fy] = shown.frame;
       const [, cy, cw] = shown.card;
       if (Math.abs(cw - 340) > 0.5 || Math.abs(fy + 8 - cy) > 0.5) throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)} (x ${fx})`);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(shown.controls.Cancel))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.Cancel))}).then(() => true);`);
       await until("the engine closes it", `return prompts().then((p) => !p.deviceChooser || null);`, 4000);
       await until("the native chooser goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null);`, 3000);
       await promptGone("w1", "deviceChooser");
-      await run(`return ${UI}.devShowBluetoothChooser(${browserId}, true);`);
+      await run(`return ${UI}.devShowBluetoothChooser(${jsLiteral(browserId)}, true);`);
       const lockedId = await until("the unauthorized chooser in Swift", `return prompts().then(({ deviceChooser: c }) => c && c.unauthorized ? c.id : null);`, 6000);
-      const locked = await until("the unauthorized chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && d.tabs.a.deviceChooser.id === ${lockedId} && d.tabs.a.deviceChooser.controls.Cancel ? d.tabs.a.deviceChooser : null);`, 6000);
+      const locked = await until("the unauthorized chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && d.tabs.a.deviceChooser.id === ${jsLiteral(lockedId)} && d.tabs.a.deviceChooser.controls.Cancel ? d.tabs.a.deviceChooser : null);`, 6000);
       await crossPrompt("w1", "deviceChooser", locked);
       await sleep(800);
-      await run(`return click(${number}, ${JSON.stringify(centre(locked.controls.Cancel))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(locked.controls.Cancel))}).then(() => true);`);
       await until("it closes too", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null);`, 3000);
       await promptGone("w1", "deviceChooser");
       return { card: shown.card };
@@ -427,7 +428,7 @@ try {
 
     await rep.check(`${tag}-prompts-move-with-their-tab`, async () => {
       if (!inline) {
-        await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/login`)}, { userInitiated: true }); return true;`);
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
         await submit("hopper", "th1rd-pass");
         await until("a password prompt", `return ac.pageState.getState().pages.a?.passwordPrompt || null;`, 10000);
         const sourcePrompt = await until("drawn in w1", `return promptIn("w1", "password");`, 6000);
@@ -439,20 +440,20 @@ try {
       if (!inline) {
         await until("the password prompt leaves w1", `return promptIn("w1", "password").then((p) => !p || null);`, 5000);
         await promptGone("w1", "password");
-        const movedPassword = await until("and shows in the new window", `return promptIn(${JSON.stringify(to)}, "password");`, 5000).catch(async (e) => {
-          const seen = await run(`return native(${JSON.stringify(to)}).then((d) => ({ overlays: d, prompt: !!ac.pageState.getState().pages.a?.passwordPrompt, window: ac.store.getState().tabs.a?.windowId }));`).catch((x) => String(x));
+        const movedPassword = await until("and shows in the new window", `return promptIn(${jsLiteral(to)}, "password");`, 5000).catch(async (e) => {
+          const seen = await run(`return native(${jsLiteral(to)}).then((d) => ({ overlays: d, prompt: !!ac.pageState.getState().pages.a?.passwordPrompt, window: ac.store.getState().tabs.a?.windowId }));`).catch((x) => String(x));
           throw new Error(`${e.message}; ${JSON.stringify(seen)}`);
         });
         await crossPrompt(to, "password", movedPassword);
         await untilSnapshot("password prompt tab ownership", (_, state) => state.tabs.some((tab) => tab.id === "a" && tab.windowId === to), to);
       }
       const other = `${base}/other?permission-handoff`;
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(other)}, { userInitiated: true }); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(other)}, { userInitiated: true }); return true;`);
       if (!inline) {
-        await until("navigation drops the password prompt", `return promptIn(${JSON.stringify(to)}, "password").then((p) => !p || null);`, 8000);
+        await until("navigation drops the password prompt", `return promptIn(${jsLiteral(to)}, "password").then((p) => !p || null);`, 8000);
         await promptGone(to, "password");
       }
-      await until("the handoff page", `return ac.store.getState().tabs.a?.url === ${JSON.stringify(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+      await until("the handoff page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
       const askLocation = async () => {
         const target = await until("its DevTools target", async () => (await app.pageTarget(other)) ?? null, 5000);
         const cdp = await devtools(target);
@@ -463,7 +464,7 @@ try {
         }
       };
       await askLocation();
-      const movedPermission = await until("a permission prompt in the new window", `return promptIn(${JSON.stringify(to)}, "permission");`, 8000);
+      const movedPermission = await until("a permission prompt in the new window", `return promptIn(${jsLiteral(to)}, "permission");`, 8000);
       await crossPrompt(to, "permission", movedPermission);
       const request = await run(`return prompts().then((p) => p.permission);`);
       if (!request) throw new Error("the source permission disappeared before the move");
@@ -471,7 +472,7 @@ try {
       await untilSnapshot("permission prompt tab ownership", (_, state) => state.tabs.some((tab) => tab.id === "a" && tab.windowId === "w1"));
       const browserId = inline ? await until("the inline browser attaches to w1", `
         const browserId = JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts("a") ?? "null")?.ready?.browserId;
-        return browserId ? C.devWindowNumber(browserId).then((window) => window === ${number} ? browserId : null) : null;
+        return browserId ? C.devWindowNumber(browserId).then((window) => window === ${jsLiteral(number)} ? browserId : null) : null;
       `, 8000) : request.browserId;
       const replaced = browserId !== request.browserId;
       if (replaced) {
@@ -482,50 +483,50 @@ try {
       const returnedPermission = await until(replaced ? "the replacement browser prompts in w1" : "the permission prompt follows it back to w1",
         `return promptIn("w1", "permission");`, 5000);
       await crossPrompt("w1", "permission", returnedPermission);
-      const left = await run(`return native(${JSON.stringify(to)}).then((d) => !!(d && d.tabs && d.tabs.a));`);
+      const left = await run(`return native(${jsLiteral(to)}).then((d) => !!(d && d.tabs && d.tabs.a));`);
       if (left) throw new Error("the old window still draws tab a's prompts");
       const returned = await run(`return prompts().then((p) => p.permission);`);
       if (returned?.origin !== request.origin || returned?.browserId !== browserId || (replaced && returned.id === request.id) ||
           JSON.stringify(returned?.permissions) !== JSON.stringify(request.permissions))
         throw new Error(`the destination has the wrong permission: ${JSON.stringify({ request, returned, browserId })}`);
-      if (await run(`return !!ac.store.getState().windows[${JSON.stringify(to)}];`)) await promptGone(to, "permission");
+      if (await run(`return !!ac.store.getState().windows[${jsLiteral(to)}];`)) await promptGone(to, "permission");
       if (inline) {
-        if (request.id !== returned.id && await run(`return M.devPromptAnswer("a", "permission", ${JSON.stringify(request.id)}, "deny", "");`))
+        if (request.id !== returned.id && await run(`return M.devPromptAnswer("a", "permission", ${jsLiteral(request.id)}, "deny", "");`))
           throw new Error("the destination accepted the retired permission receipt");
-        const shown = await until("the destination shows the current receipt", `return promptIn("w1", "permission").then((p) => p?.key === ${JSON.stringify(returned.id)} ? p : null);`, 5000);
+        const shown = await until("the destination shows the current receipt", `return promptIn("w1", "permission").then((p) => p?.key === ${jsLiteral(returned.id)} ? p : null);`, 5000);
         await sleep(800);
-        await run(`return click(${number}, ${JSON.stringify(centre(shown.controls["Don't Allow"]))});`);
+        await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Don't Allow"]))});`);
         await until("the answer consumes the destination receipt", `return prompts().then((p) => !p.permission || null);`, 5000);
         await promptGone("w1", "permission");
-        if (await run(`return M.devPromptAnswer("a", "permission", ${JSON.stringify(returned.id)}, "allow", "");`))
+        if (await run(`return M.devPromptAnswer("a", "permission", ${jsLiteral(returned.id)}, "allow", "");`))
           throw new Error("the answered permission receipt was accepted again");
         return { to, browserId, replaced, answered: true };
       }
-      await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/other`)}, { userInitiated: true }); return true;`);
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
       await until("navigation drops it", `return promptIn("w1", "permission").then((p) => !p || null);`, 8000);
       await promptGone("w1", "permission");
       return { to };
     });
 
     await rep.check(`${tag}-prompt-host-lifetimes`, async () => {
-      const probe = (tabId) => `M.devPromptState(${JSON.stringify(tabId)}).then((s) => JSON.parse(s).popups?.[0] ?? null)`;
+      const probe = (tabId) => `M.devPromptState(${jsLiteral(tabId)}).then((s) => JSON.parse(s).popups?.[0] ?? null)`;
       const covered = [];
       for (const [index, mode] of ["private", "little", "peek"].entries()) {
         const url = `${base}/other?host=${mode}`;
         const opened = mode === "peek"
-          ? { windowId: "w1", tabId: await run(`return ac.store.getState().openPeek("a", ${JSON.stringify(url)});`) }
-          : await run(`const s = ac.store.getState(); const windowId = s.createWindow(${JSON.stringify({ url, incognito: mode === "private", small: mode === "little" })});
+          ? { windowId: "w1", tabId: await run(`return ac.store.getState().openPeek("a", ${jsLiteral(url)});`) }
+          : await run(`const s = ac.store.getState(); const windowId = s.createWindow(${jsLiteral({ url, incognito: mode === "private", small: mode === "little" })});
             const w = ac.store.getState().windows[windowId]; return w && { windowId, tabId: w.activeTabIds[w.profileId] };`);
         if (!opened?.tabId) throw new Error(`no ${mode} page`);
         const { windowId, tabId } = opened;
-        const tab = JSON.stringify(tabId);
-        const win = JSON.stringify(windowId);
+        const tab = jsLiteral(tabId);
+        const win = jsLiteral(windowId);
         const id = String(index + 1);
-        const plant = `return M.devPromptFixture(${tab}, "onPopupBlocked", ${JSON.stringify({ id, origin: base, url: `${base}/popped` })});`;
-        const staleAnswer = `return M.devPromptAnswer(${tab}, "popups", ${JSON.stringify(id)}, "dismiss", "");`;
+        const plant = `return M.devPromptFixture(${tab}, "onPopupBlocked", ${jsLiteral({ id, origin: base, url: `${base}/popped` })});`;
+        const staleAnswer = `return M.devPromptAnswer(${tab}, "popups", ${jsLiteral(id)}, "dismiss", "");`;
         try {
           await until(`${mode} page loads`, `const s = ac.store.getState(); const t = s.tabs[${tab}];
-            return t?.url === ${JSON.stringify(url)} && t.title === "Other" && !s.live[${tab}]?.isLoading || null;`, 15000);
+            return t?.url === ${jsLiteral(url)} && t.title === "Other" && !s.live[${tab}]?.isLoading || null;`, 15000);
           await until(`${mode} receipt arrives`, plant, 5000);
           await untilSnapshot(`${mode} prompt is on its own page`, (window) =>
             window?.paneOverlays?.tabs?.[tabId]?.popups?.hidden === false, windowId, 8000);
@@ -548,15 +549,15 @@ try {
       const other = await run('const s = ac.store.getState(); const id = s.newTab("w1", { background: true }); s.activate("a"); return id;');
       if (!other) throw new Error("a second tab is needed to keep the test window alive");
       const registration = (engine, differentFrom = 0) => until("page A's registered handle", `return expo.modules.SolaraTabPool.livePages().then(p => {
-        const entry = p.find(e => e.tabId === "a" && e.engine === ${JSON.stringify(engine)});
-        return ac.webviews.get("a") && entry && entry.registrationGeneration !== ${differentFrom} ? entry.registrationGeneration : null;
+        const entry = p.find(e => e.tabId === "a" && e.engine === ${jsLiteral(engine)});
+        return ac.webviews.get("a") && entry && entry.registrationGeneration !== ${jsLiteral(differentFrom)} ? entry.registrationGeneration : null;
       });`);
       const firstRegistration = await registration("chromium");
       const showOffer = async (id) => {
         const offer = { id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Fixture card"] };
-        if (!await run(`return pageEvent("onAutofillPrompt", ${JSON.stringify(offer)});`))
+        if (!await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(offer)});`))
           throw new Error("the registered page rejected its offer");
-        await until("the named offer reaches the compatibility adapter", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === ${id} || null;`);
+        await until("the named offer reaches the compatibility adapter", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === ${jsLiteral(id)} || null;`);
         await untilSnapshot("the named offer renders a card with an answer control", window =>
           window?.paneOverlays?.tabs?.a?.autofill?.controls?.Save, "w1");
       };
@@ -571,7 +572,7 @@ try {
       await showOffer(44);
       await run('return ac.store.getState().closeTab("a");');
       await until("retirement of the replacement delivery registration", `return expo.modules.SolaraTabPool.livePages().then(p =>
-        p.every(e => e.tabId !== "a" && e.registrationGeneration !== ${replacement}) || null);`);
+        p.every(e => e.tabId !== "a" && e.registrationGeneration !== ${jsLiteral(replacement)}) || null);`);
       await untilSnapshot("retirement removes the rendered card", window =>
         !!window && !window.paneOverlays?.tabs?.a?.autofill, "w1");
       return { namedDelivery: true, rendered: true, replacement: true, retired: true };

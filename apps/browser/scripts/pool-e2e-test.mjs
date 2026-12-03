@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -127,10 +128,10 @@ try {
   });
 
   await rep.check("loadUrl and goBack reach the page; title and url come back through the store", async () => {
-    await run(`return page("a").loadUrl(${json(url("three"))}).then(() => true);`);
+    await run(`return page("a").loadUrl(${jsLiteral(url("three"))}).then(() => true);`);
     await until("THREE", `return S().tabs.a.title === "THREE" && S().live.a?.canGoBack ? true : null;`);
     await run(`return page("a").goBack().then(() => true);`);
-    const landed = await until("back to ONE", `const t = S().tabs.a; return t.title === "ONE" && t.url === ${json(url("one"))} ? t.url : null;`);
+    const landed = await until("back to ONE", `const t = S().tabs.a; return t.title === "ONE" && t.url === ${jsLiteral(url("one"))} ? t.url : null;`);
     await untilSnapshot("native back navigation", (state) => state.tabs.some((tab) => tab.id === "a" && tab.title === "ONE" && tab.url === landed));
     return landed;
   });
@@ -139,7 +140,7 @@ try {
     until("favicon", `const t = S().tabs.a; return t.favicon ? String(t.favicon).slice(0, 60) : null;`));
 
   await rep.check("load progress reaches the store, partway and then done", async () => {
-    await run(`globalThis.__poolProgress = []; globalThis.__poolProgressStop = ac.pageProgress.watchPageProgress("a", () => __poolProgress.push(ac.pageProgress.pageProgressOf("a"))); return page("a").loadUrl(${json(url("slow"))}).then(() => true);`);
+    await run(`globalThis.__poolProgress = []; globalThis.__poolProgressStop = ac.pageProgress.watchPageProgress("a", () => __poolProgress.push(ac.pageProgress.pageProgressOf("a"))); return page("a").loadUrl(${jsLiteral(url("slow"))}).then(() => true);`);
     await until("load finished", `return S().tabs.a.title === "SLOW" && !S().live.a?.isLoading ? true : null;`, 10000);
     await sleep(300);
     const seen = await run(`__poolProgressStop(); return __poolProgress;`);
@@ -149,19 +150,19 @@ try {
   });
 
   await rep.check("a native notification response reaches Chromium's pooled document listener", async () => {
-    await run(`return globalThis.expo.modules.SolaraCEF.setSiteSetting("", ${json(origin)}, "notifications", "allow").then(() => true);`);
+    await run(`return globalThis.expo.modules.SolaraCEF.setSiteSetting("", ${jsLiteral(origin)}, "notifications", "allow").then(() => true);`);
     await run(`return ev("a", "(() => { window.__poolNotification = new Notification('Ping', { body: 'pool', tag: 'pool' }); window.__poolNotification.onclick = () => { document.title = 'CLICKED'; }; return true; })()");`);
     const shown = await until("the native notification is delivered and acknowledged", `return globalThis.expo.modules.SolaraCEF.notificationDebugSnapshot().then((value) => {
       if (!value.hub?.diagnosticsComplete || !value.hub.delivered) return null;
       const native = value.hub.delivered.find((row) => row.title === "Ping" && row.body === "pool");
-      const route = value.routes?.find((row) => row.nativeID === native?.nativeID && row.accepted && !row.withdrawn && new URL(row.origin).origin === ${json(origin)});
+      const route = value.routes?.find((row) => row.nativeID === native?.nativeID && row.accepted && !row.withdrawn && new URL(row.origin).origin === ${jsLiteral(origin)});
       const posted = value.hub.posts?.find((row) => row.nativeID === route?.nativeID && row.status === "accepted");
       const ack = value.hub.acks?.find((row) => row.nativeID === route?.nativeID && row.receipt === posted?.receipt && row.engineAccepted === true);
       return route && posted && ack ? { nativeID: route.nativeID, token: route.token, generation: route.generation } : null;
     });`);
     await run(`S().activate("b"); return true;`);
     await until("b active", `return active() === "b" || null;`);
-    const response = await run(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${json(shown.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier");`);
+    const response = await run(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(shown.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier");`);
     if (response?.accepted !== true) throw new Error(`native response rejected: ${json(response)}`);
     await until("Chromium dispatched the document onclick", `return ev("a", "document.title").then((t) => t === "CLICKED" || null);`);
     await run(`S().activate("a"); return ev("a", "(() => { window.__poolNotification.close(); return true; })()");`);
@@ -170,29 +171,29 @@ try {
 
   await assertSidebarPosition(app);
   await rep.check("a peek opens on its own pooled page and Open as Tab promotes it into the window", async () => {
-    const peekId = await run(`return S().openPeek("a", ${json(url("peeked"))});`);
-    await until("the peek's page loads", `const p = S().peeks.w1; return p && p.tabId === ${json(peekId)} && S().tabs[p.tabId]?.title === "PEEKED" ? true : null;`);
-    const inPeek = await run(`return ev(${json(peekId)}, "document.title");`);
+    const peekId = await run(`return S().openPeek("a", ${jsLiteral(url("peeked"))});`);
+    await until("the peek's page loads", `const p = S().peeks.w1; return p && p.tabId === ${jsLiteral(peekId)} && S().tabs[p.tabId]?.title === "PEEKED" ? true : null;`);
+    const inPeek = await run(`return ev(${jsLiteral(peekId)}, "document.title");`);
     if (inPeek !== "PEEKED") throw new Error(`the peek's handle reads ${json(inPeek)}`);
-    await run(`return ev(${json(peekId)}, "window.__peekIdentity = 9381");`);
+    await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity = 9381");`);
     await run(`ac.peek.openPeekAsTab("w1"); return true;`);
-    await until("promoted", `return !S().peeks.w1 && S().windows.w1.tabIds.includes(${json(peekId)}) && active() === ${json(peekId)} ? true : null;`, 5000);
-    const after = await until("the promoted page still answers", `return ev(${json(peekId)}, "document.title").then((t) => t === "PEEKED" ? t : null);`);
-    const identity = await run(`return ev(${json(peekId)}, "window.__peekIdentity");`);
+    await until("promoted", `return !S().peeks.w1 && S().windows.w1.tabIds.includes(${jsLiteral(peekId)}) && active() === ${jsLiteral(peekId)} ? true : null;`, 5000);
+    const after = await until("the promoted page still answers", `return ev(${jsLiteral(peekId)}, "document.title").then((t) => t === "PEEKED" ? t : null);`);
+    const identity = await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity");`);
     if (identity !== 9381) throw new Error("promotion replaced the pooled document");
     await run(`S().activate("a"); return true;`);
     return { peekId, after };
   });
 
   await rep.check("Peek to Split keeps the pooled document", async () => {
-    const peekId = await run(`return S().openPeek("a", ${json(url("split-peek"))});`);
-    await until("split peek loaded", `return S().tabs[${json(peekId)}]?.title === "SPLIT-PEEK" || null;`);
-    await run(`return ev(${json(peekId)}, "window.__peekIdentity = 9382");`);
+    const peekId = await run(`return S().openPeek("a", ${jsLiteral(url("split-peek"))});`);
+    await until("split peek loaded", `return S().tabs[${jsLiteral(peekId)}]?.title === "SPLIT-PEEK" || null;`);
+    await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity = 9382");`);
     await run(`ac.peek.openPeekInSplit("w1"); return true;`);
-    await until("peek joined a split", `return !S().peeks.w1 && Object.values(S().splits).some((split) => split.tabIds.includes(${json(peekId)}) && split.tabIds.includes("a")) || null;`);
-    const identity = await run(`return ev(${json(peekId)}, "window.__peekIdentity");`);
+    await until("peek joined a split", `return !S().peeks.w1 && Object.values(S().splits).some((split) => split.tabIds.includes(${jsLiteral(peekId)}) && split.tabIds.includes("a")) || null;`);
+    const identity = await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity");`);
     if (identity !== 9382) throw new Error("split promotion replaced the pooled document");
-    await run(`const split = Object.values(S().splits).find((split) => split.tabIds.includes(${json(peekId)})); S().separateSplit(split.id); S().closeTab(${json(peekId)}); S().activate("a"); return true;`);
+    await run(`const split = Object.values(S().splits).find((split) => split.tabIds.includes(${jsLiteral(peekId)})); S().separateSplit(split.id); S().closeTab(${jsLiteral(peekId)}); S().activate("a"); return true;`);
   });
 
 
@@ -203,7 +204,7 @@ try {
     const [cx, cy] = panes.card;
     const [bx, by, bw, bh] = panes.panes.b;
     const x = Math.round(cx + bx + bw / 2), y = Math.round(cy + by + bh * 0.6);
-    const click = await run(`return ac.shell.devClick("w1", { x: ${x}, y: ${y}, wait: 250 });`);
+    const click = await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)}, wait: 250 });`);
     if (!/RenderWidgetHostViewCocoa|WebContentsViewCocoa/.test(String(click.hit))) throw new Error(`the click at ${x},${y} landed on ${click.hit}`);
     await until("b focused", `return active() === "b" || null;`, 3000);
     const native = await untilSnapshot("native split focus", (state) => state.windows[0]?.selectedTabId === "b" && ["a", "b"].every((id) => state.windows[0]?.split?.leaves?.[id]));
@@ -216,13 +217,13 @@ try {
     const [cx, cy] = panes.card;
     const [ax, ay, aw] = panes.panes.a;
     const x = Math.round(cx + ax + aw - 8 - 15), y = Math.round(cy + ay + 20);
-    const click = await run(`return ac.shell.devClick("w1", { x: ${x}, y: ${y}, wait: 250 });`);
+    const click = await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)}, wait: 250 });`);
     if (click.hit !== "ToolbarButtonView") throw new Error(`the click at ${x},${y} landed on ${click.hit}`);
     await until("a closed", `return !S().tabs.a && !Object.keys(S().splits).length && S().windows.w1.tabIds.includes("b") || null;`, 3000);
     return { at: [x, y], hit: click.hit };
   });
 
-  const loaded = (path, ms = 8000) => until(`${path} loaded`, `return live("b").then((p) => p?.navigation?.url === ${json(url(path))} && !p.navigation.isLoading ? { browser: p.ready?.browserId, engine: p.engine, back: p.navigation.canGoBack } : null);`, ms);
+  const loaded = (path, ms = 8000) => until(`${path} loaded`, `return live("b").then((p) => p?.navigation?.url === ${jsLiteral(url(path))} && !p.navigation.isLoading ? { browser: p.ready?.browserId, engine: p.engine, back: p.navigation.canGoBack } : null);`, ms);
   const cookie = async (path) => {
     const end = Date.now() + 5000;
     while (!(path in cookies) && Date.now() < end) await sleep(50);
@@ -230,50 +231,50 @@ try {
   };
 
   await rep.check("a tab moved to another profile gets a new page in that profile, and moving it back makes another new page", async () => {
-    await run(`S().activate("b"); go("b", ${json(url("set"))}); return true;`);
+    await run(`S().activate("b"); go("b", ${jsLiteral(url("set"))}); return true;`);
     await loaded("set");
-    await run(`go("b", ${json(url("home"))}); return true;`);
+    await run(`go("b", ${jsLiteral(url("home"))}); return true;`);
     const home = await loaded("home");
     if ((await cookie("home")) !== "who=A") throw new Error(`the home profile sent ${json(cookies.home)}`);
     await run(`const before = Object.keys(S().profiles); S().createProfile({ name: "Work" }); globalThis.__work = Object.keys(S().profiles).find((k) => !before.includes(k)); S().moveTabToProfile("b", globalThis.__work); return true;`);
-    await until("a new page for b", `return live("b").then((p) => p?.ready && p.ready.browserId !== ${home.browser} ? true : null);`);
-    await run(`go("b", ${json(url("work"))}); return true;`);
+    await until("a new page for b", `return live("b").then((p) => p?.ready && p.ready.browserId !== ${jsLiteral(home.browser)} ? true : null);`);
+    await run(`go("b", ${jsLiteral(url("work"))}); return true;`);
     const work = await loaded("work");
     if ((await cookie("work")) !== "") throw new Error(`the moved tab sent the home profile's cookie ${json(cookies.work)}`);
     await run(`S().moveTabToProfile("b", "default"); return true;`);
-    await until("another new page for b", `return live("b").then((p) => p?.ready && ![${home.browser}, ${work.browser}].includes(p.ready.browserId) ? true : null);`);
-    await run(`go("b", ${json(url("back"))}); return true;`);
+    await until("another new page for b", `return live("b").then((p) => p?.ready && ![${jsLiteral(home.browser)}, ${jsLiteral(work.browser)}].includes(p.ready.browserId) ? true : null);`);
+    await run(`go("b", ${jsLiteral(url("back"))}); return true;`);
     const back = await loaded("back");
     if ((await cookie("back")) !== "who=A") throw new Error(`back home the tab sent ${json(cookies.back)}`);
     return { home: home.browser, work: work.browser, back: back.browser };
   });
 
   await rep.check("an engine change makes a new page whose ready reaches the store", async () => {
-    await run(`go("b", ${json(url("w1"))}, { engine: "webkit" }); return true;`);
+    await run(`go("b", ${jsLiteral(url("w1"))}, { engine: "webkit" }); return true;`);
     const w1 = await loaded("w1");
     if (w1.engine !== "webkit") throw new Error(`engine ${w1.engine}`);
     return until("ready mapped", `return live("b").then((p) => mapped("b").includes(p?.ready?.browserId) ? mapped("b") : null);`, 3000);
   });
 
   await rep.check("a transfer armed on a WebKit page doesn't bring it back after a round trip through Chromium", async () => {
-    await run(`go("b", ${json(url("w2"))}); return true;`);
+    await run(`go("b", ${jsLiteral(url("w2"))}); return true;`);
     await loaded("w2");
-    await run(`globalThis.expo.modules.SolaraWebKit.prepareTransfer("b"); go("b", ${json(url("c1"))}, { engine: "chromium" }); return true;`);
+    await run(`globalThis.expo.modules.SolaraWebKit.prepareTransfer("b"); go("b", ${jsLiteral(url("c1"))}, { engine: "chromium" }); return true;`);
     const c1 = await loaded("c1");
     if (c1.engine !== "chromium") throw new Error(`engine ${c1.engine}`);
-    await run(`go("b", ${json(url("w3"))}, { engine: "webkit" }); return true;`);
+    await run(`go("b", ${jsLiteral(url("w3"))}, { engine: "webkit" }); return true;`);
     const w3 = await loaded("w3");
     if (w3.back) throw new Error("the WebKit page came back with its old history");
     return { c1: c1.browser, w3: w3.browser };
   });
 
   await rep.check("a page that had keyboard focus hands it to the page that replaces it", async () => {
-    await run(`go("b", ${json(url("f1"))}, { engine: "chromium" }); return true;`);
+    await run(`go("b", ${jsLiteral(url("f1"))}, { engine: "chromium" }); return true;`);
     await loaded("f1");
     const card = await run(`return W.describe("w1").then(JSON.parse).then((d) => d.card);`);
-    const click = await run(`return ac.shell.devClick("w1", { x: ${card[0] + 300}, y: ${card[1] + 300}, wait: 300 });`);
+    const click = await run(`return ac.shell.devClick("w1", { x: ${jsLiteral(card[0] + 300)}, y: ${jsLiteral(card[1] + 300)}, wait: 300 });`);
     if (click.firstResponderAfter !== "RenderWidgetHostViewCocoa") throw new Error(`the click left focus on ${click.firstResponderAfter}`);
-    await run(`go("b", ${json(url("f2"))}, { engine: "webkit" }); return true;`);
+    await run(`go("b", ${jsLiteral(url("f2"))}, { engine: "webkit" }); return true;`);
     await loaded("f2");
     await run(`return page("b").evaluate("window.__keys = []; addEventListener('keydown', (e) => __keys.push(e.key)); post('result', 'ok')");`);
     await run(`return globalThis.expo.modules.SolaraApp.devPostKeys("w1", [{ key: "k", keyCode: 40, send: true }]).then(() => true);`);
@@ -294,17 +295,17 @@ try {
     const target = url("from-new-tab");
     await run(`S().switchProfile("w1", "default"); S().newTab("w1", {}); return true;`);
     const tab = await until("a New Tab", `const t = S().tabs[active()]; return t && !t.url && !t.navigation ? t.id : null;`);
-    await run(`go(${json(tab)}, ${json(target)}); return true;`);
-    await until("the page opened from the New Tab", `return live(${json(tab)}).then((p) => p?.navigation?.url === ${json(target)} && !p.navigation.isLoading || null);`, 10000);
+    await run(`go(${jsLiteral(tab)}, ${jsLiteral(target)}); return true;`);
+    await until("the page opened from the New Tab", `return live(${jsLiteral(tab)}).then((p) => p?.navigation?.url === ${jsLiteral(target)} && !p.navigation.isLoading || null);`, 10000);
     const before = await sleep(300).then(drawnPages);
     if (before.length !== 1) throw new Error(`before going back the card draws ${json(before)}`);
     await run(`ac.runCommand({ command: "back", arg: null, windowId: "w1" }); return true;`);
-    await until("the New Tab shown again", `return S().tabs[${json(tab)}].url === "" || null;`);
+    await until("the New Tab shown again", `return S().tabs[${jsLiteral(tab)}].url === "" || null;`);
     await sleep(500);
     const after = await drawnPages();
     if (after.length) throw new Error(`back on the New Tab the card still draws ${json(after)}`);
     await run(`ac.runCommand({ command: "forward", arg: null, windowId: "w1" }); return true;`);
-    await until("the kept page again", `return S().tabs[${json(tab)}].url === ${json(target)} || null;`);
+    await until("the kept page again", `return S().tabs[${jsLiteral(tab)}].url === ${jsLiteral(target)} || null;`);
     const again = await sleep(500).then(drawnPages);
     if (again.length !== 1) throw new Error(`forward again draws ${json(again)}`);
     return { tab, before, after, again };
@@ -312,7 +313,7 @@ try {
 
   for (const engine of ["webkit", "chromium"]) {
     await rep.check(`a switch to a profile showing a New Tab draws no page from the previous profile (${engine})`, async () => {
-      await run(`S().switchProfile("w1", "default"); S().activate("b"); go("b", ${json(url(`switch-${engine}`))}, { engine: ${json(engine)} }); return true;`);
+      await run(`S().switchProfile("w1", "default"); S().activate("b"); go("b", ${jsLiteral(url(`switch-${engine}`))}, { engine: ${jsLiteral(engine)} }); return true;`);
       const before = await loaded(`switch-${engine}`);
       if (before.engine !== engine) throw new Error(`engine ${before.engine}`);
       const shown = await sleep(300).then(drawnPages);

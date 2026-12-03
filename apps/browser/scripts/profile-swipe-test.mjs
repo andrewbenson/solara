@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { spawnSync } from "node:child_process";
@@ -227,7 +228,7 @@ async function nativeWindow() {
   const all = await windows();
   return all.find((w) => w.hasRoot && w.profile === "" && w.group) ?? all.find((w) => w.hasRoot);
 }
-const action = (window, act) => ac(`return globalThis.expo.modules.SolaraCEF.devWindow(${window}, ${JSON.stringify(act)});`);
+const action = (window, act) => ac(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(window)}, ${jsLiteral(act)});`);
 const gesture = (sign, wobble = false, drift = false) => [
   { phase: "began", dx: wobble ? sign : 0, dy: wobble ? 5 : 0 },
   { phase: "changed", dx: 18 * sign, dy: 1 },
@@ -260,8 +261,8 @@ function fixtureFidelity(steps, result) {
     maxLateMs: Math.max(0, ...events.map((e) => e.lateMs ?? 0)), errors };
 }
 const simulate = async (steps, source) => saveSimulation(await ac(source
-  ? `return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${source}, ${JSON.stringify(steps)}, true);`
-  : `return globalThis.acSwipe.sidebar("w1").devSimulate(${JSON.stringify(steps)}, {ignorePreference:true});`));
+  ? `return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${jsLiteral(source)}, ${jsLiteral(steps)}, true);`
+  : `return globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});`));
 function alternatingGestures(count, gapMs = 112) {
   return Array.from({ length: count }, (_, n) => gesture(n % 2 ? 1 : -1).map((step) => ({
     ...step, atMs: step.atMs + n * gapMs, timestampMs: step.timestampMs + n * gapMs,
@@ -270,7 +271,7 @@ function alternatingGestures(count, gapMs = 112) {
 const PAGER_DEBUG = 'globalThis.expo.modules.SolaraProfilePager.describe("w1").then(JSON.parse)';
 async function nativeBatch(steps, blockedMs = 0) {
   const js = await ac(`
-    const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${JSON.stringify(steps)}, {ignorePreference:true});
+    const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});
     if (${blockedMs}) setTimeout(()=>{
       const until=performance.now()+${blockedMs}; while(performance.now()<until){}
     },20);
@@ -500,7 +501,7 @@ try {
     await reset();
     const steps=gesture(-1).map((s)=>({...s, atMs:s.atMs*3, timestampMs:s.timestampMs*3}));
     const result = await ac(`
-      const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${JSON.stringify(steps)},{ignorePreference:true});
+      const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)},{ignorePreference:true});
       setTimeout(()=>ac.store.getState().switchProfile("w1","work"),40);
       setTimeout(()=>ac.store.getState().switchProfile("w1","default"),56);
       return simulation.then(native=>new Promise(resolve=>setTimeout(()=>{
@@ -538,11 +539,11 @@ try {
       await reset();
       if (surface === "strip") await ac('ac.store.getState().updateSettings({ tabLayout: "top" }); return true;');
       try {
-        for (let start = Date.now(); Date.now() - start < 3000 && !(await ac(`return !!globalThis.acSwipe.${surface}("w1");`));) await sleep(50);
+        for (let start = Date.now(); Date.now() - start < 3000 && !(await ac(`return !!globalThis.acSwipe[${jsLiteral(surface)}]("w1");`));) await sleep(50);
         await sleep(250);
         const results = [];
         for (const [sign, expected] of [[-1, "work"], [1, "default"], [-1, "work"]]) {
-          const result = await ac(`return globalThis.acSwipe.${surface}("w1").devSimulate(${JSON.stringify(flick(sign))}, {ignorePreference:true});`, 15000);
+          const result = await ac(`return globalThis.acSwipe[${jsLiteral(surface)}]("w1").devSimulate(${jsLiteral(flick(sign))}, {ignorePreference:true});`, 15000);
           saveSimulation(result);
           results.push(result);
           const leaked = (result.events ?? []).filter((e) => e.phase.startsWith("momentum") && e.monitorSwallowed !== true);
@@ -582,13 +583,13 @@ try {
         const reverse = await simulate(gesture(1), source);
         assert.equal(reverse.acks.find((a) => a.diag === "begin")?.window, source, "recognition should run in the source window");
         await waitProfile("default");
-        assert.equal(await ac(`return ac.store.getState().windows[${JSON.stringify(otherId)}].profileId;`), "default");
+        assert.equal(await ac(`return ac.store.getState().windows[${jsLiteral(otherId)}].profileId;`), "default");
         await crossRead("other logical window profile", (snapshot) => snapshot.windows.find((window) => window.id === otherId)?.profileId,
-          (timeout) => ac(`return ac.store.getState().windows[${JSON.stringify(otherId)}].profileId;`, timeout));
+          (timeout) => ac(`return ac.store.getState().windows[${jsLiteral(otherId)}].profileId;`, timeout));
         await crossCase();
         return { source, first, reverse, other: other.window };
       } finally {
-        await ac(`ac.store.getState().closeWindow(${JSON.stringify(otherId)}); return true;`);
+        await ac(`ac.store.getState().closeWindow(${jsLiteral(otherId)}); return true;`);
       }
     });
     await test("visible full-screen host accepts an immediate reverse through its moved root", async () => {
@@ -614,7 +615,7 @@ try {
     const url = `http://127.0.0.1:${server.address().port}/scroll-fixture`;
     const fixtureState = await ac(`
       ac.store.getState().activate("t1");
-      ac.store.getState().navigate("t1", ${JSON.stringify(url)});
+      ac.store.getState().navigate("t1", ${jsLiteral(url)});
       const w = ac.store.getState().windows.w1;
       return { profileId: w.profileId, activeTabId: w.activeTabIds.default };
     `);
@@ -641,7 +642,7 @@ try {
       error.evidence = { fixtureState, webState, windows: await windows(), before };
       throw error;
     }
-    const horizontal = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${JSON.stringify(gesture(-1))}, {ignorePreference:true});`);
+    const horizontal = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${jsLiteral(gesture(-1))}, {ignorePreference:true});`);
     await sleep(250);
     const afterHorizontal = await pageEval("({x:scrollX,y:scrollY,url:location.href})");
     assert.ok(afterHorizontal.x > before.x, "horizontal page scroll must still move web content");
@@ -679,7 +680,7 @@ try {
   await test("a real web hit inside the renderer keeps page ownership", async () => {
     await reset();
     const source = (await nativeWindow()).window;
-    const result = await ac(`return globalThis.expo.modules.SolaraSwipe.devSimulate(700, 400, ${source}, ${JSON.stringify(gesture(-1))}, true);`);
+    const result = await ac(`return globalThis.expo.modules.SolaraSwipe.devSimulate(700, 400, ${jsLiteral(source)}, ${jsLiteral(gesture(-1))}, true);`);
     await sleep(600);
     saveSimulation(result);
     assert.equal(routing(result)?.raw?.[0]?.class, "RenderWidgetHostViewCocoa", "the point should hit the page renderer");
@@ -707,7 +708,7 @@ try {
     }
     await ac('ac.store.getState().activate("t1"); return true;');
     for (const n of [1, 2, 3]) {
-      await ac(`ac.store.getState().navigate("t1", ${JSON.stringify(base + n)}); return true;`);
+      await ac(`ac.store.getState().navigate("t1", ${jsLiteral(base + n)}); return true;`);
       assert.equal(await waitUrl(base + n, 5000), base + n);
       await crossValue("native fixture navigation", (snapshot) => snapshot.tabs.find((tab) => tab.id === "t1")?.url, base + n);
       await crossUrl();
@@ -716,7 +717,7 @@ try {
     const steps = [{ phase: "swipe", dx: 3, atMs: 0 }, { phase: "began", dx: 0, dy: 0, atMs: 50, timestampMs: 50 }];
     for (let at = 66; at <= 258; at += 16) steps.push({ phase: "changed", dx: 10, dy: 0, atMs: at, timestampMs: at });
     steps.push({ phase: "ended", dx: 0, dy: 0, atMs: 274, timestampMs: 274 });
-    const result = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${JSON.stringify(steps)}, {ignorePreference:true});`);
+    const result = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});`);
     assert.equal(await waitUrl(base + 1, 3000), base + 1, "both swipes should go back");
     saveSimulation(result);
     await crossValue("native back-navigation URL", (snapshot) => snapshot.tabs.find((tab) => tab.id === "t1")?.url, base + 1);
@@ -727,7 +728,7 @@ try {
     await reset();
     try {
       const result = await ac(`
-        const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${JSON.stringify(gesture(-1))}, {ignorePreference:true});
+        const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(gesture(-1))}, {ignorePreference:true});
         setTimeout(()=>{
           const until=performance.now()+180; while(performance.now()<until){}
           ac.store.getState().reorderProfiles(["work","default"]);
@@ -794,7 +795,7 @@ try {
     const path = join(data, "profile-swipe.png");
     rmSync(path, { force: true });
     evidence.snapshot = { path,
-      saved: await ac(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(join(data, "profile-swipe.png"))});`, captureBudget()) };
+      saved: await ac(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(join(data, "profile-swipe.png"))});`, captureBudget()) };
     assert.equal(evidence.snapshot.saved, true, "retained JS window capture saved");
     nativeImage = readPng(join(data, nativeCapture.artifact));
     jsImage = readPng(evidence.snapshot.path);

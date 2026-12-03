@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -135,11 +136,11 @@ try {
           await cdp.eval("setTimeout(() => { const end = Date.now() + 40000; while (Date.now() < end); }, 50); true", { awaitPromise: false }).finally(() => cdp.close());
           await sleep(500);
           await run(`return ac.shell.devKeyEquivalent("w1", { key: "a", keyCode: 0, modifiers: [], focus: "page" }).then(() => true);`);
-        } else await run(`patch(${JSON.stringify(state)}); return true;`);
+        } else await run(`patch(${jsLiteral(state)}); return true;`);
         await sleep(400);
         if (pooled) {
-          await until(`the ${name} page reaches the store`, `const p = page(); return (${i === 0} ? p.crashed : p.unresponsive) || null;`, 35000);
-          await until("the native sad tab", `return native().then((d) => d && d.tabs.a && d.tabs.a.sadTab && !d.tabs.a.sadTab.hidden && d.tabs.a.sadTab.mode === ${JSON.stringify(name)} || null);`, 35000);
+          await until(`the ${name} page reaches the store`, `const p = page(); return (${jsLiteral(i === 0)} ? p.crashed : p.unresponsive) || null;`, 35000);
+          await until("the native sad tab", `return native().then((d) => d && d.tabs.a && d.tabs.a.sadTab && !d.tabs.a.sadTab.hidden && d.tabs.a.sadTab.mode === ${jsLiteral(name)} || null);`, 35000);
           const wrappers = await run(`return acPerf.findFibers("SadTab", 5).length;`);
           if (wrappers) throw new Error(`RN still mounts ${wrappers} SadTab wrapper(s) for the pooled pane`);
           await run(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", "zoom") }); return true;`);
@@ -151,11 +152,11 @@ try {
           await sleep(300);
         }
         const got = await frames(nativeShell, i);
-        if (!await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(join(scratch, `${tag}-${name}.png`))});`)) throw new Error("in-process snapshot failed");
+        if (!await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(join(scratch, `${tag}-${name}.png`))});`)) throw new Error("in-process snapshot failed");
         if (got.mode !== name) throw new Error(`native mode ${got.mode}`);
         measured[tag][i] = got;
         const action = i === 0 ? "Reload" : "Wait";
-        await run(`return click(${number}, ${JSON.stringify(centre(got.controls[action]))}).then(() => true);`);
+        await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(got.controls[action]))}).then(() => true);`);
         await until(`${action} clears it`, `const p = page(); return !p.crashed && !p.unresponsive || null;`, 3000);
         await until("the native overlay goes", `return native().then((d) => !d?.tabs?.a?.sadTab || d.tabs.a.sadTab.hidden || null);`, 3000);
         await untilSnapshot("the sad tab leaves the native snapshot", (state) => !nativeSad(state)?.visible);
@@ -177,13 +178,13 @@ try {
         await sleep(600);
         const crashedThere = await run(`return !!page().crashed;`);
         if (!crashedThere) {
-          if (await run(`return sadIn(${JSON.stringify(to)});`)) throw new Error("the move recovered the page but the new window still draws a sad tab");
+          if (await run(`return sadIn(${jsLiteral(to)});`)) throw new Error("the move recovered the page but the new window still draws a sad tab");
           return { to, reloadedOnMove: true };
         }
-        await until("and shows in the new window", `return sadIn(${JSON.stringify(to)}) || null;`, 5000);
+        await until("and shows in the new window", `return sadIn(${jsLiteral(to)}) || null;`, 5000);
         await untilSnapshot("the sad tab follows the native window", (state) => nativeSad(state, to)?.visible);
         await run(`ac.webviews.get("a").reload(); return true;`);
-        await until("a reload clears it there", `return sadIn(${JSON.stringify(to)}).then((s) => !s || null);`, 8000);
+        await until("a reload clears it there", `return sadIn(${jsLiteral(to)}).then((s) => !s || null);`, 8000);
         return { to };
       });
     }
@@ -198,17 +199,17 @@ try {
   const before = await run(`return C.chromeWindows().then((ws) => ws.map((w) => w.window));`);
   await run(`ac.runCommand({ command: "newLittleSolara" }); return true;`);
   const little = await until("Little Solara", `return Object.values(ac.store.getState().windows).find((w) => w.kind === "small") || null;`);
-  const littleId = JSON.stringify(little.id);
+  const littleId = jsLiteral(little.id);
   const littleTab = little.tabIds[0];
-  const littleTabId = JSON.stringify(littleTab);
-  await run(`ac.store.getState().navigate(${littleTabId}, ${JSON.stringify(pageUrl)}, { userInitiated: true }); ac.store.getState().closePanel(${littleId}); return true;`);
+  const littleTabId = jsLiteral(littleTab);
+  await run(`ac.store.getState().navigate(${littleTabId}, ${jsLiteral(pageUrl)}, { userInitiated: true }); ac.store.getState().closePanel(${littleId}); return true;`);
   await until("Little Solara page A", `return ac.store.getState().tabs[${littleTabId}]?.title === "A" || null;`);
-  const littleNumber = await until("Little Solara native window", `return C.chromeWindows().then((ws) => ws.find((w) => !${JSON.stringify(before)}.includes(w.window) && w.visible)?.window ?? null);`);
+  const littleNumber = await until("Little Solara native window", `return C.chromeWindows().then((ws) => ws.find((w) => !${jsLiteral(before)}.includes(w.window) && w.visible)?.window ?? null);`);
   for (const [mode, action] of [["crashed", "Reload"], ["unresponsive", "Wait"], ["unresponsive", "Exit Page"]]) {
     await rep.check(`little-${mode}-${action}`, async () => {
       const state = mode === "crashed" ? { crashed: { url: pageUrl, reason: "fixture" }, unresponsive: false } : { crashed: null, unresponsive: true };
-      await run(`ac.pageState.setState((s) => ({ pages: { ...s.pages, [${littleTabId}]: { ...(s.pages[${littleTabId}] || {}), ...${JSON.stringify(state)} } } })); return true;`);
-      const info = await until("Little Solara native sad tab", `return native(${littleId}).then((d) => d?.tabs?.[${littleTabId}]?.sadTab).then((s) => s && !s.hidden && s.mode === ${JSON.stringify(mode)} ? s : null);`);
+      await run(`ac.pageState.setState((s) => ({ pages: { ...s.pages, [${littleTabId}]: { ...(s.pages[${littleTabId}] || {}), ...${jsLiteral(state)} } } })); return true;`);
+      const info = await until("Little Solara native sad tab", `return native(${littleId}).then((d) => d?.tabs?.[${littleTabId}]?.sadTab).then((s) => s && !s.hidden && s.mode === ${jsLiteral(mode)} ? s : null);`);
       await untilSnapshot("Little Solara native sad-tab controls", (snapshot) => {
         const overlay = snapshot.windows.find((w) => w.id === little.id)?.overlays.find((o) => o.kind === "sadTab" && o.tabId === littleTab);
         return overlay?.visible && overlay.mode === mode && near(nativeFrame(overlay.frame), info.frame) &&
@@ -218,8 +219,8 @@ try {
       if (!near(wrapper, info.frame)) throw new Error(`native frame ${info.frame}, transparent host ${wrapper}`);
       if (await run(`return fibers("PromptButton").length;`)) throw new Error("Little Solara still draws RN sad-tab controls");
       const image = join(scratch, `little-${mode}-${action.replaceAll(" ", "-")}.png`);
-      if (!await run(`return ac.shell.devSnapshotWindow(${littleId}, ${JSON.stringify(image)});`)) throw new Error("Little Solara in-process snapshot failed");
-      await run(`return click(${littleNumber}, ${JSON.stringify(centre(info.controls[action]))}).then(() => true);`);
+      if (!await run(`return ac.shell.devSnapshotWindow(${littleId}, ${jsLiteral(image)});`)) throw new Error("Little Solara in-process snapshot failed");
+      await run(`return click(${jsLiteral(littleNumber)}, ${jsLiteral(centre(info.controls[action]))}).then(() => true);`);
       await until("Little Solara recovery action", `const page = ac.pageState.getState().pages[${littleTabId}] || {}; return !page.crashed && !page.unresponsive || null;`, 3000);
       await until("Little Solara host unmounts", `return native(${littleId}).then((d) => !d?.tabs?.[${littleTabId}]?.sadTab || null);`, 3000);
       return info;

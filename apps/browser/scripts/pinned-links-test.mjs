@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -85,7 +86,10 @@ const pagesAt = async (instance, prefix) => (await instance.targets()).filter((t
 async function click(instance, id, { from = source } = {}) {
   const page = await instance.page(typeof from === "function" ? from : (t) => t.url.startsWith(from));
   try {
-    const rect = await page.eval(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.left + 10, y: r.top + r.height / 2 }; })()`);
+    const rect = await page.call((elementId) => {
+      const r = document.getElementById(elementId).getBoundingClientRect();
+      return { x: r.left + 10, y: r.top + r.height / 2 };
+    }, [id]);
     for (const type of ["mousePressed", "mouseReleased"])
       await page.send("Input.dispatchMouseEvent", { type, x: rect.x, y: rect.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
     return page.target.id;
@@ -98,7 +102,7 @@ async function sourceMark(instance, value) {
   const page = await instance.page((t) => t.url.startsWith(source));
   try {
     return await page.eval(value === undefined ? `({ mark: window.mark ?? null, field: document.getElementById("field").value, history: history.length })`
-      : `(window.mark = ${JSON.stringify(value)}, document.getElementById("field").value = ${JSON.stringify(value)}, true)`);
+      : `(window.mark = ${jsLiteral(value)}, document.getElementById("field").value = ${jsLiteral(value)}, true)`);
   } finally {
     page.close();
   }
@@ -115,7 +119,7 @@ const closePeek = async (instance) => {
   await until("the Peek closes", () => noPeek(instance));
 };
 const backToSource = async (instance, tabId = "pin") => {
-  await instance.eval(`ac.store.getState().navigate(${JSON.stringify(tabId)}, ${JSON.stringify(source)}); return true;`);
+  await instance.eval(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(source)}); return true;`);
   await until("the source page is back", async () => (await state(instance)).tabs[tabId].url === source && (await pagesAt(instance, source)).length > 0);
   await sleep(500);
 };
@@ -159,7 +163,7 @@ const groups = {
         assert.equal(s.windows.w1.active, peekTab, "it comes to the front");
         assert.equal(s.tabs[peekTab].openerId, "pin");
         const at = s.windows.w1.tabIds.indexOf(peekTab);
-        await instance.eval(`ac.store.getState().closeTab(${JSON.stringify(peekTab)}); ac.store.getState().activate("pin"); return true;`);
+        await instance.eval(`ac.store.getState().closeTab(${jsLiteral(peekTab)}); ac.store.getState().activate("pin"); return true;`);
         await until("back on the pinned tab", async () => (await state(instance)).windows.w1.active === "pin");
         return { index: at, tabIds: s.windows.w1.tabIds };
       });
@@ -234,7 +238,7 @@ const groups = {
         await click(instance, "slow");
         const peek = await until("the slow link opens a Peek", () => peekOf(instance, "/slow"));
         await sleep(800);
-        await instance.eval(`return ac.webviews.get(${JSON.stringify(peek.tabId)})?.stopLoading().then(() => true);`);
+        await instance.eval(`return ac.webviews.get(${jsLiteral(peek.tabId)})?.stopLoading().then(() => true);`);
         await sleep(6500);
         assert((await state(instance)).peeks?.w1?.tabId === peek.tabId, "the Peek stays after Stop");
         await closePeek(instance);
@@ -286,7 +290,7 @@ const groups = {
         assert.equal(s.windows.w1.active, added);
         assert(!s.peeks?.w1);
         assert.equal(s.tabs.pin.url, source);
-        await instance.eval(`ac.store.getState().closeTab(${JSON.stringify(added)}); ac.store.getState().activate("pin"); return true;`);
+        await instance.eval(`ac.store.getState().closeTab(${jsLiteral(added)}); ac.store.getState().activate("pin"); return true;`);
         await until("back on the tile", async () => (await state(instance)).windows.w1.active === "pin");
         return { added, url: s.tabs[added].url };
       });
@@ -299,7 +303,7 @@ const groups = {
         const url = s.tabs[w.tabIds[0]]?.url;
         assert(url?.startsWith(`${other}/out`), `small window shows ${url}`);
         assert.equal(s.tabs.pin.url, source);
-        await instance.eval(`ac.store.getState().closeWindow(${JSON.stringify(id)}); ac.store.getState().updateSettings({ pinnedLinkTarget: "peek" }); return true;`);
+        await instance.eval(`ac.store.getState().closeWindow(${jsLiteral(id)}); ac.store.getState().updateSettings({ pinnedLinkTarget: "peek" }); return true;`);
         return { url };
       });
       out["no crash and a clean page list at the end"] = await check(async () => {
@@ -379,7 +383,10 @@ const groups = {
       page.on("Page.javascriptDialogOpening", (d) => dialogs.push(d));
       await page.send("Page.enable");
       const tap = async (id) => {
-        const rect = await page.eval(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.left + 10, y: r.top + r.height / 2 }; })()`);
+        const rect = await page.call((elementId) => {
+          const r = document.getElementById(elementId).getBoundingClientRect();
+          return { x: r.left + 10, y: r.top + r.height / 2 };
+        }, [id]);
         await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", buttons: 1, clickCount: 1 });
         const released = page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", buttons: 0, clickCount: 1 }, { timeout: 15000 });
         await Promise.race([released, until("a dialog", async () => dialogs.length > 0, 3000).catch(() => null)]);

@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -13,7 +15,7 @@ const output = resolve(outputArg);
 mkdirSync(output, { recursive: true });
 const server = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html" });
-  response.end(`<!doctype html><title>${request.url}</title><body style="background:#246;color:white">${request.url}</body>`);
+  response.end(`<!doctype html><title>${escapeHtml(request.url)}</title><body style="background:#246;color:white">${escapeHtml(request.url)}</body>`);
 });
 await new Promise(done => server.listen(0, "127.0.0.1", done));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -70,7 +72,7 @@ try {
     assert.equal(await run('return !!ac.store.getState().windows.w1 && typeof globalThis.expo.modules.SolaraWindowShell?.layoutTrace === "function";'), true);
   }
   for (const id of ["a", "b", "c", "b"]) {
-    await run(`globalThis.expo.modules.SolaraWindowShell.layoutTrace(true);ac.store.getState().activate(${JSON.stringify(id)});return true;`);
+    await run(`globalThis.expo.modules.SolaraWindowShell.layoutTrace(true);ac.store.getState().activate(${jsLiteral(id)});return true;`);
     const connection = await app.page(target => target.url === `${base}/${id}`, { timeout: 20000 });
     connections.push(connection);
     await connection.eval('document.readyState === "complete"');

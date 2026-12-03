@@ -1,3 +1,5 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -22,7 +24,7 @@ const server = createServer((request, response) => {
   const icon = url.searchParams.get("icon") ?? "plain";
   const api = url.searchParams.has("api");
   response.setHeader("Content-Type", "text/html; charset=utf-8");
-  response.end(`<!doctype html><title>${title.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</title><link rel="icon" href="/${icon}.png"><body>Unread fixture<script>window.badgeResult = "not requested"; ${api ? 'Promise.resolve().then(() => navigator.setAppBadge(7)).then(() => window.badgeResult = "resolved", e => window.badgeResult = String(e));' : ""}</script>`);
+  response.end(`<!doctype html><title>${escapeHtml(title)}</title><link rel="icon" href="/${escapeHtml(encodeURIComponent(icon))}.png"><body>Unread fixture<script>window.badgeResult = "not requested"; ${api ? 'Promise.resolve().then(() => navigator.setAppBadge(7)).then(() => window.badgeResult = "resolved", e => window.badgeResult = String(e));' : ""}</script>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -63,12 +65,12 @@ const until = async (name, probe, ms = 10000) => {
   }
   throw new Error(`${name} timed out: ${JSON.stringify(last)}`);
 };
-const capture = async (name) => assert.equal(await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(join(evidence, name + ".png"))});`), true);
+const capture = async (name) => assert.equal(await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(join(evidence, name + ".png"))});`), true);
 try {
   instance = await launch(app, { data: join(evidence, "data"), session: session({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "idle" } }], tabs, settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, sidebarWidth: 270, showUnreadBadges: true } }), metroPort: Number(process.env.METRO_PORT ?? 8081), probe: true, onboarded: true, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "0" }, ready: "return !!ac.store" });
   records.push({ instance: { pid: instance.pid, port: instance.port } });
   for (const tab of tabs.slice(1)) {
-    await run(`ac.store.getState().activate(${JSON.stringify(tab.id)}); return true;`);
+    await run(`ac.store.getState().activate(${jsLiteral(tab.id)}); return true;`);
     await until(`${tab.id} title`, async () => {
       const s = await snapshot();
       return s.tabs.find((t) => t.id === tab.id)?.title === new URL(tab.url).searchParams.get("title");
@@ -101,7 +103,7 @@ try {
   records.push({ check: "real navigator.setAppBadge call", result: apiResult });
   api.close();
   for (const [id, key] of [["pin", "tile:pin"], ["top", "tile:top"], ["dot", "t:dot"]]) {
-    await run(`ac.store.getState().activate(${JSON.stringify(id)}); return true;`);
+    await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
     await until(`${id} active badge hidden`, async () => !badges(await snapshot()).some((b) => b.key === key && b.visible));
     await run('ac.store.getState().activate("idle"); return true;');
     await until(`${id} badge restored`, async () => badges(await snapshot()).some((b) => b.key === key && b.visible));

@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync } from "node:fs";
 import { sidebarPositionSpecified, sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { createServer } from "node:http";
@@ -33,31 +34,31 @@ try {
   await assertSidebarPosition(instance, w);
   const tabs = [];
   for (let i = 0; i < 2; i++) {
-    tabs.push(await run(`const s = ac.store.getState(); s.newTab(${JSON.stringify(w)}, { url: ${JSON.stringify(`${base}/p${i}`)} });
-      return new Promise((r) => setTimeout(r, 1500)).then(() => { const st = ac.store.getState(); return st.windows[${JSON.stringify(w)}].activeTabIds[st.windows[${JSON.stringify(w)}].profileId]; });`));
+    tabs.push(await run(`const s = ac.store.getState(); s.newTab(${jsLiteral(w)}, { url: ${jsLiteral(`${base}/p${i}`)} });
+      return new Promise((r) => setTimeout(r, 1500)).then(() => { const st = ac.store.getState(); return st.windows[${jsLiteral(w)}].activeTabIds[st.windows[${jsLiteral(w)}].profileId]; });`));
   }
   const keys = [["⌘L", { key: "l", keyCode: 37, modifiers: ["command"] }], ["⌘F", { key: "f", keyCode: 3, modifiers: ["command"] }]];
   let at = 1;
   for (const [name, key] of keys) {
     for (let round = 0; round < 3; round++) {
       const from = tabs[at], to = tabs[1 - at];
-      await run(`ac.store.getState().activate(${JSON.stringify(from)}); return 1;`);
+      await run(`ac.store.getState().activate(${jsLiteral(from)}); return 1;`);
       await sleep(700);
-      await run(`ac.store.getState().closePanel?.(${JSON.stringify(w)}); return 1;`).catch(() => 0);
-      await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(w)}, { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
+      await run(`ac.store.getState().closePanel?.(${jsLiteral(w)}); return 1;`).catch(() => 0);
+      await run(`return ac.shell.devKeyEquivalent(${jsLiteral(w)}, { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
       await sleep(300);
       const delay = [0, 30, 80][round];
-      const r = await run(`ac.store.getState().activate(${JSON.stringify(to)});
-        return new Promise((r) => setTimeout(r, ${delay})).then(() => ac.shell.devKeyEquivalent(${JSON.stringify(w)}, { ...${JSON.stringify(key)}, asKey: true, wait: 450 }));`);
+      const r = await run(`ac.store.getState().activate(${jsLiteral(to)});
+        return new Promise((r) => setTimeout(r, ${jsLiteral(delay)})).then(() => ac.shell.devKeyEquivalent(${jsLiteral(w)}, { ...${jsLiteral(key)}, asKey: true, wait: 450 }));`);
       await sleep(400);
-      const later = await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(w)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });`);
+      const later = await run(`return ac.shell.devKeyEquivalent(${jsLiteral(w)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });`);
       const responder = later.firstResponder;
       const ok = r.handledBy !== "none" && responder !== "RenderWidgetHostViewCocoa" && r.firstResponderAfter !== "RenderWidgetHostViewCocoa";
       if (!ok) failed++;
       out.checks.push({ name, delay, ok, handledBy: r.handledBy, before: r.firstResponder, after: r.firstResponderAfter, later: responder });
       console.log(`${ok ? "PASS" : "FAIL"} switch then ${name} ${delay} ms after the switch: handled by ${r.handledBy}, first responder ${r.firstResponder} → ${r.firstResponderAfter} → ${responder}`);
-      await run(`ac.store.getState().closePanel?.(${JSON.stringify(w)}); return 1;`).catch(() => 0);
-      await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(w)}, { key: "\\u001b", keyCode: 53, modifiers: [], asKey: true, wait: 200 });`).catch(() => 0);
+      await run(`ac.store.getState().closePanel?.(${jsLiteral(w)}); return 1;`).catch(() => 0);
+      await run(`return ac.shell.devKeyEquivalent(${jsLiteral(w)}, { key: "\\u001b", keyCode: 53, modifiers: [], asKey: true, wait: 200 });`).catch(() => 0);
       at = 1 - at;
     }
   }

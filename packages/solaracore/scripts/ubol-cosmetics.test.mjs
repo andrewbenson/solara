@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ async function fixture(t, files) {
 }
 
 function generated({ args = [['onmousedown', 'a', 'stay']], hosts = [['example.com', 0]], exceptions = [['private.example.com', 0]], entities = [] } = {}) {
-  return `(() => { const argsList = ${JSON.stringify(args)}; const hostnamesMap = new Map(${JSON.stringify(hosts)}); const exceptionsMap = new Map(${JSON.stringify(exceptions)}); const entitiesMap = new Map(${JSON.stringify(entities)}); throw new Error('upstream must never execute'); })();`;
+  return `(() => { const argsList = ${jsLiteral(args)}; const hostnamesMap = new Map(${jsLiteral(hosts)}); const exceptionsMap = new Map(${jsLiteral(exceptions)}); const entitiesMap = new Map(${jsLiteral(entities)}); throw new Error('upstream must never execute'); })();`;
 }
 
 function execute(source, { hostname = 'example.com', protocol = 'https:', frame = false, readyState = 'complete', version = 1 } = {}) {
@@ -43,7 +44,7 @@ function execute(source, { hostname = 'example.com', protocol = 'https:', frame 
   } };
   context.top = frame ? {} : context;
   const sandbox = vm.createContext(context);
-  vm.runInContext(`globalThis[Symbol.for('solara.ubol.version')] = ${JSON.stringify(version)};`, sandbox);
+  vm.runInContext(`globalThis[Symbol.for('solara.ubol.version')] = ${jsLiteral(version)};`, sandbox);
   vm.runInContext(source, sandbox, { timeout: 1000 });
   const cleanups = vm.runInContext("globalThis[Symbol.for('solara.ubol.cleanup')]", sandbox);
   return { removed, listeners, observers, cleanups };
@@ -215,7 +216,7 @@ test('cleanup disconnects stay observers and blocks already queued observer call
 });
 
 function genericData({ low = [[1, '.ad,\n.banner']], high = '.sponsor', exceptions = ['.ad'], hostnames = ['allowed.test'], hasEntities = false } = {}) {
-  return `(()=>{const lowlyGeneric = new Map(${JSON.stringify(low)});const highlyGeneric = ${JSON.stringify(high)};const exceptions = ${JSON.stringify(exceptions)};const hostnames = ${JSON.stringify(hostnames)};const hasEntities = ${hasEntities};throw Error('upstream must never execute');})();`;
+  return `(()=>{const lowlyGeneric = new Map(${jsLiteral(low)});const highlyGeneric = ${jsLiteral(high)};const exceptions = ${jsLiteral(exceptions)};const hostnames = ${jsLiteral(hostnames)};const hasEntities = ${jsLiteral(hasEntities)};throw Error('upstream must never execute');})();`;
 }
 
 test('hostname regex escaping matches metacharacters literally', () => {

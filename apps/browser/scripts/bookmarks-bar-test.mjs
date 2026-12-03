@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
@@ -77,13 +78,13 @@ const until = async (what, body, accept = (value) => !!value, timeout = 8000, ev
   }
   throw new Error(`${what}: timed out (${JSON.stringify(last)})`);
 };
-const layout = (windowId = "w1") => run(`return H.devBookmarksBarLayout(${JSON.stringify(windowId)}).then(JSON.parse);`);
-const menu = (trigger, id = null) => run(`return H.devBookmarksBarMenu("w1", ${JSON.stringify(trigger)}, ${JSON.stringify(id)}).then(JSON.parse);`);
-const key = (name, id, modifiers = 0, fullKeyboardAccess = true) => run(`return H.devBookmarksBarKey("w1", ${JSON.stringify(name)}, ${JSON.stringify(id)}, ${modifiers}, ${fullKeyboardAccess}).then(JSON.parse);`);
-const drop = (payload, x, folderId = null) => run(`return H.devBookmarksBarDrop("w1", ${JSON.stringify(x)}, ${JSON.stringify(folderId)}, ${JSON.stringify(JSON.stringify(payload))}).then(JSON.parse);`);
+const layout = (windowId = "w1") => run(`return H.devBookmarksBarLayout(${jsLiteral(windowId)}).then(JSON.parse);`);
+const menu = (trigger, id = null) => run(`return H.devBookmarksBarMenu("w1", ${jsLiteral(trigger)}, ${jsLiteral(id)}).then(JSON.parse);`);
+const key = (name, id, modifiers = 0, fullKeyboardAccess = true) => run(`return H.devBookmarksBarKey("w1", ${jsLiteral(name)}, ${jsLiteral(id)}, ${jsLiteral(modifiers)}, ${jsLiteral(fullKeyboardAccess)}).then(JSON.parse);`);
+const drop = (payload, x, folderId = null) => run(`return H.devBookmarksBarDrop("w1", ${jsLiteral(x)}, ${jsLiteral(folderId)}, ${jsLiteral(JSON.stringify(payload))}).then(JSON.parse);`);
 const accessibility = () => run('return H.devBookmarksBarAccessibility("w1").then(JSON.parse);');
 const choose = async (trigger, id, choiceId) => {
-  const result = await run(`return H.devBookmarksBarChoose("w1", ${JSON.stringify(trigger)}, ${JSON.stringify(id)}, ${JSON.stringify(choiceId)}).then(JSON.parse);`);
+  const result = await run(`return H.devBookmarksBarChoose("w1", ${jsLiteral(trigger)}, ${jsLiteral(id)}, ${jsLiteral(choiceId)}).then(JSON.parse);`);
   assert.equal(result.accepted, true, `${trigger} accepts ${choiceId}`);
   return result;
 };
@@ -128,7 +129,7 @@ const folderContextRows = (id, count, arc = false) => [
   ...barRows(id),
 ];
 const input = async (action, id = null, modifiers = 0, x = null) => {
-  assert.equal(await run(`return H.devBookmarksBarInput("w1", ${JSON.stringify(action)}, ${JSON.stringify(id)}, ${modifiers}, ${JSON.stringify(x)});`), true, `${action} accepted`);
+  assert.equal(await run(`return H.devBookmarksBarInput("w1", ${jsLiteral(action)}, ${jsLiteral(id)}, ${jsLiteral(modifiers)}, ${jsLiteral(x)});`), true, `${action} accepted`);
 };
 const visibleItem = async (id) => {
   const state = await until(`visible bookmark ${id}`, 'return H.devBookmarksBarLayout("w1").then(JSON.parse);', (value) => value?.visible?.some((item) => item.id === id));
@@ -149,18 +150,18 @@ try {
     const roots = S().bookmarks.roots.default;
     await ac.bookmarks.removeBookmarks("default", [...S().bookmarks.nodes[roots.bar].children, ...S().bookmarks.nodes[roots.other].children]);
     const [first, second, folder, ...overflow] = await ac.bookmarks.addBookmarkTree("default", [
-      { title: "A", url: ${JSON.stringify(`${base}/first`)} },
-      { title: "B", url: ${JSON.stringify(`${base}/second`)} },
+      { title: "A", url: ${jsLiteral(`${base}/first`)} },
+      { title: "B", url: ${jsLiteral(`${base}/second`)} },
       { title: "Folder", children: [
-        { title: "Nested", url: ${JSON.stringify(`${base}/nested`)} },
-        { title: "Nested folder", children: [{ title: "Deep link", url: ${JSON.stringify(`${base}/deep`)} }] },
+        { title: "Nested", url: ${jsLiteral(`${base}/nested`)} },
+        { title: "Nested folder", children: [{ title: "Deep link", url: ${jsLiteral(`${base}/deep`)} }] },
       ] },
-      ...Array.from({ length: 30 }, (_, index) => ({ title: "Overflow bookmark " + index, url: ${JSON.stringify(`${base}/overflow/`)} + index })),
+      ...Array.from({ length: 30 }, (_, index) => ({ title: "Overflow bookmark " + index, url: ${jsLiteral(`${base}/overflow/`)} + index })),
     ]);
     const [nested, nestedFolder] = S().bookmarks.nodes[folder].children;
     const [deepLink] = S().bookmarks.nodes[nestedFolder].children;
     const [other] = await ac.bookmarks.addBookmarkTree("default", [
-      { title: "Other entry", url: ${JSON.stringify(`${base}/other`)} },
+      { title: "Other entry", url: ${jsLiteral(`${base}/other`)} },
     ], roots.other);
     globalThis.bmbar = { ...roots, first, second, folder, nested, nestedFolder, deepLink, overflow, other };
     const shell = globalThis.expo.modules.SolaraShell;
@@ -189,7 +190,7 @@ try {
   });
   const destination = `${base}/first`;
   const reset = async () => {
-    await run(`for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); S().navigate("a", ${JSON.stringify(`${base}/initial`)}); return true;`);
+    await run(`for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); S().navigate("a", ${jsLiteral(`${base}/initial`)}); return true;`);
     await visibleItem(ids.first);
   };
   await rep.check("native-key-focus-order", async () => {
@@ -224,7 +225,7 @@ try {
     await reset();
     const count = await run("return S().windows.w1.tabIds.length;");
     assert.equal((await key("Return", ids.first)).accepted, true);
-    await until("Return navigates current tab", `return active() === "a" && S().tabs.a.url === ${JSON.stringify(destination)};`);
+    await until("Return navigates current tab", `return active() === "a" && S().tabs.a.url === ${jsLiteral(destination)};`);
     assert.equal(await run("return S().windows.w1.tabIds.length;"), count);
   });
   await rep.check("native-key-command-return-background-tab", async () => {
@@ -292,7 +293,7 @@ try {
     await reset();
     const count = await run("return S().windows.w1.tabIds.length;");
     await input("press", ids.first);
-    await until("current tab navigation", `return active() === "a" && S().tabs.a.url === ${JSON.stringify(destination)};`);
+    await until("current tab navigation", `return active() === "a" && S().tabs.a.url === ${jsLiteral(destination)};`);
     assert.equal(await run("return S().windows.w1.tabIds.length;"), count);
   });
   for (const [name, flags, foreground] of [["command-background-tab", 1 << 20, false], ["shift-command-foreground-tab", (1 << 20) | (1 << 17), true]]) {
@@ -313,8 +314,8 @@ try {
     const created = await until("new bookmark window", "return Object.values(S().windows).map((window) => ({ id: window.id, url: S().tabs[window.activeTabIds[window.profileId]]?.url }));", (value) => value.some((window) => !before.includes(window.id) && window.url === destination));
     const window = created.find((window) => !before.includes(window.id));
     assert.equal(window.url, destination);
-    await run(`S().closeWindow(${JSON.stringify(window.id)}); return true;`);
-    await until("bookmark window closes", `return !S().windows[${JSON.stringify(window.id)}];`);
+    await run(`S().closeWindow(${jsLiteral(window.id)}); return true;`);
+    await until("bookmark window closes", `return !S().windows[${jsLiteral(window.id)}];`);
   });
   await rep.check("option-split", async () => {
     await reset();
@@ -355,7 +356,7 @@ try {
   });
   await rep.check("native-overflow-menu", async () => {
     const overflow = (await layout()).overflowIds;
-    const titles = await run(`return ${JSON.stringify(overflow)}.map((id) => S().bookmarks.nodes[id].title);`);
+    const titles = await run(`return ${jsLiteral(overflow)}.map((id) => S().bookmarks.nodes[id].title);`);
     assert.deepEqual(menuRows(await menu("overflow")), overflow.map((id, index) => row(titles[index], `open:${id}`, { symbol: "globe" })));
   });
   await rep.check("native-other-menu", async () => {
@@ -368,12 +369,12 @@ try {
     const [empty, arc, sidebar, copy, doomed, many] = await ac.bookmarks.addBookmarkTree("default", [
       { title: "Empty folder", children: [] },
       { title: "Imported (Arc)", children: [
-        { title: "Arc Work", children: [{ title: "Arc link", url: ${JSON.stringify(`${base}/arc`)} }] },
+        { title: "Arc Work", children: [{ title: "Arc link", url: ${jsLiteral(`${base}/arc`)} }] },
       ] },
-      { title: "Menu group", children: [{ title: "Menu group link", url: ${JSON.stringify(`${base}/menu-group`)} }] },
-      { title: "Tracked", url: ${JSON.stringify(`${base}/copy?keep=yes&utm_source=fixture&fbclid=fixture#section`)} },
-      { title: "Delete me", url: ${JSON.stringify(`${base}/delete`)} },
-      { title: "Many links", children: Array.from({ length: 16 }, (_, index) => ({ title: "Many " + index, url: ${JSON.stringify(`${base}/many/`)} + index })) },
+      { title: "Menu group", children: [{ title: "Menu group link", url: ${jsLiteral(`${base}/menu-group`)} }] },
+      { title: "Tracked", url: ${jsLiteral(`${base}/copy?keep=yes&utm_source=fixture&fbclid=fixture#section`)} },
+      { title: "Delete me", url: ${jsLiteral(`${base}/delete`)} },
+      { title: "Many links", children: Array.from({ length: 16 }, (_, index) => ({ title: "Many " + index, url: ${jsLiteral(`${base}/many/`)} + index })) },
     ]);
     const [arcFolder] = S().bookmarks.nodes[arc].children;
     const [arcLink] = S().bookmarks.nodes[arcFolder].children;
@@ -383,11 +384,11 @@ try {
     shell.confirm = (options) => { bmbar.confirms.push(options); return Promise.resolve({ confirmed: false, suppressed: false }); };
     return { empty, arc, arcFolder, arcLink, sidebar, copy, doomed, many, otherRoot: S().bookmarks.roots.default.other };
   `, 15000);
-  await until("native menu fixture snapshot", `return H.devBookmarksBarMenu("w1", "item", ${JSON.stringify(menuFixtures.many)}).then(JSON.parse);`, (value) => Array.isArray(value) && value.some((item) => item.title === "Open All (16)"));
+  await until("native menu fixture snapshot", `return H.devBookmarksBarMenu("w1", "item", ${jsLiteral(menuFixtures.many)}).then(JSON.parse);`, (value) => Array.isArray(value) && value.some((item) => item.title === "Open All (16)"));
   await rep.check("native-empty-folder-menus", async () => {
     assert.deepEqual(menuRows(await menu("item", menuFixtures.empty)), folderContextRows(menuFixtures.empty, 0));
     assert.deepEqual(menuRows(await menu("folder", menuFixtures.empty)), [row("Empty", "empty", { enabled: false })]);
-    const result = await run(`return H.devBookmarksBarChoose("w1", "item", ${JSON.stringify(menuFixtures.empty)}, ${JSON.stringify(`openAll:${menuFixtures.empty}`)}).then(JSON.parse);`);
+    const result = await run(`return H.devBookmarksBarChoose("w1", "item", ${jsLiteral(menuFixtures.empty)}, ${jsLiteral(`openAll:${menuFixtures.empty}`)}).then(JSON.parse);`);
     assert.equal(result.accepted, false, "disabled Open All cannot be chosen");
   });
   await rep.check("native-arc-folder-menu", async () => {
@@ -401,7 +402,7 @@ try {
   await rep.check("native-menu-open-current", async () => {
     await reset();
     await choose("folder", ids.folder, `open:${ids.nested}`);
-    await until("tree choice navigates current tab", `return S().tabs.a.url === ${JSON.stringify(`${base}/nested`)};`);
+    await until("tree choice navigates current tab", `return S().tabs.a.url === ${jsLiteral(`${base}/nested`)};`);
   });
   await rep.check("native-menu-open-new-tab", async () => {
     await reset();
@@ -420,14 +421,14 @@ try {
       const created = await until("context choice creates window", "return Object.values(S().windows).map((window) => ({ id: window.id, incognito: !!window.incognito, urls: window.tabIds.map((id) => S().tabs[id]?.url) }));", (value) => value.some((window) => !before.includes(window.id) && window.urls.includes(destination)));
       const window = created.find((window) => !before.includes(window.id) && window.urls.includes(destination));
       assert.equal(window.incognito, incognito);
-      await run(`S().closeWindow(${JSON.stringify(window.id)}); return true;`);
-      await until("menu window closes", `return !S().windows[${JSON.stringify(window.id)}];`);
+      await run(`S().closeWindow(${jsLiteral(window.id)}); return true;`);
+      await until("menu window closes", `return !S().windows[${jsLiteral(window.id)}];`);
     });
   }
   await rep.check("native-menu-open-split", async () => {
     await reset();
     await choose("item", ids.first, `split:${ids.first}`);
-    await until("context choice opens split", `return Object.values(S().splits).some((split) => split.tabIds.includes("a") && split.tabIds.some((id) => id !== "a" && S().tabs[id]?.url === ${JSON.stringify(destination)}));`);
+    await until("context choice opens split", `return Object.values(S().splits).some((split) => split.tabIds.includes("a") && split.tabIds.some((id) => id !== "a" && S().tabs[id]?.url === ${jsLiteral(destination)}));`);
     await reset();
   });
   for (const [trigger, action, incognito] of [["folder", "openAll", false], ["item", "openAllWindow", false], ["other", "openAllIncognito", true]]) {
@@ -445,8 +446,8 @@ try {
         const window = created.find((window) => !before.windows.includes(window.id) && window.urls[0] === urls[0]);
         assert.deepEqual(window.urls, urls);
         assert.equal(window.incognito, incognito);
-        await run(`S().closeWindow(${JSON.stringify(window.id)}); return true;`);
-        await until("Open All window closes", `return !S().windows[${JSON.stringify(window.id)}];`);
+        await run(`S().closeWindow(${jsLiteral(window.id)}); return true;`);
+        await until("Open All window closes", `return !S().windows[${jsLiteral(window.id)}];`);
       }
       assert.equal(await run("return bmbar.confirms.length;"), before.confirms, "up to 15 links bypass confirmation");
     });
@@ -462,16 +463,16 @@ try {
   await rep.check("native-menu-add-sidebar-group", async () => {
     const before = await run("return Object.keys(S().groups);");
     await choose("folder", menuFixtures.sidebar, `addGroup:${menuFixtures.sidebar}`);
-    const group = await until("menu creates sidebar group", `return Object.values(S().groups).find((group) => group.windowId === "w1" && group.pinned && group.name === "Menu group" && !${JSON.stringify(before)}.includes(group.id)) ?? null;`);
+    const group = await until("menu creates sidebar group", `return Object.values(S().groups).find((group) => group.windowId === "w1" && group.pinned && group.name === "Menu group" && !${jsLiteral(before)}.includes(group.id)) ?? null;`);
     assert.equal(group.tabIds.length, 1);
-    assert.equal(await run(`return !!S().bookmarks.nodes[${JSON.stringify(menuFixtures.sidebar)}];`), true);
+    assert.equal(await run(`return !!S().bookmarks.nodes[${jsLiteral(menuFixtures.sidebar)}];`), true);
   });
   await rep.check("native-menu-restore-arc-folders", async () => {
     const before = await run("return Object.keys(S().groups);");
     await choose("item", menuFixtures.arc, `restoreArc:${menuFixtures.arc}`);
-    const group = await until("Arc folder restored as group", `return Object.values(S().groups).find((group) => group.pinned && group.name === "Arc Work" && !${JSON.stringify(before)}.includes(group.id)) ?? null;`);
+    const group = await until("Arc folder restored as group", `return Object.values(S().groups).find((group) => group.pinned && group.name === "Arc Work" && !${jsLiteral(before)}.includes(group.id)) ?? null;`);
     assert.equal(group.tabIds.length, 1);
-    await until("restored Arc bookmarks removed", `return !S().bookmarks.nodes[${JSON.stringify(menuFixtures.arc)}] && !S().bookmarks.nodes[${JSON.stringify(menuFixtures.arcFolder)}] && !S().bookmarks.nodes[${JSON.stringify(menuFixtures.arcLink)}];`);
+    await until("restored Arc bookmarks removed", `return !S().bookmarks.nodes[${jsLiteral(menuFixtures.arc)}] && !S().bookmarks.nodes[${jsLiteral(menuFixtures.arcFolder)}] && !S().bookmarks.nodes[${jsLiteral(menuFixtures.arcLink)}];`);
   });
   for (const [action, id, folder] of [["edit", ids.first, false], ["rename", ids.folder, true]]) {
     await rep.check(`native-menu-${action}-editor`, async () => {
@@ -487,7 +488,7 @@ try {
   assert.equal(await run('return act("w1", "alertSheets:1");'), "1", "use native sheets in the hidden instance");
   for (const [trigger, context] of [["item", ids.first], ["blank", null]]) {
     await rep.check(`native-menu-add-page-${trigger}`, async () => {
-      const expectedIndex = context ? await run(`return barIds().indexOf(${JSON.stringify(context)}) + 1;`) : null;
+      const expectedIndex = context ? await run(`return barIds().indexOf(${jsLiteral(context)}) + 1;`) : null;
       await choose(trigger, context, context ? `addPage:${context}` : "addPage");
       const state = await until("Add Page editor request", "return editorState();");
       assert.equal(state.bookmarkId, null);
@@ -504,8 +505,8 @@ try {
       await choose(trigger, context, context ? `addFolder:${context}` : "addFolder");
       const info = await until("Add Folder sheet", 'return act("w1", "winfo").then(JSON.parse);', (value) => !!value?.sheetWindow, 15000, 10000);
       for (const text of ["New Folder", "Create", "Cancel"]) assert.ok(info.sheetText.includes(text), JSON.stringify(info.sheetText));
-      await run(`return C.devWindow(${info.sheetWindow}, ${JSON.stringify(`type:${title}`)});`, 10000);
-      await run(`return C.devWindow(${info.sheetWindow}, "keys:0:" + String.fromCharCode(13) + ":36");`, 10000);
+      await run(`return C.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`type:${title}`)});`, 10000);
+      await run(`return C.devWindow(${jsLiteral(info.sheetWindow)}, "keys:0:" + String.fromCharCode(13) + ":36");`, 10000);
       const nodes = await until("Add Folder sheet creates bookmark", "return barIds().map((id) => S().bookmarks.nodes[id]);",
         (value) => value.some((node) => node?.title === title && !before.includes(node.id)), 15000, 10000);
       const index = nodes.findIndex((node) => node?.title === title && !before.includes(node.id));
@@ -514,13 +515,13 @@ try {
       assert.equal(created.parentId, ids.bar);
       if (context) assert.equal(nodes[index - 1]?.id, context);
       else assert.equal(index, nodes.length - 1);
-      await run(`await ac.bookmarks.removeBookmark("default", ${JSON.stringify(created.id)}); return true;`, 10000);
-      await until("folder cleanup published", `return !barIds().includes(${JSON.stringify(created.id)});`, Boolean, 15000, 10000);
+      await run(`await ac.bookmarks.removeBookmark("default", ${jsLiteral(created.id)}); return true;`, 10000);
+      await until("folder cleanup published", `return !barIds().includes(${jsLiteral(created.id)});`, Boolean, 15000, 10000);
     });
   }
   await rep.check("native-menu-delete", async () => {
     await choose("item", menuFixtures.doomed, `delete:${menuFixtures.doomed}`);
-    await until("Delete removes bookmark", `return !S().bookmarks.nodes[${JSON.stringify(menuFixtures.doomed)}];`);
+    await until("Delete removes bookmark", `return !S().bookmarks.nodes[${jsLiteral(menuFixtures.doomed)}];`);
   });
   await rep.check("native-menu-manage-bookmarks", async () => {
     await choose("blank", null, "manage");
@@ -528,10 +529,10 @@ try {
   });
   await rep.check("native-menu-bar-modes", async () => {
     const tabId = await run('return S().newTab("w1");');
-    await until("new tab is active", `return active() === ${JSON.stringify(tabId)};`);
+    await until("new tab is active", `return active() === ${jsLiteral(tabId)};`);
     for (const mode of ["newTab", "always", "never"]) {
-      await until(`bar accepts ${mode}`, `return H.devBookmarksBarChoose("w1", "blank", null, "bar:${mode}").then(JSON.parse);`, (value) => value.accepted);
-      await until("bar mode stored", `return S().settings.bookmarksBar === ${JSON.stringify(mode)};`);
+      await until(`bar accepts ${mode}`, `return H.devBookmarksBarChoose("w1", "blank", null, ${jsLiteral(`bar:${mode}`)}).then(JSON.parse);`, (value) => value.accepted);
+      await until("bar mode stored", `return S().settings.bookmarksBar === ${jsLiteral(mode)};`);
       if (mode === "never") await until("Never hides bar", 'return H.devBookmarksBarLayout("w1").then(JSON.parse);', (value) => value === null);
       else await until("mode submenu checkmarks", 'return H.devBookmarksBarMenu("w1", "blank", null).then(JSON.parse);', (value) => Array.isArray(value) && value.at(-1)?.children?.find((item) => item.choiceId === `bar:${mode}`)?.checked);
       if (mode !== "never") assert.deepEqual(menuRows(await menu("blank")), barRows(null, mode));
@@ -540,7 +541,7 @@ try {
     await until("bar visible again", 'return H.devBookmarksBarLayout("w1").then(JSON.parse);');
     assert.deepEqual(menuRows(await menu("blank")), barRows());
   });
-  await run(`await ac.bookmarks.removeBookmarks("default", ${JSON.stringify([menuFixtures.empty, menuFixtures.sidebar, menuFixtures.copy, menuFixtures.many])}); return true;`);
+  await run(`await ac.bookmarks.removeBookmarks("default", ${jsLiteral([menuFixtures.empty, menuFixtures.sidebar, menuFixtures.copy, menuFixtures.many])}); return true;`);
   await reset();
   assert.equal(await run("return bmbar.menus.length;"), 0, "native menu path never invokes RN showMenu");
   await rep.check("native-drop-link-between-items", async () => {
@@ -555,21 +556,21 @@ try {
     const created = await until("dropped link inserted at index one", "return barIds().map((id) => S().bookmarks.nodes[id]);", (nodes) => nodes.length === before.length + 1 && nodes[1].url === link.url);
     assert.equal(created[1].title, link.title);
     assert.deepEqual(created.filter((node) => node.id !== created[1].id).map((node) => node.id), before);
-    await run(`await ac.bookmarks.removeBookmark("default", ${JSON.stringify(created[1].id)}); return true;`);
+    await run(`await ac.bookmarks.removeBookmark("default", ${jsLiteral(created[1].id)}); return true;`);
   });
   for (const [name, parent] of [["folder", ids.folder], ["other", await run("return S().bookmarks.roots.default.other;")]]) {
     await rep.check(`native-drop-link-into-${name}`, async () => {
       await visibleItem(ids.folder);
-      const before = await run(`return [...S().bookmarks.nodes[${JSON.stringify(parent)}].children];`);
+      const before = await run(`return [...S().bookmarks.nodes[${jsLiteral(parent)}].children];`);
       const link = { url: `${base}/dropped-${name}`, title: `Dropped into ${name}` };
       const result = await drop({ items: [link] }, 0, parent);
       assert.equal(result.accepted, true);
       assert.equal(result.parentId, parent);
       assert.equal(result.index, null);
-      const children = await until(`dropped link appended to ${name}`, `return S().bookmarks.nodes[${JSON.stringify(parent)}].children.map((id) => S().bookmarks.nodes[id]);`, (nodes) => nodes.length === before.length + 1 && nodes.at(-1).url === link.url);
+      const children = await until(`dropped link appended to ${name}`, `return S().bookmarks.nodes[${jsLiteral(parent)}].children.map((id) => S().bookmarks.nodes[id]);`, (nodes) => nodes.length === before.length + 1 && nodes.at(-1).url === link.url);
       assert.equal(children.at(-1).title, link.title);
       assert.deepEqual(children.slice(0, -1).map((node) => node.id), before);
-      await run(`await ac.bookmarks.removeBookmark("default", ${JSON.stringify(children.at(-1).id)}); return true;`);
+      await run(`await ac.bookmarks.removeBookmark("default", ${jsLiteral(children.at(-1).id)}); return true;`);
     });
   }
   const tabDropState = () => run(`
@@ -581,10 +582,10 @@ try {
     };
   `);
   const dragTabToBar = async (windowId, beforeId) => {
-    const target = await until("native tab-drop target bar", `return H.devBookmarksBarLayout(${JSON.stringify(windowId)}).then(JSON.parse);`, (value) => value?.frame?.height > 0 && value.visible.some((item) => item.id === beforeId));
+    const target = await until("native tab-drop target bar", `return H.devBookmarksBarLayout(${jsLiteral(windowId)}).then(JSON.parse);`, (value) => value?.frame?.height > 0 && value.visible.some((item) => item.id === beforeId));
     const source = await layout();
     const row = await until("sidebar source row", 'return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse).then((probe) => probe?.items.find((item) => item.kind === "row" && item.tabIds.length === 1 && item.tabIds[0] === "a") ?? null);', (value) => value?.w > 0 && value.h > 0);
-    const frames = await until("native drag window frames", `return Promise.all([win("w1"), win(${JSON.stringify(windowId)})]).then((windows) => windows.every(Boolean) ? windows.map((window) => window.frame.match(/[-\\d.]+/g).map(Number)) : null);`);
+    const frames = await until("native drag window frames", `return Promise.all([win("w1"), win(${jsLiteral(windowId)})]).then((windows) => windows.every(Boolean) ? windows.map((window) => window.frame.match(/[-\\d.]+/g).map(Number)) : null);`);
     const item = target.visible.find((item) => item.id === beforeId);
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2 + source.contentOffsetY);
     const tx = frames[1][0] - frames[0][0] + target.frame.x + item.frame.x;
@@ -592,7 +593,7 @@ try {
     const points = [[sx, sy], [sx + 10, sy + 6], [tx - 4, ty], [tx, ty], [tx, ty], [tx, ty]];
     const seen = [];
     let settled = false, failure;
-    const evaluation = run(`return postDrag("w1", "${points.map((point) => point.join(",")).join(";")}").then(() => settle(${points.length * 12 * 16 + 2400}));`, 6000)
+    const evaluation = run(`return postDrag("w1", ${jsLiteral(points.map((point) => point.join(",")).join(";"))}).then(() => settle(${jsLiteral(points.length * 12 * 16 + 2400)}));`, 6000)
       .then(() => { settled = true; }, (error) => { failure = error; settled = true; });
     try {
       while (!settled) {
@@ -610,38 +611,38 @@ try {
   };
   const copiedTab = async (windowId) => {
     await reset();
-    await until("source page title ready", `return S().tabs.a.url === ${JSON.stringify(`${base}/initial`)} && S().tabs.a.title === "Bookmark fixture";`);
+    await until("source page title ready", `return S().tabs.a.url === ${jsLiteral(`${base}/initial`)} && S().tabs.a.title === "Bookmark fixture";`);
     const before = await run("return barIds();");
     const source = await tabDropState();
-    const profileId = await run(`return S().windows[${JSON.stringify(windowId)}].profileId;`);
+    const profileId = await run(`return S().windows[${jsLiteral(windowId)}].profileId;`);
     await dragTabToBar(windowId, ids.second);
     const nodes = await until("real tab drop creates bookmark between items", "return barIds().map((id) => S().bookmarks.nodes[id]);", (value) => value.length === before.length + 1 && value[1].url === source.tab.url);
     try {
       assert.equal(nodes[1].title, source.tab.title);
-      assert.equal(nodes[1].parentId, await run(`return S().bookmarks.roots[${JSON.stringify(profileId)}].bar;`));
+      assert.equal(nodes[1].parentId, await run(`return S().bookmarks.roots[${jsLiteral(profileId)}].bar;`));
       assert.equal(nodes[1].parentId, ids.bar);
       assert.deepEqual(nodes.filter((node) => node.id !== nodes[1].id).map((node) => node.id), before);
       assert.deepEqual(await tabDropState(), source, "source tab, index, window, active tabs and window count stay unchanged");
     } finally {
-      await run(`await ac.bookmarks.removeBookmark("default", ${JSON.stringify(nodes[1].id)}); return true;`);
+      await run(`await ac.bookmarks.removeBookmark("default", ${jsLiteral(nodes[1].id)}); return true;`);
     }
   };
   await rep.check("native-drop-tab-copies-without-moving", () => copiedTab("w1"));
   await rep.check("native-drop-tab-copies-to-another-window-without-moving", async () => {
-    const w2 = await run(`const [x, y, w] = S().windows.w1.frame; return S().createWindow({ profileId: "default", frame: [x + w + 20, y, 560, 600], url: ${JSON.stringify(`${base}/drop-target`)} });`);
+    const w2 = await run(`const [x, y, w] = S().windows.w1.frame; return S().createWindow({ profileId: "default", frame: [x + w + 20, y, 560, 600], url: ${jsLiteral(`${base}/drop-target`)} });`);
     try {
-      await until("second regular window bar visible", `return H.devBookmarksBarLayout(${JSON.stringify(w2)}).then(JSON.parse);`, (value) => value?.frame?.height > 0 && value.visible.some((item) => item.id === ids.second));
+      await until("second regular window bar visible", `return H.devBookmarksBarLayout(${jsLiteral(w2)}).then(JSON.parse);`, (value) => value?.frame?.height > 0 && value.visible.some((item) => item.id === ids.second));
       await copiedTab(w2);
     } finally {
-      await run(`S().closeWindow(${JSON.stringify(w2)}); return true;`);
-      await until("second window closes", `return !S().windows[${JSON.stringify(w2)}];`);
+      await run(`S().closeWindow(${jsLiteral(w2)}); return true;`);
+      await until("second window closes", `return !S().windows[${jsLiteral(w2)}];`);
       await visibleItem(ids.second);
     }
   });
   await rep.check("native-drop-unsupported-tab-keeps-source-and-opens-no-window", async () => {
     const url = "about:blank";
     try {
-      await run(`S().activate("a"); S().navigate("a", ${JSON.stringify(url)}); return true;`);
+      await run(`S().activate("a"); S().navigate("a", ${jsLiteral(url)}); return true;`);
       await until("unsupported source ready", 'return S().tabs.a.url === "about:blank";');
       const before = await run("return S().bookmarks;");
       const source = await tabDropState();
@@ -680,18 +681,18 @@ try {
   await rep.check("drag-into-folder", async () => {
     const folder = await visibleItem(ids.folder);
     await input("drag", ids.second, 0, folder.frame.x + folder.frame.width / 2);
-    await until("bookmark moves into folder", `return S().bookmarks.nodes[${JSON.stringify(ids.second)}].parentId === ${JSON.stringify(ids.folder)} && !barIds().includes(${JSON.stringify(ids.second)});`);
-    assert.ok(await run(`return S().bookmarks.nodes[${JSON.stringify(ids.folder)}].children.includes(${JSON.stringify(ids.second)});`));
+    await until("bookmark moves into folder", `return S().bookmarks.nodes[${jsLiteral(ids.second)}].parentId === ${jsLiteral(ids.folder)} && !barIds().includes(${jsLiteral(ids.second)});`);
+    assert.ok(await run(`return S().bookmarks.nodes[${jsLiteral(ids.folder)}].children.includes(${jsLiteral(ids.second)});`));
   });
   await rep.check("folder-to-sidebar", async () => {
     const before = await run("return Object.keys(S().groups);");
     const bar = await until("bookmark folder drag source", 'return H.devBookmarksBarLayout("w1").then(JSON.parse);', (value) => value?.visible?.some((item) => item.id === ids.folder));
     const row = await until("bookmark folder drag destination", 'return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse).then((probe) => probe?.items.find((item) => item.kind === "row" && item.tabIds.includes("a")) ?? null);', (value) => value?.w > 0 && value.h > 0);
     await input("drag", ids.folder, 0, row.x + row.w / 2 - bar.frame.x);
-    const group = await until("folder becomes pinned sidebar group", `return Object.values(S().groups).find((group) => group.windowId === "w1" && group.pinned && group.name === "Folder" && !${JSON.stringify(before)}.includes(group.id)) ?? null;`);
-    const urls = await run(`return ${JSON.stringify(group.tabIds)}.map((id) => S().tabs[id].url);`);
+    const group = await until("folder becomes pinned sidebar group", `return Object.values(S().groups).find((group) => group.windowId === "w1" && group.pinned && group.name === "Folder" && !${jsLiteral(before)}.includes(group.id)) ?? null;`);
+    const urls = await run(`return ${jsLiteral(group.tabIds)}.map((id) => S().tabs[id].url);`);
     assert.ok(urls.includes(`${base}/nested`) && urls.includes(`${base}/deep`));
-    assert.ok(await run(`return barIds().includes(${JSON.stringify(ids.folder)});`));
+    assert.ok(await run(`return barIds().includes(${jsLiteral(ids.folder)});`));
   });
   await rep.check("empty-import-and-hint", async () => {
     await run("await ac.bookmarks.removeBookmarks('default', [...barIds()]); S().updateSettings({ hideBookmarksBarImport: false }); return true;");
@@ -709,7 +710,7 @@ try {
     assert.equal(await run("return S().settings.hideBookmarksBarImport;"), true);
   });
   await rep.check("new-tab-only-visibility", async () => {
-    await run(`S().activate("a"); S().navigate("a", ${JSON.stringify(`${base}/initial`)}); S().updateSettings({ bookmarksBar: "newTab" }); return true;`);
+    await run(`S().activate("a"); S().navigate("a", ${jsLiteral(`${base}/initial`)}); S().updateSettings({ bookmarksBar: "newTab" }); return true;`);
     await until("native bar hidden on a page", 'return H.devBookmarksBarLayout("w1").then(JSON.parse);', (value) => value === null);
     const newTab = await run('return S().newTab("w1");');
     assert.ok(newTab);

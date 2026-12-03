@@ -74,7 +74,7 @@ test("R-passwords: a rebuilt passwords scope keeps the stale local password, the
     const realNow = Date.now;
     Date.now = () => realNow() + 60_000;
     try {
-      console.log("rebuilding after the first cycles:", JSON.parse(shell.docs.get("sync.json")).rebuilding, "local password:", here.get("https://site.example\nme")?.password);
+      console.log("rebuilding after the first cycles:", JSON.parse(shell.docs.get("sync.json")).rebuilding, "local password present:", Boolean(here.get("https://site.example\nme")?.password));
       await again.syncNow();
       await settle(60);
     } finally {

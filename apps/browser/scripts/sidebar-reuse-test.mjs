@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -29,7 +31,7 @@ const save = () => writeFileSync(join(scratch, "sidebar-reuse-results.json"), JS
 const server = createServer((request, response) => {
   const id = request.url.slice(1);
   response.writeHead(200, { "content-type": "text/html" });
-  response.end(`<!doctype html><title>Fixture ${id}</title><body>${id}</body>`);
+  response.end(`<!doctype html><title>Fixture ${escapeHtml(id)}</title><body>${escapeHtml(id)}</body>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -86,7 +88,7 @@ try {
       return { ...sample, current };
     };
     const scroll = async (y) => {
-      await run(`return globalThis.expo.modules.SolaraSidebarDrag.scrollTo("w1", ${y});`);
+      await run(`return globalThis.expo.modules.SolaraSidebarDrag.scrollTo("w1", ${jsLiteral(y)});`);
       await sleep(350);
     };
     const bindings = (sample) => sample.current.bound.filter((row) => row.key.startsWith("t:"));
@@ -144,7 +146,7 @@ try {
         await rep.check("a dragged source leaves no offscreen cell after scroll, then cancels or drops by identity", async () => {
           const nativeDrag = () => run('return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse);');
           const post = async (phase, x, y) => {
-            await run(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((windows) => { const window = windows.find((candidate) => candidate.hasRoot); if (!window) throw new Error("fixture Chrome window unavailable"); return C.devWindow(window.window, ${JSON.stringify(`mouse:${phase}:${Math.round(x)},${Math.round(y)}`)}); });`);
+            await run(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((windows) => { const window = windows.find((candidate) => candidate.hasRoot); if (!window) throw new Error("fixture Chrome window unavailable"); return C.devWindow(window.window, ${jsLiteral(`mouse:${phase}:${Math.round(x)},${Math.round(y)}`)}); });`);
             await sleep(80);
           };
           for (const commit of [false, true]) {
@@ -212,7 +214,7 @@ try {
           const id = "t1500";
           await scroll(0);
           assert.ok(!(await capture("before-selection")).current.bound.some((row) => row.key === `t:${id}`));
-          await run(`ac.store.getState().activate(${JSON.stringify(id)}); return true;`);
+          await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
           await until("offscreen active selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === id);
           await sleep(400);
           const selected = await capture("selected-offscreen");
@@ -220,9 +222,9 @@ try {
           await assertLabels(selected);
           const edge = bindings(selected).sort((a, b) => a.frame[1] - b.frame[1]).at(-1);
           assert.ok(edge, "the selected viewport exposes a last logical tab");
-          const next = await run(`const s = ac.store.getState(); const ids = s.windows.w1.tabIds.filter((id) => s.tabs[id].profileId === "default"); return ids[ids.indexOf(${JSON.stringify(edge.key.slice(2))}) + 1];`);
+          const next = await run(`const s = ac.store.getState(); const ids = s.windows.w1.tabIds.filter((id) => s.tabs[id].profileId === "default"); return ids[ids.indexOf(${jsLiteral(edge.key.slice(2))}) + 1];`);
           assert.ok(next && !selected.current.bound.some((row) => row.key === `t:${next}`), "keyboard target begins outside the realized viewport");
-          await run(`ac.store.getState().activate(${JSON.stringify(edge.key.slice(2))}); return true;`);
+          await run(`ac.store.getState().activate(${jsLiteral(edge.key.slice(2))}); return true;`);
           await until("keyboard traversal start", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === edge.key.slice(2));
           const key = await run('return ac.shell.devKeyEquivalent("w1", { key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "window", wait: 50 });');
           assert.ok(!key?.error, `native Next Tab shortcut routed: ${JSON.stringify(key)}`);
@@ -232,7 +234,7 @@ try {
           assert.ok(keyboard.current.bound.some((row) => row.key === `t:${next}`), "real keyboard traversal reveals and binds the next logical tab");
           await assertLabels(keyboard);
           const target = "t1700";
-          const ax = await run(`const module = globalThis.expo.modules.SolaraHosted; if (typeof module.devSidebarAccessibility !== "function") throw new Error("virtual sidebar accessibility action unavailable"); return module.devSidebarAccessibility("w1", "t:${target}", "press").then(JSON.parse);`);
+          const ax = await run(`const module = globalThis.expo.modules.SolaraHosted; if (typeof module.devSidebarAccessibility !== "function") throw new Error("virtual sidebar accessibility action unavailable"); return module.devSidebarAccessibility("w1", ${jsLiteral(`t:${target}`)}, "press").then(JSON.parse);`);
           assert.equal(ax.performed, true, "actual virtual AX element accepts press");
           await until("virtual AX selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === target);
           await sleep(350);

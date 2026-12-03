@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -137,7 +138,7 @@ const sameMediaRows = (native, js, what) => {
       if (key in theirs) assert.ok(Number.isFinite(ours[key]) && Math.abs(ours[key] - theirs[key]) <= 0.5, `${what} ${key}`);
   }
 };
-const readMedia = (kind) => run(`return probe(${JSON.stringify(kind)});`);
+const readMedia = (kind) => run(`return probe(${jsLiteral(kind)});`);
 const crossCheckMedia = async (what, kind, rows, windowId = "w1", read = null) => {
   const state = await untilSnapshot(what, async (window) => {
     const live = read ? await read() : await readMedia(kind);
@@ -236,7 +237,7 @@ const inPage = async (expression) => {
 const paused = async () => (await inPage("document.getElementById('tone').paused")) === true;
 const pressPlayer = async (control) => {
 
-  return run(`return first("media.sidebarPlayer").then((row) => { if (!row) throw new Error("no native player"); return click(centre(row.frames[${JSON.stringify(control)}])); }).then(() => true);`);
+  return run(`return first("media.sidebarPlayer").then((row) => { if (!row) throw new Error("no native player"); return click(centre(row.frames[${jsLiteral(control)}])); }).then(() => true);`);
 };
 
 try {
@@ -264,7 +265,7 @@ try {
       return !!window && want.every((kind) => window.mediaKinds.includes(kind) === live.includes(kind) && live.includes(kind) === kinds.includes(kind));
     });
     for (const kind of ["media.sidebarPlayer", "media.hoverPlayer", "media.cliPill", "media.castPicker", "media.sharePicker", "media.shareBar", "littleSolara.bar"]) {
-      const rows = await run(`return probe(${JSON.stringify(kind)});`);
+      const rows = await run(`return probe(${jsLiteral(kind)});`);
       await crossCheckMedia(`${kind} initial rows`, kind, rows);
     }
     return { kinds: have };
@@ -272,8 +273,8 @@ try {
 
   const capture = "globalThis.expo.modules.SolaraMedia";
   const pendingShare = `return ${capture}.devDisplayCaptureState().then((json) => !JSON.parse(json).pending.b);`;
-  const fixtureShare = (request) => `return ${capture}.devDisplayCaptureFixture("b", ${JSON.stringify(JSON.stringify(request))});`;
-  const fixtureBar = (target) => `return ${capture}.devDisplayShareBarFixture("b", ${JSON.stringify(target)});`;
+  const fixtureShare = (request) => `return ${capture}.devDisplayCaptureFixture("b", ${jsLiteral(JSON.stringify(request))});`;
+  const fixtureBar = (target) => `return ${capture}.devDisplayShareBarFixture("b", ${jsLiteral(target)});`;
   const showCaptureTab = async () => {
     await run(`ac.actions.switchToTab("b"); return true;`);
     await until("picker tab selected", `return shown() === "b";`);
@@ -376,7 +377,7 @@ try {
   else await rep.check("hover-player", async () => {
     await run(`ac.actions.switchToTab("b"); return true;`);
     const row = await until("pinned tab anchor", `return ac.sidebarRows.measureRow("w1", "p");`, 3000);
-    await run(`return hover(${JSON.stringify([Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2)])});`);
+    await run(`return hover(${jsLiteral([Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2)])});`);
 
     const card = () => `return globalThis.expo.modules.SolaraHosted.sidebarHoverCard("w1").then(JSON.parse)`;
     if (shell) {
@@ -421,12 +422,12 @@ try {
 
   const inPane = async (kind, entry) => {
     if (!shell) return null;
-    const where = await run(`return pane(${JSON.stringify(entry)}).then((p) => ({ ...p, hosted: hosted(${JSON.stringify(kind)}) }));`);
+    const where = await run(`return pane(${jsLiteral(entry)}).then((p) => ({ ...p, hosted: hosted(${jsLiteral(kind)}) }));`);
     if (!where.entry) throw new Error(`no ${entry} in the pane overlays: ${JSON.stringify(where)}`);
     if (!where.top || !where.inCard) throw new Error(`the overlay container is not the card's top child: ${JSON.stringify(where)}`);
     if (where.hosted) throw new Error(`RN still hosts a NativeMediaView for ${kind}`);
     await untilSnapshot(`${entry} pane placement`, async (window) => {
-      const live = await run(`return pane(${JSON.stringify(entry)}).then((p) => ({ ...p, hosted: hosted(${JSON.stringify(kind)}) }));`);
+      const live = await run(`return pane(${jsLiteral(entry)}).then((p) => ({ ...p, hosted: hosted(${jsLiteral(kind)}) }));`);
       const pane = window?.paneOverlays;
       const nativeEntry = pane && Object.values(pane.tabs ?? {}).map((tab) => tab[entry]).find(Boolean);
       return pane?.top === live.top && pane?.inCard === live.inCard && pane?.top === where.top && pane?.inCard === where.inCard && nativeEntry &&
@@ -493,7 +494,7 @@ try {
       const { frames, tops } = await run(`
         const out = [];
         const tops = [];
-        const page = () => ${prompts} ? Promise.resolve(tops.push(ac.store.getState().tabs[shown()] ? 0 : -1)) : measure(acPerf.findFibers("TabWebView", 50).find((f) => !!f.child && f.memoizedProps.tabId === shown())).then((r) => tops.push(r[1]));
+        const page = () => ${jsLiteral(prompts)} ? Promise.resolve(tops.push(ac.store.getState().tabs[shown()] ? 0 : -1)) : measure(acPerf.findFibers("TabWebView", 50).find((f) => !!f.child && f.memoizedProps.tabId === shown())).then((r) => tops.push(r[1]));
         const sample = (until) => performance.now() >= until ? Promise.resolve() : first("media.cliPill").then((r) => { out.push(r.frame); return settle(8); }).then(() => sample(until));
         return page().then(() => { expo.modules.SolaraAutoHide.devScroll(shown(), "down"); return sample(performance.now() + 700); }).then(page)
           .then(() => { expo.modules.SolaraAutoHide.devScroll(shown(), "up"); return sample(performance.now() + 700); }).then(page).then(() => ({ frames: out, tops }));`, 10000);
@@ -522,7 +523,7 @@ try {
   const staysUp = async (kind) => {
     const gaps = await run(`
       const out = [];
-      const sample = (until) => performance.now() >= until ? Promise.resolve() : first(${JSON.stringify(kind)}).then((r) => { if (!r) out.push(Math.round(performance.now())); return settle(50); }).then(() => sample(until));
+      const sample = (until) => performance.now() >= until ? Promise.resolve() : first(${jsLiteral(kind)}).then((r) => { if (!r) out.push(Math.round(performance.now())); return settle(50); }).then(() => sample(until));
       return sample(performance.now() + 2700).then(() => out);`, 10000);
     if (gaps.length) throw new Error(`${kind} went missing ${gaps.length} times in its first 2.7 s`);
     return true;
@@ -531,7 +532,7 @@ try {
 
     const samples = await run(`
       const out = [];
-      const sample = (until) => performance.now() >= until ? Promise.resolve() : first(${JSON.stringify(kind)}).then((r) => { if (r) out.push(r); return settle(8); }).then(() => sample(until));
+      const sample = (until) => performance.now() >= until ? Promise.resolve() : first(${jsLiteral(kind)}).then((r) => { if (r) out.push(r); return settle(8); }).then(() => sample(until));
       const opened = (() => { ${open} })();
       return Promise.resolve(opened).then(() => sample(performance.now() + 400)).then(() => out);`, 10000);
     const last = samples.at(-1);
@@ -555,7 +556,7 @@ try {
     { id: "s1", name: "Living Room", state: "available", routeId: "", modes: 1, icon: 0, status: "", issue: "" },
     { id: "s2", name: "Kitchen Speaker", state: "connected", routeId: "r2", modes: 1, icon: 2, status: "Casting Player", issue: "" },
   ];
-  const castFixture = `M.devCastFixture("b", ${JSON.stringify(JSON.stringify(CAST_SINKS))})`;
+  const castFixture = `M.devCastFixture("b", ${jsLiteral(JSON.stringify(CAST_SINKS))})`;
   await rep.check("cast-picker", async () => {
     const opened = await openPopover("media.castPicker", `return ${castFixture}.then((accepted) => { if (!accepted) throw new Error("native Cast fixture has no Chromium page"); });`);
     sameRect("cast", opened.rect, pickerFrames.cast);
@@ -632,7 +633,7 @@ try {
     assert.equal(await run(openShare), true);
     const again = await until("share picker again", `return first("media.sharePicker").then((r) => r && r.opacity > 0.99 ? r : null);`, 3000);
     const below = [Math.round(again.card[0] + again.card[2] / 2), Math.round(again.card[1] + again.card[3] + 40)];
-    await run(`return click(${JSON.stringify(below)}).then(() => true);`);
+    await run(`return click(${jsLiteral(below)}).then(() => true);`);
     await until("share request ends", pendingShare, 3000);
     assert.equal(await run(openShare), true);
     await until("picker focused before Return", `return first("media.sharePicker").then((r) => r?.focused && r?.opacity > 0.99);`, 3000);
@@ -664,7 +665,7 @@ try {
     }
   });
   const settledShareBar = (title) => `return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((window) =>
-    window?.shareBand?.ticking === true ? null : first("media.shareBar").then((row) => row?.primary === ${JSON.stringify(title)} ? row : null));`;
+    window?.shareBand?.ticking === true ? null : first("media.shareBar").then((row) => row?.primary === ${jsLiteral(title)} ? row : null));`;
   await rep.check("share-bar-state", async () => {
     await showCaptureTab();
     await until("share bar fixture page ready", fixtureBar("b"), 5000);
@@ -685,31 +686,31 @@ try {
   await rep.check("small-bar-hover-state", async () => {
     const before = await run(`return Object.keys(st().windows);`);
     await run(`ac.runCommand({ command: "newLittleSolara" }); return true;`);
-    const id = await until("small window for bar hover", `return Object.values(st().windows).find((w) => w.kind === "small" && !${JSON.stringify(before)}.includes(w.id))?.id ?? null;`, 8000);
+    const id = await until("small window for bar hover", `return Object.values(st().windows).find((w) => w.kind === "small" && !${jsLiteral(before)}.includes(w.id))?.id ?? null;`, 8000);
     try {
-      await run(`st().closePanel(${JSON.stringify(id)}); return true;`);
-      const bar = await until("small bar field", `return M.probe("littleSolara.bar", ${JSON.stringify(id)}).then(JSON.parse).then((rows) => rows[0]?.frames.field?.[2] > 0 ? rows[0] : null);`, 5000);
+      await run(`st().closePanel(${jsLiteral(id)}); return true;`);
+      const bar = await until("small bar field", `return M.probe("littleSolara.bar", ${jsLiteral(id)}).then(JSON.parse).then((rows) => rows[0]?.frames.field?.[2] > 0 ? rows[0] : null);`, 5000);
       const field = bar.frames.field;
-      await run(`return ac.shell.devSetPointer(${JSON.stringify(id)}, { x: ${field[0] + field[2] / 2}, y: ${field[1] + field[3] / 2} }).then(() => true);`);
-      const hovered = await until("small bar hovered", `return M.probe("littleSolara.bar", ${JSON.stringify(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === true ? rows[0] : null);`, 3000);
-      await crossCheckMedia("small bar hovered rows", "littleSolara.bar", [hovered], id, async () => [await run(`return M.probe("littleSolara.bar", ${JSON.stringify(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === true ? rows[0] : null);`)]);
-      await run(`return ac.shell.devSetPointer(${JSON.stringify(id)}, { x: ${field[0] + field[2] / 2}, y: ${field[1] + field[3] + 20} }).then(() => true);`);
-      const left = await until("small bar hover leaves", `return M.probe("littleSolara.bar", ${JSON.stringify(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === false ? rows[0] : null);`, 3000);
-      await crossCheckMedia("small bar unhovered rows", "littleSolara.bar", [left], id, async () => [await run(`return M.probe("littleSolara.bar", ${JSON.stringify(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === false ? rows[0] : null);`)]);
+      await run(`return ac.shell.devSetPointer(${jsLiteral(id)}, { x: ${jsLiteral(field[0] + field[2] / 2)}, y: ${jsLiteral(field[1] + field[3] / 2)} }).then(() => true);`);
+      const hovered = await until("small bar hovered", `return M.probe("littleSolara.bar", ${jsLiteral(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === true ? rows[0] : null);`, 3000);
+      await crossCheckMedia("small bar hovered rows", "littleSolara.bar", [hovered], id, async () => [await run(`return M.probe("littleSolara.bar", ${jsLiteral(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === true ? rows[0] : null);`)]);
+      await run(`return ac.shell.devSetPointer(${jsLiteral(id)}, { x: ${jsLiteral(field[0] + field[2] / 2)}, y: ${jsLiteral(field[1] + field[3] + 20)} }).then(() => true);`);
+      const left = await until("small bar hover leaves", `return M.probe("littleSolara.bar", ${jsLiteral(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === false ? rows[0] : null);`, 3000);
+      await crossCheckMedia("small bar unhovered rows", "littleSolara.bar", [left], id, async () => [await run(`return M.probe("littleSolara.bar", ${jsLiteral(id)}).then(JSON.parse).then((rows) => rows[0]?.hovered === false ? rows[0] : null);`)]);
       return { hovered: hovered.hovered, left: left.hovered };
     } finally {
-      await run(`st().closeWindow(${JSON.stringify(id)}); return true;`);
-      await until("small fixture window closes", `return !st().windows[${JSON.stringify(id)}];`, 5000);
+      await run(`st().closeWindow(${jsLiteral(id)}); return true;`);
+      await until("small fixture window closes", `return !st().windows[${jsLiteral(id)}];`, 5000);
     }
   });
   await rep.check("cast-picker-page-owners", async () => {
     const opens = async (owner, windowId, tabId) => {
-      await until("Chromium lets Swift attach the Cast receipt", `return M.devCastFixture(${JSON.stringify(tabId)}, ${JSON.stringify(JSON.stringify(CAST_SINKS))});`, 12000);
-      await until(`Cast picker in ${owner}`, `return M.probe("media.castPicker", ${JSON.stringify(windowId)}).then(JSON.parse).then((rows) => rows[0]?.opacity > 0.99);`);
+      await until("Chromium lets Swift attach the Cast receipt", `return M.devCastFixture(${jsLiteral(tabId)}, ${jsLiteral(JSON.stringify(CAST_SINKS))});`, 12000);
+      await until(`Cast picker in ${owner}`, `return M.probe("media.castPicker", ${jsLiteral(windowId)}).then(JSON.parse).then((rows) => rows[0]?.opacity > 0.99);`);
     };
-    const closed = (tabId) => until("Cast receipt was retired", `return M.devCastState().then(JSON.parse).then((s) => !s.dialogs[${JSON.stringify(tabId)}]);`);
+    const closed = (tabId) => until("Cast receipt was retired", `return M.devCastState().then(JSON.parse).then((s) => !s.dialogs[${jsLiteral(tabId)}]);`);
     await run(`ac.actions.switchToTab("b"); return true;`);
-    const peek = await run(`return st().openPeek("b", ${JSON.stringify(url("cast-peek"))});`);
+    const peek = await run(`return st().openPeek("b", ${jsLiteral(url("cast-peek"))});`);
     try {
       await opens("Peek", "w1", peek);
     } finally {
@@ -718,13 +719,13 @@ try {
     await closed(peek);
     assert.equal(await run(`return st().windows.w1.activeTabIds.default;`), "b");
     for (const options of [{ small: true }, { incognito: true }]) {
-      const windowId = await run(`return ac.actions.openWindow(${JSON.stringify({ ...options, url: url("cast-other-window") })});`);
-      const tabId = await until("Cast page in the new window", `return st().windows[${JSON.stringify(windowId)}]?.tabIds[0];`);
+      const windowId = await run(`return ac.actions.openWindow(${jsLiteral({ ...options, url: url("cast-other-window") })});`);
+      const tabId = await until("Cast page in the new window", `return st().windows[${jsLiteral(windowId)}]?.tabIds[0];`);
       try {
         await opens(options.small ? "Little Solara" : "the private window", windowId, tabId);
         assert.deepEqual(await run(`return M.probe("media.castPicker", "w1").then(JSON.parse);`), []);
       } finally {
-        await run(`st().closeWindow(${JSON.stringify(windowId)}); return true;`);
+        await run(`st().closeWindow(${jsLiteral(windowId)}); return true;`);
       }
       await closed(tabId);
     }

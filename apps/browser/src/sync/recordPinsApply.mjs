@@ -1,3 +1,4 @@
+import { jsLiteral } from "../../../../scripts/lib/evalArgs.mjs";
 import { spawnSync } from "node:child_process";
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
@@ -52,7 +53,7 @@ if (process.env.PIN_APPLY_RECORD_CHILD === "1") {
         source = replaceOnce(source, "async function runPair(startRow, opA, opB, schedule) {", 'async function runPair(startRow, opA, opB, schedule) {\n  globalThis.__pinApplyPair = { startRow, opA: opA.name, opB: opB.name, schedule };\n  try {');
         source = replaceOnce(source, "\n}\n\nconst cases = [];", "\n  } finally { globalThis.__pinApplyPair = null; }\n}\n\nconst cases = [];");
         if (process.env.PIN_APPLY_REPRESENTATIVE === "1") {
-          source = replaceOnce(source, "for (const c of cases) {", `for (const c of cases.filter((c) => ${JSON.stringify(selections)}.some((s) => s.startRow === c.startRow && s.opA === c.opA.name && s.opB === c.opB.name && s.schedule === c.schedule))) {`);
+          source = replaceOnce(source, "for (const c of cases) {", `for (const c of cases.filter((c) => ${jsLiteral(selections)}.some((s) => s.startRow === c.startRow && s.opA === c.opA.name && s.opB === c.opB.name && s.schedule === c.schedule))) {`);
         }
         return { ...loaded, source };
       }

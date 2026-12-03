@@ -1,5 +1,6 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { escapeRegex } from './ubol-regex.mjs';
 
 const maximumBytes = 2 * 1024 * 1024;
 const maximumItems = 20000;
@@ -336,7 +337,7 @@ async function convertGeneric(releaseRoot, rulesetId, report, context) {
     rule.trigger['load-context'] = ['top-frame'];
   }
   if (rules.length && context.unhide.length) {
-    rules.push({ trigger: { 'url-filter': '^https?://', 'resource-type': ['document'], 'load-context': ['top-frame'], 'if-top-url': context.unhide.map(host => `^https?://([^/?#]*@)?([a-z0-9-]+\\.)*${host.replace(/\./g, '\\.')}\\.?[:/?#]`) }, action: { type: 'ignore-previous-rules' } });
+    rules.push({ trigger: { 'url-filter': '^https?://', 'resource-type': ['document'], 'load-context': ['top-frame'], 'if-top-url': context.unhide.map(host => `^https?://([^/?#]*@)?([a-z0-9-]+\\.)*${escapeRegex(host)}\\.?[:/?#]`) }, action: { type: 'ignore-previous-rules' } });
   }
   return rules;
 }

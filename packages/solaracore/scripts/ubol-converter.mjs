@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { readFile, writeFile, mkdir, readdir, copyFile } from 'node:fs/promises';
 import { resolve, relative, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { escapeRegex } from './ubol-regex.mjs';
 
 export const version = '2026.1122.1948';
 export const archiveSHA256 = '7cd72ae78fe6fa007193de633d2dec085a0da50f53283e821918a77978d105fb';
@@ -12,7 +13,6 @@ const resourceMap = { stylesheet: 'style-sheet', script: 'script', image: 'image
 const rawTypes = ['object', 'xmlhttprequest', 'ping', 'csp_report', 'websocket', 'other'];
 const conditionKeys = new Set(['urlFilter', 'regexFilter', 'isUrlFilterCaseSensitive', 'resourceTypes', 'excludedResourceTypes', 'domainType', 'requestDomains', 'initiatorDomains', 'excludedInitiatorDomains']);
 const documentTypes = ['main_frame', 'sub_frame'];
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const digest = data => createHash('sha256').update(data).digest('hex');
 const reject = reason => ({ rules: [], decisions: [], reason });
 
@@ -27,7 +27,7 @@ export function canonicalHost(value) {
 }
 
 export function hostExpression(host) {
-  const authority = host.startsWith('[') ? escape(host) : `([a-z0-9_-]+\\.)*${escape(host)}\\.?`;
+  const authority = host.startsWith('[') ? escapeRegex(host) : `([a-z0-9_-]+\\.)*${escapeRegex(host)}\\.?`;
   return `^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*@)?${authority}[:/?#]`;
 }
 
@@ -67,7 +67,7 @@ function urlExpressions(filter) {
     else if (character === '^') {
       if (/^[*^]*$/.test(source.slice(index + 1))) ended.push(...expressions.map(value => value + '$'));
       expressions = expressions.map(value => value + '[^a-zA-Z0-9_%.-]');
-    } else expressions = expressions.map(value => value + escape(character));
+    } else expressions = expressions.map(value => value + escapeRegex(character));
   }
   return [...new Set([...expressions.map(value => value + suffix), ...ended])];
 }

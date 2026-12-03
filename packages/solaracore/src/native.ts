@@ -14,7 +14,7 @@ export type Result<T> = T | { error: string };
 
 export function valueOr<T extends object, F>(result: Result<T>, fallback: F): T | F {
   if (result && typeof result === "object" && "error" in result) {
-    console.warn(`[cef] ${result.error}`);
+    console.warn("[cef] native call failed");
     return fallback;
   }
   return result as T;

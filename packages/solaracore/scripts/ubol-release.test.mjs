@@ -83,7 +83,7 @@ test('verifier CLI executes validation when its checkout path contains spaces', 
   const run = promisify(execFile);
   const directory = await mkdtemp(fileURLToPath(new URL('.ubol path ', import.meta.url)));
   try {
-    for (const name of ['ubol-verify.mjs', 'ubol-converter.mjs']) await copyFile(fileURLToPath(new URL(name, import.meta.url)), join(directory, name));
+    for (const name of ['ubol-verify.mjs', 'ubol-converter.mjs', 'ubol-regex.mjs']) await copyFile(fileURLToPath(new URL(name, import.meta.url)), join(directory, name));
     await assert.rejects(run(process.execPath, [join(directory, 'ubol-verify.mjs'), join(directory, 'missing')]), error => error.code !== 0 && /ENOENT/.test(error.stderr));
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

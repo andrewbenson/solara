@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
 import { convertCosmetics } from './ubol-cosmetics.mjs';
+import { escapeRegex } from './ubol-regex.mjs';
 
 async function fixture(t, files) {
   const root = await mkdtemp(path.join(tmpdir(), 'ubol-cosmetics-'));
@@ -216,6 +217,16 @@ test('cleanup disconnects stay observers and blocks already queued observer call
 function genericData({ low = [[1, '.ad,\n.banner']], high = '.sponsor', exceptions = ['.ad'], hostnames = ['allowed.test'], hasEntities = false } = {}) {
   return `(()=>{const lowlyGeneric = new Map(${JSON.stringify(low)});const highlyGeneric = ${JSON.stringify(high)};const exceptions = ${JSON.stringify(exceptions)};const hostnames = ${JSON.stringify(hostnames)};const hasEntities = ${hasEntities};throw Error('upstream must never execute');})();`;
 }
+
+test('hostname regex escaping matches metacharacters literally', () => {
+  for (const character of ['\\', '.', '*', '+', '?', '(', '[', '|', '^', '$', ')', ']', '{', '}']) {
+    const hostname = `first${character}second.test`;
+    const pattern = new RegExp(`^${escapeRegex(hostname)}$`);
+    assert.ok(pattern.test(hostname), character);
+    assert.ok(!pattern.test('firstXsecond.test'), character);
+    assert.ok(!pattern.test('firstsecond.test'), character);
+  }
+});
 
 test('current release generic literals honor cross-list selector and generichide exceptions without execution', async t => {
   const root = await fixture(t, {

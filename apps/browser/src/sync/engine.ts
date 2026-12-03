@@ -1,6 +1,7 @@
 import { listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, writeDocument as writeStoredDocument } from "@solara/shell";
 import {
   canonical,
+  adapterLogPrefix,
   ApplyRefusal,
   Clock,
   emptyScope,
@@ -1263,7 +1264,7 @@ async function noteWhatThisMacHas(only?: string) {
     } catch (error) {
       const name = isObject(error) ? error.name : undefined;
       const code = isObject(error) ? error.code : undefined;
-      console.warn(`[sync] ${adapter.prefix} wasn't ready to note what this Mac had`, { name: typeof name === "string" ? name : "Error", ...(typeof code === "string" || typeof code === "number" ? { code } : {}) });
+      console.warn(`[sync] ${adapterLogPrefix(adapter.prefix)} wasn't ready to note what this Mac had`, { name: typeof name === "string" ? name : "Error", ...(typeof code === "string" || typeof code === "number" ? { code } : {}) });
     }
   }
 }

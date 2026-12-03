@@ -121,6 +121,12 @@ export interface Adapter {
   originalEditTime?: boolean;
 }
 
+const loggedAdapterPrefixes = ["bm:", "dev:", "devmode:", "ext:", "h:", "pgc:", "pgh:", "pin", "pinrow:", "pord:g:", "prof:", "pth:", "pw:", "set:", "share:", "tabs:", "tilefold:"];
+
+export function adapterLogPrefix(prefix: string): string {
+  return loggedAdapterPrefixes.find((known) => known === prefix) ?? "unknown";
+}
+
 export type ScopeOptions = {
   expired?: (key: string, value: unknown, now: number) => boolean;
   tombstoneTTL?: number;
@@ -402,7 +408,7 @@ async function applyAdapter(state: ScopeState, adapter: Adapter, keys: Set<strin
       ok = true;
     }
     console.warn("[sync]", {
-      prefix: adapter.prefix,
+      prefix: adapterLogPrefix(adapter.prefix),
       outcome: refused ? "apply-refused" : "apply-failed",
       changed: mine.size,
       refused: refused?.size ?? 0,

@@ -19,10 +19,17 @@ public enum LocalDocuments {
     return try keys.seal(wrap(body), scopeTag: scopeTag, fileId: kind.fileId(part: part))
   }
 
-  public static func open(_ sealed: Data, _ kind: Kind, part: String? = nil, keys: SyncKeys) -> String? {
-    if let plain = try? keys.open(sealed, scopeTag: scopeTag, fileId: kind.fileId(part: part)) { return unwrap(plain) }
+  public static func open(
+    _ sealed: Data, _ kind: Kind, part: String? = nil, keys: SyncKeys, validateJSON: (String) -> Bool = { _ in true }
+  ) -> String? {
+    if let plain = try? keys.open(sealed, scopeTag: scopeTag, fileId: kind.fileId(part: part)) {
+      guard validateJSON(String(decoding: plain, as: UTF8.self)) else { return nil }
+      return unwrap(plain)
+    }
     guard let legacy = try? keys.open(sealed, scopeTag: scopeTag, fileId: legacyFileId(part: part)) else { return nil }
-    return try? PasswordValues.convert(String(decoding: legacy, as: UTF8.self), kind.shape, .seal, keys: keys)
+    let body = String(decoding: legacy, as: UTF8.self)
+    guard validateJSON(body) else { return nil }
+    return try? PasswordValues.convert(body, kind.shape, .seal, keys: keys)
   }
 
   static func wrap(_ body: String) -> Data {

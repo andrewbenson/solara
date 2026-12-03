@@ -73,7 +73,7 @@ import Testing
       let expected = (item["output"] ?? .null).text()
       if got != expected {
         bad += 1
-        if bad <= 3 { Issue.record("case \(i)\n  ts:    \(expected.prefix(900))\n  swift: \(got.prefix(900))") }
+        if bad <= 3 { Issue.record("case \(i) differs") }
       }
     }
     #expect(bad == 0, "\(bad) of \(cases.count) ledger cases differ")
@@ -81,13 +81,16 @@ import Testing
 
   @Test func aLedgerFromANewerVersionIsRefusedAndAStoredLedgerKeepsItsOtherKeys() throws {
     #expect(readLedgerDocument(DocumentRead.failure("EIO")) == .unreadable)
-    #expect(readLedgerDocument(DocumentRead.missing) == .doc(["v": 2, "profiles": .object(JSONObject())]))
+    let emptyLedger = readLedgerDocument(DocumentRead.missing) == .doc(["v": 2, "profiles": .object(JSONObject())])
+    #expect(emptyLedger)
     let stored = try JSONValue.parse(#"{"v":1,"L":2,"t":3,"keys":{},"scope":"s","held":["pw:a"],"gated":{"pw:b":5},"later":1}"#)
-    #expect(Ledger(json: stored).json.text() == stored.text(), "scope, held, gated and unknown keys are kept")
+    let roundTrips = Ledger(json: stored).json.text() == stored.text()
+    #expect(roundTrips, "scope, held, gated and unknown keys are kept")
   }
 
   @Test func aLedgerEntryKeepsFieldsItDoesntKnow() throws {
     let stored = try JSONValue.parse(#"{"v":1,"L":1,"t":1,"keys":{"pw:k":{"d":["a"],"h":null,"m":1,"extra":true}}}"#)
-    #expect(Ledger(json: stored).json.text() == stored.text())
+    let roundTrips = Ledger(json: stored).json.text() == stored.text()
+    #expect(roundTrips)
   }
 }

@@ -553,8 +553,8 @@ struct NativeCycleTests {
         #expect(callKinds.contains("historyAdd"))
         #expect(callKinds.contains("historyDelete"))
         let unapplied = strings(replay.scopes["p:primary"]?["unapplied"])
-        #expect(unapplied.contains("h:https://local-visit.example/"))
-        #expect(unapplied.contains("h:https://new-visit.example/"))
+        let historyHeld = unapplied.contains("h:https://local-visit.example/") && unapplied.contains("h:https://new-visit.example/")
+        #expect(historyHeld)
       } else {
         #expect(!callKinds.contains("historyDelete"))
       }
@@ -570,14 +570,16 @@ struct NativeCycleTests {
         #expect(pinWriteRecorded)
         #expect(rowOutcomeRecorded)
         #expect(strings(written) == [attempt == 0 ? acceptedHome : refusedHome])
-        #expect(unapplied.contains(refusedHome) == (attempt == 0))
+        let heldHome = unapplied.contains(refusedHome)
+        #expect(heldHome == (attempt == 0))
         let projection = pinProjection(host.store.state).array ?? []
         let member = projection.first { $0["key"] == "fixture-remote-member" }
         #expect(member?["groupName"] == "Group")
         #expect(projection.contains { $0["key"] == "fixture-remote-row" })
         let homes = projection.compactMap { $0["home"]?.string }
-        #expect(homes.contains("https://remote-home.example/"))
-        #expect(homes.contains("https://remote-retry-home.example/") == (attempt > 0))
+        let homesMatch = homes.contains("https://remote-home.example/") &&
+          homes.contains("https://remote-retry-home.example/") == (attempt > 0)
+        #expect(homesMatch)
         if attempt == 0 {
           let passwordOutcomeNormalized = host.applyIntents.contains { $0["prefix"] == "pw:" && $0["result"] == "applied" }
           #expect(passwordOutcomeNormalized)
@@ -593,7 +595,8 @@ struct NativeCycleTests {
         let unappliedPasswordCount = unapplied.filter { $0.jsStartsWith("pw:") }.count
         #expect(oneSealedWriteRecorded)
         #expect(outerOutcomeRecorded)
-        #expect(unapplied.contains("devmode:on:example.test") == (attempt == 0))
+        let heldDeveloperMode = unapplied.contains("devmode:on:example.test")
+        #expect(heldDeveloperMode == (attempt == 0))
         #expect(unappliedPasswordCount == (attempt == 0 ? 1 : 0))
         #expect(callKinds.filter { $0 == "ledgerMark" }.count == (attempt == 0 ? 3 : 1))
       case "bookmark-clear":
@@ -602,7 +605,8 @@ struct NativeCycleTests {
         #expect(bookmarkWrites == (attempt == 0 ? ["replace", "clear"] : ["observe", "clear"]))
         #expect(host.facts[key]?.seq == (attempt == 0 ? 21 : nil))
         #expect(host.facts["unrelated"]?.seq == 22)
-        #expect(!unapplied.contains(key))
+        let bookmarkSettled = !unapplied.contains(key)
+        #expect(bookmarkSettled)
       case "bookmark-replaced":
         #expect(replay.completed == (attempt == 0))
         #expect(replay.bookmarkLinkCheckpoint?.generation == 7)
@@ -720,8 +724,8 @@ extension NativeCycleTests {
     let result = try await adapter.extract(.init(base: { _ in nil }, queued: { _ in false }, now: 1, known: { _ in false }, remote: { _ in nil }, stamp: { _ in nil }))
     let urls = result?.values.first?.value?["tabs"]?.array?.compactMap { $0["u"]?.string } ?? []
     #expect(urls.count == 30)
-    #expect(urls.contains("https://ordinary.example/0"))
-    #expect(!urls.contains("https://placeholder.example/"))
+    let limitsMatch = urls.contains("https://ordinary.example/0") && !urls.contains("https://placeholder.example/")
+    #expect(limitsMatch)
   }
 }
 
@@ -732,7 +736,8 @@ extension NativeCycleTests {
     let literal = "\u{f0000}\u{f0001}"
     #expect(snapshot.deviceName.jsEquals("Fixture " + literal))
     let host = try RecordedCycleHost(fixture, snapshot)
-    let tab = try #require(host.store.state.tabs.values.first { $0.url == "https://open.example/" })
+    let openTab = host.store.state.tabs.values.first { $0.url == "https://open.example/" }
+    guard let tab = openTab else { Issue.record("Open fixture tab missing"); return }
     #expect(tab.title.jsEquals("Open " + literal))
     let replay = try await replaySyncCycle(snapshot, host: host)
     guard let expectedBase = fixture.expected["state"]?["p:primary"]?["base"]?["tabs:local"]?.string else {
@@ -909,8 +914,8 @@ extension NativeCycleTests {
       state.records[key] = SyncRecord(h: formatHLC(snapshot.now, 0, "peer"),
         v: ["t": "Cancelled visit", "n": 1, "vt": [.number(snapshot.now)]], o: Origin("peer", 1))
       let unapplied = await applyAdapter(state, adapter, OrderedSet([key]), snapshot.now, 0, true, nil)
-      #expect(unapplied == [key])
-      #expect(state.base[key] == nil)
+      let historyHeld = unapplied == [key] && state.base[key] == nil
+      #expect(historyHeld)
       let replicaUnchanged = adapterDifference(.array(host.entries), .array(initialEntries)) == nil
       #expect(replicaUnchanged)
     }

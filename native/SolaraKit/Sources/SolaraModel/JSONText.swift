@@ -21,7 +21,7 @@ public extension JSONValue {
   static func parse(bytes: UnsafeBufferPointer<UInt8>) throws -> JSONValue {
     var parser = JSONParser(bytes: bytes)
     parser.skipSpace()
-    let value = try parser.value(depth: 0)
+    let value = try parser.value()
     parser.skipSpace()
     if parser.at < bytes.count { throw parser.error("trailing characters") }
     return value
@@ -38,12 +38,20 @@ public extension JSONValue {
     try parseBookmark(Data(text.utf8))
   }
 
+  static func parseBookmark(_ text: String, strictSyntax: Bool) throws -> JSONValue {
+    try parseBookmark(Data(text.utf8), strictSyntax: strictSyntax)
+  }
+
   static func parseBookmark(_ data: Data) throws -> JSONValue {
+    try parseBookmark(data, strictSyntax: false)
+  }
+
+  static func parseBookmark(_ data: Data, strictSyntax: Bool) throws -> JSONValue {
     try data.withUnsafeBytes { raw in
       let bytes = UnsafeBufferPointer(start: raw.baseAddress?.assumingMemoryBound(to: UInt8.self), count: raw.count)
-      var parser = JSONParser(bytes: bytes, bookmarkStrings: true)
+      var parser = JSONParser(bytes: bytes, bookmarkStrings: true, strictSyntax: strictSyntax)
       parser.skipSpace()
-      let value = try parser.value(depth: 0)
+      let value = try parser.value()
       parser.skipSpace()
       if parser.at < bytes.count { throw parser.error("trailing characters") }
       return value
@@ -232,10 +240,17 @@ struct JSONParser {
   let bytes: UnsafeBufferPointer<UInt8>
   var at = 0
   let bookmarkStrings: Bool
+  let strictSyntax: Bool
 
-  init(bytes: UnsafeBufferPointer<UInt8>, bookmarkStrings: Bool = false) {
+  private enum Container {
+    case object(JSONObject, key: String)
+    case array([JSONValue])
+  }
+
+  init(bytes: UnsafeBufferPointer<UInt8>, bookmarkStrings: Bool = false, strictSyntax: Bool = false) {
     self.bytes = bytes
     self.bookmarkStrings = bookmarkStrings
+    self.strictSyntax = strictSyntax
   }
 
   func error(_ reason: String) -> JSONParseError {
@@ -251,77 +266,86 @@ struct JSONParser {
     }
   }
 
-  mutating func value(depth: Int) throws -> JSONValue {
-    guard depth < 512 else { throw error("too deep") }
-    guard at < bytes.count else { throw error("unexpected end") }
-    switch bytes[at] {
-    case UInt8(ascii: "{"):
-      at += 1
-      var object = JSONObject()
+  mutating func value() throws -> JSONValue {
+    var containers: [Container] = []
+    while true {
+      guard strictSyntax || containers.count < 512 else { throw error("too deep") }
       skipSpace()
-      if at < bytes.count, bytes[at] == UInt8(ascii: "}") {
-        at += 1
-        return .object(object)
-      }
-      while true {
-        skipSpace()
-        guard at < bytes.count, bytes[at] == UInt8(ascii: "\"") else { throw error("expected key") }
-        let key = try string()
-        skipSpace()
-        guard at < bytes.count, bytes[at] == UInt8(ascii: ":") else { throw error("expected colon") }
+      guard at < bytes.count else { throw error("unexpected end") }
+      var item: JSONValue
+      switch bytes[at] {
+      case UInt8(ascii: "{"):
         at += 1
         skipSpace()
-        let item = try value(depth: depth + 1)
-        object[key] = item
-        skipSpace()
-        guard at < bytes.count else { throw error("unexpected end") }
-        if bytes[at] == UInt8(ascii: ",") {
-          at += 1
+        if !take(UInt8(ascii: "}")) {
+          containers.append(.object(JSONObject(), key: try propertyName()))
           continue
         }
-        if bytes[at] == UInt8(ascii: "}") {
-          at += 1
-          return .object(object)
-        }
-        throw error("expected , or }")
-      }
-    case UInt8(ascii: "["):
-      at += 1
-      var items: [JSONValue] = []
-      skipSpace()
-      if at < bytes.count, bytes[at] == UInt8(ascii: "]") {
+        item = .object(JSONObject())
+      case UInt8(ascii: "["):
         at += 1
-        return .array(items)
-      }
-      while true {
         skipSpace()
-        items.append(try value(depth: depth + 1))
-        skipSpace()
-        guard at < bytes.count else { throw error("unexpected end") }
-        if bytes[at] == UInt8(ascii: ",") {
-          at += 1
+        if !take(UInt8(ascii: "]")) {
+          containers.append(.array([]))
           continue
         }
-        if bytes[at] == UInt8(ascii: "]") {
-          at += 1
-          return .array(items)
-        }
-        throw error("expected , or ]")
+        item = .array([])
+      case UInt8(ascii: "\""):
+        item = .string(try string())
+      case UInt8(ascii: "t"):
+        try literal("true")
+        item = .bool(true)
+      case UInt8(ascii: "f"):
+        try literal("false")
+        item = .bool(false)
+      case UInt8(ascii: "n"):
+        try literal("null")
+        item = .null
+      default:
+        item = .number(try number())
       }
-    case UInt8(ascii: "\""):
-      return .string(try string())
-    case UInt8(ascii: "t"):
-      try literal("true")
-      return .bool(true)
-    case UInt8(ascii: "f"):
-      try literal("false")
-      return .bool(false)
-    case UInt8(ascii: "n"):
-      try literal("null")
-      return .null
-    default:
-      return .number(try number())
+
+      while let container = containers.popLast() {
+        skipSpace()
+        switch consume container {
+        case .object(var object, let key):
+          object[key] = item
+          if take(UInt8(ascii: ",")) {
+            containers.append(.object(object, key: try propertyName()))
+            break
+          }
+          guard take(UInt8(ascii: "}")) else { throw error("expected , or }") }
+          item = .object(object)
+          continue
+        case .array(var array):
+          array.append(item)
+          if take(UInt8(ascii: ",")) {
+            containers.append(.array(array))
+            break
+          }
+          guard take(UInt8(ascii: "]")) else { throw error("expected , or ]") }
+          item = .array(array)
+          continue
+        }
+        break
+      }
+      if containers.isEmpty { return item }
     }
+  }
+
+  private mutating func propertyName() throws -> String {
+    skipSpace()
+    guard at < bytes.count, bytes[at] == UInt8(ascii: "\"") else { throw error("expected key") }
+    let key = try string()
+    skipSpace()
+    guard take(UInt8(ascii: ":")) else { throw error("expected colon") }
+    return key
+  }
+
+  private mutating func take(_ byte: UInt8) -> Bool {
+    guard at < bytes.count, bytes[at] == byte else { return false }
+    at += 1
+    return true
   }
 
   mutating func literal(_ word: StaticString) throws {
@@ -333,6 +357,16 @@ struct JSONParser {
 
   mutating func number() throws -> Double {
     let start = at
+    if strictSyntax {
+      _ = take(UInt8(ascii: "-"))
+      if !take(UInt8(ascii: "0")) { try digits() }
+      if take(UInt8(ascii: ".")) { try digits() }
+      if take(UInt8(ascii: "e")) || take(UInt8(ascii: "E")) {
+        if !take(UInt8(ascii: "+")) { _ = take(UInt8(ascii: "-")) }
+        try digits()
+      }
+      return try number(startingAt: start)
+    }
     if at < bytes.count, bytes[at] == UInt8(ascii: "-") { at += 1 }
     var sawDigit = false
     while at < bytes.count {
@@ -347,6 +381,16 @@ struct JSONParser {
       }
     }
     guard sawDigit else { throw error("bad number") }
+    return try number(startingAt: start)
+  }
+
+  private mutating func digits() throws {
+    let start = at
+    while at < bytes.count, (48...57).contains(bytes[at]) { at += 1 }
+    guard at > start else { throw error("bad number") }
+  }
+
+  private func number(startingAt start: Int) throws -> Double {
     let text = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<at]), as: UTF8.self)
     guard let value = Double(text) else { throw error("bad number") }
     return value
@@ -375,6 +419,7 @@ struct JSONParser {
     var start = start
     while at < bytes.count {
       let byte = bytes[at]
+      if strictSyntax && byte < 0x20 { throw error("unescaped control character") }
       if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "\\") {
         units.append(contentsOf: String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<at]), as: UTF8.self).utf16)
         at += 1
@@ -407,6 +452,7 @@ struct JSONParser {
     let start = at
     while at < bytes.count {
       let b = bytes[at]
+      if strictSyntax && b < 0x20 { throw error("unescaped control character") }
       if b == UInt8(ascii: "\"") {
         let s = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<at]), as: UTF8.self)
         at += 1

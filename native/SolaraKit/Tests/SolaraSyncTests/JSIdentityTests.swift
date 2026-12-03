@@ -31,8 +31,10 @@ struct JSIdentityTests {
     for key in [nfc, nfd] { state.records[key] = SyncRecord(h: "1", v: ["o": "https://a.example", "u": .string(key), "s": "x"], o: Origin("b", 1)) }
     let left = await applyAdapter(state, WritesOne(writes: nfc), OrderedSet([nfc, nfd]), 0, 0, true, nil)
     #expect(left.count == 1 && left[0].jsEquals(nfd), "the login that isn't here is left to apply again")
-    #expect(state.base[nfc] != nil)
-    #expect(state.base[nfd] == nil, "its base isn't set, so the next cycle can't read the missing login as a deletion here")
+    let writtenBaseExists = state.base[nfc] != nil
+    #expect(writtenBaseExists)
+    let unwrittenBaseMissing = state.base[nfd] == nil
+    #expect(unwrittenBaseMissing, "its base isn't set, so the next cycle can't read the missing login as a deletion here")
   }
 
   @Test func prefixesCompareAsJSStartsWithDoes() {

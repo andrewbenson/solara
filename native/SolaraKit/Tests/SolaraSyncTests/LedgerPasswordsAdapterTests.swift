@@ -151,7 +151,8 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     let first = Task { try await adapter.extract(ledgerContext()) != nil }
     await gate.waitReached()
     let second = try await adapter.extract(ledgerContext())
-    #expect(second == nil)
+    let refusedOverlap = second == nil
+    #expect(refusedOverlap)
     #expect(host.count("readMarked") == 1)
     gate.open()
     #expect(try await first.value)
@@ -164,7 +165,8 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     host.state.withLock { $0.failCheck = true }
     await #expect(throws: SyncError.self) { try await adapter.extract(ledgerContext()) }
     host.state.withLock { $0.failCheck = false }
-    #expect(try await adapter.extract(ledgerContext()) != nil)
+    let extracted = try await adapter.extract(ledgerContext()) != nil
+    #expect(extracted)
     #expect(host.count("readMarked") == 2)
   }
 
@@ -173,8 +175,9 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     let key = LedgerTestHost.key(ledgerSite, "user0")
     host.state.withLock { $0.logins[key] = LocalLogin(value: ledgerValue("user0"), modified: .nan) }
     let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
-    #expect(try await adapter.extract(ledgerContext(records: [key: ledgerValue("user0")])) == nil)
-    #expect(host.state.withLock { $0.doc } == nil)
+    let refused = try await adapter.extract(ledgerContext(records: [key: ledgerValue("user0")])) == nil
+    let ledgerMissing = host.state.withLock { $0.doc == nil }
+    #expect(refused && ledgerMissing)
   }
 
   @Test(arguments: [HeldChoice.confirm, .restore])
@@ -186,16 +189,20 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     let applying = Task { try await adapter.applyKeys([(changed, ledgerValue("user7", "changed").json)], [changed], { _ in nil }, ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true)) }
     await gate.waitReached()
     adapter.resolveHeld(choice)
-    #expect(host.ledger?["profiles"]?["A"]?["held"] == JSONValue([String]()))
+    let heldClearedBeforeWrite = host.ledger?["profiles"]?["A"]?["held"] == JSONValue([String]())
+    #expect(heldClearedBeforeWrite)
     gate.open()
-    #expect(try await applying.value == .written([changed]))
-    #expect((host.ledger?["profiles"]?["A"]?["L"]?.number ?? 0) > 1)
-    #expect(host.ledger?["profiles"]?["A"]?["held"] == JSONValue([String]()))
+    let expectedWrite = try await applying.value == .written([changed])
+    let ledgerAdvanced = (host.ledger?["profiles"]?["A"]?["L"]?.number ?? 0) > 1
+    let heldClearedAfterWrite = host.ledger?["profiles"]?["A"]?["held"] == JSONValue([String]())
+    #expect(expectedWrite && ledgerAdvanced && heldClearedAfterWrite)
     #expect(adapter.held() == 0)
     if choice == .confirm {
-      #expect(adapter.memory.confirmed == OrderedSet(sevenGone.map(JSKey.init)))
+      let keysMatch = adapter.memory.confirmed == OrderedSet(sevenGone.map(JSKey.init))
+      #expect(keysMatch)
     } else {
-      #expect(adapter.memory.restoring.keys == sevenGone.map(JSKey.init))
+      let keysMatch = adapter.memory.restoring.keys == sevenGone.map(JSKey.init)
+      #expect(keysMatch)
     }
   }
 
@@ -217,11 +224,13 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
       #expect(remove.isEmpty)
     case .confirm:
       #expect(adapter.held() == 0)
-      #expect(remove == sevenGone)
+      let removalsMatch = remove == sevenGone
+      #expect(removalsMatch)
     case .restore:
       #expect(adapter.held() == 0)
       #expect(remove.isEmpty)
-      #expect(OrderedSet(reapply) == OrderedSet(sevenGone))
+      let reapplicationsMatch = OrderedSet(reapply) == OrderedSet(sevenGone)
+      #expect(reapplicationsMatch)
     }
   }
 }

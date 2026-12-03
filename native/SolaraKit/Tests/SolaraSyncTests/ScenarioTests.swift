@@ -318,28 +318,30 @@ enum Scenarios {
     return try JSONValue.parse(data)["cases"]?.array ?? []
   }
 
-  static func firstDifference(_ expected: [JSONValue], _ got: [JSONValue]) -> (at: Int, ts: String, swift: String)? {
-    let firstDiff = (0..<min(expected.count, got.count)).first { expected[$0].text() != got[$0].text() }
-    guard let at = firstDiff ?? (expected.count != got.count ? min(expected.count, got.count) : nil) else { return nil }
-    let ts = at < expected.count ? Array(expected[at].text().utf16) : []
-    let swift = at < got.count ? Array(got[at].text().utf16) : []
-    let char = (0..<min(ts.count, swift.count)).first { ts[$0] != swift[$0] } ?? min(ts.count, swift.count)
-    let window = { (units: [UInt16]) in String(decoding: units[max(0, char - 300)..<min(units.count, char + 300)], as: UTF16.self) }
-    return (at, at < expected.count ? window(ts) : "nothing", at < got.count ? window(swift) : "nothing")
+  static func firstDifference(_ expected: [JSONValue], _ got: [JSONValue]) -> Int? {
+    let shared = min(expected.count, got.count)
+    return (0..<shared).first { expected[$0].text() != got[$0].text() }
+      ?? (expected.count == got.count ? nil : shared)
   }
 }
 
 @Suite struct ScenarioTests {
+  @Test func mismatchDiagnosticsRetainOnlyTheTraceCoordinate() {
+    let marker = "synthetic-replay-value"
+    let difference = Scenarios.firstDifference([0, ["state": .string(marker)]], [0, ["state": .null]])
+    let coordinateOnly = String(reflecting: difference) == String(reflecting: Optional(1))
+    #expect(coordinateOnly)
+  }
+
   @Test(arguments: ["scope", "scope-redesign"]) func everyScenarioTracesAsTheTypeScriptMergeDoes(_ file: String) async throws {
     let cases = try Scenarios.load(file)
     #expect(!cases.isEmpty)
     var bad = 0
-    for item in cases {
+    for (index, item) in cases.enumerated() {
       let got = try await runScenario(item["script"] ?? .null)
-      let name = item["script"]?["name"]?.string ?? "?"
       if let diff = Scenarios.firstDifference(item["trace"]?.array ?? [], got) {
         bad += 1
-        if bad <= 5 { Issue.record("\(name): entry \(diff.at) differs\n  ts:    \(diff.ts.prefix(900))\n  swift: \(diff.swift.prefix(900))") }
+        if bad <= 5 { Issue.record("scenario case \(index), trace entry \(diff) differs") }
       }
     }
     #expect(bad == 0, "\(bad) of \(cases.count) scenarios differ")

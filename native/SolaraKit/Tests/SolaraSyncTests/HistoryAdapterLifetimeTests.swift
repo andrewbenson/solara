@@ -94,7 +94,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
       _ = try await adapter.apply([(key, value)], changed, { _ in nil }, records)
       Issue.record("retired history apply succeeded")
     } catch let refusal as ApplyRefusal {
-      #expect(refusal.refused == changed)
+      let refusedKeysMatch = refusal.refused == changed
+      #expect(refusedKeysMatch)
     }
     #expect(host.writes == 0)
     #expect(host.entries?.isEmpty == true)
@@ -114,19 +115,25 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
     state.joined = true
     state.records[key] = SyncRecord(h: "1", v: value, o: Origin("remote", 1))
     state.unapplied = await applyAdapter(state, adapter, OrderedSet([key]), 1000, 0, false, nil)
-    #expect(state.unapplied == [key])
-    #expect(state.base[key] == nil)
+    let pendingKeyMatches = state.unapplied == [key]
+    #expect(pendingKeyMatches)
+    let baseMissing = state.base[key] == nil
+    #expect(baseMissing)
     #expect(host.writes == 0)
     #expect(host.engines == ["", ""])
-    #expect(host.removed == [[]])
+    let removedNothing = host.removed == [[]]
+    #expect(removedNothing)
     host.onAdd = nil
     state.unapplied = await applyAdapter(state, adapter, OrderedSet(state.unapplied), 1000, 0, false, nil)
     #expect(state.unapplied.isEmpty)
-    #expect(state.base[key] == syncCanonical(value))
+    let baseMatches = state.base[key] == syncCanonical(value)
+    #expect(baseMatches)
     #expect(host.engines == ["", "", "", ""])
-    #expect(host.removed == [[], []])
+    let bothAttemptsKeptHistory = host.removed == [[], []]
+    #expect(bothAttemptsKeptHistory)
     #expect(host.added.count == 2)
-    #expect(host.added[0] == host.added[1])
+    let visitsMatch = host.added[0] == host.added[1]
+    #expect(visitsMatch)
     #expect(host.writes == 1)
     #expect(host.entries?.count == 1)
   }
@@ -154,8 +161,10 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
     state.joined = true
     state.records[key] = SyncRecord(h: "1", v: value, o: Origin("remote", 1))
     state.unapplied = await applyAdapter(state, adapter, OrderedSet([key]), 1000, 0, false, nil)
-    #expect(state.unapplied == [key])
-    #expect(state.base[key] == nil)
+    let pendingKeyMatches = state.unapplied == [key]
+    #expect(pendingKeyMatches)
+    let baseMissing = state.base[key] == nil
+    #expect(baseMissing)
     #expect(host.writes == 0)
     release.signal()
     try #require(await waited(drained))
@@ -163,9 +172,11 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
     try #require(caughtUp.delivered == caughtUp.committed)
     state.unapplied = await applyAdapter(state, adapter, OrderedSet(state.unapplied), 1000, 0, false, nil)
     #expect(state.unapplied.isEmpty)
-    #expect(state.base[key] == syncCanonical(value))
+    let baseMatches = state.base[key] == syncCanonical(value)
+    #expect(baseMatches)
     #expect(host.writes == 1)
-    #expect(host.entries?.first?["url"] == "https://remote.example/")
+    let urlMatches = host.entries?.first?["url"] == "https://remote.example/"
+    #expect(urlMatches)
   }
 
   @Test func renameKeepsTheHistoryLifetime() async throws {
@@ -175,7 +186,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
     let adapter = HistoryAdapter(store: store, host: host, profileId: "default", now: { 1000 })
     #expect(try await apply(adapter) == nil)
     #expect(host.writes == 1)
-    #expect(host.entries?.first?["url"] == "https://remote.example/")
+    let urlMatches = host.entries?.first?["url"] == "https://remote.example/"
+    #expect(urlMatches)
   }
 
   #if DEBUG
@@ -197,7 +209,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
         _ = try await adapter.apply([(key, value)], changed, { _ in nil }, records)
         Issue.record("history published after initially pending lifetime changes were delivered during the host call")
       } catch let refusal as ApplyRefusal {
-        #expect(refusal.refused == changed)
+        let refusedKeysMatch = refusal.refused == changed
+        #expect(refusedKeysMatch)
       }
       #expect(host.writes == 0)
       #expect(host.entries?.isEmpty == true)
@@ -206,7 +219,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
       try #require(resumed.delivered == resumed.committed)
       #expect(try await adapter.apply([(key, value)], changed, { _ in nil }, records) == nil)
       #expect(host.writes == 1)
-      #expect(host.entries?.first?["url"] == "https://remote.example/")
+      let urlMatches = host.entries?.first?["url"] == "https://remote.example/"
+      #expect(urlMatches)
     }
 
     @Test func undeliveredDeletionAndRestoreCannotPublishHistory() async throws {
@@ -226,7 +240,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
         _ = try await apply(adapter)
         Issue.record("history published before committed lifetime changes were delivered")
       } catch let refusal as ApplyRefusal {
-        #expect(refusal.refused == [key])
+        let refusedKeyMatches = refusal.refused == [key]
+        #expect(refusedKeyMatches)
       }
       #expect(host.writes == 0)
       #expect(host.entries?.isEmpty == true)
@@ -235,7 +250,8 @@ private func waited(_ semaphore: DispatchSemaphore) async -> Bool {
       try #require(resumed.delivered == resumed.committed)
       #expect(try await apply(adapter) == nil)
       #expect(host.writes == 1)
-      #expect(host.entries?.first?["url"] == "https://remote.example/")
+      let urlMatches = host.entries?.first?["url"] == "https://remote.example/"
+      #expect(urlMatches)
     }
   #endif
 }

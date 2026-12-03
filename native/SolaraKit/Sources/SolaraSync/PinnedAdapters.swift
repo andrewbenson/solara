@@ -18,7 +18,7 @@ let legacyKeys = JSMap<String>([
 
 public func fromLegacy(_ value: JSONValue) -> JSONValue {
   switch value {
-  case .string(let s): return .string(fromLegacyUrl(s))
+  case .string(let s): return .string(legacySyncURL(s))
   case .array(let items): return .array(items.map(fromLegacy))
   case .object(let source):
     var out = JSONObject()
@@ -30,6 +30,14 @@ public func fromLegacy(_ value: JSONValue) -> JSONValue {
     return .object(out)
   default: return value
   }
+}
+
+private func legacySyncURL(_ url: String) -> String {
+  guard let scheme = url.range(of: "://"),
+    let delimiter = url.unicodeScalars[scheme.upperBound...].firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+  else { return fromLegacyUrl(url) }
+  let afterDelimiter = url.unicodeScalars.index(after: delimiter)
+  return fromLegacyUrl(String(url[..<afterDelimiter])) + url[afterDelimiter...]
 }
 
 public final class LegacyNamesAdapter: SyncAdapter {

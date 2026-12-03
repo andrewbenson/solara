@@ -320,12 +320,11 @@ func runExtensionScenario(_ script: JSONValue) async throws -> [JSONValue] {
     let cases = try Scenarios.load("extensions")
     #expect(!cases.isEmpty)
     var bad = 0
-    for item in cases {
+    for (index, item) in cases.enumerated() {
       let got = try await runExtensionScenario(item["script"] ?? .null)
-      let name = item["script"]?["name"]?.string ?? "?"
       if let diff = Scenarios.firstDifference(item["trace"]?.array ?? [], got) {
         bad += 1
-        if bad <= 5 { Issue.record("\(name): entry \(diff.at) differs\n  ts:    \(diff.ts.prefix(1500))\n  swift: \(diff.swift.prefix(1500))") }
+        if bad <= 5 { Issue.record("scenario case \(index), trace entry \(diff) differs") }
       }
     }
     #expect(bad == 0, "\(bad) of \(cases.count) scenarios differ")

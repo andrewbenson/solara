@@ -82,7 +82,11 @@ public enum LedgerDocumentState: Sendable, Equatable {
 
 public func readLedgerDocument(_ text: String?) -> LedgerDocumentState {
   guard let text else { return .doc(["v": 2, "profiles": .object(JSONObject())]) }
-  guard let value = try? JSONValue.parse(text), let object = value.object else { return .unreadable }
+  return classifyLedgerDocument(try? JSONValue.parse(text))
+}
+
+func classifyLedgerDocument(_ value: JSONValue?) -> LedgerDocumentState {
+  guard let object = value?.object else { return .unreadable }
   guard object["v"] == .number(2) else {
     if object["v"] == .number(1) { return .older }
     return object.contains("v") ? .newer : .unreadable

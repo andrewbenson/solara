@@ -60,9 +60,12 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
       s.base[Self.localKey] = BookmarkWire.canonical(Self.value("\u{FFFD}", "P1"), enabled: true)
       s.records[Self.loneKey] = SyncRecord(h: "1", v: .null, o: Origin("remote", 1))
     }
-    #expect(untouched(host))
-    #expect(left == [Self.loneKey])
-    #expect(state.base[Self.localKey] != nil)
+    let loginPreserved = untouched(host)
+    #expect(loginPreserved)
+    let heldAlias = left == [Self.loneKey]
+    #expect(heldAlias)
+    let basePresent = state.base[Self.localKey] != nil
+    #expect(basePresent)
   }
 
   @Test func liveTombstone() async {
@@ -70,8 +73,10 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
       agreedLocal(s)
       s.records[Self.loneKey] = SyncRecord(h: "2", v: .null, o: Origin("remote", 1))
     }
-    #expect(untouched(host))
-    #expect(left == [Self.loneKey])
+    let loginPreserved = untouched(host)
+    #expect(loginPreserved)
+    let heldAlias = left == [Self.loneKey]
+    #expect(heldAlias)
   }
 
   @Test(arguments: [true, false], [JSONValue(true), JSONValue(false)])
@@ -81,9 +86,12 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
       agreedLocal(s)
       s.records[Self.loneKey] = SyncRecord(h: "2", v: Self.value(lone, "P2"), o: Origin("remote", 1))
     }
-    #expect(untouched(host))
-    #expect(left == [Self.loneKey])
-    #expect(state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P1"), enabled: true))
+    let loginPreserved = untouched(host)
+    #expect(loginPreserved)
+    let heldAlias = left == [Self.loneKey]
+    #expect(heldAlias)
+    let basePreserved = state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P1"), enabled: true)
+    #expect(basePreserved)
   }
 
   @Test(arguments: [true, false])
@@ -94,8 +102,11 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
       s.records[Self.localKey] = SyncRecord(h: "3", v: Self.value("\u{FFFD}", "P3"), o: Origin("remote", 2))
       s.records[Self.loneKey] = SyncRecord(h: "2", v: Self.value(lone, "P2"), o: Origin("remote", 1))
     }
-    #expect(host.logins.count == 1 && host.logins[0].p == "P3")
-    #expect(left == [Self.loneKey])
-    #expect(state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P3"), enabled: true))
+    let savedCorrectly = host.logins.count == 1 && host.logins[0].p == "P3"
+    #expect(savedCorrectly)
+    let heldAlias = left == [Self.loneKey]
+    #expect(heldAlias)
+    let baseUpdated = state.base[Self.localKey] == BookmarkWire.canonical(Self.value("\u{FFFD}", "P3"), enabled: true)
+    #expect(baseUpdated)
   }
 }

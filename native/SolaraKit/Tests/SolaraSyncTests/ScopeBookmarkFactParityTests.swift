@@ -52,9 +52,11 @@ struct ScopeBookmarkFactParityTests {
         stamp: { _ in Stamped(at: 50) }, remove: mode == 2 ? [key] : [])
       let published = try await publishAdapter(state, adapter, Clock(device: "local", now: { 100 }), "local", 100)
       #expect(published.isEmpty)
-      #expect(state.base[key] == syncCanonical(old))
+      let baseMatches = state.base[key] == syncCanonical(old)
+      #expect(baseMatches)
       #expect(state.records[key]?.h == h)
-      #expect(state.records[key]?.v == winner)
+      let winnerMatches = state.records[key]?.v == winner
+      #expect(winnerMatches)
       #expect(state.outbox.isEmpty)
     }
   }
@@ -77,9 +79,11 @@ struct ScopeBookmarkFactParityTests {
         stamp: { _ in Stamped(at: 100) }, remove: mode == 2 ? [key] : [])
       let published = try await publishAdapter(state, adapter, Clock(device: "local", now: { 1000 }), "local", 1000)
       #expect(published.isEmpty)
-      #expect(state.base[key] == syncCanonical(winner))
+      let baseMatches = state.base[key] == syncCanonical(winner)
+      #expect(baseMatches)
       #expect(state.records[key]?.h == h)
-      #expect(state.records[key]?.v == winner)
+      let winnerMatches = state.records[key]?.v == winner
+      #expect(winnerMatches)
       #expect(state.outbox.isEmpty)
       let transport = FactTransport()
       try await flush(state, transport, "p", "local", 1000)

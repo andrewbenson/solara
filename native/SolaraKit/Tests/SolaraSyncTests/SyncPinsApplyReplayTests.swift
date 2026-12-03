@@ -6,8 +6,8 @@ import Testing
 @Suite struct SyncPinsApplyReplayTests {
   let kinds = ["pinnedAdapter": "pins", "pinnedRowsAdapter": "rows", "pinnedOrderAdapter": "order", "groupLooksAdapter": "looks", "pinnedHomesAdapter": "homes", "tileFoldersAdapter": "tileFolders"]
 
-  func replay(_ json: JSONObject, redesign: Bool) throws -> String? {
-    guard let name = json["adapter"]?["name"]?.string, let kind = kinds[name.components(separatedBy: ":").last ?? name], json["call"] == "apply", json["lossy"] == nil else { return nil }
+  func replay(_ json: JSONObject, redesign: Bool) throws -> Bool {
+    guard let name = json["adapter"]?["name"]?.string, let kind = kinds[name.components(separatedBy: ":").last ?? name], json["call"] == "apply", json["lossy"] == nil else { return false }
     let now = json["now"]?.number ?? 0
     var config = StoreConfig()
     config.syncOrigins = redesign
@@ -29,17 +29,17 @@ import Testing
     let result = try store.dispatch(command, origin: .sync, fromSync: true).result
     let expected = json["result"] ?? .null
     let wanted = expected["written"] ?? (expected.isNull ? .bool(true) : expected)
-    if result != wanted { return "result swift \(result?.text() ?? "nil") vs TS \(wanted.text())" }
-    if let difference = stateDifference(store.state.stateJSON, json["after"]) { return difference }
-    return name.hasPrefix("legacy") ? nil : memoryDifference(store.memory, json["memoryAfter"])
+    return result != wanted || stateDifference(store.state.stateJSON, json["after"]) != nil
+      || (!name.hasPrefix("legacy") && memoryDifference(store.memory, json["memoryAfter"]) != nil)
   }
 
   @Test(arguments: [false, true]) func pinnedGoldenAdapterAppliesUseTheCommandDecoder(_ redesign: Bool) throws {
     let cases = AdapterCases.load().filter { $0.file == "adapters__sync__pinned" && $0.json["call"] == "apply" && $0.json["lossy"] == nil }
     #expect(cases.count > 30)
-    for (_, json) in cases {
-      let problem = try replay(json, redesign: redesign)
-      #expect(problem == nil, "\(json["test"]?.string ?? ""): \(problem ?? "")")
+    for (index, entry) in cases.enumerated() {
+      let (_, json) = entry
+      let differs = try replay(json, redesign: redesign)
+      #expect(!differs, "pinned adapter replay case \(index)")
     }
   }
 
@@ -51,7 +51,7 @@ import Testing
       let file = folder.appending(path: "\(version).json.deflate")
       let data = try (Data(contentsOf: file) as NSData).decompressed(using: .zlib) as Data
       let cases = try JSONValue.parse(data)["cases"]?.array ?? []
-      for value in cases {
+      for (index, value) in cases.enumerated() {
         let json = value.object ?? [:]
         counts[version, default: 0] += 1
         var original = json["after"]?.object ?? [:]
@@ -61,20 +61,23 @@ import Testing
           historicalCases += 1
           #expect(version == "legacy38")
         }
-        for difference in differences {
+        for (differenceIndex, difference) in differences.enumerated() {
           let path = difference["path"]?.string?.components(separatedBy: ".") ?? []
-          #expect(path.count == 3 && path.first == "tabs" && path.last == "pinnedUrl")
+          let pinnedURLPath = path.count == 3 && path.first == "tabs" && path.last == "pinnedUrl"
+          #expect(pinnedURLPath)
           guard path.count == 3 else { continue }
           var tab = tabs[path[1]]?.object ?? [:]
-          #expect(tab["pinnedUrl"] == difference["current"])
+          let urlMatches = tab["pinnedUrl"] == difference["current"]
+          #expect(urlMatches, "historical pinned URL in \(version) case \(index), difference \(differenceIndex)")
           tab["pinnedUrl"] = difference["legacy"]
           tabs[path[1]] = .object(tab)
         }
         original["tabs"] = .object(tabs)
-        #expect(JSONValue.object(original) == json["legacyAfter"])
-        #expect(json["legacyResult"] == json["result"])
-        let problem = try replay(json, redesign: redesign)
-        #expect(problem == nil, "\(version) \(json["test"]?.string ?? ""): \(problem ?? "")")
+        let stateMatches = JSONValue.object(original) == json["legacyAfter"]
+        let resultMatches = json["legacyResult"] == json["result"]
+        #expect(stateMatches && resultMatches, "historical pinned state and result in \(version) case \(index)")
+        let differs = try replay(json, redesign: redesign)
+        #expect(!differs, "\(version) adapter replay case \(index)")
       }
     }
     #expect(counts["legacy38"] == 8)
@@ -142,9 +145,9 @@ import Testing
         if let label = test.components(separatedBy: " | ").last, expectedSchedules.contains(label) { schedules.insert(label) }
         if file.path.contains("/Legacy/") { legacy.insert(file.deletingPathExtension().deletingPathExtension().lastPathComponent) }
         checked += 1
-        if let problem = try replay(json, redesign: redesign) {
+        if try replay(json, redesign: redesign) {
           failures += 1
-          if failures <= 8 { Issue.record("\(file.lastPathComponent) \(json["test"]?.string ?? ""): \(problem)") }
+          if failures <= 8 { Issue.record("pin apply replay differs in archive chunk \(index + 1), replay call \(checked)") }
         }
       }
       if index % 25 == 0 { FileHandle.standardError.write(Data("syncPinsApply redesign=\(redesign): chunk \(index + 1)/\(files.count), \(checked) calls checked\n".utf8)) }

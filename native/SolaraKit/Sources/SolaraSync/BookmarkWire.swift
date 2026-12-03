@@ -10,8 +10,8 @@ enum BookmarkWire {
     enabled ? canonicalBookmark(value) : syncCanonical(value)
   }
 
-  static func canonicalBookmark(_ value: JSONValue) -> String {
-    sortedKeys(value, by: BookmarkString.precedes).bookmarkText()
+  static func canonicalBookmark(_ value: JSONValue, omittingPrototype: Bool = false) -> String {
+    sortedKeys(value, by: BookmarkString.precedes, omittingPrototype: omittingPrototype).bookmarkText()
   }
 
   static func encode(_ file: JSONValue, enabled: Bool) -> String {
@@ -47,7 +47,7 @@ extension BookmarkWire {
   }
 }
 
-private struct NativeWireKeys {
+struct NativeWireKeys {
   private var originals = JSMap<String>()
   private var collisions = Set<JSKey>()
 

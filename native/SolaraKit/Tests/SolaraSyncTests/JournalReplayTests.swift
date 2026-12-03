@@ -77,7 +77,7 @@ final class MemoryDisk: JournalDisk {
       let expected = (item["steps"] ?? .null).text()
       if got != expected {
         bad += 1
-        if bad <= 3 { Issue.record("script \(i)\n  ts:    \(expected.prefix(1200))\n  swift: \(got.prefix(1200))") }
+        if bad <= 3 { Issue.record("script \(i) differs") }
       }
     }
     for (i, item) in unions.enumerated() {
@@ -85,7 +85,7 @@ final class MemoryDisk: JournalDisk {
       let expected = (item["output"] ?? .null).text()
       if got != expected {
         bad += 1
-        if bad <= 3 { Issue.record("union \(i)\n  ts:    \(expected)\n  swift: \(got)") }
+        if bad <= 3 { Issue.record("union \(i) differs") }
       }
     }
     #expect(bad == 0, "\(bad) journal cases differ")

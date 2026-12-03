@@ -140,7 +140,7 @@ final class Lookups: @unchecked Sendable {
 
   func value(_ kind: String, _ key: String) -> JSONValue? {
     guard let answer = answers[kind]?[key] else {
-      missed.append("\(kind) (\(key.utf8.count)-byte key)")
+      missed.append(kind)
       return nil
     }
     return answer
@@ -234,7 +234,7 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
         let fn = kind == "ignore" ? extraction.ignore : extraction.republish
         let answer = fn.map { $0(key) }
         if answer.map(JSONValue.bool) != parts[2] && !(answer == nil && parts[2].isNull) {
-          problems.append("\(kind) result differs for a \(key.utf8.count)-byte key")
+          problems.append("lookup answer differs")
         }
       }
       if let d = stateDifference(store.state.stateJSON, json["after"]) { problems.append("state after: \(d)") }
@@ -251,7 +251,7 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
       if let recorded = json["memoryAfter"]?["tileFolders"]?.object {
         var want: [String: [String]] = [:]
         for (profileId, ids) in recorded { want[profileId] = ids.array?.compactMap(\.string) ?? [] }
-        if folders.snapshot != want { problems.append("tile folders: swift \(folders.snapshot) vs js \(want)") }
+        if folders.snapshot != want { problems.append("tile folders differ") }
       }
       for entry in json["editedAt"]?.array ?? [] {
         guard let parts = entry.array, let value = parts.first else { continue }
@@ -285,7 +285,7 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
   }
   if !stateChecked, let d = stateDifference(store.state.stateJSON, json["after"]) { problems.append("state after: \(d)") }
   if let d = memoryDifference(store.memory, json["memoryAfter"]) { problems.append("memory after: \(d)") }
-  if let callbacks = json["callbacks"], JSONValue.array(adopted) != callbacks { problems.append("adopted: swift \(JSONValue.array(adopted).text()) vs js \(callbacks.text())") }
+  if let callbacks = json["callbacks"], JSONValue.array(adopted) != callbacks { problems.append("adopted profiles differ") }
   if !lookups.missed.isEmpty { problems.append("asked what js didn't: \(lookups.missed.prefix(4).joined(separator: ", "))") }
   if let host { problems += host.check(json) }
   if let passwords = adapter as? PasswordsAdapter, let recorded = json["adapterMemoryAfter"],
@@ -304,26 +304,27 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
     var failed: [String: Int] = [:]
     var unported: [String: Int] = [:]
     var reports: [String] = []
-    for (file, json) in cases where json["lossy"] == nil {
+    for (index, archived) in cases.enumerated() where archived.json["lossy"] == nil {
+      let (file, json) = archived
       let label = "\(json["adapter"]?["name"]?.string ?? "?") \(json["call"]?.string ?? "")"
       do {
         guard let outcome = try await replayAdapterCase(json) else { continue }
-        guard let problem = outcome else {
+        guard outcome != nil else {
           if makeAdapterName(json) { passed[label, default: 0] += 1 } else { unported[label, default: 0] += 1 }
           continue
         }
         failed[label, default: 0] += 1
-        if reports.count < 30 { reports.append("\(file): \(json["test"]?.string ?? "") [\(label)]\n    \(problem)") }
+        if reports.count < 30 { reports.append("archive \(file), case \(index): adapter replay differs") }
       } catch {
         failed[label, default: 0] += 1
-        if reports.count < 30 { reports.append("\(file): \(json["test"]?.string ?? "") [\(label)]\n    threw \(type(of: error))") }
+        if reports.count < 30 { reports.append("archive \(file), case \(index): adapter replay threw") }
       }
     }
     var summary = "adapter replay: \(passed.values.reduce(0, +)) passed, \(failed.values.reduce(0, +)) failed, \(unported.values.reduce(0, +)) not ported yet\n"
     for label in Set(passed.keys).union(failed.keys).sorted() { summary += "  \(label): \(passed[label] ?? 0) ok, \(failed[label] ?? 0) failed\n" }
     if !unported.isEmpty { summary += "  not ported: \(unported.keys.sorted().joined(separator: ", "))\n" }
     try? (summary + reports.joined(separator: "\n")).write(
-      to: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "solara-adapter-replay.txt"), atomically: true, encoding: .utf8)
+      to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appending(path: "solara-adapter-replay.txt"), atomically: true, encoding: .utf8)
     print(summary)
     for report in reports.prefix(12) { print(report) }
     #expect(failed.isEmpty)
@@ -349,7 +350,7 @@ func memoryDifference(_ memory: StoreMemory, _ recorded: JSONValue?) -> String? 
     var want = JSMap<Double>()
     for (k, v) in deletions { want[k] = v.number ?? 0 }
     if want.keys.sorted() != memory.remotePinDeletions.keys.sorted() || want.keys.contains(where: { want[$0] != memory.remotePinDeletions[$0] }) {
-      out.append("remotePinDeletions swift \(memory.remotePinDeletions.map { "\($0.key)=\(jsNumberText($0.value))" }) vs js \(want.map { "\($0.key)=\(jsNumberText($0.value))" })")
+      out.append("remote pin deletions differ")
     }
   }
   return out.isEmpty ? nil : out.joined(separator: ", ")

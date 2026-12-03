@@ -32,8 +32,10 @@ struct ProfileAdmissionTests {
     let previous = state.base["prof:invalid"]
     let left = await applyAdapter(state, adapter, OrderedSet(["prof:invalid", "prof:valid"]), 0, 0, writtenKeysOnly, nil)
     #expect(left == ["prof:invalid"])
-    #expect(state.base["prof:invalid"] == previous)
-    #expect(state.base["prof:valid"] == syncCanonical(state.records["prof:valid"]!.v))
+    let previousBaseMatches = state.base["prof:invalid"] == previous
+    #expect(previousBaseMatches)
+    let validBaseMatches = state.base["prof:valid"] == syncCanonical(state.records["prof:valid"]!.v)
+    #expect(validBaseMatches)
     #expect(store.commands.map { $0.args[0].string } == [valid.id])
   }
 
@@ -78,7 +80,8 @@ struct ProfileAdmissionTests {
       _ = try await adapter.apply(visible, changed, { _ in nil }, ApplyRecords(known: { _ in true }, now: 0, horizon: 0, joined: true))
       Issue.record("Expected a per-key refusal")
     } catch let error as ApplyRefusal {
-      #expect(error.refused == [changed[0]])
+      let refusalMatches = error.refused == [changed[0]]
+      #expect(refusalMatches)
     }
     #expect(store.commands.map { $0.args[0].string } == ["p-launch-2"])
   }
@@ -92,8 +95,11 @@ struct ProfileAdmissionTests {
     let adapter = ProfilesAdapter(store: store, links: { links })
     let result = try await adapter.extract(ExtractContext(
       base: { _ in nil }, queued: { _ in false }, now: 0, known: { _ in true }, remote: { _ in remote }, stamp: { _ in nil }, unapplied: { _ in !adopting }))
-    #expect(result?.values.first?.value?["th"] == remote["th"])
-    #expect(result?.values.first?.value?["n"] == "Renamed")
-    #expect(store.state.profiles[id]?.theme == .null)
+    let themeMatches = result?.values.first?.value?["th"] == remote["th"]
+    #expect(themeMatches)
+    let nameMatches = result?.values.first?.value?["n"] == "Renamed"
+    #expect(nameMatches)
+    let localThemeCleared = store.state.profiles[id]?.theme == .null
+    #expect(localThemeCleared)
   }
 }

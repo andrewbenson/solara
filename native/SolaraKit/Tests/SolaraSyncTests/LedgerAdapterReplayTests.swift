@@ -19,13 +19,13 @@ final class ScriptedLedgerHost: LedgerPasswordsHost {
     let got: JSONValue = .array(args)
     return script.withLock { s in
       guard !s.calls.isEmpty else {
-        s.problems.append("swift called \(name) after js's calls ran out")
+        s.problems.append("unexpected host call after the recording ended")
         return .null
       }
       let call = s.calls.removeFirst()
       if call["n"] != .string(name) {
-        s.problems.append("host call: swift called \(name), js called \(call["n"]?.string ?? "unknown")")
-      } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "\(name).arguments") {
+        s.problems.append("host call name differs")
+      } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "host call arguments") {
         s.problems.append(difference)
       }
       return call
@@ -162,15 +162,15 @@ func ledgerMemoryJSON(_ m: LedgerPasswordsMemory) -> JSONValue {
       case "resolveHeld":
         adapter.resolveHeld(op["choice"] == .string("confirm") ? .confirm : .restore)
       default:
-        problems.append("op \(i): unknown operation \(op["op"]?.text() ?? "")")
+        problems.append("op \(i): unknown operation")
       }
       _ = await adapter.state.withLock { $0.writing }.value
-      let label = "seed \(session["seed"]?.text() ?? "") op \(i) \(op["op"]?.string ?? "")"
+      let label = "op \(i)"
       let (hostProblems, left) = host.script.withLock { ($0.problems, $0.calls.count) }
       problems += hostProblems.map { "\(label): \($0)" }
-      if left > 0 { problems.append("\(label): swift left \(left) of js's host calls unmade") }
+      if left > 0 { problems.append("\(label): \(left) recorded host calls were unused") }
       if let difference = orderedReplayDifference(result, op["result"] ?? .null, path: "\(label).result") { problems.append(difference) }
-      if adapter.held() != Int(op["held"]?.number ?? -1) { problems.append("\(label): held swift \(adapter.held()) vs js \(op["held"]?.text() ?? "")") }
+      if adapter.held() != Int(op["held"]?.number ?? -1) { problems.append("\(label): held count differs") }
       let memory = ledgerMemoryJSON(adapter.memory)
       if let difference = orderedReplayDifference(memory, op["memory"] ?? .null, path: "\(label).memory") { problems.append(difference) }
       if !problems.isEmpty { return problems }
@@ -181,11 +181,14 @@ func ledgerMemoryJSON(_ m: LedgerPasswordsMemory) -> JSONValue {
   @Test func recordedSessionsReplay() async throws {
     let sessions = try Self.load()
     #expect(sessions.count > 100)
-    var failed: [String] = []
-    for session in sessions {
+    var failed = 0
+    for (index, session) in sessions.enumerated() {
       let problems = await Self.replay(session)
-      if !problems.isEmpty { failed.append(problems.prefix(3).joined(separator: "\n")) }
+      if !problems.isEmpty {
+        failed += 1
+        if failed <= 3 { Issue.record("password ledger session \(index) differs") }
+      }
     }
-    #expect(failed.isEmpty, "\(failed.count) of \(sessions.count) sessions differ; first:\n\(failed.prefix(3).joined(separator: "\n---\n"))")
+    #expect(failed == 0, "\(failed) of \(sessions.count) sessions differ")
   }
 }

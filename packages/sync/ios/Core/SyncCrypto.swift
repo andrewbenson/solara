@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-public struct SyncKeys {
+public struct SyncKeys: Sendable {
   static let magic = Data(SyncFormat.magic.utf8)
   static let salt = Data(SyncFormat.salt.utf8)
   static let padding = 1024

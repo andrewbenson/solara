@@ -25,13 +25,13 @@ final class ScriptedHost: BookmarksHost, HistoryHost, PasswordsHost, @unchecked 
   func next(_ name: String, _ args: [JSONValue]) -> JSONValue? {
     let got: JSONValue = .array(args)
     guard !calls.isEmpty else {
-      problems.append("swift called \(name) after js's calls ran out")
+      problems.append("unexpected host call after the recording ended")
       return nil
     }
     let call = calls.removeFirst()
     if call["n"] != .string(name) {
-      problems.append("host call: swift called \(name), js called \(call["n"]?.string ?? "unknown")")
-    } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "\(name).arguments") {
+      problems.append("host call name differs")
+    } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "host call arguments") {
       problems.append(difference)
     }
     return call["r"]
@@ -68,7 +68,7 @@ final class ScriptedHost: BookmarksHost, HistoryHost, PasswordsHost, @unchecked 
 
   func check(_ json: JSONObject) -> [String] {
     var out = problems
-    if !calls.isEmpty { out.append("js made \(calls.count) more host calls") }
+    if !calls.isEmpty { out.append("\(calls.count) recorded host calls were unused") }
     let name = json["adapter"]?["name"]?.string
     if let after = json["hostAfter"] {
       if name == "bookmarksAdapter", let d = adapterDifference(bookmarks, after["bookmarks"] ?? .null) { out.append("bookmarks after: \(d)") }

@@ -55,8 +55,3 @@ public func readableScope(_ v: JSONValue?) -> Bool {
   if let rebuild = object["rebuild"], !readableRebuild(rebuild) { return false }
   return true
 }
-
-public func syncDocIsNewer(_ saved: JSONValue) -> Bool {
-  guard let object = saved.object else { return false }
-  return object["v"] != .number(1)
-}

@@ -21,7 +21,8 @@ public final class ScopeState: @unchecked Sendable {
 
   public var unknown = JSONObject()
 
-  var settling: [() -> Void]? = nil
+  var settling: [() async -> Void]? = nil
+  var bookmarkWire = false
   var waitingAfterPull: Bool? = nil
   var downloadingRecently: Bool? = nil
   var extractedHook: ExtractedHook? = nil
@@ -115,6 +116,8 @@ public struct Extraction {
   public var republish: ((String) -> Bool)?
   public var published: (([String], JSMap<HLC>) -> Void)?
   public var committed: (() -> Void)?
+  var durable: (([String], JSMap<HLC>) async -> Void)?
+  var durableWhenEmpty = false
   public var stamp: ((String) -> Stamped?)?
   public var remove: [String]
   public var reapply: [String]
@@ -144,6 +147,9 @@ public struct ExtractContext {
   public let downloading: () -> Bool
   public let agreedKeys: () -> [String]
   public let unapplied: (String) -> Bool
+  var bookmarkWire = false
+
+  func nativeString(_ value: String) -> String { bookmarkWire ? BookmarkString.encode(value) : value }
 
   public init(
     base: @escaping (String) -> JSONValue?, queued: @escaping (String) -> Bool, now: Double, known: @escaping (String) -> Bool,
@@ -168,6 +174,11 @@ public struct ApplyRecords {
   public let now: Double
   public let horizon: Double
   public let joined: Bool
+  var bookmarkWire = false
+  var tracksWrittenKeys = true
+
+  func nativeString(_ value: String) -> String { bookmarkWire ? BookmarkString.display(value) : value }
+  func nativeValue(_ value: JSONValue) -> JSONValue { bookmarkWire ? BookmarkWire.toNative(value) : value }
 
   public init(known: @escaping (String) -> Bool, stamp: @escaping (String) -> HLC? = { _ in nil }, now: Double, horizon: Double, joined: Bool) {
     self.known = known
@@ -231,6 +242,10 @@ public struct ScopeOptions {
   public var damagedGiveUp: Double = 86_400_000
   public var persist: (([LogFile]) async throws -> Void)? = nil
   public var writtenKeysOnly = false
+  var legacyNativeWorkspaceOutcomes = false
+  var didPull: (() -> Void)?
+  var durableApply: SyncDurableApply?
+  var bookmarkWire = false
   public var beforeApply: (([String]) -> Void)? = nil
   public var extracted: ExtractedHook? = nil
 
@@ -313,15 +328,15 @@ func parseBase(_ text: String?) -> JSONValue? {
   return try? JSONValue.parse(text)
 }
 
-func settleWhenDurable(_ state: ScopeState, _ settle: @escaping () -> Void) {
+func settleWhenDurable(_ state: ScopeState, _ settle: @escaping () async -> Void) {
   if state.settling == nil { state.settling = [] }
   state.settling!.append(settle)
 }
 
-func settleDurable(_ state: ScopeState) {
+func settleDurable(_ state: ScopeState) async {
   guard let queue = state.settling else { return }
   state.settling = nil
-  for settle in queue { settle() }
+  for settle in queue { await settle() }
 }
 
 func stampedHLC(_ clock: Clock, _ device: String, _ stamped: Stamped, _ originalTime: Bool = false) -> HLC {
@@ -342,11 +357,12 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     if pendingKeys == nil { pendingKeys = Set((state.outbox + (state.journal ?? []).flatMap(\.ops)).map { JSKey($0.k) }) }
     return pendingKeys!.contains(JSKey(key))
   }
-  let context = ExtractContext(
-    base: { parseBase(state.base[$0]) }, queued: queued, now: now, known: { state.records.contains($0) }, remote: { state.records[$0]?.v },
+  var context = ExtractContext(
+    base: { BookmarkWire.base(state.base[$0], enabled: state.bookmarkWire) }, queued: queued, now: now, known: { state.records.contains($0) }, remote: { state.records[$0]?.v },
     stamp: { state.records[$0]?.h }, downloading: { state.downloadingRecently != false },
     agreedKeys: { state.base.keys.filter { key in key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) } },
     unapplied: { key in state.unapplied.contains(where: { $0.jsEquals(key) }) })
+  context.bookmarkWire = state.bookmarkWire
   guard let extraction = try await adapter.extract(context) else { return published }
   if let hook = state.extractedHook {
     var keys = OrderedSet<String>()
@@ -368,10 +384,10 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
   }
   var extracted = Set<JSKey>()
   for (key, value) in extraction.values {
-    guard let value, !value.isNull else { throw SyncError(description: "[sync] \(key): a live value can't be null") }
+    guard let value, !value.isNull else { throw SyncError(description: "[sync] \(adapter.prefix): a live value can't be null") }
     extracted.insert(JSKey(key))
-    let json = syncCanonical(value)
-    if state.base[key] == json && !(extraction.republish?(key) ?? false) { continue }
+    let json = BookmarkWire.canonical(value, enabled: state.bookmarkWire)
+    if state.base[key]?.jsEquals(json) == true && !(extraction.republish?(key) ?? false) { continue }
     if put(key, value) { state.base[key] = json }
   }
   for key in state.base.keys {
@@ -394,6 +410,11 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     settleWhenDurable(state) { settle(keys, minted) }
   }
   if let committed = extraction.committed { settleWhenDurable(state, committed) }
+  if let durable = extraction.durable, !published.isEmpty || extraction.durableWhenEmpty {
+    let keys = published.elements
+    let minted = stamps
+    settleWhenDurable(state) { await durable(keys, minted) }
+  }
   return published
 }
 
@@ -413,23 +434,23 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
   guard let journal = state.journal, !journal.isEmpty else {
     if state.settling != nil {
       try await options.persist?([])
-      settleDurable(state)
+      await settleDurable(state)
     }
     return
   }
   if let persist = options.persist {
     try await persist(journal)
-    settleDurable(state)
+    await settleDurable(state)
   }
   while let file = state.journal?.first {
-    let id = try await transport.write(scope, file.json.text())
+    let id = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
     state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at)
     state.journal!.removeFirst()
     markApplied(state, file.device, file.seq)
     see(state, file.device, now)
   }
   state.journal = nil
-  settleDurable(state)
+  await settleDurable(state)
 }
 
 public func restoreJournal(_ state: ScopeState, _ batches: [LogFile], _ clock: Clock, _ written: Double = 0) {
@@ -459,8 +480,8 @@ enum ParsedFile {
   case snapshot(SnapshotFile)
 }
 
-func parseFile(_ payload: String) -> ParsedFile? {
-  guard let json = try? JSONValue.parse(payload), json["v"] == .number(1) else { return nil }
+func parseFile(_ payload: String, bookmarkWire: Bool = false) -> ParsedFile? {
+  guard let json = try? BookmarkWire.decode(payload, enabled: bookmarkWire), json["v"] == .number(1) else { return nil }
   switch json["kind"]?.string {
   case "log": return .log(LogFile(json: json))
   case "snapshot": return .snapshot(SnapshotFile(json: json))
@@ -483,7 +504,7 @@ public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: Strin
     }
   }
   for (id, payload) in listing.files {
-    if let file = parseFile(payload) { parsed.append((id, file)) } else { bad(id) }
+    if let file = parseFile(payload, bookmarkWire: options.bookmarkWire) { parsed.append((id, file)) } else { bad(id) }
   }
   for (id, _) in listing.damaged { bad(id) }
   let ordered = parsed.stableSorted { a, b in
@@ -516,19 +537,34 @@ public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: Strin
 
 func applyAdapter(
   _ state: ScopeState, _ adapter: SyncAdapter, _ keys: OrderedSet<String>, _ now: Double, _ horizon: Double, _ writtenKeysOnly: Bool,
-  _ beforeApply: (([String]) -> Void)?
+  _ beforeApply: (([String]) -> Void)?, scope: String = "", durableApply: SyncDurableApply? = nil, normalizeWritten: Bool = false
 ) async -> [String] {
   let mine = keys.elements.filter { $0.jsStartsWith(adapter.prefix) }
   if mine.isEmpty { return mine }
   let view = visible(state, adapter.prefix)
   if state.applyAs == nil { state.applyAs = JSMap() }
   if state.applyAs![adapter.prefix] == nil { state.applyAs![adapter.prefix] = state.joined ? "joined" : "joining" }
-  let records = ApplyRecords(known: { state.records.contains($0) }, stamp: { state.records[$0]?.h }, now: now, horizon: horizon, joined: state.applyAs![adapter.prefix] == "joined")
+  var records = ApplyRecords(known: { state.records.contains($0) }, stamp: { state.records[$0]?.h }, now: now, horizon: horizon, joined: state.applyAs![adapter.prefix] == "joined")
+  records.bookmarkWire = state.bookmarkWire
+  records.tracksWrittenKeys = writtenKeysOnly && !normalizeWritten
   beforeApply?(mine)
   let outcome: ApplyOutcome
   var refused = Set<JSKey>()
   do {
-    outcome = try await adapter.applyKeys(view, mine, { parseBase(state.base[$0]) }, records)
+    let apply = {
+      let outcome = try await adapter.applyKeys(view, mine, { BookmarkWire.base(state.base[$0], enabled: state.bookmarkWire) }, records)
+      if normalizeWritten, case .written = outcome { return ApplyOutcome.applied }
+      return outcome
+    }
+    if let durableApply {
+      let intent = SyncApplyIntent(
+        scope: scope, prefix: adapter.prefix, changed: mine, visible: shown(view),
+        base: state.base.filter { key, _ in key.jsStartsWith(adapter.prefix) },
+        stamps: state.records.filter { key, _ in key.jsStartsWith(adapter.prefix) }.mapValues(\.h), now: now, horizon: horizon, joined: records.joined)
+      outcome = try await durableApply.applyDurably(intent, apply: apply)
+    } else {
+      outcome = try await apply()
+    }
   } catch let error as ApplyRefusal {
     refused = Set<JSKey>(error.refused.map(JSKey.init))
     outcome = .applied
@@ -545,7 +581,7 @@ func applyAdapter(
     if refused.contains(JSKey(key)) || (written.map { !$0.contains(JSKey(key)) } ?? false) {
       left.append(key)
     } else if let value = shown[key] {
-      state.base[key] = syncCanonical(value)
+      state.base[key] = BookmarkWire.canonical(value, enabled: state.bookmarkWire)
     } else {
       state.base.removeValue(forKey: key)
     }
@@ -570,7 +606,7 @@ public func compact(
   }
   let vv = state.vv
   let file = SnapshotFile(device: device, at: now, vv: vv, seen: state.seen, records: records)
-  let id = try await transport.write(scope, file.json.text())
+  let id = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
   state.files[id] = FileMeta(d: device, k: .snapshot, vv: vv, at: now)
   state.snapshotAt = now
   func dominated(_ other: JSMap<Double>) -> Bool { other.allSatisfy { d, s in vv[device: d] >= s } }
@@ -606,9 +642,11 @@ public func syncScope(
   options: ScopeOptions = ScopeOptions()
 ) async throws -> CycleResult {
   state.extractedHook = options.extracted
+  state.bookmarkWire = options.bookmarkWire
   var published = try await publish(state, adapters, clock, device, now()).count
   try await flush(state, transport, scope, device, now(), options)
   let changed = try await pull(state, transport, scope, clock, now(), options)
+  options.didPull?()
   var keys = OrderedSet(state.unapplied)
   for key in changed.elements { keys.insert(key) }
   var unapplied: [String] = []
@@ -617,7 +655,9 @@ public func syncScope(
     published += late.count
     for key in state.unapplied where key.jsStartsWith(adapter.prefix) { keys.insert(key) }
     for key in late.elements { keys.remove(key) }
-    unapplied += await applyAdapter(state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply)
+    let normalizeWritten = options.legacyNativeWorkspaceOutcomes && !nativePinPrefixes.contains(JSKey(adapter.prefix))
+    unapplied += await applyAdapter(
+      state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply, scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten)
   }
   state.unapplied = unapplied + keys.elements.filter { key in !adapters.contains { key.jsStartsWith($0.prefix) } }
   if state.awaitRemote != true || state.seen.keys.contains(where: { $0 != device }) {

@@ -25,12 +25,14 @@ final class ScriptedHost: BookmarksHost, HistoryHost, PasswordsHost, @unchecked 
   func next(_ name: String, _ args: [JSONValue]) -> JSONValue? {
     let got: JSONValue = .array(args)
     guard !calls.isEmpty else {
-      problems.append("swift called \(name)\(got.text().prefix(200)) after js's calls ran out")
+      problems.append("swift called \(name) after js's calls ran out")
       return nil
     }
     let call = calls.removeFirst()
-    if call["n"] != .string(name) || call["a"]?.text() != got.text() {
-      problems.append("host call: swift \(name)\(got.text().prefix(300)) vs js \(call["n"]?.string ?? "")\(call["a"]?.text().prefix(300) ?? "")")
+    if call["n"] != .string(name) {
+      problems.append("host call: swift called \(name), js called \(call["n"]?.string ?? "unknown")")
+    } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "\(name).arguments") {
+      problems.append(difference)
     }
     return call["r"]
   }
@@ -66,7 +68,7 @@ final class ScriptedHost: BookmarksHost, HistoryHost, PasswordsHost, @unchecked 
 
   func check(_ json: JSONObject) -> [String] {
     var out = problems
-    if !calls.isEmpty { out.append("js made \(calls.count) more host calls: \(calls.prefix(2).map { $0.text().prefix(200) })") }
+    if !calls.isEmpty { out.append("js made \(calls.count) more host calls") }
     let name = json["adapter"]?["name"]?.string
     if let after = json["hostAfter"] {
       if name == "bookmarksAdapter", let d = adapterDifference(bookmarks, after["bookmarks"] ?? .null) { out.append("bookmarks after: \(d)") }

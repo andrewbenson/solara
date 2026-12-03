@@ -99,20 +99,31 @@ func stateDifference(_ swift: JSONObject, _ recorded: JSONValue?) -> String? {
 }
 
 func adapterDifference(_ a: JSONValue, _ b: JSONValue, path: String = "") -> String? {
+  func size(_ value: JSONValue) -> Int { value.bookmarkText().utf8.count }
   switch (a, b) {
   case (.object(let x), .object(let y)):
-    for key in Set(x.keys).union(y.keys).sorted() {
-      guard let l = x[key] else { return "\(path).\(key): missing in swift, js has \(y[key]!.text().prefix(300))" }
-      guard let r = y[key] else { return "\(path).\(key): swift has \(l.text().prefix(300)), missing in js" }
-      if let d = adapterDifference(l, r, path: "\(path).\(key)") { return d }
+    let keys = Set(x.keys.map(JSKey.init)).union(y.keys.map(JSKey.init))
+    for (index, key) in keys.sorted(by: { jsKeyPrecedes($0.text, $1.text) }).enumerated() {
+      let field = "\(path)[key \(index)]"
+      guard let l = x[key.text] else { return "\(field): missing in swift, js has \(size(y[key.text]!)) bytes" }
+      guard let r = y[key.text] else { return "\(field): swift has \(size(l)) bytes, missing in js" }
+      if let difference = adapterDifference(l, r, path: field) { return difference }
     }
     return nil
   case (.array(let x), .array(let y)):
-    for i in 0..<min(x.count, y.count) { if let d = adapterDifference(x[i], y[i], path: "\(path)[\(i)]") { return d } }
+    for i in 0..<min(x.count, y.count) { if let difference = adapterDifference(x[i], y[i], path: "\(path)[\(i)]") { return difference } }
     return x.count == y.count ? nil : "\(path): swift has \(x.count) items, js has \(y.count)"
   default:
-    return a == b ? nil : "\(path): swift \(a.text().prefix(300)) vs js \(b.text().prefix(300))"
+    return a == b ? nil : "\(path): unequal values (swift \(size(a)) bytes, js \(size(b)) bytes)"
   }
+}
+
+func orderedReplayDifference(_ actual: JSONValue, _ expected: JSONValue, path: String) -> String? {
+  let actualText = actual.text()
+  let expectedText = expected.text()
+  guard !actualText.jsEquals(expectedText) else { return nil }
+  return adapterDifference(actual, expected, path: path)
+    ?? "\(path): unequal serialization order (swift \(actualText.utf8.count) bytes, js \(expectedText.utf8.count) bytes)"
 }
 
 final class Lookups: @unchecked Sendable {
@@ -129,7 +140,7 @@ final class Lookups: @unchecked Sendable {
 
   func value(_ kind: String, _ key: String) -> JSONValue? {
     guard let answer = answers[kind]?[key] else {
-      missed.append("\(kind)(\(key))")
+      missed.append("\(kind) (\(key.utf8.count)-byte key)")
       return nil
     }
     return answer
@@ -214,8 +225,8 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
       })
       if expected?.isNull ?? true {
         problems.append("extract: swift returned values, js returned nothing")
-      } else if got.text() != expected!.text() {
-        problems.append("values: " + (adapterDifference(got, expected!) ?? "same values in another key order: swift \(got.text().prefix(400)) vs js \(expected!.text().prefix(400))"))
+      } else if let difference = orderedReplayDifference(got, expected!, path: "values") {
+        problems.append(difference)
       }
       for entry in json["asked"]?.array ?? [] {
         let parts = entry.array ?? []
@@ -223,7 +234,7 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
         let fn = kind == "ignore" ? extraction.ignore : extraction.republish
         let answer = fn.map { $0(key) }
         if answer.map(JSONValue.bool) != parts[2] && !(answer == nil && parts[2].isNull) {
-          problems.append("\(kind)(\(key)): swift \(answer.map(String.init) ?? "no function") vs js \(parts[2].text())")
+          problems.append("\(kind) result differs for a \(key.utf8.count)-byte key")
         }
       }
       if let d = stateDifference(store.state.stateJSON, json["after"]) { problems.append("state after: \(d)") }
@@ -246,10 +257,10 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
         guard let parts = entry.array, let value = parts.first else { continue }
         let answer = adapter.editedAt(value).map(JSONValue.number) ?? .null
         let recorded = parts.count > 1 ? parts[1] : .null
-        if answer.text() != recorded.text() && !(answer.number?.isNaN == true && recorded.isNull) { problems.append("editedAt(\(value.text().prefix(120))): swift \(answer.text()) vs js \(recorded.text())") }
+        if !(answer.number?.isNaN == true && recorded.isNull), let difference = orderedReplayDifference(answer, recorded, path: "editedAt") { problems.append(difference) }
       }
     } else if !(expected?.isNull ?? true) {
-      problems.append("extract: swift returned nothing, js returned \(expected!.text().prefix(300))")
+      problems.append("extract: swift returned nothing, js returned \(expected!.text().utf8.count) bytes")
     }
   } else {
     let visible: [(key: String, value: JSONValue)] = (json["visible"]?.array ?? []).compactMap { entry in
@@ -270,15 +281,17 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
     } else {
       got = try await adapter.apply(visible, changed, { lookups.value("base", $0) }, records).map(JSONValue.bool) ?? .null
     }
-    if got != expected { problems.append("result: swift \(got.text()) vs js \(expected.text())") }
+    if let difference = adapterDifference(got, expected, path: "result") { problems.append(difference) }
   }
   if !stateChecked, let d = stateDifference(store.state.stateJSON, json["after"]) { problems.append("state after: \(d)") }
   if let d = memoryDifference(store.memory, json["memoryAfter"]) { problems.append("memory after: \(d)") }
   if let callbacks = json["callbacks"], JSONValue.array(adopted) != callbacks { problems.append("adopted: swift \(JSONValue.array(adopted).text()) vs js \(callbacks.text())") }
   if !lookups.missed.isEmpty { problems.append("asked what js didn't: \(lookups.missed.prefix(4).joined(separator: ", "))") }
   if let host { problems += host.check(json) }
-  if let passwords = adapter as? PasswordsAdapter, let recorded = json["adapterMemoryAfter"], passwordsMemoryJSON(passwords.memory).text() != recorded.text() {
-    problems.append("passwords memory after: swift \(passwordsMemoryJSON(passwords.memory).text().prefix(300)) vs js \(recorded.text().prefix(300))")
+  if let passwords = adapter as? PasswordsAdapter, let recorded = json["adapterMemoryAfter"],
+    let difference = orderedReplayDifference(passwordsMemoryJSON(passwords.memory), recorded, path: "passwords memory after")
+  {
+    problems.append(difference)
   }
   return .some(problems.isEmpty ? nil : problems.joined(separator: "; "))
 }
@@ -303,7 +316,7 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
         if reports.count < 30 { reports.append("\(file): \(json["test"]?.string ?? "") [\(label)]\n    \(problem)") }
       } catch {
         failed[label, default: 0] += 1
-        if reports.count < 30 { reports.append("\(file): \(json["test"]?.string ?? "") [\(label)]\n    threw \(error)") }
+        if reports.count < 30 { reports.append("\(file): \(json["test"]?.string ?? "") [\(label)]\n    threw \(type(of: error))") }
       }
     }
     var summary = "adapter replay: \(passed.values.reduce(0, +)) passed, \(failed.values.reduce(0, +)) failed, \(unported.values.reduce(0, +)) not ported yet\n"

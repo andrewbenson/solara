@@ -19,12 +19,14 @@ final class ScriptedLedgerHost: LedgerPasswordsHost {
     let got: JSONValue = .array(args)
     return script.withLock { s in
       guard !s.calls.isEmpty else {
-        s.problems.append("swift called \(name)\(got.text().prefix(200)) after js's calls ran out")
+        s.problems.append("swift called \(name) after js's calls ran out")
         return .null
       }
       let call = s.calls.removeFirst()
-      if call["n"] != .string(name) || call["a"]?.text() != got.text() {
-        s.problems.append("host call: swift \(name)\(got.text().prefix(300)) vs js \(call["n"]?.string ?? "")\(call["a"]?.text().prefix(300) ?? "")")
+      if call["n"] != .string(name) {
+        s.problems.append("host call: swift called \(name), js called \(call["n"]?.string ?? "unknown")")
+      } else if let difference = orderedReplayDifference(got, call["a"] ?? .null, path: "\(name).arguments") {
+        s.problems.append(difference)
       }
       return call
     }
@@ -166,15 +168,11 @@ func ledgerMemoryJSON(_ m: LedgerPasswordsMemory) -> JSONValue {
       let label = "seed \(session["seed"]?.text() ?? "") op \(i) \(op["op"]?.string ?? "")"
       let (hostProblems, left) = host.script.withLock { ($0.problems, $0.calls.count) }
       problems += hostProblems.map { "\(label): \($0)" }
-      if left > 0 { problems.append("\(label): swift left \(left) of js's host calls unmade, next \(host.script.withLock { $0.calls.first?.text().prefix(200) ?? "" })") }
-      if result.text() != (op["result"] ?? .null).text() {
-        problems.append("\(label): result swift \(result.text().prefix(400)) vs js \((op["result"] ?? .null).text().prefix(400))")
-      }
+      if left > 0 { problems.append("\(label): swift left \(left) of js's host calls unmade") }
+      if let difference = orderedReplayDifference(result, op["result"] ?? .null, path: "\(label).result") { problems.append(difference) }
       if adapter.held() != Int(op["held"]?.number ?? -1) { problems.append("\(label): held swift \(adapter.held()) vs js \(op["held"]?.text() ?? "")") }
       let memory = ledgerMemoryJSON(adapter.memory)
-      if memory.text() != (op["memory"] ?? .null).text() {
-        problems.append("\(label): memory swift \(memory.text().prefix(400)) vs js \((op["memory"] ?? .null).text().prefix(400))")
-      }
+      if let difference = orderedReplayDifference(memory, op["memory"] ?? .null, path: "\(label).memory") { problems.append(difference) }
       if !problems.isEmpty { return problems }
     }
     return problems

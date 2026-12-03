@@ -187,9 +187,16 @@ public final class ProfilesAdapter: SyncAdapter {
   let store: SyncStore
   let links: SyncLinks
 
-  public init(store: SyncStore, links: @escaping SyncLinks) {
+  let profileRemovals: () -> [String]
+
+  public convenience init(store: SyncStore, links: @escaping SyncLinks) {
+    self.init(store: store, links: links, profileRemovals: { [] })
+  }
+
+  init(store: SyncStore, links: @escaping SyncLinks, profileRemovals: @escaping () -> [String]) {
     self.store = store
     self.links = links
+    self.profileRemovals = profileRemovals
   }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
@@ -198,7 +205,7 @@ public final class ProfilesAdapter: SyncAdapter {
     let profiles = store.state.profiles
     for (id, link) in linkedProfiles(store, all) {
       let p = profiles[id]!
-      let syncId = syncIdOf(link)
+      let syncId = context.nativeString(syncIdOf(link))
       let sharesSyncedData = p.dataId.map { !$0.isEmpty && $0 != id && (all[$0]?.truthy ?? false) && profiles[$0] != nil } ?? false
       if sharesSyncedData && !context.known("share:\(syncId)") { continue }
       var record: JSONObject = ["n": .string(p.name), "c": .string(p.color)]
@@ -206,12 +213,15 @@ public final class ProfilesAdapter: SyncAdapter {
       if id == Settings.defaultProfileID { record["d"] = true }
       let key = "prof:\(syncId)"
       let pending = link["themeAdopting"]?.truthy == true || context.unapplied(key)
-      if pending && syncCanonical(context.base(key) ?? .null) != syncCanonical(.object(record)) {
+      if context.bookmarkWire { record = BookmarkWire.fromNative(.object(record)).object! }
+      if pending && BookmarkWire.canonical(context.base(key) ?? .null, enabled: context.bookmarkWire) != BookmarkWire.canonical(.object(record), enabled: context.bookmarkWire) {
         if let remoteTheme = context.remote(key)?["th"] { record["th"] = remoteTheme }
       }
       values[key] = .object(record)
     }
-    return extraction(values)
+    var result = extraction(values)
+    result.remove = profileRemovals().map(context.nativeString)
+    return result
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
@@ -219,7 +229,7 @@ public final class ProfilesAdapter: SyncAdapter {
     let changedSet = OrderedSet(changed)
     var refused = OrderedSet<String>()
     for (id, link) in linkedProfiles(store, links()) {
-      let syncId = syncIdOf(link)
+      let syncId = records.bookmarkWire ? BookmarkString.encode(syncIdOf(link)) : syncIdOf(link)
       let key = "prof:\(syncId)"
       guard let record = shown[key], record.truthy, changedSet.contains(key) else { continue }
       guard let profile = store.state.profiles[id] else { continue }
@@ -229,7 +239,7 @@ public final class ProfilesAdapter: SyncAdapter {
       if let i = record["i"] { patch["icon"] = i }
       if profile.theme == nil && !records.known("pth:\(syncId)"), let legacy = legacyThemeOf(record) { patch["theme"] = legacy }
       do {
-        try applySyncedProfilePatch(store, id, patch)
+        try applySyncedProfilePatch(store, id, records.nativeValue(.object(patch)).object!)
       } catch {
         refused.insert(key)
       }
@@ -341,8 +351,8 @@ public final class DeviceAdapter: SyncAdapter {
   }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
-    let key = key
-    let values: [(key: String, value: JSONValue?)] = retired ? [] : [(key, JSONValue.object(["n": .string(name())]))]
+    let key = context.nativeString(key)
+    let values: [(key: String, value: JSONValue?)] = retired ? [] : [(key, JSONValue.object(["n": .string(context.nativeString(name()))]))]
     return Extraction(values: values, ignore: { $0 != key })
   }
 
@@ -372,12 +382,12 @@ public final class DeviceTabsAdapter: SyncAdapter {
   }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
-    let key = key
+    let key = context.nativeString(key)
     if retired { return Extraction(values: [], ignore: { $0 != key }) }
     let s = store.state
     let open = s.tabs.map(\.value)
       .filter { t in
-        t.profileId == profileId && !t.pinned && !(t.unloaded ?? false) && isDeviceTabUrl(t.url) && !(s.windows[t.windowId]?.incognito ?? false)
+        t.profileId == profileId && !t.pinned && t.newTabPlaceholder != true && !(t.unloaded ?? false) && isDeviceTabUrl(t.url) && !(s.windows[t.windowId]?.incognito ?? false)
           && s.peeks[t.windowId]?.tabId != t.id
       }
       .enumerated().sorted { a, z in a.element.lastActiveAt != z.element.lastActiveAt ? a.element.lastActiveAt > z.element.lastActiveAt : a.offset < z.offset }
@@ -385,9 +395,9 @@ public final class DeviceTabsAdapter: SyncAdapter {
       .map { item -> JSONValue in
         let t = item.element
         let title = t.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? t.title
-        return ["u": .string(t.url), "t": .string(title)]
+        return ["u": .string(context.nativeString(t.url)), "t": .string(context.nativeString(title))]
       }
-    return Extraction(values: [(key, ["n": .string(name()), "tabs": .array(Array(open))])], ignore: { $0 != key })
+    return Extraction(values: [(key, ["n": .string(context.nativeString(name())), "tabs": .array(Array(open))])], ignore: { $0 != key })
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? { true }

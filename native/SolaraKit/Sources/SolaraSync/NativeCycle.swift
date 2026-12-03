@@ -1,0 +1,553 @@
+import SolaraModel
+import SolaraStore
+
+public enum SyncDataType: String, CaseIterable, Sendable {
+  case settings, pinned, bookmarks, history, tabs, passwords, extensions
+}
+
+public struct SyncScopeRuntime: Sendable {
+  public let waitingAfterPull: Bool?
+  public let downloadingRecently: Bool?
+
+  public init(waitingAfterPull: Bool? = nil, downloadingRecently: Bool? = nil) {
+    self.waitingAfterPull = waitingAfterPull
+    self.downloadingRecently = downloadingRecently
+  }
+}
+
+public struct SyncProfileRemoval: Sendable {
+  public let root: String
+  public let ids: [String]
+  public let stamps: JSMap<HLC>
+
+  public init(root: String, ids: [String], stamps: JSMap<HLC>) {
+    self.root = root
+    self.ids = ids
+    self.stamps = stamps
+  }
+}
+
+let nativePinPrefixes = Set<JSKey>(["pin", "pinrow:", "pord:g:", "pgc:", "pgh:", "tilefold:"].map(JSKey.init))
+
+public struct BookmarkLinkCheckpoint: Sendable {
+  public let generation: UInt64
+  public let links: JSMap<String>
+
+  public init(generation: UInt64, links: JSMap<String>) {
+    self.generation = generation
+    self.links = links
+  }
+}
+
+public struct SyncCycleSnapshot: Sendable {
+  public var device: String
+  public var deviceName: String
+  private var time: Double
+  public var now: Double {
+    get { time }
+    set { time = newValue.rounded(.down) }
+  }
+  public var clock: HLC?
+  public var joining: Bool
+  public var retiring: Bool
+  public var redesign: Bool
+  public var nativeWorkspace: Bool
+  public var types: Set<SyncDataType>
+  public var links: JSMap<JSONValue>
+  public var scopes: JSMap<JSONValue>
+  public var retired: JSMap<Double>
+  public var loadedEngines: Set<JSKey>
+  public var waitingForEngines: [String]
+  public var newProfileIDs: JSMap<String>
+  public var listings: JSMap<Listing>
+  public var scopeRuntime: JSMap<SyncScopeRuntime>
+  public var tileFolders: JSMap<[String]>
+  public var profileRemovals: [SyncProfileRemoval]
+  public var bookmarkLinkPrefix: String?
+  public var bookmarkLinkCheckpoint: BookmarkLinkCheckpoint?
+  public var lastFrozenFileID: Int
+  public var pending: Double
+
+  public init(
+    device: String, deviceName: String, now: Double, clock: HLC? = nil, joining: Bool = false, retiring: Bool = false,
+    redesign: Bool = false, nativeWorkspace: Bool = false, types: Set<SyncDataType> = Set<SyncDataType>(SyncDataType.allCases),
+    links: JSMap<JSONValue> = [:], scopes: JSMap<JSONValue> = [:], retired: JSMap<Double> = [:],
+    loadedEngines: Set<JSKey>, newProfileIDs: JSMap<String> = [:], listings: JSMap<Listing>,
+    scopeRuntime: JSMap<SyncScopeRuntime> = [:], tileFolders: JSMap<[String]> = [:],
+    profileRemovals: [SyncProfileRemoval] = [], bookmarkLinkPrefix: String? = nil,
+    bookmarkLinkCheckpoint: BookmarkLinkCheckpoint? = nil, lastFrozenFileID: Int = 0, pending: Double = 0, waitingForEngines: [String] = []
+  ) {
+    self.device = device
+    self.deviceName = deviceName
+    time = now.rounded(.down)
+    self.clock = clock
+    self.joining = joining
+    self.retiring = retiring
+    self.redesign = redesign
+    self.nativeWorkspace = nativeWorkspace
+    self.types = types
+    self.links = links
+    self.scopes = scopes
+    self.retired = retired
+    self.loadedEngines = loadedEngines
+    self.waitingForEngines = waitingForEngines
+    self.newProfileIDs = newProfileIDs
+    self.listings = listings
+    self.scopeRuntime = scopeRuntime
+    self.tileFolders = tileFolders
+    self.profileRemovals = profileRemovals
+    self.bookmarkLinkPrefix = bookmarkLinkPrefix
+    self.bookmarkLinkCheckpoint = bookmarkLinkCheckpoint
+    self.lastFrozenFileID = lastFrozenFileID
+    self.pending = pending
+  }
+}
+
+public struct SyncApplyIntent: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+  public let scope: String
+  public let prefix: String
+  public let changed: [String]
+  public let visible: JSMap<JSONValue>
+  public let base: JSMap<String>
+  public let stamps: JSMap<HLC>
+  public let now: Double
+  public let horizon: Double
+  public let joined: Bool
+
+  public var description: String { "\(scope).\(prefix) apply with \(changed.count) changed keys" }
+  public var debugDescription: String { description }
+}
+
+public protocol SyncDurableApply: AnyObject {
+  func applyDurably(_ intent: SyncApplyIntent, apply: () async throws -> ApplyOutcome) async throws -> ApplyOutcome
+}
+
+public protocol SyncCycleHost: SyncDurableApply {
+  var store: Store { get }
+  var bookmarks: BookmarkSyncHost { get }
+  var history: HistoryHost { get }
+  var historyCommands: HistoryCommandQueue { get }
+  func passwords(profile: String, engine: String) -> SyncAdapter?
+  func extensions(profile: String, engine: String) -> ExtensionsAdapter?
+  var bookmarkWriterGeneration: UInt64? { get }
+  func checkpointBookmarkLinks(_ links: JSMap<String>, generation: UInt64) async throws -> Bool
+  func applyPairedTheme(profile: String, patch: JSONObject) throws
+  func applyNativePins(_ command: Command) throws -> JSONValue?
+}
+
+public extension SyncCycleHost {
+  func applyPairedTheme(profile: String, patch: JSONObject) throws { try applySyncedProfilePatch(store, profile, patch) }
+  func applyNativePins(_ command: Command) throws -> JSONValue? {
+    do { return try store.dispatch(command, origin: .sync, fromSync: true).result }
+    catch is StoreBusy { return .bool(false) }
+  }
+}
+
+public enum SyncCycleEffect: Sendable, Equatable {
+  case read(scope: String, known: [String])
+  case journal(scope: String, batches: [String])
+  case write(scope: String, id: String, payload: String)
+  case remove(scope: String, ids: [String])
+}
+
+public struct SyncCycleReplay: Sendable {
+  public let clock: HLC
+  public let joining: Bool
+  public let links: JSMap<JSONValue>
+  public let scopes: JSMap<JSONValue>
+  public let retired: JSMap<Double>
+  public let waitingForEngines: [String]
+  public let pending: Double
+  public let effects: [SyncCycleEffect]
+  public let scopeRuntime: JSMap<SyncScopeRuntime>
+  public let tileFolders: JSMap<[String]>
+  public let profileRemovals: [SyncProfileRemoval]
+  public let bookmarkLinkCheckpoint: BookmarkLinkCheckpoint?
+  public let completed: Bool
+}
+
+private actor FrozenCycleTransport: SyncTransport {
+  private let listings: JSMap<Listing>
+  private var files = JSMap<JSMap<String>>()
+  private var removed = JSMap<OrderedSet<String>>()
+  private var nextID: Int
+  private(set) var effects: [SyncCycleEffect] = []
+
+  init(_ listings: JSMap<Listing>, nextID: Int) {
+    self.listings = listings
+    self.nextID = nextID
+  }
+
+  func read(_ scope: String, _ known: [String]) throws -> Listing {
+    guard var listing = listings[scope] else { throw SyncError(description: "Missing frozen listing for \(scope)") }
+    effects.append(.read(scope: scope, known: known))
+    let known = OrderedSet(known)
+    let removed = removed[scope] ?? OrderedSet()
+    listing.files = listing.files.filter { !known.contains($0.id) && !removed.contains($0.id) }
+    listing.present = listing.present.filter { !removed.contains($0) }
+    listing.pending = listing.pending.filter { !removed.contains($0) }
+    listing.damaged = listing.damaged.filter { !removed.contains($0.id) }
+    if let local = files[scope] {
+      listing.present += local.keys
+      listing.files += local.filter { id, _ in !known.contains(id) }.map { ($0.key, $0.value) }
+    }
+    return listing
+  }
+
+  func write(_ scope: String, _ payload: String) -> String {
+    let recorded = listings[scope]
+    var id: String
+    repeat {
+      nextID += 1
+      id = "f\(nextID)"
+    } while recorded?.present.contains(id) == true
+    var local = files[scope] ?? [:]
+    local[id] = payload
+    files[scope] = local
+    effects.append(.write(scope: scope, id: id, payload: payload))
+    return id
+  }
+
+  func remove(_ scope: String, _ ids: [String]) {
+    var removedIDs = removed[scope] ?? OrderedSet()
+    for id in ids {
+      removedIDs.insert(id)
+      files[scope]?.removeValue(forKey: id)
+    }
+    removed[scope] = removedIDs
+    effects.append(.remove(scope: scope, ids: ids))
+  }
+
+  func persist(_ scope: String, _ batches: [LogFile]) {
+    effects.append(.journal(scope: scope, batches: batches.map { BookmarkWire.encode($0.json, enabled: true) }))
+  }
+}
+
+public func replaySyncCycle(_ snapshot: SyncCycleSnapshot, host: SyncCycleHost) async throws -> SyncCycleReplay {
+  try await NativeCycle(snapshot, host: host).run()
+}
+
+private struct ThemePairingRefusal: Error {}
+
+private final class NativeCycle {
+  let snapshot: SyncCycleSnapshot
+  let host: SyncCycleHost
+  let transport: FrozenCycleTransport
+  let clock: Clock
+  let wireDevice: String
+  let folders: TileFolderMemory
+  var links: JSMap<JSONValue>
+  var scopes: JSMap<ScopeState>
+  var retired: JSMap<Double>
+  var profileRemovals: [SyncProfileRemoval]
+  var bookmarkLinkCheckpoint: BookmarkLinkCheckpoint?
+  var appRead = false
+
+  init(_ snapshot: SyncCycleSnapshot, host: SyncCycleHost) {
+    self.snapshot = snapshot
+    self.host = host
+    transport = FrozenCycleTransport(snapshot.listings, nextID: snapshot.lastFrozenFileID)
+    wireDevice = BookmarkString.encode(snapshot.device)
+    clock = Clock(device: wireDevice, last: snapshot.clock, now: { snapshot.now })
+    links = snapshot.links
+    scopes = snapshot.scopes.mapValues(ScopeState.init(json:))
+    retired = snapshot.retired
+    profileRemovals = snapshot.profileRemovals
+    bookmarkLinkCheckpoint = snapshot.bookmarkLinkCheckpoint
+    var folderSeed: Dictionary<String, [String]> = [:]
+    for (profile, ids) in snapshot.tileFolders { folderSeed[profile] = ids }
+    folders = TileFolderMemory(folderSeed)
+    for (scope, runtime) in snapshot.scopeRuntime {
+      scopes[scope]?.waitingAfterPull = runtime.waitingAfterPull
+      scopes[scope]?.downloadingRecently = runtime.downloadingRecently
+    }
+  }
+
+  func run() async throws -> SyncCycleReplay {
+    var waiting = OrderedSet(snapshot.waitingForEngines.filter { !snapshot.loadedEngines.contains(JSKey($0)) })
+    let app = scopes["app"] ?? ScopeState()
+    if scopes["app"] == nil {
+      app.joined = !snapshot.joining
+      app.awaitRemote = snapshot.joining ? true : nil
+      scopes["app"] = app
+    }
+    settleThemes(app)
+    if !snapshot.retiring, snapshot.types.contains(.settings) {
+      let settings = host.store.state.settings.own
+      var keys = OrderedSet(app.unapplied)
+      for name in syncedSettings where !(settings.chosen ?? []).contains(name) {
+        let key = "set:\(name)"
+        guard let value = app.records[key].map({ BookmarkWire.toNative(fromLegacy($0.v)) })?["v"], !skipsNull(value, name) else { continue }
+        if settings.values[name].map(syncCanonical) != syncCanonical(value) { keys.insert(key) }
+      }
+      app.unapplied = keys.elements
+    }
+    if !snapshot.retiring, !snapshot.joining { try linkProfiles(app) }
+    try await runScope("app", state: app, adapters: appAdapters(app))
+    if app.joined {
+      do {
+        try linkProfiles(app)
+      } catch is ThemePairingRefusal {
+        _ = await checkpointBookmarkLinks()
+        return await result(joining: snapshot.joining, pending: snapshot.pending, waiting: waiting.elements, completed: false)
+      }
+    }
+    confirmThemes(app)
+
+    var pending = app.pending
+    for (id, link) in links {
+      let profile = host.store.state.profiles[id]
+      let retire = snapshot.retiring || link["retire"]?.truthy == true || profile == nil
+      if !retire, link["enabled"]?.truthy != true { continue }
+      let engine = profile.map(syncEngineProfile) ?? ""
+      if !retire, !snapshot.loadedEngines.contains(JSKey(engine)) {
+        waiting.insert(engine)
+        continue
+      }
+
+      let scope = "p:\(syncIdOf(link))"
+      let state = scopes[scope] ?? freshScope(scope)
+      scopes[scope] = state
+      if await !checkpointBookmarkLinks() {
+        _ = await checkpointBookmarkLinks()
+        return await result(joining: snapshot.joining, pending: snapshot.pending, waiting: waiting.elements, completed: false)
+      }
+      let (adapters, extensions) = try profileAdapters(id, engine: engine, profile: profile, retiring: retire)
+      try await runScope(scope, state: state, adapters: adapters)
+      pending += state.pending
+      if let extensions { try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now) }
+      if retire {
+        var next = link.object ?? [:]
+        next.removeValue(forKey: "retire")
+        links[id] = .object(next)
+        if profile == nil {
+          retired[scope] = state.seq
+          scopes.removeValue(forKey: scope)
+          links.removeValue(forKey: id)
+        }
+      }
+    }
+    _ = await checkpointBookmarkLinks()
+    return await result(joining: snapshot.joining && !app.joined, pending: pending, waiting: waiting.elements, completed: true)
+  }
+
+  private func result(joining: Bool, pending: Double, waiting: [String], completed: Bool) async -> SyncCycleReplay {
+    SyncCycleReplay(
+      clock: clock.last, joining: joining, links: links, scopes: scopes.mapValues(\.json),
+      retired: retired, waitingForEngines: waiting, pending: pending, effects: await transport.effects,
+      scopeRuntime: scopes.mapValues { .init(waitingAfterPull: $0.waitingAfterPull, downloadingRecently: $0.downloadingRecently) },
+      tileFolders: JSMap(folders.snapshot.map { ($0.key, $0.value) }), profileRemovals: profileRemovals,
+      bookmarkLinkCheckpoint: bookmarkLinkCheckpoint, completed: completed)
+  }
+
+  private func checkpointBookmarkLinks() async -> Bool {
+    guard let prefix = snapshot.bookmarkLinkPrefix, let generation = host.bookmarkWriterGeneration else { return true }
+    let wanted = links.filter { _, link in link["enabled"]?.truthy == true && link["retire"]?.truthy != true }
+      .mapValues { prefix + syncIdOf($0) }
+    if let checkpoint = bookmarkLinkCheckpoint, checkpoint.generation == generation,
+      wanted.mapValues(JSONValue.string) == checkpoint.links.mapValues(JSONValue.string)
+    {
+      return true
+    }
+    guard (try? await host.checkpointBookmarkLinks(wanted, generation: generation)) == true else { return false }
+    bookmarkLinkCheckpoint = BookmarkLinkCheckpoint(generation: generation, links: wanted)
+    return true
+  }
+
+  private func runScope(_ scope: String, state: ScopeState, adapters: [SyncAdapter]) async throws {
+    var options = ScopeOptions()
+    options.persist = { [transport] in await transport.persist(scope, $0) }
+    let nativeProfile = scope != "app" && snapshot.nativeWorkspace
+    options.writtenKeysOnly = snapshot.redesign || nativeProfile
+    options.legacyNativeWorkspaceOutcomes = nativeProfile && !snapshot.redesign
+    if scope == "app" { options.didPull = { self.appRead = true } }
+    options.bookmarkWire = true
+    options.durableApply = host
+    if scope != "app" { options.expired = historyExpired }
+    _ = try await syncScope(
+      scope: scope, state: state, transport: transport, adapters: adapters, clock: clock,
+      device: wireDevice, now: { snapshot.now }, options: options)
+  }
+
+  private func appAdapters(_ app: ScopeState) -> [SyncAdapter] {
+    let name = snapshot.deviceName
+    let device = DeviceAdapter(deviceId: snapshot.device, name: { name }, retired: snapshot.retiring)
+    if snapshot.retiring { return [device] }
+    let enabled: SyncLinks = { self.links.filter { _, link in link["enabled"]?.truthy == true } }
+    var adapters: [SyncAdapter] = []
+    if snapshot.types.contains(.settings) { adapters.append(LegacyNamesAdapter(NativeStringAdapter(SettingsAdapter(store: host.store)))) }
+    adapters += [
+      NativeStringAdapter(SharedDataAdapter(store: host.store, links: { self.links })),
+      ProfilesAdapter(store: host.store, links: enabled, profileRemovals: { self.dueProfileRemovals(app) }),
+      NativeStringAdapter(ProfileThemesAdapter(store: host.store, links: enabled, records: {
+        JSMap(BookmarkWire.nativeEntries(app.records.filter { key, _ in key.jsStartsWith("pth:") }.map { ($0.key, $0.value) }, value: { $0.json }))
+      }, adopted: { self.adoptTheme($0) })),
+      device,
+    ]
+    return adapters
+  }
+
+  private func profileAdapters(
+    _ id: String, engine: String, profile: Profile?, retiring: Bool
+  ) throws -> ([SyncAdapter], ExtensionsAdapter?) {
+    let types = snapshot.types
+    let ownsData = profile?.dataId?.isEmpty ?? true
+    let name = snapshot.deviceName
+    let tabs = LegacyNamesAdapter(DeviceTabsAdapter(
+      store: host.store, profileId: id, deviceId: snapshot.device, name: { name }, retired: retiring || !types.contains(.tabs)))
+    if retiring { return ([tabs], nil) }
+    let applyPins: ((Command) throws -> JSONValue?)? = snapshot.nativeWorkspace ? host.applyNativePins : nil
+    var adapters = types.contains(.pinned) ? pinnedAreaAdapters(store: host.store, profileId: id, folders: folders, nativeApply: applyPins, wireStrings: true) : []
+    if ownsData, types.contains(.bookmarks) {
+      adapters.append(LegacyNamesAdapter(try HostedBookmarksAdapter(host: host.bookmarks, profile: id, device: wireDevice)))
+    }
+    if ownsData, types.contains(.history) {
+      let now = snapshot.now
+      adapters.append(LegacyNamesAdapter(HistoryAdapter(store: host.store, host: host.history, profileId: id, now: { now }, commands: host.historyCommands)))
+    }
+    adapters.append(tabs)
+    if ownsData, types.contains(.passwords), let passwords = host.passwords(profile: id, engine: engine) { adapters.append(NativeStringAdapter(passwords)) }
+    if types.contains(.settings) { adapters.append(NativeStringAdapter(DeveloperModeAdapter(store: host.store, profileId: id))) }
+    let extensions = ownsData && types.contains(.extensions) ? host.extensions(profile: id, engine: engine) : nil
+    if let extensions { adapters.append(NativeStringAdapter(extensions)) }
+    return (adapters, extensions)
+  }
+
+  private func freshScope(_ name: String, awaitRemote: Bool = false) -> ScopeState {
+    let state = ScopeState()
+    state.seq = retired.removeValue(forKey: name) ?? 0
+    state.awaitRemote = awaitRemote ? true : nil
+    return state
+  }
+
+  private func linkProfiles(_ app: ScopeState) throws {
+    let local = host.store.state
+    let remote = visible(app, "prof:")
+    var taken = OrderedSet(links.values.map(syncIdOf))
+    var refused = false
+    for id in local.profileOrder {
+      guard let profile = local.profiles[id], !Ids.isIncognitoProfile(id), links[id] == nil else { continue }
+      let match = snapshot.joining ? remote.first { key, value in
+        !taken.contains(BookmarkString.display(key.jsSlice(5))) &&
+          (id == Settings.defaultProfileID ? value["d"]?.truthy == true : value["n"]?.string?.jsEquals(BookmarkString.encode(profile.name)) == true)
+      }.map { BookmarkString.display($0.key.jsSlice(5)) } : nil
+      guard let syncID = match ?? snapshot.newProfileIDs[id], !taken.contains(syncID) else {
+        throw SyncError(description: "Missing unique frozen sync identity for \(id)")
+      }
+      links[id] = ["syncId": .string(syncID), "enabled": true]
+      taken.insert(syncID)
+      if match != nil {
+        let scope = "p:\(syncID)"
+        scopes[scope] = freshScope(scope, awaitRemote: true)
+        do { try pairTheme(app, id: id, syncID: syncID) } catch { refused = true }
+      }
+    }
+    for (id, link) in links where local.profiles[id] == nil && link["retire"]?.truthy != true {
+      var next = link.object ?? [:]
+      next["retire"] = true
+      links[id] = .object(next)
+    }
+    if refused { throw ThemePairingRefusal() }
+  }
+
+  private func dueProfileRemovals(_ app: ScopeState) -> [String] {
+    guard !snapshot.joining, !profileRemovals.isEmpty else { return [] }
+    func removedHere(_ removal: SyncProfileRemoval) -> Bool {
+      removal.ids.allSatisfy { id in
+        let record = app.records[BookmarkString.encode("prof:\(id)")]
+        return record?.v.isNull == true && record?.o.device.jsEquals(wireDevice) == true
+      }
+    }
+    let sentAll = app.outbox.isEmpty && (app.journal?.isEmpty ?? true)
+    profileRemovals = profileRemovals.filter { removal in
+      if removedHere(removal) { return !sentAll }
+      return stillMatches(removal, app)
+    }
+    let young: (Double) -> Bool = { self.snapshot.now - $0 <= ScopeOptions().damagedGiveUp }
+    guard appRead, !(app.pendingSince?.values.contains(where: young) ?? false),
+      !app.damaged.contains(where: { id, at in app.files[id] == nil && young(at) }) else { return [] }
+    return profileRemovals.filter { !removedHere($0) }.flatMap { $0.ids.map { "prof:\($0)" } }
+  }
+
+  private func stillMatches(_ removal: SyncProfileRemoval, _ app: ScopeState) -> Bool {
+    var descendants = OrderedSet([removal.root])
+    var children = JSMap<[String]>()
+    for (key, record) in app.records where key.jsStartsWith("share:") {
+      let id = BookmarkString.display(key.jsSlice(6))
+      if let parent = record.v["o"]?.string.map(BookmarkString.display), !parent.jsEquals(id), app.records[BookmarkString.encode("prof:\(id)")]?.v.isNull == false {
+        children[parent] = (children[parent] ?? []) + [id]
+      }
+    }
+    var index = 0
+    while index < descendants.count {
+      for child in children[descendants.elements[index]] ?? [] { descendants.insert(child) }
+      index += 1
+    }
+    guard descendants.count == removal.ids.count,
+      Set<JSKey>(descendants.elements.map(JSKey.init)) == Set<JSKey>(removal.ids.map(JSKey.init)) else { return false }
+    let linked = Set<JSKey>(links.values.map { JSKey(syncIdOf($0)) })
+    return removal.ids.allSatisfy { id in
+      guard let record = app.records[BookmarkString.encode("prof:\(id)")], !record.v.isNull, record.v["d"]?.truthy != true, !linked.contains(JSKey(id)) else { return false }
+      return removal.stamps[id]?.jsEquals(record.h) == true
+    }
+  }
+
+  private func adoptTheme(_ id: String) {
+    guard var link = links[id]?.object, link.removeValue(forKey: "themeAdopting") != nil else { return }
+    links[id] = .object(link)
+  }
+
+  private func pairTheme(_ app: ScopeState, id: String, syncID: String) throws {
+    let key = BookmarkString.encode("pth:\(syncID)")
+    let angle = BookmarkString.encode(ProfileThemesAdapter.angleKey(syncID))
+    let profileKey = BookmarkString.encode("prof:\(syncID)")
+    let themeRecord = app.records[key]?.v
+    let hasTheme = themeRecord?.truthy == true
+    let theme: JSONValue?? = hasTheme ? themeFromRecord(themeRecord, app.records[angle]?.v) : app.records[profileKey].flatMap { legacyThemeOf($0.v) }.map(Optional.some)
+    var link = links[id]?.object ?? [:]
+    link["themeAdopting"] = true
+    links[id] = .object(link)
+    if let theme {
+      do {
+        try host.applyPairedTheme(profile: id, patch: ["theme": theme ?? .null])
+      } catch {
+        var unapplied = OrderedSet(app.unapplied)
+        for affected in hasTheme ? [key, angle] : [profileKey] {
+          guard let record = app.records[affected] else { continue }
+          unapplied.insert(affected)
+          guard app.base[affected]?.jsEquals(BookmarkWire.canonicalBookmark(record.v)) == true else { continue }
+          if affected == profileKey, let profile = host.store.state.profiles[id] {
+            var local: JSONObject = ["n": .string(profile.name), "c": .string(profile.color)]
+            local["i"] = profile.json["icon"]
+            if id == Settings.defaultProfileID { local["d"] = true }
+            app.base[affected] = BookmarkWire.canonicalBookmark(BookmarkWire.fromNative(.object(local)))
+          } else {
+            app.base.removeValue(forKey: affected)
+          }
+        }
+        app.unapplied = unapplied.elements
+        throw error
+      }
+    }
+    if themeFromRecord(themeRecord, nil) != nil { adoptTheme(id) }
+  }
+
+  private func settleThemes(_ app: ScopeState) {
+    for (id, link) in links where link["themeAdopting"]?.truthy == true {
+      let key = BookmarkString.encode("pth:\(syncIdOf(link))")
+      if let value = app.records[key]?.v, themeFromRecord(value, nil) != nil, app.base[key]?.jsEquals(BookmarkWire.canonicalBookmark(value)) == true { adoptTheme(id) }
+    }
+  }
+
+  private func confirmThemes(_ app: ScopeState) {
+    settleThemes(app)
+    guard app.pending == 0, app.damaged.isEmpty, !app.files.values.contains(where: { $0.k == .bad }) else { return }
+    for (id, link) in links where link["themeAdopting"]?.truthy == true {
+      let syncID = syncIdOf(link)
+      let key = BookmarkString.encode("pth:\(syncID)")
+      let keys = OrderedSet([BookmarkString.encode("prof:\(syncID)"), key, BookmarkString.encode(ProfileThemesAdapter.angleKey(syncID))].map(JSKey.init))
+      if app.unapplied.contains(where: { keys.contains(JSKey($0)) }) { continue }
+      if nullish(app.records[key]?.v) { adoptTheme(id) }
+    }
+  }
+}

@@ -71,10 +71,15 @@ func uuidFrom(_ words: [UInt32]) -> String {
   return "\(part(0, 8))-\(part(8, 12))-4\(part(13, 16))-\(variant)\(part(17, 20))-\(part(20, 32))"
 }
 
-public func bookmarkUuidFor(_ id: String) -> String {
+public func bookmarkUuidFor(_ id: String) -> String { bookmarkUuidFor(id, wireEncoded: false) }
+
+func bookmarkUuidFor(_ id: String, wireEncoded: Bool) -> String {
   if isBookmarkUuid(id) { return id }
   var h1: UInt32 = 1779033703, h2: UInt32 = 3144134277, h3: UInt32 = 1013904242, h4: UInt32 = 2773480762
-  for k in (legacyBookmarkSeed + id).utf16.map(UInt32.init) {
+  let seed = legacyBookmarkSeed + id
+  let units = wireEncoded ? BookmarkString.units(seed) : Array(seed.utf16)
+  for unit in units {
+    let k = UInt32(unit)
     h1 = h2 ^ ((h1 ^ k) &* 597399067)
     h2 = h3 ^ ((h2 ^ k) &* 2869860233)
     h3 = h4 ^ ((h3 ^ k) &* 951274213)
@@ -125,14 +130,28 @@ public final class BookmarksAdapter: SyncAdapter {
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
     guard host.bookmarksReady(profileId) else { return nil }
     let b = host.bookmarks
-    let nodes = b["nodes"]?.object ?? [:]
     guard let roots = b["roots"]?[profileId], roots.truthy else { return Extraction(values: []) }
     let bar = roots["bar"].map(jsText) ?? "undefined"
     let other = roots["other"].map(jsText) ?? "undefined"
+    let values = try Self.values(b, bar, other, context)
+    return Extraction(values: values.map { ($0.key, $0.value) })
+  }
+
+  public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
+    guard host.bookmarksReady(profileId) else { return false }
+    let (b, bar, other) = ensureBookmarkRoots(host.bookmarks, profileId, host.engineProfile(profileId))
+    host.setBookmarks(Self.document(b, bar, other, visible))
+    return nil
+  }
+
+  static func values(
+    _ document: JSONValue, _ bar: String, _ other: String, _ context: ExtractContext, wireEncoded: Bool = false
+  ) throws -> OrderedDict<String, JSONValue> {
+    let nodes = document["nodes"]?.object ?? [:]
     func keyOf(_ id: String) -> String {
       if id == bar { return "bar" }
       if id == other { return "other" }
-      if let key = nodes[id]?["syncKey"], key.truthy, bookmarkUuidFor(jsText(key)) == id { return jsText(key) }
+      if let key = nodes[id]?["syncKey"], key.truthy, bookmarkUuidFor(jsText(key), wireEncoded: wireEncoded) == id { return jsText(key) }
       return id
     }
     var values = OrderedDict<String, JSONValue>()
@@ -160,18 +179,19 @@ public final class BookmarksAdapter: SyncAdapter {
     }
     try walk(bar)
     try walk(other)
-    return Extraction(values: values.map { ($0.key, $0.value) })
+    return values
   }
 
-  public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
-    guard host.bookmarksReady(profileId) else { return false }
-    let (b, bar, other) = ensureBookmarkRoots(host.bookmarks, profileId, host.engineProfile(profileId))
+  static func document(
+    _ b: JSONValue, _ bar: String, _ other: String, _ visible: [(key: String, value: JSONValue)], wireEncoded: Bool = false
+  ) -> JSONValue {
     var values = OrderedDict<String, JSONValue>()
     var keys = OrderedDict<String, String>()
     for (k, v) in visible {
       let key = k.jsSlice(3)
-      values[bookmarkUuidFor(key)] = v
-      keys[bookmarkUuidFor(key)] = key
+      let id = bookmarkUuidFor(key, wireEncoded: wireEncoded)
+      values[id] = v
+      keys[id] = key
     }
     func rootOf(_ key: JSONValue?) -> String? {
       if jsStrict(key, "bar") { return bar }
@@ -184,7 +204,7 @@ public final class BookmarksAdapter: SyncAdapter {
       if let root = rootOf(p) {
         parentOf[id] = root
       } else {
-        let parent = bookmarkUuidFor(jsText(p))
+        let parent = bookmarkUuidFor(jsText(p), wireEncoded: wireEncoded)
         parentOf[id] = jsStrict(values[parent]?["k"], "f") ? parent : other
       }
     }
@@ -214,8 +234,9 @@ public final class BookmarksAdapter: SyncAdapter {
       }
       let ka = keys[a]!
       let kz = keys[z]!
-      if jsKeyPrecedes(ka, kz) { return -1 }
-      if jsKeyPrecedes(kz, ka) { return 1 }
+      let precedes = wireEncoded ? BookmarkString.precedes : jsKeyPrecedes
+      if precedes(ka, kz) { return -1 }
+      if precedes(kz, ka) { return 1 }
       return 0
     }
     let oldNodes = b["nodes"]?.object ?? [:]
@@ -255,8 +276,7 @@ public final class BookmarksAdapter: SyncAdapter {
     }
     var next = jsSpread(b)
     next["nodes"] = .object(nodes)
-    host.setBookmarks(.object(next))
-    return nil
+    return .object(next)
   }
 }
 
@@ -285,7 +305,7 @@ func sameValueZero(_ a: JSONValue, _ b: JSONValue) -> Bool {
   return jsStrict(a, b)
 }
 
-private func historyEngine(_ profile: Profile) -> String {
+func syncEngineProfile(_ profile: Profile) -> String {
   let data = profile.dataId ?? profile.id
   return data.jsEquals(Settings.defaultProfileID) ? "" : data
 }
@@ -299,13 +319,62 @@ private final class HistoryApplyLifetime: Sendable {
   init(_ profile: Profile) {
     profileId = profile.id
     createdAt = profile.createdAt
-    engine = historyEngine(profile)
+    engine = syncEngineProfile(profile)
   }
 
   func matches(_ state: BrowserState) -> Bool {
     guard let profile = state.profiles[profileId] else { return false }
-    return profile.id.jsEquals(profileId) && profile.createdAt == createdAt && historyEngine(profile).jsEquals(engine)
+    return profile.id.jsEquals(profileId) && profile.createdAt == createdAt && syncEngineProfile(profile).jsEquals(engine)
       && !state.orphanedProfileData.contains { $0.jsEquals(engine) }
+  }
+}
+
+public enum HistoryCommand: Sendable {
+  case add(visits: [JSONValue], sameVisitMs: Double)
+  case delete(urls: [String])
+}
+
+public actor HistoryCommandQueue {
+  public typealias Submit = @Sendable (String, HistoryCommand) -> Task<Void, any Error>
+  private let submit: Submit
+  private var adding: [JSKey: Task<Void, any Error>] = [:]
+
+  public init(submit: @escaping Submit) {
+    self.submit = submit
+  }
+
+  func write(_ engine: String, add: [JSONValue], remove: [String]) async throws {
+    let deletion = remove.isEmpty ? nil : submit(engine, .delete(urls: remove))
+    let addition = add.isEmpty ? nil : enqueueAdd(engine, add)
+    let receipts = [deletion, addition].compactMap { $0 }
+    let (completions, result) = AsyncThrowingStream<Void, any Error>.makeStream()
+    for receipt in receipts {
+      Task {
+        do {
+          try await receipt.value
+          result.yield(())
+        } catch {
+          result.finish(throwing: error)
+        }
+      }
+    }
+    defer { result.finish() }
+    var iterator = completions.makeAsyncIterator()
+    for _ in receipts {
+      guard try await iterator.next() != nil else { throw CancellationError() }
+    }
+    try Task.checkCancellation()
+  }
+
+  private func enqueueAdd(_ engine: String, _ visits: [JSONValue]) -> Task<Void, any Error> {
+    let key = JSKey(engine)
+    let previous = adding[key]
+    let addition = Task {
+      if let previous { _ = await previous.result }
+      try await submit(engine, .add(visits: visits, sameVisitMs: sameVisitMs)).value
+    }
+    adding[key] = addition
+    return addition
   }
 }
 
@@ -315,17 +384,23 @@ public final class HistoryAdapter: SyncAdapter {
   let host: HistoryHost
   let profileId: String
   let now: () -> Double
+  private let commands: HistoryCommandQueue?
 
-  public init(store: Store, host: HistoryHost, profileId: String, now: @escaping () -> Double) {
+  public convenience init(store: Store, host: HistoryHost, profileId: String, now: @escaping () -> Double) {
+    self.init(store: store, host: host, profileId: profileId, now: now, commands: nil)
+  }
+
+  init(store: Store, host: HistoryHost, profileId: String, now: @escaping () -> Double, commands: HistoryCommandQueue?) {
     self.store = store
     self.host = host
     self.profileId = profileId
     self.now = now
+    self.commands = commands
   }
 
   private func ready(_ state: BrowserState) -> Bool {
     guard let profile = state.profiles[profileId], profile.id.jsEquals(profileId) else { return false }
-    return host.historyReady(profileId) && !state.orphanedProfileData.contains { $0.jsEquals(historyEngine(profile)) }
+    return host.historyReady(profileId) && !state.orphanedProfileData.contains { $0.jsEquals(syncEngineProfile(profile)) }
   }
 
   public func editedAt(_ value: JSONValue) -> Double? { lastVisitOf(value) }
@@ -339,7 +414,7 @@ public final class HistoryAdapter: SyncAdapter {
     for e in host.history(profileId) ?? [] {
       let url = jsText(e["url"])
       guard keptInHistory(url) else { continue }
-      let key = "h:\(url)"
+      let key = context.nativeString("h:\(url)")
       if jsNumber(jsPrimitive(e["lastVisit"])) < since {
         older.insert(JSKey(key))
         continue
@@ -352,7 +427,7 @@ public final class HistoryAdapter: SyncAdapter {
       let vt = local["vt"]!.array!
       let known = context.base(key)
       let edited = known.map { k in !k.truthy || vt.contains { t in !(k["vt"]?.array ?? []).contains { closeVisit($0, t) } } } ?? true
-      values[key] = edited ? .object(local) : known!
+      values[key] = edited ? (context.bookmarkWire ? BookmarkWire.fromNative(.object(local)) : .object(local)) : known!
     }
     let base = context.base
     let ignore: (String) -> Bool = { key in
@@ -384,10 +459,10 @@ public final class HistoryAdapter: SyncAdapter {
     var remove: [String] = []
     var updates = OrderedDict<String, JSONValue>()
     for key in changed {
-      let url = key.jsSlice(2)
+      let url = records.nativeString(key.jsSlice(2))
       guard keptInHistory(url) else { continue }
       let old = byUrl[url]
-      if let v = shown[key], v.truthy {
+      if let v = shown[key].map(records.nativeValue), v.truthy {
         let have = old?["visitTimes"]?.array ?? []
         let fresh = (v["vt"]?.array ?? []).filter { t in jsNumber(jsPrimitive(t)) >= since && !have.contains { closeVisit($0, t) } }
         if !fresh.isEmpty {
@@ -408,10 +483,16 @@ public final class HistoryAdapter: SyncAdapter {
         updates[url] = .null
       }
     }
+    try Task.checkCancellation()
     if updates.isEmpty { return nil }
     let engine = started.lifetime.engine
-    _ = try await host.addHistoryVisits(engine, add, sameVisitMs)
-    _ = try await host.deleteHistoryUrls(engine, remove)
+    if let commands {
+      try await commands.write(engine, add: add, remove: remove)
+    } else {
+      _ = try await host.addHistoryVisits(engine, add, sameVisitMs)
+      _ = try await host.deleteHistoryUrls(engine, remove)
+    }
+    try Task.checkCancellation()
     try store.sequence {
       let cursor = store.deliveryCursor()
       guard started.deliveryCaughtUp, !started.lifetime.retired.load(ordering: .acquiring), ready(store.state), started.lifetime.matches(store.state), cursor.delivered == cursor.committed else {

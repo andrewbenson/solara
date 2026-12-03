@@ -59,7 +59,11 @@ enum NativeBrowserServiceCommands {
       FrameUpdates.flush()
     }
     if command == "openFile" {
-      if plan.route.kind == .littleSolara || plan.route.kind == .peekPromote {
+      if plan.route.kind == .peekPromote, let windowId = plan.route.windowId, let peek = store.state.peeks[windowId] {
+        _ = NativePeek.action(windowId, tabId: peek.tabId, action: "expand")
+        return true
+      }
+      if plan.route.kind == .littleSolara {
         materialize {
           guard let target = try BrowserServiceCommand.promote(plan, store: store) else { return }
           if plan.route.kind == .littleSolara, let tabId = plan.tabId, store.state.tabs[tabId]?.windowId == target {

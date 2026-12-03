@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 public struct PeekPoint: Decodable, Equatable, Sendable {
@@ -37,7 +38,9 @@ extension PeekState {
     let icon = tokens["icon"] ?? text
     let hover = tokens["toolbarHover"] ?? (dark ? "#FFFFFF1A" : "#0000000F")
     let pressed = tokens["toolbarPressed"] ?? (dark ? "#FFFFFF2E" : "#0000001A")
-    return PeekState(tabId: peek.tabId, dark: dark, host: URL(string: tab.url)?.host ?? "", title: tab.customTitle ?? tab.title,
+    let host = tab.url.hasPrefix("file:") ? "File" : breadcrumb(tab.url).host
+    let title = tab.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? tab.title
+    return PeekState(tabId: peek.tabId, dark: dark, host: host, title: title,
       favicon: tab.favicon, insecure: insecure ?? tab.url.lowercased().hasPrefix("http:"),
       loading: state.live[tab.id]?.isLoading == true ? max(progress ?? 0, 0.08) : nil,
       splitFull: (Splits.splitOf(state, peek.sourceId)?.tabIds.count ?? 0) >= Splits.maxPanes, fullscreen: fullscreen,
@@ -62,6 +65,7 @@ public final class PeekOverlayView: FrameLayoutView {
   public let pageSlot = FrameLayoutView()
   public let backdropSlot = FrameLayoutView()
   public private(set) var state: PeekState?
+  public var hasResolvedFavicon: Bool { bar.hasResolvedFavicon }
   public var canDismiss: Bool { state != nil && leaving == nil }
 
   private let dim = PeekDimView()
@@ -84,7 +88,10 @@ public final class PeekOverlayView: FrameLayoutView {
   public override init(frame: NSRect) {
     super.init(frame: frame)
     wantsLayer = true
-    dim.onPress = { [weak self] in self?.onEvent(.dismiss) }
+    dim.onPress = { [weak self] in
+      guard let self, self.canDismiss else { return }
+      self.onEvent(.dismiss)
+    }
     addSubview(dim)
     card.wantsLayer = true
     card.layer?.masksToBounds = false
@@ -116,22 +123,25 @@ public final class PeekOverlayView: FrameLayoutView {
       default: self.onEvent(.dismiss)
       }
     }
-    let pinch = NSMagnificationGestureRecognizer(target: self, action: #selector(pinched(_:)))
-    card.addGestureRecognizer(pinch)
   }
 
   required init?(coder: NSCoder) { fatalError() }
 
   public override func hitTest(_ point: NSPoint) -> NSView? {
-    guard state != nil, !(leaving != nil) else { return nil }
+    guard state != nil, !isHiddenOrHasHiddenAncestor else { return nil }
+    if leaving != nil, bounds.contains(convert(point, from: superview)) {
+      return dim.isHidden ? self : dim
+    }
     return super.hitTest(point)
   }
 
   public func apply(_ next: PeekState) {
     let fresh = shownTab != next.tabId
+    let enteringFullscreen = next.fullscreen && state?.fullscreen != true
     lifetime.replace(next.tabId)
     if fresh {
       finishExpand(false)
+      bar.favicon = nil
       card.layer?.removeAllAnimations()
       dim.layer?.removeAllAnimations()
     }
@@ -164,9 +174,17 @@ public final class PeekOverlayView: FrameLayoutView {
       expand = 0
       show()
     } else {
+      if enteringFullscreen, leaving == nil {
+        card.layer?.removeAllAnimations()
+        dim.layer?.removeAllAnimations()
+        progress = 1
+        expand = 0
+      }
       pose()
     }
   }
+
+  public func setFavicon(_ image: NSImage?) { bar.favicon = image }
 
   public func layoutNativeContentIfNeeded() {
     layoutFrameIfNeeded()
@@ -241,11 +259,14 @@ public final class PeekOverlayView: FrameLayoutView {
       done?()
       return
     }
+    let visible = presentationPose(layer: layer, dim: dimLayer)
+    let destination = poseAt(toProgress, toExpand)
     let steps = max(2, Int(duration * 60))
     var transforms: [NSValue] = [], opacities: [Float] = [], dims: [Float] = []
     for i in 0...steps {
       let k = CGFloat(curve(Double(i) / Double(steps)))
-      let p = poseAt(fromProgress + (toProgress - fromProgress) * k, fromExpand + (toExpand - fromExpand) * k)
+      let p = visible?.interpolated(to: destination, fraction: k)
+        ?? poseAt(fromProgress + (toProgress - fromProgress) * k, fromExpand + (toExpand - fromExpand) * k)
       transforms.append(NSValue(caTransform3D: transform(p)))
       opacities.append(Float(p.cardOpacity))
       dims.append(Float(p.dim))
@@ -271,6 +292,19 @@ public final class PeekOverlayView: FrameLayoutView {
     CATransaction.commit()
   }
 
+  private func presentationPose(layer: CALayer, dim: CALayer) -> PeekPose? {
+    guard let animation = layer.animation(forKey: "peek") as? CAKeyframeAnimation,
+      let firstTransform = (animation.values?.first as? NSValue)?.caTransform3DValue else { return nil }
+    let shown = layer.presentation()
+    let transform = shown?.transform ?? firstTransform
+    let firstOpacity = (layer.animation(forKey: "peekOpacity") as? CAKeyframeAnimation)?.values?.first as? Float
+    let firstDim = (dim.animation(forKey: "peekDim") as? CAKeyframeAnimation)?.values?.first as? Float
+    return PeekPose(
+      scaleX: transform.m11, scaleY: transform.m22, translateX: transform.m41, translateY: transform.m42,
+      cardOpacity: CGFloat(shown?.opacity ?? firstOpacity ?? layer.opacity),
+      dim: CGFloat(dim.presentation()?.opacity ?? firstDim ?? dim.opacity))
+  }
+
   private func show() {
     if fade {
       animate(progress: 1, expand: 0, duration: PeekTiming.fade, curve: { 1 - (1 - $0) * (1 - $0) })
@@ -280,7 +314,7 @@ public final class PeekOverlayView: FrameLayoutView {
   }
 
   public override func cancelOperation(_ sender: Any?) {
-    guard state != nil, leaving == nil else { return }
+    guard state != nil, leaving != .close else { return }
     onEvent(.dismiss)
   }
 
@@ -314,11 +348,24 @@ public final class PeekOverlayView: FrameLayoutView {
     reply?(accepted)
   }
 
+  public func cancelExit() {
+    guard leaving != nil else { return }
+    lifetime.invalidate()
+    leaving = nil
+    finishExpand(false)
+    card.layer?.removeAllAnimations()
+    dim.layer?.removeAllAnimations()
+    progress = 1
+    expand = 0
+    pose()
+  }
+
   public func clear() {
     lifetime.replace(nil)
     finishExpand(false)
     state = nil
     shownTab = nil
+    bar.favicon = nil
     leaving = nil
     card.layer?.removeAllAnimations()
     dim.layer?.removeAllAnimations()
@@ -326,27 +373,27 @@ public final class PeekOverlayView: FrameLayoutView {
     dim.layer?.opacity = 0
   }
 
-  @objc private func pinched(_ g: NSMagnificationGestureRecognizer) {
-    guard leaving == nil, let state, !state.fullscreen else { return }
-    switch g.state {
-    case .began, .changed:
-      if fade { return }
+  public func containsPinchTarget(_ hit: NSView) -> Bool {
+    canDismiss && state?.fullscreen == false && !isHiddenOrHasHiddenAncestor && hit.isDescendant(of: card)
+  }
+
+  public func magnify(_ phase: NSEvent.Phase, magnification: CGFloat) {
+    guard canDismiss, state?.fullscreen == false else { return }
+    if phase.contains(.ended) || phase.contains(.cancelled) {
+      let outcome = phase.contains(.ended) ? PeekPinch.outcome(magnification) : .stay
+      if outcome == .close { return onEvent(.dismiss) }
+      if outcome == .open { return onEvent(.openAsTab) }
+      if !fade { animate(progress: 1, expand: 0, duration: PeekSpring.settle, curve: PeekSpring.value) }
+    } else if !fade {
       card.layer?.removeAllAnimations()
       dim.layer?.removeAllAnimations()
-      let follow = PeekPinch.follow(g.magnification)
+      let follow = PeekPinch.follow(magnification)
       progress = follow.progress
       expand = follow.expand
       pose()
-    case .ended, .cancelled:
-      let outcome = g.state == .ended ? PeekPinch.outcome(g.magnification) : .stay
-      if outcome == .close { return onEvent(.dismiss) }
-      if outcome == .open { return onEvent(.openAsTab) }
-      if fade { return }
-      animate(progress: 1, expand: 0, duration: PeekSpring.settle, curve: PeekSpring.value)
-    default:
-      break
     }
   }
+
 }
 
 enum PeekSpring {
@@ -380,6 +427,11 @@ final class PeekDimView: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
+  override func accessibilityPerformPress() -> Bool {
+    onPress()
+    return true
+  }
+
   override func mouseDown(with event: NSEvent) { pressed = true }
 
   override func mouseUp(with event: NSEvent) {
@@ -394,6 +446,8 @@ final class PeekBarView: NSView {
   private let host = NSTextField(labelWithString: "")
   private let title = NSTextField(labelWithString: "")
   private let progress = CALayer()
+  var favicon: NSImage? { didSet { updateIcon() } }
+  var hasResolvedFavicon: Bool { favicon != nil && icon.image === favicon }
   private var buttons: [ToolbarButtonView] = []
   private var state: PeekState?
 
@@ -427,14 +481,7 @@ final class PeekBarView: NSView {
     title.stringValue = next.title.isEmpty || next.title == next.host ? "" : "  \(next.title)"
     title.textColor = toolbarColor(palette.secondary)
     host.setAccessibilityLabel(next.host.isEmpty ? "Peek" : "Peek: \(next.host)")
-    let symbol = next.insecure ? "lock.open.trianglebadge.exclamationmark.fill" : next.favicon == nil ? "globe" : nil
-    if let symbol {
-      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
-      icon.contentTintColor = toolbarColor(palette.secondary)
-    } else if let uri = next.favicon, let url = URL(string: uri), let data = try? Data(contentsOf: url) {
-      icon.image = NSImage(data: data)
-      icon.contentTintColor = nil
-    }
+    updateIcon()
     progress.backgroundColor = CSSColor(next.accent)?.cg
     progress.isHidden = next.loading == nil
     let specs: [(String, String, Double, String, Bool)] = [
@@ -457,6 +504,18 @@ final class PeekBarView: NSView {
       }
     }
     needsLayout = true
+  }
+
+  private func updateIcon() {
+    guard let state else { return }
+    if !state.insecure, let favicon {
+      icon.image = favicon
+      icon.contentTintColor = nil
+    } else {
+      let symbol = state.insecure ? "lock.open.trianglebadge.exclamationmark.fill" : "globe"
+      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+      icon.contentTintColor = toolbarColor(state.palette.secondary)
+    }
   }
 
   static func button(_ spec: (String, String, Double, String, Bool)) -> ToolbarButtonState {

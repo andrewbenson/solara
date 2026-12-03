@@ -11,7 +11,7 @@ export function useWindowShell(): boolean {
   return active;
 }
 
-const backdropLook = (theme: Theme) => ({ vibrancy: true, colors: theme.windowTint, angle: 180, grainScale: 1, ...theme.backdrop, grainOpacity: theme.grain });
+export const backdropLook = (theme: Theme) => ({ vibrancy: true, colors: theme.windowTint, angle: 180, grainScale: 1, ...theme.backdrop, grainOpacity: theme.grain });
 
 export function ShellBackdrop({ shell }: { shell: boolean }) {
   const theme = useTheme();

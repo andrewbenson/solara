@@ -1,3 +1,4 @@
+import { windowPeekAction } from "@solara/settings";
 import * as shell from "@solara/shell";
 import { readDocument, writeDocument } from "@solara/shell";
 import { omniboxDrivers } from "../components/omnibox/devDriver";
@@ -57,8 +58,16 @@ export function startDevHarness() {
     },
     openSettings,
     favicons,
-    get peek(): typeof import("../components/peek/actions") {
-      return require("../components/peek/actions");
+    get peek() {
+      const action = (windowId: string, name: "dismiss" | "expand" | "split") => {
+        const tabId = useBrowser.getState().peeks[windowId]?.tabId;
+        return tabId ? windowPeekAction(windowId, tabId, name) : Promise.resolve(false);
+      };
+      return {
+        dismissPeek: (windowId: string) => action(windowId, "dismiss"),
+        openPeekAsTab: (windowId: string) => action(windowId, "expand"),
+        openPeekInSplit: (windowId: string) => action(windowId, "split"),
+      };
     },
     get pageProgress(): typeof import("../store/pageProgress") {
       return require("../store/pageProgress");

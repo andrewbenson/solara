@@ -2,16 +2,17 @@ import type { WebViewHandle } from "@solara/solaracore";
 
 export const webviews = new Map<string, WebViewHandle>();
 
-const mounts = new Map<string, object>();
+const mounts = new Map<string, { temporary: boolean }>();
 
 export const webviewMount = (tabId: string) => mounts.get(tabId);
 
-export function webviewRef(tabId: string) {
+export function webviewRef(tabId: string, temporary = false) {
   let mine: WebViewHandle | null = null;
-  const mount = {};
+  const mount = { temporary };
   return (handle: WebViewHandle | null) => {
     if (handle) {
       mine = handle;
+      if (temporary && mounts.get(tabId)?.temporary === false) return;
       webviews.set(tabId, handle);
       mounts.set(tabId, mount);
     } else if (mine && webviews.get(tabId) === mine) {

@@ -1810,13 +1810,10 @@ final class MagnifyArea: ExpoView {
   let onMagnify = EventDispatcher()
   var enabled = true
   private static let areas = NSHashTable<MagnifyArea>.weakObjects()
-  private static weak var owner: MagnifyArea?
-  private static var claimed = false
-  private static var total = 0.0
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
-    _ = installMagnifyMonitor
+    WindowMagnify.install()
   }
 
   override func viewDidMoveToWindow() {
@@ -1824,27 +1821,13 @@ final class MagnifyArea: ExpoView {
     if window != nil { Self.areas.add(self) } else { Self.areas.remove(self) }
   }
 
-  private static func area(at location: NSPoint, in window: NSWindow) -> MagnifyArea? {
-    guard let hit = window.contentView?.superview?.hitTest(location) else { return nil }
-    return areas.allObjects.first { $0.enabled && $0.window === window && !$0.isHiddenOrHasHiddenAncestor && hit.isDescendant(of: $0) }
-  }
-
-  static func route(window: NSWindow?, location: NSPoint, phase: NSEvent.Phase, magnification: Double) -> Bool {
-    if phase.contains(.began) {
-      owner = window.flatMap { area(at: location, in: $0) }
-      claimed = owner != nil
-      total = 0
+  fileprivate static func target(window: NSWindow, hit: NSView) -> WindowMagnify.Target? {
+    guard let area = areas.allObjects.first(where: {
+      $0.enabled && $0.window === window && !$0.isHiddenOrHasHiddenAncestor && hit.isDescendant(of: $0)
+    }) else { return nil }
+    return { [weak area] phase, magnification in
+      area?.onMagnify(["phase": WindowMagnify.phaseName(phase), "magnification": magnification])
     }
-    guard claimed else { return false }
-    total += magnification
-    let finished = phase.contains(.ended) || phase.contains(.cancelled)
-    let name = phase.contains(.ended) ? "ended" : phase.contains(.cancelled) ? "cancelled" : phase.contains(.began) ? "began" : "changed"
-    owner?.onMagnify(["phase": name, "magnification": total])
-    if finished {
-      owner = nil
-      claimed = false
-    }
-    return true
   }
 
   static func devMagnify(windowId: String, x: Double, y: Double, steps: [[String: Any]]) -> [String: Any] {
@@ -1855,17 +1838,48 @@ final class MagnifyArea: ExpoView {
     var claims: [Bool] = []
     for step in steps {
       let phase = phases[step["phase"] as? String ?? ""] ?? .changed
-      claims.append(route(window: window, location: location, phase: phase, magnification: step["magnification"] as? Double ?? 0))
+      claims.append(WindowMagnify.route(window: window, location: location, phase: phase, magnification: step["magnification"] as? Double ?? 0))
     }
     return ["claimed": claims, "hit": hit.map { String(describing: type(of: $0)) } ?? "nil"]
   }
 }
 
-let installMagnifyMonitor: Void = {
-  _ = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { event in
-    MagnifyArea.route(window: event.window, location: event.locationInWindow, phase: event.phase, magnification: Double(event.magnification)) ? nil : event
+@MainActor
+public enum WindowMagnify {
+  public typealias Target = (NSEvent.Phase, CGFloat) -> Void
+  public static var nativeTarget: ((NSWindow, NSView) -> Target?)?
+  private static var target: Target?
+  private static var total: CGFloat = 0
+
+  public static func install() { _ = monitor }
+
+  fileprivate static func phaseName(_ phase: NSEvent.Phase) -> String {
+    if phase.contains(.ended) { return "ended" }
+    if phase.contains(.cancelled) { return "cancelled" }
+    return phase.contains(.began) ? "began" : "changed"
   }
-}()
+
+  fileprivate static func route(window: NSWindow?, location: NSPoint, phase: NSEvent.Phase, magnification: Double) -> Bool {
+    if phase.contains(.began) {
+      target = nil
+      total = 0
+      if let window, let hit = window.contentView?.superview?.hitTest(location) {
+        target = nativeTarget?(window, hit) ?? MagnifyArea.target(window: window, hit: hit)
+      }
+    }
+    guard let target else { return false }
+    total += CGFloat(magnification)
+    if phase.contains(.ended) || phase.contains(.cancelled) { self.target = nil }
+    target(phase, total)
+    return true
+  }
+
+  private static let monitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { event in
+    MainActor.assumeIsolated {
+      route(window: event.window, location: event.locationInWindow, phase: event.phase, magnification: Double(event.magnification)) ? nil : event
+    }
+  }
+}
 
 final class SymbolView: ExpoView {
   private let imageView = NSImageView()

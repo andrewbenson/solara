@@ -10,7 +10,7 @@ import { poolPage } from "../../../scripts/lib/fixture-html.mjs";
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg || resolve(appArg).startsWith("/Applications/")) {
-  console.error(`usage: node pool-e2e-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data]
+  console.error(`usage: node pool-e2e-test.mjs <Debug Solara.app under apps/browser/build-*> [--inline] [--keep-data]
 
 The page pool end to end (docs/native/page-contract.md › Checks), in a hidden instance under the native shell with
 pane roots and the pool on (SOLARA_NATIVE_SHELL=1 SOLARA_SHELL_PANES=1 SOLARA_NATIVE_PAGES_POOL=1): the pool serves the
@@ -23,10 +23,11 @@ profile, and back, gets a new page each time in the right profile (cookies prove
 page whose ready reaches the store, never one revived from an armed WebKit transfer, and that keeps keyboard focus
 when the old page had it; going back from a page opened in a New Tab shows the New Tab with no page drawn under it, and
 forward draws the page again (⌘[ and the swipe share that back); and a switch to a profile showing a New Tab draws no page from the previous profile, WebKit or
-Chromium, while switching back draws its page again. A build whose pool doesn't serve pages fails every check.`);
+Chromium, while switching back draws its page again. --inline runs the page checks with the pool off and skips native split hit-testing.`);
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
+const inline = args.includes("--inline");
 const scratch = mkdtempSync(join(tmpdir(), "ac-pool-e2e-"));
 const rep = reporter(join(scratch, "pool-e2e-test.log"), { name: "pool-e2e-test" });
 
@@ -60,7 +61,13 @@ const page = (id) => ac.webviews.get(id);
 const active = () => S().windows.w1.activeTabIds.default;
 const ev = (id, expr) => page(id).evaluate("post('result', JSON.stringify(" + expr + "))");
 const go = (id, url, extra = {}) => S().updateTab(id, { ...extra, navigation: { url, seq: (S().tabs[id].navigation?.seq ?? 0) + 1, fresh: true } });
-const live = (id) => globalThis.expo.modules.SolaraTabPool.livePages().then((pages) => pages.find((p) => p.tabId === id));
+const live = (id) => {
+  if (!${inline}) return globalThis.expo.modules.SolaraTabPool.livePages().then((pages) => pages.find((p) => p.tabId === id));
+  const tab = S().tabs[id];
+  const facts = ac.nativePages.facts(id);
+  if (!tab || !facts?.ready) return Promise.resolve(null);
+  return Promise.resolve({ ready: facts.ready, engine: tab.engine ?? "chromium", navigation: { url: tab.url, ...S().live[id] } });
+};
 const mapped = (id) => Object.entries(ac.pageState.getState().browsers).filter(([, tab]) => tab === id).map(([browser]) => Number(browser));
 `;
 let app = null;
@@ -90,16 +97,16 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
 try {
   app = await launch(resolve(appArg), {
     data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, probe: true,
-    env: { SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1" },
+    env: { SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: inline ? "0" : "1", SOLARA_TAB_POOL: inline ? "0" : "1" },
     ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acPerf",
   });
   await until("page ONE", `return S().tabs.a.title === "ONE" || null;`, 15000);
 
-  await rep.check("the pool serves the window's pages and RN mounts no TabWebView", async () => {
+  await rep.check(inline ? "the inline host mounts an RN renderer with the pool off" : "the pool serves the window's pages and RN mounts no TabWebView", async () => {
     const info = await run(`return W.devHitCost("w1", 600, 400).then((h) => ({ available: !!globalThis.expo.modules.SolaraTabPool?.available?.(), handle: !!page("a"), rn: acPerf.findFibers("TabWebView", 10).length, slot: h.slot }));`);
-    if (!info.available) throw new Error("SolaraTabPool isn't available");
+    if (info.available === inline) throw new Error(`unexpected pool availability: ${info.available}`);
     if (!info.handle) throw new Error("no handle registered for tab a");
-    if (info.rn) throw new Error(`${info.rn} TabWebView still mounted`);
+    if (Boolean(info.rn) !== inline) throw new Error(`unexpected inline mount count: ${info.rn}`);
     return info;
   });
 
@@ -170,7 +177,7 @@ try {
   });
 
   await assertSidebarPosition(app);
-  await rep.check("a peek opens on its own pooled page and Open as Tab promotes it into the window", async () => {
+  await rep.check("a Peek opens on its own page and Open as Tab promotes it into the window", async () => {
     const peekId = await run(`return S().openPeek("a", ${jsLiteral(url("peeked"))});`);
     await until("the peek's page loads", `const p = S().peeks.w1; return p && p.tabId === ${jsLiteral(peekId)} && S().tabs[p.tabId]?.title === "PEEKED" ? true : null;`);
     const inPeek = await run(`return ev(${jsLiteral(peekId)}, "document.title");`);
@@ -180,24 +187,24 @@ try {
     await until("promoted", `return !S().peeks.w1 && S().windows.w1.tabIds.includes(${jsLiteral(peekId)}) && active() === ${jsLiteral(peekId)} ? true : null;`, 5000);
     const after = await until("the promoted page still answers", `return ev(${jsLiteral(peekId)}, "document.title").then((t) => t === "PEEKED" ? t : null);`);
     const identity = await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity");`);
-    if (identity !== 9381) throw new Error("promotion replaced the pooled document");
+    if (identity !== 9381) throw new Error("promotion replaced the live document");
     await run(`S().activate("a"); return true;`);
     return { peekId, after };
   });
 
-  await rep.check("Peek to Split keeps the pooled document", async () => {
+  await rep.check("Peek to Split keeps the live document", async () => {
     const peekId = await run(`return S().openPeek("a", ${jsLiteral(url("split-peek"))});`);
     await until("split peek loaded", `return S().tabs[${jsLiteral(peekId)}]?.title === "SPLIT-PEEK" || null;`);
     await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity = 9382");`);
     await run(`ac.peek.openPeekInSplit("w1"); return true;`);
     await until("peek joined a split", `return !S().peeks.w1 && Object.values(S().splits).some((split) => split.tabIds.includes(${jsLiteral(peekId)}) && split.tabIds.includes("a")) || null;`);
-    const identity = await run(`return ev(${jsLiteral(peekId)}, "window.__peekIdentity");`);
-    if (identity !== 9382) throw new Error("split promotion replaced the pooled document");
+    const identity = await until("the split destination answers", `return ev(${jsLiteral(peekId)}, "window.__peekIdentity");`);
+    if (identity !== 9382) throw new Error("split promotion replaced the live document");
     await run(`const split = Object.values(S().splits).find((split) => split.tabIds.includes(${jsLiteral(peekId)})); S().separateSplit(split.id); S().closeTab(${jsLiteral(peekId)}); S().activate("a"); return true;`);
   });
 
 
-  await rep.check("a click in the unfocused split pane focuses it", async () => {
+  if (!inline) await rep.check("a click in the unfocused split pane focuses it", async () => {
     await run(`S().createSplit(["a", "b"]); S().activate("a"); return true;`);
     const panes = await until("two panes placed", `return W.describe("w1").then(JSON.parse).then((d) => d.split && d.split.panes && d.split.panes.a && d.split.panes.b ? { card: d.card, panes: d.split.panes } : null);`);
     await sleep(500);
@@ -212,7 +219,7 @@ try {
     return { at: [x, y], hit: click.hit };
   });
 
-  await rep.check("a split pane's close button closes its tab and leaves the other one alone", async () => {
+  if (!inline) await rep.check("a split pane's close button closes its tab and leaves the other one alone", async () => {
     const panes = await until("two panes placed", `return W.describe("w1").then(JSON.parse).then((d) => d.split && d.split.panes && d.split.panes.a && d.split.panes.b ? { card: d.card, panes: d.split.panes } : null);`);
     const [cx, cy] = panes.card;
     const [ax, ay, aw] = panes.panes.a;
@@ -223,6 +230,10 @@ try {
     return { at: [x, y], hit: click.hit };
   });
 
+  if (inline) {
+    await run('S().activate("b"); return true;');
+    await until("b is selected", 'return active() === "b" || null;');
+  }
   const loaded = (path, ms = 8000) => until(`${path} loaded`, `return live("b").then((p) => p?.navigation?.url === ${jsLiteral(url(path))} && !p.navigation.isLoading ? { browser: p.ready?.browserId, engine: p.engine, back: p.navigation.canGoBack } : null);`, ms);
   const cookie = async (path) => {
     const end = Date.now() + 5000;

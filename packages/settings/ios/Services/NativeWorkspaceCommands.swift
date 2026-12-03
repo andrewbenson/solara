@@ -724,8 +724,10 @@ enum NativeWorkspaceCommands {
         }
       }
       if command == "closeTab", let targetWindow = before.resolveWindowId(windowId) {
-        if commands.first?.name == "closePeek" {
-          restoreContentFocus(windowId: targetWindow, store: store)
+        if commands.first?.name == "closePeek", let peek = before.peeks[targetWindow],
+          WindowHost.workspaceActivationEpoch != nil, store.state.peeks[targetWindow] == nil,
+          store.state.activeTabId(targetWindow) == peek.sourceId {
+          restoreContentFocus(windowId: targetWindow, store: store, tabId: peek.sourceId)
         } else if commands.first?.name == "setFind", let peek = before.peeks[targetWindow] {
           restoreContentFocus(windowId: targetWindow, store: store, tabId: peek.tabId, stopFinding: true)
         }

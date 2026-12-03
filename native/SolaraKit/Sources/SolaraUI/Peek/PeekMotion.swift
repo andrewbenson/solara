@@ -70,6 +70,14 @@ public struct PeekPose: Equatable, Sendable {
   public var cardOpacity: CGFloat
   public var dim: CGFloat
 
+  func interpolated(to end: PeekPose, fraction: CGFloat) -> PeekPose {
+    func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * fraction }
+    return PeekPose(
+      scaleX: mix(scaleX, end.scaleX), scaleY: mix(scaleY, end.scaleY),
+      translateX: mix(translateX, end.translateX), translateY: mix(translateY, end.translateY),
+      cardOpacity: mix(cardOpacity, end.cardOpacity), dim: mix(dim, end.dim))
+  }
+
   public static func at(progress: CGFloat, expand: CGFloat, frame: CGRect, container: CGSize, from: CGPoint?, fade: Bool) -> PeekPose {
     if fade { return PeekPose(scaleX: 1, scaleY: 1, translateX: 0, translateY: 0, cardOpacity: progress, dim: progress) }
     let base = PeekMetrics.startScale + (1 - PeekMetrics.startScale) * progress
@@ -96,6 +104,8 @@ public final class PeekLifetime {
     generation += 1
     tabId = next
   }
+
+  public func invalidate() { generation += 1 }
 
   public func receipt() -> UInt64 { generation }
 

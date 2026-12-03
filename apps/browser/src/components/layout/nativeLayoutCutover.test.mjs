@@ -29,6 +29,8 @@ test("the legacy path retains its own composition and renderer", () => {
   assert.match(legacy, /<SidePanelSpacer/);
   assert.match(legacy, /onLayout=/);
   const card = source("../LegacyContentCard.tsx");
-  assert.match(card, /<WebView/);
+  assert.match(card, /<TabWebView/);
+  assert.match(card, /<InlinePeekSlot/);
+  assert.match(source("../InlinePage.tsx"), /<WebView/);
   assert.match(card, /splitGeometry/);
 });

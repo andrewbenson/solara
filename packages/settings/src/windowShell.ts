@@ -117,7 +117,7 @@ export function windowMainOnTop(windowId: string): boolean {
   }
 }
 
-export function windowPeekAction(windowId: string, tabId: string, action: "beginClose" | "dismiss" | "closed" | "expand" | "promote" | "split" | "closeFind"): Promise<boolean> {
+export function windowPeekAction(windowId: string, tabId: string, action: "dismiss" | "expand" | "split" | "closeFind"): Promise<boolean> {
   return native?.peekAction?.(windowId, tabId, action) ?? Promise.resolve(false);
 }
 

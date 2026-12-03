@@ -2,6 +2,7 @@ import Foundation
 import SolaraCore
 import SolaraModel
 import SolaraOmnibox
+import SolaraShell
 import SolaraStore
 import SolaraUI
 
@@ -12,19 +13,24 @@ enum NativePageOpens {
     let source: PageOpenSource
     let identity: PageIdentity
     let documentRevision: Int
+    let ownership: Int
+    let epoch: Int
 
     init?(_ issuer: PageIssuer, _ binding: PageHostBinding) {
       let store = issuer.store
-      guard let source = store.sequence({
+      guard let epoch = WindowHost.workspaceActivationEpoch, let source = store.sequence({
         issuer.isCurrent(binding) ? PageOpenSource(state: store.state, memory: store.memory, tabId: binding.tabId) : nil
       }) else { return nil }
       self.source = source
       identity = binding.identity
       documentRevision = binding.documentRevision
+      ownership = NativeStoreHandle.ownershipGeneration
+      self.epoch = epoch
     }
 
     func isCurrent(_ issuer: PageIssuer) -> Bool {
       guard WorkspaceWrites.store === issuer.store, PageIssuer.shared === issuer,
+        NativeStoreHandle.ownershipGeneration == ownership, WindowHost.workspaceActivationEpoch == epoch,
         let binding = issuer.binding(identity: identity), binding.documentRevision == documentRevision,
         issuer.isCurrent(binding) else { return false }
       let store = issuer.store

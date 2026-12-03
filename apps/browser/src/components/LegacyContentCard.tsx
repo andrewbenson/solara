@@ -1,24 +1,16 @@
-import { WebView, type PageEngine } from "@solara/solaracore";
 import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor, type WindowPageMounts } from "@solara/settings";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
-import { isQuitting } from "../lib/native";
 import { layout, useTheme } from "../lib/theme";
-import { opaqueCard } from "../lib/opaqueCard";
-import { handOff, takeHandOff, wantsPage } from "../lib/tabPages";
-import { noteGone } from "../lib/tabLifecycle";
+import { wantsPage } from "../lib/tabPages";
 import { usePrewarm } from "../lib/preload";
 import { pagesPooledIn } from "../lib/pagesPool";
-import { persistEngine } from "../lib/engines";
-import { tabEngine } from "../store/engines";
-import { webviewRef } from "../lib/webviews";
 import { useBrowser, type BrowserState } from "../store/browser";
 import { nativeOwnsWorkspace, nativeWrite } from "../store/nativeStore";
-import { setPageProgress } from "../store/pageProgress";
-import { shallowEqual, useProfilesValue, useStoreWhile, useTabValue } from "../store/tabWatch";
+import { useStoreWhile } from "../store/tabWatch";
 import { useWindowId } from "../store/hooks";
-import { activeTabId, engineProfile, isIncognitoProfile, wake } from "../store/model";
+import { activeTabId, wake } from "../store/model";
 import { needsPage } from "../store/pageSession";
 import { removeTabs } from "../store/tabs";
 import { splitOf } from "../store/splits";
@@ -39,7 +31,6 @@ import { dockMoving, useDockMotion, usePeekEdge } from "./layout/dockMotion";
 import { FrozenPage } from "./layout/frozenPage";
 import { holderOf } from "../store/pinShare";
 import { setCardAnchor, setUrlAnchor, useCardAnchors, useNativePopoverAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths, useWindowReplicaFallback } from "./layout/windowLayout";
-import { acceptPageReport, currentPageContext, followNavigation, newPageSession, pageEventHandlers, releasePageSession } from "./pageEvents";
 import { NewTabPage } from "./NewTabPage";
 import { SmallWindowCard } from "./SmallWindowCard";
 import { NativeDisplayShareBand } from "./media/NativeDisplayShareBand";
@@ -47,9 +38,9 @@ import { Toolbar, ToolbarBackdrop, urlFieldRight } from "./Toolbar";
 import { WindowToolbar } from "./WindowToolbar";
 import { useToolbarSidebarToggle } from "./layout/nativeToolbarPresentation";
 import { useNativeWindowAnchors } from "./layout/shellLayout";
-import { PeekOverlay } from "./peek/PeekOverlay";
+import { InlinePeekSlot } from "./peek/InlinePeekSlot";
+import { TabWebView } from "./InlinePage";
 import { PooledPageProps } from "./PooledPageProps";
-import { dismissPeek } from "./peek/actions";
 import { useContentServices } from "./ContentServices";
 import { PageOverlays, BesidePeekPopovers } from "./PaneContent";
 
@@ -93,16 +84,12 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const origin = useMemo(() => nativeContent ? { x: nativeContent.left, y: nativeContent.top } : measuredOrigin, [nativeContent, measuredOrigin]);
   const container = useRef<View>(null);
   useContentServices();
-  const peekFullscreen = !!peekId && fullscreenTab === peekId;
   const shell = useWindowShell();
   const [paneRoots] = useState(() => windowPaneRootsActive(windowId));
   const [pooled] = useState(() => pagesPooledIn(windowId));
   const cardTheme = useTheme();
   useNativePanePromptsTheme(true, windowId, cardTheme, useFormColors());
   useSplitToolbarTheme(windowId, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
-  useEffect(() => {
-    if (fullscreenTab && peekId && !peekFullscreen) dismissPeek(windowId);
-  }, [fullscreenTab, peekId, peekFullscreen, windowId]);
 
   const { panes } = useMemo(() => {
     const full: Rect = { x: 0, y: 0, width: size.width, height: size.height };
@@ -281,16 +268,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
         />
       )}
       {!shell && <SplitFallback windowId={windowId} peekRight={peekEdge} />}
-      {(!fullscreenTab || peekFullscreen) && !small && !pooled && (
-        <PeekOverlay
-          windowId={windowId}
-          width={size.width}
-          height={size.height}
-          origin={origin}
-          fullscreen={peekFullscreen}
-          page={(tabId, sourceId) => <PeekPage tabId={tabId} sourceId={sourceId} windowId={windowId} fullscreen={peekFullscreen} pooled={pooled} />}
-        />
-      )}
+      {!small && !pooled && <InlinePeekSlot windowId={windowId} />}
     </View>
   );
 }
@@ -517,86 +495,4 @@ const LegacyToolbarGeometry = requireNativeViewManager<ViewProps & {
   onToolbarFrame(e: NativeSyntheticEvent<LegacyToolbarFrame>): void;
 }>("SolaraAutoHide");
 
-function PeekPage({ tabId, sourceId, windowId, fullscreen, pooled }: { tabId: string; sourceId: string; windowId: string; fullscreen: boolean; pooled: boolean }) {
-  return (
-    <>
-      {!pooled && <TabWebView windowId={windowId} tabId={tabId} visible warm={false} neighbour={false} peekOf={sourceId} />}
-      <PageOverlays tabId={tabId} windowId={windowId} geometry={NO_TOOLBAR} toolbar={false} fullscreen={fullscreen} newTabShown={false} cliPill peek />
-    </>
-  );
-}
-
 const NO_TABS: string[] = [];
-const webViewTab = (t: Tab | undefined) => ({ navigation: t?.navigation, adoptId: t?.adoptId, profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
-
-
-type TabWebViewProps = { windowId: string; tabId: string; visible: boolean; warm: boolean; neighbour: boolean; peekOf?: string };
-
-const TabWebView = memo(function TabWebView(props: TabWebViewProps) {
-  const engine = useBrowser((s) => tabEngine(s, props.tabId));
-  return <EngineWebView key={engine} engine={engine} {...props} />;
-});
-
-function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engine }: TabWebViewProps & { engine: PageEngine }) {
-  const { navigation, adoptId, profileId, shownUrl } = useTabValue(tabId, webViewTab, shallowEqual);
-  const tab = () => useBrowser.getState().tabs[tabId];
-  const store = () => useBrowser.getState();
-  const ref = useMemo(() => webviewRef(tabId), [tabId]);
-  const pageColor = useProfilesValue(profileId, (profiles) => (isIncognitoProfile(profileId) ? "incognito" : (profiles[profileId]?.color ?? "plum")));
-  const theme = useTheme();
-  const backdrop = useMemo(() => opaqueCard(theme), [theme.card, theme.windowTint[0], theme.windowTint[1]]);
-
-  const [session] = useState(() => newPageSession(tabId, engine, nativeOwnsWorkspace() ? null : takeHandOff(tabId, engine)));
-  const handlers = useMemo(() => pageEventHandlers(session), [session]);
-
-  const contextKey = usePages((s) => {
-    const page = s.pages[tabId];
-    return `${!!page?.wasNewTab}|${page?.newTabShown?.url ?? ""}`;
-  });
-  const pageContext = useMemo(() => ({ ...currentPageContext(tabId), windowId }), [windowId, tabId, navigation?.seq, contextKey]);
-  const seq = navigation?.seq;
-  useEffect(() => {
-    if (session.factsOwner === "js") followNavigation(session, navigation);
-  }, [seq]);
-  useEffect(() => {
-    if (session.factsOwner === "js") persistEngine(tabId, engine);
-    return () => {
-      releasePageSession(session);
-      if (session.factsOwner === "js") noteGone(tabId);
-    };
-  }, []);
-  const mountedProfile = useRef(profileId);
-  useLayoutEffect(
-    () => () => {
-      if (session.factsOwner === "native") return;
-      const t = tab();
-      const sameEngine = tabEngine(store(), tabId) === engine;
-      if (wantsPage(t) && sameEngine && engineProfile(t.profileId) === engineProfile(mountedProfile.current) && !isQuitting()) handOff(tabId, engineProfile(t.profileId), engine);
-      else setPageProgress(tabId, 0);
-    },
-    [],
-  );
-
-  return (
-    <WebView
-      ref={ref}
-      engine={engine}
-      style={StyleSheet.absoluteFill}
-      url={navigation?.url ?? (adoptId ? tab()?.url : undefined)}
-      profile={engineProfile(profileId)}
-      adoptId={adoptId}
-      transferKey={tabId}
-      pageContext={pageContext}
-      temporary={peekOf !== undefined}
-      temporarySource={peekOf}
-      visible={visible}
-      warm={warm}
-      neighbour={warm && neighbour}
-      pageColor={pageColor}
-      contentsBackgroundColor={backdrop}
-      shownUrl={shownUrl}
-      acceptStoreReport={(report) => acceptPageReport(session, report)}
-      {...handlers}
-    />
-  );
-}

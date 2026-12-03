@@ -9,11 +9,13 @@ import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib
 const args = process.argv.slice(2);
 const [appArg, outArg] = args.filter((arg) => !arg.startsWith("--"));
 const baseline = args.includes("--baseline");
+const onlyLeg = args.find((arg) => arg.startsWith("--leg="))?.slice("--leg=".length);
 const bundleArg = args.find((arg) => arg.startsWith("--bundle="))?.slice("--bundle=".length);
 const frozenBundle = bundleArg ? readFileSync(resolve(bundleArg)) : null;
 const assetRoot = bundleArg ? resolve(dirname(bundleArg), "assets") : null;
-if (!appArg || !outArg || args.some((arg) => arg.startsWith("--") && arg !== "--baseline" && !arg.startsWith("--bundle="))) {
-  console.error("usage: node find-bar-test.mjs <Debug Solara.app> <new output directory> [--baseline] [--bundle=<frozen index.bundle>]");
+if (!appArg || !outArg || (onlyLeg !== undefined && !["pooled", "legacy"].includes(onlyLeg))
+  || args.some((arg) => arg.startsWith("--") && arg !== "--baseline" && !arg.startsWith("--bundle=") && !arg.startsWith("--leg="))) {
+  console.error("usage: node find-bar-test.mjs <Debug Solara.app> <new output directory> [--baseline] [--bundle=<frozen index.bundle>] [--leg=pooled|legacy]");
   process.exit(2);
 }
 const out = resolve(outArg);
@@ -270,10 +272,20 @@ try {
     ["pooled", { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_SHELL_PANES: "1", SOLARA_TAB_POOL: "1" }],
     ["legacy", { SOLARA_NATIVE_SHELL: "0", SOLARA_NATIVE_PAGES_POOL: "0", SOLARA_SHELL_PANES: "0", SOLARA_TAB_POOL: "0" }],
   ]) {
+    if (onlyLeg && leg !== onlyLeg) continue;
     try {
       instance = await launch(resolve(appArg), { ...(frozenBundle ? { js: `127.0.0.1:${server.address().port}` } : {}), data: join(out, leg, "data"), fresh: true, session: fixture, onboarded: true, probe: true, env, ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acPerf && !!ac.shell.devKeyEquivalent" });
       await until("fixture page", "return S().tabs.a?.title === 'FIND FIXTURE' ? true : null;", 15000);
       evidence.legs.push({ leg, pid: instance.pid, toolbarAvailable: await run("return globalThis.expo.modules.SolaraToolbar.available();") });
+      if (leg === "legacy") {
+        const peek = await run(`return S().openPeek("a", ${JSON.stringify(url("peek"))});`);
+        await until("peek fixture", `return S().tabs[${JSON.stringify(peek)}]?.title === 'FIND FIXTURE' ? true : null;`, 15000);
+        await exercise(leg, "peek", "w1", peek);
+        await run('ac.peek.dismissPeek("w1"); return true;');
+        await until("peek closed", 'return !S().peeks.w1 ? true : null;');
+      } else {
+        rep.log("Native pooled Peek has no FindBar mount before this migration; find presentation there is outside this driver.");
+      }
       await exercise(leg, "main", "w1", "a");
       await exerciseReplacement(leg);
       for (const modifiers of [["command"], ["command", "shift"]]) {
@@ -304,15 +316,6 @@ try {
       await run('S().activate("a"); return true;');
       await exercise(leg, "split-a", "w1", "a");
       await run('for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); return true;');
-      if (leg === "legacy") {
-        const peek = await run(`return S().openPeek("a", ${JSON.stringify(url("peek"))});`);
-        await until("peek fixture", `return S().tabs[${JSON.stringify(peek)}]?.title === 'FIND FIXTURE' ? true : null;`, 15000);
-        await exercise(leg, "peek", "w1", peek);
-        await run('ac.peek.dismissPeek("w1"); return true;');
-        await until("peek closed", 'return !S().peeks.w1 ? true : null;');
-      } else {
-        rep.log("Native pooled Peek has no FindBar mount before this migration; find presentation there is outside this driver.");
-      }
       const before = await run('return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });');
       await run('ac.runCommand({ command: "newLittleSolara", windowId: "w1" }); return true;');
       const little = await until("Little Solara", 'const w = Object.values(S().windows).find((w) => w.kind === "small"); return w?.tabIds.length ? { window: w.id, tab: w.tabIds[0] } : null;');
@@ -324,6 +327,8 @@ try {
         assert.equal(after.firstResponder, before.firstResponder);
         return { before, after };
       });
+    } catch (error) {
+      rep.record(`${leg}/driver`, { error });
     } finally {
       if (instance) await instance.quit();
       instance = null;

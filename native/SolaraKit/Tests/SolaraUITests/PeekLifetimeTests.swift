@@ -130,6 +130,35 @@ struct PeekLifetimeTests {
     #expect(promoted == [false, true])
   }
 
+  @Test func nativeMagnifyRoutesOnlyACompletedDeliberateGesture() {
+    let view = PeekOverlayView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    view.apply(PeekOverlayViewTests.state())
+    var events: [PeekEvent] = []
+    view.onEvent = { events.append($0) }
+    view.magnify(.began, magnification: 0)
+    view.magnify(.changed, magnification: 0.5)
+    view.magnify(.cancelled, magnification: 0.5)
+    view.magnify(.ended, magnification: -0.1)
+    #expect(events.isEmpty)
+    view.magnify(.ended, magnification: 0.3)
+    view.magnify(.ended, magnification: -0.25)
+    #expect(events == [.openAsTab, .dismiss])
+  }
+
+  @Test func cancellingAnExitInvalidatesItsCompletionWithoutReplacingTheSlot() {
+    let view = PeekOverlayView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    var state = PeekOverlayViewTests.state()
+    state.reduceMotion = false
+    view.apply(state)
+    let slot = view.pageSlot
+    var results: [Bool] = []
+    view.expandToTab { results.append($0) }
+    view.cancelExit()
+    #expect(results == [false])
+    #expect(view.canDismiss && view.pageSlot === slot)
+    #expect(view.state?.tabId == state.tabId)
+  }
+
   @Test func revealHoldsReleaseIndependently() {
     let holds = RevealHolds()
     var changes: [Bool] = []

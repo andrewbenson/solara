@@ -58,6 +58,11 @@ extension Session {
     return true
   }
 
+  public func cancelPeekDismissal(_ windowId: String, tabId: String) {
+    guard state.peeks[windowId]?.tabId == tabId else { return }
+    memory.dismissingPeeks.remove(windowId)
+  }
+
   public func closePeek(_ windowId: String, tabId: String? = nil) {
     let s = state
     guard let peek = s.peeks[windowId], tabId == nil || peek.tabId == tabId else { return }

@@ -511,7 +511,7 @@ final class ShellHost {
     NativeExtensionSidePanel.close(shell.windowId)
     sidePanel?.stop()
     sidePanel = nil
-    NativePeek.windowEnded(shell.windowId)
+    NativePeek.windowEnded(shell.windowId, shell: shell)
     NativeSidebarDock.setReactPeekRight(shell.windowId, 0)
     if let panes { NativePaneRoots.end(shell.windowId, ifHost: panes) }
     panes = nil
@@ -778,7 +778,6 @@ extension ShellHost {
     if let state = layoutState { paneLayout?.install(snapshot, state: state) }
     NativeToolbarPresenter.refreshLayout(windowId: shell.windowId, fullscreen: snapshot.fullscreenTabId != nil)
     AutoHideHost.install(snapshot)
-    NativePeek.presentationChanged(shell.windowId, fullscreenTabId: snapshot.fullscreenTabId)
     if let state = layoutState { NativePeek.install(state, shell: shell, fullscreenTabId: snapshot.fullscreenTabId) }
     let toolbar = input.selectedTabId.flatMap { NativeToolbarHostView.toolbar(windowId: shell.windowId, tabId: $0) }
     let toolbarReady = input.presentation.chromeNavigationRow
@@ -1168,6 +1167,13 @@ public class WindowShellModule: Module {
       }
     }
 
+    View(InlinePeekSlotView.self) {
+      Prop("windowId") { (view: InlinePeekSlotView, id: String) in MainActor.assumeIsolated { view.windowId = id } }
+      Prop("backdrop") { (view: InlinePeekSlotView, json: String) in MainActor.assumeIsolated { view.backdrop = json } }
+      Events("onPlacement")
+      OnViewDidUpdateProps { (view: InlinePeekSlotView) in FrameUpdates.readOnMain { view.propsDidUpdate() } }
+    }
+
     View(NativeSidePanelSpacer.self) {
       Prop("windowId") { (view: NativeSidePanelSpacer, id: String) in view.windowId = id }
     }
@@ -1427,6 +1433,19 @@ public class WindowShellModule: Module {
       promise.resolve([String: Any]())
       #endif
     }.runOnQueue(.main)
+
+    #if DEBUG
+    AsyncFunction("devRemountDismissingInlinePeek") { (windowId: String) -> Bool in
+      FrameUpdates.readOnMain { NativePeek.devRemountDismissingInline(windowId) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devPeekSlot") { (windowId: String) -> String in
+      FrameUpdates.readOnMain {
+        guard let sample = NativePeek.sample(windowId), let data = try? JSONSerialization.data(withJSONObject: sample) else { return "null" }
+        return String(decoding: data, as: UTF8.self)
+      }
+    }.runOnQueue(.main)
+    #endif
 
     AsyncFunction("peekAction") { (windowId: String, tabId: String, action: String) -> Bool in
       FrameUpdates.readOnMain { NativePeek.action(windowId, tabId: tabId, action: action) }

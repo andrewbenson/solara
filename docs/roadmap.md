@@ -99,6 +99,7 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 | The sync engine in Swift | moved from After the port (rows plan 2026-11-25); acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area (mirror plan 2026-11-23); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
 | Legacy migrations in Swift | moved from After the port (rows plan 2026-11-25); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
 | Bootstrap, shared store adapters and app services in Swift; the JS replica and root glue retire after their last consumers | acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area; planned (rows plan 2026-11-25: 77 reader call sites, L, 6 slices; after the 0.4.9 rows) |
+| Every open GitHub security alert fixed: 11 Dependabot (build tooling) and 137 code scanning (2 in shipping code: a password-call log line and the WebKit blocker's hostname escaping; 135 in test drivers), fixed at the cause, none dismissed | added by the owner 2026-12-03; in progress (Codex) |
 | The JavaScript mirror of the store is gone | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
 
 ## 0.4.11: React Native off by default

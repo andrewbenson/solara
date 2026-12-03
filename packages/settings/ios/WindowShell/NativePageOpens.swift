@@ -60,12 +60,17 @@ enum NativePageOpens {
       let state = issuer.store.state
       guard let windowId = state.tabs[binding.tabId]?.windowId, state.windows[windowId]?.isSmall == true else { return false }
       guard let receipt = Receipt(issuer, binding) else { return true }
-      issuer.afterIngress {
-        guard receipt.isCurrent(issuer), issuer.store.state.activeTabId(windowId) == binding.tabId else { return }
-        if event == "onWindowClose" {
+      if event == "onWindowClose" {
+        issuer.afterIngress {
+          guard receipt.isCurrent(issuer), issuer.store.state.activeTabId(windowId) == binding.tabId else { return }
           _ = NativeWorkspaceCommands.perform("closeWindow", windowId: windowId)
-        } else {
-          escape(receipt.source, store: issuer.store)
+        }
+      } else if let command = LittleSolaraEscape.resolve(receipt.source, state: state, memory: issuer.store.memory,
+        popup: NativeExtensionActionPopup.visibleWindowId == windowId, popover: NativeSelectionTools.popoverSnapshot()[binding.tabId] != nil),
+        let current = NativeSelectionTools.rendererCommandScope(issuer, binding, source: receipt.source, escape: true) {
+        issuer.afterIngress {
+          guard current() else { return }
+          escape(command, source: receipt.source, store: issuer.store)
         }
       }
       return true
@@ -81,11 +86,9 @@ enum NativePageOpens {
     lifecycle = NativeStoreHandle.subscribeLifecycle { reconcile() }
   }
 
-  private static func escape(_ source: PageOpenSource, store: Store) {
+  private static func escape(_ command: LittleSolaraEscape, source: PageOpenSource, store: Store) {
     let windowId = source.windowId
     let tabId = source.tabId
-    let command = LittleSolaraEscape.resolve(source, state: store.state, memory: store.memory,
-      popup: NativeExtensionActionPopup.visibleWindowId == windowId, popover: NativeSelectionTools.popoverSnapshot()[tabId] != nil)
     switch command {
     case .popup:
       NativeExtensionActionPopup.close(windowId: windowId)
@@ -98,8 +101,6 @@ enum NativePageOpens {
       NativeWorkspaceCommands.restoreContentFocus(windowId: windowId, store: store, tabId: tabId, stopFinding: true)
     case .window:
       _ = NativeWorkspaceCommands.perform("closeWindow", windowId: windowId)
-    case nil:
-      break
     }
   }
 

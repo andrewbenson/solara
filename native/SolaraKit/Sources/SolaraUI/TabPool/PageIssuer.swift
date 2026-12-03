@@ -127,6 +127,7 @@ public final class PageIssuer {
   public static var shared: PageIssuer?
   public static var consumeLittleWindowEvent: (@MainActor (PageIssuer, PageHostBinding, String) -> Bool)?
   public static var consumePageOpen: (@MainActor (PageIssuer, PageHostBinding, JSONObject) -> Void)?
+  public static var routeRendererActivation: (@MainActor (PageIssuer, PageHostBinding, Bool) -> Void)?
   public static var rendererCloseAllowed: (@MainActor (Store) -> Bool)?
   public static var consumePeekEscape: (@MainActor (PageIssuer, PageHostBinding) -> Bool)?
   public static var consumeLifecycleEvent: (@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Bool)?
@@ -175,6 +176,7 @@ public final class PageIssuer {
   private var mediaEnded = false
   private nonisolated let cleanProtection = Mutex<[String: String]>([:])
   private var registrations: [PageRegistration: PageHostBinding] = [:]
+  private var rendererActivations: [@MainActor () -> Bool] = []
 
   public init(store: Store, registry: PageRegistry = .shared, deliver: PageRegistry.Deliver? = nil) {
     self.store = store
@@ -352,11 +354,11 @@ public final class PageIssuer {
   public func afterIngress(_ work: @escaping @MainActor () -> Void) { afterSequence(work) }
 
   public func binding(tabId: String) -> PageHostBinding? {
-    store.sequence { bindings[tabId] }
+    store.sequenceIfNeeded { bindings[tabId] }
   }
 
   public func binding(identity: PageIdentity) -> PageHostBinding? {
-    store.sequence { exactBinding(identity) }
+    store.sequenceIfNeeded { exactBinding(identity) }
   }
 
   public func attach(tabId: String, engine: PageEngine, host: PageHost, owner: AnyObject, runtimeID: UUID? = nil, nativeTag: Int? = nil,
@@ -444,7 +446,47 @@ public final class PageIssuer {
   }
 
   public func isCurrent(_ binding: PageHostBinding, eligible: Bool = true) -> Bool {
-    store.sequence { currentInScope(binding, requirePage: eligible) }
+    store.sequenceIfNeeded { currentInScope(binding, requirePage: eligible) }
+  }
+
+  public func isPlaced(_ binding: PageHostBinding, in windowId: String, pooledWindow: String?) -> Bool {
+    (binding.host == .reactNative ? binding.mountedWindowId : pooledWindow) == windowId
+  }
+
+  public func rendererCommandScope(_ binding: PageHostBinding, source: PageOpenSource,
+    pooledWindow: @escaping @MainActor () -> String?, epoch: @escaping @MainActor () -> Int?,
+    allowPeek: Bool = false, surfaceRevisions: (@MainActor () -> [UInt64])? = nil) -> (@MainActor () -> Bool)? {
+    func visible(in state: BrowserState) -> Bool {
+      if source.isVisible(in: state) { return true }
+      guard allowPeek, let peek = state.peeks[source.windowId], peek.tabId == source.tabId else { return false }
+      return state.activeTabId(source.windowId) == peek.sourceId
+    }
+    return store.sequenceIfNeeded {
+      guard binding.tabId == source.tabId, currentInScope(binding, requirePage: true), visible(in: store.state),
+        let admittedEpoch = epoch(), isPlaced(binding, in: source.windowId, pooledWindow: pooledWindow()) else { return nil }
+      let identity = binding.identity
+      let document = binding.documentRevision
+      let establishment = binding.establishmentSerial
+      let placement = store.pagePlacementRevision(source.tabId)
+      let selection = store.workspaceActivationStamp(source.windowId)
+      let surface = surfaceRevisions?()
+      let modelSurfaces = store.pageEscapeSurfaceStamp(tabId: source.tabId, windowId: source.windowId)
+      return { [weak self, weak binding] in
+        guard let self, let binding, epoch() == admittedEpoch else { return false }
+        return self.store.sequenceIfNeeded {
+          guard self.exactBinding(identity) === binding, self.currentInScope(binding, requirePage: true),
+            binding.documentRevision == document, binding.establishmentSerial == establishment,
+            self.store.pagePlacementRevision(source.tabId) == placement,
+            self.store.workspaceActivationStamp(source.windowId) == selection,
+            self.isPlaced(binding, in: source.windowId, pooledWindow: pooledWindow()),
+            visible(in: self.store.state),
+            PageOpenSource(state: self.store.state, memory: self.store.memory, tabId: source.tabId) == source else { return false }
+          guard let surfaceRevisions else { return true }
+          return surfaceRevisions() == surface
+            && self.store.pageEscapeSurfaceStamp(tabId: source.tabId, windowId: source.windowId) == modelSurfaces
+        }
+      }
+    }
   }
 
   public func ensurePageEstablished(_ binding: PageHostBinding) -> Bool {
@@ -516,14 +558,21 @@ public final class PageIssuer {
     }
   }
 
+  public nonisolated static let pooledPresentationEvents = [
+    "onPageCreated", "onPageGone", "onPageIssue", "onReady", "onNavigationChange", "onDownloadNavigation", "onLoadError", "onProgress",
+    "onMedia", "onStatus", "onCrashed", "onUnresponsive", "onResponsive", "onFullscreen", "onMediaAccess",
+    "onSecurity", "onContentBlocked", "onDiscarded", "onPageMessage", "onPasswordPrompt", "onAutofillPrompt",
+  ]
+
   public nonisolated static func pooledGuestNeedsEvent(_ name: String) -> Bool {
-    switch name {
-    case "onDocumentCommitted", "onFavicon", "onFindResult", "onPageFocus", "onPagePress", "onTabStrip", "onZoom": false
-    default: true
-    }
+    pooledPresentationEvents.contains(name)
   }
 
   public func reserveEvent(_ binding: PageHostBinding, name: String, payload: JSONValue) -> Int? {
+    if name == "onActivateRequest" {
+      Self.routeRendererActivation?(self, binding, payload["reason"]?.string == "pictureInPicture")
+      return nil
+    }
     if name == "onNowPlaying" || name == "onPictureInPicture" {
       store.sequence {
         guard !mediaEnded, ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return }
@@ -579,6 +628,67 @@ public final class PageIssuer {
       }
     }
     return sequence
+  }
+
+  public func activateFromRenderer(_ binding: PageHostBinding, allowsRetained: Bool,
+    pooledWindow: @escaping @MainActor () -> String? = { nil },
+    allowed: @escaping @MainActor () -> Bool, focusWindow: @escaping @MainActor (String) -> Void) {
+    func placement(_ binding: PageHostBinding) -> String? {
+      binding.host == .reactNative ? binding.mountedWindowId : pooledWindow()
+    }
+    store.sequenceIfNeeded {
+      let state = store.state
+      guard allowed(), currentInScope(binding, requirePage: true),
+        let source = PageOpenSource(state: state, memory: store.memory, tabId: binding.tabId),
+        placement(binding) == source.windowId,
+        let window = state.windows[source.windowId], allowsRetained || window.keptOnClose != true else { return }
+      let retained = window.keptOnClose == true
+      let documentRevision = binding.documentRevision
+      let placementRevision = store.pagePlacementRevision(binding.tabId)
+      let establishment = binding.establishmentSerial
+      let stamp = store.workspaceActivationStamp(source.windowId)
+      let schedule = rendererActivations.isEmpty
+      rendererActivations.append { [weak self, weak binding] in
+        guard let self, let binding else { return false }
+        let focusStamp = self.store.sequence { () -> (Int, Int, Int)? in
+          let current = self.store.state
+          guard allowed(), self.currentInScope(binding, requirePage: true),
+            self.store.workspaceActivationStamp(source.windowId) == stamp,
+            binding.documentRevision == documentRevision, placement(binding) == source.windowId,
+            self.store.pagePlacementRevision(binding.tabId) == placementRevision, binding.establishmentSerial == establishment,
+            PageOpenSource(state: current, memory: self.store.memory, tabId: binding.tabId) == source,
+            (current.windows[source.windowId]?.keptOnClose == true) == retained else { return nil }
+          guard (try? self.store.transactInScope(origin: .engine) { session in
+            session.activate(binding.tabId)
+            session.setFocusedWindow(source.windowId)
+          }) != nil else { return nil }
+          return self.store.workspaceActivationStamp(source.windowId)
+        }
+        guard let focusStamp else { return false }
+        if self.store.sequence({
+          let current = self.store.state
+          return allowed() && self.currentInScope(binding, requirePage: true) &&
+            self.rendererActivations.isEmpty && self.store.workspaceActivationStamp(source.windowId) == focusStamp &&
+            binding.documentRevision == documentRevision && placement(binding) == source.windowId &&
+            self.store.pagePlacementRevision(binding.tabId) == placementRevision && binding.establishmentSerial == establishment &&
+            current.tabs[binding.tabId]?.windowId == source.windowId &&
+            !self.store.memory.closingWindows.contains(source.windowId) &&
+            (current.windows[source.windowId]?.keptOnClose == true) == retained &&
+            current.ui.focusedWindowId == source.windowId
+        }) { focusWindow(source.windowId) }
+        return true
+      }
+      if schedule {
+        afterSequence { [weak self] in
+          guard let self else { return }
+          let requests = self.rendererActivations
+          self.rendererActivations.removeAll(keepingCapacity: true)
+          for request in requests.reversed() {
+            if request() { return }
+          }
+        }
+      }
+    }
   }
 
   private func reserveEventInScope(_ binding: PageHostBinding, name: String, payload: JSONValue) -> Int? {

@@ -66,6 +66,14 @@ function evaluate(expression, enabled) {
   return value;
 }
 
+const pageIssuerFile = "native/SolaraKit/Sources/SolaraUI/TabPool/PageIssuer.swift";
+
+function pooledEventNames(sources) {
+  const list = sources.get(pageIssuerFile)?.match(/public nonisolated static let pooledPresentationEvents = \[([^\]]+)\]/)?.[1];
+  assert.match(list ?? "", /^\s*(?:"[^"\\]+"\s*,\s*)*"[^"\\]+"\s*,?\s*$/);
+  return [...list.matchAll(/"([^"]+)"/g)].map(([, name]) => name);
+}
+
 function swiftExports(sources) {
   const modules = new Map();
   for (const [file, source] of sources) {
@@ -113,10 +121,19 @@ function swiftExports(sources) {
         if (value !== "Events") {
           assert.match(input[end]?.value ?? "", /^"[^"\\]*"$/, `${file}:${line}: unsupported ${value} name`);
           names.push(input[end].value.slice(1, -1));
-        } else for (; input[end]?.value !== ")"; end++) {
-          assert.ok(input[end], `${file}:${line}: unclosed ${value}`);
-          if (/^"[^"\\]*"$/.test(input[end].value)) names.push(input[end].value.slice(1, -1));
-          else assert.equal(input[end].value, ",", `${file}:${line}: unsupported ${value} argument`);
+        } else {
+          const pooled = input.slice(end, end + 5).map(({ value }) => value).join("") === "PageIssuer.pooledPresentationEvents+[";
+          if (pooled) {
+            names.push(...pooledEventNames(sources));
+            end += 5;
+          }
+          const closing = pooled ? "]" : ")";
+          for (; input[end]?.value !== closing; end++) {
+            assert.ok(input[end], `${file}:${line}: unclosed ${value}`);
+            if (/^"[^"\\]*"$/.test(input[end].value)) names.push(input[end].value.slice(1, -1));
+            else assert.equal(input[end].value, ",", `${file}:${line}: unsupported ${value} argument`);
+          }
+          if (pooled) assert.equal(input[end + 1]?.value, ")", `${file}:${line}: unsupported ${value} argument`);
         }
         assert.ok(names.length, `${file}:${line}: unnamed ${value}`);
         if (value === "Name") {
@@ -205,7 +222,7 @@ const swiftFiles = [...packageNames.flatMap((name) => {
 const jsFiles = [...files("apps/browser/src"), ...packageNames.flatMap((name) => {
   try { return files(`packages/${name}/src`); } catch (error) { if (error.code === "ENOENT") return []; throw error; }
 })].filter((file) => /\.tsx?$/.test(file) && !/\.test\.|\/(test-native|fixtures)\/|\/test-loader\.|^apps\/browser\/src\/lib\/devHarness\.ts$|^packages\/(shell|solaracore)\/src\/nativeModules\.ts$/.test(file));
-const swiftSources = new Map(swiftFiles.map((file) => [file, readFileSync(resolve(root, file), "utf8")]));
+const swiftSources = new Map([...swiftFiles, pageIssuerFile].map((file) => [file, readFileSync(resolve(root, file), "utf8")]));
 const accesses = productionAccesses(new Map(jsFiles.map((file) => [file, readFileSync(resolve(root, file), "utf8")])));
 
 test("production native accesses exist in shipping Release modules", (t) => {

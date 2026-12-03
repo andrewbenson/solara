@@ -92,6 +92,14 @@ public final class TabViewPool {
   var isDroppingAGesture: Bool { dropping != nil }
   public func place(_ tabId: String) -> TabViewPlace? { places[tabId] }
 
+  public func placedWindow(_ tabId: String, allowKeeper: Bool = false, window: (String) -> NSWindow?) -> String? {
+    guard let place = places[tabId], let view = pages[tabId]?.view else { return nil }
+    let planned = TabViewPlan.windowOf(place)
+    if let physical = view.window { return physical === window(planned) ? planned : nil }
+    if allowKeeper, case .hidden = place, view.superview === keeper { return planned }
+    return nil
+  }
+
   public func update(_ wanted: [TabViewWanted]) {
     guard wanted != self.wanted else { return }
     self.wanted = wanted

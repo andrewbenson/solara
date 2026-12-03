@@ -11,11 +11,34 @@ enum NativeLinkCommands {
   private static var capturing = false
   private static var copied: [String] = []
   private static var quoteAction: (() -> Void)?
+  private static var holdQuoteResult = false
+  private static var quoteResult: (() -> Void)?
   static func probe(_ action: String) -> [String] {
-    if action == "begin" { capturing = true; copied = []; requests = [:]; quoteAction = nil }
+    if action == "begin" {
+      capturing = true
+      copied = []
+      requests = [:]
+      quoteAction = nil
+      holdQuoteResult = false
+      quoteResult = nil
+    }
     if action == "offer" { return quoteAction == nil ? [] : ["ready"] }
     if action == "quote" { let run = quoteAction; quoteAction = nil; run?() }
-    if action == "end" { capturing = false; quoteAction = nil; requests = [:] }
+    if action == "holdQuoteResult" { holdQuoteResult = capturing }
+    if action == "quoteResult" { return quoteResult == nil ? [] : ["ready"] }
+    if action == "deliverQuoteResult" {
+      let deliver = quoteResult
+      quoteResult = nil
+      holdQuoteResult = false
+      deliver?()
+    }
+    if action == "end" {
+      capturing = false
+      quoteAction = nil
+      holdQuoteResult = false
+      quoteResult = nil
+      requests = [:]
+    }
     return copied
   }
   #endif
@@ -26,8 +49,8 @@ enum NativeLinkCommands {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
   }
-  static func perform(_ command: String, arg: String?, windowId: String?) -> Bool {
-    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return false }
+  static func perform(_ command: String, arg: String?, windowId: String?, sourceCurrent: @escaping @MainActor () -> Bool = { true }) -> Bool {
+    guard sourceCurrent(), NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return false }
     let decoded = arg.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
     if let arg, decoded == nil && !(command == "share" && arg.hasPrefix("via:")) { return true }
     let options = decoded ?? [:]
@@ -61,7 +84,7 @@ enum NativeLinkCommands {
       guard let binding = issuer.binding(tabId: plan.tabId), issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else { return }
       let identity = binding.identity
       @MainActor func current() -> Bool {
-        guard requests[plan.windowId] == request, NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, NativeStoreHandle.ownershipGeneration == ownership,
+        guard sourceCurrent(), requests[plan.windowId] == request, NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, NativeStoreHandle.ownershipGeneration == ownership,
           !store.memory.closingWindows.contains(plan.windowId), store.state.tabs[plan.tabId]?.url == plan.url,
           let now = CopyLinkCommand.plan("copyQuoteLink", windowId: plan.windowId, state: store.state, closing: store.memory.closingWindows),
           now.tabId == plan.tabId else { return false }
@@ -71,9 +94,16 @@ enum NativeLinkCommands {
         guard current() else { return }
         issuer.store.sequence {
           issuer.issueInScope(tabId: plan.tabId, identity: identity, command: .evaluate(Self.selectionContext)) { result in
-            guard current(), case .success(let value) = result, let text = CopyLinkCommand.quote(value, url: plan.url) else { return }
-            copy(text)
-            toast("Copied Quote Link")
+            guard case .success(let value) = result else { return }
+            @MainActor func finish() {
+              guard current(), let text = CopyLinkCommand.quote(value, url: plan.url) else { return }
+              copy(text)
+              toast("Copied Quote Link")
+            }
+            #if DEBUG
+            if holdQuoteResult { quoteResult = finish; return }
+            #endif
+            finish()
           }
         }
       }

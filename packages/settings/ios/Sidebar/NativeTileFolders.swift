@@ -7,6 +7,7 @@ import SolaraUI
 @MainActor
 enum NativeTileFolders {
   private static var panel = TileFolderPanelState()
+  private(set) static var panelRevision = 0
   private static var shown: (windowId: String, page: Weak<SidebarView>, request: FolderPanelRequest)?
   private static var lifecycle: Int?
   private static var owner: ObjectIdentifier?
@@ -25,6 +26,10 @@ enum NativeTileFolders {
 
   static func openFolder(_ windowId: String) -> String? { panel.folder(in: windowId) }
 
+  static func openRevision(in windowId: String) -> Int? {
+    panel.folder(in: windowId).map { _ in panelRevision }
+  }
+
   @discardableResult
   static func toggle(windowId: String, folderId: String) -> Bool {
     guard let store = WorkspaceActionRouter.ownedStore else { return false }
@@ -35,6 +40,7 @@ enum NativeTileFolders {
     case .open:
       guard let page = page(windowId), (page.frameOf("folder:\(folderId)") ?? page.frameOf(folderId)) != nil else { return true }
       let previous = panel.open
+      panelRevision += 1
       panel.opened(windowId: windowId, folderId: folderId, state: store.state)
       if let previous, previous.windowId != windowId { hide(previous.windowId) }
       show(store.state)
@@ -46,6 +52,7 @@ enum NativeTileFolders {
   @discardableResult
   static func close() -> Bool {
     guard let slot = panel.open else { return false }
+    panelRevision += 1
     panel.close()
     hide(slot.windowId)
     mirror()
@@ -61,6 +68,7 @@ enum NativeTileFolders {
   static func render(windowId: String) {
     guard panel.folder(in: windowId) != nil, let store = WorkspaceActionRouter.ownedStore else { return }
     if panel.check(store.state) {
+      panelRevision += 1
       hide(windowId)
       mirror()
       return

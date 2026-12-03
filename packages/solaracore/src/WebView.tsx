@@ -423,9 +423,10 @@ export function pooledWebViewHandle(invoke: PageInvoke): WebViewHandle {
 }
 
 export type ViewEventName = Handlers;
+export type ViewEventPayload<K extends ViewEventName> = NativeEvents[K];
 
 export const unwrapPageEvent = <K extends Handlers>(name: K, payload: NativeEvents[K]) =>
-  (unwrap[name] as (e: NativeEvents[K]) => unknown[])(payload);
+  unwrap[name](payload);
 
 const pageAuthority = requireOptionalNativeModule<{ isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number): boolean }>("SolaraStoreAdapter");
 

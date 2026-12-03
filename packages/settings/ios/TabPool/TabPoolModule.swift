@@ -6,7 +6,7 @@ import ExpoModulesCore
 public class TabPoolModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraTabPool")
-    Events("onPageEvent", "onPlaced")
+    Events(PageIssuer.pooledPresentationEvents + ["onPlaced"])
 
     OnCreate {
       let sink = TabPoolSink(self)

@@ -37,6 +37,17 @@ public enum NativeLaunchScheduler {
   public static func install() {
     guard !installed else { return }
     installed = true
+    PageIssuer.routeRendererActivation = { issuer, binding, allowsRetained in
+      guard let epoch = WindowHost.workspaceActivationEpoch else { return }
+      let ownership = NativeStoreHandle.ownershipGeneration
+      issuer.activateFromRenderer(binding, allowsRetained: allowsRetained,
+        pooledWindow: { [weak binding] in binding.flatMap { TabPoolHost.shared.placedWindow(for: $0, allowKeeper: true) } },
+        allowed: { [weak issuer] in
+          guard let issuer else { return false }
+          return WorkspaceWrites.store === issuer.store && PageIssuer.shared === issuer &&
+            NativeStoreHandle.ownershipGeneration == ownership && WindowHost.workspaceActivationEpoch == epoch
+        }, focusWindow: ShellScripting.showWindow)
+    }
     NativeLaunchWork.install()
     WindowHost.prepareContent = { id, root, committed in
       generation += 1

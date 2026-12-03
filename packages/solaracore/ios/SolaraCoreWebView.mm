@@ -244,9 +244,21 @@ void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
   NSMutableArray *list = RecentEvents()[@(browserId)];
   if (!list) RecentEvents()[@(browserId)] = list = [NSMutableArray array];
   NSMutableDictionary *brief = [NSMutableDictionary dictionary];
-  for (NSString *key in payload) {
-    id value = payload[key];
-    brief[key] = [value isKindOfClass:NSString.class] && [value length] > 200 ? [value substringToIndex:200] : value;
+  if ([name isEqualToString:@"passwordPrompt"]) {
+    id state = payload[@"state"];
+    if ([@[@"save", @"update", @"saved"] containsObject:state ?: NSNull.null]) brief[@"state"] = state;
+  } else if ([name isEqualToString:@"autofillPrompt"]) {
+    id kind = payload[@"kind"];
+    if ([@[@"saveAddress", @"updateAddress", @"saveCard"] containsObject:kind ?: NSNull.null]) brief[@"kind"] = kind;
+    if ([@YES isEqual:payload[@"closed"]]) brief[@"closed"] = @YES;
+  } else if ([name isEqualToString:@"autofillSuggestions"]) {
+    NSArray *items = Field<NSArray>(payload, @"items");
+    brief[@"count"] = @(items.count);
+  } else {
+    for (NSString *key in payload) {
+      id value = payload[key];
+      brief[key] = [value isKindOfClass:NSString.class] && [value length] > 200 ? [value substringToIndex:200] : value;
+    }
   }
   [list addObject:@{@"name" : name, @"payload" : brief, @"t" : @(round(CACurrentMediaTime() * 1000))}];
   if (list.count > 80) [list removeObjectAtIndex:0];

@@ -544,6 +544,39 @@ try {
       return { covered };
     });
 
+    if (!inline) await rep.check(`${tag}-named-offer-retirement`, async () => {
+      const other = await run('const s = ac.store.getState(); const id = s.newTab("w1", { background: true }); s.activate("a"); return id;');
+      if (!other) throw new Error("a second tab is needed to keep the test window alive");
+      const registration = (engine, differentFrom = 0) => until("page A's registered handle", `return expo.modules.SolaraTabPool.livePages().then(p => {
+        const entry = p.find(e => e.tabId === "a" && e.engine === ${JSON.stringify(engine)});
+        return ac.webviews.get("a") && entry && entry.registrationGeneration !== ${differentFrom} ? entry.registrationGeneration : null;
+      });`);
+      const firstRegistration = await registration("chromium");
+      const showOffer = async (id) => {
+        const offer = { id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Fixture card"] };
+        if (!await run(`return pageEvent("onAutofillPrompt", ${JSON.stringify(offer)});`))
+          throw new Error("the registered page rejected its offer");
+        await until("the named offer reaches the compatibility adapter", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === ${id} || null;`);
+        await untilSnapshot("the named offer renders a card with an answer control", window =>
+          window?.paneOverlays?.tabs?.a?.autofill?.controls?.Save, "w1");
+      };
+      await showOffer(43);
+      await run('return expo.modules.SolaraSettings.devEngineCommands("confirm");');
+      const toggleEngine = () => run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "togglePageEngine", null);');
+      await toggleEngine();
+      const webKitRegistration = await registration("webkit", firstRegistration);
+      await toggleEngine();
+      const replacement = await registration("chromium", webKitRegistration);
+      if (replacement === firstRegistration) throw new Error("the original registration returned");
+      await showOffer(44);
+      await run('return ac.store.getState().closeTab("a");');
+      await until("retirement of the replacement delivery registration", `return expo.modules.SolaraTabPool.livePages().then(p =>
+        p.every(e => e.tabId !== "a" && e.registrationGeneration !== ${replacement}) || null);`);
+      await untilSnapshot("retirement removes the rendered card", window =>
+        !!window && !window.paneOverlays?.tabs?.a?.autofill, "w1");
+      return { namedDelivery: true, rendered: true, replacement: true, retired: true };
+    });
+
     await app.quit();
     app = null;
   }

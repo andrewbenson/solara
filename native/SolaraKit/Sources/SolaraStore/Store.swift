@@ -46,6 +46,11 @@ public final class Store: Sendable {
     var state: BrowserState
     var memory: StoreMemory
     var rev: Int
+    var focusRevision = 0
+    var windowActivationRevisions: [String: Int] = [:]
+    var pagePlacementRevisions: [String: Int] = [:]
+    var panelRevisions: [String: Int] = [:]
+    var findVisibilityRevisions: [String: Int] = [:]
     var ring: [Patch] = []
     var ringStart = 0
     var held: Session? = nil
@@ -67,7 +72,42 @@ public final class Store: Sendable {
       return (offset..<ring.count).map { ring[(ringStart + $0) % ring.count] }
     }
 
-    mutating func record(_ patch: Patch, state next: BrowserState) {
+    mutating func record(_ patch: Patch, state next: BrowserState, changes: ChangeSet) {
+      if state.ui.focusedWindowId != next.ui.focusedWindowId { focusRevision = patch.rev }
+      for id in changes.windows.upserted {
+        let before = state.windows[id]
+        let after = next.windows[id]
+        if before?.activeTabIds != after?.activeTabIds || before?.profileId != after?.profileId ||
+          before?.keptOnClose != after?.keptOnClose {
+          windowActivationRevisions[id] = patch.rev
+        }
+      }
+      for id in changes.windows.removed {
+        windowActivationRevisions[id] = nil
+        panelRevisions[id] = nil
+      }
+      for id in changes.windowUi.upserted + changes.windowUi.removed
+      where next.windows[id] != nil && state.windowUi[id]?.panelOpen != next.windowUi[id]?.panelOpen {
+        panelRevisions[id] = patch.rev
+      }
+      for id in changes.find.upserted + changes.find.removed
+      where next.tabs[id] != nil && state.find[id]?.json["open"]?.bool != next.find[id]?.json["open"]?.bool {
+        findVisibilityRevisions[id] = patch.rev
+      }
+      for id in changes.tabs.upserted {
+        let before = state.tabs[id]
+        let after = next.tabs[id]
+        let navigationChanged = before?.navigation != after?.navigation
+        if before?.windowId != after?.windowId || before?.profileId != after?.profileId ||
+          navigationChanged || before?.engine != after?.engine ||
+          before?.pageIn != after?.pageIn || before?.unloaded != after?.unloaded {
+          pagePlacementRevisions[id] = patch.rev
+        }
+      }
+      for id in changes.tabs.removed {
+        pagePlacementRevisions[id] = nil
+        findVisibilityRevisions[id] = nil
+      }
       state = next
       rev = patch.rev
       if ring.count < Store.ringSize {
@@ -183,15 +223,32 @@ public final class Store: Sendable {
   }
 
   public var rev: Int { sequence { core.withLock { $0.rev } } }
-  public var state: BrowserState { sequence { core.withLock { $0.state } } }
+  public var state: BrowserState { sequenceIfNeeded { core.withLock { $0.state } } }
   public var snapshot: (rev: Int, state: BrowserState) { sequence { core.withLock { ($0.rev, $0.state) } } }
-  public var memory: StoreMemory { sequence { core.withLock { $0.memory } } }
+  public var memory: StoreMemory { sequenceIfNeeded { core.withLock { $0.memory } } }
 
   package var committedSnapshot: (rev: Int, state: BrowserState) { core.withLock { ($0.rev, $0.state) } }
+  public func workspaceActivationStamp(_ window: String) -> (focus: Int, selection: Int, foregroundSelection: Int) {
+    sequenceIfNeeded {
+      core.withLock { core in
+        let foreground = core.state.ui.focusedWindowId.flatMap { core.windowActivationRevisions[$0] }
+        return (core.focusRevision, core.windowActivationRevisions[window] ?? 0, foreground ?? 0)
+      }
+    }
+  }
+
+  public func pagePlacementRevision(_ tabId: String) -> Int {
+    sequenceIfNeeded { core.withLock { $0.pagePlacementRevisions[tabId] ?? 0 } }
+  }
+
+  public func pageEscapeSurfaceStamp(tabId: String, windowId: String) -> (panel: Int, find: Int) {
+    sequenceIfNeeded { core.withLock { ($0.panelRevisions[windowId] ?? 0, $0.findVisibilityRevisions[tabId] ?? 0) } }
+  }
+
   public var displayState: BrowserState { published.withLock { $0 } }
 
-  private func record(_ core: inout Core, _ patch: Patch, state: BrowserState) {
-    core.record(patch, state: state)
+  private func record(_ core: inout Core, _ patch: Patch, state: BrowserState, changes: ChangeSet) {
+    core.record(patch, state: state, changes: changes)
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("storeCommit", String(patch.rev))
     #endif
@@ -316,6 +373,15 @@ public final class Store: Sendable {
     }
   }
 
+  @discardableResult
+  public func transactInScope(origin: Origin = .native, _ body: (Session) throws -> Void) throws -> Commit {
+    try withinSequence {
+      try notifyingPersistenceRefusal {
+        try transactUnsequenced(commands: [], origin: origin, durable: false, fromSync: false, waiting: nil, replaying: false, body)!
+      }
+    }
+  }
+
   public func transactWhenFree(_ body: @escaping @Sendable (Session) throws -> Void) throws {
     try notifyingPersistenceRefusal {
       try sequence { _ = try transactUnsequenced(commands: [], origin: .sync, durable: false, fromSync: true, waiting: body, replaying: false, body) }
@@ -352,9 +418,9 @@ public final class Store: Sendable {
         held.resume(state: core.state, memory: core.memory, now: now)
         held.closeTransactions()
         core.held = nil
-        let (_, patch) = try settle(
+        let (settled, patch) = try settle(
           from: core.state, generations: pageGenerations(core.memory), rev: core.rev, settled: true, held, origin: heldFromSync ? .sync : .native, fromSync: tags && heldFromSync, tags: tags, commands: [], durable: false)
-        if let patch { record(&core, patch, state: held.state) }
+        if let patch { record(&core, patch, state: held.state, changes: settled.changes) }
         core.memory = held.memory
       }
       let heldByUser = core.held != nil && !core.heldFromSync
@@ -415,7 +481,7 @@ public final class Store: Sendable {
       core.held = session.depth > 0 ? session : nil
       let (commit, patch) = try settle(
         from: core.state, generations: pageGenerations(core.memory), rev: core.rev, settled: core.held == nil, session, origin: origin, fromSync: fromSync, tags: tags, commands: commands, durable: durable)
-      if let patch { record(&core, patch, state: session.state) }
+      if let patch { record(&core, patch, state: session.state, changes: commit.changes) }
       core.memory = session.memory
       return commit
     }
@@ -701,6 +767,11 @@ public final class Store: Sendable {
     ingress.lock()
     defer { ingress.unlock() }
     core.withLock { $0.sequencedCommands.append((command, origin)) }
+  }
+
+  public func sequenceIfNeeded<T>(_ operation: () throws -> T) rethrows -> T {
+    if ownsSequence { return try operation() }
+    return try sequence(operation)
   }
 
   public func sequence<T>(_ operation: () throws -> T) rethrows -> T {

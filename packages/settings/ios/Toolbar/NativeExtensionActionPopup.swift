@@ -29,6 +29,7 @@ enum NativeExtensionActionPopup {
     case replacement, dismissal
   }
 
+  private(set) static var presentationRevision: UInt64 = 0
   private nonisolated static let publishedWindow = Mutex<String?>(nil)
   nonisolated static var visibleWindowId: String? { publishedWindow.withLock { $0 } }
   static var emit: ((String, [String: Any]) -> Void)?
@@ -152,6 +153,7 @@ enum NativeExtensionActionPopup {
     close(reason: .replacement)
     guard lifecycle.finish(request, source: self.source(windowId), eligible: NativeExtensionCatalog.visible(windowId).contains { $0["id"]?.string == extensionId }) else { return }
     let host = ExtensionActionPopupHost(intent: intent, window: window, root: root)
+    presentationRevision &+= 1
     current = host
     publishedWindow.withLock { $0 = windowId }
     AutoHideHost.holdsChanged(windowId)
@@ -249,6 +251,7 @@ enum NativeExtensionActionPopup {
   }
 
   private static func closeHost(_ host: ExtensionActionPopupHost, restoreFocus: Bool = true, focusPage: Bool = false, reason: CloseReason = .dismissal) {
+    presentationRevision &+= 1
     current = nil
     publishedWindow.withLock { $0 = nil }
     AutoHideHost.holdsChanged(host.intent.windowId)

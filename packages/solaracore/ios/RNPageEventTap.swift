@@ -100,6 +100,9 @@ public enum RNPageEventTap {
   @MainActor
   public static func forward(attachment: RNPageAttachment?, name: String, payload: [String: Any], emit: @escaping @MainActor ([String: Any]) -> Void) {
     let disposition = reserve(attachment: attachment, name: name, payload: payload)
+    if ["onActivateRequest", "onCommand"].contains(name),
+      case .rejected = disposition { return }
+    if name == "onCommand", case .reserved = disposition { return }
     if name == "onExternalApp" {
       if case .fallback = disposition, payload["closed"] as? Bool != true, let id = payload["id"] as? String {
         SolaraCorePromptAnswers.externalApp(id, open: false, remember: false)

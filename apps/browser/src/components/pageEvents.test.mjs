@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -6,32 +7,41 @@ import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
+
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const source = read("./pageEvents.ts");
 const webViewSource = read("../../../../packages/solaracore/src/WebView.tsx");
+const promptsSource = read("./site/Prompts.tsx");
+const answersSource = read("./layout/nativePaneOverlays.ts");
 const holdSource = read("../lib/nativeEvents.ts");
 const pooledSource = read("./pooledPages.ts");
+const historySource = read("./layout/history.ts");
 const lifecycleSource = read("../lib/tabLifecycle.ts");
 const sleepPolicySource = read("../lib/tabSleepPolicy.ts");
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const navigation = (url = "https://a.test/", more = {}) => ({ url, title: url, isLoading: false, canGoBack: true, canGoForward: false, themeColor: null, ...more });
 
-function harness({ owned = true, pooled = false, quitting = false } = {}) {
+const candidate = { handlers: source, webView: webViewSource, pool: pooledSource, history: historySource };
+const credentialTest = process.env.SOLARA_PAGE_EVENTS_BASELINE;
+
+function harness({ owned = true, pooled = false, quitting = false, sources = candidate, paired = false, engine = "chromium" } = {}) {
   const calls = [];
   const page = { wasNewTab: true, newTabShown: null, backToNewTab: false, popups: [], status: "" };
   const state = { profiles: { p: {} }, peeks: {}, tabs: { t: { id: "t", url: "https://a.test/", title: "A", profileId: "p", windowId: "w", muted: true, navigation: { seq: 1, url: "https://a.test/" } }, other: { profileId: "p" } }, live: { t: { isLoading: false, canGoBack: true, discarded: false } }, windows: { w: { id: "w", profileId: "p", tabIds: ["t", "other"], activeTabIds: { p: "t" } } } };
   for (const name of ["updateTab", "updateLive", "navigated", "closeTab", "activate", "setFind", "faviconChanged"]) state[name] = (...args) => {
     calls.push({ name, args });
-    if (name === "updateTab") Object.assign(state.tabs.t, args[1]);
+    if (name === "updateTab") replaceTab(args[1]);
     if (name === "updateLive") Object.assign(state.live.t, args[1]);
     if (name === "navigated") { Object.assign(state.tabs.t, args[1]); Object.assign(state.live.t, args[2]); }
   };
   const identity = { tabId: "t", sessionGeneration: "G", registrationGeneration: 1 };
   let authority = identity;
   const current = (candidate) => candidate.tabId === authority.tabId && candidate.sessionGeneration === authority.sessionGeneration && candidate.registrationGeneration === authority.registrationGeneration;
+  let projectedHistory = null;
   const storeAPI = {
     isPageCurrent: current,
-    updatePageContext: (candidate, context) => { calls.push({ name: "context", args: [candidate, context] }); return current(candidate); },
+    nativePageHistory: () => projectedHistory,
+    updatePageContext: (...args) => { calls.push({ name: "updatePageContext", args }); return true; },
   };
   const globals = {};
   const modules = {};
@@ -39,14 +49,45 @@ function harness({ owned = true, pooled = false, quitting = false } = {}) {
   const noop = () => {};
   const sideEffects = new Proxy({}, { get: (_, name) => spy(String(name)) });
   const webviews = new Map([["t", { loadUrl: spy("jsLoad"), setMuted: spy("setMuted") }]]);
-  const useBrowser = Object.assign((selector) => selector(state), { getState: () => state, subscribe: () => noop });
+  const useBrowser = Object.assign((selector) => selector(state), { getState: () => state });
+  useBrowser.subscribe = (listener) => subscribers.push(listener);
+  const navigationHandlers = {};
+  const pageState = {
+    pageOf: () => page,
+    patchPage: (_id, patch) => { calls.push({ name: "patchPage", args: [patch] }); Object.assign(page, patch); },
+    usePage: (_id, selector) => selector(page),
+    setBrowserId: spy("browserId"), setPopover: spy("popover"), usePages: { getState: () => ({ popover: {} }) },
+  };
+
+  let progressValue = 0;
+  let entries = [];
+  const historyCalls = [];
+  const subscribers = [];
+  const replaceTab = (patch) => {
+    const previous = { ...state, tabs: { ...state.tabs } };
+    state.tabs.t = { ...state.tabs.t, ...patch };
+    for (const listener of subscribers) listener(state, previous);
+  };
+  let registration = "inline:G";
+  const nativeAnswers = [];
+  const route = (registration, method, args) => {
+    if (method === "navigationEntries") return entries;
+    if (["goBack", "goForward", "goToOffset"].includes(method)) historyCalls.push({ method, args });
+    if (method === "resolvePasswordPrompt" || method === "resolveAutofillPrompt") nativeAnswers.push({ registration, method, args });
+  };
   const mocks = {
     "@solara/core": { toAppUrl: (url) => url.replace(/^chrome:/, "solara:"), toEngineUrl: (url) => url },
     "expo-modules-core": { requireNativeViewManager: () => noop, requireOptionalNativeModule: () => ({ isPageCurrent: (tabId, sessionGeneration, registrationGeneration) => current({ tabId, sessionGeneration, registrationGeneration }) }) },
-    react: { forwardRef: (fn) => fn },
-    "react/jsx-runtime": { jsx: noop },
+    react: { forwardRef: (fn) => fn, useState: (value) => [value, noop] },
+    "react/jsx-runtime": { jsx: (type, props) => ({ type, props }) },
     "react-native": {},
     "@solara/store": storeAPI,
+    "@solara/settings": { nativeWorkspaceCommand: () => false, nativeEngineBackAvailable: () => false, publishSettingsTopic: noop },
+    "../settings/nativeSettings": { addNativeSettingsHandlers: (handlers) => Object.assign(navigationHandlers, handlers) },
+    "../../lib/webviews": { webviews },
+    "./pageState": pageState,
+    "../layout/pageState": pageState,
+    "./promptGuard": { usePromptInputGuard: () => (answer) => answer },
     "../store/nativeStore": { nativeOwnsWorkspace: () => owned, nativeTabSleepRunning: () => false },
     "../store/browser": { useBrowser },
     "../store/model": { activeTabId: () => "t", engineProfile: (id) => id, isIncognitoProfile: () => false, navigationTo: (url) => ({ seq: 2, url }) },
@@ -60,9 +101,17 @@ function harness({ owned = true, pooled = false, quitting = false } = {}) {
     "../lib/launchLook": { restoredThemeColor: (_id, _url, color) => color },
     "../lib/earlyNavigate": { takeStartedNavigation: () => false },
     "../lib/pageHandoff": { handoffLoaded: () => false },
-    "../lib/webviews": { noteIssued: spy("noteIssued"), notePooledPage: spy("notePooledPage"), webviewRef: () => spy("registerHandle"), webviews },
+    "../lib/webviews": { noteIssued: spy("noteIssued"), notePooledPage: spy("notePooledPage"), webviewRef: (id) => (handle) => {
+      if (handle) webviews.set(id, handle);
+      else webviews.delete(id);
+    }, webviews },
     "./webviews": { webviews },
-    "./layout/pageState": { pageOf: () => page, patchPage: (_id, patch) => { calls.push({ name: "patchPage", args: [patch] }); Object.assign(page, patch); }, setBrowserId: spy("browserId"), setPopover: spy("popover"), usePages: { getState: () => ({ popover: {} }) } },
+    "./layout/pageState": pageState,
+    "../../store/browser": { useBrowser },
+    "../../store/openers": { backClosesToOpener: () => undefined },
+    "../../store/changes": { changedIds: (next, before) => next.t === before.t ? [] : ["t"] },
+    "../../lib/livePage": { livePageId: (id) => id },
+    "../store/pageProgress": { setPageProgress: (_id, value) => { progressValue = value; } },
   };
   function load(name, contents) {
     if (modules[name]) return modules[name];
@@ -72,13 +121,33 @@ function harness({ owned = true, pooled = false, quitting = false } = {}) {
     new vm.Script(code, { filename: name }).runInNewContext({ exports: module.exports, module, require: (id) => mocks[id] ?? sideEffects, queueMicrotask, globalThis: globals, console });
     return module.exports;
   }
-  const webView = load("WebView", webViewSource);
+  if (paired) {
+    mocks["@solara/core"] = load("appUrls", read("../../../../packages/core/src/appUrls.ts"));
+    mocks["./internalUrls"] = load("internalUrls", read("./pages/internalUrls.ts"));
+    mocks["../pages/urls"] = load("urls", read("./pages/urls.ts"));
+    mocks["./backAction"] = mocks["./layout/backAction"] = load("backAction", read("./layout/backAction.ts"));
+  }
+  const webView = load("WebView", sources.webView);
   mocks["@solara/solaracore"] = { ...webView, releaseProfile: spy("releaseProfile") };
   mocks["./tabSleepPolicy"] = load("tabSleepPolicy", sleepPolicySource);
   const lifecycle = load("tabLifecycle", lifecycleSource);
   mocks["../lib/tabLifecycle"] = lifecycle;
-  const events = load("pageEvents", source);
-  const session = events.newPageSession("t", "chromium", null);
+  let prompts;
+  if (paired) {
+    prompts = load("Prompts", promptsSource);
+    mocks["./site/Prompts"] = prompts;
+    load("nativePaneOverlays", answersSource);
+    if (!pooled) webviews.set("t", {
+      ...webView.pooledWebViewHandle(async (method, args) => route(registration, method, args)),
+      setMuted: noop,
+      resolvePasswordPrompt: (...args) => route(registration, "resolvePasswordPrompt", args),
+      resolveAutofillPrompt: (...args) => route(registration, "resolveAutofillPrompt", args),
+    });
+  }
+  const events = load("pageEvents", paired
+    ? sources.handlers + '\nexport const testPageKey = () => sessions.get("t")?.lastPage;'
+    : sources.handlers);
+  const session = events.newPageSession("t", engine, null);
   const handlers = events.pageEventHandlers(session);
   if (owned) events.observePageIdentity(session, identity);
   const props = { transferKey: "t", acceptStoreReport: (report) => events.acceptPageReport(session, report), ...handlers };
@@ -87,17 +156,29 @@ function harness({ owned = true, pooled = false, quitting = false } = {}) {
   const nativeEvents = load("nativeEvents", holdSource);
   const held = [];
   const hold = nativeEvents.createHold({ batch: (run) => run(), schedule: (run) => held.push(run), report: (error) => { throw error; } });
-  mocks["./pageEvents"] = events;
+  mocks["./pageEvents"] = mocks["../pageEvents"] = events;
+  const history = paired ? load("history", sources.history) : null;
   mocks["../lib/nativeEvents"] = nativeEvents;
   globals.__acHoldReport = hold.hold;
-  const startPool = () => {
-    let listener;
-    const pool = { addListener: (_name, callback) => { listener = callback; return { remove: noop }; }, pageCall: async () => undefined };
-    const stop = load("pooledPages", pooledSource).startPooledPages(pool);
-    return { emit: (event) => listener(event), stop };
+  const startPool = (livePages) => {
+    const listeners = new Map();
+    const pool = {
+      addListener: (name, callback) => { listeners.set(name, callback); return { remove: () => listeners.delete(name) }; },
+      livePages: livePages && (() => Promise.resolve(livePages)),
+      pageCall: async (id, method, args, generation) => route(`${id}:${generation}`, method, args),
+    };
+    const stop = load("pooledPages", sources.pool).startPooledPages(pool);
+    return { emit: (name, event) => {
+      const legacy = listeners.get("onPageEvent");
+      if (legacy) legacy({ ...event, name });
+      else listeners.get(name)?.(event);
+    }, stop };
   };
   calls.length = 0;
-  return { calls, state, page, events, session, handlers, webView, props, identity, report, emit, hold, startPool, lifecycle, webviews, setAuthority: (value) => { authority = value; }, setQuitting: (value) => { quitting = value; } };
+  return { calls, state, page, events, prompts, nativeAnswers, history, historyCalls, replaceTab,
+    progress: () => progressValue, setEntries: (value) => { entries = value; }, answers: navigationHandlers,
+    projectHistory: (entry) => { projectedHistory = { newTabShown: entry, backToNewTab: true, historyKnown: true }; },
+    setInlineRegistration: (id) => { registration = id; }, session, handlers, webView, props, identity, report, emit, hold, startPool, lifecycle, webviews, setAuthority: (value) => { authority = value; }, setQuitting: (value) => { quitting = value; } };
 }
 
 const semantics = (calls) => calls.filter(({ name }) => ["updateTab", "updateLive", "navigated", "closeTab"].includes(name));
@@ -111,9 +192,19 @@ test("RN reservation leaves navigation and favicons with the native page", () =>
   h.emit("onStatus", { text: "status" });
   h.emit("onPasswordPrompt", { origin: "https://a.test/" });
   assert.deepEqual(semantics(h.calls), []);
-  for (const name of ["setMuted", "browserId", "showPasswordPrompt"]) assert.ok(h.calls.some((call) => call.name === name), name);
+  for (const name of ["setMuted", "browserId"]) assert.ok(h.calls.some((call) => call.name === name), name);
   assert.equal(h.calls.filter(({ name }) => name === "faviconChanged").length, 0);
   assert.equal(h.page.status, "status");
+});
+
+test("credential offers use the same JS adapter for owned and fallback pages", () => {
+  for (const owned of [false, true]) {
+    const h = harness({ owned });
+    h.emit("onPasswordPrompt", { origin: "https://login.test/", state: "save" });
+    h.emit("onAutofillPrompt", { id: 1, kind: "saveAddress" });
+    const offers = h.calls.filter(({ name }) => name === "showPasswordPrompt" || name === "showAutofillPrompt");
+    assert.equal(offers.length, 2);
+  }
 });
 
 test("RN navigation leaves loads to the native host", async () => {
@@ -129,8 +220,14 @@ test("RN navigation leaves loads to the native host", async () => {
 test("pooled native facts issue no JS load or semantic writes", async () => {
   const h = harness({ pooled: true });
   h.events.followNavigation(h.session, h.state.tabs.t.navigation);
-  for (const [name, payload] of [["onNavigationChange", navigation()], ["onMedia", { playing: true }], ["onDownloadNavigation", { url: "https://a.test/file", committedUrl: "https://a.test/", skipped: false }], ["onDiscarded", { url: "https://a.test/" }]]) h.events.deliverPageEvent(h.session, name, payload, h.identity);
+  const pool = h.startPool();
+  pool.emit("onPageCreated", { ...h.identity, payload: { engine: "chromium", seq: 1 } });
+  for (const [name, payload] of [["onNavigationChange", navigation()], ["onMedia", { playing: true }], ["onDownloadNavigation", { url: "https://a.test/file", committedUrl: "https://a.test/", skipped: false }], ["onDiscarded", { url: "https://a.test/" }]]) {
+    pool.emit(name, { ...h.identity, payload });
+  }
+  h.hold.flush();
   await settle();
+  pool.stop();
   assert.deepEqual(semantics(h.calls), []);
   assert.equal(h.calls.filter(({ name }) => ["jsLoad", "finish", "pageReport"].includes(name)).length, 0);
   assert.equal(h.page.backToNewTab, false);
@@ -167,7 +264,6 @@ test("old generation event cannot affect replacement UI", () => {
   h.hold.flush();
   assert.deepEqual(h.calls, []);
   assert.equal(h.page.status, "");
-  assert.equal(h.events.deliverPageEvent(h.session, "onStatus", { text: "old" }, h.identity), false);
   const fresh = { tabId: "t", sessionGeneration: "H", registrationGeneration: 2 };
   h.handlers.onPageCreated({ ...fresh, generation: "H" });
   h.calls.length = 0;
@@ -266,16 +362,19 @@ test("native clear requires consumed context and exact navigation", () => {
 
 test("native clear matches a null navigation without clearing a reopened overlay", () => {
   const h = harness({ pooled: true });
+  const pool = h.startPool();
+  pool.emit("onPageCreated", { ...h.identity, contextRevision: 0, payload: { engine: "chromium", seq: 1 } });
   h.state.tabs.t.navigation = null;
   h.page.newTabShown = { url: "https://a.test/", title: "A" };
   const consumed = h.events.publishPageContext("t");
   const issue = { ...h.identity, clearNewTabShown: true, contextRevision: consumed.contextRevision, navigation: null };
-  h.events.deliverPageEvent(h.session, "onPageIssue", issue, h.identity);
+  pool.emit("onPageIssue", { ...h.identity, payload: issue });
   assert.equal(h.page.newTabShown, null);
   h.events.publishPageContext("t");
   h.page.newTabShown = { url: "https://a.test/", title: "A reopened" };
-  h.events.deliverPageEvent(h.session, "onPageIssue", issue, h.identity);
+  pool.emit("onPageIssue", { ...h.identity, payload: issue });
   assert.equal(h.page.newTabShown.title, "A reopened");
+  pool.stop();
 });
 
 test("sleeping consumers follow native live facts and retain JS fallback", () => {
@@ -323,26 +422,45 @@ test("unowned native store cannot enable the native pool", () => {
   assert.match(contents, /nonisolated static var available: Bool[^}]+NativeStoreHandle\.opened[^}]+NativeStoreHandle\.ownedWorkspaceAtLaunch/);
 });
 
-test("pooled reload seeds the native context revision clock", () => {
+test("pooled reload seeds the native context revision clock", async () => {
   const h = harness({ pooled: true });
-  h.events.observePageIdentity(h.session, h.identity, 40);
+  const pool = h.startPool([{ ...h.identity, engine: "chromium", contextRevision: 40 }]);
+  await settle();
   const context = h.events.publishPageContext("t");
   assert.equal(context.contextRevision, 41);
   assert.equal(h.calls.at(-1).args[1].contextRevision, 41);
+  pool.stop();
 });
 
 test("owned pooled events cannot fall back to missing identity", () => {
   const h = harness({ pooled: true });
   const pool = h.startPool();
-  const created = { ...h.identity, generation: "G", contextRevision: 3, name: "onPageCreated", payload: { engine: "chromium", seq: 1 } };
-  pool.emit(created);
+  const created = { ...h.identity, payload: { engine: "chromium", seq: 1 } };
+  pool.emit("onPageCreated", created);
   h.calls.length = 0;
-  pool.emit({ tabId: "t", name: "onPageCreated", payload: { engine: "chromium", seq: 1 } });
-  pool.emit({ tabId: "t", name: "onPageGone", payload: {} });
+  pool.emit("onPageCreated", { tabId: "t", payload: { engine: "chromium", seq: 1 } });
+  pool.emit("onPageGone", { tabId: "t", payload: {} });
   assert.deepEqual(h.calls, []);
-  pool.emit({ ...created, name: "onStatus", payload: { text: "current" } });
+  pool.emit("onStatus", { ...created, payload: { text: "current" } });
   h.hold.flush();
   assert.equal(h.page.status, "current");
+  pool.stop();
+});
+
+test("a held pooled presentation cannot pass to a replacement registration", () => {
+  const h = harness({ pooled: true });
+  const pool = h.startPool();
+  const payload = { engine: "chromium", seq: 1 };
+  pool.emit("onPageCreated", { ...h.identity, payload });
+  pool.emit("onStatus", { ...h.identity, payload: { text: "retired" } });
+  const current = { ...h.identity, sessionGeneration: "replacement", registrationGeneration: 2 };
+  h.setAuthority(current);
+  pool.emit("onPageCreated", { ...current, payload });
+  pool.emit("onPageGone", { ...h.identity, payload: {} });
+  pool.emit("onStatus", { ...current, payload: { text: "current" } });
+  h.hold.flush();
+  assert.equal(h.page.status, "current");
+  assert.equal(h.calls.filter(({ name, args }) => name === "patchPage" && args[0].status === "retired").length, 0);
   pool.stop();
 });
 
@@ -403,7 +521,7 @@ test("a replacement clears old transient UI before applying an early media event
 });
 
 test("engine activation preserves a retained workspace before and after cancelled quit", () => {
-  const h = harness();
+  const h = harness({ owned: false });
   h.state.windows.w.keptOnClose = true;
   h.state.windows.w.activeTabIds.p = "other";
   for (const quitting of [false, true, false]) {
@@ -416,7 +534,7 @@ test("engine activation preserves a retained workspace before and after cancelle
 });
 
 test("explicit picture in picture return still reveals a retained workspace", () => {
-  const h = harness();
+  const h = harness({ owned: false });
   h.state.windows.w.keptOnClose = true;
   h.handlers.onActivateRequest({ reason: "pictureInPicture" });
   assert.deepEqual(h.calls, [{ name: "switchToTab", args: ["t"] }, { name: "focus", args: ["w"] }]);
@@ -424,7 +542,7 @@ test("explicit picture in picture return still reveals a retained workspace", ()
 
 test("engine activation still focuses ordinary and physically recovered windows", () => {
   for (const reason of ["page", "window", "pictureInPicture"]) {
-    const h = harness();
+    const h = harness({ owned: false });
     h.handlers.onActivateRequest({ reason });
     assert.deepEqual(h.calls, [{ name: "switchToTab", args: ["t"] }, { name: "focus", args: ["w"] }]);
   }
@@ -432,7 +550,7 @@ test("engine activation still focuses ordinary and physically recovered windows"
 
 test("page activation cannot change selection or focus while quitting", () => {
   for (const retained of [false, true]) {
-    const h = harness({ quitting: true });
+    const h = harness({ owned: false, quitting: true });
     h.state.windows.w.keptOnClose = retained;
     h.state.windows.w.activeTabIds.p = "other";
     for (const reason of ["page", "window", "pictureInPicture"]) h.handlers.onActivateRequest({ reason });
@@ -440,3 +558,372 @@ test("page activation cannot change selection or focus while quitting", () => {
     assert.equal(h.state.windows.w.activeTabIds.p, "other");
   }
 });
+
+test("an owned page activation cannot select or focus through the compatibility handler", () => {
+  const h = harness();
+  for (const reason of ["page", "window", "pictureInPicture"]) {
+    h.emit("onActivateRequest", { reason });
+    h.emit("onActivateRequest", { reason }, { kind: "rejected" });
+  }
+  assert.deepEqual(h.calls, []);
+});
+
+
+test("fallback discard clears the compatibility Forward overlay", () => {
+  const h = harness({ owned: false });
+  h.page.newTabShown = { url: "https://a.test/", title: "Discarded", favicon: null };
+  h.emit("onDiscarded", { url: "https://a.test/" });
+  assert.equal(h.page.newTabShown, null);
+});
+
+
+test("named pooled credential delivery reaches the adapter and rejects a retired registration", () => {
+  const h = harness({ pooled: true });
+  const pool = h.startPool();
+  const create = (identity) => pool.emit("onPageCreated", { ...identity, payload: { engine: "chromium", seq: 1 } });
+  const emit = (identity, id) => {
+    pool.emit("onPasswordPrompt", { ...identity, payload: { origin: "https://login.test/", state: "save" } });
+    pool.emit("onAutofillPrompt", { ...identity, payload: { id, kind: "saveAddress" } });
+  };
+  const seen = () => h.calls.filter(({ name }) => name === "showPasswordPrompt" || name === "showAutofillPrompt");
+  create(h.identity);
+  emit(h.identity, 1);
+  h.hold.flush();
+  assert.equal(seen().length, 2);
+  pool.emit("onPageGone", { ...h.identity, payload: {} });
+  const replacement = { ...h.identity, sessionGeneration: "replacement", registrationGeneration: 2 };
+  h.setAuthority(replacement);
+  create(replacement);
+  pool.emit("onPageGone", { ...h.identity, payload: {} });
+  emit(h.identity, 2);
+  emit(replacement, 3);
+  h.hold.flush();
+  assert.equal(seen().length, 4);
+  assert.equal(seen().at(-1).args[1].id, 3);
+  pool.stop();
+});
+
+test("named pooled load errors settle pending credential context before the next report", () => {
+  const h = harness({ pooled: true });
+  const pool = h.startPool();
+  const emit = (name, payload) => pool.emit(name, { ...h.identity, payload });
+  emit("onPageCreated", { engine: "chromium", seq: 1 });
+  emit("onNavigationChange", navigation("https://b.test/"));
+  h.hold.flush();
+  h.page.passwordPrompt = { state: "save", origin: "https://b.test/" };
+  emit("onDiscarded", { url: "https://b.test/" });
+  emit("onLoadError", { url: "https://b.test/", code: -1004, text: "fixture" });
+  emit("onNavigationChange", navigation("", { committedInitial: true }));
+  h.hold.flush();
+  assert.equal(h.page.passwordPrompt, null);
+  pool.stop();
+});
+
+function baselinePageSources(revision) {
+  const root = new URL("../../../../", import.meta.url);
+  const fromGit = (file) => execFileSync("git", ["show", `${revision}:${file}`], { cwd: root, encoding: "utf8" });
+  return {
+    handlers: fromGit("apps/browser/src/components/pageEvents.ts"),
+    pool: fromGit("apps/browser/src/components/pooledPages.ts"),
+    history: fromGit("apps/browser/src/components/layout/history.ts"),
+    webView: fromGit("packages/solaracore/src/WebView.tsx"),
+  };
+}
+
+async function credentialTrace(sources, pooled, script, replay = false, engine = "chromium") {
+  const h = harness({ sources, pooled, paired: true, engine });
+  const identity = h.identity;
+  const next = { ...identity, sessionGeneration: "H", registrationGeneration: 2 };
+  const a = "https://a.test/";
+  const b = "https://b.test/";
+  const c = "https://c.test/";
+  const created = { engine, seq: 1 };
+  const pool = pooled ? h.startPool(replay ? [{ ...identity, ...created, contextRevision: 0,
+    ready: { browserId: 1 }, navigation: navigation(b) }] : undefined) : null;
+  let current = identity;
+  let inline = h.session;
+  let emitInline = h.emit;
+  const emit = (name, payload, id = current) => {
+    if (pool) pool.emit(name, { ...id, contextRevision: 0, payload });
+    else emitInline(name, payload, { ...id, kind: "reserved" });
+  };
+  if (pool && !replay) emit("onPageCreated", created);
+  else if (pool) await settle();
+  const inspect = (step) => {
+    const { passwordPrompt, autofillPrompt } = h.page;
+    return structuredClone({
+      step, kept: h.page.newTabShown, backToNewTab: h.page.backToNewTab, historyKnown: h.page.historyKnown ?? false,
+      url: h.state.tabs.t.url, progress: h.progress(), historyCalls: h.historyCalls,
+      password: passwordPrompt ?? null, autofill: autofillPrompt ?? null,
+      key: (pooled ? h.events.testPageKey() : inline.lastPage) ?? null, routes: h.nativeAnswers,
+    });
+  };
+  const answers = () => {
+    const password = h.prompts.PasswordPrompt({ tabId: "t" });
+    const autofill = h.prompts.AutofillPrompt({ tabId: "t" });
+    return {
+      password: () => pooled ? h.answers["pane.password"]("w", "t", "save", "fixture", `${b}|fixture|save`)
+        : password?.props.children.props.onButton("save"),
+      mismatchedPassword: () => h.answers["pane.password"]("w", "t", "dismiss", "", `${c}|old|save`),
+      autofill: () => pooled ? h.answers["pane.autofill"]("w", "t", 7, "accept")
+        : autofill?.props.children.props.onButton("accept"),
+    };
+  };
+  const flush = () => h.hold.flush();
+  function replace(retireFirst) {
+    h.setAuthority(next);
+    if (pool) {
+      if (retireFirst) emit("onPageGone", {}, identity);
+      emit("onPageCreated", created, next);
+      if (!retireFirst) emit("onPageGone", {}, identity);
+    } else {
+      const props = h.props;
+      const accepted = h.events.acceptPageReport;
+      if (retireFirst) {
+        h.events.releasePageSession(inline);
+        inline = h.events.newPageSession("t", engine, null);
+      }
+      const session = inline;
+      h.setInlineRegistration("inline:H");
+      emitInline = (name, payload, disposition) => h.webView.deliverWebViewEvent({
+        ...props, ...h.events.pageEventHandlers(session), acceptStoreReport: (report) => accepted(session, report),
+      }, name, { ...payload, storeReport: disposition });
+      emit("onPageCreated", { ...next, generation: "H" }, next);
+    }
+    current = next;
+  }
+  const keep = () => {
+    Object.assign(h.state.tabs.t, { url: "", title: "", favicon: null, navigation: null });
+    h.page.newTabShown = { url: a, title: "A", favicon: null };
+    h.projectHistory(h.page.newTabShown);
+  };
+  const nav = (url, more) => emit("onNavigationChange", navigation(url, more));
+  const offer = () => {
+    emit("onPasswordPrompt", { state: "save", origin: b, username: "fixture", passwordLength: 8 });
+    emit("onAutofillPrompt", { id: 7, kind: "saveCard", lines: ["Fixture card"], origin: b });
+    flush();
+  };
+  if (!replay) nav(b);
+  flush();
+  offer();
+  const trace = [inspect("initial offer")];
+  const mark = (step) => trace.push(inspect(step));
+  const deferReport = (report) => {
+    if (pooled) report();
+    else h.hold.hold(report);
+  };
+  const markAfter = async (step) => {
+    await settle();
+    mark(step);
+  };
+  await script({ h, a, b, c, emit, nav, replace, keep, offer, answers, flush, mark, markAfter, deferReport });
+  pool?.stop();
+  return trace;
+}
+
+const pageSequences = {
+  "internal Back and Forward": async ({ h, mark }) => {
+    h.replaceTab({ url: "", title: "", navigation: null });
+    h.replaceTab({ url: "solara://settings/", title: "Settings", navigation: { seq: 2, url: "solara://settings/" } });
+    h.state.live.t.canGoBack = false;
+    h.history.goBack("t");
+    mark("internal Back");
+    assert.equal(h.page.newTabShown?.url, "solara://settings/");
+    h.history.goForward("t");
+    mark("internal Forward");
+    assert.equal(h.state.tabs.t.url, "solara://settings/");
+  },
+  "renderer history New Tab, first follow and Forward": async ({ h, b, nav, emit, flush, mark }) => {
+    h.page.backToNewTab = true;
+    h.setEntries([{ url: "chrome://version/", title: "A", current: false }, { url: b, title: "B", current: true }]);
+    await h.history.goToHistoryItem("t", { offset: "newTab" });
+    assert.equal(h.page.newTabShown?.url, "solara://version/");
+    mark("canonical kept history entry");
+    nav("chrome://version/");
+    flush();
+    mark("kept report");
+    h.replaceTab({ windowId: "new-window" });
+    emit("onPageIssue", { accepted: false, clearNewTabShown: false, contextRevision: 0, navigation: null });
+    flush();
+    mark("after host move and issue");
+    h.history.goForward("t");
+    mark("Forward");
+    assert.equal(h.state.tabs.t.url, "solara://version/");
+  },
+  "physical-load progress across move, reissue and discard": async ({ h, b, emit, flush, mark, nav }) => {
+    emit("onProgress", { progress: 0.42 });
+    flush();
+    assert.equal(h.progress(), 0.42);
+    mark("before move");
+    h.replaceTab({ windowId: "new-window", navigation: { seq: 2, url: b } });
+    mark("move retains sample");
+    emit("onProgress", { progress: 0.64 });
+    flush();
+    assert.equal(h.progress(), 0.64);
+    mark("same physical load");
+    h.replaceTab({ navigation: { seq: 3, url: b } });
+    emit("onProgress", { progress: 0.2 });
+    flush();
+    mark("same-URL request");
+    emit("onDiscarded", { url: b });
+    flush();
+    assert.equal(h.progress(), 0);
+    mark("discard");
+    nav(b, { isLoading: true });
+    emit("onProgress", { progress: 0.5 });
+    flush();
+    mark("retry");
+  },
+
+  "settled kept URL": async ({ a, nav, keep, flush, mark, answers, markAfter }) => {
+    keep();
+    nav(a);
+    flush();
+    mark("kept report");
+    answers().mismatchedPassword();
+    await markAfter("mismatched password answer");
+  },
+  "later renderer report already committed": async ({ h, a, c, nav, keep, deferReport, flush, mark, markAfter, answers }) => {
+    keep();
+    deferReport(() => nav(a));
+    h.state.tabs.t.url = c;
+    h.projectHistory(null);
+    flush();
+    mark("kept report after native C");
+    answers().mismatchedPassword();
+    await markAfter("delayed mismatched password answer");
+    nav(c);
+    flush();
+    mark("later report delivered");
+  },
+  "Forward clicked before held report": async ({ h, a, b, nav, keep, deferReport, flush, mark, markAfter, answers }) => {
+    keep();
+    deferReport(() => nav(a));
+    Object.assign(h.state.tabs.t, { url: b });
+    h.projectHistory(null);
+    flush();
+    mark("report after Forward click, before the JS reply");
+    h.page.newTabShown = null;
+    answers().mismatchedPassword();
+    await markAfter("delayed mismatched password answer");
+  },
+  "creation before old retirement": async ({ h, a, c, nav, keep, replace, flush, mark, answers, markAfter }) => {
+    const delayed = answers();
+    keep();
+    replace(false);
+    nav(a);
+    flush();
+    mark("replacement reports A");
+    h.projectHistory(null);
+    nav(c);
+    flush();
+    mark("replacement reports C");
+    delayed.password();
+    delayed.autofill();
+    await markAfter("answers after replacement");
+  },
+  "retirement before creation": async ({ a, c, nav, keep, replace, flush, mark, answers, markAfter }) => {
+    const delayed = answers();
+    keep();
+    replace(true);
+    nav(a);
+    nav(c);
+    flush();
+    mark("replacement reports A and C");
+    delayed.password();
+    delayed.autofill();
+    await markAfter("answers after retirement");
+  },
+  "held offers, profile change and quit cancellation": async ({ h, emit, replace, flush, mark, markAfter, answers }) => {
+    const delayed = answers();
+    const previous = h.identity;
+    h.hold.hold(() => emit("onPasswordPrompt", { state: "update", origin: "https://old.test/", username: "old" }, previous));
+    h.hold.hold(() => emit("onAutofillPrompt", { id: 8, kind: "saveAddress", lines: [] }, previous));
+    replace(false);
+    h.state.tabs.t.profileId = "p-next";
+    h.setQuitting(true);
+    flush();
+    mark("old offers during quit");
+    h.setQuitting(false);
+    delayed.password();
+    delayed.autofill();
+    await markAfter("answers after cancelled quit");
+  },
+  "fragment, error, download, discard and recovery": async ({ b, nav, emit, offer, flush, mark }) => {
+    nav(`${b}#section`);
+    for (const [name, payload] of [
+      ["onProgress", { progress: 0.4 }],
+      ["onStatus", { text: "fixture" }],
+      ["onUnresponsive", {}], ["onResponsive", {}], ["onCrashed", {}],
+      ["onDiscarded", { url: b }],
+      ["onLoadError", { url: b, code: -1004, text: "fixture" }],
+      ["onDownloadNavigation", { url: "https://b.test/file", committedUrl: "about:blank", skipped: false }],
+      ["onNavigationChange", navigation("", { committedInitial: true })],
+    ]) {
+      emit(name, payload);
+      flush();
+      mark(name);
+    }
+    offer();
+    emit("onAutofillPrompt", { id: 6, closed: true });
+    flush();
+    mark("stale close ID");
+    emit("onAutofillPrompt", { id: 7, closed: true });
+    emit("onPasswordPrompt", { state: "saved" });
+    flush();
+    mark("matching close ID and password saved");
+  },
+  "WebKit error-page retry": async ({ h, b, nav, emit, flush, mark }) => {
+    h.state.tabs.t.engine = "webkit";
+    emit("onLoadError", { url: b, code: -1004, text: "fixture" });
+    flush();
+    mark("WebKit error");
+    nav(b, { isLoading: true });
+    emit("onProgress", { progress: 0.5 });
+    flush();
+    assert.equal(h.progress(), 0.5);
+    mark("WebKit retry");
+  },
+  "canonical history and adoption": async ({ h, nav, emit, keep, flush, mark }) => {
+    keep();
+    h.page.newTabShown.url = "solara://version/";
+    nav("chrome://version/");
+    flush();
+    mark("canonical kept URL");
+    Object.assign(h.state.tabs.t, { windowId: "new-window", adoptId: "tab:fixture", navigation: null });
+    emit("onProgress", { progress: 0.3 });
+    flush();
+    mark("progress on adopted page");
+    nav("https://a.test/", { isLoading: true });
+    h.state.tabs.t.navigation = { seq: 2, url: "https://a.test/" };
+    delete h.state.tabs.t.adoptId;
+    emit("onProgress", { progress: 0.7 });
+    flush();
+    mark("renderer navigation across adoption and movement");
+  },
+  "live-page replay and current answers": async ({ mark, answers, markAfter }) => {
+    mark("replayed renderer URL");
+    const current = answers();
+    current.password();
+    current.autofill();
+    await markAfter("current answers");
+  },
+};
+
+for (const [label, script] of Object.entries(pageSequences)) {
+  test(`page presentation and credential parity with main: ${label}`, { skip: !credentialTest }, async () => {
+    const main = baselinePageSources(credentialTest);
+    const engine = label === "WebKit error-page retry" ? "webkit" : "chromium";
+    for (const pooled of [true, false]) {
+      const replay = pooled && label === "live-page replay and current answers";
+      const before = await credentialTrace(main, pooled, script, replay, engine);
+      const after = await credentialTrace(candidate, pooled, script, replay, engine);
+      assert.equal(before[0].password?.username, "fixture");
+      assert.equal(before[0].autofill?.id, 7);
+      assert.equal(before[0].key, "https://b.test/");
+      if (label === "live-page replay and current answers") assert.equal(before.at(-1).routes.length, 2);
+      if (label === "later renderer report already committed") assert.equal(before[2].routes.length, 0);
+      assert.deepEqual(after, before, pooled ? "pooled event and answer route" : "inline event and answer route");
+    }
+  });
+}

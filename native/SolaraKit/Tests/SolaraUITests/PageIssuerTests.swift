@@ -34,9 +34,9 @@ struct IssuerFixture {
   let binding: PageHostBinding
   var id: String { binding.tabId }
 
-  init(engine: PageEngine = .chromium, host: PageHost = .pooled, shown: String? = nil, deliver: PageRegistry.Deliver? = nil) throws {
+  init(engine: PageEngine = .chromium, host: PageHost = .pooled, shown: String? = nil, small: Bool = false, deliver: PageRegistry.Deliver? = nil) throws {
     store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
-    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://page.example/"]])).result?.string)
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://page.example/", "small": .bool(small)]])).result?.string)
     let id = try #require(store.state.windows[window]?.tabIds.first)
     if engine == .webKit { try store.dispatch(Command("updateTab", [.string(id), ["engine": "webkit"]])) }
     issuer = PageIssuer(store: store, registry: PageRegistry(), deliver: deliver)
@@ -120,6 +120,305 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
 
 @MainActor
 @Suite struct PageIssuerTests {
+  @Test(arguments: [PageHost.reactNative, .pooled], [false, true])
+  func rendererActivationSurvivesOnlyOnTheCurrentHostAfterCancelledQuit(host: PageHost, retained: Bool) throws {
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(host: host, deliver: { held.work.append($0) })
+    let issuer = fixture.issuer
+    let store = fixture.store
+    let window = try #require(store.state.tabs[fixture.id]?.windowId)
+    let selected = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": "https://selected.example/"]])).result?.string)
+    let otherWindow = try #require(try store.dispatch(Command("createWindow", [["url": "https://focused.example/"]])).result?.string)
+    try store.dispatch(Command("setFocusedWindow", [.string(otherWindow)]))
+    try store.dispatch(Command("setWindowKeptOnClose", [.string(window), .bool(retained)]))
+    held.runAll()
+
+    var epoch: Int? = 0
+    var focused: [String] = []
+    let previous = PageIssuer.routeRendererActivation
+    defer { PageIssuer.routeRendererActivation = previous }
+    PageIssuer.routeRendererActivation = { issuer, binding, allowsRetained in
+      guard let admitted = epoch else { return }
+      issuer.activateFromRenderer(binding, allowsRetained: allowsRetained, pooledWindow: { window }, allowed: { epoch == admitted },
+        focusWindow: { focused.append($0) })
+    }
+    let reason: JSONValue = ["reason": retained ? "pictureInPicture" : "window"]
+    #expect(issuer.reserveEvent(fixture.binding, name: "onActivateRequest", payload: reason) == nil)
+    #expect(held.work.count == 1)
+
+    let replacementOwner = IssuerProducer()
+    let replacement = try #require(issuer.attach(tabId: fixture.id, engine: .chromium,
+      host: host == .reactNative ? .pooled : .reactNative, owner: replacementOwner,
+      context: fixture.binding.context, perform: replacementOwner.perform))
+    issuer.retire(fixture.binding)
+    #expect(issuer.reserveEvent(fixture.binding, name: "onActivateRequest", payload: reason) == nil)
+    #expect(issuer.reserveEvent(replacement, name: "onActivateRequest", payload: reason) == nil)
+    epoch = nil
+    #expect(issuer.reserveEvent(replacement, name: "onActivateRequest", payload: reason) == nil)
+    epoch = 1
+    held.runAll()
+
+    #expect(issuer.registry.descriptors.map(\.registration) == [replacement.registration].compactMap { $0 })
+    #expect(store.state.activeTabId(window) == selected)
+    #expect(store.state.ui.focusedWindowId == otherWindow)
+    #expect(focused.isEmpty)
+    #expect(store.state.windows[window]?.keptOnClose == (retained ? true : nil))
+
+    if retained {
+      #expect(issuer.reserveEvent(replacement, name: "onActivateRequest", payload: ["reason": "page"]) == nil)
+      held.runAll()
+      #expect(focused.isEmpty)
+      #expect(store.state.activeTabId(window) == selected)
+    }
+
+    #expect(issuer.reserveEvent(replacement, name: "onActivateRequest", payload: reason) == nil)
+    store.enqueueSequenced(Command("setFocusedWindow", [.string(window)]), origin: .native)
+    held.runAll()
+    #expect(store.state.activeTabId(window) == selected)
+    #expect(focused.isEmpty)
+    try store.dispatch(Command("setFocusedWindow", [.string(otherWindow)]))
+
+    #expect(issuer.reserveEvent(replacement, name: "onActivateRequest", payload: reason) == nil)
+    held.runAll()
+    #expect(store.state.activeTabId(window) == fixture.id)
+    #expect(store.state.ui.focusedWindowId == window)
+    #expect(focused == [window])
+
+    let previousLifecycle = PageIssuer.lifecycleEvent
+    defer { PageIssuer.lifecycleEvent = previousLifecycle }
+    let payload: JSONValue = ["text": "live fixture"]
+    var delivered: [PageIdentity] = []
+    PageIssuer.lifecycleEvent = { sender, binding, name, report in
+      if sender === issuer, name == "onStatus", report == payload { delivered.append(binding.identity) }
+    }
+    #expect(issuer.reserveEvent(fixture.binding, name: "onStatus", payload: payload) == nil)
+    #expect(issuer.reserveEvent(replacement, name: "onStatus", payload: payload) != nil)
+    held.runAll()
+    #expect(delivered == [replacement.identity])
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func activationRequiresTheCurrentWindowPlacement(host: PageHost) throws {
+    let delivery = HeldDeliveries()
+    let fixture = try IssuerFixture(host: host, deliver: { delivery.work.append($0) })
+    let window = try #require(fixture.store.state.tabs[fixture.id]?.windowId)
+    let destination = try #require(try fixture.store.dispatch(Command("createWindow", [])).result?.string)
+    var placed = window
+    var revealed: [String] = []
+    func activate(_ binding: PageHostBinding) {
+      fixture.store.sequence {
+        fixture.issuer.activateFromRenderer(binding, allowsRetained: false, pooledWindow: { placed },
+          allowed: { true }, focusWindow: { revealed.append($0) })
+      }
+    }
+    delivery.runAll()
+    activate(fixture.binding)
+    try fixture.store.dispatch(Command("moveTabsToWindow", [[.string(fixture.id)], .string(destination)]))
+    activate(fixture.binding)
+    delivery.runAll()
+    #expect(revealed.isEmpty)
+
+    if host == .pooled {
+      placed = destination
+      activate(fixture.binding)
+      delivery.runAll()
+    } else {
+      let owner = IssuerProducer()
+      let context = PageHostContext.initial(navigationSeq: fixture.store.state.tabs[fixture.id]?.navigation.flatMap { Int(exactly: $0.seq) },
+        wasNewTab: false, cached: nil)
+      let replacement = try #require(fixture.issuer.attach(tabId: fixture.id, engine: .chromium, host: .reactNative,
+        owner: owner, context: context, perform: owner.perform))
+      activate(replacement)
+      delivery.runAll()
+    }
+    #expect(revealed == [destination])
+  }
+
+  @Test(arguments: [false, true])
+  func rendererActivationCanTargetTheWindowOfAKeeperParkedPage(retained: Bool) throws {
+    let delivery = HeldDeliveries()
+    let fixture = try IssuerFixture(deliver: { delivery.work.append($0) })
+    let store = fixture.store
+    let window = try #require(store.state.tabs[fixture.id]?.windowId)
+    let profile = try #require(store.state.tabs[fixture.id]?.profileId)
+    let selected = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": "https://other.example/"]])).result?.string)
+    try store.dispatch(Command("setWindowKeptOnClose", [.string(window), .bool(retained)]))
+    let page = HoldingPage()
+    let pool = TabViewPool(slots: TabSlots(), make: { _, _ in page }, schedule: { _ in })
+    pool.update([TabViewWanted(tabId: fixture.id, windowId: window, shown: .none, profileId: profile)])
+    pool.reconcile()
+    #expect(page.view.superview === pool.keeper)
+    #expect(store.state.activeTabId(window) == selected)
+
+    let previous = PageIssuer.routeRendererActivation
+    defer { PageIssuer.routeRendererActivation = previous }
+    var focused: [String] = []
+    PageIssuer.routeRendererActivation = { issuer, binding, allowsRetained in
+      issuer.activateFromRenderer(binding, allowsRetained: allowsRetained,
+        pooledWindow: { pool.placedWindow(binding.tabId, allowKeeper: true, window: { _ in nil }) },
+        allowed: { true }, focusWindow: { focused.append($0) })
+    }
+    if retained {
+      #expect(fixture.issuer.reserveEvent(fixture.binding, name: "onActivateRequest", payload: ["reason": "page"]) == nil)
+      delivery.runAll()
+      #expect(store.state.activeTabId(window) == selected)
+      #expect(focused.isEmpty)
+    }
+    let reason: JSONValue = ["reason": retained ? "pictureInPicture" : "page"]
+    #expect(fixture.issuer.reserveEvent(fixture.binding, name: "onActivateRequest", payload: reason) == nil)
+    delivery.runAll()
+    #expect(store.state.activeTabId(window) == fixture.id)
+    #expect(focused == [window])
+  }
+
+  @Test func pictureInPictureReturnCannotUndoLaterWindowRetention() throws {
+    let delivery = HeldDeliveries()
+    let fixture = try IssuerFixture(host: .reactNative, deliver: { delivery.work.append($0) })
+    let window = try #require(fixture.store.state.tabs[fixture.id]?.windowId)
+    var revealed: [String] = []
+    func activate() {
+      fixture.issuer.activateFromRenderer(fixture.binding, allowsRetained: true,
+        allowed: { true }, focusWindow: { revealed.append($0) })
+    }
+    activate()
+    try fixture.store.dispatch(Command("setWindowKeptOnClose", [.string(window), true]))
+    delivery.runAll()
+    #expect(revealed.isEmpty)
+    activate()
+    delivery.runAll()
+    #expect(revealed == [window])
+  }
+
+  @Test func latestRendererActivationWinsWithoutMaskingUserSelection() throws {
+    let delivery = HeldDeliveries()
+    let fixture = try IssuerFixture(host: .reactNative, deliver: { delivery.work.append($0) })
+    let window = try #require(fixture.store.state.tabs[fixture.id]?.windowId)
+    let second = try #require(try fixture.store.dispatch(Command("newTab", [.string(window), ["url": "https://second.example/"]])).result?.string)
+    let third = try #require(try fixture.store.dispatch(Command("newTab", [.string(window), ["url": "https://third.example/"]])).result?.string)
+    let owner = IssuerProducer()
+    let context = PageHostContext.initial(navigationSeq: fixture.store.state.tabs[second]?.navigation.flatMap { Int(exactly: $0.seq) },
+      wasNewTab: false, cached: nil)
+    let other = try #require(fixture.issuer.attach(tabId: second, engine: .chromium, host: .reactNative,
+      owner: owner, context: context, perform: owner.perform))
+    var revealed: [String] = []
+    func activate(_ binding: PageHostBinding) {
+      fixture.issuer.activateFromRenderer(binding, allowsRetained: false,
+        allowed: { true }, focusWindow: { revealed.append($0) })
+    }
+    activate(fixture.binding)
+    activate(other)
+    delivery.runAll()
+    #expect(fixture.store.state.activeTabId(window) == second)
+    #expect(revealed == [window])
+
+    activate(fixture.binding)
+    try fixture.store.dispatch(Command("activate", [.string(third)]))
+    delivery.runAll()
+    #expect(fixture.store.state.activeTabId(window) == third)
+    #expect(revealed == [window])
+
+    activate(fixture.binding)
+    try fixture.store.dispatch(Command("activate", [.string(second)]))
+    try fixture.store.dispatch(Command("activate", [.string(third)]))
+    delivery.runAll()
+    #expect(fixture.store.state.activeTabId(window) == third)
+    #expect(revealed == [window])
+
+    activate(fixture.binding)
+    activate(other)
+    fixture.issuer.retire(other)
+    delivery.runAll()
+    #expect(fixture.store.state.activeTabId(window) == fixture.id)
+    #expect(revealed == [window, window])
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func foregroundSelectionFencesBackgroundActivation(host: PageHost) throws {
+    let delivery = HeldDeliveries()
+    let fixture = try IssuerFixture(host: host, deliver: { delivery.work.append($0) })
+    let window = try #require(fixture.store.state.tabs[fixture.id]?.windowId)
+    let foreground = try #require(try fixture.store.dispatch(Command("createWindow", [["url": "https://one.example/"]])).result?.string)
+    let first = try #require(fixture.store.state.activeTabId(foreground))
+    let second = try #require(try fixture.store.dispatch(Command("newTab", [.string(foreground), ["url": "https://two.example/"]])).result?.string)
+    try fixture.store.dispatch(Command("setFocusedWindow", [.string(foreground)]))
+    delivery.runAll()
+    var focused: [String] = []
+    fixture.issuer.activateFromRenderer(fixture.binding, allowsRetained: false, pooledWindow: { window },
+      allowed: { true }, focusWindow: { focused.append($0) })
+    try fixture.store.dispatch(Command("activate", [.string(first)]))
+    try fixture.store.dispatch(Command("activate", [.string(second)]))
+    delivery.runAll()
+    #expect(fixture.store.state.ui.focusedWindowId == foreground)
+    #expect(fixture.store.state.activeTabId(foreground) == second)
+    #expect(focused.isEmpty)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled], ["Peek", "Little Solara"])
+  func deferredRendererEscapeRejectsChangedPlacementQuitOrSurface(host: PageHost, surface: String) throws {
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(host: host, small: surface == "Little Solara", deliver: { held.work.append($0) })
+    let store = fixture.store
+    let window = try #require(store.state.tabs[fixture.id]?.windowId)
+    let peek = surface == "Peek"
+    let owner = IssuerProducer()
+    let binding: PageHostBinding
+    if peek {
+      let id = try #require(try store.dispatch(Command("openPeek", [.string(fixture.id), "https://peek.example/"])).result?.string)
+      let tab = try #require(store.state.tabs[id])
+      binding = try #require(fixture.issuer.attach(tabId: id, engine: .chromium, host: host,
+        owner: owner, context: PageHostContext.initial(navigationSeq: tab.navigation.flatMap { Int(exactly: $0.seq) },
+          wasNewTab: tab.url.isEmpty, cached: nil), perform: owner.perform))
+    } else {
+      binding = fixture.binding
+    }
+    let source = try #require(PageOpenSource(state: store.state, memory: store.memory, tabId: binding.tabId))
+    var quitEpoch: Int? = 0
+    var pooledWindow: String? = window
+    var revision: UInt64 = 0
+    var dismissed = 0
+    func schedule() throws {
+      let current = fixture.issuer.rendererCommandScope(binding, source: source,
+        pooledWindow: { pooledWindow }, epoch: { quitEpoch }, allowPeek: peek, surfaceRevisions: { [revision] })
+      let admitted = try #require(current)
+      fixture.issuer.afterIngress {
+        if admitted() { dismissed += 1 }
+      }
+    }
+
+    try schedule()
+    quitEpoch = nil
+    quitEpoch = 1
+    held.runAll()
+    #expect(dismissed == 0)
+
+    try schedule()
+    revision += 2
+    held.runAll()
+    #expect(dismissed == 0)
+
+    try schedule()
+    try store.dispatch(Command("setFind", [.string(binding.tabId), ["open": true]]))
+    try store.dispatch(Command("setFind", [.string(binding.tabId), ["open": false]]))
+    held.runAll()
+    #expect(dismissed == 0)
+
+    try schedule()
+    held.runAll()
+    #expect(dismissed == 1)
+
+    try schedule()
+    if peek {
+      try store.dispatch(Command("closePeek", [.string(window)]))
+      try store.dispatch(Command("openPeek", [.string(fixture.id), "https://peek.example/"]))
+    } else {
+      let target = try #require(try store.dispatch(Command("createWindow", [[:]])).result?.string)
+      try store.dispatch(Command("moveTabsToWindow", [.array([.string(binding.tabId)]), .string(target)]))
+      pooledWindow = target
+    }
+    held.runAll()
+    #expect(dismissed == 1)
+  }
+
   @Test func inlinePermissionRegistrationRetiresWhenPoolTakesOver() throws {
     let fixture = try IssuerFixture(host: .reactNative, deliver: { $0() })
     let inlineRegistration = try #require(fixture.binding.registration)

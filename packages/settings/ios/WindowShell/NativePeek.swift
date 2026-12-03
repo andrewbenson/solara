@@ -60,9 +60,13 @@ enum NativePeek {
         let tab = state.tabs[binding.tabId], let peek = state.peeks[tab.windowId],
         peek.tabId == tab.id || peek.sourceId == tab.id, state.find[tab.id]?.json["open"]?.bool != true,
         state.windowUi[tab.windowId]?.panelOpen != true, NativeSelectionTools.popoverSnapshot()[tab.id] == nil else { return false }
+      guard let source = PageOpenSource(state: state, memory: issuer.store.memory, tabId: tab.id),
+        let current = NativeSelectionTools.rendererCommandScope(issuer, binding, source: source, escape: true, allowPeek: true) else { return true }
+      let folder = NativeTileFolders.openRevision(in: tab.windowId)
       issuer.afterIngress {
-        guard issuer.isCurrent(binding) else { return }
-        if !NativeTileFolders.close(in: tab.windowId) { action(tab.windowId, tabId: peek.tabId, action: "dismiss") }
+        guard current() else { return }
+        if folder != nil { _ = NativeTileFolders.close(in: tab.windowId) }
+        else { action(tab.windowId, tabId: peek.tabId, action: "dismiss") }
       }
       return true
     }

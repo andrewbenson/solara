@@ -170,6 +170,12 @@ try {
       assert.equal((await probe("read")).at(-1), `${base}/a`);
       const page = await app.page("/a");
       await page.eval("getSelection().selectAllChildren(document.body); true");
+      const beforeRendererCopy = (await probe("read")).length;
+      await run('return expo.modules.SolaraTabPool.devPageEvent("a", "onCommand", { command: "copyLinkToHighlight" });');
+      await until("renderer copy link to highlight", async () => {
+        const copied = await probe("read");
+        return copied.length === beforeRendererCopy + 1 && copied.at(-1)?.includes("#:~:text=");
+      });
       await menu("w1", "copyUrl");
       await until("quote offer then native toast action", async () => {
         await probe("quote");
@@ -249,8 +255,10 @@ try {
     await handledNatively("frozen Back and Forward");
     pass("Back on a frozen copy moves then navigates");
     pass("Forward on a frozen copy moves then navigates");
+    const requestsBeforePinRestore = loads("/a");
     await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/a`)}); return true;`);
-    await until("pin history fixture restored", state => state.tabs.a.url === `${base}/a`);
+    await until("pin history fixture restored", state =>
+      loads("/a") > requestsBeforePinRestore && state.tabs.a.url === `${base}/a` && state.live?.a?.isLoading === false);
     await reloads("shared pin reload is native", "/a", () => menu("w1", "reload"));
     await until("pin reload arrives back in the invoking window", state => state.tabs.a.windowId === "w1");
     await run(`ac.store.getState().navigate("a", ${JSON.stringify(`${base}/pin-away`)}); return true;`);
@@ -373,7 +381,33 @@ try {
   await handledNatively("bookmark direct bridge");
   await run(`ac.store.getState().openPeek("a", ${JSON.stringify(`${base}/peek`)}); return true;`);
   const peek = await until("bookmark Peek ready", (s) => !!s.peeks?.w1?.tabId);
-  await openBookmarkIn("w1", peek.peeks.w1.tabId);
+  if (!baseline) {
+    const peekId = peek.peeks.w1.tabId;
+    const probe = (action) => run(`return expo.modules.SolaraSettings.devLinkCommands(${JSON.stringify(action)});`);
+    const rendererCopy = () => run(`return expo.modules.SolaraTabPool.devPageEvent(${JSON.stringify(peekId)}, "onCommand", { command: "copyLinkToHighlight" });`);
+    const peekPage = await app.page("/peek");
+    await peekPage.eval("getSelection().selectAllChildren(document.body); true");
+    await probe("begin");
+    try {
+      assert.equal(await rendererCopy(), true);
+      await until("renderer copy from a visible Peek", async () => (await probe("read"))[0]?.startsWith(`${base}/peek#:~:text=`));
+      pass("renderer copy link to highlight targets the visible Peek");
+
+      await probe("holdQuoteResult");
+      assert.equal(await rendererCopy(), true);
+      await until("Peek renderer returned the quote", async () => (await probe("quoteResult"))[0] === "ready");
+      await run('ac.store.getState().closePeek("w1"); return true;');
+      await until("the quote source retired", (s) => !s.peeks.w1 && !s.tabs[peekId]);
+      const replacementPeekId = await run(`return ac.store.getState().openPeek("a", ${JSON.stringify(`${base}/peek`)});`);
+      assert.notEqual(replacementPeekId, peekId);
+      await until("another Peek is visible at the same URL", (s) => s.peeks.w1?.tabId === replacementPeekId);
+      const beforeDelivery = await probe("read");
+      assert.equal(beforeDelivery.length, 1);
+      assert.deepEqual(await probe("deliverQuoteResult"), beforeDelivery);
+      pass("a pending renderer quote from a retired Peek cannot write to the clipboard");
+    } finally { await probe("end"); }
+  }
+  await openBookmarkIn("w1", (await nativeState()).peeks.w1.tabId);
   await run('ac.store.getState().closePeek("w1"); return true;');
   const privateWindow = await run('return ac.store.getState().createWindow({ incognito: true, profileId: "default", url: "about:blank" });');
   const privateState = await until("private bookmark window", (s) => !!s.windows[privateWindow]);

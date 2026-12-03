@@ -12,9 +12,34 @@ export type PooledPageProps = {
 };
 
 export type PooledPageIdentity = { tabId: string; sessionGeneration: string; registrationGeneration: number };
-export type PooledPageEvent = PooledPageIdentity & { generation: string; contextRevision: number; factsOwner: "native"; navigationOwner: "native"; eventSeq?: number; name: string; payload: Record<string, unknown> };
+export type PooledPresentationName =
+  | "onPageIssue"
+  | "onReady"
+  | "onNavigationChange"
+  | "onDownloadNavigation"
+  | "onLoadError"
+  | "onProgress"
+  | "onMedia"
+  | "onPasswordPrompt"
+  | "onAutofillPrompt"
+  | "onStatus"
+  | "onCrashed"
+  | "onUnresponsive"
+  | "onResponsive"
+  | "onFullscreen"
+  | "onMediaAccess"
+  | "onSecurity"
+  | "onContentBlocked"
+  | "onDiscarded"
+  | "onPageMessage";
 
-export type LivePooledPage = PooledPageIdentity & { generation: string; contextRevision: number; engine: string; ready: Record<string, unknown> | null; navigation: Record<string, unknown> | null };
+type PooledPageEvents = {
+  onPageCreated: { engine: "chromium" | "webkit"; seq: number };
+  onPageGone: Record<string, never>;
+} & { [K in PooledPresentationName]: unknown };
+
+export type PooledPageEvent<K extends keyof PooledPageEvents> = PooledPageIdentity & { contextRevision: number; eventSeq?: number; payload: PooledPageEvents[K] };
+export type LivePooledPage = PooledPageIdentity & { contextRevision: number; engine: "chromium" | "webkit"; ready: { browserId: number; tabId?: number } | null; navigation: unknown | null };
 
 export type TabPool = {
   available(): boolean;
@@ -22,7 +47,7 @@ export type TabPool = {
   claimFocusPage(generation: number, tabId: string): Promise<boolean>;
   setPageProps(tabId: string, props: PooledPageProps): Promise<void>;
   livePages?(): Promise<LivePooledPage[]>;
-  addListener(name: "onPageEvent", listener: (event: PooledPageEvent) => void): EventSubscription;
+  addListener<K extends keyof PooledPageEvents>(name: K, listener: (event: PooledPageEvent<K>) => void): EventSubscription;
   addListener(name: "onPlaced", listener: (event: { places: Record<string, string> }) => void): EventSubscription;
 };
 

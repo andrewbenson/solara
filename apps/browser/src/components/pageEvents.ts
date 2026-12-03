@@ -1,5 +1,5 @@
 import { nativeWorkspaceCommand } from "@solara/settings";
-import { unwrapPageEvent, type PageEngine, type PageCreated, type PageIssue, type StoreReportDisposition, type ViewEventName, type WebViewProps } from "@solara/solaracore";
+import { type PageEngine, type PageCreated, type PageIssue, type StoreReportDisposition, type WebViewProps } from "@solara/solaracore";
 import { reportsKnownHistory } from "./layout/backAction";
 import { isPageCurrent, updatePageContext, type PageContext, type PageIdentity } from "@solara/store";
 import { nativeOwnsWorkspace } from "../store/nativeStore";
@@ -142,15 +142,6 @@ export function acceptPageReport(session: PageSession, report: StoreReportDispos
   if (report.kind === "rejected") return false;
   if (report.kind === "fallback") return session.factsOwner === "js";
   return observePageIdentity(session, { tabId: session.tabId, sessionGeneration: report.sessionGeneration, registrationGeneration: report.registrationGeneration });
-}
-
-export function deliverPageEvent(session: PageSession, name: ViewEventName, payload: unknown, identity: PageIdentity): boolean {
-  if (!isPageCurrent(identity) || session.identity?.sessionGeneration !== identity.sessionGeneration || session.identity.registrationGeneration !== identity.registrationGeneration) return false;
-  const handler = pageEventHandlers(session)[name as PageEventName] as ((...args: unknown[]) => void) | undefined;
-  if (!handler) return false;
-  const eventPayload = name === "onPageCreated" || name === "onPageIssue" ? { ...(payload as object), ...identity } : payload;
-  handler(...unwrapPageEvent(name, eventPayload as never));
-  return true;
 }
 
 export function followNavigation(session: PageSession, navigation: Tab["navigation"] | undefined) {
@@ -319,7 +310,7 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
     },
     onActivateRequest: ({ reason }) => {
       const t = tab();
-      if (!t || isQuitting()) return;
+      if (session.factsOwner !== "js" || !t || isQuitting()) return;
       if (store().windows[t.windowId]?.keptOnClose && reason !== "pictureInPicture") return;
       switchToTab(tabId);
       focus(t.windowId);

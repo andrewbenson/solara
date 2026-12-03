@@ -57,6 +57,9 @@ public enum WindowHost {
   }
   @MainActor public static var browserWindowIDs: Set<String> { WindowManager.shared.workspaceWindowIDs }
   @MainActor public static var canSyncWorkspaceWindows: Bool { !WindowManager.shared.isTerminating }
+  @MainActor public static var workspaceActivationEpoch: Int? {
+    canSyncWorkspaceWindows ? WindowManager.shared.quitAttempt : nil
+  }
   @MainActor public static func restoreBrowserFullScreen(_ ids: [String], focus: String?) {
     WindowManager.shared.restoreFullScreen(ids: ids, focus: focus)
   }
@@ -1060,7 +1063,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private enum QuitStep { case none, saving, waitingForBookmarks, waitingForUpdater }
   private var quitStep = QuitStep.none
-  private var quitAttempt = 0
+  private(set) var quitAttempt = 0
 
   private var saveWait: Timer?
   private var lateSaveAlert: NSAlert?

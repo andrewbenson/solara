@@ -3,6 +3,7 @@ import Foundation
 import SolaraCore
 import SolaraModel
 import SolaraOmnibox
+import SolaraShell
 import SolaraStore
 import SolaraUI
 
@@ -50,8 +51,14 @@ enum NativeSelectionTools {
     guard lifecycle == nil else { return }
     PageIssuer.consumeLifecycleEvent = { issuer, binding, name, payload in
       guard issuer.store === observed, NativeStoreHandle.ownsWorkspace,
-        name == "onCommand", payload["command"]?.string == "escape", zoomShown(binding.tabId) else { return false }
-      dismissZoom(binding.tabId, revision: zoomRevision(binding.tabId))
+        name == "onCommand", payload["command"]?.string == "escape", zoomShown(binding.tabId),
+        let source = PageOpenSource(state: issuer.store.state, memory: issuer.store.memory, tabId: binding.tabId),
+        let current = rendererCommandScope(issuer, binding, source: source, escape: true) else { return false }
+      let revision = zoomRevision(binding.tabId)
+      issuer.afterSequence {
+        guard current() else { return }
+        dismissZoom(source.tabId, revision: revision)
+      }
       return true
     }
     PageIssuer.lifecycleEvent = receive
@@ -135,9 +142,51 @@ enum NativeSelectionTools {
     }
   }
 
+  static func rendererCommandScope(_ issuer: PageIssuer, _ binding: PageHostBinding,
+    source: PageOpenSource, escape: Bool, allowPeek: Bool = false) -> (@MainActor () -> Bool)? {
+    let store = issuer.store
+    let ownership = NativeStoreHandle.ownershipGeneration
+    let revisions: @MainActor () -> [UInt64] = {
+      [popovers.revision(source.tabId), UInt64(NativeTileFolders.panelRevision),
+        NativeExtensionActionPopup.presentationRevision]
+    }
+    return issuer.rendererCommandScope(binding, source: source,
+      pooledWindow: { [weak binding] in binding.flatMap { TabPoolHost.shared.placedWindow(for: $0) } },
+      epoch: { [weak issuer] in
+        guard let issuer, PageIssuer.shared === issuer, NativeStoreHandle.store === store,
+          NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen,
+          NativeStoreHandle.ownershipGeneration == ownership else { return nil }
+        return WindowHost.workspaceActivationEpoch
+      }, allowPeek: allowPeek, surfaceRevisions: escape ? revisions : nil)
+  }
+
   private static func receive(_ issuer: PageIssuer, _ binding: PageHostBinding, _ name: String, _ payload: JSONValue) {
     guard issuer.store === observed, let store = observed, NativeStoreHandle.ownsWorkspace,
       let value = try? JSONSerialization.jsonObject(with: Data(payload.text().utf8)) as? [String: Any] else { return }
+    if name == "onCommand", let command = value["command"] as? String, ["escape", "copyLinkToHighlight"].contains(command) {
+      let copyHighlight = command == "copyLinkToHighlight"
+      guard let source = PageOpenSource(state: store.state, memory: store.memory, tabId: binding.tabId),
+        let current = rendererCommandScope(issuer, binding, source: source, escape: !copyHighlight, allowPeek: copyHighlight) else { return }
+      if copyHighlight {
+        issuer.afterSequence {
+          guard current() else { return }
+          let args: JSONValue = ["tabId": .string(source.tabId)]
+          _ = NativeLinkCommands.perform("copyQuoteLink", arg: args.text(), windowId: source.windowId, sourceCurrent: current)
+        }
+      } else if popovers.values[source.tabId] != nil {
+        let revision = popovers.revision(source.tabId)
+        issuer.afterSequence {
+          guard current(), popovers.revision(source.tabId) == revision else { return }
+          _ = setPopover(source.tabId, value: nil)
+        }
+      } else if let revision = NativeTileFolders.openRevision(in: source.windowId) {
+        issuer.afterSequence {
+          guard current(), NativeTileFolders.openRevision(in: source.windowId) == revision else { return }
+          _ = NativeTileFolders.close(in: source.windowId)
+        }
+      }
+      return
+    }
     let tabId = binding.tabId
     var entry = entries[tabId].flatMap { $0.identity == binding.identity ? $0 : nil } ?? Entry(identity: binding.identity)
     let was = entry.page.selection

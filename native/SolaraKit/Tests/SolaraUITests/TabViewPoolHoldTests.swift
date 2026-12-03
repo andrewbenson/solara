@@ -129,6 +129,51 @@ struct TabViewPoolHoldTests {
     #expect(a.view.superview === rig.hiddenBox)
   }
 
+  @Test func crossWindowHoldDoesNotAcknowledgeTheDestinationBeforeThePhysicalMove() throws {
+    let rig = Rig()
+    let outgoing = try rig.showDrawn("a", others: ["b"])
+    let target = NSWindow(contentRect: rig.card.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+    target.isReleasedWhenClosed = false
+    let hidden = NSView(frame: rig.card.bounds)
+    target.contentView?.addSubview(hidden)
+    rig.pool.hiddenContainer = { $0 == "w2" ? hidden : rig.hiddenBox }
+    let windows = ["w1": rig.window, "w2": target]
+    #expect(rig.pool.placedWindow("a", window: { windows[$0] }) == "w1")
+
+    rig.pool.update([rig.wanted("b", .card), TabViewWanted(tabId: "a", windowId: "w2", shown: .none, profileId: "p1")])
+    rig.turn()
+    #expect(rig.pool.place("a") == .hidden("w2"))
+    #expect(rig.pool.heldTabIds == ["a"])
+    #expect(outgoing.view.window === rig.window)
+    #expect(rig.pool.placedWindow("a", window: { windows[$0] }) == nil)
+    #expect(rig.pool.placedWindow("a", allowKeeper: true, window: { windows[$0] }) == nil)
+
+    rig.made["b"]?.draw()
+    #expect(outgoing.view.window === target)
+    #expect(rig.pool.placedWindow("a", window: { windows[$0] }) == "w2")
+  }
+
+  @Test func activationCanTargetTheModelWindowWhileThePageIsParkedOnTheKeeper() throws {
+    let rig = Rig()
+    let page = try rig.showDrawn("a", others: ["b"])
+    rig.pool.update([rig.wanted("b", .card), TabViewWanted(tabId: "a", windowId: "w2", shown: .none, profileId: "p1")])
+    rig.turn()
+    rig.made["b"]?.draw()
+    #expect(page.view.superview === rig.pool.keeper)
+    let window: (String) -> NSWindow? = { $0 == "w1" ? rig.window : nil }
+    #expect(rig.pool.placedWindow("a", window: window) == nil)
+    #expect(rig.pool.placedWindow("a", allowKeeper: true, window: window) == "w2")
+
+    let target = NSWindow(contentRect: rig.card.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+    target.isReleasedWhenClosed = false
+    let hidden = NSView(frame: rig.card.bounds)
+    target.contentView?.addSubview(hidden)
+    rig.pool.hiddenContainer = { $0 == "w2" ? hidden : rig.hiddenBox }
+    rig.pool.reconcile()
+    #expect(page.view.window === target)
+    #expect(rig.pool.placedWindow("a", allowKeeper: true, window: { $0 == "w2" ? target : nil }) == "w2")
+  }
+
   @Test func theLimitEndsAHoldWhenNothingDraws() throws {
     let rig = Rig()
     let a = try rig.showDrawn("a", others: ["b"])

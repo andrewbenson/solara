@@ -97,6 +97,11 @@ final class TabPoolHost {
     }
   }
 
+  func placedWindow(for binding: PageHostBinding, allowKeeper: Bool = false) -> String? {
+    guard pages[binding.tabId]?.token.binding === binding else { return nil }
+    return pool?.placedWindow(binding.tabId, allowKeeper: allowKeeper, window: { WindowHost.window(id: $0) })
+  }
+
   #if SOLARA_PROBES
   func probePageIdentities(_ windowId: String) -> [[String: String]] {
     guard let state else { return [] }
@@ -589,18 +594,16 @@ final class TabPoolHost {
 
   private func emitEvent(_ binding: PageHostBinding, name: String, payload: [String: Any], eventSeq: Int? = nil) {
     guard name == "onPageGone" || PageIssuer.shared?.isCurrent(binding) == true else { return }
-    guard PageIssuer.pooledGuestNeedsEvent(name) else {
-      pageEventObservers.forEach { $0(binding.tabId, name, payload) }
-      return
-    }
-    var envelope: [String: Any] = ["tabId": binding.tabId, "name": name, "payload": payload,
-      "generation": binding.sessionGeneration, "sessionGeneration": binding.sessionGeneration,
-      "registrationGeneration": binding.registrationGeneration, "contextRevision": binding.context.contextRevision, "factsOwner": "native", "navigationOwner": "native"]
-    if let eventSeq { envelope["eventSeq"] = eventSeq }
-    if let emit {
-      PageIssuer.shared?.noteDelivery(binding, runtimeID: emit("onPageEvent", envelope), eventName: name)
-    } else if eventSeq != nil {
-      PageIssuer.shared?.noteDelivery(binding, runtimeID: nil, eventName: name)
+    if PageIssuer.pooledGuestNeedsEvent(name) {
+      var envelope: [String: Any] = ["tabId": binding.tabId, "payload": payload,
+        "sessionGeneration": binding.sessionGeneration, "registrationGeneration": binding.registrationGeneration,
+        "contextRevision": binding.context.contextRevision]
+      if let eventSeq { envelope["eventSeq"] = eventSeq }
+      if let emit {
+        PageIssuer.shared?.noteDelivery(binding, runtimeID: emit(name, envelope), eventName: name)
+      } else if eventSeq != nil {
+        PageIssuer.shared?.noteDelivery(binding, runtimeID: nil, eventName: name)
+      }
     }
     pageEventObservers.forEach { $0(binding.tabId, name, payload) }
   }

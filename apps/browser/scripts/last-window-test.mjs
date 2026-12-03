@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const checks = ["red close button", "Shift Command W", "File Close Window", "background reopen and activation refusal", "Dock delegate and activation callback ordering", "window menu and scripting exclusion", "live page and workspace identity", "Command N creates a distinct window", "private close", "two windows keep only the last", "rapid close preserves the last live workspace in both request orders", "hidden Chrome beforeunload quit cancellation and background-tab adoption", "simulated update termination and relaunch", "hidden Apple-event quit and relaunch under both restore preferences"];
+const checks = ["red close button", "Shift Command W", "File Close Window", "background reopen and activation refusal", "Dock delegate and activation callback ordering", "window menu and scripting exclusion", "live page and workspace identity", "Command N creates a distinct window", "private close", "two windows keep only the last", "rapid close preserves the last live workspace in both request orders", "live Chrome beforeunload activation and quit cancellation", "hidden Chrome beforeunload quit cancellation and background-tab adoption", "simulated update termination and relaunch", "hidden Apple-event quit and relaunch under both restore preferences"];
 const args = process.argv.slice(2);
 if (args.includes("--list")) {
   checks.forEach((check) => console.log(check));
@@ -120,9 +120,9 @@ try {
     const original = await nativeWindow("w1");
     if (!original.excluded) assert.equal((await lifecycle()).windowsMenu.includes(original.number), true, "visible window must appear in the Window menu before hiding");
     assert.equal((await lifecycle()).scriptingCount, 1);
-    const verifyLive = async () => {
+    const verifyLive = async (unloads = 0) => {
       assert.equal((await app.pageTarget(pageURL("a")))?.id, targetId);
-      assert.deepEqual(await page.eval('[window.nonce,document.querySelector("#draft").value,window.unloads,document.activeElement.id,document.querySelector("#draft").selectionStart,document.querySelector("#draft").selectionEnd]'), [nonce, "unsent draft", 0, "draft", 2, 7]);
+      assert.deepEqual(await page.eval('[window.nonce,document.querySelector("#draft").value,window.unloads,document.activeElement.id,document.querySelector("#draft").selectionStart,document.querySelector("#draft").selectionEnd]'), [nonce, "unsent draft", unloads, "draft", 2, 7]);
     };
     const verifyHidden = async (before) => {
       await until("retained marker", async () => (await state()).window?.keptOnClose === true);
@@ -203,6 +203,56 @@ try {
     assert.equal((await state()).window.keptOnClose, true);
     pass(`with two windows only the last is retained, restoreSession=${restoreSession}`);
     await lifecycle("dock", true);
+    const popupURL = pageURL("quit-activation");
+    await page.eval(`window.quitActivationTarget=window.open(${JSON.stringify(popupURL)},"_blank");!!window.quitActivationTarget`, { userGesture: true });
+    const popupId = await until("quit activation popup", () => run(`return Object.values(ac.native.state().tabs).find(t=>t.url===${JSON.stringify(popupURL)})?.id;`));
+    await run('ac.store.getState().activate("a");return true;');
+    await page.eval('document.querySelector("#draft").focus();document.querySelector("#draft").setSelectionRange(2,7);true');
+    const popupBrowser = await until("quit popup renderer", () => run(`return Object.entries(ac.pageState.getState().browsers).find(([,id])=>id===${JSON.stringify(popupId)})?.[0];`));
+    const activationEvents = () => run(`return expo.modules.SolaraCEF.devEvents(${Number(popupBrowser)}).then(events=>events.filter(e=>e.name==="activateRequest"));`);
+    const activationIndex = async () => (await activationEvents()).at(-1)?.t ?? 0;
+    const activationAfter = async (since) => (await activationEvents()).find(event => event.t > since && event.payload.reason === "page");
+    const focusPopup = "window.quitActivationTarget.focus(); true";
+    await until("popup is a placed background renderer in the live window", async () =>
+      !(await state()).window.keptOnClose && (await nativeWindow("w1")).visible &&
+      await run(`return expo.modules.SolaraCEF.devWindowNumber(${Number(popupBrowser)});`) === original.number);
+    const active = (snapshot) => snapshot.window.activeTabIds[snapshot.window.profileId];
+    const selectSource = () => run('ac.store.getState().activate("a");return true;');
+    let since = await activationIndex();
+    await page.eval(focusPopup, { userGesture: true });
+    await until("renderer activation admitted before quit", async () =>
+      !!(await activationAfter(since)) && active(await state()) === popupId);
+    await selectSource();
+    await until("beforeunload source active", async () => active(await state()) === "a");
+    const visibleBefore = await state();
+    const dialogRequests = [];
+    await page.send("Page.enable");
+    const stopVisibleDialog = page.on("Page.javascriptDialogOpening", (dialog) => dialogRequests.push(dialog.type));
+    await run('globalThis.__visibleQuitTrace=[];globalThis.__visibleQuitSubscription=ac.shell.onAppEvent(e=>{if(e.type==="willQuit"||e.type==="quitCancelled")__visibleQuitTrace.push(e.type);});return true;');
+    try {
+      await page.eval('window.activateDuringQuit=(event)=>{window.quitActivationTarget.focus();event.preventDefault();event.returnValue="";};addEventListener("beforeunload",window.activateDuringQuit);true', { userGesture: true });
+      since = await activationIndex();
+      assert.equal(await run('return expo.modules.SolaraApp.devPostKey("w1","menu:q",12,["command"]);'), true);
+      await until("live quit reaches beforeunload with a renderer focus request", async () =>
+        dialogRequests.includes("beforeunload") && await activationAfter(since));
+      assert.deepEqual(await run("return __visibleQuitTrace;"), ["willQuit"]);
+      assert.deepEqual(await state(), visibleBefore, "activation during live quit changed the workspace");
+      await page.send("Page.handleJavaScriptDialog", { accept: false });
+      const cancelled = await until("live quit cancelled", async () => {
+        const trace = await run("return __visibleQuitTrace;");
+        return trace.includes("quitCancelled") ? trace : null;
+      });
+      assert.deepEqual(cancelled, ["willQuit", "quitCancelled"]);
+      assert.deepEqual(await state(), visibleBefore, "activation during live quit replayed after cancellation");
+      pass(`renderer activation admitted before live quit and refused through cancellation, restoreSession=${restoreSession}`);
+    } finally {
+      stopVisibleDialog();
+      if (app.alive) {
+        await page.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
+        await page.eval('removeEventListener("beforeunload",window.activateDuringQuit);delete window.activateDuringQuit;true').catch(() => {});
+        await run("__visibleQuitSubscription.remove();return true;").catch(() => {});
+      }
+    }
     const rapid = await newWindow();
     const rapidNumber = (await nativeWindow(rapid)).number;
     await run(`return expo.modules.SolaraCEF.devWindow(${rapidNumber},"close-button").then(()=>new Promise(resolve=>setTimeout(resolve,100))).then(()=>expo.modules.SolaraCEF.devWindow(${original.number},"close-button"));`);
@@ -211,7 +261,7 @@ try {
     assert.equal((await state()).window.keptOnClose, true);
     assert.equal((await nativeWindow("w1")).number, original.number);
     assert.equal((await state()).closedWindows.some((window) => window.id === "w1"), false);
-    await verifyLive();
+    await verifyLive(1);
     pass(`rapid close preserves the last live workspace, restoreSession=${restoreSession}`);
     const cancelledBefore = await state();
     const dialogs = [];
@@ -221,14 +271,22 @@ try {
       dialogs.push(dialog.type);
       void page.send("Page.handleJavaScriptDialog", { accept: acceptDialog }).catch(() => {});
     });
-    await run('globalThis.__lastWindowQuitPhase="idle";globalThis.__lastWindowActivationTrace=[];globalThis.__lastWindowTraceSubscriptions=[ac.shell.onAppEvent(e=>{if(e.type==="willQuit"||e.type==="quitCancelled"){__lastWindowQuitPhase=e.type;__lastWindowActivationTrace.push({event:e.type,kept:!!ac.native.state().windows.w1?.keptOnClose});}}),expo.modules.SolaraTabPool.addListener("onPageEvent",e=>{if(e.name==="onActivateRequest")__lastWindowActivationTrace.push({event:e.name,payload:e.payload,quitPhase:__lastWindowQuitPhase,kept:!!ac.native.state().windows.w1?.keptOnClose});})];return true;');
+    await run('globalThis.__lastWindowActivationTrace=[];globalThis.__lastWindowTraceSubscription=ac.shell.onAppEvent(e=>{if(e.type==="willQuit"||e.type==="quitCancelled")__lastWindowActivationTrace.push({event:e.type,kept:!!ac.native.state().windows.w1?.keptOnClose});});return true;');
     try {
-      await page.eval('window.lastWindowBeforeUnload=(event)=>{event.preventDefault();event.returnValue="";};addEventListener("beforeunload",window.lastWindowBeforeUnload);true', { userGesture: true });
+      await page.eval('window.lastWindowBeforeUnload=(event)=>{window.quitActivationTarget.focus();event.preventDefault();event.returnValue="";};addEventListener("beforeunload",window.lastWindowBeforeUnload);true', { userGesture: true });
+      const activationBefore = (await activationEvents()).at(-1)?.t ?? 0;
       assert.equal(await run('return expo.modules.SolaraApp.devPostKey("w1","menu:q",12,["command"]);'), true);
       await until("hidden page beforeunload dialog", () => dialogs.includes("beforeunload"));
+      const request = await until("renderer activation during hidden quit", async () =>
+        (await activationEvents()).find(event => event.t > activationBefore && event.payload.reason === "page"));
+      pass(`renderer requested activation during hidden quit (${request.payload.reason}), restoreSession=${restoreSession}`);
       await sleep(1000);
       assert.ok(app.alive, "cancelled quit terminated the app");
-      console.log(`TRACE hidden quit activation, restoreSession=${restoreSession}: ${JSON.stringify(await run("return __lastWindowActivationTrace;"))}`);
+      const trace = await until("native quit cancellation", async () => {
+        const events = await run("return __lastWindowActivationTrace;");
+        return events.some(({ event }) => event === "quitCancelled") ? events : null;
+      });
+      assert.deepEqual(trace, [{ event: "willQuit", kept: true }, { event: "quitCancelled", kept: true }]);
       assert.deepEqual(await state(), cancelledBefore, `cancelled-quit native inventory: ${JSON.stringify(await lifecycle())}`);
       assert.equal((await lifecycle()).retained, "w1");
       assert.equal((await nativeWindow("w1")).visible, false);
@@ -252,9 +310,9 @@ try {
       acceptDialog = true;
       if (app.alive) await page.eval('removeEventListener("beforeunload",window.lastWindowBeforeUnload);delete window.lastWindowBeforeUnload;true').catch(() => {});
       stopDialogs();
-      if (app.alive) await run("__lastWindowTraceSubscriptions.forEach(subscription=>subscription.remove());return true;").catch(() => {});
+      if (app.alive) await run("__lastWindowTraceSubscription.remove();return true;").catch(() => {});
     }
-    await run(`ac.native.command("updateSettings",{restoreSession:${restoreSession}});return true;`);
+    await run(`ac.store.getState().closeTab(${JSON.stringify(popupId)});ac.native.command("updateSettings",{restoreSession:${restoreSession}});return true;`);
     const expected = await state();
     const observedExit = await monitorExit(app.pid);
     const quitStart = Date.now();

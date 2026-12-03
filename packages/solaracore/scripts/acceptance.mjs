@@ -2356,8 +2356,8 @@ try {
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
       const e = await until("onPasswordPrompt", async () => (await eventsOf(first.id)).findLast((x) => x.name === "passwordPrompt"), 10000);
       const p = e.payload;
-      if (p.state !== "save" || p.username !== "nnformuser" || p.passwordLength !== 11 || p.federation !== "" || !Array.isArray(p.usernames) || p.origin !== base)
-        throw new Error(`prompt ${JSON.stringify(p)}`);
+      if (p.state !== "save") throw new Error("expected a save offer");
+      if (Object.keys(p).some((key) => key !== "state")) throw new Error("password diagnostics exposed offer data");
       await evalApp(`return ac.webviews.get("${first.id}").resolvePasswordPrompt("save")`);
       const saved = await until("the saved login", async () => {
         const list = await evalApp(`return globalThis.expo.modules.SolaraCEF.listPasswords("")`);
@@ -2379,15 +2379,14 @@ try {
       await cdp(t2, "Input.dispatchMouseEvent", { type: "mousePressed", ...at2, buttons: 1 });
       await cdp(t2, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at2, buttons: 0 });
       const u = await until("the update prompt", async () => (await eventsOf(first.id)).filter((x) => x.name === "passwordPrompt")[seen], 10000);
-      if (u.payload.state !== "update" || !u.payload.usernames.includes("nnformuser") || u.payload.passwordLength !== 13)
-        throw new Error(`update prompt ${JSON.stringify(u.payload)}`);
+      if (u.payload.state !== "update") throw new Error("expected an update offer");
       await evalApp(`return ac.webviews.get("${first.id}").resolvePasswordPrompt("update", { password: "edited-s3cret" })`);
       const edited = await until("the edited password", async () => {
         const r = await cef(`getPassword("", ${JSON.stringify(saved.origin)}, "nnformuser")`);
         return r?.password === "edited-s3cret" ? r : null;
       }, 10000);
       await evalApp(`return globalThis.expo.modules.SolaraCEF.deletePassword("", ${JSON.stringify(saved.origin)}, "nnformuser")`);
-      return { prompt: { state: p.state, passwordLength: p.passwordLength, usernames: p.usernames }, update: u.payload.state, edited: !!edited, origin: saved.origin };
+      return { prompt: p.state, update: u.payload.state, edited: !!edited };
     } finally {
       for (const target of typedIn) await cdp(target, "Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
       await backToA();
@@ -3772,6 +3771,7 @@ try {
       await cdp(t, "Runtime.evaluate", { expression: "window.__popup.focus(); true", userGesture: true });
       const e = await until("onActivateRequest", async () => (await eventsOf(popup.id)).findLast((x) => x.name === "activateRequest"), 8000)
         .catch(async (err) => { throw new Error(`${err.message}; popup events ${JSON.stringify((await eventsOf(popup.id)).map((x) => x.name).slice(-8))}`); });
+      await until("renderer activates the popup tab", async () => (await state()).active === popup.id, 6000);
       return { reason: e.payload.reason };
     } finally {
       await closeTab(popup.id);
@@ -4576,7 +4576,7 @@ try {
           const pin = held.live.filter((p) => p.tabId === ids[0]);
           if (pin.length !== 1 || tokenOf(pin[0]) !== oldToken) throw new Error(`identity pin changed before the command: ${JSON.stringify(held)}`);
           if (!(await targets()).some((t) => t.id === oldTarget.id)) throw new Error("the identity pin's Chromium page closed before the engine command");
-          await evalApp(`globalThis.__acHeldIdentity?.sub?.remove(); const counts = { created: 0, gone: 0 }; counts.sub = globalThis.expo.modules.SolaraTabPool.addListener("onPageEvent", (e) => { if (e.tabId !== ${JSON.stringify(ids[0])}) return; if (e.name === "onPageCreated") counts.created++; if (e.name === "onPageGone") counts.gone++; }); globalThis.__acHeldIdentity = counts; const s = ac.store.getState(); s.activate(${JSON.stringify(ids[0])}); ac.runCommand({ command: "togglePageEngine", windowId: ${JSON.stringify(held.tab.windowId)} }); return true`);
+          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); const counts = { created: 0, gone: 0 }; const pool = globalThis.expo.modules.SolaraTabPool; counts.subs = [pool.addListener("onPageCreated", (e) => { if (e.tabId === ${JSON.stringify(ids[0])}) counts.created++; }), pool.addListener("onPageGone", (e) => { if (e.tabId === ${JSON.stringify(ids[0])}) counts.gone++; })]; globalThis.__acHeldIdentity = counts; const s = ac.store.getState(); s.activate(${JSON.stringify(ids[0])}); ac.runCommand({ command: "togglePageEngine", windowId: ${JSON.stringify(held.tab.windowId)} }); return true`);
           const replacement = await until("one new WebKit page under the held pin id", async () => {
             const now = await probe();
             const pages = now.live.filter((p) => p.tabId === ids[0]);
@@ -4611,7 +4611,7 @@ try {
         } finally {
           leaving = true;
           if (prompt) try { ws?.send(JSON.stringify({ id: 102, method: "Page.handleJavaScriptDialog", params: { accept: true } })); } catch {}
-          await evalApp(`globalThis.__acHeldIdentity?.sub?.remove(); delete globalThis.__acHeldIdentity; const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${JSON.stringify(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${JSON.stringify(pinKey ?? ids[0])}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
+          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); delete globalThis.__acHeldIdentity; const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${JSON.stringify(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${JSON.stringify(pinKey ?? ids[0])}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
           if (ws && ws.readyState !== WebSocket.CLOSED) await Promise.race([new Promise((resolve) => { ws.onclose = resolve; try { ws.close(); } catch { resolve(); } }), sleep(1000)]);
         }
       })();
@@ -5825,11 +5825,21 @@ try {
 
   await check("autofill-save-prompts", async () => {
     const prompts = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillPrompt");
-    const lastId = async () => Math.max(0, ...(await prompts()).map((x) => x.payload.id));
-    const offerAfter = (id, what) =>
-      until(what, async () => (await prompts()).findLast((x) => !x.payload.closed && x.payload.id > id)?.payload ?? null, 10000);
-    const closed = async (id) => (await prompts()).some((x) => x.payload.closed && x.payload.id === id);
     const appPrompt = () => evalApp(`return ac.pageState.getState().pages[${JSON.stringify(first.id)}]?.autofillPrompt ?? null`);
+    const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
+    let lastOffer = 0;
+    let after = 0;
+    const offerAfter = (kind, what) => until(what, async () => {
+      const prompt = await appPrompt();
+      if (prompt?.kind !== kind || prompt.id <= lastOffer) return null;
+      const events = await prompts();
+      const fresh = events.filter(({ t }) => t > after);
+      if (fresh.some((event) => Object.keys(event.payload).some((key) => key !== "closed" && key !== "kind")))
+        throw new Error("autofill diagnostics exposed offer data");
+      if (!fresh.some(({ payload }) => payload.kind === kind && payload.closed !== true)) return null;
+      lastOffer = prompt.id;
+      return prompt;
+    }, 10000);
     const answer = (id, action) => evalApp(`return ac.webviews.get(${JSON.stringify(first.id)}).resolveAutofillPrompt(${id}, ${JSON.stringify(action)})`);
     const addresses = async (profile = "") => (await cef(`listAddresses(${JSON.stringify(profile)})`))?.addresses ?? [];
     const cards = async (profile = "") => (await cef(`listCards(${JSON.stringify(profile)})`))?.cards ?? [];
@@ -5841,6 +5851,7 @@ try {
         await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${JSON.stringify(id)}).focus()` });
         await cdp(t, "Input.insertText", { text });
       }
+      after = (await prompts()).at(-1)?.t ?? 0;
       const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('go').getBoundingClientRect())", returnByValue: true })).result.value);
       const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
       await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
@@ -5854,36 +5865,34 @@ try {
     try {
       await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`);
       await until("A shown", async () => (await state()).active === first.id);
-      const saveSeen = await lastId();
 
       await sendForm("/address", "Address", address);
-      const save = await offerAfter(saveSeen, "the save-address offer");
+      const save = await offerAfter("saveAddress", "the save-address offer");
       if (save.kind !== "saveAddress" || !save.title || !save.accept || !save.decline || !JSON.stringify(save.lines).includes("Springfield"))
-        throw new Error(`save offer ${JSON.stringify(save)}`);
-      const shown = await until("the offer in the app", async () => ((await appPrompt())?.id === save.id ? true : null), 5000);
+        throw new Error("unexpected save offer");
       await answer(save.id, "accept");
       const saved = await until("the address saved", async () => (await addresses()).find((a) => a.city === "Springfield") ?? null);
       await until("the offer gone from the page", async () => ((await appPrompt()) === null ? true : null), 5000);
 
       const email = "big.mascot@example.com";
-      let seen = await lastId();
       await sendForm("/address?email", "Address", [...address.slice(0, 1), ["email", email], ...address.slice(1)]);
-      const update = await offerAfter(seen, "the update-address offer");
+      const update = await offerAfter("updateAddress", "the update-address offer");
       if (update.kind !== "updateAddress" || !JSON.stringify(update.changes ?? []).includes(email))
-        throw new Error(`update offer ${JSON.stringify(update)}`);
+        throw new Error("unexpected update offer");
+      const beforeSwitch = await closeCount();
       other = await openTab(`${base}/b`, "Page B");
-      await until("the offer closed by the tab switch", () => closed(update.id), 8000);
+      await until("the offer closed by the tab switch", async () => (await closeCount()) > beforeSwitch, 8000);
       await evalApp(`ac.actions.switchToTab(${JSON.stringify(first.id)}); return true`);
       await until("A shown again", async () => (await state()).active === first.id);
       await sleep(1500);
-      if (await appPrompt()) throw new Error(`the offer came back after the tab switch: ${JSON.stringify(await appPrompt())}`);
+      if (await appPrompt()) throw new Error("the offer came back after the tab switch");
       if ((await addresses()).some((a) => a.email === email)) throw new Error("the ignored update was saved");
 
-      seen = await lastId();
       await sendForm("/address?email", "Address", [...address.slice(0, 1), ["email", email], ...address.slice(1)]);
-      const update2 = await offerAfter(seen, "the update offer again");
-      if (update2.kind !== "updateAddress") throw new Error(`second update offer ${JSON.stringify(update2)}`);
+      const update2 = await offerAfter("updateAddress", "the update offer again");
+      if (update2.kind !== "updateAddress") throw new Error("unexpected second update offer");
       const s = await state();
+      const beforeProfile = await closeCount();
       profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Prompts" })`);
       await evalApp(`ac.actions.switchProfile(${JSON.stringify(s.windowId)}, ${JSON.stringify(profileB)}); return true`);
       await until("profile B shown", async () => (await state()).profileId === profileB);
@@ -5892,33 +5901,39 @@ try {
       await until("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
-      if (kept?.id !== update2.id) throw new Error(`after the profile switch the page offers ${JSON.stringify(kept)}`);
-      if (await closed(update2.id)) throw new Error("the profile switch closed the offer");
+      if (kept?.id !== update2.id) throw new Error("the pending update changed during the profile switch");
+      if ((await closeCount()) !== beforeProfile) throw new Error("the profile switch closed the offer");
       await answer(update2.id, "accept");
       const updated = await until("the address updated", async () => (await addresses()).find((a) => a.email === email) ?? null);
-      if ((await addresses()).length !== 1) throw new Error(`addresses ${JSON.stringify(await addresses())}`);
+      if ((await addresses()).length !== 1) throw new Error("unexpected addresses");
       if ((await addresses(profileB)).length) throw new Error("profile B got the address");
 
-      seen = await lastId();
       await sendForm("/card", "Card", card("4111111111111111", "The mascot"));
-      const cardOffer = await offerAfter(seen, "the save-card offer");
-      if (cardOffer.kind !== "saveCard" || !JSON.stringify(cardOffer.lines).includes("1111")) throw new Error(`card offer ${JSON.stringify(cardOffer)}`);
+      const cardOffer = await offerAfter("saveCard", "the save-card offer");
+      if (cardOffer.kind !== "saveCard" || !JSON.stringify(cardOffer.lines).includes("1111")) throw new Error("unexpected card offer");
       await answer(cardOffer.id, "accept");
       const savedCard = await until("the card saved", async () => (await cards()).find((c) => c.last4 === "1111") ?? null);
-      seen = await lastId();
       await sendForm("/card", "Card", card("5555555555554444", "The mascot"));
-      const declined = await offerAfter(seen, "the second card's offer");
+      const declined = await offerAfter("saveCard", "the second card's offer");
+      const beforeDecline = await closeCount();
+      await answer(cardOffer.id, "accept");
+      await sleep(500);
+      if ((await appPrompt())?.id !== declined.id || (await closeCount()) !== beforeDecline)
+        throw new Error("a stale card answer displaced the competing offer");
+      if ((await cards()).some((c) => c.last4 === "4444")) throw new Error("a stale card answer saved the competing offer");
       await answer(declined.id, "decline");
-      await until("the declined offer closed", () => closed(declined.id), 5000);
+      await until("the declined offer closed", async () => (await closeCount()) > beforeDecline && (await appPrompt()) === null, 5000);
       await sleep(1000);
       if ((await cards()).some((c) => c.last4 === "4444")) throw new Error("the declined card was saved");
-      await answer(cardOffer.id, "accept");
       return {
-        save: { title: save.title, accept: save.accept, decline: save.decline, lines: save.lines, shown },
-        saved: { name: saved.name, city: saved.city },
-        update: { title: update.title, changes: update.changes, closedOnTabSwitch: true, keptOverProfileSwitch: true },
-        updated: { email: updated.email },
-        card: { title: cardOffer.title, lines: cardOffer.lines, saved: savedCard.last4, declined: true },
+        save: !!saved,
+        freshRedactedOffers: true,
+        update: !!updated,
+        closedOnTabSwitch: true,
+        keptOverProfileSwitch: true,
+        cardSaved: !!savedCard,
+        cardDeclined: true,
+        staleAnswerKeptCompetingCard: true,
       };
     } finally {
       for (const a of await addresses().catch(() => [])) await cef(`deleteAutofillEntry("", ${JSON.stringify(a.id)})`).catch(() => null);
@@ -7520,13 +7535,18 @@ try {
       await evalApp(`ac.store.getState().navigate("${first.id}", "${base}${path}", { userInitiated: true }); return true`);
       await until(title, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && t.url?.endsWith(path) && !t.loading), 10000);
       await sleep(500);
-      return pageFor(first.id, `${base}${path}`);
+      return until(`${title} renderer`, () => pageFor(first.id, `${base}${path}`), 10000);
     };
-    const shownSince = async (count, needle) => {
-      const all = (await eventsOf(first.id)).filter((x) => x.name === "autofillSuggestions");
-      return all.length > count && JSON.stringify(all.at(-1).payload.items).includes(needle) ? all.at(-1) : null;
+    const suggestions = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillSuggestions");
+    const shownSince = async (count) => {
+      const all = await suggestions();
+      if (all.length <= count) return null;
+      const { payload } = all.at(-1);
+      if (Object.keys(payload).some((key) => key !== "count"))
+        throw new Error("autofill diagnostics exposed suggestion fields");
+      return Number.isSafeInteger(payload.count) && payload.count > 0 ? payload.count : null;
     };
-    const shownCount = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillSuggestions").length;
+    const shownCount = async () => (await suggestions()).length;
     const key = async (t, k) => {
       const code = { ArrowDown: 40, Enter: 13, Escape: 27 }[k];
       const at = { key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
@@ -7543,13 +7563,13 @@ try {
       await cdp(t, "Page.navigate", { url: `${base}/form` });
       await until("the form again", async () => (await state()).tabs.find((x) => x.id === first.id && x.url === `${base}/form` && !x.loading), 10000);
       await sleep(800);
-      t = await pageFor(first.id, `${base}/form`);
+      t = await until("the form renderer", () => pageFor(first.id, `${base}/form`), 10000);
       let count = await shownCount();
       const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('c').getBoundingClientRect())", returnByValue: true })).result.value);
       const at = { x: box.x + 20, y: box.y + box.height / 2, button: "left", clickCount: 1 };
       await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
-      const clicked = await until("the dropdown on a click", async () => shownSince(count, "Springfield"), 6000);
+      const clicked = await until("the dropdown on a click", async () => shownSince(count), 6000);
       await sleep(300);
       await key(t, "ArrowDown");
       await sleep(300);
@@ -7561,7 +7581,7 @@ try {
       count = await shownCount();
       const browser = await browserOf(first.id);
       const shown = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${browser}, false)`);
-      const command = await until("the dropdown from showAutofillSuggestions", async () => shownSince(count, "Springfield"), 6000)
+      const command = await until("the dropdown from showAutofillSuggestions", async () => shownSince(count), 6000)
         .catch((e) => { throw new Error(`${e.message}; showAutofillSuggestions answered ${shown}`); });
       await cef(`savePassword("", ${JSON.stringify(base)}, "nnfill", "fill-s3cret")`);
       t = await go("/login?fill", "Login");
@@ -7572,14 +7592,12 @@ try {
       await sleep(400);
       count = await shownCount();
       await evalApp(`ac.runCommand({ command: "autofill", arg: "passwords", windowId: ${JSON.stringify(mainWindow)} }); return true`);
-      const passwords = await until("the saved passwords", async () => shownSince(count, "nnfill"), 6000)
+      const passwords = await until("the saved passwords", async () => shownSince(count), 6000)
         .catch(async (e) => {
           const direct = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${browser}, true)`);
-          await sleep(1500);
-          throw new Error(`${e.message}; direct ${direct}; saved ${JSON.stringify(await cef(`listPasswords("")`)).slice(0, 300)}; shown ${JSON.stringify((await eventsOf(first.id)).filter((x) => x.name === "autofillSuggestions").map((x) => x.payload))}`);
+          throw new Error(`${e.message}; direct command answered ${direct}`);
         });
-      const labels = (e) => e.payload.items.map((i) => `${i.label} (${i.type})`);
-      return { click: labels(clicked), picked, command: labels(command), shown, passwords: labels(passwords) };
+      return { click: clicked, picked, command, shown, passwords };
     } finally {
       await cef(`deletePassword("", ${JSON.stringify(base)}, "nnfill")`).catch(() => null);
       await backToA();

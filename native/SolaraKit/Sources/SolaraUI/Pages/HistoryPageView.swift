@@ -67,7 +67,18 @@ struct HistoryLayout: Equatable {
 @Observable
 public final class HistoryPageModel {
   public var entries: [PageHistoryEntry] = [] { didSet { relayout() } }
-  public var query = "" { didSet { if query != oldValue { relayout() } } }
+  public var query = "" {
+    didSet {
+      guard query != oldValue else { return }
+      if usesHistoryPages, scopeID != nil {
+        entries = []
+        resetHistoryRequests()
+        loadHistory(.initial, debounce: true)
+      } else {
+        relayout()
+      }
+    }
+  }
   public var theme = PageTheme.fallbackLight
   public var profileId = ""
   public private(set) var engineProfile = ""
@@ -78,21 +89,44 @@ public final class HistoryPageModel {
   public var focusRequest = 0
   public var devHover: String?
   private(set) var layout = HistoryLayout()
+  private(set) var loadingHistory = false
+  var historyFailed: Bool { failedHistoryLoad != nil }
+  private var failedHistoryLoad: HistoryLoad?
+  private(set) var nextCursor: String?
   @ObservationIgnored var lastClicked: String?
   @ObservationIgnored public var onEvent: (HistoryPageEvent) -> Void = { _ in }
   @ObservationIgnored private var searchTexts: [String: String] = [:]
   @ObservationIgnored private var initialQuery: String?
   @ObservationIgnored private let catalog: LibraryCatalog?
   @ObservationIgnored private var historyObserver: Task<Void, Never>?
+  @ObservationIgnored private var historyTask: Task<Void, Never>?
+  @ObservationIgnored private var refreshTask: Task<Void, Never>?
+  @ObservationIgnored private var pendingRefresh: HistoryPageInvalidation?
+  @ObservationIgnored private var headCursor: String?
+  @ObservationIgnored private var loadMorePending = false
+  @ObservationIgnored private var scopeID: String?
+  @ObservationIgnored private var usesHistoryPages = false
+  @ObservationIgnored private var queryGeneration: UInt64 = 0
+
+  private enum HistoryLoad {
+    case initial
+    case more
+    case head
+    case reload
+  }
 
   public init(catalog: LibraryCatalog? = nil) { self.catalog = catalog }
 
-  deinit { historyObserver?.cancel() }
+  deinit {
+    historyObserver?.cancel()
+    historyTask?.cancel()
+    refreshTask?.cancel()
+  }
 
   public var shown: [String] { layout.rows.map(\.url) }
 
   private func relayout() {
-    let next = HistoryLayout(entries: entries, query: query) { [self] entry in
+    let next = HistoryLayout(entries: entries, query: usesHistoryPages ? "" : query) { [self] entry in
       if let text = searchTexts[entry.url + "\u{1}" + entry.title] { return text }
       let text = PageFormat.searchText(entry.title, entry.url)
       searchTexts[entry.url + "\u{1}" + entry.title] = text
@@ -157,42 +191,164 @@ public final class HistoryPageModel {
   }
 
   private func observeHistory() {
-    historyObserver?.cancel()
-    guard let catalog else { return }
+    guard let catalog, let scopeID else { return }
     let profile = engineProfile
-    apply(snapshot: catalog.history(engineProfile: profile))
-    historyObserver = Task { [weak self] in
-      for await snapshot in catalog.observe(engineProfile: profile) {
-        guard !Task.isCancelled, self?.engineProfile == profile else { return }
-        self?.apply(snapshot: snapshot)
+    if usesHistoryPages {
+      let updates = catalog.observeHistoryPages(engineProfile: profile)
+      loadHistory(.initial)
+      historyObserver = Task { [weak self] in
+        for await invalidation in updates {
+          guard !Task.isCancelled, let self, self.scopeID == scopeID, self.engineProfile == profile else { return }
+          if invalidation == .reload || self.pendingRefresh == nil {
+            self.pendingRefresh = invalidation
+          }
+          self.scheduleHistoryRefresh()
+        }
+      }
+    } else {
+      apply(snapshot: catalog.history(engineProfile: profile))
+      historyObserver = Task { [weak self] in
+        for await snapshot in catalog.observe(engineProfile: profile) {
+          guard !Task.isCancelled, let self, self.scopeID == scopeID, self.engineProfile == profile else { return }
+          self.apply(snapshot: snapshot)
+        }
       }
     }
+  }
+
+  func loadMoreHistory() {
+    guard !loadingHistory, nextCursor != nil else { return }
+    if historyTask != nil {
+      loadMorePending = true
+    } else {
+      loadHistory(.more)
+    }
+  }
+
+  func retryHistory() {
+    guard historyTask == nil, let failedHistoryLoad else { return }
+    loadHistory(failedHistoryLoad)
+  }
+
+  private func scheduleHistoryRefresh() {
+    guard historyTask == nil, refreshTask == nil, pendingRefresh != nil else { return }
+    refreshTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(120))
+      guard !Task.isCancelled, let self else { return }
+      self.refreshTask = nil
+      guard self.historyTask == nil, let refresh = self.pendingRefresh else { return }
+      self.pendingRefresh = nil
+      let reload = refresh == .reload || self.failedHistoryLoad == .initial || self.failedHistoryLoad == .reload
+      self.loadHistory(reload ? .reload : .head)
+    }
+  }
+
+  private func loadHistory(_ load: HistoryLoad, debounce: Bool = false) {
+    guard let catalog, let scopeID else { return }
+    let generation = queryGeneration
+    let profile = engineProfile
+    let query = query
+    let previous = entries
+    let cursor = load == .more ? nextCursor : nil
+    let after = load == .head ? headCursor : nil
+    loadingHistory = load != .head
+    failedHistoryLoad = nil
+    historyTask = Task { [weak self] in
+      var found = [PageHistoryEntry]()
+      var urls = load == .more ? Set(previous.map(\.url)) : []
+      var next = cursor
+      var first: String?
+      let target = load == .reload ? max(1, previous.count) : 1
+      do {
+        if debounce { try await Task.sleep(for: .milliseconds(120)) }
+        repeat {
+          let page = try await catalog.queryHistoryPage(engineProfile: profile, query: query, cursor: next, after: after, limit: 100)
+          guard !Task.isCancelled, self?.scopeID == scopeID, self?.engineProfile == profile,
+            self?.queryGeneration == generation else { return }
+          first = first ?? page.first
+          for row in page.rows where urls.insert(row.url).inserted {
+            found.append(PageHistoryEntry(url: row.url, title: row.title, favicon: nil, lastVisit: row.lastVisit))
+          }
+          next = page.next
+        } while next != nil && (load == .head || found.count < target)
+        guard let self else { return }
+        switch load {
+        case .head:
+          self.headCursor = first ?? after
+          found += previous.filter { !urls.contains($0.url) }
+        case .more:
+          found = previous + found
+          self.nextCursor = next
+        case .initial, .reload:
+          if load == .reload {
+            self.selected.subtract(previous.lazy.map(\.url).filter { !urls.contains($0) })
+          }
+          self.headCursor = first
+          self.nextCursor = next
+        }
+        if self.entries != found { self.entries = found }
+      } catch {
+        guard !Task.isCancelled, self?.scopeID == scopeID, self?.engineProfile == profile,
+          self?.queryGeneration == generation else { return }
+        self?.failedHistoryLoad = load
+      }
+      self?.finishHistoryLoad()
+    }
+  }
+
+  private func finishHistoryLoad() {
+    historyTask = nil
+    loadingHistory = false
+    if loadMorePending {
+      loadMorePending = false
+      loadMoreHistory()
+    }
+    scheduleHistoryRefresh()
+  }
+
+  private func resetHistoryRequests() {
+    historyTask?.cancel()
+    historyTask = nil
+    refreshTask?.cancel()
+    refreshTask = nil
+    pendingRefresh = nil
+    queryGeneration &+= 1
+    headCursor = nil
+    nextCursor = nil
+    loadMorePending = false
+    loadingHistory = false
+    failedHistoryLoad = nil
   }
 
   public func leaveScope() {
     historyObserver?.cancel()
     historyObserver = nil
+    scopeID = nil
+    resetHistoryRequests()
   }
 
-  public func setScope(profileId: String, engineProfile: String, profileName: String?, query: String, theme: PageTheme) {
+  public func setScope(profileId: String, engineProfile: String, profileName: String?, query: String, theme: PageTheme, pageID: String = "") {
     if self.theme != theme { self.theme = theme }
     if self.profileName != profileName { self.profileName = profileName }
-    let changedProfile = self.profileId != profileId
-    if changedProfile {
+    let changedScope = scopeID != pageID || self.profileId != profileId || self.engineProfile != engineProfile
+    if changedScope {
+      leaveScope()
       self.profileId = profileId
+      self.engineProfile = engineProfile
+      usesHistoryPages = catalog?.supportsHistoryPages == true && !engineProfile.hasPrefix("incognito:")
       selected = []
       lastClicked = nil
       clearOpen = false
       clearBusy = false
-    }
-    if changedProfile || self.engineProfile != engineProfile {
-      self.engineProfile = engineProfile
       entries = []
-      observeHistory()
     }
-    if changedProfile || initialQuery != query {
+    if changedScope || initialQuery != query {
       initialQuery = query
       self.query = query
+    }
+    if changedScope {
+      scopeID = pageID
+      observeHistory()
     }
   }
 }
@@ -239,7 +395,15 @@ public struct HistoryPageView: View {
             PageButton(title: "Clear Browsing Data…") { model.clearOpen = true }
           }
         }
-        if layout.rows.isEmpty {
+        if layout.rows.isEmpty && model.loadingHistory {
+          ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if layout.rows.isEmpty && model.historyFailed {
+          VStack {
+            Text("Couldn’t load history")
+            PageButton(title: "Try Again") { model.retryHistory() }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if layout.rows.isEmpty {
           PageEmptyState(icon: "clock", title: model.query.isEmpty ? "Your browsing history appears here" : "No search results found")
         } else {
           ScrollView {
@@ -249,6 +413,13 @@ public struct HistoryPageView: View {
                 ForEach(day.rows) { row in
                   HistoryRowView(row: row, selected: model.selected.contains(row.entry.url), selecting: selecting, model: model)
                 }
+              }
+              if model.loadingHistory {
+                ProgressView().controlSize(.small).padding()
+              } else if model.historyFailed {
+                PageButton(title: "Try Again") { model.retryHistory() }.padding()
+              } else if model.nextCursor != nil {
+                PageButton(title: "Show More") { model.loadMoreHistory() }.padding()
               }
             }
             .frame(maxWidth: PageMetrics.width)

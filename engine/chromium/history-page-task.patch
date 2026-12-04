@@ -1,0 +1,11 @@
+diff --git a/components/history/core/browser/history_database.h b/components/history/core/browser/history_database.h
+--- a/components/history/core/browser/history_database.h
++++ b/components/history/core/browser/history_database.h
+@@ -258,6 +258,7 @@
+
+  private:
+   friend class ::InMemoryURLIndexTest;
++  friend class SolaraLibraryHistoryTask;
+
+   // Overridden from URLDatabase, DownloadDatabase, VisitDatabase,
+   // VisitAnnotationsDatabase, VisitedLinkDatabase, VisitSegmentDatabase, and

@@ -42,6 +42,35 @@ public class PagesModule: Module {
     }.runOnQueue(.main)
 
     #if DEBUG
+    AsyncFunction("devHistoryPage") { (profile: String, query: String, cursor: String?, limit: Int, promise: Promise) in
+      nonisolated(unsafe) let reply = promise
+      Task { @MainActor in
+        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
+          ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else {
+          reply.reject("ERR_HISTORY_PAGE", "Scratch instance required")
+          return
+        }
+        guard NativeHistoryCatalog.catalog.supportsHistoryPages else {
+          reply.resolve(nil)
+          return
+        }
+        do {
+          let page = try await NativeHistoryCatalog.catalog.queryHistoryPage(engineProfile: profile, query: query, cursor: cursor, limit: limit)
+          reply.resolve(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))
+        } catch {
+          reply.reject("ERR_HISTORY_PAGE", String(describing: error))
+        }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devHistorySelect") { (tabId: String, url: String) -> Bool in
+      MainActor.assumeIsolated {
+        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
+          ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return false }
+        return NativePageView.devHistorySelect(tabId: tabId, url: url)
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("devBookmarkForm") { (windowId: String, id: String, popover: Bool) -> String in
       MainActor.assumeIsolated {
         guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
@@ -143,6 +172,11 @@ final class NativePageView: NSView {
     let profileId: String
     let engineProfile: String
     let destination: InternalPageDestination
+
+    func hasSamePage(as other: InternalScope) -> Bool {
+      tabId == other.tabId && windowId == other.windowId && profileId == other.profileId
+        && engineProfile == other.engineProfile && destination.page == other.destination.page
+    }
 
     @MainActor init?(state: BrowserState, tabId: String, window: NSWindow) {
       guard let tab = state.tabs[tabId], !((tab.unloaded ?? false) || (tab.pageIn?.isEmpty == false)),
@@ -300,6 +334,15 @@ final class NativePageView: NSView {
     return text
   }
 
+  #if DEBUG
+  static func devHistorySelect(tabId: String, url: String) -> Bool {
+    guard let view = live.allObjects.first(where: { $0.internalTabId == tabId && $0.currentHistoryScope != nil }),
+      view.history.shown.contains(url) else { return false }
+    view.history.selected = [url]
+    return true
+  }
+  #endif
+
   static func devHover(_ key: String?) {
     for view in live.allObjects where view.window != nil {
       view.history.devHover = key
@@ -413,14 +456,18 @@ final class NativePageView: NSView {
     let store = NativeStoreHandle.store
     let ownership = NativeStoreHandle.ownershipGeneration
     if internalScope != scope || scopeStore !== store || scopeOwnership != ownership {
+      let old = internalScope
+      let samePage = scopeStore === store && scopeOwnership == ownership
+        && scope.map { old?.hasSamePage(as: $0) == true } == true
       scopeStore = store
       scopeOwnership = ownership
-      let old = internalScope
       internalScope = scope
-      historyToken = UUID().uuidString
-      if kind == "history" {
-        history.clearBusy = false
-        history.clearOpen = false
+      if !samePage {
+        historyToken = UUID().uuidString
+        if kind == "history" {
+          history.clearBusy = false
+          history.clearOpen = false
+        }
       }
       if old?.profileId != scope?.profileId || old?.engineProfile != scope?.engineProfile { setKind("") }
     }
@@ -440,7 +487,7 @@ final class NativePageView: NSView {
         ? (window.incognito ? "Incognito" : state.profiles[scope.profileId]?.name ?? state.profiles[state.settings.defaultProfileId]?.name)
         : nil
       history.setScope(profileId: scope.profileId, engineProfile: scope.engineProfile, profileName: profileName,
-        query: scope.destination.query, theme: theme)
+        query: scope.destination.query, theme: theme, pageID: historyToken)
     }
     consumeClearDataRequest()
   }

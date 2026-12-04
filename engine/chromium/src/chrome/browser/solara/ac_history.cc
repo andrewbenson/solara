@@ -2,16 +2,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/i18n/case_conversion.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
@@ -27,6 +36,10 @@
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/url_formatter/url_formatter.h"
+#include "sql/database.h"
+#include "sql/statement.h"
+#include "third_party/icu/source/common/unicode/unorm2.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
@@ -41,6 +54,99 @@ const base::ListValue& EmptyList() {
 
 constexpr size_t kDefaultMaxUrls = 5000;
 constexpr size_t kDefaultMaxVisits = 50;
+constexpr int kLibraryPageLimit = 100;
+constexpr int kLibraryScanLimit = 512;
+constexpr size_t kLibraryQueryBytes = 512;
+
+struct LibraryHistoryCursor {
+  int64_t time;
+  history::VisitID id;
+
+  static std::optional<LibraryHistoryCursor> Parse(std::string_view text) {
+    const size_t separator = text.find(':');
+    LibraryHistoryCursor cursor{};
+    if (separator == std::string_view::npos ||
+        !base::StringToInt64(text.substr(0, separator), &cursor.time) ||
+        !base::StringToInt64(text.substr(separator + 1), &cursor.id) ||
+        cursor.id <= 0) {
+      return std::nullopt;
+    }
+    return cursor;
+  }
+
+  auto operator<=>(const LibraryHistoryCursor&) const = default;
+
+  std::string ToString() const {
+    return base::NumberToString(time) + ":" + base::NumberToString(id);
+  }
+};
+
+std::u16string LibraryHistoryFold(std::u16string_view text) {
+  UErrorCode error = U_ZERO_ERROR;
+  const UNormalizer2* nfc = unorm2_getNFCInstance(&error);
+  if (U_FAILURE(error)) {
+    return base::i18n::FoldCase(text);
+  }
+  std::u16string normalized(text.size(), u'\0');
+  int32_t length = unorm2_normalize(nfc, text.data(), text.size(),
+                                    normalized.data(), normalized.size(), &error);
+  if (error == U_BUFFER_OVERFLOW_ERROR) {
+    error = U_ZERO_ERROR;
+    normalized.resize(length);
+    length = unorm2_normalize(nfc, text.data(), text.size(),
+                              normalized.data(), normalized.size(), &error);
+  }
+  if (U_FAILURE(error)) {
+    return base::i18n::FoldCase(text);
+  }
+  normalized.resize(length);
+  return base::i18n::FoldCase(normalized);
+}
+
+std::optional<std::vector<std::u16string>> LibraryHistoryWords(
+    std::string_view query) {
+  const std::u16string text = base::UTF8ToUTF16(query);
+  std::vector<std::u16string> words;
+  size_t bytes = 0;
+  for (std::u16string_view word : base::SplitStringPiece(
+           text, base::kWhitespaceUTF16, base::KEEP_WHITESPACE,
+           base::SPLIT_WANT_NONEMPTY)) {
+    auto folded = LibraryHistoryFold(word);
+    bytes += base::UTF16ToUTF8(folded).size() + !words.empty();
+    if (bytes > kLibraryQueryBytes) {
+      return std::nullopt;
+    }
+    words.push_back(std::move(folded));
+  }
+  return words;
+}
+
+bool LibraryHistoryMatches(const history::URLRow& row,
+                           const std::vector<std::u16string>& words) {
+  if (words.empty()) {
+    return true;
+  }
+  std::u16string text = row.title() + u" " + base::UTF8ToUTF16(row.url().spec());
+  if (row.url().host().find("xn--") != std::string_view::npos) {
+    text += u" " + url_formatter::FormatUrl(
+                       row.url(), url_formatter::kFormatUrlOmitNothing,
+                       base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
+  }
+  text = LibraryHistoryFold(text);
+  return std::ranges::all_of(words, [&](const std::u16string& word) {
+    return text.find(word) != std::u16string::npos;
+  });
+}
+
+bool LibraryVisitIsVisible(int32_t transition) {
+  const auto type = ui::IsValidPageTransitionType(transition)
+                        ? ui::PageTransitionFromInt(transition)
+                        : ui::PAGE_TRANSITION_LINK;
+  return (transition & ui::PAGE_TRANSITION_CHAIN_END) &&
+         ui::PageTransitionIsMainFrame(type) &&
+         !ui::PageTransitionCoreTypeIs(type,
+                                       ui::PAGE_TRANSITION_KEYWORD_GENERATED);
+}
 
 base::CancelableTaskTracker& Tracker() {
   static base::NoDestructor<base::CancelableTaskTracker> tracker;
@@ -236,6 +342,175 @@ class MissingVisitsTask : public history::HistoryDBTask {
 
 using solara::Call;
 using solara::Reply;
+
+namespace history {
+
+class SolaraLibraryHistoryTask : public HistoryDBTask {
+ public:
+  SolaraLibraryHistoryTask(std::vector<std::u16string> words,
+                           int limit,
+                           std::optional<solara::LibraryHistoryCursor> cursor,
+                           std::optional<solara::LibraryHistoryCursor> after,
+                           Reply reply)
+      : words_(std::move(words)),
+        limit_(limit),
+        cursor_(cursor),
+        after_(after),
+        reply_(std::move(reply)) {}
+
+  bool RunOnDBThread(HistoryBackend*, HistoryDatabase* db) override {
+    if (!db) {
+      return true;
+    }
+    if (cursor_) {
+      sql::Statement ties(db->GetDB().GetCachedStatement(
+          SQL_FROM_HERE,
+          "SELECT v.id,v.visit_time,v.url,v.transition,s.source "
+          "FROM visits v INDEXED BY visits_time_index "
+          "LEFT JOIN visit_source s ON s.id=v.id "
+          "WHERE v.visit_time=? AND v.id<? "
+          "ORDER BY v.visit_time DESC,v.id DESC LIMIT ?"));
+      if (!ties.is_valid()) {
+        return true;
+      }
+      ties.BindInt64(0, cursor_->time);
+      ties.BindInt64(1, cursor_->id);
+      ties.BindInt(2, solara::kLibraryScanLimit);
+      if (!Read(*db, ties)) {
+        return true;
+      }
+    }
+    if (!AtLimit() && !reached_after_) {
+      sql::Statement older(db->GetDB().GetCachedStatement(
+          SQL_FROM_HERE,
+          "SELECT v.id,v.visit_time,v.url,v.transition,s.source "
+          "FROM visits v INDEXED BY visits_time_index "
+          "LEFT JOIN visit_source s ON s.id=v.id "
+          "WHERE v.visit_time<? "
+          "ORDER BY v.visit_time DESC,v.id DESC LIMIT ?"));
+      if (!older.is_valid()) {
+        return true;
+      }
+      older.BindInt64(0, cursor_ ? cursor_->time
+                                 : std::numeric_limits<int64_t>::max());
+      older.BindInt(1, solara::kLibraryScanLimit - examined_);
+      if (!Read(*db, older)) {
+        return true;
+      }
+    }
+    success_ = true;
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    if (!success_) {
+      return reply_.Error("history page unavailable");
+    }
+    base::DictValue page;
+    if (AtLimit() && last_) {
+      page.Set("next", last_->ToString());
+    }
+    if (first_) {
+      page.Set("first", first_->ToString());
+    }
+    page.Set("rows", std::move(rows_));
+    page.Set("examined", examined_);
+    reply_.Send(std::move(page));
+  }
+
+ private:
+  bool AtLimit() const {
+    return examined_ == solara::kLibraryScanLimit ||
+           rows_.size() == static_cast<size_t>(limit_);
+  }
+
+  bool Read(HistoryDatabase& db, sql::Statement& statement) {
+    while (!AtLimit() && statement.Step()) {
+      const solara::LibraryHistoryCursor visit{statement.ColumnInt64(1),
+                                               statement.ColumnInt64(0)};
+      if (after_ && visit <= *after_) {
+        reached_after_ = true;
+        break;
+      }
+      ++examined_;
+      if (!first_) {
+        first_ = visit;
+      }
+      last_ = visit;
+      if (statement.ColumnInt(4) == SOURCE_ACTOR ||
+          !solara::LibraryVisitIsVisible(statement.ColumnInt(3))) {
+        continue;
+      }
+      const URLID id = statement.ColumnInt64(2);
+      URLRow row;
+      if (matched_.contains(id) || !db.GetURLRow(id, &row) || row.hidden() ||
+          !row.url().is_valid() ||
+          !(row.url().SchemeIsHTTPOrHTTPS() || row.url().SchemeIsFile()) ||
+          !solara::LibraryHistoryMatches(row, words_)) {
+        continue;
+      }
+      matched_.insert(id);
+      rows_.Append(base::DictValue()
+                       .Set("url", row.url().spec())
+                       .Set("title", base::UTF16ToUTF8(row.title()))
+                       .Set("lastVisit", solara::Ms(statement.ColumnTime(1))));
+    }
+    return statement.Succeeded();
+  }
+
+  const std::vector<std::u16string> words_;
+  const int limit_;
+  const std::optional<solara::LibraryHistoryCursor> cursor_;
+  const std::optional<solara::LibraryHistoryCursor> after_;
+  Reply reply_;
+  base::ListValue rows_;
+  std::set<URLID> matched_;
+  std::optional<solara::LibraryHistoryCursor> first_;
+  std::optional<solara::LibraryHistoryCursor> last_;
+  bool reached_after_ = false;
+  int examined_ = 0;
+  bool success_ = false;
+};
+
+}
+
+AC_ENGINE_CALL(ac_history_page) {
+  Call call(profile_dir, args_json, reply, context);
+  if (!call) {
+    return;
+  }
+  history::HistoryService* service = solara::HistoryFor(call.profile());
+  if (!service) {
+    return call.TakeReply().Error("no history");
+  }
+  std::optional<solara::LibraryHistoryCursor> cursor;
+  if (call.args().contains("cursor")) {
+    cursor = solara::LibraryHistoryCursor::Parse(call.String("cursor"));
+    if (!cursor) {
+      return call.TakeReply().Error("invalid history cursor");
+    }
+  }
+  std::optional<solara::LibraryHistoryCursor> after;
+  if (call.args().contains("after")) {
+    after = solara::LibraryHistoryCursor::Parse(call.String("after"));
+    if (!after) {
+      return call.TakeReply().Error("invalid history cursor");
+    }
+  }
+  auto words = solara::LibraryHistoryWords(call.String("query"));
+  if (!words) {
+    return call.TakeReply().Send(
+        base::DictValue().Set("rows", base::ListValue()).Set("examined", 0));
+  }
+  const int limit = std::clamp(
+      call.args().FindInt("limit").value_or(solara::kLibraryPageLimit), 1,
+      solara::kLibraryPageLimit);
+  service->ScheduleDBTask(
+      FROM_HERE,
+      std::make_unique<history::SolaraLibraryHistoryTask>(
+          std::move(*words), limit, cursor, after, call.TakeReply()),
+      &solara::Tracker());
+}
 
 AC_ENGINE_CALL(ac_history_query) {
   Call call(profile_dir, args_json, reply, context);

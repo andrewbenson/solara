@@ -77,6 +77,7 @@ source_set("solara") {
 
   deps = [
     "//base",
+    "//base:i18n",
     "//cc/paint",
     "//chrome/app:generated_resources",
     "//chrome/browser",
@@ -128,6 +129,7 @@ source_set("solara") {
     "//components/sessions",
     "//components/strings",
     "//components/update_client",
+    "//components/url_formatter",
     "//components/tab_groups",
     "//components/tabs:public",
     "//content/public/browser",
@@ -140,6 +142,8 @@ source_set("solara") {
     "//services/network/public/cpp",
     "//services/network/public/mojom",
     "//skia",
+    "//sql",
+    "//third_party/icu",
     "//third_party/blink/public/common",
     "//third_party/boringssl",
     "//third_party/re2",

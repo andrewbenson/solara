@@ -138,6 +138,16 @@ final class SolaraHistoryClient: EngineClient {
     }
   }
 
+  var supportsHistoryPages: Bool { SolaraCoreEngineBridge.exports("ac_history_page") }
+
+  func queryHistoryPage(engineProfile: String, query: String, cursor: String?, after: String?, limit: Int) async throws -> HistoryQueryPage {
+    var args: [String: Any] = ["query": query, "limit": limit]
+    if let cursor { args["cursor"] = cursor }
+    if let after { args["after"] = after }
+    let data = try await call("ac_history_page", profile: engineProfile, args: args)
+    return try JSONDecoder().decode(HistoryQueryPage.self, from: data)
+  }
+
   func storedFavicon(page: String, engineProfile: String) async throws -> Data? {
     let data = try await call("ac_favicons_get", profile: engineProfile, args: ["pages": [page], "size": 32])
     guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],

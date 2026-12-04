@@ -11,7 +11,18 @@ replaced() {
 }
 if [[ "${1:-}" == --paths ]]; then
   replaced
+  printf '%s\n' components/history/core/browser/history_database.h
   exit 0
+fi
+
+history_patch="$here/history-page-task.patch"
+[[ -f "$src/components/history/core/browser/history_database.h" ]]
+if ! (cd "$src" && git apply --check --reverse "$history_patch" 2>/dev/null); then
+  if [[ "${1:-}" == --check ]]; then
+    echo "drift: components/history/core/browser/history_database.h" >&2
+    exit 1
+  fi
+  (cd "$src" && git apply "$history_patch")
 fi
 
 for dir in "${owned[@]}"; do

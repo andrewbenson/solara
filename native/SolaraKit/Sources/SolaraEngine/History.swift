@@ -73,6 +73,42 @@ public struct HistorySnapshot: Sendable, Equatable {
   }
 }
 
+public struct HistoryQueryRow: Codable, Equatable, Sendable {
+  public let url: String
+  public let title: String
+  public let lastVisit: Double
+
+  public init(url: String, title: String, lastVisit: Double) {
+    self.url = url
+    self.title = title
+    self.lastVisit = lastVisit
+  }
+}
+
+public struct HistoryQueryPage: Codable, Equatable, Sendable {
+  public let rows: [HistoryQueryRow]
+  public let next: String?
+  public let first: String?
+  public let examined: Int
+
+  public init(rows: [HistoryQueryRow], next: String?, first: String? = nil, examined: Int) {
+    self.rows = rows
+    self.next = next
+    self.first = first
+    self.examined = examined
+  }
+}
+
+public enum HistoryPageInvalidation: Sendable {
+  case head
+  case reload
+}
+
+public enum HistoryQueryFailure: Error {
+  case unavailable
+  case invalidPage
+}
+
 @MainActor
 public protocol EngineClient: AnyObject {
   func deleteHistory(urls: [String], engineProfile: String) async throws
@@ -82,6 +118,8 @@ public protocol EngineClient: AnyObject {
   func observeHistory(_ handler: @escaping @MainActor @Sendable (HistoryChange) -> Void)
   func watchHistory(engineProfile: String) async throws
   func queryHistory(engineProfile: String, maxUrls: Int, maxVisits: Int) async throws -> [EngineHistoryRow]
+  var supportsHistoryPages: Bool { get }
+  func queryHistoryPage(engineProfile: String, query: String, cursor: String?, after: String?, limit: Int) async throws -> HistoryQueryPage
   func observeBookmarks(_ handler: @escaping @MainActor @Sendable (String) -> Void)
   func watchBookmarks(engineProfile: String) async throws
   func readBookmarks(engineProfile: String) async throws -> EngineBookmarkTree
@@ -89,6 +127,14 @@ public protocol EngineClient: AnyObject {
   func fetchFavicon(source: String, engineProfile: String) async -> Data?
   func bundledFavicon(page: String, dark: Bool) async -> Data?
   func storeFavicon(page: String, source: String, data: Data, engineProfile: String) async throws
+}
+
+public extension EngineClient {
+  var supportsHistoryPages: Bool { false }
+
+  func queryHistoryPage(engineProfile: String, query: String, cursor: String?, after: String?, limit: Int) async throws -> HistoryQueryPage {
+    throw HistoryQueryFailure.unavailable
+  }
 }
 
 @MainActor
@@ -252,6 +298,7 @@ public final class LibraryCatalog {
   @ObservationIgnored private var flushScheduled = false
   @ObservationIgnored private var observing = false
   @ObservationIgnored private var observers = JSMap<[UUID: AsyncStream<HistorySnapshot>.Continuation]>()
+  @ObservationIgnored private var historyPageObservers = JSMap<[UUID: AsyncStream<HistoryPageInvalidation>.Continuation]>()
 
   public init(client: any EngineClient, bookmarkAdmission: (@MainActor () async throws -> Void)? = nil, bookmarkSelection: @escaping @MainActor () -> Bool = { NativeBookmarkOwner.bookmarksSelected }, engineAdmission: @escaping @MainActor (String) -> Bool = { _ in true }) {
     self.client = client
@@ -319,6 +366,48 @@ public final class LibraryCatalog {
 
   public func history(engineProfile: String) -> HistorySnapshot { histories[engineProfile] ?? HistorySnapshot() }
 
+  public var supportsHistoryPages: Bool { client.supportsHistoryPages }
+
+  public func observeHistoryPages(engineProfile: String) -> AsyncStream<HistoryPageInvalidation> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream<HistoryPageInvalidation>.makeStream()
+    if retiredHistoryEngines.contains(JSKey(engineProfile)) {
+      continuation.finish()
+      return stream
+    }
+    var observers = historyPageObservers[engineProfile] ?? [:]
+    observers[id] = continuation
+    historyPageObservers[engineProfile] = observers
+    continuation.onTermination = { [weak self] _ in
+      Task { @MainActor in
+        guard let self, var observers = self.historyPageObservers[engineProfile] else { return }
+        observers.removeValue(forKey: id)
+        self.historyPageObservers[engineProfile] = observers.isEmpty ? nil : observers
+      }
+    }
+    return stream
+  }
+
+  private func invalidateHistoryPages(engineProfile: String, _ invalidation: HistoryPageInvalidation) {
+    if let observers = historyPageObservers[engineProfile] {
+      for observer in observers.values { observer.yield(invalidation) }
+    }
+  }
+
+  public func queryHistoryPage(engineProfile: String, query: String, cursor: String?, after: String? = nil, limit: Int) async throws -> HistoryQueryPage {
+    try Task.checkCancellation()
+    guard !engineProfile.hasPrefix("incognito:"), !retiredHistoryEngines.contains(JSKey(engineProfile)),
+      engineAdmission(engineProfile) else { throw HistoryQueryFailure.unavailable }
+    let page = try await client.queryHistoryPage(engineProfile: engineProfile, query: query, cursor: cursor, after: after, limit: limit)
+    try Task.checkCancellation()
+    guard !retiredHistoryEngines.contains(JSKey(engineProfile)), engineAdmission(engineProfile) else {
+      throw HistoryQueryFailure.unavailable
+    }
+    guard page.examined >= page.rows.count, page.examined <= 512, page.rows.count <= min(100, max(1, limit)),
+      page.next == nil || (page.examined > 0 && page.next != cursor) else { throw HistoryQueryFailure.invalidPage }
+    return page
+  }
+
   public func bookmarks(engineProfile: String) -> BookmarkSnapshot { bookmarkSnapshots[engineProfile] ?? BookmarkSnapshot() }
 
   public func observeBookmarks(engineProfile: String) -> AsyncStream<BookmarkSnapshot> {
@@ -357,6 +446,9 @@ public final class LibraryCatalog {
     libraries.removeValue(forKey: engineProfile)?.retire()
     histories.removeValue(forKey: engineProfile)
     pending.removeAll { $0.profile.jsEquals(engineProfile) }
+    if let continuations = historyPageObservers.removeValue(forKey: engineProfile)?.values {
+      for continuation in continuations { continuation.finish() }
+    }
     if let continuations = observers.removeValue(forKey: engineProfile)?.values {
       for continuation in continuations {
         continuation.yield(HistorySnapshot())
@@ -379,6 +471,9 @@ public final class LibraryCatalog {
       if admitted, libraries[profile] == nil {
         libraries[profile] = HistoryLibrary(engineProfile: profile, client: client) { [weak self] snapshot in
           guard let self, !self.retiredHistoryEngines.contains(JSKey(profile)) else { return }
+          if snapshot.ready && self.histories[profile]?.ready != true {
+            self.invalidateHistoryPages(engineProfile: profile, .reload)
+          }
           self.histories[profile] = snapshot
           if let continuations = self.observers[profile]?.values {
             for continuation in continuations { continuation.yield(snapshot) }
@@ -437,7 +532,12 @@ public final class LibraryCatalog {
   }
 
   private func receive(_ change: HistoryChange) {
-    guard !retiredHistoryEngines.contains(JSKey(change.profile)), let library = libraries[change.profile] else { return }
+    guard !retiredHistoryEngines.contains(JSKey(change.profile)) else { return }
+    switch change {
+    case .visit: invalidateHistoryPages(engineProfile: change.profile, .head)
+    case .modified, .deleted: invalidateHistoryPages(engineProfile: change.profile, .reload)
+    }
+    guard let library = libraries[change.profile] else { return }
     switch change {
     case .deleted(_, let all, let urls): favicons?.invalidate(engineProfile: change.profile, pages: all ? nil : urls)
     case .visit(_, let url, _, _, _): favicons?.forgetMisses(engineProfile: change.profile, pages: [url])

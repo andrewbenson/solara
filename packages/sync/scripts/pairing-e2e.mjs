@@ -543,7 +543,8 @@ const cases = {
   async notMeEndsTheExchange() {
     const { trusted, joining } = await pairToComparing("notme");
     assert.equal((await trusted.app.probe("pairing.trusted.decide", { decision: "notMe" })).accepted, true);
-    await phase(trusted.app, "ended", "denied");
+    await phase(trusted.app, "idle");
+    await route(joining, "joining.failed.denied", "joining.failed.expired");
     assert.equal((await trusted.app.probe("pairing.trusted.decide", { decision: "allow" })).accepted, false, "a dismissed request can't be allowed after");
     leftNoCompletion("notme");
     await stop(joining);
@@ -552,7 +553,7 @@ const cases = {
     const { trusted, joining } = await pairToComparing("cancel");
     const cancelled = await act(joining, "cancel");
     assert.equal(cancelled.syncRoute, "found", "J returns to the found route");
-    await phase(trusted.app, "ended", "denied", "expired");
+    await phase(trusted.app, "idle");
     assert.equal((await trusted.app.probe("pairing.trusted.decide", { decision: "allow" })).accepted, false, "T can't allow a cancelled request");
     leftNoCompletion("cancel");
     assert.ok((await onboarding(joining)).code === undefined, "the code is gone after cancel");

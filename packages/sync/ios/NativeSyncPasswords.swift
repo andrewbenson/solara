@@ -4,6 +4,7 @@ import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraSync
+import SolaraSyncCore
 
 final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
   struct Context: Sendable {
@@ -86,24 +87,29 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
   @MainActor
   private func save(_ engine: String, origin: String, username: String, password: String) async throws -> Bool {
     try check(engine)
-    let ok: Bool = try await nativeSyncReply { receive in
-      SolaraCoreServices.savePassword(profile: engine, origin: origin, username: username, password: password) { result in
-        receive(result["ok"] as? Bool == true && result["error"] == nil)
-      }
-    }
+    let ok = try await add(engine, origin: origin, username: username, password: password)
     try check(engine)
     return ok
   }
 
   @MainActor
-  private func delete(_ engine: String, origin: String, username: String) async throws -> Bool {
+  private func add(_ engine: String, origin: String, username: String, password: String) async throws -> Bool {
+    try await nativeSyncReply { receive in
+      SolaraCoreServices.savePassword(profile: engine, origin: origin, username: username, password: password) { result in
+        receive(result["ok"] as? Bool == true && result["error"] == nil)
+      }
+    }
+  }
+
+  @MainActor
+  private func delete(_ engine: String, origin: String, username: String, replacing: Bool = false) async throws -> Bool {
     try check(engine)
     let ok: Bool = try await nativeSyncReply { receive in
       SolaraCoreServices.deletePassword(profile: engine, origin: origin, username: username) { result in
         receive(result["ok"] as? Bool == true && result["error"] == nil)
       }
     }
-    try check(engine)
+    if !replacing { try check(engine) }
     return ok
   }
 
@@ -130,10 +136,13 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
       let original = try? context.keys.openPassword(previous.s, origin: origin, username: username)
     else { return false }
     return try await replaceSealedLogin(
-      remove: { try await self.delete(engine, origin: origin, username: username) },
+      remove: {
+        try await Task { @MainActor in
+          try await self.delete(engine, origin: origin, username: username, replacing: true)
+        }.value
+      },
       save: { try await self.save(engine, origin: origin, username: username, password: password) },
-      restore: { try await self.save(engine, origin: origin, username: username, password: original) })
-
+      restore: { try await self.add(engine, origin: origin, username: username, password: original) })
   }
 
   func writeMark(_ engine: String, _ value: String) async throws {
@@ -145,10 +154,36 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     guard reply["ok"] == .bool(true) else { throw NativeSyncEngineFailure.malformedReply }
   }
 
+  @MainActor
+  func readForMigration() async throws -> [SolaraSyncCore.CodeUnits: SolaraSyncCore.LedgerMigration.Login]? {
+    let engine = binding.engine
+    try check(engine)
+    let context = self.context
+    let binding = self.binding
+    let logins: [SolaraSyncCore.CodeUnits: SolaraSyncCore.LedgerMigration.Login]? = try await nativeSyncReply { receive in
+      SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
+        SyncModule.work.async {
+          guard context.admitted(), binding.matches(context.store.state), let decryptor,
+            let read = SyncModule.readLogins(engine, decryptor: decryptor) else { return receive(nil) }
+          receive(SolaraSyncCore.LedgerMigration.logins(read.logins.map { row in
+            let c = row.credential
+            return (realm: c.realm ?? c.url, username: c.username, password: c.password)
+          }))
+        }
+      }
+    }
+    try check(engine)
+    return logins
+  }
+
   func readLedgerDocument() -> DocumentRead {
     guard active, !Task.isCancelled else { return .failure("Ledger access unavailable") }
+    return Self.readLedgerDocument(context.ledgerURL)
+  }
+
+  static func readLedgerDocument(_ url: URL) -> DocumentRead {
     do {
-      guard let bytes = try PairingPOSIXDurableIO().readDurablyIfPresent(context.ledgerURL, limit: Int.max) else { return .missing }
+      guard let bytes = try PairingPOSIXDurableIO().readDurablyIfPresent(url, limit: Int.max) else { return .missing }
       guard let text = String(data: bytes, encoding: .utf8),
         let wire = try? JSONValue.parseBookmark(text, strictSyntax: true), NativeWireKeys.decodeValue(wire) != nil else {
         return .failure("Ledger admission failed")

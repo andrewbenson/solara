@@ -40,7 +40,7 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   const api = runInNewContext(transpileModule(code, { compilerOptions: { target: 9 } }).outputText, {
     __DEV__: true, SyncNative: native, doc, generation: 1, setTimeout, clearTimeout,
     timer: undefined, running: false, cycleFinished: undefined, finishCycle: undefined,
-    savingNativePreferences: false, syncRedesign: { on: false },
+    savingNativePreferences: false, syncRedesign: { on: false }, copyJson: (value) => JSON.parse(JSON.stringify(value)),
     sealing: null, pairingWrites: undefined, newerFormat: false,
     loaded: true, locked: false, stopping: false, pairingRecovery: null, pairingCompleting: false,
     syncHeld: () => false, nativeOwnsWorkspace: () => true, nativeBusyWrites: () => 0,
@@ -88,4 +88,73 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   stop.resolve();
   await Promise.all([first, second]);
   assert.equal(completed, 2);
+});
+
+test("a Swift projection preserves preferences and local profile changes made during the cycle", async () => {
+  let projected = Promise.withResolvers();
+  let waitingForCheckpointRecovery = true;
+  const initial = {
+    bootstrap: { phase: "ready" },
+    types: { tabs: true, passwords: true },
+    profiles: { revived: { syncId: "revived" }, deleted: { syncId: "deleted" } },
+    retired: { "p:revived": 5, "p:other": 6 },
+    removing: [{ root: "revived" }],
+    scopes: { app: { seq: 1 } },
+  };
+  const lifecycle = source.slice(source.indexOf("let nativeOwner:"), source.indexOf("const jsReplica"));
+  const code = lifecycle + "\n({runNativeOrdinary, document: () => doc})";
+  const saved = [];
+  const context = {
+    SyncNative: { computeNativeSyncCycle: () => projected.promise },
+    doc: initial, generation: 1, syncRedesign: { on: false }, copyJson: (value) => JSON.parse(JSON.stringify(value)),
+    savingNativePreferences: false, waitingForLoad: new Set(),
+    recordsKnown: false, nativePasswordUi: undefined, savedJson: "", DOC: "sync.json", readDocument: () => "",
+    publishUi: () => {},
+    publishStalled: () => {},
+    save: () => {
+      if (!waitingForCheckpointRecovery) saved.push(api.document());
+    },
+  };
+  const api = runInNewContext(transpileModule(code, { compilerOptions: { target: 9 } }).outputText, context);
+  const running = api.runNativeOrdinary("ticket", false, () => false);
+  initial.bootstrap = { phase: "onboarding-completed" };
+  initial.types.tabs = false;
+  delete initial.profiles.deleted;
+  initial.profiles.added = { syncId: "added" };
+  delete initial.retired["p:revived"];
+  delete initial.removing;
+  initial.scopes["p:added"] = { awaitRemote: true };
+  context.savingNativePreferences = true;
+  projected.resolve(null);
+  assert.equal(await running, "retry");
+  assert.equal(saved.length, 0);
+
+  projected = Promise.withResolvers();
+  waitingForCheckpointRecovery = false;
+  const retried = api.runNativeOrdinary("retry", false, () => false);
+  projected.resolve(JSON.stringify({
+    status: "updated", pending: 0, waiting: [],
+    document: {
+      bootstrap: { phase: "ready" },
+      types: { tabs: true, passwords: true },
+      profiles: { revived: { syncId: "revived", themeAdopting: true }, deleted: { syncId: "deleted" }, discovered: { syncId: "discovered" } },
+      retired: { "p:revived": 5, "p:other": 7 },
+      removing: [{ root: "revived" }],
+      scopes: { app: { seq: 2 } },
+    },
+  }));
+
+  assert.equal(await retried, "ok");
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{
+    bootstrap: { phase: "onboarding-completed" },
+    types: { tabs: false, passwords: true },
+    profiles: {
+      revived: { syncId: "revived", themeAdopting: true },
+      discovered: { syncId: "discovered" },
+      added: { syncId: "added" },
+    },
+    retired: { "p:other": 7 },
+    seqs: {},
+    scopes: { app: { seq: 2 }, "p:added": { awaitRemote: true } },
+  }]);
 });

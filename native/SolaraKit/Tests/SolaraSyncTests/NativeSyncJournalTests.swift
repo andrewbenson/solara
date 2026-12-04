@@ -494,6 +494,30 @@ import Testing
     #expect(await transport.writeCount == 1)
   }
 
+  @Test func anUnrepresentableWireKeyIsRecordedOnceAcrossCheckpoints() async throws {
+    let fixture = try #require(try fixtures().first)
+    let disk = JournalDisk(try documents(fixture.before, sealed: fixture.sealed))
+    let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    let folder = JournalFolder()
+    let key = try #require(try JSONValue.parseBookmark(#""pw:https://fixture.invalid\n\ud800""#, strictSyntax: true).string)
+    let replacement = BookmarkString.encode("pw:https://fixture.invalid\n�")
+    let state = ScopeState()
+    state.unapplied = [key, replacement]
+    for _ in 0..<2 {
+      let restored = ScopeState(json: try JSONValue.parseBookmark(state.json.bookmarkText(), strictSyntax: true))
+      _ = try await syncScope(scope: fixture.scope, state: restored, transport: folder, adapters: [],
+        clock: Clock(device: fixture.batch.device, now: { fixture.time }), device: fixture.batch.device,
+        now: { fixture.time }, options: options)
+      let onlyRepresentableRemains = restored.unapplied == [replacement]
+      #expect(onlyRepresentableRemains)
+      #expect(restored.unknown["wireRefusals"]?.array?.count == 1)
+      state.unapplied = restored.unapplied + [key]
+      state.unknown = restored.unknown
+    }
+  }
+
   @Test func aFreshBatchPublishesWithoutAnExtraFolderDownload() async throws {
     let fixture = try #require(try fixtures().first)
     let files = try documents(fixture.before, sealed: fixture.sealed)

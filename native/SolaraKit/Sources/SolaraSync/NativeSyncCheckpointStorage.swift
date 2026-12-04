@@ -15,7 +15,7 @@ public actor NativeSyncCheckpointStorage {
     case pendingRecovery
   }
 
-  enum Step: CaseIterable {
+  enum Step: String, CaseIterable {
     case prepared, stateWritten, metadataWritten
   }
 
@@ -48,10 +48,12 @@ public actor NativeSyncCheckpointStorage {
   private let keys: SyncKeys
   private let admitted: @Sendable () -> Bool
   private let pruningIsAnchored: @Sendable () -> Bool
+  private let boundary: @Sendable (String) -> Void
 
   public init(
     directory: URL, keys: SyncKeys, admitted: @escaping @Sendable () -> Bool = { true },
-    pruningIsAnchored: @escaping @Sendable () -> Bool = { false }
+    pruningIsAnchored: @escaping @Sendable () -> Bool = { false },
+    boundary: @escaping @Sendable (String) -> Void = { _ in }
   ) throws {
     self.directory = directory
     files = try LocalDocuments.CheckpointFiles(directory: directory)
@@ -59,6 +61,7 @@ public actor NativeSyncCheckpointStorage {
     self.keys = keys
     self.admitted = admitted
     self.pruningIsAnchored = pruningIsAnchored
+    self.boundary = boundary
   }
 
   public init(directory: URL, entropy: Data, admitted: @escaping @Sendable () -> Bool = { true }) throws {
@@ -131,7 +134,8 @@ public actor NativeSyncCheckpointStorage {
       ), let journal = try NativeSyncJournal(
         recovery: recovery, keys: keys, enabled: true, rebuildingMissingState: rebuildingMissing,
         read: { try await self.read($0) },
-        insertDurablyIfAbsent: { try await self.insertBatch($0, contents: $1) }
+        insertDurablyIfAbsent: { try await self.insertBatch($0, contents: $1) },
+        published: { [boundary] in boundary("journalPublished") }
       ) else { throw Failure.refused }
       try checkAdmission()
       return NativeSyncRecoveryAdmission(recovery: recovery, checkpoint: checkpoint, journal: journal)
@@ -149,6 +153,7 @@ public actor NativeSyncCheckpointStorage {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       try journals.insert(name, contents: contents)
+      boundary("journalStaged")
       return true
     }
   }
@@ -182,7 +187,7 @@ public actor NativeSyncCheckpointStorage {
   }
 
   public func compareAndCommit(_ edits: [NativeSyncCheckpoint.Edit]) throws -> Bool {
-    try compareAndCommit(edits, after: { _ in })
+    try compareAndCommit(edits, after: { boundary($0.rawValue) })
   }
 
   func compareAndCommit(_ edits: [NativeSyncCheckpoint.Edit], after: (Step) throws -> Void) throws -> Bool {
@@ -210,10 +215,12 @@ public actor NativeSyncCheckpointStorage {
           else { throw Failure.refused }
           guard try journals.read(edit.name).map({ Data($0.utf8) }) == expected else { return false }
         }
+        boundary("beforeJournalPrune")
         for edit in prune {
           try checkAdmission()
           guard pruningIsAnchored() else { throw Failure.refused }
           try journals.remove(edit.name)
+          boundary("journalPruned")
         }
         return true
       }
@@ -255,6 +262,7 @@ public actor NativeSyncCheckpointStorage {
     if !metadataWritten { try files.replace(metadata.after, at: metadata.name) }
     try after(.metadataWritten)
     try files.remove(Self.marker)
+    boundary("checkpointFinished")
   }
 
   private static func stateName(for metadata: String) -> String? {

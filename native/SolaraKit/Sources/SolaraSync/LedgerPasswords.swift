@@ -22,14 +22,30 @@ public protocol LedgerPasswordsHost: AnyObject, Sendable {
 public func replaceSealedLogin(
   remove: () async throws -> Bool,
   save: () async throws -> Bool,
-  restore: () async throws -> Bool
+  restore: @escaping @Sendable () async throws -> Bool
 ) async throws -> Bool {
+  try Task.checkCancellation()
   guard try await remove() else { return false }
-  try Task.checkCancellation()
-  if try await save() { return true }
-  try Task.checkCancellation()
-  _ = try await restore()
-  return false
+  let saved: Bool
+  do {
+    try Task.checkCancellation()
+    saved = try await save()
+  } catch {
+    try await restoreSealedLogin(restore)
+    throw error
+  }
+  if !saved { try await restoreSealedLogin(restore) }
+  return saved
+}
+
+public enum SealedLoginReplacementFailure: Error {
+  case restorationRefused
+}
+
+private func restoreSealedLogin(_ restore: @escaping @Sendable () async throws -> Bool) async throws {
+  guard try await Task.detached(operation: restore).value else {
+    throw SealedLoginReplacementFailure.restorationRefused
+  }
 }
 
 public struct LedgerPasswordsMemory: Sendable, Equatable {

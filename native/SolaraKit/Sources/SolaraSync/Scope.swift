@@ -756,6 +756,15 @@ public func syncScope(
   try options.didPull?()
   var keys = OrderedSet(state.unapplied)
   for key in changed.elements { keys.insert(key) }
+  if options.nativeJournal != nil {
+    var refusals = OrderedSet(state.unknown["wireRefusals"]?.array?.compactMap(\.string) ?? [])
+    for key in keys.elements where NativeWireKeys.decode(key) == nil {
+      refusals.insert(key)
+      keys.remove(key)
+    }
+    if !refusals.isEmpty { state.unknown["wireRefusals"] = JSONValue(refusals.elements) }
+    state.unapplied = state.unapplied.filter { !refusals.contains($0) }
+  }
   var unapplied: [String] = []
   for adapter in adapters {
     let late = try await publishAdapter(state, adapter, clock, device, now())

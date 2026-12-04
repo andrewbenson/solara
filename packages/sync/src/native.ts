@@ -37,6 +37,8 @@ type SyncNative = {
   nativeCheckpointPending?(): boolean;
   recoverNativeCheckpoint?(): Promise<boolean>;
   retireNativeSync?(redesign: boolean): Promise<boolean>;
+  resolveNativeHeldPasswords?(profile: string, restore: boolean): Promise<boolean>;
+  nativeSyncTestSealed?(): boolean;
   computeNativeSyncCycle?(ticket: string, forced: boolean, redesign: boolean): Promise<string | null>;
   prepareNativeSync?(): Promise<boolean>;
   claimNativeSync?(legacyDrained: boolean): Promise<boolean>;

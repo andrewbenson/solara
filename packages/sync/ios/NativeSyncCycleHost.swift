@@ -2,8 +2,11 @@ import Foundation
 import SolaraCore
 import SolaraEngine
 import SolaraModel
+import SolaraShell
 import SolaraStore
 import SolaraSync
+import SolaraSyncCore
+import Synchronization
 
 enum NativeSyncEngineFailure: Error {
   case malformedReply
@@ -84,7 +87,33 @@ func nativeSyncEngineCall(
 
 final class NativeSyncAdapterMemory {
   fileprivate var legacy = JSMap<PasswordsMemory>()
-  fileprivate var sealed = JSMap<LedgerPasswordsMemory>()
+  fileprivate var ledgerAdmission = LegacyLedgerAdmission()
+  fileprivate struct SealedState {
+    var adapters = JSMap<LedgerPasswordsMemory>()
+    var profiles = JSMap<String>()
+    var decisions = JSMap<(identity: String, presented: LedgerPasswordsMemory, choice: HeldChoice)>()
+  }
+
+  fileprivate let sealed = Mutex(SealedState())
+
+  var heldPasswords: JSONObject {
+    sealed.withLock { state in
+      JSONObject(state.profiles.compactMap { profile, identity in
+        let count = state.adapters[identity]?.held.count ?? 0
+        return count > 0 ? (BookmarkString.encode(profile), .number(Double(count))) : nil
+      })
+    }
+  }
+
+  func resolveHeld(_ profile: String, choice: HeldChoice) -> Bool {
+    sealed.withLock { state in
+      guard let identity = state.profiles[profile], let presented = state.adapters[identity], !presented.held.isEmpty,
+        state.decisions[profile] == nil else { return false }
+      state.decisions[profile] = (identity, presented, choice)
+      return true
+    }
+  }
+
   fileprivate var extensions = JSMap<ExtensionSyncMemory>()
 }
 
@@ -103,6 +132,8 @@ final class NativeSyncCycleHost: SyncCycleHost {
   private let ledgerPrefix: String
   private var legacyAdapters = JSMap<PasswordsAdapter>()
   private var sealedAdapters = JSMap<LedgerPasswordsAdapter>()
+  private var sealedProfiles = JSMap<String>()
+  private var handledDecisions = Set<JSKey>()
   private var extensionAdapters = JSMap<ExtensionsAdapter>()
 
   init?(
@@ -146,13 +177,58 @@ final class NativeSyncCycleHost: SyncCycleHost {
     if passwordsHost.sealed {
       let adapter = LedgerPasswordsAdapter(
         host: host, profileId: profile, forced: { forced }, ledgerScope: { ledgerScope }, now: now,
-        memory: memory.sealed[identity] ?? LedgerPasswordsMemory())
+        memory: memory.sealed.withLock { $0.adapters[identity] } ?? LedgerPasswordsMemory())
+      sealedProfiles[profile] = identity
+      let decision = memory.sealed.withLock { $0.decisions[profile] }
+      if let decision {
+        if !decision.identity.jsEquals(identity) ||
+          decision.presented.held != adapter.memory.held || decision.presented.heldDigests != adapter.memory.heldDigests ||
+          adapter.resolveHeld(decision.choice, matching: decision.presented) {
+          handledDecisions.insert(JSKey(profile))
+        }
+      }
       sealedAdapters[identity] = adapter
       return adapter
     }
     let adapter = PasswordsAdapter(host: host, profileId: profile, forced: { forced }, now: now, memory: memory.legacy[identity] ?? PasswordsMemory())
     legacyAdapters[identity] = adapter
     return adapter
+  }
+
+  @MainActor
+  func migrateLedger(_ recovery: LegacySyncRecovery, metadata: String, keys: SolaraSyncCore.SyncKeys) async throws -> String? {
+    guard passwordsHost.sealed else { return nil }
+    let url = passwordsHost.ledgerURL
+    let source = NativeSyncPasswords.readLedgerDocument(url)
+    if let generation = UInt64(exactly: recovery.highestGeneration),
+      let migration = memory.ledgerAdmission.prepare(source, recovery: recovery, generation: generation, keys: keys) {
+      let profiles = store.state.profiles.values.compactMap { NativeSyncProfile(store: store, id: $0.id) }
+      let activeFence = {
+        self.admitted() && DocumentStore.readDurable("sync.json")?.utf8.elementsEqual(metadata.utf8) == true
+          && profiles.allSatisfy { $0.matches(self.store.state) } ? recovery.ledgerFence(generation: generation) : nil
+      }
+      let saved = try await migration.commit(
+        engineProfile: { self.store.state.engineProfile($0) },
+        readLogins: { engine in
+          guard let binding = profiles.first(where: { $0.engine.jsEquals(engine) }) else { return nil }
+          return try await NativeSyncPasswords(context: self.passwordsHost, binding: binding).readForMigration()
+        },
+        activeFence: activeFence,
+        compareAndWrite: { replacement in
+          guard case .contents(let bytes) = source, replacement.canReplace(source, at: activeFence()) else { return false }
+          return (try? DocumentStore.compareAndWrite(url.lastPathComponent, expected: Data(bytes.utf8), contents: replacement.text) {
+            self.admitted() && !Task.isCancelled && profiles.allSatisfy { $0.matches(self.store.state) }
+          }) == true
+        })
+      if saved { return nil }
+    }
+    return switch memory.ledgerAdmission.pause(for: NativeSyncPasswords.readLedgerDocument(url)) {
+    case .older: "older"
+    case .newer: "newer"
+    case .unreadable: "unreadable"
+    case .unwritable: "unwritable"
+    case nil: nil
+    }
   }
 
   func run(
@@ -174,7 +250,12 @@ final class NativeSyncCycleHost: SyncCycleHost {
     try requireNativeSync(admitted)
     guard ledgerSaved else { throw NativeSyncScheduler.Failure.retry }
     memory.legacy = legacyAdapters.mapValues(\.memory)
-    memory.sealed = sealedAdapters.mapValues(\.memory)
+    let sealedMemory = sealedAdapters.mapValues(\.memory)
+    memory.sealed.withLock {
+      $0.adapters = sealedMemory
+      $0.profiles = sealedProfiles
+      for profile in handledDecisions { $0.decisions[profile.text] = nil }
+    }
     memory.extensions = extensionAdapters.mapValues(\.memory)
     return try result.get()
   }
@@ -280,7 +361,9 @@ final class NativeSyncReplica {
     ]
   }
 
-  static func projection(saved: JSONValue, result: SyncCycleReplay) -> String {
+  static func projection(
+    saved: JSONValue, result: SyncCycleReplay, heldPasswords: JSONObject, ledgerPause: String?
+  ) -> String {
     let scopes = JSONObject(result.scopes.map { name, scope in
       var prefixes = name == "app" ? ["dev:", "prof:", "share:", "pth:"] : ["tabs:"]
       #if DEBUG
@@ -300,6 +383,9 @@ final class NativeSyncReplica {
       "status": "updated",
       "document": .object(document),
       "pending": .number(result.pending),
+      "heldPasswords": .object(heldPasswords),
+      "ledgerPause": ledgerPause.map(JSONValue.string) ?? .null,
+      "wireRefused": .bool(result.scopes.values.contains { $0["wireRefusals"]?.array?.isEmpty == false }),
       "waiting": .array(result.waitingForEngines.map { .string(BookmarkString.encode($0)) }),
     ]).bookmarkText()
   }

@@ -86,6 +86,12 @@ final class SyncSession {
     await scheduler.syncNow()
   }
 
+  func resolveHeldPasswords(_ profile: String, choice: HeldChoice) async -> Bool {
+    guard ownsSync, eligible(), !pausing, !sleeping, replica.adapters.resolveHeld(profile, choice: choice) else { return false }
+    await scheduler.syncNow()
+    return true
+  }
+
   func pause(interrupt: Bool) async {
     pausing = true
     if interrupt {
@@ -197,7 +203,7 @@ final class SyncSession {
 
   #if DEBUG
   func status() -> [String: Any] {
-    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true, "retirementHeld": retirementHeld]
+    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true, "retirementHeld": retirementHeld, "sleeping": sleeping]
   }
 
   #endif
@@ -230,6 +236,10 @@ final class SyncSession {
 
   private func setSleeping(_ asleep: Bool) {
     sleeping = asleep
+    if asleep {
+      request?.expired = true
+      request?.permit.revoke()
+    }
     Task { await scheduler.setHeld(sleeping || pausing, cancelRunning: false) }
   }
 }

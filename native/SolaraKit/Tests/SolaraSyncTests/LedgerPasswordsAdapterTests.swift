@@ -235,6 +235,34 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     #expect(refused && ledgerMissing)
   }
 
+  @Test func aLiveFractionalClockStillWritesAnAdmissibleMark() async throws {
+    let host = LedgerTestHost()
+    let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { 2_000.75 })
+    _ = try await adapter.extract(ledgerContext())
+    let mark = host.state.withLock { $0.mark }
+    #expect(parseMark(mark)?.t == 2_000)
+    #expect(host.ledger?["profiles"]?["A"]?["t"]?.number == 2_000)
+  }
+
+  @Test func aSettingsChoiceNeedsTheSameHeldSetAndADurableLedgerWrite() {
+    let (host, adapter, _) = heldWorld(held: sevenGone)
+    let presented = adapter.memory
+    var stale = presented
+    stale.held = OrderedSet()
+    #expect(!adapter.resolveHeld(.confirm, matching: stale))
+    #expect(adapter.held() == sevenGone.count)
+
+    host.state.withLock { $0.failWrite = true }
+    #expect(!adapter.resolveHeld(.confirm, matching: presented))
+    #expect(adapter.held() == sevenGone.count)
+    #expect(adapter.memory.confirmed.isEmpty)
+
+    host.state.withLock { $0.failWrite = false }
+    #expect(adapter.resolveHeld(.confirm, matching: presented))
+    #expect(adapter.held() == 0)
+    #expect(adapter.memory.confirmed.count == sevenGone.count)
+  }
+
   @Test(arguments: [HeldChoice.confirm, .restore])
   func aChoiceMadeWhileALedgerWriteWaitsOnTheMarkIsNotUndone(_ choice: HeldChoice) async throws {
     let (host, adapter, _) = heldWorld(held: sevenGone)

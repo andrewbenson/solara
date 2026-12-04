@@ -97,6 +97,25 @@ async function until(what, test, names = [], timeout = 120_000) {
   throw new Error(`timed out: ${what}`);
 }
 
+async function settleReplica(names, read, settled, timeout = 45_000) {
+  const end = Date.now() + timeout;
+  let result;
+  do {
+    for (const name of names) {
+      if (!apps[name]?.alive) throw new Error(`${name} exited before replicas settled`);
+      const remaining = end - Date.now();
+      if (remaining <= 0) return result ?? await read();
+      await ev(name, "return acSync.syncNow()", Math.min(remaining, 5000)).catch((error) => {
+        if (!apps[name].alive) throw error;
+      });
+    }
+    result = await read();
+    if (settled(result)) break;
+    await sleep(300);
+  } while (Date.now() < end);
+  return result;
+}
+
 async function state(name) {
   return ev(
     name,
@@ -214,8 +233,11 @@ try {
   await ev("B", savePassword("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass"));
   const typed = words.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join("\n");
   check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(typed)})`)) === '{"ok":true}');
-  for (let i = 0; i < 3; i++) await sync("B", "A");
-  let [a, b] = [await state("A"), await state("B")];
+  const pair = () => Promise.all([state("A"), state("B")]);
+  let [a, b] = await settleReplica(["B", "A"], pair, ([left, right]) =>
+    same(left, right) && text(left.bookmarks).includes("Gamma from B") &&
+    left.passwords.some((p) => p.includes("ACE2E-B-shop-pass")) &&
+    text(left.remoteTabs).includes("tabB") && text(right.remoteTabs).includes("tab1"));
   check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.some((p) => p.includes("ACE2E-hunter2-secret")), text(publicState(b)));
   check("B's own bookmark and password reach A (joining merges, nothing is lost)", text(a).includes("Gamma from B") && a.passwords.some((p) => p.includes("ACE2E-B-shop-pass")));
   check("Chrome's password manager on B lists A's login", b.chromePasswords.includes("https://nne2e-bank.example nne2e-alice"));
@@ -242,8 +264,10 @@ try {
   );
   await visit("B", `${W}/visited2.html?nne2e=hist2`);
   await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B"));
-  await sync("B", "A", "B", "A");
-  a = await state("A");
+  a = await settleReplica(["B", "A"], () => state("A"), (state) =>
+    text(state.bookmarks).includes("Delta from B") && !state.history.some((url) => url.includes("hist1")) &&
+    state.history.some((url) => url.includes("hist2")) && state.settings.showFullUrl === true &&
+    text(state.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
   check("B's rename, delete and new bookmark reach A", text(a.bookmarks).includes("Beta Renamed on B") && !text(a.bookmarks).includes("Gamma from B") && text(a.bookmarks).includes("Delta from B"));
   check("B's history delete and new visit reach A", !a.history.some((u) => u.includes("hist1")) && a.history.some((u) => u.includes("hist2")));
   check("B's settings reach A", a.settings.showFullUrl === true && a.settings.cleanUp === 24);
@@ -285,10 +309,11 @@ try {
   await sleep(20);
   await ev("B", `const s = ac.store.getState(); return ac.bookmarks.updateBookmark("default", Object.values(s.bookmarks.nodes).find((n) => n.title === "ACE2E Beta Renamed on B").id, { title: "ACE2E Concurrent B" }).then(() => { s.updateSettings({ searchEngine: "google" }); return true; });`);
   await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B"));
-  await sync("A", "B", "A", "B", "A", "B");
-  [a, b] = [await state("A"), await state("B")];
+  const laterEditWon = (state) => text(state.bookmarks).includes("ACE2E Concurrent B") &&
+    state.settings.searchEngine === "google" && state.passwords.some((p) => p.includes("ACE2E-concurrent-B"));
+  [a, b] = await settleReplica(["A", "B"], pair, ([left, right]) => same(left, right) && laterEditWon(left));
   check("concurrent edits converge on both Macs", same(a, b), text({ a: publicState(a), b: publicState(b) }));
-  check("the later edit wins (bookmark, setting, password)", text(a.bookmarks).includes("ACE2E Concurrent B") && a.settings.searchEngine === "google" && a.passwords.some((p) => p.includes("ACE2E-concurrent-B")));
+  check("the later edit wins (bookmark, setting, password)", laterEditWon(a));
 
   check("the Extensions data type is on by default", (await ev("A", "return acSync.useSync.getState().types.extensions")) === true);
   await engine("A", "ac_extensions_sync_apply", { id: EXT, record: { on: true, inc: false, pin: false } });

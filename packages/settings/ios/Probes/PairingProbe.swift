@@ -61,7 +61,9 @@ public enum PairingProbe {
       Self.arm = nil
       comparison = nil
     case "allow":
-      guard arm != nil, comparison != nil else { return ["accepted": false] }
+      guard let arm, comparison != nil, (try? PairingServices.shared.comparison(arm)) != nil else {
+        return ["accepted": false]
+      }
       throw Refusal.unsupported
     default:
       throw Refusal.invalid

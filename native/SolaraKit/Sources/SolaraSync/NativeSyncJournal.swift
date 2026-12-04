@@ -20,6 +20,7 @@ public struct NativeSyncJournal: Sendable {
   private let read: @Sendable (String) async throws -> DocumentRead
   private let insertDurablyIfAbsent: @Sendable (String, String) async throws -> Bool
   private let recovered: JSONObject
+  private let published: @Sendable () -> Void
   let requiresGuardedRecovery: Bool
 
   public init?(
@@ -45,7 +46,8 @@ public struct NativeSyncJournal: Sendable {
     enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
     rebuildingMissingState: Bool = false,
     read: @escaping @Sendable (String) async throws -> DocumentRead,
-    insertDurablyIfAbsent: @escaping @Sendable (String, String) async throws -> Bool
+    insertDurablyIfAbsent: @escaping @Sendable (String, String) async throws -> Bool,
+    published: @escaping @Sendable () -> Void = {}
   ) throws {
     guard enabled else { return nil }
     guard recovery.document["enabled"] == true,
@@ -67,6 +69,7 @@ public struct NativeSyncJournal: Sendable {
     sealedPasswords = recovery.sealedPasswords
     self.read = read
     self.insertDurablyIfAbsent = insertDurablyIfAbsent
+    self.published = published
     recovered = recovery.journal
   }
 
@@ -143,6 +146,7 @@ public struct NativeSyncJournal: Sendable {
     catch { throw Failure.refusedPublication }
     try Task.checkCancellation()
     guard !id.isEmpty else { throw Failure.refusedPublication }
+    published()
     return id
   }
 

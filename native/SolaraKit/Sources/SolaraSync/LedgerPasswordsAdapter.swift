@@ -162,7 +162,7 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
   func writeLedger(_ here: LedgerRead, _ records: OrderedDict<String, LedgerRecord>, _ keys: [String], _ newest: Double, _ gone: [String]) async -> Bool {
     guard let before = state.withLock({ _ in ledgerNow() }) else { return false }
     let ledger = before.ledger?.ledger
-    let mark = Mark(L: jsMax(ledger?.L ?? 0, here.mark?.L ?? 0) + 1, t: jsMax(now(), newest))
+    let mark = Mark(L: jsMax(ledger?.L ?? 0, here.mark?.L ?? 0) + 1, t: jsMax(now(), newest).rounded(.down))
     do {
       try await host.writeMark(profile, formatMark(mark))
     } catch {
@@ -186,8 +186,13 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
 
   public func held() -> Int { state.withLock { $0.memory.held.count } }
 
-  public func resolveHeld(_ choice: HeldChoice) {
+  @discardableResult
+  public func resolveHeld(_ choice: HeldChoice, matching presented: LedgerPasswordsMemory? = nil) -> Bool {
     state.withLock { s in
+      if let presented {
+        guard !s.memory.held.isEmpty, presented.held == s.memory.held, presented.heldDigests == s.memory.heldDigests,
+          saveHeld(OrderedSet()) else { return false }
+      }
       switch choice {
       case .confirm:
         for key in s.memory.held { s.memory.confirmed.insert(key) }
@@ -195,8 +200,9 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
         for key in s.memory.held { s.memory.restoring[key] = s.memory.heldDigests[key] ?? "" }
       }
       s.memory.held = OrderedSet()
-      _ = saveHeld(s.memory.held)
+      if presented == nil { _ = saveHeld(s.memory.held) }
       s.memory.lastRead = 0
+      return true
     }
   }
 

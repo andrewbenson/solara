@@ -241,7 +241,12 @@ const passwordEngineProfiles = () => {
   const s = useBrowser.getState();
   return Object.entries(doc.profiles).filter(([id, l]) => l.enabled && !l.retire && s.profiles[id] && !s.profiles[id]!.dataId).map(([id]) => engineProfile(id));
 };
+let nativePasswordUi: { ledgerPause: LedgerPause | null; heldPasswords: Record<string, number> } | undefined;
 const passwordsPause = () => {
+  if (nativeReplicaSelected() && !pairingPending()) {
+    const reason = doc.enabled && doc.types.passwords ? nativePasswordUi?.ledgerPause : undefined;
+    return reason ? PASSWORD_PAUSES[reason] : null;
+  }
   const reason = syncRedesign.on && doc.types.passwords ? ledgerPauseReason(passwordEngineProfiles()) : null;
   return reason ? PASSWORD_PAUSES[reason] : null;
 };
@@ -562,13 +567,15 @@ const compactionDue = () =>
 let savingNativePreferences = false;
 
 function saveNativePreferences() {
-  if (nativeOrdinaryInFlight) {
+  if (nativeOrdinaryInFlight || nativeQuitPaused || SyncNative?.nativeCheckpointPending?.()) {
     savingNativePreferences = true;
     return;
   }
+  savingNativePreferences = false;
+  nativePreferencesBase = undefined;
   const { scopes: _scopes, ...meta } = doc;
   const text = JSON.stringify(meta);
-  if (text === savedJson || nativeQuitPaused || SyncNative?.nativeCheckpointPending?.()) return;
+  if (text === savedJson) return;
   if (doc.v === 2) {
     void writePairingDoc({ ...doc }, generation, true).catch(() => publishStalled("Sync preferences could not be saved."));
   } else {
@@ -751,6 +758,9 @@ function pushBookmarkSyncLinks(): Promise<boolean> {
 }
 
 function heldPasswordsByProfile(): Record<string, number> {
+  if (nativeReplicaSelected() && !pairingPending()) {
+    return doc.enabled && doc.types.passwords ? nativePasswordUi?.heldPasswords ?? {} : {};
+  }
   const out: Record<string, number> = {};
   for (const [profileId, adapter] of passwordAdapters) {
     const held = (adapter as Partial<HeldPasswords>).held?.() ?? 0;
@@ -760,6 +770,14 @@ function heldPasswordsByProfile(): Record<string, number> {
 }
 
 export function resolveHeldPasswords(profileId: string, choice: "restore" | "confirm") {
+  if (nativeReplicaSelected() && !pairingPending()) {
+    if (nativeOwner === "native" && nativeCycleEligible() && doc.types.passwords && doc.profiles[profileId]?.enabled) {
+      void SyncNative?.resolveNativeHeldPasswords?.(profileId, choice === "restore").catch(() => {
+        publishStalled("Solara couldn't resolve the held passwords.");
+      });
+    }
+    return;
+  }
   (passwordAdapters.get(profileId) as Partial<HeldPasswords> | undefined)?.resolveHeld?.(choice);
   publishUi();
   forcePasswords = true;
@@ -861,15 +879,37 @@ let nativeCycleEpoch = 0;
 let stoppingWithNative: Promise<void> | null = null;
 let legacyCycles = 0;
 let nativeOrdinaryInFlight = false;
+let nativePreferencesBase: SyncDoc | undefined;
 const nativeReplicaSelected = () => SyncNative?.nativeSyncEnabled?.() === true;
 
 type NativeCycleProjection =
-  | { status: "updated"; document: SyncDoc; pending: number; waiting: string[] }
+  | { status: "updated"; document: SyncDoc; pending: number; waiting: string[]; heldPasswords: Record<string, number>; ledgerPause: LedgerPause | null; wireRefused?: boolean }
   | { status: "unavailable" | "missing" };
+
+function mergeNativePreferences(before: SyncDoc, current: SyncDoc, projected: SyncDoc): SyncDoc {
+  const merge = <T>(prior: Record<string, T>, local: Record<string, T>, remote: Record<string, T>) => {
+    const merged = new Map(Object.entries(remote));
+    for (const key of new Set([...Object.keys(prior), ...Object.keys(local)])) {
+      if (JSON.stringify(prior[key]) === JSON.stringify(local[key])) continue;
+      if (Object.prototype.hasOwnProperty.call(local, key)) merged.set(key, local[key]!);
+      else merged.delete(key);
+    }
+    return Object.fromEntries(merged);
+  };
+  const fields = ({ types, profiles, retired, seqs, scopes, ...metadata }: SyncDoc) => metadata;
+  return {
+    ...merge(fields(before), fields(current), fields(projected)),
+    types: merge(before.types, current.types, projected.types),
+    profiles: merge(before.profiles, current.profiles, projected.profiles),
+    retired: merge(before.retired ?? {}, current.retired ?? {}, projected.retired ?? {}),
+    seqs: merge(before.seqs ?? {}, current.seqs ?? {}, projected.seqs ?? {}),
+    scopes: merge(before.scopes, current.scopes, projected.scopes),
+  } as SyncDoc;
+}
 
 async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: () => boolean): Promise<"ok" | "idle" | "retry" | "interrupted"> {
   const expected = generation;
-  const before = { types: doc.types, profiles: Object.fromEntries(Object.entries(doc.profiles).map(([id, link]) => [id, { ...link }])), removing: doc.removing };
+  const before = nativePreferencesBase ?? copyJson(doc);
   nativeOrdinaryInFlight = true;
   try {
     const text = await SyncNative!.computeNativeSyncCycle!(ticket, forced, syncRedesign.on);
@@ -888,27 +928,22 @@ async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: (
       return "idle";
     }
     if (result.status !== "updated") return "retry";
-    const current = doc;
-    doc = result.document;
-    if (savingNativePreferences) {
-      if (before.types !== current.types) doc.types = current.types;
-      for (const [id, link] of Object.entries(current.profiles)) {
-        const prior = before.profiles[id];
-        if (!prior || prior.syncId !== link.syncId || prior.enabled !== link.enabled || prior.retire !== link.retire || prior.themeAdopting !== link.themeAdopting) doc.profiles[id] = link;
-      }
-      if (before.removing !== current.removing) doc.removing = current.removing;
-    }
+    doc = savingNativePreferences ? mergeNativePreferences(before, doc, result.document) : result.document;
     savedJson = readDocument(DOC) ?? "";
     waitingForLoad.clear();
     for (const engine of result.waiting) waitingForLoad.add(engine);
     recordsKnown = true;
-    publishUi({ status: "updated", error: null, pending: result.pending });
+    nativePasswordUi = { heldPasswords: result.heldPasswords, ledgerPause: result.ledgerPause };
+    publishUi({
+      status: "updated", pending: result.pending,
+      error: result.wireRefused ? "Solara skipped synced items with identifiers this Mac can’t read. Other items are still syncing." : null,
+    });
     return "ok";
   } finally {
     nativeOrdinaryInFlight = false;
-    if (savingNativePreferences && !interrupted() && generation === expected) {
-      savingNativePreferences = false;
-      save();
+    if (savingNativePreferences && generation === expected) {
+      nativePreferencesBase = before;
+      if (!interrupted() && !nativeQuitPaused) save();
     }
   }
 }
@@ -1526,6 +1561,7 @@ const rebuildingAny = () => Object.values(doc.scopes).some((state) => !!(state a
 function freshScope(scope: string, extra: Partial<ScopeState> = {}): ScopeState {
   const seq = doc.retired?.[scope];
   if (seq === undefined) return { ...emptyScope(), ...extra };
+  if (nativeReplicaSelected() && !pairingPending()) return { ...emptyScope(), ...extra, seq };
   const { [scope]: _gone, ...rest } = doc.retired!;
   if (Object.keys(rest).length) doc.retired = rest;
   else delete doc.retired;
@@ -1810,6 +1846,9 @@ async function checkpointPairing(phase: Bootstrap["phase"], replica: BootstrapRe
 }
 
 function resetRuntime() {
+  nativePasswordUi = undefined;
+  nativePreferencesBase = undefined;
+  savingNativePreferences = false;
   unverified = new Set();
   firstLooks = new Map();
   freshDelivered = new Map();
@@ -2781,12 +2820,14 @@ function refuseSyncRecovery() {
 
 function startAdmittedSync(host?: PairingNative) {
   if (!SyncNative) return;
+  if (__DEV__ && SyncNative.nativeSyncTestSealed?.()) syncRedesign.on = true;
   if (SyncNative.nativeSyncEnabled?.() && SyncNative.nativeSyncMetadataAdmitted?.() === false) return refuseSyncRecovery();
   load();
   if (newerFormat) return publishUi({ status: "unavailable", error: NEWER_FORMAT });
   if (__DEV__) {
     (globalThis as { acSync?: object }).acSync = {
       useSync, syncNow, turnOnSync, enterRecoveryPhrase, stopSync, setTypeSynced, setProfileSynced, addRemoteProfile, removeRemoteProfile, setSyncFolder, folderInfo,
+      resolveHeldPasswords,
       doc: () => doc,
       native: SyncNative,
       sealing: sealingPasswords,

@@ -752,7 +752,7 @@ struct SyncOnSections: View {
     } header: {
       SyncIntroHeader()
     } footer: {
-      if let error = state.error, state.status != .updated {
+      if let error = state.error {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.red)
           Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

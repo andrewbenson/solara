@@ -99,6 +99,10 @@ public class SyncModule: Module {
       await self.computeNativeSyncCycle(ticket: ticket, forced: forced, redesign: redesign)
     }
 
+    AsyncFunction("resolveNativeHeldPasswords") { (profile: String, restore: Bool) async -> Bool in
+      await self.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
+    }
+
     AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
       await self.retireNativeSync(redesign: redesign)
     }
@@ -126,6 +130,18 @@ public class SyncModule: Module {
     }
 
     #if DEBUG
+    Function("nativeSyncTestSealed") {
+      SyncSession.enabled && Self.dataDirectory != nil && Self.environment["SOLARA_SYNC_TEST_SEALED"] == "1"
+    }
+
+    AsyncFunction("simulateNativeSyncSleep") { (asleep: Bool) async in
+      await MainActor.run {
+        guard Self.dataDirectory != nil, self.syncSession != nil else { return }
+        NSWorkspace.shared.notificationCenter.post(
+          name: asleep ? NSWorkspace.willSleepNotification : NSWorkspace.didWakeNotification, object: nil)
+      }
+    }
+
     AsyncFunction("holdNativeSyncRetirement") { () async in
       await self.holdNativeSyncRetirement()
     }
@@ -719,7 +735,8 @@ public class SyncModule: Module {
         guard status == "ok" else { return JSONValue.object(["status": .string(status)]).text() }
         let storage = try NativeSyncCheckpointStorage(
           directory: directory, keys: keys, admitted: admitted,
-          pruningIsAnchored: { anchor.withLock { $0?() == true } })
+          pruningIsAnchored: { anchor.withLock { $0?() == true } },
+          boundary: Self.nativeSyncBoundary(directory: directory))
         let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
         stage = "local recovery"
         let admission = try await storage.admitLive(sealedPasswords: sealed, now: now)
@@ -740,6 +757,10 @@ public class SyncModule: Module {
           return (decoded, sequence)
         })
         let removals = try (document["removing"]?.array ?? []).map(NativeSyncReplica.readRemoval)
+        stage = "password ledger"
+        let ledgerPause = !retiring && document["types"]?["passwords"] == true
+          ? try await host.migrateLedger(recovery, metadata: text, keys: keys) : nil
+        try requireNativeSync(admitted)
         let local = host.store.state
         let profiles = local.profiles.values.filter { !Ids.isIncognitoProfile($0.id) }
         let engines = Set(profiles.map { local.engineProfile($0.id) }.filter { services.engineLoaded($0) }.map(JSKey.init))
@@ -759,6 +780,7 @@ public class SyncModule: Module {
         stage = "replica"
         let result = try await host.run(snapshot, transport: transport, journal: admission.journal, recoveryMemory: memory)
         try requireNativeSync(admitted)
+        guard result.completed else { throw NativeSyncScheduler.Failure.retry }
         document["clock"] = .string(result.clock)
         document["joining"] = .bool(result.joining)
         document["scopes"] = .object(result.scopes)
@@ -781,7 +803,7 @@ public class SyncModule: Module {
         replica.update(result)
         session.checkpointSaved()
         let saved = try JSONValue.parseBookmark(DocumentStore.readDurable("sync.json") ?? "", strictSyntax: true)
-        return NativeSyncReplica.projection(saved: saved, result: result)
+        return NativeSyncReplica.projection(saved: saved, result: result, heldPasswords: replica.adapters.heldPasswords, ledgerPause: ledgerPause)
       }
     } catch {
       #if DEBUG
@@ -789,6 +811,24 @@ public class SyncModule: Module {
       #endif
       return nil
     }
+  }
+
+  private static func nativeSyncBoundary(directory: URL) -> @Sendable (String) -> Void {
+    #if DEBUG
+    if dataDirectory != nil, let point = environment["SOLARA_SYNC_TEST_BOUNDARY"] {
+      let arm = directory.appendingPathComponent("sync-test-arm")
+      let reached = directory.appendingPathComponent("sync-test-reached")
+      return { step in
+        guard step == point, FileManager.default.fileExists(atPath: arm.path) else { return }
+        do {
+          try FileManager.default.removeItem(at: arm)
+          try Data(step.utf8).write(to: reached, options: .atomic)
+          raise(SIGSTOP)
+        } catch {}
+      }
+    }
+    #endif
+    return { _ in }
   }
 
   #if DEBUG

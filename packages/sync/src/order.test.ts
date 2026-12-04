@@ -4,6 +4,19 @@ import { assignPositions } from "./order.ts";
 
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
+test("bookmark positions agree with legacy sorting and stay distinct for concurrent inserts", () => {
+  const bookmark = (key: string) => ({ key, id: key });
+  assert.deepEqual(assignPositions(["V", "V"], [bookmark("a"), bookmark("z")]), ["V", "V"]);
+  const [legacy] = assignPositions([undefined]);
+  const [first] = assignPositions([undefined], [bookmark("a")]);
+  const [second] = assignPositions([undefined], [bookmark("z")]);
+  assert.deepEqual([legacy, first, second], ["V", "Va1", "Vz1"]);
+  const [left, inserted, right] = assignPositions(["V", undefined, "V10V"], ["a", "b", "z"].map(bookmark));
+  assert.equal(left, "V");
+  assert.equal(right, "V10V");
+  assert.ok(left! < inserted! && inserted! < right!);
+});
+
 function shippedAssignPositions(existing: (string | undefined)[]): string[] {
   const BASE = DIGITS.length;
   const digit = (c: string | undefined) => (c === undefined ? 0 : DIGITS.indexOf(c));

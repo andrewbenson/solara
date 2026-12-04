@@ -186,6 +186,27 @@ test("an owned apply hands the folder's bookmarks to the native writer with the 
   assert.deepEqual(state.unapplied.filter((key) => key.startsWith("bm:")), []);
 });
 
+test("stable JS preserves published sibling positions that tie after concurrent edits", async () => {
+  const folder = new Folder();
+  const first = { k: "u", p: "bar", t: "First", u: "https://first.example/", a: 1, pos: "V" };
+  const second = { ...first, t: "Second", u: "https://second.example/" };
+  for (const [device, key, value] of [["nightly", "one", first], ["legacy", "two", second]]) {
+    await syncScope({
+      scope: "p", state: emptyScope(), transport: folder.transport(), clock: new Clock(device), device,
+      adapters: [{ prefix: "bm:", extract: () => ({ values: new Map([[`bm:${key}`, value]]) }), apply: () => {} }],
+    });
+  }
+  const owner = (globalThis.acTestBookmarkWriter = new FakeOwner());
+  const state = emptyScope();
+  const clock = new Clock("native");
+  await syncOwned(folder, state, clock);
+  await syncOwned(folder, state, clock);
+  assert.deepEqual(titlesIn(owner.document), ["First", "Second"]);
+  assert.equal(folder.files.size, 2);
+  assert.equal(state.records["bm:one"].v.pos, "V");
+  assert.equal(state.records["bm:two"].v.pos, "V");
+});
+
 test("a refused native replacement leaves every bm: key unapplied and the base unchanged, and the next cycle applies them", async () => {
   const folder = new Folder();
   await publishFromALegacyMac(folder, ["Alpha", "Beta"]);
@@ -471,7 +492,7 @@ test("offLinkEqualOwnStampConvergesAndSettles", async () => {
     let owner = linkedOwner();
     const folder = new Folder();
     const state = emptyScope();
-    const firstValue = { ...value("First"), pos: "V" };
+    const firstValue = { ...value("First"), pos: `V${bookmarkUuidFor("k1").replaceAll("-", "")}1` };
     owner.failAck = failure;
     owner.edit("First", 100);
     const first = await runFacts(owner, state, folder);
@@ -778,7 +799,7 @@ test("reorderSiblingFactsPublishOnlyTheRecordWhosePositionChanges", async () => 
   owner.revision++;
   const result = await runFacts(owner, state);
   assert.equal(result.published, 1);
-  assert.equal(state.records["bm:A"].v.pos, "b");
+  assert.ok(state.records["bm:A"].v.pos > "a");
   assert.equal(state.records["bm:A"].h, h(123));
   for (const id of ["B", "C"]) {
     assert.equal(state.records[`bm:${id}`].v.pos, id);

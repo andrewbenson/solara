@@ -438,7 +438,9 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
   if !state.outbox.isEmpty {
     state.seq += 1
     if state.journal == nil { state.journal = [] }
-    state.journal!.append(LogFile(device: device, seq: state.seq, at: now, ops: state.outbox))
+    var file = LogFile(device: device, seq: state.seq, at: now, ops: state.outbox)
+    if options.nativeJournal != nil { file.unknown["publication"] = 1 }
+    state.journal!.append(file)
     state.outbox = []
   }
   guard let journal = state.journal, !journal.isEmpty else {

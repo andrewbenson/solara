@@ -72,7 +72,9 @@ public class SyncModule: Module {
     Function("nativeSyncEnabled") { SyncSession.enabled }
 
     AsyncFunction("prepareNativeSync") { () async -> Bool in
-      await self.prepareSyncSession()
+      let prepared = await self.prepareSyncSession()
+      if !prepared && SyncSession.enabled { NativeSyncDiagnostic.swiftClaimRefused.log(type: .error) }
+      return prepared
     }
 
     AsyncFunction("claimNativeSync") { (drained: Bool) async -> Bool in
@@ -117,8 +119,9 @@ public class SyncModule: Module {
 
     Function("nativeSyncMetadataAdmitted") {
       let read = DocumentStore.readResult("sync.json")
-      if let text = read["contents"] { return LegacySyncMetadata(.contents(text)) != .refused }
-      return read["failure"] == nil
+      let admitted = read["contents"].map { LegacySyncMetadata(.contents($0)) != .refused } ?? (read["failure"] == nil)
+      if !admitted { NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error) }
+      return admitted
     }
 
     Function("nativeCheckpointPending") {
@@ -678,14 +681,22 @@ public class SyncModule: Module {
   #endif
 
   @MainActor private func retireNativeSync(redesign: Bool) async -> Bool {
-    guard let session = syncSession else { return false }
-    return await session.retire { permit in
+    guard let session = syncSession else {
+      NativeSyncDiagnostic.retirementRefused.log(type: .error)
+      return false
+    }
+    let retired = await session.retire { permit in
       await self.runNativeReplica(session: session, permit: permit, ticket: nil, forced: false, redesign: redesign, retiring: true) != nil
     }
+    if !retired { NativeSyncDiagnostic.retirementRefused.log(type: .error) }
+    return retired
   }
 
   @MainActor private func computeNativeSyncCycle(ticket: String, forced: Bool, redesign: Bool) async -> String? {
-    guard let session = syncSession, let permit = session.beginReplica(ticket) else { return nil }
+    guard let session = syncSession, let permit = session.beginReplica(ticket) else {
+      NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error)
+      return nil
+    }
     return await runNativeReplica(session: session, permit: permit, ticket: ticket, forced: forced, redesign: redesign, retiring: false)
   }
 
@@ -700,7 +711,10 @@ public class SyncModule: Module {
       let device = metadata["deviceId"]?.string.flatMap(NativeWireKeys.decode),
       let folder = metadata["folder"]?.string.flatMap(NativeWireKeys.decode),
       let installation = state.admittedKey(for: device)
-    else { return nil }
+    else {
+      NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error)
+      return nil
+    }
 
     let sealed = Self.sealed.latched
     let admitted: @Sendable () -> Bool = {
@@ -718,9 +732,12 @@ public class SyncModule: Module {
     guard let host = makeNativeCycleHost(
       device: device, ledgerPrefix: prefix, forced: forced, memory: replica.adapters, intents: replica.intents,
       ownerAdmitted: admitted, durableApply: durable)
-    else { return nil }
+    else {
+      NativeSyncDiagnostic.cycleHostRefused.log(type: .error)
+      return nil
+    }
 
-    var stage = "chain admission"
+    var failure = NativeSyncDiagnostic.chainFailed
     do {
       return try await session.withOperation(ticket: ticket) {
         #if DEBUG
@@ -732,13 +749,16 @@ public class SyncModule: Module {
         #endif
         let status = try await transport.chainStatus()
         try requireNativeSync(admitted)
-        guard status == "ok" else { return JSONValue.object(["status": .string(status)]).text() }
+        guard status == "ok" else {
+          NativeSyncDiagnostic.chainRefused.log()
+          return JSONValue.object(["status": .string(status)]).text()
+        }
         let storage = try NativeSyncCheckpointStorage(
           directory: directory, keys: keys, admitted: admitted,
           pruningIsAnchored: { anchor.withLock { $0?() == true } },
           boundary: Self.nativeSyncBoundary(directory: directory))
         let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
-        stage = "local recovery"
+        failure = .recoveryFailed
         let admission = try await storage.admitLive(sealedPasswords: sealed, now: now)
         try requireNativeSync(admitted)
         let recovery = admission.recovery
@@ -757,7 +777,7 @@ public class SyncModule: Module {
           return (decoded, sequence)
         })
         let removals = try (document["removing"]?.array ?? []).map(NativeSyncReplica.readRemoval)
-        stage = "password ledger"
+        failure = .ledgerFailed
         let ledgerPause = !retiring && document["types"]?["passwords"] == true
           ? try await host.migrateLedger(recovery, metadata: text, keys: keys) : nil
         try requireNativeSync(admitted)
@@ -777,7 +797,7 @@ public class SyncModule: Module {
           scopeRuntime: replica.scopeRuntime, tileFolders: replica.tileFolders, profileRemovals: removals,
           bookmarkLinkPrefix: prefix, bookmarkLinkCheckpoint: replica.bookmarkLinks)
         let memory = try replica.recovery ?? NativeSyncRecoveryMemory(recovery, now: now)
-        stage = "replica"
+        failure = .replicaFailed
         let result = try await host.run(snapshot, transport: transport, journal: admission.journal, recoveryMemory: memory)
         try requireNativeSync(admitted)
         guard result.completed else { throw NativeSyncScheduler.Failure.retry }
@@ -793,22 +813,22 @@ public class SyncModule: Module {
         document["removing"] = result.profileRemovals.isEmpty ? nil : .array(result.profileRemovals.map(NativeSyncReplica.writeRemoval))
         document["lastSyncedAt"] = .number(now)
 
-        stage = "store anchor"
+        failure = .anchorFailed
         guard let fence = Self.syncWorkspaceCheckpoint() else { throw SyncSession.Failure.interrupted }
         anchor.withLock { $0 = fence }
         let pruning = recovery.journal.filter { scope, _ in result.recoveryMemory?.canPrune(scope: scope) == true }
-        stage = "checkpoint"
+        failure = .checkpointFailed
         try await admission.checkpoint.save(document: document, pruning: pruning)
         try requireNativeSync(admitted)
+        let refused = result.scopes.values.reduce(0) { $0 + ($1["wireRefusals"]?.array?.count ?? 0) }
+        if refused > 0 { NativeSyncDiagnostic.wireRefused.log(count: refused) }
         replica.update(result)
         session.checkpointSaved()
         let saved = try JSONValue.parseBookmark(DocumentStore.readDurable("sync.json") ?? "", strictSyntax: true)
         return NativeSyncReplica.projection(saved: saved, result: result, heldPasswords: replica.adapters.heldPasswords, ledgerPause: ledgerPause)
       }
     } catch {
-      #if DEBUG
-      Self.logReplicaFailure(error, stage: stage)
-      #endif
+      failure.log(type: .error)
       return nil
     }
   }
@@ -831,13 +851,15 @@ public class SyncModule: Module {
     return { _ in }
   }
 
-  #if DEBUG
-  private static func logReplicaFailure(_ error: any Error, stage: String) {
-    NSLog("[sync] Swift cycle ended during %@ (%@)", stage, String(reflecting: type(of: error)))
-  }
-  #endif
-
   @MainActor private func recoverSyncCheckpoint() async -> Bool {
+    var recovered = false
+    defer {
+      if recovered {
+        NativeSyncDiagnostic.checkpointRecovered.log()
+      } else {
+        NativeSyncDiagnostic.checkpointRecoveryRefused.log(type: .error)
+      }
+    }
     guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, let storeFence = Self.syncStoreFence(),
       let metadata = DocumentStore.readDurable("sync.json"),
       case .admitted(let document) = LegacySyncMetadata(.contents(metadata)),
@@ -848,7 +870,8 @@ public class SyncModule: Module {
     do {
       let storage = try NativeSyncCheckpointStorage(directory: DocumentStore.directoryURL(), entropy: entropy, admitted: storeFence)
       try await storage.recover()
-      return storeFence()
+      recovered = storeFence()
+      return recovered
     } catch { return false }
   }
 
@@ -869,14 +892,23 @@ public class SyncModule: Module {
   }
 
   @MainActor private func claimSyncSession(_ drained: Bool) async -> Bool {
-    guard await prepareSyncSession(), let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime else { return false }
+    guard await prepareSyncSession(), let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime else {
+      if SyncSession.enabled { NativeSyncDiagnostic.swiftClaimRefused.log(type: .error) }
+      return false
+    }
     Self.syncSessionRuntime = runtime
     let session = SyncSession(eligible: Self.syncStoreAvailable) { [weak self] event, body in
       self?.sendEvent(event, body)
     }
     syncSession = session
     Self.activeSyncSession = session
-    return (try? await session.claim(legacyDrained: drained)) == true
+    let claimed = (try? await session.claim(legacyDrained: drained)) == true
+    if claimed {
+      NativeSyncDiagnostic.swiftClaimed.log()
+    } else {
+      NativeSyncDiagnostic.swiftClaimRefused.log(type: .error)
+    }
+    return claimed
   }
 
   private static func pairingGeneration(_ value: Double) throws -> UInt64 {

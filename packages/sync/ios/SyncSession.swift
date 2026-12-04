@@ -219,11 +219,13 @@ final class SyncSession {
           try await Task.sleep(for: .seconds(5))
           guard self?.request?.ticket == ticket else { return }
           if self?.request?.accepted == false {
+            NativeSyncDiagnostic.cycleTimedOut.log(type: .error)
             self?.finish(ticket, outcome: "interrupted", busy: 0)
             return
           }
           try await Task.sleep(for: .seconds(115))
           guard self?.request?.ticket == ticket else { return }
+          NativeSyncDiagnostic.cycleTimedOut.log(type: .error)
           self?.request?.expired = true
           self?.request?.permit.revoke()
           self?.send("nativeSyncStalled", ["ticket": ticket])

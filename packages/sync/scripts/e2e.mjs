@@ -12,8 +12,17 @@ import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
 const WORK = path.resolve(process.argv[3] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-sync-e2e`);
-const mixed = process.argv[4] === "--mixed";
-if (process.argv[4] && !mixed) throw new Error("Expected --mixed after the work directory");
+const options = process.argv.slice(4);
+const release = options.includes("--release");
+const mixed = options.includes("--mixed");
+const stableOption = options.find((arg) => arg.startsWith("--stable-app="));
+const stablePath = stableOption?.slice("--stable-app=".length);
+const stableApp = stablePath && path.resolve(stablePath);
+if (options.some((arg) => arg !== "--mixed" && arg !== "--release" && arg !== stableOption) ||
+    (stableOption && (!stableApp || !mixed)) || (release && mixed && !stableApp)) {
+  throw new Error("Expected [--release] [--mixed [--stable-app=<stable app>]] after the work directory; Release mixed runs require a stable bundle");
+}
+if (release && process.env.SOLARA_NATIVE_SYNC !== undefined) throw new Error("Unset SOLARA_NATIVE_SYNC for a Release channel test");
 const swiftPeer = process.env.SOLARA_NATIVE_SYNC === "0" ? "B" : "A";
 const jsPeer = swiftPeer === "A" ? "B" : "A";
 const FOLDER = `${WORK}/folder`;
@@ -30,20 +39,24 @@ const check = (name, ok, detail = "") => report.record(name, { error: ok ? null 
 const apps = {};
 async function start(name) {
   const { dir } = DEV[name];
-  const app = (apps[name] = await launch(APP, {
+  const bundle = stableApp && name !== swiftPeer ? stableApp : APP;
+  const app = (apps[name] = await launch(bundle, {
+    ...(release ? { js: "none" } : {}),
     data: dir,
     probe: true,
     env: {
+      TMPDIR: process.env.TMPDIR,
       SOLARA_SYNC_DEFAULT_FOLDER: FOLDER,
       SOLARA_TEST_REAUTH: "granted",
       ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}),
-      ...(mixed ? { SOLARA_NATIVE_SYNC: name === swiftPeer ? "1" : "0" } : {}),
+      ...(release || stableApp ? { SOLARA_NATIVE_SYNC: null } :
+        mixed ? { SOLARA_NATIVE_SYNC: name === swiftPeer ? "1" : "0" } : {}),
     },
     ready: { timeout: 120_000, test: 'const native=globalThis.expo.modules.SolaraSettings; const s=ac.store.getState(); return !!globalThis.acSync && Object.keys(s.windows).length > 0 && native.bookmarkWriterState().state === "owned" && !!s.bookmarksReady.default' },
   }));
   const selection = await app.eval("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() }");
   if (selection.js !== selection.swift) throw new Error(`${name}: JS and Swift disagree on sync selection`);
-  const override = mixed ? (name === swiftPeer ? "1" : "0") : process.env.SOLARA_NATIVE_SYNC;
+  const override = mixed ? (name === swiftPeer ? "1" : "0") : release ? "1" : process.env.SOLARA_NATIVE_SYNC;
   if ((override === "1" || override === "0") && selection.swift !== (override === "1")) {
     throw new Error(`${name}: wrong sync switch value`);
   }
@@ -261,8 +274,12 @@ try {
   check("synced pinned tabs arrive unloaded", b.unloadedPins === 1);
   check("A and B converge", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("A sees B's open tabs (not its pinned tabs)", a.remoteTabs.length === 1 && text(a.remoteTabs).includes("tabB") && !text(a.remoteTabs).includes("pin1"), text(a.remoteTabs));
-  const bMenu = await syncedDevicesMenu("B");
-  check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") && bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
+  if (release) {
+    check("B receives one remote device and its open tab", b.remoteTabs.length === 1 && text(b.remoteTabs).includes("tab1"));
+  } else {
+    const bMenu = await syncedDevicesMenu("B");
+    check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") && bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
+  }
 
   await ev(
     "B",
@@ -340,15 +357,23 @@ try {
   let extA = await until("A installs the Web Store extension", () => extension("A"));
   check("A installs a small Web Store extension through Chrome's updater, without a prompt", !!extA && extA.syncable, text(extA));
   if (!extA.approved) {
-    await ev("A", `ac.extensions.setEnabled("", "${EXT}", true); return true`);
-    const receipt = await until("A shows Chrome's re-enable prompt", () =>
-      ev("A", 'return expo.modules.SolaraToolbar.devExtensionSheet("read", null, null)'));
-    await ev("A", `return expo.modules.SolaraToolbar.devExtensionSheet("accept", ${jsLiteral(receipt.requestId)}, null)`);
+    if (release) {
+      await engine("A", "ac_extensions_sync_apply", {
+        id: EXT,
+        record: { on: true, inc: false, pin: false },
+        approval: { v: extA.version, fps: [extA.fingerprint] },
+      });
+    } else {
+      await ev("A", `ac.extensions.setEnabled("", "${EXT}", true); return true`);
+      const receipt = await until("A shows Chrome's re-enable prompt", () =>
+        ev("A", 'return expo.modules.SolaraToolbar.devExtensionSheet("read", null, null)'));
+      await ev("A", `return expo.modules.SolaraToolbar.devExtensionSheet("accept", ${jsLiteral(receipt.requestId)}, null)`);
+    }
     extA = await until("A's permissions are approved", async () => ((await extension("A"))?.approved ? extension("A") : null));
   }
   check("A's approval: its permissions are granted and it's on", extA.approved && extA.enabled, text(extA));
   let extB = await until("the extension reaches B", async () => ((await extension("B"))?.approved ? extension("B") : null), ["A", "B"]);
-  check("install on A appears on B, approved and on (same version, same permissions)", extB.enabled && extB.version === extA.version, text(extB));
+  check("install on A appears on B, approved and on (same version, same permissions)", extB.enabled && extB.version === extA.version && extB.fingerprint === extA.fingerprint, text(extB));
   await ev("A", `return ac.extensions.setEnabled("", "${EXT}", false).then(() => true)`);
   extB = await until("B follows A's disable", async () => ((await extension("B"))?.userDisabled ? extension("B") : null), ["A", "B"]);
   check("disable on A turns it off on B", !extB.enabled && extB.userDisabled, text(extB));
@@ -374,13 +399,29 @@ try {
   await ev("B", `return ac.extensions.setEnabled("", "${EXT}", true).then(() => ac.extensions.setPinned("", "${EXT}", true)).then(() => true)`);
   extA = await until("A follows B's enable and pin", async () => { const e = await extension("A"); return e?.enabled && e.pinned ? e : null; }, ["B", "A"]);
   check("enable and pin on B reach A", extA.enabled && extA.pinned, text(extA));
-  await ev("B", `return globalThis.acExtensions.uninstall("${EXT}", "").then(() => true)`);
+  await ev("B", `return expo.modules.SolaraExtensions.uninstall("${EXT}", "").then(() => true)`);
   const record = (name) => ev(name, `return Object.values(acSync.doc().scopes).map((s) => s.records["ext:${EXT}"]?.v).find(Boolean) ?? null`);
-  await until("A receives B's removal", async () => text(await record("A")) === '{"removed":true}', ["B", "A"]);
+  const removed = async (name) => {
+    if (!release || (mixed && name !== swiftPeer)) return text(await record(name)) === '{"removed":true}';
+    const inFolder = await apps[name].eval(`
+      const doc = acSync.doc();
+      const key = "ext:${EXT}";
+      return acSync.native.read(doc.folder, "p:" + doc.profiles.default.syncId, []).then(({files}) =>
+        files.some(({payload}) => {
+          const value = JSON.parse(payload);
+          return value.ops?.some((op) => op.k === key && op.v?.removed === true) ||
+            value.records?.[key]?.v?.removed === true;
+        }));
+    `);
+    return inFolder && await record(name) === null;
+  };
+  await until("A receives B's removal", () => removed("A"), ["B", "A"]);
   for (let i = 0; i < 3; i++) await sync("A", "B");
-  check("remove on B: the record says removed on both, as a live value older Macs and compaction keep", text(await record("A")) === '{"removed":true}' && text(await record("B")) === '{"removed":true}');
+  check(release ? "B's removal is on the wire and Release Swift omits ext: from its JS projection" :
+    "remove on B: the record says removed on both, as a live value older Macs and compaction keep",
+    await removed("A") && await removed("B"));
   check("remove on B: B doesn't install it again, and A keeps its copy without publishing it back (sync never uninstalls)", !(await extension("B")) && !!(await extension("A")));
-  await ev("A", `return globalThis.acExtensions.uninstall("${EXT}", "").then(() => true)`);
+  await ev("A", `return expo.modules.SolaraExtensions.uninstall("${EXT}", "").then(() => true)`);
   await sync("A", "B");
   restorePath = "/restore.html?nne2e=restore-visit";
   const restoreUrl = W + restorePath;
@@ -502,13 +543,19 @@ try {
     );
   } catch {}
   check("C converges with A", same(a, c), text({ a: publicState(a), c: publicState(c) }));
-  const aMenu = await syncedDevicesMenu("A");
-  check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
+  if (release) {
+    check("A lists three devices and receives two remote tab lists", a.devices.length === 3 && a.remoteTabs.length === 2);
+  } else {
+    const aMenu = await syncedDevicesMenu("A");
+    check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
+  }
 
   if (mixed) {
     const trace = await apps[swiftPeer].eval("return acSync.replicaEntries()");
-    const swift = await apps[swiftPeer].eval("return acSync.native.nativeSyncOwnership()");
-    check("Swift published with zero JS replica passages", swift.completed > 0 &&
+    const swiftCompleted = await apps[swiftPeer].eval(release ?
+      "return acSync.ownership().owner === 'native' && acSync.doc().lastSyncedAt > 0;" :
+      "return acSync.native.nativeSyncOwnership().then((state) => state.completed > 0);");
+    check("Swift published with zero JS replica passages", swiftCompleted &&
       trace.ordinaryCycles === 0 && trace.bootstrapCycles === 0 && trace.baselineExtractions === 0, JSON.stringify(trace));
     check("the mixed peer ran the JS replica", (await apps[jsPeer].eval("return acSync.replicaEntries()")).ordinaryCycles > 0);
   }

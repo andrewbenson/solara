@@ -18,7 +18,7 @@ function positionBetween(a: string, b: string | null): string {
   return DIGITS[da]! + positionBetween(a.slice(1), null);
 }
 
-export function assignPositions(existing: (string | undefined)[]): string[] {
+export function assignPositions(existing: (string | undefined)[], bookmarks?: { key: string; id: string }[]): string[] {
   const tails: number[] = [];
   const previous = new Array<number>(existing.length).fill(-1);
   existing.forEach((p, i) => {
@@ -27,7 +27,8 @@ export function assignPositions(existing: (string | undefined)[]): string[] {
     let hi = tails.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (existing[tails[mid]!]! < p) lo = mid + 1;
+      const anchor = tails[mid]!;
+      if (existing[anchor]! < p || (bookmarks && existing[anchor] === p && bookmarks[anchor]!.key < bookmarks[i]!.key)) lo = mid + 1;
       else hi = mid;
     }
     if (lo > 0) previous[i] = tails[lo - 1]!;
@@ -35,6 +36,15 @@ export function assignPositions(existing: (string | undefined)[]): string[] {
   });
   const keep = new Set<number>();
   for (let i = tails.length ? tails[tails.length - 1]! : -1; i >= 0; i = previous[i]!) keep.add(i);
+
+  if (bookmarks) {
+    let previous = -1;
+    for (let i = 0; i < existing.length; i++) {
+      if (!keep.has(i)) continue;
+      if (previous >= 0 && existing[i] === existing[previous] && i !== previous + 1) keep.delete(i);
+      else previous = i;
+    }
+  }
 
   const out = new Array<string>(existing.length);
   for (const i of keep) out[i] = existing[i]!;
@@ -51,7 +61,12 @@ export function assignPositions(existing: (string | undefined)[]): string[] {
         break;
       }
     }
-    out[i] = positionBetween(before, next);
+    let position = positionBetween(before, next);
+    if (bookmarks) {
+      while (next?.startsWith(position)) position = positionBetween(position, next);
+      position += bookmarks[i]!.id + "1";
+    }
+    out[i] = position;
     before = out[i]!;
   }
   return out;

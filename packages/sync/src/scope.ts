@@ -5,7 +5,7 @@ export type Origin = [device: string, seq: number];
 export type SyncRecord = { h: HLC; v: unknown; o: Origin };
 export type Op = { k: string; h: HLC; v: unknown };
 
-export type LogFile = { v: 1; kind: "log"; device: string; seq: number; at: number; ops: Op[] };
+export type LogFile = { v: 1; kind: "log"; device: string; seq: number; at: number; ops: Op[]; publication?: 1 };
 export type SnapshotFile = {
   v: 1;
   kind: "snapshot";
@@ -296,7 +296,92 @@ export async function publish(state: ScopeState, adapters: Adapter[], clock: Clo
   return published;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function sameJournalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, i) => sameJournalValue(value, right[i]));
+  }
+  if (!isObject(left) || !isObject(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameJournalValue(left[key], right[key]));
+}
+
+async function journalReceipts(recoverable: LogFile[], state: ScopeState, transport: Transport, scope: string, device: string, now: number, giveUp: number) {
+  const receipts = new Map<number, string | null>();
+  const batches = new Map(recoverable.map((file) => [file.seq, file]));
+  if (batches.size !== recoverable.length || recoverable.some((file) => file.device !== device)) {
+    throw new Error("Invalid sync journal identity.");
+  }
+  const ignored = Object.keys(state.files).filter((id) => state.files[id]?.k === "bad");
+  const listing = await transport.read(scope, ignored);
+  const present = new Set(listing.present);
+  const classified = [...listing.files.map(({ id }) => id), ...listing.pending, ...listing.damaged.map(({ id }) => id)];
+  const accountedFor = new Set([...classified, ...ignored]);
+  if (present.has("") || present.size !== listing.present.length || new Set(classified).size !== classified.length ||
+      classified.some((id) => !present.has(id)) || listing.present.some((id) => !accountedFor.has(id))) {
+    throw new Error("Incomplete sync journal recovery listing.");
+  }
+
+  let waiting = false;
+  for (const id of listing.pending) {
+    const pending = state.pendingSince ??= {};
+    pending[id] ??= now;
+    if (now - pending[id] <= giveUp) waiting = true;
+  }
+  const noteDamage = (id: string, age: number) => {
+    state.damaged[id] = Math.min(state.damaged[id] ?? now, now - age);
+    if (now - state.damaged[id] <= giveUp) waiting = true;
+  };
+  for (const { id, age } of listing.damaged) {
+    if (!Number.isFinite(age) || age < 0) throw new Error("Invalid sync journal recovery listing.");
+    noteDamage(id, age);
+  }
+
+  let coverage = 0;
+  for (const { id, payload } of listing.files) {
+    let file: SyncFile;
+    try {
+      file = JSON.parse(payload);
+      if (file?.v !== 1 || typeof file.device !== "string" || !file.device || !Number.isFinite(file.at)) throw new Error();
+      if (file.kind === "log") {
+        if (!Number.isSafeInteger(file.seq) || file.seq < 1 || !Array.isArray(file.ops)) throw new Error();
+      } else if (file.kind !== "snapshot" || !isObject(file.vv) || !isObject(file.seen) || !isObject(file.records) ||
+        !Object.values(file.vv).every((seq) => Number.isSafeInteger(seq) && seq >= 0) ||
+        !Object.values(file.seen).every(Number.isFinite) ||
+        !Object.values(file.records).every((record) => record && typeof record.h === "string" &&
+          Array.isArray(record.o) && typeof record.o[0] === "string" && Number.isFinite(record.o[1]))) {
+        throw new Error();
+      }
+    } catch {
+      noteDamage(id, 0);
+      continue;
+    }
+    if (file.kind === "snapshot") {
+      const sequence = Object.hasOwn(file.vv, device) ? file.vv[device]! : 0;
+      if (Number.isSafeInteger(sequence) && sequence >= 0) coverage = Math.max(coverage, sequence);
+    } else if (file.device === device) {
+      const batch = batches.get(file.seq);
+      if (!batch) continue;
+      if (!sameJournalValue(file, batch)) throw new Error("Conflicting sync journal batch.");
+      receipts.set(file.seq, id);
+    }
+  }
+  for (const seq of batches.keys()) {
+    if (!receipts.has(seq) && seq <= coverage) receipts.set(seq, null);
+  }
+  if (waiting && receipts.size !== batches.size) throw new Error("Incomplete sync journal recovery listing.");
+  return receipts;
+}
+
 export async function flush(state: ScopeState, transport: Transport, scope: string, device: string, now: number, options: ScopeOptions = {}) {
+  const recoverable = state.journal?.filter((file) => file.publication === 1);
+  const receipts = recoverable?.length
+    ? await journalReceipts(recoverable, state, transport, scope, device, now, options.damagedGiveUp ?? DEFAULTS.damagedGiveUp)
+    : undefined;
   if (state.outbox.length) {
     state.seq++;
     (state.journal ??= []).push({ v: 1, kind: "log", device, seq: state.seq, at: now, ops: state.outbox });
@@ -314,9 +399,11 @@ export async function flush(state: ScopeState, transport: Transport, scope: stri
     await settleDurable(state);
   }
   while (state.journal.length) {
-    const file = state.journal[0]!;
-    const id = await transport.write(scope, JSON.stringify(file));
-    state.files[id] = { d: file.device, k: "log", s: file.seq, at: file.at };
+    const file: LogFile = state.journal[0]!;
+    const receipt = file.publication === 1 ? receipts?.get(file.seq) : undefined;
+    const id = receipt === undefined ? await transport.write(scope, JSON.stringify(file)) : receipt;
+    if (id === "") throw new Error("Missing sync publication receipt.");
+    if (id !== null) state.files[id] = { d: file.device, k: "log", s: file.seq, at: file.at };
     state.journal.shift();
     markApplied(state, file.device, file.seq);
     see(state, file.device, now);

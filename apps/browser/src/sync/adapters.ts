@@ -312,15 +312,17 @@ function bookmarkValues(b: Bookmarks, roots: { bar: string; other: string }, bas
     seen.add(folderId);
     const parent = keyOf(folderId);
     const children = folder.children.filter((id) => b.nodes[id]);
+    const keys = children.map(keyOf);
     const positions = assignPositions(
-      children.map((id) => {
-        const known = base(`bm:${keyOf(id)}`) as BookmarkValue | undefined;
+      keys.map((key) => {
+        const known = base(`bm:${key}`) as BookmarkValue | undefined;
         return known?.p === parent && typeof known.pos === "string" ? known.pos : undefined;
       }),
+      keys.map((key) => ({ key, id: bookmarkUuidFor(key).replaceAll("-", "") })),
     );
     children.forEach((id, i) => {
       const node = b.nodes[id]!;
-      values.set(`bm:${keyOf(id)}`, {
+      values.set(`bm:${keys[i]}`, {
         k: node.kind === "url" ? "u" : "f",
         p: parent,
         t: node.title,

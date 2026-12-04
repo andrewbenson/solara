@@ -166,10 +166,12 @@ public final class BookmarksAdapter: SyncAdapter {
       seen.insert(folderId)
       let parent = keyOf(folderId)
       let children = (folder["children"]?.array ?? []).map(jsText).filter { nodes[$0]?.truthy ?? false }
-      let positions = try assignPositions(children.map { id -> String? in
-        let known = context.base("bm:\(keyOf(id))")
+      let keys = children.map(keyOf)
+      let bookmarks = wireEncoded ? keys.map { (key: $0, id: String(bookmarkUuidFor($0, wireEncoded: true).filter { $0 != "-" })) } : nil
+      let positions = try assignPositions(keys.map { key -> String? in
+        let known = context.base("bm:\(key)")
         return jsStrict(known?["p"], .string(parent)) ? known?["pos"]?.string : nil
-      })
+      }, bookmarks: bookmarks)
       for (i, id) in children.enumerated() {
         let node = nodes[id]!
         let isUrl = node["kind"] == "url"
@@ -178,7 +180,7 @@ public final class BookmarksAdapter: SyncAdapter {
         if isUrl, let u = node["url"] { value["u"] = u }
         if let a = node["addedAt"] { value["a"] = a }
         value["pos"] = .string(positions[i])
-        values["bm:\(keyOf(id))"] = .object(value)
+        values["bm:\(keys[i])"] = .object(value)
         if node["kind"] == "folder" { try walk(id) }
       }
     }

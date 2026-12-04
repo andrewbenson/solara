@@ -121,7 +121,9 @@ import Testing
       try await flush(resumed, transport, fixture.scope, fixture.batch.device, fixture.time, options)
       let landed = try await transport.read(fixture.scope, [])
       #expect(landed.files.count == 1)
-      let matchesBatch = try JSONValue.parseBookmark(landed.files.first?.payload ?? "", strictSyntax: true) == fixture.batch.json
+      var expected = fixture.batch
+      expected.unknown["publication"] = 1
+      let matchesBatch = try JSONValue.parseBookmark(landed.files.first?.payload ?? "", strictSyntax: true) == expected.json
       #expect(matchesBatch)
       #expect(writtenSeq(resumed) == fixture.batch.seq)
 
@@ -160,8 +162,12 @@ import Testing
       #expect(writtenSeq(state) == fixture.batch.seq)
       #expect(await transport.writeCount == 1)
       let published = await transport.onlyPayload()
-      #expect(published?.utf8.elementsEqual(fixture.payload.utf8) == true)
-      try await checkJournal(on: disk, fixture: fixture)
+      let batch = try JSONValue.parseBookmark(try #require(published), strictSyntax: true)
+      var expected = fixture.batch
+      expected.unknown["publication"] = 1
+      let matchesBatch = batch == expected.json
+      #expect(matchesBatch)
+      try await checkJournal(on: disk, fixture: fixture, publication: expected)
     }
   }
 
@@ -678,10 +684,11 @@ import Testing
     }
   }
 
-  private func checkJournal(on disk: JournalDisk, fixture: JournalFixture) async throws {
+  private func checkJournal(on disk: JournalDisk, fixture: JournalFixture, publication: LogFile? = nil) async throws {
     let read = await disk.read(fixture.batchName)
     let opened = LegacySyncLocalRead(read, kind: .journal, part: fixture.staged["part"]?.string, sealedPasswords: fixture.sealed, keys: keys)
-    let expected = try JSONValue.parseBookmark(nativeText(fixture.staged["body"]), strictSyntax: true)
+    let expected: JSONValue = try publication.map { ["journal": [fixture.scope: [$0.json]]] }
+      ?? JSONValue.parseBookmark(nativeText(fixture.staged["body"]), strictSyntax: true)
     let matches = opened == .opened(expected)
     #expect(matches)
   }

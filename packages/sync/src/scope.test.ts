@@ -168,6 +168,65 @@ class Device {
   }
 }
 
+test("a restored Swift journal reuses its folder publication by device and sequence", async () => {
+  const folder = new Folder();
+  const device = new Device("nightly", folder);
+  device.store.set("x:bookmark", { title: "Pending bookmark" });
+  device.failWrite = "after";
+  await assert.rejects(device.sync(), /timed out/);
+  assert.equal(folder.fileCount(), 1);
+  const swiftBatch = { ...device.journal.get(1)!, publication: 1 } as const;
+  device.journal.set(1, swiftBatch);
+  folder.scope("s").get("f1")!.payload = JSON.stringify(swiftBatch);
+
+  device.crash();
+  assert.equal(device.state.journal?.length, 1);
+  await device.sync();
+
+  assert.equal(folder.fileCount(), 1);
+  assert.equal(device.state.journal, undefined);
+  assert.equal(device.state.vv.nightly, 1);
+  assert.equal(device.state.files.f1?.s, 1);
+});
+
+test("Swift journal recovery waits for a placeholder and refuses a conflicting publication", async () => {
+  const folder = new Folder();
+  const device = new Device("nightly", folder);
+  const batch: LogFile = { v: 1, kind: "log", device: device.id, seq: 1, at: 0, ops: [], publication: 1 };
+  device.journal.set(batch.seq, batch);
+  device.crash();
+  const transport = folder.transport(device.id);
+  const id = await transport.write("s", JSON.stringify(batch));
+  const entry = folder.scope("s").get(id)!;
+  entry.hiddenFrom.add(device.id);
+  await assert.rejects(device.sync(), /Incomplete sync journal recovery listing/);
+  assert.equal(device.state.journal?.length, 1);
+  assert.equal(folder.fileCount(), 1);
+
+  entry.hiddenFrom.clear();
+  entry.payload = JSON.stringify({ ...batch, at: 1 });
+  await assert.rejects(device.sync(), /Conflicting sync journal batch/);
+  assert.equal(device.state.journal?.length, 1);
+  assert.equal(folder.fileCount(), 1);
+});
+
+test("a covering snapshot settles the Swift journal and is still ingested by pull", async () => {
+  const folder = new Folder();
+  const device = new Device("nightly", folder);
+  device.journal.set(1, { v: 1, kind: "log", device: device.id, seq: 1, at: 0, ops: [], publication: 1 });
+  device.crash();
+  const transport = folder.transport("peer");
+  const id = await transport.write("s", JSON.stringify({
+    v: 1, kind: "snapshot", device: "peer", at: 0, vv: { nightly: 1, peer: 1 }, seen: {},
+    records: { "x:bookmark": { h: new Clock("peer").tick(), o: ["peer", 1], v: "From the snapshot" } },
+  }));
+  await device.sync();
+  assert.equal(folder.fileCount(), 1);
+  assert.equal(device.state.journal, undefined);
+  assert.equal(device.state.files[id]?.k, "snapshot");
+  assert.equal(device.store.get("x:bookmark"), "From the snapshot");
+});
+
 const snapshot = (d: Device) => Object.fromEntries([...d.store].sort(([a], [b]) => a.localeCompare(b)));
 async function syncAll(devices: Device[], rounds = 2) {
   for (let i = 0; i < rounds; i++) for (const d of devices) await d.sync();

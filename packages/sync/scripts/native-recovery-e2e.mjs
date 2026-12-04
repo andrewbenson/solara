@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch, ...args] = process.argv.slice(2);
 const unflushed = args.includes("--unflushed");
-const only = args.filter((arg) => arg !== "--unflushed");
-if (!app || !scratch) throw new Error("Usage: native-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--unflushed] [boundary ...]");
+const stableArg = args.find((arg) => arg.startsWith("--stable-app="));
+const stableApp = stableArg?.slice("--stable-app=".length);
+const only = args.filter((arg) => arg !== "--unflushed" && arg !== stableArg);
+if (!app || !scratch || stableApp === "") {
+  throw new Error("Usage: native-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<stable app>] [--unflushed] [boundary ...]");
+}
 const boundaries = [
   "journalStaged", "journalPublished", "prepared", "stateWritten", "metadataWritten", "checkpointFinished",
   "beforeJournalPrune", "journalPruned",
@@ -36,24 +40,41 @@ async function until(label, condition, timeout = 22000, alive = true) {
   } while (Date.now() < deadline);
   throw new Error(`${label}: deadline`);
 }
-async function start(boundary) {
-  running = await launch(resolve(app), {
+async function start(boundary, stable = false) {
+  const bundle = resolve(stable ? stableApp : app);
+  const bundled = existsSync(resolve(bundle, "Contents/Resources/main.jsbundle"));
+  running = await launch(bundle, {
     data, keepData: true, probe: true,
-    env: { SOLARA_NATIVE_SYNC: process.env.SOLARA_NATIVE_SYNC ?? "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_TEST_BOUNDARY: boundary ?? null },
+    ...(bundled ? { js: "none" } : {}),
+    env: {
+      TMPDIR: process.env.TMPDIR,
+      SOLARA_NATIVE_SYNC: stableApp ? null : process.env.SOLARA_NATIVE_SYNC ?? "1",
+      SOLARA_SYNC_DEFAULT_FOLDER: folder,
+      SOLARA_SYNC_TEST_BOUNDARY: boundary ?? null,
+    },
     ready: { timeout: 45000, test: 'return !!globalThis.acSync && !!ac.store.getState().bookmarksReady.default' },
   });
-  assert.equal(await evaluate('return typeof acSync.native.simulateNativeSyncSleep === "function"'), true, "sleep and boundary probes are available");
+  if (stableApp) {
+    const selection = await evaluate("return [acSync.nativeReplicaSelected(), acSync.native.nativeSyncEnabled()];");
+    assert.deepEqual(selection, [!stable, !stable], stable ? "stable builds select JS" : "nightly builds select Swift");
+  }
+  if (!stable) {
+    assert.equal(await evaluate('return typeof acSync.native.simulateNativeSyncSleep === "function"'), true, "sleep and boundary probes are available");
+  }
 }
 const containsLocalEdit = (title) => evaluate(`
   const snapshot = expo.modules.SolaraSettings.bookmarkWriterSnapshot("default");
-  return snapshot.ready && Object.values(JSON.parse(snapshot.document).nodes).some((n) => n.title === ${JSON.stringify(title)});
+  return snapshot.ready && Object.values(JSON.parse(snapshot.document).nodes).filter((n) => n.title === ${JSON.stringify(title)}).length === 1;
 `);
 const countPublications = (title) => evaluate(`
   const doc = acSync.doc();
   const id = doc.profiles.default?.syncId;
   if (!id) return 0;
-  return acSync.native.read(doc.folder, "p:" + id, []).then((listing) => listing.files.filter(({payload}) =>
-    JSON.parse(payload).ops?.some((op) => JSON.stringify(op.v)?.includes(${JSON.stringify(title)}))).length);
+  return acSync.native.read(doc.folder, "p:" + id, []).then(({ files }) => {
+    const ops = files.flatMap(({ payload }) => JSON.parse(payload).ops ?? []).filter((op) => op.k.startsWith("bm:"));
+    const keys = new Set(ops.filter((op) => op.v?.t === ${JSON.stringify(title)}).map((op) => op.k));
+    return ops.filter((op) => keys.has(op.k)).length;
+  });
 `);
 async function edited(step) {
   const title = titleFor(step);
@@ -86,6 +107,7 @@ try {
     assert.equal(await countPublications(title), 0, "the folder must not receive the edit during sleep");
     if (index === 0) console.log("PASS simulated sleep holds sync and the local edit");
 
+    rmSync(marker, { force: true });
     writeFileSync(arm, "");
     void sleepState(false).catch(() => {});
     await until(boundary, () => existsSync(marker) && readFileSync(marker, "utf8") === boundary);
@@ -93,6 +115,29 @@ try {
     await until("killed process exits", () => !running.alive, 5000, false);
     await running.quit({ timeout: 1000 });
     running = null;
+
+    if (stableApp) {
+      await start(undefined, true);
+      const legacyCycles = () => evaluate("return acSync.replicaEntries().ordinaryCycles;");
+      await until(`${boundary} recovered with JS sync`, async () => {
+        await sync();
+        return await legacyCycles() > 0 && await containsLocalEdit(title) && await countPublications(title) > 0;
+      });
+      const syncedAt = () => evaluate("return acSync.doc().lastSyncedAt ?? 0;");
+      const before = await syncedAt();
+      await until("second JS cycle", async () => {
+        await sync();
+        return await syncedAt() > before && await evaluate('return acSync.useSync.getState().status === "updated";');
+      });
+      assert.equal(await containsLocalEdit(title), true);
+      assert.equal(await countPublications(title), 1, "JS preserved exactly one folder publication");
+      assert.equal(existsSync(resolve(data, "sync-checkpoint.nns")), false);
+      assert.equal((await running.quit({ timeout: 20_000 })).how, "quit");
+      running = null;
+      console.log(`PASS ${boundary}: SIGKILL then stable JS retained one local edit and one publication`);
+      if (selected[index + 1]) await start(selected[index + 1]);
+      continue;
+    }
 
     await start(selected[index + 1]);
     await until(`${boundary} recovered and checkpointed`, async () => (await status()).completed > 0 && await countPublications(title) > 0);

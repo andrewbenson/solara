@@ -1,3 +1,5 @@
+import SolaraModel
+
 let orderDigits = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf16)
 let orderBase = orderDigits.count
 
@@ -35,6 +37,10 @@ func positionBetween(_ a: [UInt16], _ b: [UInt16]?) throws -> [UInt16] {
 }
 
 public func assignPositions(_ existing: [String?]) throws -> [String] {
+  try assignPositions(existing, bookmarks: nil)
+}
+
+func assignPositions(_ existing: [String?], bookmarks: [(key: String, id: String)]?) throws -> [String] {
   let units = existing.map { $0.map { Array($0.utf16) } }
   var tails: [Int] = []
   var previous = [Int](repeating: -1, count: units.count)
@@ -45,7 +51,9 @@ public func assignPositions(_ existing: [String?]) throws -> [String] {
     var hi = tails.count
     while lo < hi {
       let mid = (lo + hi) >> 1
-      if jsLess(units[tails[mid]]!, p) { lo = mid + 1 } else { hi = mid }
+      let anchor = tails[mid]
+      let orderedTie = bookmarks.map { units[anchor] == p && BookmarkString.precedes($0[anchor].key, $0[i].key) } ?? false
+      if jsLess(units[anchor]!, p) || orderedTie { lo = mid + 1 } else { hi = mid }
     }
     if lo > 0 { previous[i] = tails[lo - 1] }
     if lo == tails.count { tails.append(i) } else { tails[lo] = i }
@@ -55,6 +63,16 @@ public func assignPositions(_ existing: [String?]) throws -> [String] {
   while i >= 0 {
     keep.insert(i)
     i = previous[i]
+  }
+  if bookmarks != nil {
+    var previous: Int?
+    for i in units.indices where keep.contains(i) {
+      if let previous, units[i] == units[previous], i != previous + 1 {
+        keep.remove(i)
+      } else {
+        previous = i
+      }
+    }
   }
   var out = [[UInt16]](repeating: [], count: units.count)
   for k in keep { out[k] = units[k]! }
@@ -69,7 +87,12 @@ public func assignPositions(_ existing: [String?]) throws -> [String] {
       next = out[j]
       break
     }
-    out[i] = try positionBetween(before, next)
+    var position = try positionBetween(before, next)
+    if let bookmarks {
+      while let next, next.starts(with: position) { position = try positionBetween(position, next) }
+      position += Array((bookmarks[i].id + "1").utf16)
+    }
+    out[i] = position
     before = out[i]
   }
   return out.map { String(decoding: $0, as: UTF16.self) }

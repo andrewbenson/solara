@@ -230,6 +230,7 @@ final class NativeSyncRecoveryGuard {
     }
 
     var prefix: String { inner.prefix }
+    var requiresNativeWireKeys: Bool { inner.requiresNativeWireKeys }
     var adoptRemoteOnJoin: Bool { !recovery.rebuilding(prefix) && inner.adoptRemoteOnJoin }
     var publishAfterPull: Bool { inner.publishAfterPull }
     var publishOnlyAfterPull: Bool { true }

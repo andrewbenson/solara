@@ -118,6 +118,7 @@ final class NativeStringAdapter: SyncAdapter {
   }
 
   var prefix: String { inner.prefix }
+  var requiresNativeWireKeys: Bool { true }
   var adoptRemoteOnJoin: Bool { inner.adoptRemoteOnJoin }
   var publishAfterPull: Bool { inner.publishAfterPull }
   var publishOnlyAfterPull: Bool { inner.publishOnlyAfterPull }

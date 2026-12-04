@@ -21,6 +21,7 @@ public final class LegacyNamesAdapter: SyncAdapter {
   public init(_ inner: SyncAdapter) { self.inner = inner }
 
   public var prefix: String { inner.prefix }
+  public var requiresNativeWireKeys: Bool { inner.requiresNativeWireKeys }
   public var adoptRemoteOnJoin: Bool { inner.adoptRemoteOnJoin }
   public var publishAfterPull: Bool { inner.publishAfterPull }
   public var publishOnlyAfterPull: Bool { inner.publishOnlyAfterPull }

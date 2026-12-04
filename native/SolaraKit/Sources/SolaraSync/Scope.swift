@@ -205,6 +205,7 @@ public enum ApplyOutcome: Sendable, Equatable {
 
 public protocol SyncAdapter: AnyObject {
   var prefix: String { get }
+  var requiresNativeWireKeys: Bool { get }
   var adoptRemoteOnJoin: Bool { get }
   var publishAfterPull: Bool { get }
   var publishOnlyAfterPull: Bool { get }
@@ -217,6 +218,7 @@ public protocol SyncAdapter: AnyObject {
 }
 
 public extension SyncAdapter {
+  var requiresNativeWireKeys: Bool { false }
   var adoptRemoteOnJoin: Bool { false }
   var publishAfterPull: Bool { false }
   var publishOnlyAfterPull: Bool { false }
@@ -754,33 +756,52 @@ public func syncScope(
   let changed = try await pull(state, transport, scope, clock, now(), options)
   try Task.checkCancellation()
   try options.didPull?()
+  let trackWireRefusals = options.nativeJournal != nil
+  var refusals = OrderedSet(trackWireRefusals ? state.unknown["wireRefusals"]?.array?.compactMap(\.string) ?? [] : [])
+  if !refusals.isEmpty {
+    var pending = OrderedSet(state.unapplied)
+    for key in refusals.elements where state.records.contains(key) {
+      if adapters.contains(where: { !$0.requiresNativeWireKeys && key.jsStartsWith($0.prefix) }) {
+        pending.insert(key)
+      }
+    }
+    state.unapplied = pending.elements
+  }
   var keys = OrderedSet(state.unapplied)
   for key in changed.elements { keys.insert(key) }
-  if options.nativeJournal != nil {
-    var refusals = OrderedSet(state.unknown["wireRefusals"]?.array?.compactMap(\.string) ?? [])
-    for key in keys.elements where NativeWireKeys.decode(key) == nil {
-      refusals.insert(key)
-      keys.remove(key)
-    }
-    if !refusals.isEmpty { state.unknown["wireRefusals"] = JSONValue(refusals.elements) }
-    state.unapplied = state.unapplied.filter { !refusals.contains($0) }
-  }
   var unapplied: [String] = []
+  var resolvedRefusals = Set<JSKey>()
   for adapter in adapters {
     let late = try await publishAdapter(state, adapter, clock, device, now())
     published += late.count
     for key in state.unapplied where key.jsStartsWith(adapter.prefix) { keys.insert(key) }
-    for key in late.elements { keys.remove(key) }
+    for key in late.elements {
+      keys.remove(key)
+      if refusals.contains(key) { resolvedRefusals.insert(JSKey(key)) }
+    }
+    if trackWireRefusals && adapter.requiresNativeWireKeys {
+      for key in keys.elements where key.jsStartsWith(adapter.prefix) && NativeWireKeys.decode(key) == nil {
+        if state.records.contains(key) { refusals.insert(key) }
+        keys.remove(key)
+      }
+    }
     if options.canApply?(adapter.prefix) == false {
       unapplied += keys.elements.filter { $0.jsStartsWith(adapter.prefix) }
       continue
     }
     let normalizeWritten = options.legacyNativeWorkspaceOutcomes && !nativePinPrefixes.contains(JSKey(adapter.prefix))
-    unapplied += await applyAdapter(
+    let left = await applyAdapter(
       state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply,
       scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten,
       recoveryBase: options.recoveryBase.map { recover in { recover($0, adapter.prefix) } })
     try Task.checkCancellation()
+    unapplied += left
+    if !refusals.isEmpty {
+      let remaining = OrderedSet(left)
+      for key in refusals.elements where key.jsStartsWith(adapter.prefix) && keys.contains(key) && !remaining.contains(key) {
+        resolvedRefusals.insert(JSKey(key))
+      }
+    }
   }
   state.unapplied = unapplied + keys.elements.filter { key in !adapters.contains { key.jsStartsWith($0.prefix) } }
   if state.awaitRemote != true || state.seen.keys.contains(where: { $0 != device }) {
@@ -789,5 +810,13 @@ public func syncScope(
   }
   try await flush(state, transport, scope, device, now(), options)
   let compacted = if options.canCompact?() != false { try await compact(state, transport, scope, device, now(), options) } else { false }
+  if trackWireRefusals {
+    let present = refusals.elements.filter { state.records.contains($0) && !resolvedRefusals.contains(JSKey($0)) }
+    if present.isEmpty {
+      state.unknown.removeValue(forKey: "wireRefusals")
+    } else {
+      state.unknown["wireRefusals"] = JSONValue(present)
+    }
+  }
   return CycleResult(published: published, changed: changed.count, pending: state.pending, compacted: compacted)
 }

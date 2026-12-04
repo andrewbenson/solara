@@ -1,5 +1,6 @@
 import Foundation
 import SolaraModel
+import SolaraStore
 import SolaraSyncCore
 import Synchronization
 import Testing
@@ -501,21 +502,92 @@ import Testing
     var options = ScopeOptions()
     try makeJournal(recovery, disk).configure(&options)
     let folder = JournalFolder()
-    let key = try #require(try JSONValue.parseBookmark(#""pw:https://fixture.invalid\n\ud800""#, strictSyntax: true).string)
-    let replacement = BookmarkString.encode("pw:https://fixture.invalid\n�")
+    let key = "dev:" + BookmarkString.encode(units: [0xD800])
+    let profile = "prof:" + BookmarkString.encode(units: [0xD800])
+    let unclaimed = "future:" + BookmarkString.encode(units: [0xD800])
+    let device = LegacyNamesAdapter(NativeStringAdapter(DeviceAdapter(deviceId: fixture.batch.device, name: { "" }, retired: true)))
+    let profiles = ProfilesAdapter(store: Store(), links: { [:] })
     let state = ScopeState()
-    state.unapplied = [key, replacement]
+    state.records[key] = SyncRecord(h: "1", v: ["n": "fixture"], o: Origin("peer", 1))
+    state.records[profile] = SyncRecord(h: "1", v: ["n": "profile fixture"], o: Origin("peer", 1))
+    state.records[unclaimed] = SyncRecord(h: "1", v: true, o: Origin("peer", 1))
+    state.unapplied = [key, profile, unclaimed]
     for _ in 0..<2 {
       let restored = ScopeState(json: try JSONValue.parseBookmark(state.json.bookmarkText(), strictSyntax: true))
-      _ = try await syncScope(scope: fixture.scope, state: restored, transport: folder, adapters: [],
+      _ = try await syncScope(scope: fixture.scope, state: restored, transport: folder, adapters: [device, profiles],
         clock: Clock(device: fixture.batch.device, now: { fixture.time }), device: fixture.batch.device,
         now: { fixture.time }, options: options)
-      let onlyRepresentableRemains = restored.unapplied == [replacement]
-      #expect(onlyRepresentableRemains)
-      #expect(restored.unknown["wireRefusals"]?.array?.count == 1)
-      state.unapplied = restored.unapplied + [key]
+      #expect(restored.unapplied.map(JSKey.init) == [JSKey(unclaimed)])
+      #expect(restored.unknown["wireRefusals"] == JSONValue([key, profile]))
+      state.unapplied = restored.unapplied + [key, profile]
       state.unknown = restored.unknown
     }
+  }
+
+  @Test(arguments: [false, true])
+  func nativeBookmarkApplyPreservesLoneSurrogateKey(_ previouslyRefused: Bool) async throws {
+    let fixture = try #require(try fixtures().first)
+    let disk = JournalDisk(try documents(fixture.before, sealed: fixture.sealed))
+    let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    let folder = JournalFolder()
+    let key = "bm:" + BookmarkString.encode(units: [0xD800])
+    let replacement = "bm:" + BookmarkString.encode("\u{FFFD}")
+    let state = ScopeState()
+    let bookmark: JSONValue = ["k": "u", "p": "bar", "t": "surrogate", "u": "https://fixture.invalid"]
+    state.records[replacement] = SyncRecord(h: "1", v: ["k": "u", "p": "bar", "t": "replacement", "u": "https://fixture.invalid"], o: Origin("peer", 1))
+    state.vv["peer"] = 1
+    if previouslyRefused {
+      state.vv["peer"] = 2
+      state.records[key] = SyncRecord(h: "2", v: bookmark, o: Origin("peer", 2))
+      state.unknown["wireRefusals"] = JSONValue([key])
+    } else {
+      let batch = LogFile(device: "peer", seq: 2, at: fixture.time, ops: [Op(k: key, h: "2", v: bookmark)])
+      await folder.replaceListing(batch.json.bookmarkText())
+    }
+    let host = WireBookmarkHost()
+    let adapter = LegacyNamesAdapter(try HostedBookmarksAdapter(host: host, profile: "default", device: fixture.batch.device))
+    _ = try await syncScope(scope: fixture.scope, state: state, transport: folder, adapters: [adapter],
+      clock: Clock(device: fixture.batch.device, now: { fixture.time }), device: fixture.batch.device,
+      now: { fixture.time }, options: options)
+
+    let nodes = try #require(host.document["nodes"]?.object)
+    let surrogateID = bookmarkUuidFor(key.jsSlice(3), wireEncoded: true)
+    let replacementID = bookmarkUuidFor(replacement.jsSlice(3), wireEncoded: true)
+    #expect(nodes[surrogateID]?["title"] == "surrogate")
+    #expect(nodes[replacementID]?["title"] == "replacement")
+    #expect(nodes[surrogateID]?["syncKey"]?.string.map(JSKey.init) == JSKey(key.jsSlice(3)))
+    #expect(state.base[key] != nil)
+    #expect(state.unapplied.isEmpty)
+    #expect(state.unknown["wireRefusals"] == nil)
+  }
+
+  @Test func coveringSnapshotPrunesOnlyWireRefusalsForMissingRecords() async throws {
+    let fixture = try #require(try fixtures().first)
+    let disk = JournalDisk(try documents(fixture.before, sealed: fixture.sealed))
+    let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+    var options = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&options)
+    let folder = JournalFolder()
+    let gone = "dev:" + BookmarkString.encode(units: [0xD800])
+    let kept = "dev:" + BookmarkString.encode(units: [0xD801])
+    let peer = Origin("peer", 1)
+    let record = SyncRecord(h: "1", v: ["n": "fixture"], o: peer)
+    let state = ScopeState()
+    state.records[gone] = record
+    state.records[kept] = record
+    state.unknown["wireRefusals"] = JSONValue([gone, kept])
+    let snapshot = SnapshotFile(device: "peer", at: fixture.time, vv: ["peer": 1], seen: [:], records: [kept: record])
+    await folder.replaceListing(snapshot.json.bookmarkText())
+    let adapter = NativeStringAdapter(DeviceAdapter(deviceId: fixture.batch.device, name: { "" }, retired: true))
+    _ = try await syncScope(scope: fixture.scope, state: state, transport: folder, adapters: [adapter],
+      clock: Clock(device: fixture.batch.device, now: { fixture.time }), device: fixture.batch.device,
+      now: { fixture.time }, options: options)
+
+    #expect(!state.records.contains(gone))
+    #expect(state.unknown["wireRefusals"] == JSONValue([kept]))
+    #expect(state.unapplied.isEmpty)
   }
 
   @Test func aFreshBatchPublishesWithoutAnExtraFolderDownload() async throws {
@@ -702,6 +774,22 @@ private actor JournalDisk {
     if refused { refused = false; return false }
     guard files[name] == nil else { return false }
     files[name] = text
+    return true
+  }
+}
+
+private final class WireBookmarkHost: BookmarkSyncHost {
+  private let binding = BookmarkSyncBinding(engine: "", generation: 1, link: "fixture")
+  private(set) var document = ensureBookmarkRoots([:], "default", "").0
+
+  func snapshot(for profile: String) -> BookmarkSyncSnapshot? {
+    .init(binding: binding, revision: 1, ready: true, document: document, wireDocument: document)
+  }
+
+  func syncLink(for profile: String) -> String? { binding.link }
+
+  func applyDurably(_ write: BookmarkSyncWrite, profile: String, binding: BookmarkSyncBinding) async throws -> Bool {
+    if case .replace(let document, _, _) = write { self.document = document }
     return true
   }
 }

@@ -394,6 +394,7 @@ public actor HistoryCommandQueue {
 }
 
 public final class HistoryAdapter: SyncAdapter {
+  public var requiresNativeWireKeys: Bool { true }
   public let prefix = "h:"
   let store: Store
   let host: HistoryHost

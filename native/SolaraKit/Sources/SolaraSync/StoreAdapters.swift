@@ -183,6 +183,7 @@ public func applySyncedProfilePatch(_ store: SyncStore, _ id: String, _ patch: J
 
 public final class ProfilesAdapter: SyncAdapter {
   public let prefix = "prof:"
+  public var requiresNativeWireKeys: Bool { true }
   public var adoptRemoteOnJoin: Bool { true }
   let store: SyncStore
   let links: SyncLinks

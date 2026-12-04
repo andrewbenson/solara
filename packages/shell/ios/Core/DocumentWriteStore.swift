@@ -84,6 +84,22 @@ final class DocumentWriteStore: @unchecked Sendable {
     }
   }
 
+  func compareAndWrite(_ url: URL, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
+    let key = url.lastPathComponent
+    return try lane(key).sync {
+      lock.lock()
+      let available = !closed && staged[key] == nil && removing[key] == nil
+      lock.unlock()
+      guard available, admitted() else { return false }
+      let current: Data?
+      do { current = try Data(contentsOf: url) }
+      catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
+      guard current == expected, admitted() else { return false }
+      try DurableDocument.write(contents, to: url)
+      return true
+    }
+  }
+
   private func lane(_ key: String) -> DispatchQueue {
     key == "history.json" ? historyQueue : queue
   }

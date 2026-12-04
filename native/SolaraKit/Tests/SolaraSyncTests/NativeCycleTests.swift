@@ -134,7 +134,7 @@ private final class RecordedLedgerHost: LedgerPasswordsHost {
 
   func checkSealed(_ values: [LedgerValue]) async throws -> [JSONValue] { values.map { _ in true } }
 
-  func saveSealed(_ engine: String, _ value: LedgerValue, _ replacing: Bool) async throws -> Bool {
+  func saveSealed(_ engine: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool {
     let ok = state.withLock { state in
       let accepted = state.attempt > 0 || value.o == "https://remote.example"
       if accepted {
@@ -142,7 +142,7 @@ private final class RecordedLedgerHost: LedgerPasswordsHost {
       }
       return accepted
     }
-    calls.append(["kind": "saveSealed", "engine": .string(engine), "origin": .string(value.o), "username": .string(value.u), "token": .string(value.s), "replacing": .bool(replacing), "ok": .bool(ok)])
+    calls.append(["kind": "saveSealed", "engine": .string(engine), "origin": .string(value.o), "username": .string(value.u), "token": .string(value.s), "replacing": .bool(previous != nil), "ok": .bool(ok)])
     return ok
   }
 
@@ -157,7 +157,7 @@ private final class RecordedLedgerHost: LedgerPasswordsHost {
   }
 
   func readLedgerDocument() -> DocumentRead { state.withLock { $0.document.map(DocumentRead.contents) ?? .missing } }
-  func writeLedgerDocument(_ contents: String) -> Bool { state.withLock { $0.document = contents }; return true }
+  func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool { state.withLock { $0.document = contents }; return true }
   func sleep(_ ms: Double) async { calls.append(["kind": "sleep", "delay": .number(ms)]) }
 }
 

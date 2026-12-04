@@ -8,6 +8,31 @@ import Testing
 @Suite struct NativeSyncJournalTests {
   private let keys = SyncKeys(entropy: Data(repeating: 42, count: 32))
 
+  @Test(arguments: [false, true])
+  func newlyEnabledLegacyInstallationAdmitsClearedJournalAndState(_ clearedState: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    var metadata: JSONObject = ["v": 1, "enabled": true, "deviceId": "fixture", "folder": "/fixture", "profiles": [:]]
+    try files.insert(Data(JSONValue.object(metadata).text().utf8), at: "sync.json")
+    try Data().write(to: directory.appending(path: LegacySyncRecovery.journalName))
+    if clearedState { try files.insert(Data(), at: LegacySyncRecovery.stateName) }
+
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+    let admitted = try await storage.admitLive(sealedPasswords: false, now: 100)
+    #expect(admitted.recovery.legacyJournalRead == .missing)
+    #expect(admitted.recovery.stateRead == .missing)
+    #expect(admitted.journal.requiresGuardedRecovery)
+
+    try files.replace(Data(), at: LegacySyncRecovery.stateName)
+    metadata["seqs"] = ["app": 1]
+    try files.replace(Data(JSONValue.object(metadata).text().utf8), at: "sync.json")
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await storage.admitLive(sealedPasswords: false, now: 100)
+    }
+  }
+
   @Test func revokedCheckpointAdmissionPreservesPreparedRecovery() async throws {
     let fixture = try #require(try fixtures().first)
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

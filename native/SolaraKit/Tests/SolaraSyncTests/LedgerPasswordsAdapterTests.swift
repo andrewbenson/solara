@@ -30,6 +30,7 @@ struct LedgerHostState: Sendable {
   var unopened = OrderedSet<String>()
   var failCheck = false
   var failWrite = false
+  var failReplacement = false
   var calls: [String] = []
   var gates: [String: LedgerGate] = [:]
 }
@@ -78,9 +79,25 @@ final class LedgerTestHost: LedgerPasswordsHost {
     }
   }
 
-  func saveSealed(_ engineProfile: String, _ value: LedgerValue, _ replacing: Bool) async throws -> Bool {
+  func saveSealed(_ engineProfile: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool {
     await passGate("saveSealed")
-    state.withLock { $0.logins[Self.key(value.o, value.u)] = LocalLogin(value: value, modified: 2_000) }
+    let key = Self.key(value.o, value.u)
+    if let previous, state.withLock({ $0.failReplacement }) {
+      return try await replaceSealedLogin(
+        remove: { try await self.deletePassword(engineProfile, value.o, value.u) },
+        save: {
+          self.state.withLock { $0.calls.append("replacementRefused") }
+          return false
+        },
+        restore: {
+          self.state.withLock {
+            $0.calls.append("restoreLogin")
+            $0.logins[key] = LocalLogin(value: previous, modified: 500)
+          }
+          return true
+        })
+    }
+    state.withLock { $0.logins[key] = LocalLogin(value: value, modified: 2_000) }
     return true
   }
 
@@ -97,9 +114,9 @@ final class LedgerTestHost: LedgerPasswordsHost {
 
   func readLedgerDocument() -> DocumentRead { state.withLock { $0.doc.map(DocumentRead.contents) ?? .missing } }
 
-  func writeLedgerDocument(_ contents: String) -> Bool {
+  func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool {
     state.withLock {
-      guard !$0.failWrite else { return false }
+      guard !$0.failWrite, ($0.doc.map(DocumentRead.contents) ?? .missing) == expected else { return false }
       $0.doc = contents
       return true
     }
@@ -151,6 +168,24 @@ func heldWorld(held: [String]) -> (LedgerTestHost, LedgerPasswordsAdapter, [Stri
 let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
 
 @Suite struct LedgerPasswordsAdapterTests {
+  @Test func refusedReplacementKeepsTheExistingLoginAndIsNotAcknowledged() async throws {
+    let (host, adapter, _) = heldWorld(held: [])
+    let key = LedgerTestHost.key(ledgerSite, "user7")
+    let before = host.state.withLock { $0.logins[key] }
+    host.state.withLock { $0.failReplacement = true }
+
+    let outcome = try await adapter.applyKeys(
+      [(key, ledgerValue("user7", "replacement").json)], [key], { _ in nil },
+      ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+
+    #expect(outcome == .written([]))
+    #expect(host.count("saveSealed") == 1)
+    #expect(host.count("deletePassword") == 1)
+    #expect(host.count("replacementRefused") == 1)
+    #expect(host.count("restoreLogin") == 1)
+    #expect(host.state.withLock { $0.logins[key] } == before)
+  }
+
   @Test func refusedLedgerWriteDoesNotPublishClaims() async throws {
     let host = LedgerTestHost()
     host.state.withLock { state in

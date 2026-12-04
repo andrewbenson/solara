@@ -11,12 +11,25 @@ public protocol LedgerPasswordsHost: AnyObject, Sendable {
   func engineProfile(_ profileId: String) -> String
   func readMarked(_ engineProfile: String) async throws -> JSONValue?
   func checkSealed(_ values: [LedgerValue]) async throws -> [JSONValue]
-  func saveSealed(_ engineProfile: String, _ value: LedgerValue, _ replacing: Bool) async throws -> Bool
+  func saveSealed(_ engineProfile: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool
   func deletePassword(_ engineProfile: String, _ origin: String, _ username: String) async throws -> Bool
   func writeMark(_ engineProfile: String, _ value: String) async throws
   func readLedgerDocument() -> DocumentRead
-  func writeLedgerDocument(_ contents: String) -> Bool
+  func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool
   func sleep(_ ms: Double) async
+}
+
+public func replaceSealedLogin(
+  remove: () async throws -> Bool,
+  save: () async throws -> Bool,
+  restore: () async throws -> Bool
+) async throws -> Bool {
+  guard try await remove() else { return false }
+  try Task.checkCancellation()
+  if try await save() { return true }
+  try Task.checkCancellation()
+  _ = try await restore()
+  return false
 }
 
 public struct LedgerPasswordsMemory: Sendable, Equatable {

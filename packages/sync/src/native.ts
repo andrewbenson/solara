@@ -36,9 +36,8 @@ type SyncNative = {
   nativeSyncMetadataAdmitted?(): boolean;
   nativeCheckpointPending?(): boolean;
   recoverNativeCheckpoint?(): Promise<boolean>;
-  checkpointNativeSync?(document: string, pruning: string): Promise<{ n: number; epoch: string } | null>;
-  writeNativeSyncFile?(ticket: string, input: string): Promise<string>;
-  readNativeSyncFiles?(ticket: string, input: string): Promise<Listing>;
+  retireNativeSync?(redesign: boolean): Promise<boolean>;
+  computeNativeSyncCycle?(ticket: string, forced: boolean, redesign: boolean): Promise<string | null>;
   prepareNativeSync?(): Promise<boolean>;
   claimNativeSync?(legacyDrained: boolean): Promise<boolean>;
   scheduleNativeSync?(delay: number): Promise<void>;

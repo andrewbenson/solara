@@ -330,6 +330,11 @@ public enum DocumentStore {
     writes.write(url, contents: contents, done: done)
   }
 
+  public static func compareAndWrite(_ name: String, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
+    guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode) else { return false }
+    return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: admitted)
+  }
+
   static func remove(_ name: String) throws {
     guard SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else {
       throw NSError(domain: "SolaraSafeMode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Automatic document removal is disabled in safe mode: \(name)"])

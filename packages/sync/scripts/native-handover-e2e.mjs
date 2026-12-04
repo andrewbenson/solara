@@ -53,6 +53,7 @@ try {
   await start(mode === "native" ? "1" : "0");
   assert.equal(await evaluate(`return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`), true);
   await poll(updated, "Initial sync did not finish");
+  const swiftReplica = await evaluate('return typeof acSync.native.computeNativeSyncCycle === "function";');
   if (mode === "native") {
     await poll('return expo.modules.SolaraSyncAdapter.nativeSyncOwnership().then((state) => state.completed > 0)', "Swift received no cycle completion");
     await evaluate('return Promise.all(Array.from({length: 12}, () => acSync.syncNow())).then(() => true)');
@@ -61,7 +62,10 @@ try {
     assert.equal(state.swift.claimed, 1);
     assert.ok(state.swift.completed > 0);
     console.log("PASS Swift claimed once and ran cycles with the JS scheduler disarmed");
-    if (state.entries) console.log(`JS replica entries under Swift scheduling: ${JSON.stringify(state.entries)}`);
+    if (swiftReplica) {
+      assert.deepEqual(state.entries, { ordinaryCycles: 0, bootstrapCycles: 0, baselineExtractions: 0 });
+      console.log(`PASS JS replica entries under Swift ownership: ${JSON.stringify(state.entries)}`);
+    }
   } else {
     const state = await evaluate(ownership);
     if (state.js) {
@@ -91,7 +95,11 @@ try {
     assert.equal(rebound.swift.claimed, 1);
     assert.ok(rebound.swift.completed > 0);
     console.log("PASS RN reload rebound the native owner and completed a cycle");
-    assert.equal(await evaluate(`
+    if (swiftReplica) {
+      await evaluate("return acSync.native.holdNativeSyncRetirement().then(() => { void acSync.stopSync(); return true; });");
+      await poll("return acSync.native.nativeSyncOwnership().then((state) => state.retirementHeld);", "Stop did not reach the native folder check");
+    } else {
+      assert.equal(await evaluate(`
       const native = acSync.native;
       const waitForQuit = () => {
         globalThis.__syncHandoverStopWaiting = true;
@@ -102,7 +110,8 @@ try {
       void acSync.stopSync();
       return true;
     `), true, "The driver could not hold the Stop folder check");
-    await poll("return globalThis.__syncHandoverStopWaiting === true;", "Stop did not reach its folder check");
+      await poll("return globalThis.__syncHandoverStopWaiting === true;", "Stop did not reach its folder check");
+    }
   }
   const quitDeadline = Date.now() + 4_000;
   const quitApproved = async () => {

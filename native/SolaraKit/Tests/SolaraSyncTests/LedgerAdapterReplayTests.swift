@@ -43,8 +43,8 @@ final class ScriptedLedgerHost: LedgerPasswordsHost {
     next("checkSealed", [.array(values.map(\.json))])["r"]?.array ?? []
   }
 
-  func saveSealed(_ engineProfile: String, _ value: LedgerValue, _ replacing: Bool) async throws -> Bool {
-    next("saveSealed", [.string(engineProfile), value.json["o"] ?? .null, value.json["u"] ?? .null, value.json["s"] ?? .null, .bool(replacing)])["r"] == .bool(true)
+  func saveSealed(_ engineProfile: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool {
+    next("saveSealed", [.string(engineProfile), value.json["o"] ?? .null, value.json["u"] ?? .null, value.json["s"] ?? .null, .bool(previous != nil)])["r"] == .bool(true)
   }
 
   func deletePassword(_ engineProfile: String, _ origin: String, _ username: String) async throws -> Bool {
@@ -63,7 +63,7 @@ final class ScriptedLedgerHost: LedgerPasswordsHost {
     return .missing
   }
 
-  func writeLedgerDocument(_ contents: String) -> Bool { _ = next("writeLedgerDocument", [.string(contents)]); return true }
+  func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool { _ = next("writeLedgerDocument", [.string(contents)]); return true }
 
   func sleep(_ ms: Double) async { _ = next("sleep", [.number(ms)]) }
 }

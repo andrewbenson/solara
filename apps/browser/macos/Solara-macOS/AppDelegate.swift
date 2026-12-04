@@ -31,8 +31,10 @@ final class AppDelegate: ExpoAppDelegate {
       }, storeFence: {
         guard let store = NativeStore.shared, NativeStore.ownsWorkspace, !NativeStore.safeMode else { return nil }
         return { NativeStore.shared === store && NativeStore.ownsWorkspace && !NativeStore.safeMode }
-      }, anchorFence: {
-        NativeStore.shared?.syncAnchorFence()
+      }, checkpoint: {
+        guard let store = NativeStore.shared, NativeStore.ownsWorkspace,
+          store.flush(timeout: 0.5) == .saved else { return nil }
+        return { NativeStore.shared === store && NativeStore.ownsWorkspace && !NativeStore.safeMode }
       })
       SyncModule.bindNativeSyncAdapters(
         store: { WorkspaceWrites.store },

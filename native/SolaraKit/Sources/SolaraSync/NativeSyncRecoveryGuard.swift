@@ -13,6 +13,11 @@ public struct NativeSyncRecoveryMemory: Sendable, CustomStringConvertible, Custo
   var baselines = JSMap<JSMap<JSMap<String>>>()
   var revival: JSONObject
 
+  public func canPrune(scope wireName: String) -> Bool {
+    guard let name = NativeWireKeys.decode(wireName) else { return false }
+    return !unverified.contains(JSKey(name)) && revival[name] == nil
+  }
+
   public init(_ recovery: LegacySyncRecovery, now: Double) throws {
     func names(_ values: [String]) throws -> [String] {
       try values.map {

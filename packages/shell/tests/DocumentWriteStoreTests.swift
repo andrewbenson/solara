@@ -3,6 +3,23 @@ import XCTest
 @testable import SolaraShellCore
 
 final class DocumentWriteStoreTests: XCTestCase {
+  func testCompareAndWriteRefusesStaleLedgerAfterLegacyWrite() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("sync-pw-ledger.json")
+    let writes = DocumentWriteStore()
+    XCTAssertTrue(try writes.compareAndWrite(file, expected: nil, contents: "first", admitted: { true }))
+    writes.write(file, contents: "legacy")
+    XCTAssertTrue(writes.flush())
+
+    XCTAssertFalse(try writes.compareAndWrite(file, expected: Data("first".utf8), contents: "stale", admitted: { true }))
+    XCTAssertEqual(try Data(contentsOf: file), Data("legacy".utf8))
+    XCTAssertFalse(try writes.compareAndWrite(file, expected: Data("legacy".utf8), contents: "revoked", admitted: { false }))
+    XCTAssertTrue(try writes.compareAndWrite(file, expected: Data("legacy".utf8), contents: "current", admitted: { true }))
+    XCTAssertEqual(try Data(contentsOf: file), Data("current".utf8))
+  }
+
   func testPairingDocumentsRequireDurableBarriers() {
     for name in ["sync.json", "sync-bootstrap-abc-1.nns", "sync-pairing-marker.json"] {
       XCTAssertTrue(DocumentWriteStore.requiresDurability(name))

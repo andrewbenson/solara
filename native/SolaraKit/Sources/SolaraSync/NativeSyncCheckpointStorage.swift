@@ -102,9 +102,8 @@ public actor NativeSyncCheckpointStorage {
       for name in deltas + batches + [namespace + LegacySyncRecovery.journalName] {
         try checkAdmission()
         let read = try documentRead(files.readEvidence(name))
-        if allowMissingState {
-          if case .contents("") = read { throw Failure.refused }
-          if read == .missing, !name.jsEquals(namespace + LegacySyncRecovery.journalName) { throw Failure.refused }
+        if allowMissingState, !name.jsEquals(namespace + LegacySyncRecovery.journalName) {
+          if read == .missing || read == .contents("") { throw Failure.refused }
         }
         reads[name.jsSlice(namespace.jsLength)] = read
       }
@@ -118,9 +117,10 @@ public actor NativeSyncCheckpointStorage {
         if allowMissingState, part != nil, opened.value == nil { throw Failure.refused }
         return opened
       }
-      let rebuildingMissing = allowMissingState && savedState == .missing && deltas.isEmpty
+      let clearedInstallation = savedState == .contents("") && batches.isEmpty && before["profiles"]?.object?.isEmpty == true
+        && (before["seqs"] == nil || before["seqs"]?.object?.isEmpty == true)
+      let rebuildingMissing = allowMissingState && (savedState == .missing || clearedInstallation) && deltas.isEmpty
       if allowMissingState {
-        if case .contents("") = savedState { throw Failure.refused }
         guard (recovery.recordsKnown || rebuildingMissing), recovery.removals.allSatisfy({
           $0.jsStartsWith(LegacySyncRecovery.deltaPrefix)
         }) else { throw Failure.refused }

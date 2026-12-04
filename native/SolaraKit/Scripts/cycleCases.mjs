@@ -63,7 +63,7 @@ function instrumentCoordinator(source) {
       "...(t.extensions && ownsData && (fixtureExtensions || extensionSyncAvailable()) ? [(fixtureExtensions ?? extensionsOf)(profileId)] : []),",
     ],
     [
-      'async function runCycle({ retiring = false, nativeTicket, interrupted }: { retiring?: boolean; nativeTicket?: string; interrupted?: () => boolean } = {}): Promise<"ok" | "idle" | "retry" | void> {',
+      'async function runCycle({ retiring = false, interrupted }: { retiring?: boolean; interrupted?: () => boolean } = {}): Promise<"ok" | "idle" | "retry" | void> {',
       `export function recordedCycle(seed, fixture) {
   if (!SyncNative || doc.enabled) throw new Error("Recorded cycles require a fresh test engine");
   doc = { ...emptyDoc(), ...seed, enabled: true, folder: "synthetic-fixture", setupAt: 0 };
@@ -74,14 +74,14 @@ function instrumentCoordinator(source) {
   };
 }
 
-async function runCycle({ retiring = false, nativeTicket, interrupted } = {}, fixture) {`,
+async function runCycle({ retiring = false, interrupted } = {}, fixture) {`,
     ],
     [
       '  const slow = setTimeout(() => !interrupted?.() && useSync.getState().status === "updated" && publishUi({ status: "updating" }), 1000);',
       "  const slow = undefined;",
     ],
     ["    await watchExtensions();\n    checkActive?.();", "    checkActive?.();"],
-    ["const legacyTransport = folderTransport(native, folder);", "const legacyTransport = fixture.transport;"],
+    ["const rawTransport = folderTransport(native, folder);", "const rawTransport = fixture.transport;"],
     ["adapters: fencedAdapters(appGuard.adapters, checkActive),", "adapters: appGuard.adapters.map((adapter) => fixture.observe(APP_SCOPE, app, adapter)),"],
     ["persist: persistJournal(APP_SCOPE, checkActive),", "persist: (batches) => fixture.persist(APP_SCOPE, batches),"],
     [

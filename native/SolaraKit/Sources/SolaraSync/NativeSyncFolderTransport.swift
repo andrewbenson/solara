@@ -6,33 +6,48 @@ public actor NativeSyncFolderTransport: SyncTransport {
   public enum Failure: Error {
     case readRefused
     case writeRefused
-    case pruneRefused
   }
 
   private let vault: SyncVault
   private let keys: SyncKeys
   private let sealedPasswords: Bool
+  private let admitted: @Sendable () -> Bool
 
-  public init(folder: URL, keys: SyncKeys, sealedPasswords: Bool) {
+  public init(folder: URL, keys: SyncKeys, sealedPasswords: Bool, admitted: @escaping @Sendable () -> Bool = { true }) {
     vault = SyncVault(folder: folder, keys: keys)
     self.keys = keys
     self.sealedPasswords = sealedPasswords
+    self.admitted = admitted
   }
 
   public init(folder: URL, entropy: Data, sealedPasswords: Bool) {
     self.init(folder: folder, keys: SyncKeys(entropy: entropy), sealedPasswords: sealedPasswords)
   }
 
-  public func read(_ scope: String, _ known: [String]) throws -> Listing {
+  private func checkAdmission() throws {
     try Task.checkCancellation()
+    guard admitted() else { throw CancellationError() }
+  }
+
+  public func chainStatus() throws -> String {
+    try checkAdmission()
+    let values = try? vault.folder.resourceValues(forKeys: [.isDirectoryKey])
+    guard values?.isDirectory == true else { return "unavailable" }
+    let present = vault.chainExists()
+    try checkAdmission()
+    return present ? "ok" : "missing"
+  }
+
+  public func read(_ scope: String, _ known: [String]) throws -> Listing {
+    try checkAdmission()
     let raw: SyncVault.Listing
     do { raw = try vault.readFromExistingChain(scope: scope, skipping: known) }
     catch { throw Failure.readRefused }
-    try Task.checkCancellation()
+    try checkAdmission()
     var files: [(String, String)] = []
     var damaged = raw.damaged.map { ($0.id, $0.age * 1_000) }
     for file in raw.files {
-      try Task.checkCancellation()
+      try checkAdmission()
       guard let payload = String(data: file.payload, encoding: .utf8),
         (try? JSONValue.parseBookmark(payload, strictSyntax: true)) != nil
       else {
@@ -53,26 +68,27 @@ public actor NativeSyncFolderTransport: SyncTransport {
   }
 
   public func write(_ scope: String, _ payload: String) throws -> String {
-    try Task.checkCancellation()
+    try checkAdmission()
     guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file) else {
       throw Failure.writeRefused
     }
     let receipt: String
     do {
       let body = sealedPasswords ? try SealedPasswords.folderPayload(payload, keys: keys) : payload
-      try Task.checkCancellation()
-      receipt = try vault.writeToExistingChain(scope: scope, payload: Data(body.utf8))
+      try checkAdmission()
+      receipt = try vault.writeToExistingChain(scope: scope, payload: Data(body.utf8), admitted: admitted)
     } catch is CancellationError {
       throw CancellationError()
     } catch {
       throw Failure.writeRefused
     }
-    try Task.checkCancellation()
+    try checkAdmission()
     return receipt
   }
 
   public func remove(_ scope: String, _ ids: [String]) throws {
-    try Task.checkCancellation()
-    guard ids.isEmpty else { throw Failure.pruneRefused }
+    try checkAdmission()
+    try vault.removeFromExistingChain(scope: scope, ids: ids, admitted: admitted)
+    try checkAdmission()
   }
 }

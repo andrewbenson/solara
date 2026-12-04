@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SolaraCore
 import SolaraSync
 
@@ -7,7 +8,9 @@ final class SyncSession {
   private struct Request {
     let ticket: String
     let result: CheckedContinuation<Void, Error>
+    let permit = NativeSyncPermit()
     var accepted = false
+    var startedReplica = false
     var expired = false
   }
 
@@ -23,6 +26,7 @@ final class SyncSession {
   private var sleeping = false
   private var pausing = false
   private var closed = false
+  private var retirement: NativeSyncPermit?
   private var closing: Task<Void, Never>?
   private var activeOperations = 0
   private var operationsDrained: CheckedContinuation<Void, Never>?
@@ -86,6 +90,8 @@ final class SyncSession {
     pausing = true
     if interrupt {
       request?.expired = true
+      request?.permit.revoke()
+      retirement?.revoke()
       await scheduler.setHeld(true, cancelRunning: false)
     } else {
       await scheduler.suspendAndDrain()
@@ -103,6 +109,7 @@ final class SyncSession {
     closed = true
     observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
     observers.removeAll()
+    retirement?.revoke()
     if let request { finish(request.ticket, outcome: "interrupted", busy: 0) }
     let close = Task {
       _ = await scheduler.release()
@@ -142,6 +149,7 @@ final class SyncSession {
 
   func finish(_ ticket: String, outcome: String, busy: Double) {
     guard let current = request, current.ticket == ticket else { return }
+    current.permit.revoke()
     request = nil
     watchdog?.cancel()
     watchdog = nil
@@ -159,13 +167,40 @@ final class SyncSession {
     }
   }
 
+  func beginReplica(_ ticket: String) -> NativeSyncPermit? {
+    guard allowsIO(ticket), request?.startedReplica == false else { return nil }
+    request?.startedReplica = true
+    return request?.permit
+  }
+
+  func retire(_ work: (NativeSyncPermit) async -> Bool) async -> Bool {
+    guard ownsSync, eligible(), pausing, request == nil, retirement == nil else { return false }
+    let permit = NativeSyncPermit()
+    retirement = permit
+    defer {
+      permit.revoke()
+      retirement = nil
+    }
+    return await work(permit)
+  }
+
+  let replica = NativeSyncReplica()
+
+  #if DEBUG
+  var holdRetirement = false
+  var retirementHeld = false
+  #endif
+
   var ownsSync: Bool { claims == 1 && !closed }
 
   func checkpointSaved() { checkpoints += 1 }
 
+  #if DEBUG
   func status() -> [String: Any] {
-    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true]
+    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true, "retirementHeld": retirementHeld]
   }
+
+  #endif
 
   private func run(_ force: Bool) async throws {
     guard eligible(), !closed, !sleeping, !pausing else { throw NativeSyncScheduler.Failure.idle }
@@ -184,6 +219,7 @@ final class SyncSession {
           try await Task.sleep(for: .seconds(115))
           guard self?.request?.ticket == ticket else { return }
           self?.request?.expired = true
+          self?.request?.permit.revoke()
           self?.send("nativeSyncStalled", ["ticket": ticket])
         } catch {
           self?.finish(ticket, outcome: "interrupted", busy: 0)
@@ -196,4 +232,12 @@ final class SyncSession {
     sleeping = asleep
     Task { await scheduler.setHeld(sleeping || pausing, cancelRunning: false) }
   }
+}
+
+final class NativeSyncPermit: Sendable {
+  private let state = OSAllocatedUnfairLock(initialState: true)
+
+  var admitted: Bool { state.withLock { $0 } }
+
+  func revoke() { state.withLock { $0 = false } }
 }

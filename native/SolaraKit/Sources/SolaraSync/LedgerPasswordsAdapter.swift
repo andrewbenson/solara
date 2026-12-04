@@ -71,9 +71,10 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     return false
   }
 
-  func readLedgers() -> JSONObject? {
-    guard case .doc(let doc) = ledgerRead() else { return nil }
-    return doc
+  func readLedgers() -> (expected: DocumentRead, document: JSONObject)? {
+    let expected = host.readLedgerDocument()
+    guard case .doc(let doc) = readLedgerDocument(expected) else { return nil }
+    return (expected, doc)
   }
 
   func storedLedger(_ doc: JSONObject) -> StoredLedger? {
@@ -87,40 +88,40 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
   }
 
   func ledgerNow() -> (ledger: StoredLedger?, fresh: Bool)? {
-    guard let doc = readLedgers() else { return nil }
+    guard let (_, doc) = readLedgers() else { return nil }
     let stored = storedLedger(doc)
     let fresh = rejoined(stored)
     return (fresh ? nil : stored, fresh)
   }
 
   @discardableResult
-  func replaceStored(_ doc: JSONObject, _ object: JSONObject) -> Bool {
+  func replaceStored(_ doc: JSONObject, _ object: JSONObject, replacing expected: DocumentRead) -> Bool {
     var doc = doc
     var profiles = doc["profiles"]?.object ?? JSONObject()
     profiles[profile] = .object(object)
     doc["profiles"] = .object(profiles)
     let text = JSONValue.object(doc).text()
     guard case .doc = readLedgerDocument(text) else { return false }
-    return host.writeLedgerDocument(text)
+    return host.writeLedgerDocument(text, replacing: expected)
   }
 
   func saveGated(_ gated: JSONObject) -> Bool {
-    guard let doc = readLedgers() else { return false }
+    guard let (expected, doc) = readLedgers() else { return false }
     guard let stored = storedLedger(doc), !rejoined(stored) else { return true }
     if (stored.present("gated") ?? .object(JSONObject())).text() == JSONValue.object(gated).text() { return true }
     var object = stored.object
     object["gated"] = .object(gated)
-    return replaceStored(doc, object)
+    return replaceStored(doc, object, replacing: expected)
   }
 
   func saveHeld(_ keys: OrderedSet<JSKey>) -> Bool {
-    guard let doc = readLedgers() else { return false }
+    guard let (expected, doc) = readLedgers() else { return false }
     guard let stored = storedLedger(doc), !rejoined(stored) else { return true }
     let next = keys.map(\.text).jsSortedStrings()
     if (stored.present("held") ?? JSONValue([String]())).text() == JSONValue(next).text() { return true }
     var object = stored.object
     object["held"] = JSONValue(next)
-    return replaceStored(doc, object)
+    return replaceStored(doc, object, replacing: expected)
   }
 
   func read() async throws -> LedgerRead? {
@@ -168,14 +169,18 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
       return false
     }
     return state.withLock { _ in
-      guard let doc = readLedgers() else { return false }
+      guard let (expected, doc) = readLedgers() else { return false }
       let latest = storedLedger(doc)
       let kept = latest.flatMap { rejoined($0) ? nil : $0 }
+      var latestLedger = kept?.ledger
+      latestLedger?.unknown["held"] = ledger?.unknown["held"]
+      latestLedger?.unknown["gated"] = ledger?.unknown["gated"]
+      guard latestLedger == ledger else { return false }
       var object = nextLedger(ledger, here.local, records, mark, keys, deletedBeforeUpgrade: gone).json.object ?? JSONObject()
       object["scope"] = .string(ledgerScope())
       object["held"] = kept?.present("held") ?? JSONValue([String]())
       object["gated"] = kept?.present("gated") ?? .object(JSONObject())
-      return replaceStored(doc, object)
+      return replaceStored(doc, object, replacing: expected)
     }
   }
 
@@ -329,7 +334,7 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
       var ok = true
       if let v, v.json.truthy {
         if have?.json["s"] == v.json["s"] { continue }
-        ok = try await host.saveSealed(engine, v, have != nil)
+        ok = try await host.saveSealed(engine, v, replacing: have)
       } else if have != nil {
         ok = try await host.deletePassword(engine, key.jsSlice(3, newline), key.jsSlice(newline + 1)) && ok
       }

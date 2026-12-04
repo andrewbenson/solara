@@ -472,6 +472,14 @@ try {
   await sync("A");
   check("what B does while off stays on B", !text((await state("A")).bookmarks).includes("Made While Off"));
 
+  if (mixed) {
+    const trace = await apps.A.eval("return acSync.replicaEntries()");
+    const swift = await apps.A.eval("return acSync.native.nativeSyncOwnership()");
+    check("Swift published with zero JS replica passages", swift.completed > 0 &&
+      trace.ordinaryCycles === 0 && trace.bootstrapCycles === 0 && trace.baselineExtractions === 0, JSON.stringify(trace));
+    check("the mixed peer ran the JS replica", (await apps.B.eval("return acSync.replicaEntries()")).ordinaryCycles > 0);
+  }
+
   a = await state("A");
   const cBefore = await state("C");
   await ev("A", "return acSync.stopSync({ deleteData: true })");

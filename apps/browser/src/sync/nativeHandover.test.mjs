@@ -19,15 +19,13 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   let saves = 0;
   let paused = false;
   let stops = 0;
-  const doc = { v: 1, enabled: true, folder: "/sync", deviceId: "device", lastSyncedAt: 0 };
+  const doc = { v: 1, enabled: true, folder: "/sync", deviceId: "device", lastSyncedAt: 0, types: {}, profiles: {} };
   const native = {
     nativeSyncEnabled: () => true,
     addListener: (event, fn) => { events[event] = fn; },
     claimNativeSync: async () => true,
     scheduleNativeSync: async () => {},
-    checkpointNativeSync: async () => assert.fail("unexpected checkpoint"),
-    readNativeSyncFiles: async () => assert.fail("unexpected folder read"),
-    writeNativeSyncFile: async () => assert.fail("unexpected folder write"),
+    computeNativeSyncCycle: () => { reading = true; return chain.promise; },
     runNativeSync: async () => {},
     acceptNativeSyncCycle: async () => true,
     finishNativeSyncCycle: async (_ticket, outcome) => { outcomes.push(outcome); },
@@ -35,7 +33,6 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
       paused = interrupt ? "quit" : "stop";
     },
     resumeNativeSync: async () => { paused = false; },
-    chainStatus: () => { reading = true; return chain.promise; },
   };
   const lifecycle = source.slice(source.indexOf("let nativeOwner:"), source.indexOf("function fencedAdapters("))
     + source.slice(source.indexOf("export async function stopSync("), source.indexOf("async function stopSyncInstallation("));
@@ -43,7 +40,8 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   const api = runInNewContext(transpileModule(code, { compilerOptions: { target: 9 } }).outputText, {
     __DEV__: true, SyncNative: native, doc, generation: 1, setTimeout, clearTimeout,
     timer: undefined, running: false, cycleFinished: undefined, finishCycle: undefined,
-    sealing: null, pairingWrites: undefined, nativeCheckpointFailed: false, newerFormat: false,
+    savingNativePreferences: false, syncRedesign: { on: false },
+    sealing: null, pairingWrites: undefined, newerFormat: false,
     loaded: true, locked: false, stopping: false, pairingRecovery: null, pairingCompleting: false,
     syncHeld: () => false, nativeOwnsWorkspace: () => true, nativeBusyWrites: () => 0,
     forceRequests: 0, forcePasswords: false, cycleForcesPasswords: false, extractedThisCycle: new Set(),

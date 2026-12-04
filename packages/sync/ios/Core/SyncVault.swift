@@ -32,11 +32,12 @@ public final class SyncVault {
     try write(scope: scope, payload: payload, requireChain: false)
   }
 
-  public func writeToExistingChain(scope: String, payload: Data) throws -> String {
-    try write(scope: scope, payload: payload, requireChain: true)
+  public func writeToExistingChain(scope: String, payload: Data, admitted: () -> Bool = { true }) throws -> String {
+    try write(scope: scope, payload: payload, requireChain: true, admitted: admitted)
   }
 
-  private func write(scope: String, payload: Data, requireChain: Bool) throws -> String {
+  private func write(scope: String, payload: Data, requireChain: Bool, admitted: () -> Bool = { true }) throws -> String {
+    guard admitted() else { throw CancellationError() }
     let id = SyncKeys.newFileId()
     let scopeTag = keys.scopeTag(scope)
     let sealed = try keys.seal(payload, scopeTag: scopeTag, fileId: id)
@@ -71,6 +72,7 @@ public final class SyncVault {
       try sealed.write(to: temporary)
     }
     try coordinate(writing: destination, options: .forReplacing) { url in
+      guard admitted() else { throw CancellationError() }
       try self.fileManager.moveItem(at: temporary, to: url)
       if requireChain {
         try self.syncDurably(url.deletingLastPathComponent(), flags: O_RDONLY | O_DIRECTORY)
@@ -119,6 +121,24 @@ public final class SyncVault {
       let url = directory.appendingPathComponent("\(id).\(Self.fileExtension)")
       try? coordinate(writing: url, options: .forDeleting) { url in try self.fileManager.removeItem(at: url) }
       try? fileManager.removeItem(at: directory.appendingPathComponent(".\(id).\(Self.fileExtension).icloud"))
+    }
+  }
+
+  public func removeFromExistingChain(scope: String, ids: [String], admitted: () -> Bool) throws {
+    let directory = scopeURL(scope)
+    for id in ids {
+      guard Base32.isTag(id), chainExists(), admitted() else { throw CocoaError(.fileWriteUnknown) }
+      for name in ["\(id).\(Self.fileExtension)", ".\(id).\(Self.fileExtension).icloud"] {
+        let item = directory.appendingPathComponent(name)
+        do {
+          try coordinate(writing: item, options: .forDeleting) { url in
+            guard admitted() else { throw CancellationError() }
+            try self.fileManager.removeItem(at: url)
+          }
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+          continue
+        }
+      }
     }
   }
 

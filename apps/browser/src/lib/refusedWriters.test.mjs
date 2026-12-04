@@ -186,7 +186,7 @@ for (const refused of [false, true]) test(`engine state seal pending with refusa
   const sealed = new Promise((resolve) => { finishSeal = resolve; });
   const engine = engineWriters(h, {
     metadataLoaded: true, pushBookmarkSyncLinks() {}, newerFormat: false, syncHeld: h.context.persistenceRefused,
-    saveNativeCheckpoint: () => false, nativeCheckpointFailed: false,
+    nativeReplicaSelected: () => false,
     doc: { v: 1, enabled: true, scopes: {}, deviceId: "device" }, savedJson: "{\"v\":1,\"enabled\":true,\"deviceId\":\"device\",\"seqs\":{}}",
     loaded: true, sealing: null, written: null, stateGeneration: null, highestGeneration: 0,
     deltaOf: () => ({ whole: false }), writtenOf: () => ({}), stateEra: 0, newEpoch: () => "epoch", STATE: "sync-state.nns",
@@ -217,29 +217,19 @@ test("the legacy fallback writes a delta against the committed native generation
   const h = await shell();
   const app = emptyScope();
   const doc = { v: 1, enabled: true, deviceId: "device", scopes: { app } };
-  const old = { device: doc.deviceId, n: 2, epoch: "a".repeat(32), g: 4 };
   const epoch = "b".repeat(32);
-  let rebuilding = false;
-  let checkpoint;
+  const committed = { device: doc.deviceId, n: 3, epoch, g: 0 };
+  const checkpoint = JSON.parse(JSON.stringify(doc.scopes));
   const engine = engineWriters(h, {
     DOC: "sync.json", STATE: "sync-state.nns", metadataLoaded: true, newerFormat: false, loaded: true,
-    recordsKnown: true, written: writtenOf(doc.scopes), doc, syncHeld: h.context.persistenceRefused,
-    nativeOwner: "native", journal: {}, journalRefused: false, revivalBatches: new Map(), pairingWrites: Promise.resolve(),
-    pairingPending: () => false, rebuildingAny: () => rebuilding, stopping: false,
-    compactNext: true, stateCleared: false, stateEra: 0, stateGeneration: old, highestGeneration: old.n,
-    deltasWritten: {}, compactedAt: 0, writesDeltas: () => true, COMPACT_FILES: 100, COMPACT_BYTES: 10000, COMPACT_MS: 60000,
+    written: writtenOf(doc.scopes), doc, syncHeld: h.context.persistenceRefused, nativeReplicaSelected: () => false,
+    compactNext: false, stateCleared: false, stateEra: 0, stateGeneration: committed, highestGeneration: committed.n,
+    deltasWritten: { files: 0, bytes: 0 }, compactedAt: Date.now(), writesDeltas: () => true,
+    COMPACT_FILES: 100, COMPACT_BYTES: 10000, COMPACT_MS: 60000,
     deltaName, deltaOf, deltaPart, writtenOf, writtenSeq: (state) => state.seq, pruneJournal() {},
-    pushBookmarkSyncLinks() {}, publishStalled: (error) => assert.fail(String(error)),
-    sealLocal: async (text) => text, readDocument: h.context.readDocument, savedJson: null,
-    SyncNative: { checkpointNativeSync: async (text) => {
-      checkpoint = JSON.parse(text).scopes;
-      return { n: 3, epoch };
-    } },
+    pushBookmarkSyncLinks() {}, sealLocal: async (text) => text, savedJson: null,
   }, engineSource.slice(engineSource.indexOf("let sealing:"), engineSource.indexOf("function publishUi(")) + "\nconst pendingSave = () => sealing;", "save,pendingSave");
 
-  engine.save();
-  await engine.pendingSave();
-  rebuilding = true;
   app.joined = true;
   engine.save();
   await engine.pendingSave();

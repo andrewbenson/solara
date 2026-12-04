@@ -1,4 +1,6 @@
 import AppKit
+import CryptoKit
+import os
 import SolaraCore
 import SolaraShell
 import ExpoModulesCore
@@ -6,6 +8,7 @@ import SolaraImportAdapter
 import SolaraModel
 import SolaraStore
 import SolaraSync
+import SolaraSyncCore
 
 public class SyncModule: Module {
   private let state = KeyState.shared
@@ -23,15 +26,15 @@ public class SyncModule: Module {
   @MainActor private static var syncStoreFence: () -> (@Sendable () -> Bool)? = { nil }
   @MainActor private static var nativeSyncStore: () -> Store? = { nil }
   @MainActor private static var nativeSyncServices: NativeSyncServices?
-  @MainActor private static var syncAnchorFence: () -> (@Sendable () -> Bool)? = { nil }
+  @MainActor private static var syncWorkspaceCheckpoint: () -> (@Sendable () -> Bool)? = { nil }
 
   @MainActor public static func bindSyncStore(
     available: @escaping () -> Bool, storeFence: @escaping () -> (@Sendable () -> Bool)?,
-    anchorFence: @escaping () -> (@Sendable () -> Bool)?
+    checkpoint: @escaping () -> (@Sendable () -> Bool)?
   ) {
     syncStoreAvailable = available
     syncStoreFence = storeFence
-    syncAnchorFence = anchorFence
+    syncWorkspaceCheckpoint = checkpoint
   }
 
   @MainActor public static func bindNativeSyncAdapters(
@@ -85,11 +88,19 @@ public class SyncModule: Module {
     }
 
     AsyncFunction("pauseNativeSync") { (interrupt: Bool) async in
-      await self.syncSession?.pause(interrupt: interrupt)
+      await self.pauseSyncSession(interrupt: interrupt)
     }
 
     AsyncFunction("resumeNativeSync") { () async in
       await self.syncSession?.resume()
+    }
+
+    AsyncFunction("computeNativeSyncCycle") { (ticket: String, forced: Bool, redesign: Bool) async -> String? in
+      await self.computeNativeSyncCycle(ticket: ticket, forced: forced, redesign: redesign)
+    }
+
+    AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
+      await self.retireNativeSync(redesign: redesign)
     }
 
     AsyncFunction("acceptNativeSyncCycle") { (ticket: String) async -> Bool in
@@ -114,45 +125,11 @@ public class SyncModule: Module {
       await self.recoverSyncCheckpoint()
     }
 
-    AsyncFunction("checkpointNativeSync") { (text: String, pruning: String) async -> [String: Any]? in
-      await self.checkpointSync(text, pruning: pruning)
-    }
-
-    AsyncFunction("writeNativeSyncFile") { (ticket: String, input: String) async throws -> String in
-      guard let entropy = self.state.entropy, let session = await self.syncSession, await session.allowsIO(ticket),
-        let args = try JSONValue.parseBookmark(input, strictSyntax: true).array, args.count == 3,
-        let folder = args[0].string.flatMap(NativeWireKeys.decode),
-        let scope = args[1].string.flatMap(NativeWireKeys.decode),
-        let payload = args[2].string.flatMap(NativeWireKeys.decode)
-      else { throw SyncSession.Failure.interrupted }
-      let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: folder, isDirectory: true), entropy: entropy, sealedPasswords: Self.sealed.latched)
-      return try await session.withOperation(ticket: ticket) {
-        try await transport.write(scope, payload)
-      }
-    }
-
-    AsyncFunction("readNativeSyncFiles") { (ticket: String, input: String) async throws -> [String: Any] in
-      guard let entropy = self.state.entropy, let session = await self.syncSession, await session.allowsIO(ticket),
-        let args = try JSONValue.parseBookmark(input, strictSyntax: true).array, args.count == 3,
-        let folder = args[0].string.flatMap(NativeWireKeys.decode),
-        let scope = args[1].string.flatMap(NativeWireKeys.decode),
-        let keys = args[2].array
-      else { throw SyncSession.Failure.interrupted }
-      let known = keys.compactMap { $0.string.flatMap(NativeWireKeys.decode) }
-      guard known.count == keys.count else { throw SyncSession.Failure.interrupted }
-      let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: folder, isDirectory: true), entropy: entropy, sealedPasswords: Self.sealed.latched)
-      let listing = try await session.withOperation(ticket: ticket) {
-        try await transport.read(scope, known)
-      }
-      return [
-        "files": listing.files.map { ["id": $0.id, "payload": $0.payload] },
-        "pending": listing.pending,
-        "damaged": listing.damaged.map { ["id": $0.id, "age": $0.age] },
-        "present": listing.present,
-      ]
-    }
-
     #if DEBUG
+    AsyncFunction("holdNativeSyncRetirement") { () async in
+      await self.holdNativeSyncRetirement()
+    }
+
     AsyncFunction("nativeSyncOwnership") { () async -> [String: Any] in
       await self.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
     }
@@ -677,6 +654,149 @@ public class SyncModule: Module {
     return host
   }
 
+  #if DEBUG
+  @MainActor private func holdNativeSyncRetirement() {
+    guard ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return }
+    syncSession?.holdRetirement = true
+  }
+  #endif
+
+  @MainActor private func retireNativeSync(redesign: Bool) async -> Bool {
+    guard let session = syncSession else { return false }
+    return await session.retire { permit in
+      await self.runNativeReplica(session: session, permit: permit, ticket: nil, forced: false, redesign: redesign, retiring: true) != nil
+    }
+  }
+
+  @MainActor private func computeNativeSyncCycle(ticket: String, forced: Bool, redesign: Bool) async -> String? {
+    guard let session = syncSession, let permit = session.beginReplica(ticket) else { return nil }
+    return await runNativeReplica(session: session, permit: permit, ticket: ticket, forced: forced, redesign: redesign, retiring: false)
+  }
+
+  @MainActor private func runNativeReplica(
+    session: SyncSession, permit: NativeSyncPermit, ticket: String?, forced: Bool, redesign: Bool, retiring: Bool
+  ) async -> String? {
+    guard permit.admitted,
+      let storeFence = Self.syncStoreFence(), let services = Self.nativeSyncServices,
+      DocumentStore.flush(),
+      let directory = try? DocumentStore.directoryURL(), let text = DocumentStore.readDurable("sync.json"),
+      case .admitted(let metadata) = LegacySyncMetadata(.contents(text)),
+      let device = metadata["deviceId"]?.string.flatMap(NativeWireKeys.decode),
+      let folder = metadata["folder"]?.string.flatMap(NativeWireKeys.decode),
+      let installation = state.admittedKey(for: device)
+    else { return nil }
+
+    let sealed = Self.sealed.latched
+    let admitted: @Sendable () -> Bool = {
+      permit.admitted && storeFence() && installation.admitted() && Self.sealed.latched == sealed
+    }
+    let keys = SolaraSyncCore.SyncKeys(entropy: installation.entropy)
+    let transport = NativeSyncFolderTransport(
+      folder: URL(fileURLWithPath: folder, isDirectory: true), keys: keys, sealedPasswords: sealed, admitted: admitted)
+    let anchor = OSAllocatedUnfairLock<(@Sendable () -> Bool)?>(initialState: nil)
+    let setupAt = metadata["setupAt"]?.number ?? 0
+    let prefix = "\(folder)\n\(device)@\(JSONValue.number(setupAt).text())\n"
+    let replica = session.replica
+    replica.bind(prefix)
+    let durable = NativeSyncApplyFence(admitted: admitted)
+    guard let host = makeNativeCycleHost(
+      device: device, ledgerPrefix: prefix, forced: forced, memory: replica.adapters, intents: replica.intents,
+      ownerAdmitted: admitted, durableApply: durable)
+    else { return nil }
+
+    var stage = "chain admission"
+    do {
+      return try await session.withOperation(ticket: ticket) {
+        #if DEBUG
+        if retiring && session.holdRetirement {
+          session.retirementHeld = true
+          defer { session.retirementHeld = false }
+          try await Task.sleep(for: .milliseconds(6500))
+        }
+        #endif
+        let status = try await transport.chainStatus()
+        try requireNativeSync(admitted)
+        guard status == "ok" else { return JSONValue.object(["status": .string(status)]).text() }
+        let storage = try NativeSyncCheckpointStorage(
+          directory: directory, keys: keys, admitted: admitted,
+          pruningIsAnchored: { anchor.withLock { $0?() == true } })
+        let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        stage = "local recovery"
+        let admission = try await storage.admitLive(sealedPasswords: sealed, now: now)
+        try requireNativeSync(admitted)
+        let recovery = admission.recovery
+        var document = recovery.document
+        guard document["deviceId"] == metadata["deviceId"], document["folder"] == metadata["folder"],
+          let wireLinks = document["profiles"]?.object, let scopes = document["scopes"]?.object
+        else { throw SyncSession.Failure.interrupted }
+        let links = try JSONObject(wireLinks.map { id, link in
+          guard let profile = NativeWireKeys.decode(id), let syncID = link["syncId"]?.string.flatMap(NativeWireKeys.decode), var fields = link.object
+          else { throw SyncSession.Failure.interrupted }
+          fields["syncId"] = .string(syncID)
+          return (profile, .object(fields))
+        })
+        let retired = try JSMap<Double>((document["retired"]?.object ?? [:]).map { scope, value in
+          guard let decoded = NativeWireKeys.decode(scope), let sequence = value.number else { throw SyncSession.Failure.interrupted }
+          return (decoded, sequence)
+        })
+        let removals = try (document["removing"]?.array ?? []).map(NativeSyncReplica.readRemoval)
+        let local = host.store.state
+        let profiles = local.profiles.values.filter { !Ids.isIncognitoProfile($0.id) }
+        let engines = Set(profiles.map { local.engineProfile($0.id) }.filter { services.engineLoaded($0) }.map(JSKey.init))
+        let newIDs = JSMap(profiles.map { profile in
+          let identity = JSONValue.array([.string(device), .string(profile.id), .number(profile.createdAt)]).text()
+          let id = SHA256.hash(data: Data(identity.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+          return (profile.id, id)
+        })
+        let snapshot = SyncCycleSnapshot(
+          device: device, deviceName: Host.current().localizedName ?? "This Mac", now: now,
+          clock: document["clock"]?.string, joining: document["joining"] == true, retiring: retiring, redesign: redesign, nativeWorkspace: true,
+          types: Set(SyncDataType.allCases.filter { document["types"]?[$0.rawValue]?.truthy == true }),
+          links: links, scopes: scopes, retired: retired, loadedEngines: engines, newProfileIDs: newIDs, listings: [:],
+          scopeRuntime: replica.scopeRuntime, tileFolders: replica.tileFolders, profileRemovals: removals,
+          bookmarkLinkPrefix: prefix, bookmarkLinkCheckpoint: replica.bookmarkLinks)
+        let memory = try replica.recovery ?? NativeSyncRecoveryMemory(recovery, now: now)
+        stage = "replica"
+        let result = try await host.run(snapshot, transport: transport, journal: admission.journal, recoveryMemory: memory)
+        try requireNativeSync(admitted)
+        document["clock"] = .string(result.clock)
+        document["joining"] = .bool(result.joining)
+        document["scopes"] = .object(result.scopes)
+        document["profiles"] = .object(JSONObject(result.links.map { id, link in
+          var fields = link.object ?? [:]
+          fields["syncId"] = link["syncId"]?.string.map { .string(BookmarkString.encode($0)) }
+          return (BookmarkString.encode(id), .object(fields))
+        }))
+        document["retired"] = .object(JSONObject(result.retired.map { (BookmarkString.encode($0.key), .number($0.value)) }))
+        document["removing"] = result.profileRemovals.isEmpty ? nil : .array(result.profileRemovals.map(NativeSyncReplica.writeRemoval))
+        document["lastSyncedAt"] = .number(now)
+
+        stage = "store anchor"
+        guard let fence = Self.syncWorkspaceCheckpoint() else { throw SyncSession.Failure.interrupted }
+        anchor.withLock { $0 = fence }
+        let pruning = recovery.journal.filter { scope, _ in result.recoveryMemory?.canPrune(scope: scope) == true }
+        stage = "checkpoint"
+        try await admission.checkpoint.save(document: document, pruning: pruning)
+        try requireNativeSync(admitted)
+        replica.update(result)
+        session.checkpointSaved()
+        let saved = try JSONValue.parseBookmark(DocumentStore.readDurable("sync.json") ?? "", strictSyntax: true)
+        return NativeSyncReplica.projection(saved: saved, result: result)
+      }
+    } catch {
+      #if DEBUG
+      Self.logReplicaFailure(error, stage: stage)
+      #endif
+      return nil
+    }
+  }
+
+  #if DEBUG
+  private static func logReplicaFailure(_ error: any Error, stage: String) {
+    NSLog("[sync] Swift cycle ended during %@ (%@)", stage, String(reflecting: type(of: error)))
+  }
+  #endif
+
   @MainActor private func recoverSyncCheckpoint() async -> Bool {
     guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, let storeFence = Self.syncStoreFence(),
       let metadata = DocumentStore.readDurable("sync.json"),
@@ -692,25 +812,12 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
-  @MainActor private func checkpointSync(_ text: String, pruning: String) async -> [String: Any]? {
-    guard Self.syncStoreAvailable(), !SolaraCoreHost.safeMode, SyncSession.enabled, let session = syncSession, session.ownsSync,
-      let storeFence = Self.syncStoreFence(), let directory = try? DocumentStore.directoryURL(),
-      let document = (try? JSONValue.parseBookmark(text, strictSyntax: true))?.object,
-      let device = document["deviceId"]?.string.flatMap(NativeWireKeys.decode),
-      let installation = state.admittedKey(for: device),
-      let pruning = (try? JSONValue.parseBookmark(pruning, strictSyntax: true))?.object,
-      DocumentStore.flush()
-    else { return nil }
-    let anchor = pruning.isEmpty ? nil : Self.syncAnchorFence()
-    do {
-      let receipt = try await session.withOperation {
-        try await NativeSyncCheckpointStorage.saveLiveCheckpoint(
-          directory: directory, entropy: installation.entropy, document: document, pruning: pruning,
-          admitted: { storeFence() && installation.admitted() }, pruningIsAnchored: anchor ?? { false }, sealedPasswords: Self.sealed.latched)
-      }
-      session.checkpointSaved()
-      return ["n": receipt.number, "epoch": receipt.epoch]
-    } catch { return nil }
+  @MainActor private func pauseSyncSession(interrupt: Bool) async {
+    if let session = syncSession {
+      await session.pause(interrupt: interrupt)
+    } else if interrupt {
+      await Self.activeSyncSession?.pause(interrupt: true)
+    }
   }
 
   @MainActor private func prepareSyncSession() async -> Bool {

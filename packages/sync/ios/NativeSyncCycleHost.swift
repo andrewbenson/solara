@@ -217,3 +217,90 @@ final class NativeSyncCycleHost: SyncCycleHost {
     }
   }
 }
+
+final class NativeSyncApplyFence: SyncDurableApply {
+  private let admitted: @Sendable () -> Bool
+
+  init(admitted: @escaping @Sendable () -> Bool) { self.admitted = admitted }
+
+  func applyDurably(_ intent: SyncApplyIntent, apply: () async throws -> ApplyOutcome) async throws -> ApplyOutcome {
+    try requireNativeSync(admitted)
+    let outcome = try await apply()
+    try requireNativeSync(admitted)
+    return outcome
+  }
+}
+
+final class NativeSyncReplica {
+  private var identity: String?
+  private(set) var adapters = NativeSyncAdapterMemory()
+  private(set) var intents = NativeExtensionIntents()
+  private(set) var recovery: NativeSyncRecoveryMemory?
+  private(set) var scopeRuntime = JSMap<SyncScopeRuntime>()
+  private(set) var tileFolders = JSMap<[String]>()
+  private(set) var bookmarkLinks: BookmarkLinkCheckpoint?
+
+  func bind(_ identity: String) {
+    guard self.identity?.jsEquals(identity) != true else { return }
+    self.identity = identity
+    adapters = NativeSyncAdapterMemory()
+    intents = NativeExtensionIntents()
+    recovery = nil
+    scopeRuntime = [:]
+    tileFolders = [:]
+    bookmarkLinks = nil
+  }
+
+  func update(_ result: SyncCycleReplay) {
+    recovery = result.recoveryMemory
+    scopeRuntime = result.scopeRuntime
+    tileFolders = result.tileFolders
+    bookmarkLinks = result.bookmarkLinkCheckpoint
+  }
+
+  static func readRemoval(_ value: JSONValue) throws -> SyncProfileRemoval {
+    guard let root = value["root"]?.string.flatMap(NativeWireKeys.decode), let ids = value["ids"]?.array, let stamps = value["h"]?.object
+    else { throw SyncSession.Failure.interrupted }
+    let admittedIDs = try ids.map { id in
+      guard let decoded = id.string.flatMap(NativeWireKeys.decode) else { throw SyncSession.Failure.interrupted }
+      return decoded
+    }
+    let admittedStamps = try JSMap<HLC>(stamps.map { id, stamp in
+      guard let decoded = NativeWireKeys.decode(id), let h = stamp.string else { throw SyncSession.Failure.interrupted }
+      return (decoded, h)
+    })
+    return SyncProfileRemoval(root: root, ids: admittedIDs, stamps: admittedStamps)
+  }
+
+  static func writeRemoval(_ removal: SyncProfileRemoval) -> JSONValue {
+    [
+      "root": .string(BookmarkString.encode(removal.root)),
+      "ids": .array(removal.ids.map { .string(BookmarkString.encode($0)) }),
+      "h": .object(JSONObject(removal.stamps.map { (BookmarkString.encode($0.key), .string($0.value)) })),
+    ]
+  }
+
+  static func projection(saved: JSONValue, result: SyncCycleReplay) -> String {
+    let scopes = JSONObject(result.scopes.map { name, scope in
+      var prefixes = name == "app" ? ["dev:", "prof:", "share:", "pth:"] : ["tabs:"]
+      #if DEBUG
+      prefixes.append("ext:")
+      #endif
+      let records = (scope["records"]?.object ?? [:]).filter { key, _ in prefixes.contains { key.jsStartsWith($0) } }
+      return (name, .object([
+        "seq": scope["seq"] ?? 0,
+        "records": .object(records),
+        "seen": scope["seen"] ?? [:],
+        "unapplied": [],
+      ]))
+    })
+    var document = saved.object ?? [:]
+    document["scopes"] = .object(scopes)
+    return JSONValue.object([
+      "status": "updated",
+      "document": .object(document),
+      "pending": .number(result.pending),
+      "waiting": .array(result.waitingForEngines.map { .string(BookmarkString.encode($0)) }),
+    ]).bookmarkText()
+  }
+}

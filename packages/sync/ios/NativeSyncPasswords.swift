@@ -1,6 +1,7 @@
 import Foundation
 import SolaraCore
 import SolaraModel
+import SolaraShell
 import SolaraStore
 import SolaraSync
 
@@ -119,15 +120,20 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     try await delete(engine, origin: origin, username: username)
   }
 
-  func saveSealed(_ engine: String, _ value: LedgerValue, _ replacing: Bool) async throws -> Bool {
+  func saveSealed(_ engine: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool {
     try check(engine)
     guard context.sealed, let fields = value.json.object, fields.count == 3, let origin = fields["o"]?.string,
       let username = fields["u"]?.string, let sealed = fields["s"]?.string,
       let password = try? context.keys.openPassword(sealed, origin: origin, username: username) else { return false }
-    if replacing {
-      guard try await delete(engine, origin: origin, username: username) else { return false }
-    }
-    return try await save(engine, origin: origin, username: username, password: password)
+    guard let previous else { return try await save(engine, origin: origin, username: username, password: password) }
+    guard previous.o.jsEquals(origin), previous.u.jsEquals(username),
+      let original = try? context.keys.openPassword(previous.s, origin: origin, username: username)
+    else { return false }
+    return try await replaceSealedLogin(
+      remove: { try await self.delete(engine, origin: origin, username: username) },
+      save: { try await self.save(engine, origin: origin, username: username, password: password) },
+      restore: { try await self.save(engine, origin: origin, username: username, password: original) })
+
   }
 
   func writeMark(_ engine: String, _ value: String) async throws {
@@ -151,12 +157,18 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     } catch { return .failure("Ledger read failed") }
   }
 
-  func writeLedgerDocument(_ contents: String) -> Bool {
-    guard active, !Task.isCancelled, case .doc = SolaraSync.readLedgerDocument(readLedgerDocument()) else { return false }
+  func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool {
+    guard active, !Task.isCancelled, case .doc = SolaraSync.readLedgerDocument(expected) else { return false }
+    let bytes: Data?
+    switch expected {
+    case .missing: bytes = nil
+    case .contents(let text): bytes = Data(text.utf8)
+    case .failure: return false
+    }
     do {
-      try requireNativeSync { self.active }
-      try PairingPOSIXDurableIO().replace(Data(contents.utf8), at: context.ledgerURL)
-      return active && !Task.isCancelled
+      return try DocumentStore.compareAndWrite(context.ledgerURL.lastPathComponent, expected: bytes, contents: contents) {
+        self.active && !Task.isCancelled
+      }
     } catch { return false }
   }
 

@@ -45,6 +45,9 @@ export function startDevHarness() {
   const ac = {
     store, actions, runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
     pageState: usePages,
+    get withLivePage(): typeof import("./livePage").withLivePage {
+      return require("./livePage").withLivePage;
+    },
     reload: () => setTimeout(() => require("react-native").DevSettings.reload(), 100),
     panelFrameMarks: () => require("./perfMarks").panelFrameMarks() as [string, number][],
     get bookmarks(): typeof import("./bookmarkWriter").bookmarkWriter {

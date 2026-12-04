@@ -1074,6 +1074,28 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
     }
   }
 
+  @Test func physicalTransferKeepsTheDocumentOnlyUntilTheNextCommit() throws {
+    let fixture = try IssuerFixture(host: .reactNative)
+    let physical = NSObject()
+    fixture.issuer.associateNativePage(fixture.binding, page: physical)
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onDocumentCommitted", payload: [:])
+    let source = try #require(fixture.issuer.transferReceipt(tabId: fixture.id))
+    let producer = IssuerProducer()
+    let moved = try #require(fixture.issuer.attach(tabId: fixture.id, engine: .chromium, host: .pooled, owner: producer,
+      context: fixture.binding.context, perform: producer.perform))
+    fixture.issuer.associateNativePage(moved, page: physical)
+    #expect(fixture.issuer.transferReceipt(tabId: fixture.id) == source)
+    let navigation = fixture.store.state.tabs[fixture.id]?.navigation
+    _ = fixture.issuer.reserveEvent(moved, name: "onDocumentCommitted", payload: [:])
+    #expect(fixture.store.state.tabs[fixture.id]?.navigation == navigation)
+    #expect(fixture.issuer.transferReceipt(tabId: fixture.id) != source)
+
+    let afterCommit = try #require(fixture.issuer.transferReceipt(tabId: fixture.id))
+    let replacement = NSObject()
+    fixture.issuer.associateNativePage(moved, page: replacement)
+    #expect(fixture.issuer.transferReceipt(tabId: fixture.id) != afterCommit)
+  }
+
   @Test func transferredWebKitNeverTreatsPendingBAsExecutedA() throws {
     for engine in [PageEngine.chromium, .webKit] {
       let fixture = try IssuerFixture(engine: engine, host: .reactNative)

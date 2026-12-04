@@ -3,7 +3,7 @@ import SolaraModel
 import SolaraStore
 
 public enum PinnedPageCommand {
-  public static let commands: Set<String> = ["reload", "forceReload", "returnToPinnedUrl", "handOffPin", "back", "forward"]
+  public static let commands: Set<String> = ["reload", "forceReload", "returnToPinnedUrl", "handOffPin", "back", "forward", "historyOffset"]
 
   public struct Plan: Equatable, Sendable {
     public let copy: Tab
@@ -70,16 +70,18 @@ public enum PinnedPageCommand {
     }
   }
 
-  public static func plan(_ command: String, tabId: String, state: BrowserState) -> Plan? {
+  public static func plan(_ command: String, tabId: String, state: BrowserState, offset: Int? = nil) -> Plan? {
     guard commands.contains(command), let copy = state.tabs[tabId] else { return nil }
     let holder = state.sharedPageHolder(tabId) ?? copy
     if copy.pageIn?.isEmpty == false, holder.id == copy.id { return nil }
     if command == "returnToPinnedUrl", copy.pinnedUrl?.isEmpty != false { return nil }
+    if command == "historyOffset", offset == nil { return nil }
     let page: PageCommand? = switch command {
     case "reload": .reload
     case "forceReload": .forceReload
     case "back": .goBack
     case "forward": .goForward
+    case "historyOffset": offset.map(PageCommand.goToOffset)
     default: nil
     }
     return Plan(copy: copy, holder: holder, page: page,

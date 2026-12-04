@@ -31,6 +31,7 @@ constexpr CFTimeInterval kLeaveScreenDelay = 0.1;
 constexpr CFTimeInterval kDrawnFallbackDelay = 6.0 / 60;
 constexpr CFTimeInterval kDrawnSettleDelay = 2.0 / 60;
 constexpr CFTimeInterval kRevealBackstopSeconds = 5;
+constexpr int64_t kInlineRevealBackstop = 250 * NSEC_PER_MSEC;
 constexpr CFTimeInterval kNeighbourPagesAwakeSeconds = 10;
 
 bool NeighbourPagesAlwaysLive() {
@@ -577,6 +578,64 @@ void AcceptDrops(NSView *root, BOOL accept) {
 - (void)whenFrameDrawn:(void (^)(BOOL drawn))completion;
 @end
 
+static char kRevealDocumentKey;
+static char kOfferedDocumentObserverKey;
+
+static id RevealDocument(SolaraCoreTab *tab) {
+  return objc_getAssociatedObject(tab, &kRevealDocumentKey);
+}
+
+static void AdvanceRevealDocument(SolaraCoreTab *tab) {
+  objc_setAssociatedObject(tab, &kRevealDocumentKey, [NSObject new], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+@interface ACOfferedDocumentObserver : NSObject <SolaraCoreTabDelegate>
+@property (weak, nonatomic) id<SolaraCoreTabDelegate> downstream;
+@end
+
+@implementation ACOfferedDocumentObserver
+
+- (BOOL)respondsToSelector:(SEL)selector {
+  return [super respondsToSelector:selector] || [self.downstream respondsToSelector:selector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector {
+  id downstream = self.downstream;
+  return [downstream respondsToSelector:selector] ? downstream : [super forwardingTargetForSelector:selector];
+}
+
+- (void)tabDidCommitDocument:(SolaraCoreTab *)tab {
+  AdvanceRevealDocument(tab);
+  id<SolaraCoreTabDelegate> downstream = self.downstream;
+  if ([downstream respondsToSelector:_cmd]) [downstream tabDidCommitDocument:tab];
+}
+
+@end
+
+static void WatchOfferedDocument(SolaraCoreTab *tab) {
+  if (objc_getAssociatedObject(tab, &kOfferedDocumentObserverKey)) return;
+  ACOfferedDocumentObserver *observer = [ACOfferedDocumentObserver new];
+  observer.downstream = tab.delegate;
+  objc_setAssociatedObject(tab, &kOfferedDocumentObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  tab.delegate = observer;
+}
+
+static void StopWatchingOfferedDocument(SolaraCoreTab *tab) {
+  ACOfferedDocumentObserver *observer = objc_getAssociatedObject(tab, &kOfferedDocumentObserverKey);
+  if (!observer) return;
+  if (tab.delegate == observer) tab.delegate = observer.downstream;
+  objc_setAssociatedObject(tab, &kOfferedDocumentObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+#if DEBUG
+static NSString *gDevRevealIncoming;
+static SolaraCoreTab *gDevRevealOffer;
+static NSString *gDevRevealOfferId;
+static BOOL gDevRevealAdopted;
+static NSDictionary *gDevRevealInput;
+static void (^gDevRevealReply)(void);
+#endif
+
 static NSDictionary *DisplayMediaAudioOffer(NSDictionary *message) {
   if (!Flag(message, @"audio")) return nil;
   NSDictionary *support = [SolaraCoreEngine respondsToSelector:@selector(desktopCaptureAudio)] ? SolaraCoreEngine.desktopCaptureAudio : @{};
@@ -881,10 +940,22 @@ static void (^gPageLoadHook)(NSDictionary<NSString *, id> *);
   float _littlePageOpacity;
   NSUInteger _littlePageGeneration;
   NSUInteger _revealGeneration;
+  __weak SolaraCoreWebView *_revealSource;
+  BOOL _revealPainted;
+  id _revealInputSuppression;
+  BOOL _coveringReveal;
+  NSString *_frontTarget;
+  BOOL (^_frontCurrent)(void);
+  __weak NSView *_frontSlot;
+  CGFloat _frontZ;
   __weak NSView *_loweredPane;
   CGFloat _loweredPaneZ;
   __weak NSView *_frontedPage;
   NSUInteger _frontGeneration;
+  id _frontInputSuppression;
+  __weak SolaraCoreWebView *_offerCover;
+  __weak SolaraCoreWebView *_offerArrival;
+  __weak NSView *_offerArrivalSlot;
   ACPageFocus _pageFocus;
   __weak NSView *_focusedDevTools;
   __weak NSView *_focusedElsewhere;
@@ -892,6 +963,7 @@ static void (^gPageLoadHook)(NSDictionary<NSString *, id> *);
   BOOL _focusRestoreScheduled;
   BOOL _keepsOutgoingFocus;
   CFTimeInterval _focusActivatedAt;
+  CFTimeInterval _focusRestorePausedAt;
   __weak NSWindow *_focusActivatedIn;
 }
 
@@ -1460,6 +1532,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   if (NSView *devtools = tab.devToolsView) [self devToolsChanged:devtools];
   [self layoutPage];
   [self applyPainting];
+  [self settleOfferedRevealFor:tab];
   if (!shownEarly && (_creatingURL.length || tab.loading)) [self holdLittlePage];
   if (_muted) tab.muted = YES;
   if (_pageBackgroundColor) tab.pageBackgroundColor = _pageBackgroundColor;
@@ -1510,9 +1583,10 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   [self dropDevTools];
   [self resetBlocked:NO];
   [self endReveal];
+  _focusOnActivate = NO;
+  [_offerCover dropFront];
   [self dropFront];
   _tab = nil;
-  _focusOnActivate = NO;
   _pageFocus = ACPageFocus::Unknown;
   _focusedDevTools = nil;
   _focusedElsewhere = nil;
@@ -1724,7 +1798,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 }
 
 - (BOOL)paints {
-  return _visible || (_warm && !self.neighbourPageAsleep) || _leaving || _revealed || _held;
+  return _visible || (_warm && !self.neighbourPageAsleep) || _leaving || _revealed || _held || _coveringReveal;
 }
 
 - (BOOL)neighbourPageAsleep {
@@ -1822,11 +1896,11 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 - (void)applyPainting {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.alphaValue = _visible || _revealed || _held || !(_warm || _leaving) ? 1 : 0;
+  self.alphaValue = _visible || _revealed || _held || _coveringReveal || !(_warm || _leaving) ? 1 : 0;
   const BOOL shown = self.paints;
   for (NSView *sub in self.subviews) {
     sub.hidden = !shown;
-    AcceptDrops(sub, _visible);
+    AcceptDrops(sub, _visible && ![self coveredForReveal] && !_coveringReveal);
   }
   [CATransaction commit];
   if (TraceVisibility())
@@ -1841,8 +1915,14 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   [self schedulePainting];
 }
 
+- (BOOL)coveredForReveal {
+  return (_revealed && !_revealPainted) || _offerCover != nil;
+}
+
 - (NSView *)hitTest:(NSPoint)point {
-  return _held && !_visible ? nil : [super hitTest:point];
+  if ([self coveredForReveal] || (_held && !_visible)) return nil;
+  NSView *hit = [super hitTest:point];
+  return hit && _coveringReveal ? self : hit;
 }
 
 - (void)whenDrawn:(void (^)(BOOL drawn))done {
@@ -1871,7 +1951,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 #if DEBUG
     report(@"fallback");
 #endif
-    done(YES);
+    done(NO);
   });
 }
 
@@ -1999,8 +2079,11 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   }
   for (SolaraCoreWebView *view in views)
     if (view->_visible) [view applyPainting];
-  for (SolaraCoreWebView *view in views)
-    if (view->_visible) [view restoreFocusIfDue];
+  for (SolaraCoreWebView *view in views) {
+    if (!view->_visible) continue;
+    [view watchAdoptedFrameOncePlaced];
+    [view restoreFocusIfDue];
+  }
 }
 
 static BOOL ShowsIn(NSView *view, NSWindow *window) {
@@ -2075,6 +2158,7 @@ static BOOL InTabPage(NSView *view) {
   if (_standalone || !_tab || !window) return;
   _focusOnActivate = YES;
   _focusActivatedAt = CACurrentMediaTime();
+  _focusRestorePausedAt = 0;
   _focusActivatedIn = window;
   [self restoreFocusIfDue];
   if (_focusOnActivate) {
@@ -2084,7 +2168,7 @@ static BOOL InTabPage(NSView *view) {
 }
 
 - (void)scheduleFocusRestore {
-  if (!_focusOnActivate || _focusRestoreScheduled) return;
+  if (!_focusOnActivate || _focusRestoreScheduled || _focusRestorePausedAt) return;
   _focusRestoreScheduled = YES;
   __weak SolaraCoreWebView *weakSelf = self;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -2100,14 +2184,25 @@ static BOOL InTabPage(NSView *view) {
   if (!_focusOnActivate) return;
   NSWindow *window = self.window;
   NSView *page = _tab.view;
-  if (!window || window != _focusActivatedIn || !page || _standalone || page.superview != self ||
-      CACurrentMediaTime() - _focusActivatedAt > kFocusRestoreWindow) {
+  if (!window || window != _focusActivatedIn || !page || _tab.closed || _standalone || page.superview != self) {
     _focusOnActivate = NO;
     return;
   }
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (_offerCover) {
+    if (!_focusRestorePausedAt && now - _focusActivatedAt <= kFocusRestoreWindow) {
+      _focusRestorePausedAt = now;
+    }
+    if (_focusRestorePausedAt) return;
+  }
+  if (now - _focusActivatedAt > kFocusRestoreWindow) {
+    _focusOnActivate = NO;
+    return;
+  }
+  if ([self coveredForReveal]) return;
   SolaraCoreWindowController *controller = self.controller;
   SolaraCoreProfile *profile = _tab.profile;
-  if (!controller || controller.coreWindow.activeProfile != profile ||
+  if (!controller || controller.coreWindow.closing || controller.coreWindow.activeProfile != profile ||
       [SolaraCoreTabStrip activeTabInWindow:controller profile:profile] != _tab) {
     _focusOnActivate = NO;
     return;
@@ -2144,8 +2239,7 @@ static SolaraCoreWebView *ViewForKey(NSString *key) {
   OnMain(^{
     SolaraCoreWebView *view = ViewForKey(key);
     if (!view.window) return;
-    [SolaraCoreWebView dropRevealsInWindow:view.window except:view];
-    [view revealAhead];
+    [view revealFrom:nil];
   });
 }
 
@@ -2154,14 +2248,33 @@ static SolaraCoreWebView *ViewForKey(NSString *key) {
   NSString *key = [transferKey copy];
   OnMain(^{
     SolaraCoreWebView *view = ViewForKey(key);
-    if (view.window) [SolaraCoreWebView dropRevealsInWindow:view.window except:nil];
+    [view dropWindowReveals];
   });
 }
 
+- (void)revealFrom:(SolaraCoreWebView *)source {
+  [self revealFrom:source whileCurrent:^BOOL { return YES; }];
+}
+
+- (void)revealFrom:(SolaraCoreWebView *)source whileCurrent:(BOOL (^)(void))current {
+  NSWindow *window = self.window;
+  if (!current() || !window || (source && (source.window != window || source->_tab.profile != _tab.profile))) return;
+  [SolaraCoreWebView dropRevealsInWindow:window except:self];
+  [self revealAheadFrom:source whileCurrent:current];
+}
+
+- (void)dropWindowReveals {
+  if (self.window) [SolaraCoreWebView dropRevealsInWindow:self.window except:nil];
+}
+
 + (void)dropRevealsInWindow:(NSWindow *)window except:(SolaraCoreWebView *)keep {
+  NSView *incoming = keep ? keep->_tab.view : nil;
+  if (!incoming && keep) incoming = [SolaraCoreTabs offeredTab:keep->_adoptId].view;
   for (SolaraCoreWebView *other in LiveViews().allObjects) {
     if (other.window != window) continue;
-    [other dropFront];
+    BOOL sameOffer = incoming ? other->_frontedPage == incoming :
+        keep.transferKey.length && [other->_frontTarget isEqualToString:keep.transferKey];
+    if (!sameOffer) [other dropFront];
     if (other != keep) [other dropReveal];
   }
 }
@@ -2183,18 +2296,23 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
 + (void)revealOffered:(NSString *)adoptId over:(NSString *)transferKey {
   if (!adoptId.length || !transferKey.length) return;
   NSString *offer = [adoptId copy], *key = [transferKey copy];
-  OnMain(^{
-    SolaraCoreWebView *view = ViewForKey(key);
-    if (!view.window) return;
-    [SolaraCoreWebView dropRevealsInWindow:view.window except:nil];
-    SolaraCoreTab *tab = [SolaraCoreTabs offeredTab:offer];
-    NSView *page = tab.view;
-    if (TraceVisibility())
-      NSLog(@"[solaracore-vis] %@ front %@ offered=%d closed=%d superview=%@ adopted=%d", key, offer, tab != nil, tab.closed,
-            page.superview.className, [SolaraCoreTabs viewForTab:tab] != nil);
-    if (!tab || tab.closed || !page || page.superview || [SolaraCoreTabs viewForTab:tab]) return;
-    [view frontPage:page profile:tab.profile];
-  });
+  OnMain(^{ [ViewForKey(key) revealOffer:offer]; });
+}
+
+- (void)revealOffer:(NSString *)offer {
+  [self revealOffer:offer target:nil whileCurrent:^BOOL { return YES; }];
+}
+
+- (void)revealOffer:(NSString *)offer target:(NSString *)target whileCurrent:(BOOL (^)(void))current {
+  if (!current() || !self.window || !offer.length) return;
+  [self dropWindowReveals];
+  SolaraCoreTab *tab = [SolaraCoreTabs offeredTab:offer];
+  NSView *page = tab.view;
+  if (TraceVisibility())
+    NSLog(@"[solaracore-vis] %@ front %@ offered=%d closed=%d superview=%@ adopted=%d", _transferKey, offer, tab != nil, tab.closed,
+          page.superview.className, [SolaraCoreTabs viewForTab:tab] != nil);
+  if (!tab || tab.closed || !page || page.superview || [SolaraCoreTabs viewForTab:tab]) return;
+  [self frontPage:page tab:tab target:target whileCurrent:current];
 }
 
 - (BOOL)onlyShownInWindow {
@@ -2205,42 +2323,151 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   return YES;
 }
 
-- (void)frontPage:(NSView *)page profile:(SolaraCoreProfile *)profile {
+- (void)frontPage:(NSView *)page tab:(SolaraCoreTab *)tab target:(NSString *)target whileCurrent:(BOOL (^)(void))current {
+  SolaraCoreProfile *profile = tab.profile;
   NSView *mine = _tab.view;
   if (_frontedPage || _devtoolsView || !mine || mine.superview != self || mine.hidden || _tab.profile != profile || ![self onlyShownInWindow]) return;
   page.frame = self.bounds;
   page.hidden = NO;
-  [self addSubview:page positioned:NSWindowAbove relativeTo:mine];
+  [self addSubview:page positioned:NSWindowBelow relativeTo:mine];
   _frontedPage = page;
-  if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ fronts a new tab's page", _transferKey);
+  _frontTarget = [target copy];
+  _frontCurrent = [current copy];
+  _frontSlot = self.superview;
+  _coveringReveal = YES;
+  if ([tab respondsToSelector:@selector(suppressInput)]) _frontInputSuppression = [tab suppressInput];
+  WatchOfferedDocument(tab);
+  _frontZ = self.layer.zPosition;
+  self.layer.zPosition = _frontZ + 1;
   const NSUInteger generation = ++_frontGeneration;
   __weak SolaraCoreWebView *weakSelf = self;
+  [self watchOfferedFrame:tab in:self];
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRevealBackstopSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     SolaraCoreWebView *view = weakSelf;
     if (view && view->_frontGeneration == generation) [view dropFront];
   });
 }
 
-- (void)dropFront {
-  NSView *fronted = _frontedPage;
-  _frontedPage = nil;
-  _frontGeneration++;
-  if (fronted.superview == self) [fronted removeFromSuperview];
+- (void)settleOfferedRevealFor:(SolaraCoreTab *)tab {
+  NSView *page = tab.view;
+  if (!self.window || page.superview != self) return;
+  for (SolaraCoreWebView *source in LiveViews().allObjects) {
+    if (source == self || source.window != self.window || source->_frontedPage != page) continue;
+    if (source->_frontTarget && ![source->_frontTarget isEqualToString:_transferKey]) continue;
+    source->_offerArrival = self;
+    _offerCover = source;
+    if (!source->_frontInputSuppression && [tab respondsToSelector:@selector(suppressInput)])
+      source->_frontInputSuppression = [tab suppressInput];
+    if (_visible && !_focusOnActivate) [self requestFocusRestore];
+    [self schedulePainting];
+  }
 }
 
-- (void)revealAhead {
+- (void)watchAdoptedFrameOncePlaced {
+  SolaraCoreWebView *source = _offerCover;
+  if (!source || source->_offerArrival != self || source->_offerArrivalSlot || !source->_frontCurrent ||
+      !source->_frontCurrent() || !self.window || source.window != self.window ||
+      !self.superview || !source.superview ||
+      source->_frontedPage != _tab.view || _tab.view.superview != self) return;
+  source->_frontSlot = source.superview;
+  source->_offerArrivalSlot = self.superview;
+  [source watchOfferedFrame:_tab in:self];
+}
+
+- (void)watchOfferedFrame:(SolaraCoreTab *)tab in:(SolaraCoreWebView *)host {
+  if (![tab respondsToSelector:@selector(whenFrameDrawn:)]) return;
+  NSView *page = tab.view;
+  id document = RevealDocument(tab);
+  const NSUInteger generation = _frontGeneration;
+  __weak SolaraCoreWebView *weakSelf = self;
+  __weak SolaraCoreWebView *weakHost = host;
+  __weak NSWindow *weakWindow = self.window;
+  __weak NSView *weakSourceSlot = _frontSlot;
+  __weak NSView *weakHostSlot = host.superview;
+#if DEBUG
+  const BOOL adopted = host != self;
+#endif
+  [(id<ACFrameDrawnTab>)tab whenFrameDrawn:^(BOOL drawn) {
+    if (!drawn) return;
+    void (^deliver)(void) = ^{
+      SolaraCoreWebView *view = weakSelf;
+      SolaraCoreWebView *placed = weakHost;
+      if (!view || !placed || view->_frontGeneration != generation || !view->_frontCurrent() ||
+          !weakWindow || view.window != weakWindow || placed.window != weakWindow ||
+          !weakSourceSlot || view.superview != weakSourceSlot || view->_frontSlot != weakSourceSlot ||
+          !weakHostSlot || placed.superview != weakHostSlot ||
+          view->_frontedPage != page || page.superview != placed || tab.closed || tab.view != page ||
+          RevealDocument(tab) != document) return;
+      if (placed == view) {
+        NSView *outgoing = view->_tab.view;
+        if (outgoing.superview == view) {
+          [view addSubview:page positioned:NSWindowAbove relativeTo:outgoing];
+        }
+      } else if (placed->_tab == tab) {
+        [view dropFront];
+      }
+    };
+#if DEBUG
+    if (gDevRevealOffer == tab && gDevRevealAdopted == adopted) {
+      if (!gDevRevealReply) gDevRevealReply = deliver;
+      return;
+    }
+#endif
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDrawnSettleDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), deliver);
+  }];
+}
+
+- (void)dropFront {
+  if (!_frontCurrent) return;
+  NSView *fronted = _frontedPage;
+  SolaraCoreWebView *arrival = _offerArrival;
+  NSWindow *window = self.window;
+  const BOOL resumesFocus = arrival && arrival->_focusOnActivate && arrival->_focusRestorePausedAt &&
+      window && arrival.window == window &&
+      _offerArrivalSlot && arrival.superview == _offerArrivalSlot && _frontSlot && self.superview == _frontSlot &&
+      fronted.superview == arrival && arrival->_tab.view == fronted && _frontCurrent();
+  _frontedPage = nil;
+  _frontTarget = nil;
+  _frontCurrent = nil;
+  _frontSlot = nil;
+  _frontGeneration++;
+  _frontInputSuppression = nil;
+  _offerArrival = nil;
+  _offerArrivalSlot = nil;
+  self.layer.zPosition = _frontZ;
+  _coveringReveal = NO;
+  [self schedulePainting];
+  if (fronted.superview == self) [fronted removeFromSuperview];
+  if (arrival && arrival->_offerCover == self) {
+    arrival->_offerCover = nil;
+    if (arrival->_focusRestorePausedAt) {
+      if (resumesFocus) arrival->_focusActivatedAt += CACurrentMediaTime() - arrival->_focusRestorePausedAt;
+      else arrival->_focusOnActivate = NO;
+      arrival->_focusRestorePausedAt = 0;
+    }
+    [arrival schedulePainting];
+    [arrival scheduleFocusRestore];
+  }
+}
+
+- (void)revealAheadFrom:(SolaraCoreWebView *)source whileCurrent:(BOOL (^)(void))current {
   NSWindow *window = self.window;
   NSView *page = _tab.view;
-  if (_visible || _revealed || _warm || _standalone || _closing || !window || !page || page.superview != self) return;
+  if (_visible || _revealed || _standalone || _closing || !window || !page || page.superview != self) return;
   SolaraCoreWebView *shown = nil;
   for (SolaraCoreWebView *other in LiveViews().allObjects) {
     if (other == self || other.window != window) continue;
-    if (other->_warm || other->_revealed) return;
+    if (other->_revealed) return;
     if (!other->_visible) continue;
     if (shown) return;
     shown = other;
   }
-  if (!shown || shown.alphaValue < 1 || shown->_frontedPage) return;
+  if (!shown || (source && shown != source) || shown->_tab.profile != _tab.profile ||
+      shown.alphaValue < 1 || shown->_frontedPage) return;
+  SolaraCoreTab *tab = _tab;
+  SolaraCoreTab *outgoing = shown->_tab;
+  id incomingDocument = RevealDocument(tab);
+  id outgoingDocument = RevealDocument(outgoing);
   const NSRect mine = [self convertRect:self.bounds toView:nil];
   if (NSIsEmptyRect(mine) || !NSEqualRects(mine, [shown convertRect:shown.bounds toView:nil])) return;
   NSView *shared = SharedAncestor(self, shown);
@@ -2249,13 +2476,61 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   if (!shared || !pane || !shownPane || !shownPane.layer || pane == shownPane || pane.isHiddenOrHasHiddenAncestor || pane.alphaValue < 1) return;
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ revealed over %@", _transferKey, shown->_transferKey);
   _revealed = YES;
+  _revealPainted = NO;
+  if ([_tab respondsToSelector:@selector(suppressInput)]) _revealInputSuppression = [_tab suppressInput];
+  NSView *responder = [window.firstResponder isKindOfClass:NSView.class] ? (NSView *)window.firstResponder : nil;
+  if ([responder isDescendantOf:self]) [window makeFirstResponder:nil];
+  _revealSource = shown;
+  shown->_coveringReveal = YES;
   _loweredPane = shownPane;
   _loweredPaneZ = shownPane.layer.zPosition;
-  shownPane.layer.zPosition = _loweredPaneZ - 1;
+  shownPane.layer.zPosition = MAX(_loweredPaneZ, pane.layer.zPosition) + 1;
   [self applyPainting];
   const NSUInteger generation = ++_revealGeneration;
   __weak SolaraCoreWebView *weakSelf = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRevealBackstopSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  __weak NSWindow *weakWindow = window;
+  __weak NSView *weakPane = pane;
+  __weak NSView *weakShared = shared;
+  void (^deliver)(BOOL) = ^(BOOL drawn) {
+    SolaraCoreWebView *view = weakSelf;
+    if (!view || !drawn || view->_revealGeneration != generation || !current() ||
+        !weakWindow || view.window != weakWindow || view->_revealSource.window != weakWindow ||
+        !weakShared || !weakPane || PaneUnder(view, weakShared) != weakPane ||
+        PaneUnder(view->_revealSource, weakShared) != view->_loweredPane ||
+        view->_tab != tab || view->_revealSource->_tab != outgoing ||
+        RevealDocument(tab) != incomingDocument || RevealDocument(outgoing) != outgoingDocument ||
+        tab.view != page || page.superview != view) return;
+    view->_revealPainted = YES;
+    view->_revealInputSuppression = nil;
+    if (view->_visible) {
+      [view dropReveal];
+    } else {
+      view->_loweredPane.layer.zPosition = MIN(view->_loweredPaneZ, weakPane.layer.zPosition) - 1;
+    }
+  };
+  [self whenDrawn:^(BOOL drawn) {
+#if DEBUG
+    SolaraCoreWebView *view = weakSelf;
+    if (view && [view.transferKey isEqualToString:gDevRevealIncoming]) {
+      if (drawn) gDevRevealReply = ^{ deliver(YES); };
+      return;
+    }
+#endif
+    deliver(drawn);
+  }];
+#if DEBUG
+  if ([_transferKey isEqualToString:gDevRevealIncoming]) {
+    NSPoint center = [self convertPoint:NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds)) toView:self.superview];
+    NSView *hit = [self hitTest:center];
+    NSResponder *previous = window.firstResponder;
+    [window makeFirstResponder:nil];
+    [self focusPage];
+    NSView *focused = [window.firstResponder isKindOfClass:NSView.class] ? (NSView *)window.firstResponder : nil;
+    gDevRevealInput = @{@"hitIncoming" : @(hit != nil), @"focusedIncoming" : @([focused isDescendantOf:self])};
+    [window makeFirstResponder:previous];
+  }
+#endif
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kInlineRevealBackstop), dispatch_get_main_queue(), ^{
     SolaraCoreWebView *view = weakSelf;
     if (view && view->_revealGeneration == generation && view->_revealed) [view dropReveal];
   });
@@ -2264,6 +2539,13 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
 - (void)endReveal {
   if (!_revealed) return;
   _revealed = NO;
+  _revealPainted = NO;
+  _revealInputSuppression = nil;
+  if (SolaraCoreWebView *source = _revealSource) {
+    source->_coveringReveal = NO;
+    [source schedulePainting];
+  }
+  _revealSource = nil;
   _revealGeneration++;
   if (NSView *pane = _loweredPane) pane.layer.zPosition = _loweredPaneZ;
   _loweredPane = nil;
@@ -2276,9 +2558,58 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
 }
 
 - (void)settleRevealsInWindow {
-  [self endReveal];
+  if (_revealPainted) [self endReveal];
   NSWindow *window = self.window;
   if (window) [SolaraCoreWebView dropRevealsInWindow:window except:self];
+}
+
++ (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value {
+#if DEBUG
+  if (!solaracore_host::TestHooksAllowed()) return @{};
+  SolaraCoreWebView *view = ViewForKey(tabId);
+  if ([action isEqualToString:@"armInline"]) {
+    gDevRevealIncoming = [tabId copy];
+    gDevRevealInput = nil;
+    gDevRevealReply = nil;
+  } else if ([action isEqualToString:@"prepareOffer"] || [action isEqualToString:@"prepareAdoptedOffer"]) {
+    SolaraCoreWindowController *controller = view.controller;
+    if (!view || !controller.coreWindow || !view->_tab.profile || gDevRevealOffer) return @{};
+    controller.hostChanges++;
+    gDevRevealOffer = [controller.coreWindow openTab:value profile:view->_tab.profile foreground:NO];
+    controller.hostChanges--;
+    if (!gDevRevealOffer) return @{};
+    gDevRevealOfferId = [SolaraCoreTabs offerTab:gDevRevealOffer];
+    gDevRevealAdopted = [action isEqualToString:@"prepareAdoptedOffer"];
+    gDevRevealReply = nil;
+  } else if ([action isEqualToString:@"startOffer"]) {
+    [view revealOffer:gDevRevealOfferId];
+  } else if ([action isEqualToString:@"release"]) {
+    void (^deliver)(void) = gDevRevealReply;
+    gDevRevealReply = nil;
+    if (deliver) deliver();
+  } else if ([action isEqualToString:@"clear"]) {
+    gDevRevealIncoming = nil;
+    gDevRevealInput = nil;
+    gDevRevealReply = nil;
+    if (gDevRevealOffer) {
+      [view dropFront];
+      [[SolaraCoreTabs takeOffered:gDevRevealOfferId] closeNow];
+      gDevRevealOffer = nil;
+      gDevRevealOfferId = nil;
+    }
+  }
+  BOOL covering = view && (view->_revealed || view->_coveringReveal);
+  NSView *offered = gDevRevealOffer.view;
+  NSArray<NSView *> *views = view.subviews;
+  NSView *outgoing = view ? view->_tab.view : nil;
+  BOOL promoted = outgoing && offered && offered.superview == view &&
+    [views indexOfObject:offered] > [views indexOfObject:outgoing];
+  return @{@"reply" : @(gDevRevealReply != nil), @"covering" : @(covering),
+    @"input" : gDevRevealInput ?: NSNull.null, @"offer" : gDevRevealOfferId ?: NSNull.null,
+    @"loading" : @(gDevRevealOffer.loading), @"promoted" : @(promoted)};
+#else
+  return @{};
+#endif
 }
 
 - (void)leaveScreen {
@@ -2757,6 +3088,10 @@ static BOOL PinnedLinkGestureBypassed() {
 }
 
 - (void)tabDidCommitDocument:(SolaraCoreTab *)tab {
+  AdvanceRevealDocument(tab);
+  if (SolaraCoreWebView *source = _offerCover; source && _tab == tab &&
+      source->_offerArrivalSlot && self.superview == source->_offerArrivalSlot &&
+      source.superview == source->_frontSlot) [source watchOfferedFrame:tab in:self];
   [self emit:@"documentCommitted" payload:@{}];
   [SolaraCoreHost extensionInstallRequesterInvalidated:solaracore_host::BrowserId(tab)];
   [self resetUnreadSignals];
@@ -3250,6 +3585,7 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)focusPage {
+  if ([self coveredForReveal]) return;
   if ([SolaraCoreEarlyWindow veils:_tab]) return [SolaraCoreEarlyWindow requestFocus:_tab];
   if (_visible && _tab.view.superview == self && [PendingPainting() containsObject:self]) [self applyPainting];
   [_tab focus];
@@ -3799,6 +4135,7 @@ constexpr int64_t kOfferSeconds = 30;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kOfferSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     if (Offered()[adoptId] != tab) return;
     [Offered() removeObjectForKey:adoptId];
+    StopWatchingOfferedDocument(tab);
     if (![SolaraCoreTabs viewForTab:tab]) [tab close];
   });
   return adoptId;
@@ -3810,11 +4147,15 @@ constexpr int64_t kOfferSeconds = 30;
 
 + (SolaraCoreTab *)takeOffered:(NSString *)adoptId {
   SolaraCoreTab *tab = Offered()[adoptId];
-  if (tab) [Offered() removeObjectForKey:adoptId];
+  if (tab) {
+    [Offered() removeObjectForKey:adoptId];
+    StopWatchingOfferedDocument(tab);
+  }
   return tab;
 }
 
 + (void)forget:(SolaraCoreTab *)tab {
+  StopWatchingOfferedDocument(tab);
   [Views() removeObjectForKey:tab];
   for (NSString *key in [Offered() allKeysForObject:tab]) [Offered() removeObjectForKey:key];
 }

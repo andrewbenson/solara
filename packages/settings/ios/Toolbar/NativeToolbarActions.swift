@@ -23,7 +23,8 @@ enum NativeToolbarActions {
     guard NativeStoreHandle.ownsWorkspace, click.id != "urlEdit" || click.kind != .blur else { return false }
     guard let source, !source.isHiddenOrHasHiddenAncestor, let window = source.window,
       let windowId = ShellDrag.windowId(of: window), expectedWindowId == nil || expectedWindowId == windowId,
-      let target, let store = NativeStoreHandle.store, !NativeStoreHandle.frozen else { return true }
+      let target, let store = NativeStoreHandle.store, !NativeStoreHandle.frozen,
+      let workspaceEpoch = WindowHost.workspaceActivationEpoch else { return true }
     if click.id == "sidebar" {
       if let commands = ToolbarSidebarCommand.commands(click: click, windowId: windowId, target: target,
         state: store.state, closing: store.memory.closingWindows) {
@@ -53,7 +54,7 @@ enum NativeToolbarActions {
     }
     func current() -> Bool {
       NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store
-        && NativeStoreHandle.ownershipGeneration == generation && sourceCurrent()
+        && NativeStoreHandle.ownershipGeneration == generation && WindowHost.workspaceActivationEpoch == workspaceEpoch && sourceCurrent()
         && action.isCurrent(in: store.state, closing: store.memory.closingWindows)
     }
     switch click.id {
@@ -137,10 +138,7 @@ enum NativeToolbarActions {
       let developer = (source as? ToolbarView)?.state?.url?.developer ?? (source as? SidebarAddressBarView)?.state?.url?.developer
       guard click.kind == .press, let developer else { return false }
       if !developer.editing {
-        Task { @MainActor in
-          guard current() else { return }
-          _ = await SettingsAdapters.js("toolbar.startEdit", tabId)
-        }
+        return NativeCommandBarFocus.perform(windowId: windowId, developerTabId: tabId, developerSource: source)
       }
     case "translate":
       guard current() else { return true }

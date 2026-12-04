@@ -26,6 +26,25 @@ import Testing
       runtime: { $0 == target ? covered : nil }, scrolledDown: { _ in false }) == .drop(source))
   }
 
+  @Test func offeredPlacementSurvivesItsFirstEngineReportOnly() throws {
+    let (store, window, _, _) = try fixture()
+    let target = try #require(try store.dispatch(Command("newTab", [
+      .string(window), ["url": "https://offer.test/", "adoptId": "solaracore:offer"]
+    ])).result?.string)
+    let before = store.pagePlacementRevision(target)
+    #expect(store.matchesOfferedPagePlacement(target, revision: before))
+    try store.dispatch(Command("pageReport", [.string(target), [
+      "type": "created", "generation": "offered", "engine": "chromium",
+      "navigationSeq": .null, "contextRevision": 0, "wasNewTab": false, "newTabShownUrl": .null
+    ]]), origin: .engine)
+    let established = store.pagePlacementRevision(target)
+    #expect(established != before)
+    #expect(store.matchesOfferedPagePlacement(target, revision: before))
+    try store.dispatch(Command("navigate", [.string(target), "https://offer.test/"]))
+    #expect(!store.matchesOfferedPagePlacement(target, revision: before))
+    #expect(!store.matchesOfferedPagePlacement(target, revision: established))
+  }
+
   @Test func dismissingPeekLeavesSourceSelectedAndDoesNotRevealAnotherPage() throws {
     let (store, window, source, _) = try fixture()
     try store.dispatch(Command("openPeek", [.string(source), "https://peek.test/"]))

@@ -1,3 +1,4 @@
+import { nativeWorkspaceCommand } from "@solara/settings";
 import { showMenu } from "@solara/shell";
 import { withLivePage } from "../../lib/livePage";
 import { webviews } from "../../lib/webviews";
@@ -16,6 +17,7 @@ function reloadTarget(tabId: string) {
 
 export function developerReload(tabId: string) {
   const force = developerReloadFor(tabId) === "forceReload";
+  if (nativeWorkspaceCommand(force ? "forceReload" : "reload", JSON.stringify({ tabId }), null)) return;
   void withLivePage(tabId, (page) => (force ? page.forceReload() : page.reload()));
 }
 

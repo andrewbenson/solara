@@ -714,7 +714,13 @@ final class PoolPage: TabPoolPage {
     page.flushPainting()
   }
 
-  func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) { page.whenDrawn(done) }
+  func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) {
+    guard let issuer = PageIssuer.shared, let document = issuer.documentStamp(tabId: tabId) else { done(false); return }
+    let tabId = tabId
+    page.whenDrawn { drawn in
+      done(drawn && !NativeStoreHandle.frozen && PageIssuer.shared === issuer && issuer.documentStamp(tabId: tabId) == document)
+    }
+  }
 
   private func apply() {
     guard let issuer = PageIssuer.shared, let binding = token.binding else { return }

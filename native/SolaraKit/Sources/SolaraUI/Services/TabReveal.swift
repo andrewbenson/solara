@@ -19,12 +19,13 @@ public enum TabReveal: Equatable, Sendable {
       before.peeks[windowId] == nil, after.peeks[windowId] == nil,
       Splits.splitOf(before, source) == nil, Splits.splitOf(after, next) == nil,
       plain(runtime(source)), plain(runtime(next)),
-      let tab = after.tabs[next], tab.windowId == windowId, webPage(tab) else { return drop }
+      let oldSource = before.tabs[source], oldSource.windowId == windowId, oldSource.profileId == window.profileId,
+      let tab = after.tabs[next], tab.windowId == windowId, tab.profileId == window.profileId, webPage(tab) else { return drop }
     if let old = before.tabs[next] {
-      return old.windowId == windowId && previous.tabIds.contains(next) && webPage(old) ? .tab(next) : drop
+      return old.windowId == windowId && old.profileId == window.profileId && previous.tabIds.contains(next) && webPage(old) ? .tab(next) : drop
     }
     if let offer = tab.adoptId, offer.hasPrefix("tab:") || offer.hasPrefix("solaracore:"),
-      let old = before.tabs[source], webPage(old), !scrolledDown(source) {
+      webPage(oldSource), !scrolledDown(source) {
       return .offered(offer, over: source)
     }
     return drop

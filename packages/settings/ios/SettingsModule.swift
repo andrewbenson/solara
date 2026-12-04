@@ -1,5 +1,7 @@
+import AppKit
 import ExpoModulesCore
 import Foundation
+import React
 import SolaraCore
 import SolaraEngine
 import SolaraModel
@@ -106,6 +108,41 @@ public class SettingsModule: Module {
       guard NativeEngineCommands.mayHaveBack(tabId) else { return false }
       if Thread.isMainThread { return MainActor.assumeIsolated { NativeEngineCommands.hasBack(tabId) } }
       return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeEngineCommands.hasBack(tabId) } }
+    }
+
+    Function("pageCommandReceipt") { (tabId: String) -> String? in
+      onPageCommandMain {
+        guard !NativeStoreHandle.frozen, let issuer = PageIssuer.shared,
+          issuer.store === NativeStoreHandle.store else { return nil }
+        return issuer.commandReceipt(tabId: tabId).map { "\(NativeStoreHandle.ownershipGeneration):\($0)" }
+      }
+    }
+
+    Function("pageTransferReceipt") { (tabId: String) -> String? in
+      onPageCommandMain { () -> String? in
+        guard !NativeStoreHandle.frozen, let issuer = PageIssuer.shared,
+          issuer.store === NativeStoreHandle.store else { return nil }
+        return issuer.transferReceipt(tabId: tabId).map { "\(NativeStoreHandle.ownershipGeneration):\($0)" }
+      }
+    }
+
+    Function("pageMountReady") { (tabId: String, windowId: String, tag: Int?, transfer: String) -> Bool in
+      onPageCommandMain {
+        guard !NativeStoreHandle.frozen, let issuer = PageIssuer.shared, issuer.store === NativeStoreHandle.store,
+          let window = WindowHost.contentView(windowId)?.window else { return false }
+        return issuer.store.sequenceIfNeeded {
+          guard issuer.store.state.tabs[tabId]?.windowId == windowId,
+            issuer.store.state.activeTabId(windowId) == tabId,
+            let binding = issuer.binding(tabId: tabId), issuer.isCurrent(binding),
+            let receipt = issuer.transferReceipt(tabId: tabId), "\(NativeStoreHandle.ownershipGeneration):\(receipt)" == transfer,
+            issuer.store.pageFacts(tabId)?.ready != nil,
+            let physical = issuer.nativePage(binding) as? NSView, physical.window === window else { return false }
+          if binding.host == .reactNative {
+            guard let tag, (binding.owner as? NSView)?.reactTag?.intValue == tag else { return false }
+          } else if tag != binding.nativeTag { return false }
+          return issuer.isPlaced(binding, in: windowId, pooledWindow: TabPoolHost.shared.placedWindow(for: binding))
+        }
+      }
     }
 
     Function("workspaceCommand") { (command: String, arg: String?, windowId: String?) -> Bool in
@@ -317,6 +354,22 @@ public class SettingsModule: Module {
     #endif
 
     #if DEBUG
+    AsyncFunction("devPausePinnedPageArrival") { (tabId: String, paused: Bool) -> Bool in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed() else { return false }
+        NativePinnedPageCommands.pauseArrival(tabId, paused: paused)
+        return true
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devDelayPinnedPagePaint") { (windowId: String, milliseconds: Double) -> Bool in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), milliseconds.isFinite, (0...1_000).contains(milliseconds) else { return false }
+        NativePinnedPageCommands.paintDelays[windowId] = milliseconds / 1_000
+        return true
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("devEngineCommands") { (choice: String) -> Int in
       MainActor.assumeIsolated {
         NativeEngineCommands.consent = choice == "cancel" ? false : choice == "confirm" ? true : nil
@@ -564,4 +617,9 @@ final class SettingsEventSink: @unchecked Sendable {
   init(module: SettingsModule) {
     self.module = module
   }
+}
+
+private func onPageCommandMain<T: Sendable>(_ work: @MainActor () -> T) -> T {
+  if Thread.isMainThread { return MainActor.assumeIsolated { work() } }
+  return DispatchQueue.main.sync { MainActor.assumeIsolated { work() } }
 }

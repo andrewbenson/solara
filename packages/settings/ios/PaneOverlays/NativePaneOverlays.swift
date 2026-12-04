@@ -372,6 +372,7 @@ final class PaneOverlayHost {
   private var sadTabs: [String: SadTabView] = [:]
   private var zooms: [String: PanePopover<ZoomPanelView>] = [:]
   private var histories: [String: PanePopover<HistoryPanelView>] = [:]
+  private var historyInstances: [String: Int] = [:]
   private var selections: [String: SelectionBarView] = [:]
   private var cliPills: [String: CliControlPillView] = [:]
   private var swipes: [String: (wrap: PanePopoverWrap, capsule: SwipeCapsuleView)] = [:]
@@ -436,8 +437,16 @@ final class PaneOverlayHost {
       }
       if let data = entry(value, kind: "history", tabId: tabId), let state = try? JSONDecoder().decode(HistoryPanelState.self, from: data), let placement = PanelPopover.placement(data) {
         listed.insert(tabId)
-        let history = histories[tabId] ?? makeHistory(tabId)
-        if let mark = ((value as? [String: Any])?["history"] as? [String: Any])?["newTabMark"] as? String, mark != history.mark {
+        let panel = (value as? [String: Any])?["history"] as? [String: Any]
+        guard let instance = panel?["instance"] as? Int else { continue }
+        if historyInstances[tabId] != instance {
+          histories[tabId]?.wrap.removeFromSuperview()
+          let history = makeHistory(tabId)
+          historyInstances[tabId] = instance
+          wireHistory(history, tabId: tabId, instance: instance, document: panel?["document"] as? String)
+        }
+        guard let history = histories[tabId] else { continue }
+        if let mark = panel?["newTabMark"] as? String, mark != history.mark {
           history.mark = mark
           HistoryPanelMark.load(mark, into: history.body)
         }
@@ -514,6 +523,7 @@ final class PaneOverlayHost {
     for (tabId, history) in histories where !listed.contains(tabId) {
       history.wrap.removeFromSuperview()
       histories[tabId] = nil
+      historyInstances[tabId] = nil
     }
     for (tabId, pill) in cliPills where !piloted.contains(tabId) {
       pill.removeFromSuperview()
@@ -588,21 +598,26 @@ final class PaneOverlayHost {
 
   private func makeHistory(_ tabId: String) -> PanePopover<HistoryPanelView> {
     let history = PanePopover(HistoryPanelView(frame: .zero))
-    let windowId = windowId
     history.body.favicons.loader = { request in try await NativeSidebar.favicon(request) }
     history.body.onHeight = { [weak history] h in history?.setHeight(h) }
-    history.popover.onDismiss = { Task { @MainActor in _ = await SettingsAdapters.js("pane.history", windowId, tabId, ["kind": "dismiss"]) } }
-    history.body.onEvent = { event in
-      let payload: [String: Any]
-      switch event {
-      case .open(let index, let click): payload = ["kind": "open", "index": index, "metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt, "middle": click.middle]
-      case .fullHistory: payload = ["kind": "fullHistory"]
-      }
-      Task { @MainActor in _ = await SettingsAdapters.js("pane.history", windowId, tabId, payload) }
-    }
     history.wrap.autoresizingMask = [.width, .height]
     histories[tabId] = history
     return history
+  }
+
+  private func wireHistory(_ history: PanePopover<HistoryPanelView>, tabId: String, instance: Int, document: String?) {
+    let windowId = windowId
+    func send(_ event: [String: Any]) {
+      let payload = event.merging(["instance": instance, "document": document as Any? ?? NSNull()]) { value, _ in value }
+      Task { @MainActor in _ = await SettingsAdapters.js("pane.history", windowId, tabId, payload) }
+    }
+    history.popover.onDismiss = { send(["kind": "dismiss"]) }
+    history.body.onEvent = { event in
+      switch event {
+      case .open(let index, let click): send(["kind": "open", "index": index, "metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt, "middle": click.middle])
+      case .fullHistory: send(["kind": "fullHistory"])
+      }
+    }
   }
 
   private func makeCliPill(_ tabId: String) -> CliControlPillView {
@@ -681,6 +696,7 @@ final class PaneOverlayHost {
     sadTabs = [:]
     zooms = [:]
     histories = [:]
+    historyInstances = [:]
     selections = [:]
     cliPills = [:]
     swipes = [:]
@@ -986,10 +1002,23 @@ private final class NativeNavigationSwipe {
     guard current, let store = NativeStoreHandle.store,
       let target = ToolbarActionCommand.resolve(windowId: windowId, tabId: registration.tabID, state: store.state,
         closing: store.memory.closingWindows) else { return }
+    let windowID = windowId
+    guard let window = WindowHost.contentView(windowID)?.window,
+      let workspaceEpoch = WindowHost.workspaceActivationEpoch else { return }
     let owner = NativeStoreHandle.ownershipGeneration
+    let focus = WindowHost.commandFocusEpoch(window)
+    let selection = store.workspaceActivationStamp(windowID)
+    let pageID = pageID(in: store.state)
+    let scope = NativeEngineCommands.pageScope(pageID)
+    let peek = store.state.peeks[windowID]
     func targetCurrent() -> Bool {
-      NativeStoreHandle.ownsWorkspace && NativeStoreHandle.store === store && NativeStoreHandle.ownershipGeneration == owner
-        && target.isCurrent(in: store.state, closing: store.memory.closingWindows)
+      let current = NativeEngineCommands.pageScope(pageID)
+      return NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen &&
+        NativeStoreHandle.store === store && NativeStoreHandle.ownershipGeneration == owner &&
+        WindowHost.workspaceActivationEpoch == workspaceEpoch && WindowHost.contentView(windowID)?.window === window &&
+        WindowHost.commandFocusEpoch(window) == focus && store.workspaceActivationStamp(windowID) == selection &&
+        store.state.peeks[windowID] == peek && target.isCurrent(in: store.state, closing: store.memory.closingWindows) &&
+        current?.identity == scope?.identity && current?.documentRevision == scope?.documentRevision
     }
     controller.stop()
     menuSequence += 1
@@ -1061,15 +1090,20 @@ private final class NativeNavigationSwipe {
     switch action {
     case .step(let direction):
       if registration.registrationGeneration == 0 || shown || (direction == .back && live?.canGoBack != true) { compatibility = ["kind": direction.rawValue] }
+      else if pageID != registration.tabID { NativePinnedPageCommands.request(direction == .back ? "back" : "forward", tabId: registration.tabID) }
       else { registry.call(registration, command: direction == .back ? .goBack : .goForward) { _ in } }
     case .item(let item):
       if shown || item.newTab { compatibility = ["kind": "item", "title": item.title, "url": item.url, "offset": item.newTab ? "newTab" : item.offset] }
+      else if pageID != registration.tabID { NativePinnedPageCommands.request("historyOffset", tabId: registration.tabID, offset: item.offset) }
       else { registry.call(registration, command: .goToOffset(item.offset)) { _ in } }
     }
-    if let compatibility {
+    if let compatibility, let issuer = PageIssuer.shared, let document = issuer.commandReceipt(tabId: pageID) {
+      let ownership = NativeStoreHandle.ownershipGeneration
       Task { @MainActor [weak self] in
-        guard let self, self.current else { return }
-        _ = await SettingsAdapters.js("pane.navigationCompatibility", self.windowId, self.registration.tabID, Double(self.generation), Double(self.registration.registrationGeneration), self.compatibilityURL, compatibility)
+        guard let self, self.current, PageIssuer.shared === issuer,
+          NativeStoreHandle.ownershipGeneration == ownership, self.pageID(in: issuer.store.state) == pageID,
+          issuer.commandReceipt(tabId: pageID) == document else { return }
+        _ = await SettingsAdapters.js("pane.navigationCompatibility", self.windowId, self.registration.tabID, Double(self.generation), Double(self.registration.registrationGeneration), self.compatibilityURL, compatibility, "\(ownership):\(document)")
       }
     }
   }

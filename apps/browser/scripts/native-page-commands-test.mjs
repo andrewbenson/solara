@@ -9,6 +9,11 @@ import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-page-commands-test.mjs <Debug app> <fresh output directory>");
 const baseline = process.argv.includes("--baseline");
+const slice10Only = process.argv.includes("--slice10-only");
+const historyPresentationOnly = process.argv.includes("--history-presentation-only");
+const revealMode = process.argv.find(arg => arg.startsWith("--reveal="))?.split("=")[1];
+const offeredFocus = revealMode === "offered-focus";
+const closeWarningOnly = process.argv.includes("--close-warning-only");
 const appPath = resolve(appArg);
 const output = resolve(outputArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
@@ -26,11 +31,14 @@ const server = createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  res.end(`<!doctype html><title>Page ${path}</title><link rel="icon" href="data:,"><body>${path}</body>`);
+  const keys = path.startsWith("/offered-focus-")
+    ? '<script>window.slice10Keys = ""; addEventListener("keydown", event => { window.slice10Keys += event.key });</script>'
+    : "";
+  res.end(`<!doctype html><title>Page ${path}</title><link rel="icon" href="data:,">${keys}<body>${path}</body>`);
 });
 let app;
 let handlerBaseline;
-const run = (body) => app.eval(body, { timeout: 2000 });
+const run = (body) => app.eval(body, { timeout: 20000 });
 const nativeState = async () => (await run(`
   const module = expo.modules.SolaraStoreAdapter;
   const status = module.status();
@@ -114,16 +122,351 @@ async function reloads(label, path, trigger) {
   pass(label, { requests: loads(path) - before });
 }
 
-try {
+function mountedIn(tabId, windowId) {
+  return run(`
+    const settings = expo.modules.SolaraSettings;
+    const page = ac.webviews.get(${jsLiteral(tabId)});
+    const transfer = settings.pageTransferReceipt(${jsLiteral(tabId)});
+    return !!page && !!transfer && settings.pageMountReady(${jsLiteral(tabId)}, ${jsLiteral(windowId)}, page.nativeTag(), transfer);
+  `);
+}
+
+async function sharedPinCommands(base) {
+  await run('ac.store.getState().pinTabs(["a"], true); return true;');
+  const pinWindow = await run('return ac.store.getState().createWindow({url:"about:blank"});');
+  let shared;
+  await until("native shared copy", state => {
+    shared = Object.values(state.tabs).find(t => t.windowId === pinWindow && t.pinned && (t.pinKey ?? t.id) === (state.tabs.a.pinKey ?? "a") && !t.navigation && !t.adoptId)?.id;
+    return !!shared;
+  });
+  await run(`ac.store.getState().activate(${jsLiteral(shared)}); return true;`);
+  await until("pin moves with the physical page", async state =>
+    state.tabs.a.windowId === pinWindow && await mountedIn("a", pinWindow), 30000);
+  await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-history`)}); return true;`);
+  await until("shared holder has back history", state => state.tabs.a.url === `${base}/pin-history` && state.live?.a?.canGoBack === true);
+  await step("Back on a frozen copy moves then navigates", () => menu("w1", "back"), (_, state) =>
+    state.tabs.a.windowId === "w1" && state.tabs.a.url === `${base}/a` && state.live?.a?.canGoForward === true);
+  await step("Forward on a frozen copy moves then navigates", () => menu(pinWindow, "forward"), (_, state) =>
+    state.tabs.a.windowId === pinWindow && state.tabs.a.url === `${base}/pin-history`);
+  const historyCopy = (await nativeState()).tabs.a.pageIn ?? Object.values((await nativeState()).tabs)
+    .find(t => t.windowId === "w1" && t.pageIn === "a")?.id;
+  assert.ok(historyCopy, "a frozen shared copy is selected for history navigation");
+  await step("history entry on a frozen copy moves its page in place", () =>
+    menu("w1", "historyOffset", JSON.stringify({ tabId: historyCopy, offset: -1 })), (_, state) =>
+    state.tabs.a.windowId === "w1" && state.tabs.a.url === `${base}/a`);
+  await run('ac.store.getState().updateSettings({ tabLayout: "sidebar", addressBar: "sidebar" }); return true;');
+  await run('return expo.modules.SolaraOmniboxBar.devDelayCommandFocus("w1", 125);');
+  await press("l", 37, ["command"]);
+  await press("l", 37, ["command"]);
+  await step("sidebar URL editor submits through the newer native focus claim", () =>
+    run(`return ac.shell.devTypeKeys("w1", ${jsLiteral(`${base}/sidebar-edited\r`)}, 20);`), (_, state) =>
+    state.tabs.a.windowId === "w1" && state.tabs.a.url === `${base}/sidebar-edited`);
+  const trace = () => run('return expo.modules.SolaraApp.devFocusHandoffTrace();');
+  const traceStart = (await trace()).filter(line => line.includes("source paint delayed")).length;
+  assert.equal(await run('return expo.modules.SolaraSettings.devDelayPinnedPagePaint("w1", 700);'), true);
+  await menu(pinWindow, "back");
+  await until("source cover enters its delayed paint completion", async () =>
+    (await trace()).filter(line => line.includes("source paint delayed")).length > traceStart);
+  await press("l", 37, ["command"]);
+  await sleep(750);
+  assert.equal((await nativeState()).tabs.a.windowId, "w1", "late paint must leave the newer sidebar editor's page in place");
+  await step("sidebar editor still owns input after the delayed paint", () =>
+    run(`return ac.shell.devTypeKeys("w1", ${jsLiteral(`${base}/sidebar-after-paint\r`)}, 20);`), (_, state) =>
+    state.tabs.a.windowId === "w1" && state.tabs.a.url === `${base}/sidebar-after-paint`);
+  const arrivalPaused = (paused) => run(`return expo.modules.SolaraSettings.devPausePinnedPageArrival("a", ${paused});`);
+  assert.equal(await arrivalPaused(true), true);
+  try {
+    await menu(pinWindow, "back");
+    await until("pin model move commits before history delivery", state => state.tabs.a.windowId === pinWindow);
+    const url = `${base}/sidebar-after-paint`;
+    const page = await app.page(t => t.url === url);
+    const document = () => run('return expo.modules.SolaraSettings.pageCommandReceipt("a");');
+    await page.eval("window.slice10Document = true; true");
+    const beforeReload = await document();
+    await page.eval("setTimeout(() => location.reload(), 0); true");
+    await until("same URL commits a different document while history is waiting", async state => {
+      return state.tabs.a.url === url && state.live.a?.isLoading === false && (await document()) !== beforeReload
+        && (await page.eval("window.slice10Document === undefined")) === true;
+    }, 2900);
+    await arrivalPaused(false);
+    await sleep(250);
+    assert.equal((await nativeState()).tabs.a.url, url);
+    await handledNatively("history waits for the captured document");
+    pass("history waits for the captured document");
+  } finally {
+    await arrivalPaused(false);
+  }
+  await run('ac.store.getState().updateSettings({ tabLayout: "top" }); return true;');
+  const requestsBeforePinRestore = loads("/a");
+  await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
+  await until("pin history fixture restored", state =>
+    loads("/a") > requestsBeforePinRestore && state.tabs.a.url === `${base}/a` && state.live?.a?.isLoading === false);
+  await reloads("shared pin reload is native", "/a", () => menu("w1", "reload"));
+  await until("pin reload arrives back in the invoking window", state => state.tabs.a.windowId === "w1");
+  await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-away`)}); return true;`);
+  await until("pin navigated away", state => state.tabs.a.url === `${base}/pin-away`);
+  await menu("w1", "returnToPinnedUrl");
+  await until("native pin home", state => state.tabs.a.url === `${base}/a`);
+  await handledNatively("shared pin home");
+  await run('ac.store.getState().pinTabs(["a"], false); return true;');
+}
+
+async function sharedPinNewTabPresentation(base) {
+  const blank = await run('return ac.store.getState().newTab("w1");');
+  await until("visible first New Tab", async () =>
+    await run(`return ac.pageState.getState().pages[${jsLiteral(blank)}]?.wasNewTab === true;`));
+  const url = `${base}/first-in-new-tab`;
+  await run(`ac.store.getState().navigate(${jsLiteral(blank)}, ${jsLiteral(url)}); return true;`);
+  await until("first page has New Tab behind it", async state =>
+    state.tabs[blank].url === url && state.live[blank]?.isLoading === false &&
+    await run(`return ac.pageState.getState().pages[${jsLiteral(blank)}]?.backToNewTab === true;`));
+  await run(`ac.store.getState().pinTabs([${jsLiteral(blank)}], true); return true;`);
+  const target = await run('return ac.store.getState().createWindow({url:"about:blank"});');
+  let copy;
+  await until("shared New Tab holder copy", state => {
+    copy = Object.values(state.tabs).find(t => t.windowId === target && t.pinned &&
+      (t.pinKey ?? t.id) === (state.tabs[blank].pinKey ?? blank) && !t.navigation && !t.adoptId)?.id;
+    return !!copy;
+  });
+  await run(`ac.store.getState().activate(${jsLiteral(copy)}); return true;`);
+  await until("shared New Tab holder in the other window", async state =>
+    state.tabs[blank].windowId === target && (baseline || await mountedIn(blank, target)), 30000);
+  await step("Back-to-New-Tab presents on the shared holder", () => menu("w1", "back"), (_, state) =>
+    state.tabs[blank].windowId === target && state.tabs[blank].url === "");
+  await step("Forward clears the New Tab presentation on the same holder", () => menu("w1", "forward"), (_, state) =>
+    state.tabs[blank].windowId === target && state.tabs[blank].url === url);
+  if (!baseline) {
+    const frozen = Object.values((await nativeState()).tabs).find(t => t.windowId === "w1" && t.pageIn === blank)?.id;
+    assert.ok(frozen);
+    await step("compatibility command waits for the physically moved page", () => run(`
+      void ac.withLivePage(${jsLiteral(frozen)}, page => {
+        void page.evaluate("post('result', JSON.stringify(location.pathname))").then(value => { globalThis.slice10CompatibilityResult = value; });
+      });
+      return true;
+    `), async (_, state) => state.tabs[blank].windowId === "w1" && state.tabs[blank].url === url &&
+      (await run("return globalThis.slice10CompatibilityResult;")) === "/first-in-new-tab");
+  }
+  await run(`ac.store.getState().pinTabs([${jsLiteral(blank)}], false); return true;`);
+}
+
+async function closeWarningKeepsItsDocument(base) {
+  const url = `${base}/close-warning-child`;
+  const window = await run(`return ac.store.getState().createWindow({incognito:true,url:${jsLiteral(`${base}/close-warning-opener`)}});`);
+  const opener = (await nativeState()).windows[window].tabIds.at(-1);
+  const child = await run(`return ac.store.getState().newTab(${jsLiteral(window)}, {url:${jsLiteral(url)}, openerId:${jsLiteral(opener)}});`);
+  await until("linked tab has an opener and no back entry", state =>
+    state.tabs[child]?.openerId === opener && state.live[child]?.isLoading === false &&
+    state.live[child]?.canGoBack === false && loads("/close-warning-child") > 0);
+  await run(`ac.store.getState().updateTab(${jsLiteral(opener)}, {unloaded:true});
+    ac.store.getState().updateSettings({warnBeforeClosingWindow:true,warnBeforeClosingLastTab:true}); return true;`);
+  const warning = (action) => run(`return expo.modules.SolaraSettings.devCloseWarning(${jsLiteral(window)}, ${jsLiteral(action)});`);
+  await warning("hold");
+  try {
+    await menu(window, "back");
+    await until("Back opens the child close warning", async () => typeof await warning("read") === "string");
+    const page = await app.page(t => t.url === url);
+    const document = () => run(`return expo.modules.SolaraSettings.pageCommandReceipt(${jsLiteral(child)});`);
+    const before = await document();
+    await page.eval("setTimeout(() => location.reload(), 0); true");
+    await until("linked tab commits a different document under the warning", async state =>
+      state.tabs[child]?.url === url && state.live[child]?.isLoading === false && (await document()) !== before);
+    assert.equal(typeof await warning("confirm"), "string");
+    await sleep(350);
+    assert.equal((await nativeState()).tabs[child]?.url, url);
+    await handledNatively("close warning refuses a replaced document");
+    pass("close warning refuses a replaced document");
+    await warning("hold");
+    await menu(window, "back");
+    await until("Back opens a new warning for the current document", async () => typeof await warning("read") === "string");
+    const currentDocument = await document();
+    await page.eval('history.pushState({slice10: true}, "", location.href); true', { userGesture: true });
+    await until("current child acquires same-document Back history", state =>
+      state.tabs[child]?.url === url && state.live[child]?.canGoBack === true);
+    assert.equal(await document(), currentDocument);
+    assert.equal(typeof await warning("confirm"), "string");
+    await until("confirmation goes Back instead of closing the child", state =>
+      state.tabs[child]?.url === url && state.live[child]?.canGoBack === false && state.live[child]?.canGoForward === true);
+    await handledNatively("close warning rechecks the child's Back history");
+    pass("close warning rechecks the child's Back history");
+    await warning("hold");
+    await menu(window, "back");
+    await until("Back opens a warning after same-document Back", async () => typeof await warning("read") === "string");
+    assert.equal(typeof await warning("confirm"), "string");
+    await until("confirmed current child closes", state => !state.tabs[child]);
+    await handledNatively("close warning accepts the current document");
+    pass("close warning accepts the current document");
+  } finally {
+    await warning("clear");
+  }
+}
+
+async function adoptedPageFocus(base, delivery) {
+  const path = `/offered-focus-${delivery}`;
+  const url = base + path;
+  const probe = (action, value = "") =>
+    run(`return expo.modules.SolaraCEF.devRevealProbe(${jsLiteral(action)}, "a", ${jsLiteral(value)});`);
+  const source = await app.page(t => t.url === `${base}/a`);
+  const window = await run(`
+    const core = expo.modules.SolaraCEF;
+    const browser = Number(Object.entries(ac.pageState.getState().browsers).find(([, tab]) => tab === "a")?.[0] ?? 0);
+    return core.devWindowNumber(browser);
+  `);
+  assert.ok(window > 0);
+  const act = action => run(`return expo.modules.SolaraCEF.devWindow(${window}, ${jsLiteral(action)});`);
+  const renderer = /RenderWidgetHostViewCocoa/;
+  const holdFrame = delivery === "frame" || delivery === "backstop";
+  const prepare = holdFrame ? "prepareAdoptedOffer" : "prepareOffer";
+  const offer = delivery === "normal" ? null : (await probe(prepare, url)).offer;
+  if (delivery !== "normal") {
+    assert.ok(offer);
+    await until("offered renderer loads before adoption", async () => loads(path) > 0 && !(await probe("status")).loading);
+  }
+  await run(`
+    void ac.shell.devKeyEquivalent("w1", {
+      key: ${jsLiteral("\u0000")}, keyCode: 0, modifiers: [], focus: "page", asKey: true, dry: true, wait: 10000
+    });
+    return true;
+  `);
+  try {
+    assert.match(await act("responder"), renderer);
+    await run(`
+      globalThis.slice10UncoveredAt = null;
+      const expires = Date.now() + 9000;
+      const core = expo.modules.SolaraCEF;
+      async function sample() {
+        try {
+          const data = ac.store.getState();
+          const w = data.windows.w1;
+          const tab = w.activeTabIds[w.profileId];
+          const browser = Number(Object.entries(ac.pageState.getState().browsers).find(([, id]) => id === tab)?.[0] ?? 0);
+          if (tab !== "a" && browser && await core.devWindowNumber(browser) === ${window}
+            && /RenderWidgetHostViewCocoa/.test(await core.devWindow(${window}, "hit:550,400"))) {
+            globalThis.slice10UncoveredAt = Date.now();
+            return;
+          }
+          if (Date.now() < expires) setTimeout(sample, 25);
+        } catch {}
+      }
+      void sample();
+      return true;
+    `);
+    const started = Date.now();
+    if (offer) {
+      await run(`ac.store.getState().newTab("w1", { url: ${jsLiteral(url)}, adoptId: ${jsLiteral(offer)} }); return true;`);
+    } else {
+      await source.eval(`!!window.open(${jsLiteral(url)}, "_blank")`, { userGesture: true });
+    }
+    await until("offered page is selected", state => {
+      const selected = state.windows.w1.activeTabIds[state.windows.w1.profileId];
+      return state.tabs[selected]?.url === url && !!state.tabs[selected].adoptId;
+    }, 5500);
+    const incoming = await app.page(t => t.url === url, { timeout: 5000 });
+    if (holdFrame) {
+      await until("adopted frame is withheld with cover present", async () => {
+        const state = await probe("status");
+        return state.covering && state.reply;
+      }, 4800);
+      assert.doesNotMatch(await act("hit:550,400"), renderer);
+      if (delivery === "frame") {
+        await sleep(Math.max(0, started + 1250 - Date.now()));
+        const result = await probe("release");
+        assert.equal(result.covering, false, "the current adopted frame must clear the cover");
+      }
+    }
+    const deadline = started + 7600;
+    let uncoveredMs;
+    let focusedMs;
+    while (Date.now() < deadline) {
+      const at = await run("return globalThis.slice10UncoveredAt;");
+      if (at) uncoveredMs = at - started;
+      if (uncoveredMs !== undefined && renderer.test(await act("responder"))) {
+        await act("type:x");
+        if (await incoming.eval('window.slice10Keys.includes("x")')) {
+          focusedMs = Date.now() - started;
+          break;
+        }
+      }
+      await sleep(35);
+    }
+    const timing = { delivery, uncoveredMs: uncoveredMs ?? null, focusedMs: focusedMs ?? null };
+    console.log(JSON.stringify(timing));
+    assert.ok(uncoveredMs !== undefined, "the adopted page must uncover");
+    if (delivery === "backstop") assert.ok(uncoveredMs >= 4500, "withheld frame keeps the cover until the backstop");
+    else if (!baseline) assert.ok(uncoveredMs < 2000, "normal adopted frame must release the cover promptly");
+    if (!baseline) assert.ok(focusedMs !== undefined, "the selected adopted page must receive a key after uncovering");
+    pass(baseline ? "main adopted page timing" : "adopted page restores focus after " + delivery, timing);
+  } finally {
+    if (offer) await probe("clear");
+  }
+}
+
+async function revealPaintBoundaries(base, mode) {
+  const probe = (action, id = "a", value = "") =>
+    run(`return expo.modules.SolaraCEF.devRevealProbe(${jsLiteral(action)}, ${jsLiteral(id)}, ${jsLiteral(value)});`);
+  if (mode === "inline") {
+    await run('ac.store.getState().activate("b"); return true;');
+    await until("incoming inline page is ready", state => state.live.b?.isLoading === false && loads("/b") > 0);
+    await run('ac.store.getState().activate("a"); return true;');
+    await sleep(500);
+    await probe("armInline", "b");
+    try {
+      await run('ac.store.getState().activate("b"); return true;');
+      await until("inline reveal reaches AppKit hit testing and page focus", async () => (await probe("status", "b")).input);
+      assert.deepEqual((await probe("status", "b")).input, { hitIncoming: false, focusedIncoming: false });
+      await until("inline cover ends even with its frame reply withheld", async () => !(await probe("status", "b")).covering, 2000);
+      pass("inline cover blocks AppKit page hit testing and focus until its backstop");
+    } finally {
+      await probe("clear", "b");
+    }
+    return;
+  }
+
+  for (const adopted of [false, true]) {
+    const label = adopted ? "adopted" : "unadopted";
+    const url = `${base}/offered-paint-${label}`;
+    await run('ac.store.getState().activate("a"); return true;');
+    await sleep(400);
+    const { offer } = await probe(adopted ? "prepareAdoptedOffer" : "prepareOffer", "a", url);
+    assert.ok(offer, "Chrome supplied an offered renderer");
+    try {
+      await until(`${label} offer loads`, async () => loads(`/offered-paint-${label}`) > 0 && !(await probe("status")).loading);
+      const page = await app.page(t => t.url === url);
+      if (adopted) {
+        await run(`ac.store.getState().newTab("w1", { url: ${jsLiteral(url)}, adoptId: ${jsLiteral(offer)} }); return true;`);
+      } else {
+        assert.equal((await probe("startOffer")).covering, true);
+      }
+      await until(`${label} offer returns a positive frame`, async () => (await probe("status")).reply);
+      await page.eval("window.slice10FrameDocument = true; true");
+      await page.eval("setTimeout(() => location.reload(), 0); true");
+      await until(`${label} offer commits a different document on the same renderer`, async () =>
+        loads(`/offered-paint-${label}`) > 1 && (await page.eval("window.slice10FrameDocument === undefined")) === true, 3500);
+      const result = await probe("release");
+      assert.equal(result.covering, true, `${label} old document cannot dismiss the outgoing cover`);
+      assert.equal(result.promoted, false, `${label} old document cannot promote its page`);
+      pass(`offered frame receipt rejects a delayed positive reply for an older ${label} document`);
+    } finally {
+      await probe("clear");
+    }
+  }
+}
+
+driver: try {
   await new Promise((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const other = `http://localhost:${server.address().port}`;
   app = await launch(appPath, {
     data: join(output, "data"), fresh: true, onboarded: true, probe: true, keepData: true,
-    env: { SOLARA_NATIVE_WINDOW_LAYOUT: process.env.SOLARA_NATIVE_WINDOW_LAYOUT ?? "1" },
+    env: {
+      SOLARA_NATIVE_WINDOW_LAYOUT: process.env.SOLARA_NATIVE_WINDOW_LAYOUT ?? "1",
+      SOLARA_TRACE_VISIBILITY: process.env.SOLARA_TRACE_VISIBILITY,
+    },
     session: session({
       windows: [{ id: "w1", frame: [80, 80, 1100, 800], activeTabIds: { default: "a" } }],
-      tabs: [{ id: "a", url: `${base}/a`, title: "A" }, { id: "b", url: `${other}/b`, title: "B" }],
+      tabs: [
+        { id: "a", url: `${base}/a`, title: "A" },
+        ...((revealMode === "offered" || offeredFocus) ? [] : [{ id: "b", url: `${other}/b`, title: "B" }]),
+      ],
       settings: { tabLayout: "top", sleepInactiveTabs: false, warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false },
     }),
     ready: "return !!ac.commandHandlers && !!ac.runCommand && !!ac.shell.devKeyEquivalent && !!globalThis.acPerf && !!expo.modules.SolaraApp.devWorkspaceMenuCommand && !!ac.store.getState().windows.w1;",
@@ -139,6 +482,32 @@ try {
   handlerBaseline = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${jsLiteral(baseline)}); return stats;`);
 
   pass("native layout capability", { layout: await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");') });
+  if (revealMode) {
+    if (offeredFocus) {
+      await adoptedPageFocus(base, process.argv.find(arg => arg.startsWith("--delivery="))?.split("=")[1] ?? "normal");
+    } else {
+      await revealPaintBoundaries(base, revealMode);
+    }
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
+  if (closeWarningOnly) {
+    await closeWarningKeepsItsDocument(base);
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
+  if (historyPresentationOnly) {
+    await sharedPinNewTabPresentation(base);
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
+  if (slice10Only) {
+    await sharedPinCommands(base);
+    await sharedPinNewTabPresentation(base);
+    await closeWarningKeepsItsDocument(base);
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
   if (!baseline) {
     await run('return expo.modules.SolaraToolbar.devBlockToolbarFallbacks(["reload", "back", "forward", "splitMenu"]);');
     await until("toolbar fixture selected", s => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a" && !s.live?.a?.isLoading);
@@ -234,41 +603,7 @@ try {
   await openBookmarkIn("w1", "a");
   await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
   await until("bookmark leaves page ready for existing checks", (s) => s.tabs.a.url === `${base}/a`);
-  if (!baseline) {
-    await run('ac.store.getState().pinTabs(["a"], true); return true;');
-    const pinWindow = await run('return ac.store.getState().createWindow({url:"about:blank"});');
-    let shared;
-    await until("native shared copy", state => {
-      shared = Object.values(state.tabs).find(t => t.windowId === pinWindow && t.pinned && (t.pinKey ?? t.id) === (state.tabs.a.pinKey ?? "a") && !t.navigation && !t.adoptId)?.id;
-      return !!shared;
-    });
-    await run(`ac.store.getState().activate(${jsLiteral(shared)}); return true;`);
-    await until("pin moves with the physical page", state => state.tabs.a.windowId === pinWindow);
-    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-history`)}); return true;`);
-    await until("shared holder has back history", state => state.tabs.a.url === `${base}/pin-history` && state.live?.a?.canGoBack === true);
-    await run("ac.commandHandlers.setEnabled(true); return true;");
-    try {
-      await menu("w1", "back");
-      await until("Back on a frozen copy moves then navigates", state => state.tabs.a.windowId === "w1" && state.tabs.a.url === `${base}/a` && state.live?.a?.canGoForward === true);
-      await menu(pinWindow, "forward");
-      await until("Forward on a frozen copy moves then navigates", state => state.tabs.a.windowId === pinWindow && state.tabs.a.url === `${base}/pin-history`);
-    } finally { await run("ac.commandHandlers.setEnabled(false); return true;"); }
-    await handledNatively("frozen Back and Forward");
-    pass("Back on a frozen copy moves then navigates");
-    pass("Forward on a frozen copy moves then navigates");
-    const requestsBeforePinRestore = loads("/a");
-    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
-    await until("pin history fixture restored", state =>
-      loads("/a") > requestsBeforePinRestore && state.tabs.a.url === `${base}/a` && state.live?.a?.isLoading === false);
-    await reloads("shared pin reload is native", "/a", () => menu("w1", "reload"));
-    await until("pin reload arrives back in the invoking window", state => state.tabs.a.windowId === "w1");
-    await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/pin-away`)}); return true;`);
-    await until("pin navigated away", state => state.tabs.a.url === `${base}/pin-away`);
-    await menu("w1", "returnToPinnedUrl");
-    await until("native pin home", state => state.tabs.a.url === `${base}/a`);
-    await handledNatively("shared pin home");
-    await run('ac.store.getState().pinTabs(["a"], false); return true;');
-  }
+  if (!baseline) await sharedPinCommands(base);
   if (!baseline) {
     const engineUrl = `${base}/engine-consent`;
     const engineTab = await run(`return ac.store.getState().newTab("w1", { url: ${jsLiteral(engineUrl)}, snapshot: { engine: "chromium" } });`);

@@ -9,13 +9,25 @@ import SolaraUI
 @MainActor
 enum NativeWorkspaceCommands {
   #if DEBUG
-  private static var closeWarningProbe: (windowId: String, title: String?)?
+  private struct CloseWarningProbe {
+    let windowId: String
+    var title: String?
+    var held = false
+    var decide: ((NSApplication.ModalResponse) -> Void)?
+  }
+  private static var closeWarningProbe: CloseWarningProbe?
 
   static func devCloseWarning(_ windowId: String, action: String) -> String? {
     guard SolaraCoreTestHooksAllowed(), ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { return nil }
-    if action == "arm" { closeWarningProbe = (windowId, nil) }
-    if action == "clear" { closeWarningProbe = nil }
-    return closeWarningProbe?.windowId == windowId ? closeWarningProbe?.title : nil
+    if action == "arm" || action == "hold" {
+      closeWarningProbe = CloseWarningProbe(windowId: windowId, held: action == "hold")
+    }
+    guard let probe = closeWarningProbe, probe.windowId == windowId else { return nil }
+    if action == "confirm" || action == "clear" {
+      closeWarningProbe = nil
+      probe.decide?(action == "confirm" ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+    }
+    return probe.title
   }
   #endif
 
@@ -313,7 +325,9 @@ enum NativeWorkspaceCommands {
       ShellScripting.showWindow(target)
     }
     if let history = plan.history, let tabId = plan.tabId {
-      performHistory(history, tabId: tabId, store: store)
+      if !performHistory(history, tabId: tabId, store: store) {
+        presentHistory(history, tabId: tabId, store: store)
+      }
       return true
     }
     let live = plan.tabId.flatMap(livePage)
@@ -329,36 +343,73 @@ enum NativeWorkspaceCommands {
     return true
   }
 
-  private static func performHistory(_ direction: PageMenuHistory, tabId: String, store: Store) {
+  private static func presentHistory(_ direction: PageMenuHistory, tabId: String, store: Store) {
+    let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
+    guard let page = store.state.tabs[holder], let issuer = PageIssuer.shared, issuer.store === store,
+      let document = issuer.commandReceipt(tabId: holder) else { return }
+    let ownership = NativeStoreHandle.ownershipGeneration
+    let shown = store.menuHistoryFacts(holder).newTabShown
+    Task { @MainActor in
+      guard WorkspaceWrites.store === store, !NativeStoreHandle.frozen,
+        NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
+        (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, store.state.tabs[holder] == page,
+        store.menuHistoryFacts(holder).newTabShown == shown, issuer.commandReceipt(tabId: holder) == document else { return }
+      _ = await SettingsAdapters.js("pane.historyPresentation", holder, page.windowId, page.url, direction == .back, "\(ownership):\(document)")
+    }
+  }
+
+  private static func historyWithoutClosing(_ direction: PageMenuHistory, pageId: String, store: Store) -> Bool? {
+    let facts = store.menuHistoryFacts(pageId)
+    if facts.newTabShown { return direction == .back }
+    if direction == .forward || store.state.live[pageId]?.canGoBack == true {
+      issuePage(direction == .back ? .goBack : .goForward, tabId: pageId)
+      return true
+    }
+    if NativeEngineCommands.hasBack(pageId) {
+      NativeEngineCommands.request(tabId: pageId, action: "back", options: [:]) { _ in }
+      return true
+    }
+    return facts.backToNewTab ? false : nil
+  }
+
+  @discardableResult
+  static func performHistory(_ direction: PageMenuHistory, tabId: String, store: Store) -> Bool {
     let state = store.state
-    guard let tab = state.tabs[tabId] else { return }
+    guard let tab = state.tabs[tabId] else { return true }
     let pageId = state.sharedPageHolder(tabId)?.id ?? tabId
+    if let handled = historyWithoutClosing(direction, pageId: pageId, store: store) { return handled }
     let facts = store.menuHistoryFacts(pageId)
     let live = state.live[pageId]
-    let action: PageCommand = direction == .back ? .goBack : .goForward
-    if direction == .back && facts.newTabShown { return }
-    if direction == .back ? live?.canGoBack == true : !facts.newTabShown {
-      issuePage(action, tabId: pageId)
-      return
-    }
-    if direction == .back && NativeEngineCommands.hasBack(pageId) {
-      NativeEngineCommands.request(tabId: pageId, action: "back", options: [:]) { _ in }
-      return
-    }
-    if direction == .forward || facts.backToNewTab {
-      guard let page = state.tabs[pageId] else { return }
-      Task { @MainActor in
-        guard WorkspaceWrites.store === store, store.state.tabs[pageId] == page,
-          store.menuHistoryFacts(pageId).newTabShown == facts.newTabShown else { return }
-        _ = await SettingsAdapters.js("pane.historyPresentation", pageId, page.windowId, page.url, direction == .back)
-      }
-      return
-    }
     guard facts.historyKnown, live != nil, let openerId = tab.openerId,
       let opener = state.tabs[openerId], opener.windowId == tab.windowId, opener.profileId == tab.profileId,
-      !tab.pinned, !state.groups.values.contains(where: { $0.pinned && $0.tabIds.contains(tabId) }),
-      state.peeks[tab.windowId]?.tabId != tabId, !state.splits.values.contains(where: { $0.tabIds.contains(tabId) }) else { return }
-    closeFromControl(tabId, successor: openerId, store: store)
+      !state.inPinnedContainer(tabId), state.peeks[tab.windowId]?.tabId != tabId,
+      Splits.splitOf(state, tabId) == nil else { return true }
+    guard let issuer = PageIssuer.shared, issuer.store === store,
+      let childReceipt = issuer.commandReceipt(tabId: tabId), let openerReceipt = issuer.commandReceipt(tabId: openerId),
+      let window = WindowHost.contentView(tab.windowId)?.window,
+      let binding = issuer.binding(tabId: tabId), let page = issuer.nativePage(binding) as? NSView,
+      page.window === window, let mount = page.superview, let slot = mount.superview else { return true }
+    let ownership = NativeStoreHandle.ownershipGeneration
+    closeFromControl(tabId, successor: openerId, store: store) { [weak window, weak page, weak mount, weak slot] in
+      guard let window, let page, let mount, let slot, page.window === window,
+        page.superview === mount, mount.superview === slot else { return false }
+      let current = store.state
+      guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, !NativeStoreHandle.frozen,
+        NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
+        WindowHost.contentView(tab.windowId)?.window === window && current.peeks[tab.windowId] == state.peeks[tab.windowId] &&
+        current.activeTabId(tab.windowId) == state.activeTabId(tab.windowId) && current.tabs[tabId]?.openerId == openerId && current.tabs[openerId]?.windowId == tab.windowId &&
+        current.tabs[openerId]?.profileId == tab.profileId && current.tabs[tabId]?.profileId == tab.profileId &&
+        current.tabs[openerId]?.navigation == opener.navigation && current.tabs[tabId]?.navigation == tab.navigation &&
+        issuer.commandReceipt(tabId: tabId) == childReceipt && issuer.commandReceipt(tabId: openerId) == openerReceipt,
+        (current.sharedPageHolder(tabId)?.id ?? tabId) == pageId, !current.inPinnedContainer(tabId),
+        Splits.splitOf(current, tabId) == nil else { return false }
+      if let handled = historyWithoutClosing(.back, pageId: pageId, store: store) {
+        if !handled { presentHistory(.back, tabId: tabId, store: store) }
+        return false
+      }
+      return current.live[pageId] != nil && store.menuHistoryFacts(pageId).historyKnown
+    }
+    return true
   }
 
   private static func nextFindRequest() -> Int {
@@ -948,19 +999,25 @@ enum NativeWorkspaceCommands {
     return true
   }
 
-  static func closeFromControl(_ tabId: String, successor: String? = nil, store: Store) {
+  static func closeFromControl(_ tabId: String, successor: String? = nil, store: Store, current: @escaping @MainActor () -> Bool = { true }) {
     let before = store.state
     guard let close = WorkspaceClosePolicy.control(tabId, state: before, lastTabKeepsWindow: store.memory.lastTabKeepsWindow) else { return }
     let windowId = close.windowId
     guard !store.memory.closingWindows.contains(windowId), !pending.contains(windowId) else { return }
-    guard let setting = WorkspaceClosePolicy.controlWarning(close, state: before) else { return finishControlClose(tabId, close, successor: successor, store: store) }
-    askClose(windowId, setting: setting, store: store) { finishControlClose(tabId, close, successor: successor, store: store) }
+    let finish: @MainActor () -> Void = {
+      store.sequence {
+        guard current() else { return }
+        finishControlClose(tabId, close, successor: successor, store: store)
+      }
+    }
+    guard let setting = WorkspaceClosePolicy.controlWarning(close, state: before) else { return finish() }
+    askClose(windowId, setting: setting, store: store, then: finish)
   }
 
   private static func finishControlClose(_ tabId: String, _ close: WorkspaceControlClose, successor: String?, store: Store) {
     let windowId = close.windowId
-    guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, !store.memory.closingWindows.contains(windowId),
-      store.state.tabs[tabId]?.windowId == windowId else { return }
+    guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === store,
+      !store.memory.closingWindows.contains(windowId), store.state.tabs[tabId]?.windowId == windowId else { return }
     let current = store.state
     let now = WorkspaceClosePolicy.control(tabId, state: current, lastTabKeepsWindow: store.memory.lastTabKeepsWindow)
     if close.last, now?.windowId == windowId, now?.closesItsWindow == true { return animateClose(windowId, store: store) }
@@ -1066,9 +1123,11 @@ enum NativeWorkspaceCommands {
       if response == .alertFirstButtonReturn { proceed() }
     }
     #if DEBUG
-    if setting == "warnBeforeClosingWindow", closeWarningProbe?.windowId == windowId, closeWarningProbe?.title == nil {
+    if let setting, closeWarningProbe?.windowId == windowId, closeWarningProbe?.title == nil,
+      setting == "warnBeforeClosingWindow" || (setting == "warnBeforeClosingLastTab" && closeWarningProbe?.held == true) {
       closeWarningProbe?.title = alert.messageText
-      decide(.alertFirstButtonReturn)
+      if closeWarningProbe?.held == true { closeWarningProbe?.decide = decide }
+      else { decide(.alertFirstButtonReturn) }
       return true
     }
     #endif

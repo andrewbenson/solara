@@ -6,6 +6,7 @@ type StoreStatus = ({ active: true; frozen?: boolean } | { active: false; reason
 
 type NativeStoreModule = {
   status(): StoreStatus;
+  useNativeBatterySaver?(chrome: boolean): boolean;
   sleepTab?(tabId: string): Promise<boolean | null>;
   snapshot(): string | null;
   dispatch(commandJSON: string, sinceRev: number): string | null;
@@ -153,6 +154,10 @@ export function installPageReportWriter(writer: (command: StoreCommand) => Dispa
 
 export function pageReport(tabId: string, report: PageReport): DispatchResponse | null {
   return pageReportWriter?.({ name: "pageReport", args: [tabId, report] }) ?? null;
+}
+
+export function useNativeBatterySaver(chrome: boolean): boolean {
+  return native?.useNativeBatterySaver?.(chrome) ?? false;
 }
 
 export function sleepNativeTab(tabId: string): Promise<boolean | null> {

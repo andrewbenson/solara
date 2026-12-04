@@ -101,7 +101,7 @@ import Testing
           scheduledTick = tick
           return { [weak self] in self?.timerCancelled = true }
         }, observePressure: { _ in {} },
-        pendingPermission: { [unowned self] in pendingPermission.contains($0) })
+        pendingPermission: { [unowned self] in pendingPermission.contains($0.tabID) })
     }
   }
 
@@ -125,6 +125,101 @@ import Testing
     #expect(fixture.commands["target0"] == nil)
     #expect(issuer.reserveEvent(binding, name: "onMediaAccess", payload: ["camera": false]) != nil)
     #expect(await runner.sleepOnRequest("target0"))
+  }
+
+  @Test func disablingBatterySaverThawsARecentlySelectedRegistrationAndRetriesFailedThaw() throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject()
+    var frozen = false
+    var thawAttempts = 0
+    let tabId = "target0"
+    let binding = try #require(issuer.attach(tabId: tabId, engine: .chromium, host: .reactNative, owner: owner,
+      context: PageHostContext(navigationSeq: fixture.store.state.tabs[tabId]?.navigation.flatMap { Int(exactly: $0.seq) },
+        contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)) { command, reply in
+        guard case .setFrozen(let next) = command else { reply(.success(.null)); return }
+        if !next {
+          thawAttempts += 1
+          if thawAttempts == 1 { reply(.failure(.invalidValue)); return }
+        }
+        frozen = next
+        reply(.success(.null))
+      })
+    let registration = try #require(binding.registration)
+    let tracker = TabFreezeTracker(pages: fixture.pages)
+    tracker.freeze(registration)
+    #expect(frozen)
+    try fixture.store.dispatch(Command("activate", [.string(tabId)]))
+    #expect(fixture.runner().shownPages.contains(tabId))
+
+    tracker.thaw()
+    #expect(thawAttempts == 1)
+    #expect(frozen)
+    tracker.thaw(shown: fixture.runner().shownPages)
+    #expect(thawAttempts == 2)
+    #expect(!frozen)
+    tracker.thaw()
+    #expect(thawAttempts == 2)
+  }
+
+  enum InlineChange: CaseIterable {
+    case capture, replacement, document
+  }
+
+  @Test(arguments: InlineChange.allCases)
+  func inlineProtectionIsRecheckedAfterChromeProbe(change: InlineChange) async throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject()
+    let replacementOwner = NSObject()
+    let runtime = UUID()
+    issuer.beginRuntime(runtime)
+    let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
+    var receiveProbe: ((@escaping PageRegistry.Completion) -> Void)?
+    let perform: PageRegistry.Perform = { command, finish in
+      fixture.commands["target0", default: []].append(command)
+      if command == .reasonsNotToSleep { receiveProbe?(finish) }
+      else { finish(.success(.string("discarded"))) }
+    }
+    func attach(_ owner: NSObject, browser: Int) throws -> PageHostBinding {
+      let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .reactNative,
+        owner: owner, runtimeID: runtime, context: context, perform: perform))
+      issuer.noteDelivery(binding)
+      #expect(issuer.reserveEvent(binding, name: "onReady", payload: ["browserId": JSONValue(browser)]) != nil)
+      return binding
+    }
+    let binding = try attach(owner, browser: 100)
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+
+    var protectedBeforeReply = false
+    receiveProbe = { reply in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          defer { reply(.success(.array([]))) }
+          if change == .document {
+            let previous = binding.documentRevision
+            _ = issuer.reserveEvent(binding, name: "onDocumentCommitted", payload: [:])
+            protectedBeforeReply = issuer.isCurrent(binding) && binding.documentRevision == previous + 1
+          } else {
+            guard let protected = change == .replacement ? try? attach(replacementOwner, browser: 101) : binding else { return }
+            protectedBeforeReply = issuer.reserveEvent(protected, name: "onMediaAccess", payload: ["camera": true]) != nil
+          }
+        }
+      }
+    }
+    let page = try #require(fixture.pages.descriptors.first)
+    #expect(page.protectionKnown)
+    #expect(page.ready?.browserId == 100)
+    #expect(runner.canFreeze(page))
+    #expect(await runner.sweep().isEmpty)
+    withExtendedLifetime((owner, replacementOwner)) {}
+    #expect(protectedBeforeReply)
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep])
+    if let current = issuer.binding(tabId: "target0") {
+      _ = issuer.reserveEvent(current, name: "onMediaAccess", payload: ["camera": false])
+    }
   }
 
   @Test(arguments: [false, true])

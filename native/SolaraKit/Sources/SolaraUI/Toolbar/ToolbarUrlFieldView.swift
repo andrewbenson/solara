@@ -25,6 +25,7 @@ final class ToolbarUrlFieldView: NSView {
   private var pressedOnText = false
   private var dividers: [CALayer] = []
   private var editor: DeveloperUrlField?
+  private var nativeEdit: (text: String, request: Int, finish: (ToolbarClick.Kind, String) -> Void)?
   private var handledEditRequest = 0
   private var editGeneration: UInt64 = 0
   private var actionGeneration: UInt64 = 0
@@ -66,9 +67,19 @@ final class ToolbarUrlFieldView: NSView {
   required init?(coder: NSCoder) { fatalError() }
 
   func update(
-    _ next: ToolbarUrlState, palette nextPalette: ToolbarPaletteState, look nextLook: SidebarFieldLook? = nil, accessory nextAccessory: [ToolbarButtonState] = [],
+    _ presentation: ToolbarUrlState, palette nextPalette: ToolbarPaletteState, look nextLook: SidebarFieldLook? = nil, accessory nextAccessory: [ToolbarButtonState] = [],
     progress nextProgress: Double? = nil, accent: String? = nil
   ) {
+    var next = presentation
+    if let edit = nativeEdit {
+      if next.developer?.text == edit.text {
+        next.developer?.editing = true
+        next.developer?.request = edit.request
+      } else {
+        nativeEdit = nil
+        editor?.finished = true
+      }
+    }
     let changed = next != state || nextPalette != palette || nextLook != look || nextAccessory != accessory.map(\.state)
     state = next
     palette = nextPalette
@@ -103,11 +114,15 @@ final class ToolbarUrlFieldView: NSView {
     }
     let field = editor ?? {
       let made = DeveloperUrlField()
-      made.onFinish = { [weak self] kind, text in self?.onClick(ToolbarClick(id: "urlEdit", kind: kind, text: text)) }
+      made.onFinish = { [weak self] kind, text in
+        guard let self else { return }
+        if let edit = self.nativeEdit { edit.finish(kind, text) }
+        else { self.onClick(ToolbarClick(id: "urlEdit", kind: kind, text: text)) }
+      }
       made.onFocused = { [weak self, weak made] in
         guard let self, let made else { return }
         if let request = self.state?.developer?.request, request < 0 { ToolbarView.commandURLDidFocus(request, made) }
-        self.onClick(ToolbarClick(id: "urlEdit", kind: .focus))
+        if self.nativeEdit == nil { self.onClick(ToolbarClick(id: "urlEdit", kind: .focus)) }
       }
       addSubview(made)
       editor = made
@@ -136,9 +151,39 @@ final class ToolbarUrlFieldView: NSView {
     }
   }
 
+  func beginNativeEdit(_ request: Int, finish: @escaping (ToolbarClick.Kind, String) -> Void) -> Bool {
+    guard var state, let palette, let developer = state.developer, !isHiddenOrHasHiddenAncestor,
+      window?.isKeyWindow == true else { return false }
+    nativeEdit = (developer.text, request, finish)
+    state.developer?.editing = true
+    state.developer?.request = request
+    self.state = state
+    syncEditor(state, palette)
+    applyHover()
+    needsLayout = true
+    return true
+  }
+
+  @discardableResult
+  func endNativeEdit(_ request: Int) -> Bool {
+    guard nativeEdit?.request == request, var state, let palette else { return false }
+    nativeEdit = nil
+    state.developer?.editing = false
+    self.state = state
+    editor?.finished = true
+    syncEditor(state, palette)
+    applyHover()
+    needsLayout = true
+    return true
+  }
+
   func retireEditing() {
     editGeneration &+= 1
     guard let editor else { return }
+    if nativeEdit != nil {
+      nativeEdit = nil
+      editor.finished = true
+    }
     if !editor.finished {
       let text = (editor.currentEditor() as? NSTextView)?.string ?? editor.stringValue
       editor.finished = true

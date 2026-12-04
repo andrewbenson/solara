@@ -42,6 +42,10 @@ public class StoreModule: Module {
       }
     }
 
+    Function("useNativeBatterySaver") { (chrome: Bool) -> Bool in
+      pageMain { NativeStore.shared?.tabSleep.useNativeBatterySaver(chrome: chrome) == true }
+    }
+
     AsyncFunction("sleepTab") { (tabId: String) async -> Bool? in
       await NativeStore.shared?.tabSleep.sleepOnRequest(tabId)
     }

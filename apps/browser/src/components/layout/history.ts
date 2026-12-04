@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
+import { pageCommandReceipt, pageTransferReceipt, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
 import { isPageCurrent, nativePageFacts } from "@solara/store";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import { create } from "zustand";
@@ -149,9 +149,19 @@ export async function historyItems(asked: string, direction: -1 | 1, max = 15): 
   return items;
 }
 
-export async function goToHistoryItem(tabId: string, item: HistoryItem, current = () => true): Promise<void> {
+export async function goToHistoryItem(tabId: string, item: HistoryItem, current = () => true, document?: string | null): Promise<void> {
   if (!current()) return;
-  if (livePageId(tabId) !== tabId) return withLivePage(tabId, (_, id) => void goToHistoryItem(id, item, current));
+  if (typeof item.offset === "number" && item.offset !== 0 && !pageOf(livePageId(tabId)).newTabShown &&
+      nativeWorkspaceCommand("historyOffset", JSON.stringify({ tabId, offset: item.offset, document }), null)) return;
+  const holder = livePageId(tabId);
+  if (holder !== tabId) {
+    const transfer = pageTransferReceipt(holder);
+    const request = compatibilityMenuRequest;
+    return withLivePage(tabId, (_, id) => {
+      const arrived = () => request === compatibilityMenuRequest && pageTransferReceipt(id) === transfer;
+      void goToHistoryItem(id, item, arrived, pageCommandReceipt(id));
+    });
+  }
   const page = pageOf(tabId);
   if (item.offset === "newTab") {
     const list = (await webviews.get(tabId)?.navigationEntries()) ?? [];
@@ -171,8 +181,17 @@ export async function goToHistoryItem(tabId: string, item: HistoryItem, current 
 }
 
 let nativeMenuRequest = 0;
+let compatibilityMenuRequest = 0;
 
-type HistoryMenu = { tabId: string; direction: -1 | 1; items: HistoryItem[] };
+type HistoryMenu = {
+  tabId: string;
+  direction: -1 | 1;
+  items: HistoryItem[];
+  instance: number;
+  pageId: string;
+  document: string | null;
+  current: () => boolean;
+};
 export const useHistoryMenu = create<{ menu: HistoryMenu | null }>(() => ({ menu: null }));
 
 export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
@@ -182,9 +201,18 @@ export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
     publishSettingsTopic("pane.navigationMenu", { windowId, tabId, generation, direction, request: ++nativeMenuRequest });
     return;
   }
+  const instance = ++compatibilityMenuRequest;
+  const pageId = livePageId(tabId);
+  const document = pageCommandReceipt(pageId);
+  const handle = webviews.get(pageId);
+  const tab = store().tabs[pageId];
+  const current = () => instance === compatibilityMenuRequest && livePageId(tabId) === pageId &&
+    store().tabs[tabId]?.windowId === windowId && store().tabs[pageId]?.windowId === tab?.windowId &&
+    store().tabs[pageId]?.navigation?.seq === tab?.navigation?.seq && store().tabs[pageId]?.url === tab?.url &&
+    webviews.get(pageId) === handle && pageCommandReceipt(pageId) === document;
   const items = await historyItems(tabId, direction);
-  if (!items.length) return;
-  useHistoryMenu.setState({ menu: { tabId, direction, items } });
+  if (!items.length || !current()) return;
+  useHistoryMenu.setState({ menu: { tabId, direction, items, instance, pageId, document, current } });
 }
 
 export const closeHistoryMenu = () => useHistoryMenu.setState({ menu: null });
@@ -194,16 +222,18 @@ type NavigationCompatibilityAction = { kind: "back" | "forward" } | ({ kind: "it
 const nativeNavigationCurrent = (windowId: string, tabId: string, generation: number) => generation > 0 && windowNativeLayoutGeneration(windowId) === generation && store().tabs[tabId]?.windowId === windowId;
 
 addNativeSettingsHandlers({
-  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean) => {
+  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean, document?: string) => {
     const tab = store().tabs[tabId];
-    if (tab?.windowId !== windowId || tab.url !== sourceUrl) return;
+    if (tab?.windowId !== windowId || tab.url !== sourceUrl ||
+        (document !== undefined && pageCommandReceipt(tabId) !== document)) return;
     if (showing) showNewTab(tabId);
     else hideNewTab(tabId);
   },
-  "pane.navigationCompatibility": (windowId: string, tabId: string, generation: number, registrationGeneration: number, sourceUrl: string, action: NavigationCompatibilityAction) => {
+  "pane.navigationCompatibility": (windowId: string, tabId: string, generation: number, registrationGeneration: number, sourceUrl: string, action: NavigationCompatibilityAction, document?: string) => {
     const facts = nativePageFacts(tabId);
     const pageCurrent = () => {
-      if (!nativeNavigationCurrent(windowId, tabId, generation)) return false;
+      if (!nativeNavigationCurrent(windowId, tabId, generation) ||
+          (document !== undefined && pageCommandReceipt(livePageId(tabId)) !== document)) return false;
       if (registrationGeneration === 0) {
         const tab = store().tabs[tabId];
         return !!tab && tab.url === sourceUrl && (internalPageOf(tabDestination(tab)) !== null || !tabDestination(tab));
@@ -213,6 +243,6 @@ addNativeSettingsHandlers({
     if (!pageCurrent()) return;
     if (action.kind === "back") goBack(tabId);
     else if (action.kind === "forward") goForward(tabId);
-    else if (action.kind === "item") void goToHistoryItem(tabId, action, pageCurrent);
+    else if (action.kind === "item") void goToHistoryItem(tabId, action, pageCurrent, document);
   },
 });

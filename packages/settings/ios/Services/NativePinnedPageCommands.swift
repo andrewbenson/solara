@@ -16,12 +16,29 @@ enum NativePinnedPageCommands {
   private static var families: [String: Int] = [:]
   private static var pictures: [String: String] = [:]
   private static var bridges: [String: (copy: String, uri: String)] = [:]
-  private static var painted: [String: () -> Void] = [:]
+  private static var painted: [String: (request: Int, paint: () -> Void)] = [:]
+  private static var arrivals: [String: (request: Int, deliver: () -> Void)] = [:]
   private static var committing = false
+  #if DEBUG
+  static var paintDelays: [String: TimeInterval] = [:]
+  static var pausedArrivals: Set<String> = []
+
+  static func pauseArrival(_ tabId: String, paused: Bool) {
+    if paused { pausedArrivals.insert(tabId) }
+    else {
+      pausedArrivals.remove(tabId)
+      arrivals[tabId]?.deliver()
+    }
+  }
+  #endif
 
   static func start() {
     guard lifecycle == nil else { return }
     lifecycle = NativeStoreHandle.subscribeLifecycle { bindStore() }
+    PageIssuer.lifecycleObservers.append { issuer, binding, event, _ in
+      guard event == "onReady", issuer.store === subscribedStore, let arrival = arrivals[binding.tabId] else { return }
+      issuer.afterIngress { arrival.deliver() }
+    }
   }
 
   private static func bindStore() {
@@ -37,6 +54,7 @@ enum NativePinnedPageCommands {
     pictures.removeAll()
     bridges.removeAll()
     painted.removeAll()
+    arrivals.removeAll()
     publish()
     guard let store else { return }
     listener = store.subscribe { [weak store] commit in
@@ -65,7 +83,7 @@ enum NativePinnedPageCommands {
   static func presentation(windowId: String, tabId: String) -> [String: Any]? {
     guard let state = NativeStoreHandle.store?.state, state.tabs[tabId]?.windowId == windowId else { return nil }
     let dark = WindowHost.contentView(windowId)?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    guard let value = PinnedPageCommand.presentation(tabId: tabId, state: state, token: serial,
+    guard let value = PinnedPageCommand.presentation(tabId: tabId, state: state, token: painted[windowId]?.request ?? serial,
       picture: pictures[tabId], bridge: bridges[windowId], dark: dark) else { return nil }
     return PageValue(json: .object(value)).foundation as? [String: Any]
   }
@@ -78,9 +96,9 @@ enum NativePinnedPageCommands {
   }
 
   static func didPaint(windowId: String, tabId: String, copyId: String, token: Int) {
-    guard token == serial, bridges[windowId]?.copy == copyId,
+    guard painted[windowId]?.request == token, bridges[windowId]?.copy == copyId,
       NativeStoreHandle.store?.state.sharedPageHolder(copyId)?.id == tabId else { return }
-    painted.removeValue(forKey: windowId)?()
+    painted[windowId]?.paint()
   }
   private static func publish() {
     NativeSplitChrome.refreshPinnedPages()
@@ -95,19 +113,31 @@ enum NativePinnedPageCommands {
   }
 
   static func perform(_ command: String, arg: String?, windowId: String?) -> Bool {
-    let history = command == "back" || command == "forward"
+    let history = ["back", "forward", "historyOffset"].contains(command)
     guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return !history }
     let route = CommandRoute.resolve(command, windowId: windowId, state: store.state, closing: store.memory.closingWindows)
-    let explicit = arg.flatMap { try? JSONValue.parse($0) }?["tabId"]?.string
-    guard let id = explicit ?? route.tabId, let tab = store.state.tabs[id], !store.memory.closingWindows.contains(tab.windowId) else { return true }
-    if history, store.state.sharedPageHolder(id) == nil { return false }
-    request(command, tabId: id)
+    let options = arg.flatMap { try? JSONValue.parse($0) }
+    guard let id = options?["tabId"]?.string ?? route.tabId, let tab = store.state.tabs[id],
+      windowId == nil || tab.windowId == windowId, !NativeStoreHandle.frozen,
+      !store.memory.closingWindows.contains(tab.windowId) else { return true }
+    if history {
+      let holder = store.state.sharedPageHolder(id)?.id
+      if let document = options?["document"]?.string,
+        PageIssuer.shared?.commandReceipt(tabId: holder ?? id).map({ "\(NativeStoreHandle.ownershipGeneration):\($0)" }) != document { return true }
+      let facts = store.menuHistoryFacts(holder ?? id)
+      if facts.newTabShown || (command == "back" && facts.backToNewTab &&
+        store.state.live[holder ?? id]?.canGoBack != true && !NativeEngineCommands.hasBack(holder ?? id)) { return false }
+      if holder == nil && command != "historyOffset" {
+        return NativeWorkspaceCommands.performHistory(command == "back" ? .back : .forward, tabId: id, store: store)
+      }
+    }
+    request(command, tabId: id, offset: options?["offset"]?.int)
     return true
   }
 
-  static func request(_ command: String, tabId: String, then: ((String) -> Void)? = nil) {
+  static func request(_ command: String, tabId: String, offset: Int? = nil, then: ((String) -> Void)? = nil) {
     guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store,
-      let plan = PinnedPageCommand.plan(command, tabId: tabId, state: store.state), let issuer = PageIssuer.shared else {
+      !NativeStoreHandle.frozen, let plan = PinnedPageCommand.plan(command, tabId: tabId, state: store.state, offset: offset), let issuer = PageIssuer.shared else {
       #if DEBUG
       FocusMoves.trace("pinHandoff rejected command=\(command) tab=\(tabId) owns=\(NativeStoreHandle.ownsWorkspace) issuer=\(PageIssuer.shared != nil)")
       #endif
@@ -129,16 +159,37 @@ enum NativePinnedPageCommands {
     let selected = store.state.activeTabId(target)
     let profile = store.state.windows[target]?.profileId
     let gate = PinnedPageCommand.Gate(request: request, interaction: intent, ownership: ownership, deadline: Date().timeIntervalSince1970 + 3)
-    let captured: (PageIdentity, ObjectIdentifier?)? = issuer.store.sequence {
+    guard let workspaceEpoch = WindowHost.workspaceActivationEpoch,
+      let sourceWindow = WindowHost.contentView(source)?.window,
+      let targetWindow = WindowHost.contentView(target)?.window else { return }
+    let sourcePlacement = store.pagePlacementRevision(plan.holder.id)
+    let targetSelection = store.workspaceActivationStamp(target)
+    let sourceSelection = store.workspaceActivationStamp(source)
+    let sourceFocus = WindowHost.commandFocusEpoch(sourceWindow)
+    let targetFocus = WindowHost.commandFocusEpoch(targetWindow)
+    let sourcePeek = store.state.peeks[source]
+    let targetPeek = store.state.peeks[target]
+    let captured: (identity: PageIdentity, view: NSView?, document: Int)? = issuer.store.sequence {
       guard let binding = issuer.binding(tabId: plan.holder.id), issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else { return nil }
-      return (binding.identity, TabPoolHost.shared.pageView(plan.holder.id).map(ObjectIdentifier.init))
+      return (binding.identity, issuer.nativePage(binding) as? NSView, binding.documentRevision)
     }
     func current() -> Bool {
-      let bindingCurrent = captured == nil || issuer.store.sequence { issuer.binding(tabId: plan.holder.id).map { $0.identity == captured?.0 && issuer.isCurrent($0) } == true }
-      let allowed = NativeStoreHandle.ownsWorkspace && NativeStoreHandle.store === store && families[key] == request
+      let bindingCurrent = captured == nil || issuer.store.sequence {
+        guard let captured, let binding = issuer.binding(identity: captured.identity), issuer.isCurrent(binding),
+          binding.documentRevision == captured.document else { return false }
+        return captured.view == nil || issuer.nativePage(binding) === captured.view
+      }
+      let allowed = NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store &&
+        PageIssuer.shared === issuer && families[key] == request
+        && WindowHost.workspaceActivationEpoch == workspaceEpoch
+        && WindowHost.contentView(source)?.window === sourceWindow && WindowHost.contentView(target)?.window === targetWindow
+        && store.pagePlacementRevision(plan.holder.id) == sourcePlacement
+        && store.workspaceActivationStamp(source) == sourceSelection && store.workspaceActivationStamp(target) == targetSelection
+        && WindowHost.commandFocusEpoch(sourceWindow) == sourceFocus && WindowHost.commandFocusEpoch(targetWindow) == targetFocus
+        && store.state.peeks[source] == sourcePeek && store.state.peeks[target] == targetPeek
         && gate.allows(request: latest[target] ?? -1, interaction: interactions[target], ownership: NativeStoreHandle.ownershipGeneration, now: Date().timeIntervalSince1970)
         && store.state.activeTabId(target) == selected && store.state.windows[target]?.profileId == profile && plan.current(store.state)
-        && !store.memory.closingWindows.contains(target)
+        && !store.memory.closingWindows.contains(target) && !store.memory.closingWindows.contains(source)
         && bindingCurrent
       #if DEBUG
       if !allowed {
@@ -157,10 +208,15 @@ enum NativePinnedPageCommands {
       #endif
       if let uri { pictures[plan.copy.id] = uri }
       func commit() {
-        painted[source] = nil
-        guard current() else { bridges[source] = nil; publish(); return }
+        func removeBridge() {
+          guard painted[source]?.request == request else { return }
+          painted[source] = nil
+          bridges[source] = nil
+          publish()
+        }
+        guard current() else { removeBridge(); return }
         committing = true
-        defer { committing = false; bridges[source] = nil; publish() }
+        defer { committing = false; removeBridge() }
         do {
           guard try gate.perform(request: latest[target] ?? -1, interaction: interactions[target],
             ownership: NativeStoreHandle.ownershipGeneration, now: Date().timeIntervalSince1970, {
@@ -175,29 +231,50 @@ enum NativePinnedPageCommands {
           guard let action = plan.page else { then?(plan.holder.id); return }
           let navigation = store.state.tabs[plan.holder.id]?.navigation
           let arrivalIntent = interactions[target]
+          let arrivalSelection = store.workspaceActivationStamp(target)
+          let arrivalPlacement = store.pagePlacementRevision(plan.holder.id)
+          let arrivalFocus = WindowHost.commandFocusEpoch(targetWindow)
           var completed = false
           var observer: UUID?
           func arrive() {
-            guard !completed, NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store,
+            #if DEBUG
+            if pausedArrivals.contains(plan.holder.id) { return }
+            #endif
+            guard !completed, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === store,
+              PageIssuer.shared === issuer, WindowHost.workspaceActivationEpoch == workspaceEpoch,
+              WindowHost.contentView(target)?.window === targetWindow,
+              !store.memory.closingWindows.contains(target), store.state.windows[target]?.profileId == profile,
+              store.state.peeks[target] == targetPeek, store.workspaceActivationStamp(target) == arrivalSelection,
+              store.pagePlacementRevision(plan.holder.id) == arrivalPlacement,
+              WindowHost.commandFocusEpoch(targetWindow) == arrivalFocus,
               NativeStoreHandle.ownershipGeneration == ownership, families[key] == request, latest[target] == request,
               interactions[target] == arrivalIntent, Date().timeIntervalSince1970 < gate.deadline,
               (!plan.moving || store.state.activeTabId(target) == plan.holder.id), store.state.tabs[plan.holder.id]?.windowId == target,
               store.state.tabs[plan.holder.id]?.navigation == navigation, store.state.tabs[plan.holder.id]?.pageIn?.isEmpty != false else { return }
             issuer.store.sequence {
               guard let binding = issuer.binding(tabId: plan.holder.id), issuer.ensurePageEstablished(binding), issuer.isCurrent(binding),
-                store.pageFacts(plan.holder.id)?.ready != nil else { return }
-              if plan.moving, let physical = captured?.1 {
-                guard let page = TabPoolHost.shared.pageView(plan.holder.id), ObjectIdentifier(page) == physical,
-                  let window = WindowHost.contentView(target)?.window, page.window === window else { return }
-              } else if let identity = captured?.0, binding.identity != identity { return }
+                store.pageFacts(plan.holder.id)?.ready != nil,
+                captured.map({ binding.documentRevision == $0.document }) != false,
+                let physical = issuer.nativePage(binding) as? NSView, physical.window === targetWindow,
+                issuer.isPlaced(binding, in: target, pooledWindow: TabPoolHost.shared.placedWindow(for: binding)) else { return }
+              if plan.moving {
+                guard captured?.view === physical else { return }
+              } else if let captured, binding.identity != captured.identity { return }
               completed = true
               #if DEBUG
               FocusMoves.trace("pinHandoff \(request) arrival command=\(command) holder=\(plan.holder.id)")
               #endif
               if let observer { issuer.registry.removeObserver(observer) }
-              issuer.issueInScope(tabId: plan.holder.id, identity: binding.identity, command: action) { _ in }
+              if arrivals[plan.holder.id]?.request == request { arrivals[plan.holder.id] = nil }
+              if command == "back" && store.state.live[plan.holder.id]?.canGoBack != true,
+                NativeEngineCommands.hasBack(plan.holder.id) {
+                NativeEngineCommands.request(tabId: plan.holder.id, action: "back", options: [:]) { _ in }
+              } else {
+                issuer.issueInScope(tabId: plan.holder.id, identity: binding.identity, command: action) { _ in }
+              }
             }
           }
+          arrivals[plan.holder.id] = (request, arrive)
           observer = issuer.registry.observe { _ in arrive() }
           TabPoolHost.shared.afterPlacement { arrive() }
           arrive()
@@ -207,14 +284,26 @@ enum NativePinnedPageCommands {
             #endif
             completed = true
             if let observer { issuer.registry.removeObserver(observer) }
+            if arrivals[plan.holder.id]?.request == request { arrivals[plan.holder.id] = nil }
           }
         } catch { NSLog("[commands] pinned page failed: %@", String(describing: error)) }
       }
       if plan.moving, let uri, store.state.activeTabId(source) == plan.holder.id {
         bridges[source] = (plan.copy.id, uri)
         var committed = false
-        let once = { if !committed { committed = true; commit() } }
-        painted[source] = once
+        let once = {
+          guard !committed else { return }
+          committed = true
+          #if DEBUG
+          if let delay = paintDelays.removeValue(forKey: source) {
+            FocusMoves.trace("pinHandoff \(request) source paint delayed")
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { commit() }
+            return
+          }
+          #endif
+          commit()
+        }
+        painted[source] = (request, once)
         #if DEBUG
         FocusMoves.trace("pinHandoff \(request) waiting for source paint")
         #endif
@@ -224,7 +313,7 @@ enum NativePinnedPageCommands {
     }
     guard plan.moving, let captured else { finish(nil); return }
     issuer.store.sequence {
-      issuer.issueInScope(tabId: plan.holder.id, identity: captured.0, command: .capturePicture(1)) { result in
+      issuer.issueInScope(tabId: plan.holder.id, identity: captured.identity, command: .capturePicture(1)) { result in
         let value = try? result.get()
         finish(value?.json["data"]?.string.map { "data:image/jpeg;base64,\($0)" })
       }

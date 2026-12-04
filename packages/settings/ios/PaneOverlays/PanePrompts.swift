@@ -67,7 +67,8 @@ enum PanePrompts {
         browsers.tab(browserId) == tabId else { return nil }
       return !(pages[tabId]?.permissions.isEmpty ?? true)
     }
-    TabSleepPermissionFeed.coversPages = { TabPoolHost.available }
+    TabSleepPermissionFeed.workspaceEpoch = { WindowHost.workspaceActivationEpoch }
+    TabSleepPermissionFeed.coveredHosts = [.pooled, .reactNative]
     TabPoolHost.shared.pageEventObservers.append { tabId, name, payload in
       guard ["onPasswordPrompt", "onAutofillPrompt"].contains(name), let binding = current(tabId), owns(tabId) else { return }
       pageEvent(binding, name, payload)

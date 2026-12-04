@@ -366,6 +366,15 @@ public final class ToolbarView: NSView {
     return field.window === window && field.currentEditor() === editor
   }
 
+  public func beginDeveloperEdit(_ request: Int, finish: @escaping (ToolbarClick.Kind, String) -> Void) -> Bool {
+    url.beginNativeEdit(request, finish: finish)
+  }
+
+  @discardableResult
+  public func endDeveloperEdit(_ request: Int) -> Bool {
+    url.endNativeEdit(request)
+  }
+
   public var urlEditView: NSView? { url.editorView }
 
   public var layoutAnchors: [String: CGRect] {

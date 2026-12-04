@@ -115,6 +115,15 @@ public final class SidebarAddressBarView: NSView {
 
   static let empty = ToolbarUrlState(host: "", restTrail: "", hoverTrail: "", hoverButtons: [], trailing: [], pinned: false)
 
+  public func beginDeveloperEdit(_ request: Int, finish: @escaping (ToolbarClick.Kind, String) -> Void) -> Bool {
+    field.beginNativeEdit(request, finish: finish)
+  }
+
+  @discardableResult
+  public func endDeveloperEdit(_ request: Int) -> Bool {
+    field.endNativeEdit(request)
+  }
+
   public var fieldFrame: CGRect { field.frame }
   public var navigationFrames: [String: CGRect] {
     Dictionary(uniqueKeysWithValues: buttons.filter { !$0.isHidden }.map { ("button:" + $0.state.id, $0.frame) })

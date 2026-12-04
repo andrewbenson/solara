@@ -1,5 +1,5 @@
 import type { AutofillPromptAnswer, PasswordPromptAnswer } from "@solara/solaracore";
-import { publishSettingsTopic } from "@solara/settings";
+import { pageCommandReceipt, publishSettingsTopic } from "@solara/settings";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { View } from "react-native";
 import { webviews } from "../../lib/webviews";
@@ -11,9 +11,9 @@ import { mediaTheme } from "../media/nativeMedia";
 
 const VERSION = 1;
 const passwordPromptKey = (prompt: { origin: string; username: string; state: string }) => `${prompt.origin}|${prompt.username}|${prompt.state === "update" ? "update" : "save"}`;
-export type PaneHistoryEvent = { kind: "open"; index: number; metaKey: boolean; shiftKey: boolean; altKey: boolean; middle: boolean } | { kind: "fullHistory" | "dismiss" };
+type HistoryMenuIdentity = { instance: number; document: string | null };
+export type PaneHistoryEvent = HistoryMenuIdentity & ({ kind: "open"; index: number; metaKey: boolean; shiftKey: boolean; altKey: boolean; middle: boolean } | { kind: "fullHistory" | "dismiss" });
 export type PaneClick = { metaKey: boolean; shiftKey: boolean; altKey: boolean };
-const handlers = new Map<string, { current: ((event: never) => void) | null }>();
 const windows: Record<string, Record<string, Record<string, object>>> = {};
 let queued = false;
 
@@ -47,7 +47,13 @@ addNativeSettingsHandlers({
       return void webviews.get(tabId)?.resolveUnresponsive(action === "exit");
     }
   },
-  "pane.history": (windowId: string, tabId: string, event: PaneHistoryEvent) => handlers.get(`history:${windowId}:${tabId}`)?.current?.(event as never),
+  "pane.history": (windowId: string, tabId: string, event: PaneHistoryEvent) => {
+    const claim = overlayClaims[overlaySlot(windowId, tabId, "history")]?.at(-1);
+    const menu = claim?.state as (HistoryMenuIdentity & { pageId: string }) | null | undefined;
+    if (!menu || event.instance !== menu.instance || event.document !== menu.document ||
+        pageCommandReceipt(menu.pageId) !== menu.document) return;
+    claim?.onHistoryEvent?.(event);
+  },
   "pane.password": (_windowId: string, tabId: string, action: PasswordPromptAnswer, username: string, key?: string) => {
     const shown = pageOf(tabId).passwordPrompt;
     if (shown && key !== undefined && passwordPromptKey(shown) !== key) return;
@@ -60,18 +66,6 @@ addNativeSettingsHandlers({
   },
 });
 
-export function useNativePaneHandler<Event>(kind: "history" | "selection", active: boolean, windowId: string, tabId: string, handler: (event: Event) => void) {
-  const ref = useRef(handler);
-  ref.current = handler;
-  useEffect(() => {
-    if (!active) return;
-    const key = `${kind}:${windowId}:${tabId}`;
-    const entry = ref as { current: ((event: never) => void) | null };
-    handlers.set(key, entry);
-    return () => void (handlers.get(key) === entry && handlers.delete(key));
-  }, [kind, active, windowId, tabId]);
-}
-
 export function usePageFrame() {
   const [frame, setFrame] = useState<PageFrame | null>(null);
   const ref = useRef<View>(null);
@@ -82,13 +76,14 @@ export function usePageFrame() {
   return { frame, ref, onLayout };
 }
 
-type OverlayClaim = { state: object | null };
+type OverlayClaim = { state: object | null; onHistoryEvent?: (event: PaneHistoryEvent) => void };
 const overlayClaims: Record<string, OverlayClaim[]> = {};
 const overlaySlot = (windowId: string, tabId: string, kind: string) => `${windowId}|${tabId}|${kind}`;
 
-export function useNativePaneOverlay(active: boolean, windowId: string, tabId: string, kind: string, state: object | null) {
+export function useNativePaneOverlay(active: boolean, windowId: string, tabId: string, kind: string, state: object | null, onHistoryEvent?: (event: PaneHistoryEvent) => void) {
   const key = state && JSON.stringify(state);
   const claim = useRef<OverlayClaim>({ state: null }).current;
+  claim.onHistoryEvent = onHistoryEvent;
   useEffect(() => {
     if (!active) return;
     claim.state = state;

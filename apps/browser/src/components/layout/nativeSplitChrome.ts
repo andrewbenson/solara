@@ -1,4 +1,4 @@
-import { startUrlEdit, useUrlEdit } from "../site/developerMode";
+import { useUrlEdit } from "../site/developerMode";
 import { publishSettingsTopic, windowPagesPoolActive } from "@solara/settings";
 import { useEffect } from "react";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
@@ -97,8 +97,6 @@ export function dropSplitToolbarPage(tabId: string, owner: object) {
 }
 
 addNativeSettingsHandlers({
-  "toolbar.startEdit": (tabId: string) => startUrlEdit(tabId),
-  "toolbar.presentURL": (tabId: string, request: number) => useUrlEdit.setState({ tabId, request }),
   "toolbar.endEdit": (tabId: string, request: number) => {
     const edit = useUrlEdit.getState();
     if (edit.tabId === tabId && edit.request === request) useUrlEdit.setState({ tabId: null });

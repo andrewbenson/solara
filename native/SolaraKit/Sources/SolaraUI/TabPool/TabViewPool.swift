@@ -207,6 +207,12 @@ public final class TabViewPool {
     places = applied.current
     shown = applied.visible
     endStaleHolds()
+    for op in ops {
+      guard case .attach(let incoming, let key, _) = op else { continue }
+      for (id, entry) in held where entry.over == incoming && entry.key == key {
+        watchHeldFrame(id, over: incoming, in: key, generation: entry.generation)
+      }
+    }
     for (id, next) in holding.sorted(by: { $0.key < $1.key }) {
       guard let page = pages[id], let key = next.key else { continue }
       startHold(id, page: page, over: next.id, key: key)
@@ -291,7 +297,11 @@ public final class TabViewPool {
 
   private func endStaleHolds() {
     for (id, entry) in held.sorted(by: { $0.key < $1.key }) {
-      guard places[entry.over] != .slot(entry.key) || !sameProfile(id, entry.over) else { continue }
+      let target = wanted.first { $0.tabId == entry.over }
+      if let target, TabViewPlan.slot(for: target, in: slots.keys) == entry.key,
+        places[entry.over].map({ $0 == .slot(entry.key) }) ?? true,
+        sameProfile(id, entry.over), let slot = slots.container(for: entry.key),
+        entry.page.view.superview === slot, slot.window != nil { continue }
       endHold(id, settle: true)
     }
   }
@@ -315,10 +325,20 @@ public final class TabViewPool {
         self.focusShownPage(in: key, window: window)
       }
     }
-    let release: @MainActor () -> Void = { [weak self] in self?.release(id, generation: generation) }
-    incoming.whenDrawn { _ in release() }
-    after(Self.holdLimit, release)
+    watchHeldFrame(id, over: next, in: key, generation: generation)
+    after(Self.holdLimit) { [weak self] in self?.release(id, generation: generation) }
     watchInput()
+  }
+
+  private func watchHeldFrame(_ id: String, over next: String, in key: TabSlotKey, generation: Int) {
+    guard let incoming = pages[next], let container = slots.container(for: key), let window = container.window,
+      incoming.view.superview === container else { return }
+    incoming.whenDrawn { [weak self, weak incoming, weak container, weak window] drawn in
+      guard drawn, let self, let incoming, let container, let window, self.pages[next]?.view === incoming.view,
+        self.slots.container(for: key) === container, incoming.view.superview === container,
+        incoming.view.window === window, self.held[id]?.page.view.superview === container else { return }
+      self.release(id, generation: generation)
+    }
   }
 
   private func watchInput() {
@@ -498,7 +518,8 @@ public final class TabViewPool {
     let trace = LayoutTrace.begin("paneAttach", tabId)
     defer { LayoutTrace.end(trace) }
     #endif
-    move(view, into: container, below: false)
+    let covered = held.values.contains { $0.over == tabId && $0.page.view.superview === container }
+    move(view, into: container, below: covered)
   }
 
   private func park(_ view: NSView, in windowId: String, initial: Bool = false, initialFrame: NSRect? = nil) {

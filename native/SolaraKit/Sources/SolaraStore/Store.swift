@@ -49,6 +49,7 @@ public final class Store: Sendable {
     var focusRevision = 0
     var windowActivationRevisions: [String: Int] = [:]
     var pagePlacementRevisions: [String: Int] = [:]
+    var offeredPageStartRevisions: [String: Int] = [:]
     var panelRevisions: [String: Int] = [:]
     var findVisibilityRevisions: [String: Int] = [:]
     var ring: [Patch] = []
@@ -72,7 +73,8 @@ public final class Store: Sendable {
       return (offset..<ring.count).map { ring[(ringStart + $0) % ring.count] }
     }
 
-    mutating func record(_ patch: Patch, state next: BrowserState, changes: ChangeSet) {
+    mutating func record(_ patch: Patch, state next: BrowserState, commit: Commit) {
+      let changes = commit.changes
       if state.ui.focusedWindowId != next.ui.focusedWindowId { focusRevision = patch.rev }
       for id in changes.windows.upserted {
         let before = state.windows[id]
@@ -97,15 +99,22 @@ public final class Store: Sendable {
       for id in changes.tabs.upserted {
         let before = state.tabs[id]
         let after = next.tabs[id]
+        let placementChanged = before?.windowId != after?.windowId || before?.profileId != after?.profileId ||
+          before?.pageIn != after?.pageIn || before?.unloaded != after?.unloaded
         let navigationChanged = before?.navigation != after?.navigation
-        if before?.windowId != after?.windowId || before?.profileId != after?.profileId ||
-          navigationChanged || before?.engine != after?.engine ||
-          before?.pageIn != after?.pageIn || before?.unloaded != after?.unloaded {
+        let engineChanged = before?.engine != after?.engine
+        if placementChanged || navigationChanged || engineChanged {
+          let establishesOfferedPage = !placementChanged && !navigationChanged &&
+            before?.adoptId != nil && before?.adoptId == after?.adoptId &&
+            before?.engine?.isEmpty != false && after?.engine == "chromium" &&
+            commit.previousPageGenerations[id] == nil && commit.currentPageGenerations[id] != nil
+          offeredPageStartRevisions[id] = establishesOfferedPage ? pagePlacementRevisions[id, default: 0] : nil
           pagePlacementRevisions[id] = patch.rev
         }
       }
       for id in changes.tabs.removed {
         pagePlacementRevisions[id] = nil
+        offeredPageStartRevisions[id] = nil
         findVisibilityRevisions[id] = nil
       }
       state = next
@@ -241,14 +250,20 @@ public final class Store: Sendable {
     sequenceIfNeeded { core.withLock { $0.pagePlacementRevisions[tabId] ?? 0 } }
   }
 
+  public func matchesOfferedPagePlacement(_ tabId: String, revision: Int) -> Bool {
+    sequenceIfNeeded {
+      core.withLock { $0.pagePlacementRevisions[tabId] == revision || $0.offeredPageStartRevisions[tabId] == revision }
+    }
+  }
+
   public func pageEscapeSurfaceStamp(tabId: String, windowId: String) -> (panel: Int, find: Int) {
     sequenceIfNeeded { core.withLock { ($0.panelRevisions[windowId] ?? 0, $0.findVisibilityRevisions[tabId] ?? 0) } }
   }
 
   public var displayState: BrowserState { published.withLock { $0 } }
 
-  private func record(_ core: inout Core, _ patch: Patch, state: BrowserState, changes: ChangeSet) {
-    core.record(patch, state: state, changes: changes)
+  private func record(_ core: inout Core, _ patch: Patch, state: BrowserState, commit: Commit) {
+    core.record(patch, state: state, commit: commit)
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("storeCommit", String(patch.rev))
     #endif
@@ -420,7 +435,7 @@ public final class Store: Sendable {
         core.held = nil
         let (settled, patch) = try settle(
           from: core.state, generations: pageGenerations(core.memory), rev: core.rev, settled: true, held, origin: heldFromSync ? .sync : .native, fromSync: tags && heldFromSync, tags: tags, commands: [], durable: false)
-        if let patch { record(&core, patch, state: held.state, changes: settled.changes) }
+        if let patch { record(&core, patch, state: held.state, commit: settled) }
         core.memory = held.memory
       }
       let heldByUser = core.held != nil && !core.heldFromSync
@@ -481,7 +496,7 @@ public final class Store: Sendable {
       core.held = session.depth > 0 ? session : nil
       let (commit, patch) = try settle(
         from: core.state, generations: pageGenerations(core.memory), rev: core.rev, settled: core.held == nil, session, origin: origin, fromSync: fromSync, tags: tags, commands: commands, durable: durable)
-      if let patch { record(&core, patch, state: session.state, changes: commit.changes) }
+      if let patch { record(&core, patch, state: session.state, commit: commit) }
       core.memory = session.memory
       return commit
     }

@@ -34,6 +34,9 @@ public enum WindowHost {
   @MainActor public static func commandFocusCurrent(_ generation: Int) -> Bool {
     FocusHandoff.shared.isCurrent(generation)
   }
+  @MainActor public static func commandFocusEpoch(_ window: NSWindow) -> Int {
+    FocusHandoff.shared.commandEpoch(in: window)
+  }
   @MainActor public static func commandFocusLive(_ generation: Int) -> Bool {
     FocusHandoff.shared.isLive(generation)
   }
@@ -1436,6 +1439,7 @@ final class FocusHandoff {
   private var lastReleased: [ObjectIdentifier: Released] = [:]
   private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Solara", category: "focus")
   private var generations = 0
+  private let commandEpochs = NSMapTable<NSWindow, NSNumber>.weakToStrongObjects()
   private var begun: Int?
   private var monitor: Any?
   private let editKeys = NSMapTable<NSEvent, NSArray>(keyOptions: .weakMemory, valueOptions: .strongMemory)
@@ -1469,6 +1473,7 @@ final class FocusHandoff {
       window.makeFirstResponder(nil)
     }
     generations += 1
+    commandEpochs.setObject(NSNumber(value: generations), forKey: window)
     let pressed = Self.origin(of: acknowledged ?? NSApp.currentEvent)
     drop(in: gate) { !FocusGateRules.keepsAfterBegin(heldAt: $0.at, commandPressedAt: pressed) }
     for index in gate.held.indices { gate.held[index].generation = generations }
@@ -1477,6 +1482,10 @@ final class FocusHandoff {
     note("begin \(generations)")
     adoptPending(in: window, from: focused, into: gate)
     return generations
+  }
+
+  func commandEpoch(in window: NSWindow) -> Int {
+    commandEpochs.object(forKey: window)?.intValue ?? 0
   }
 
   func takeBegun() -> Int? {

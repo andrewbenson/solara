@@ -66,6 +66,7 @@ public struct PageDescriptor: Equatable, Sendable {
   public let sessionGeneration: String?
   public var runtimeState: PageRuntimeState?
   public var protectionKnown = false
+  public var documentRevision: Int?
   public var ready: PageReadyFacts? = nil
   public var navigation: JSONValue? = nil
   public var tabID: String { registration.tabID }

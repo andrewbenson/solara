@@ -80,6 +80,7 @@ public final class PageHostBinding {
   fileprivate var movedNavigationSeq: Int?
   fileprivate var sameProfileMove = false
   fileprivate var associatedNativePage = false
+  fileprivate var physicalIdentity: ObjectIdentifier?
   fileprivate var runtimeState = PageRuntimeState()
   fileprivate var reportedMedia: Set<NowPlayingStore.Field> = []
   fileprivate let onTransfer: (@MainActor () -> Void)?
@@ -156,6 +157,7 @@ public final class PageIssuer {
   private struct NativeExecution {
     weak var page: AnyObject?
     let binding: PageHostBinding
+    let id: UUID
     var media: NowPlayingStore.Snapshot? = nil
   }
 
@@ -175,6 +177,22 @@ public final class PageIssuer {
   private var hasBegunRuntime = false
   private var mediaEnded = false
   private nonisolated let cleanProtection = Mutex<[String: String]>([:])
+  private nonisolated let documents = Mutex([String: DocumentStamp]())
+
+  public struct DocumentStamp: Equatable, Sendable {
+    let identity: PageIdentity
+    let revision: Int
+    let physical: ObjectIdentifier?
+  }
+
+  public nonisolated func documentStamp(tabId: String) -> DocumentStamp? {
+    documents.withLock { $0[tabId] }
+  }
+
+  private func publishDocument(_ binding: PageHostBinding) {
+    let stamp = DocumentStamp(identity: binding.identity, revision: binding.documentRevision, physical: binding.physicalIdentity)
+    documents.withLock { $0[binding.tabId] = stamp }
+  }
   private var registrations: [PageRegistration: PageHostBinding] = [:]
   private var rendererActivations: [@MainActor () -> Bool] = []
 
@@ -203,6 +221,7 @@ public final class PageIssuer {
           var copy = descriptor
           copy.runtimeState = self.runtimeState(binding)
           copy.protectionKnown = self.protectionKnown(binding)
+          copy.documentRevision = binding.documentRevision
           copy.ready = snapshot.facts?.ready
           copy.navigation = binding.navigation
           return copy
@@ -330,7 +349,9 @@ public final class PageIssuer {
 
   public func protectionKnown(_ binding: PageHostBinding) -> Bool {
     store.sequence {
-      currentInScope(binding, requirePage: true) && !binding.protectionHistoryLost &&
+      currentInScope(binding, requirePage: true) &&
+        (binding.host != .reactNative || binding.windowId == binding.mountedWindowId) &&
+        !binding.protectionHistoryLost &&
         protectionRuntimeID != nil && binding.firstDeliveryRuntimeID == protectionRuntimeID
     }
   }
@@ -355,6 +376,26 @@ public final class PageIssuer {
 
   public func binding(tabId: String) -> PageHostBinding? {
     store.sequenceIfNeeded { bindings[tabId] }
+  }
+
+  public func transferReceipt(tabId: String) -> String? {
+    store.sequenceIfNeeded {
+      guard let binding = bindings[tabId], currentInScope(binding, requirePage: true),
+        let key = binding.physicalIdentity, let execution = nativeExecutions[key], execution.binding === binding,
+        execution.page != nil else { return nil }
+      return "\(execution.id.uuidString):\(binding.documentRevision)"
+    }
+  }
+
+  public func commandReceipt(tabId: String) -> String? {
+    store.sequenceIfNeeded {
+      guard let tab = store.state.tabs[tabId] else { return nil }
+      let placement = store.pagePlacementRevision(tabId)
+      if let binding = bindings[tabId], currentInScope(binding, requirePage: true) {
+        return "\(placement):\(binding.sessionGeneration):\(binding.registrationGeneration):\(binding.documentRevision):\(tab.navigation?.seq ?? -1)"
+      }
+      return "\(placement):unmounted:\(tab.navigation?.seq ?? -1)"
+    }
   }
 
   public func binding(identity: PageIdentity) -> PageHostBinding? {
@@ -390,6 +431,7 @@ public final class PageIssuer {
       binding.setRegistration(registration)
       bindings[tabId] = binding
       registrations[registration] = binding
+      publishDocument(binding)
       publishProtectionInScope(binding)
       guard establishInScope(binding, reestablished: false) else {
         retireInScope(binding)
@@ -431,6 +473,7 @@ public final class PageIssuer {
     }
     if bindings[binding.tabId] === binding {
       bindings[binding.tabId] = nil
+      documents.withLock { $0[binding.tabId] = nil }
       if !mediaEnded {
         rememberMediaInScope(binding)
         NowPlayingStore.shared.end(tabId: binding.tabId)
@@ -588,7 +631,10 @@ public final class PageIssuer {
     }
     if ["onDocumentCommitted", "onDiscarded", "onCrashed"].contains(name) {
       store.sequence {
-        if currentInScope(binding, requirePage: true) { binding.documentRevision &+= 1 }
+        if currentInScope(binding, requirePage: true) {
+          binding.documentRevision &+= 1
+          publishDocument(binding)
+        }
       }
     }
     if Self.consumePromptEvent?(self, binding, name, payload) == true { return nil }
@@ -777,9 +823,16 @@ public final class PageIssuer {
         transferExecutionInScope(from: source, to: binding)
       }
       binding.associatedNativePage = true
-      nativeExecutions[key] = NativeExecution(page: page, binding: binding)
+      binding.physicalIdentity = key
+      let physicalReceipt = previous.flatMap { previous -> UUID? in
+        guard previous.page === page, previous.binding.engine == binding.engine,
+          previous.binding.profile == binding.profile else { return nil }
+        return previous.id
+      }
+      nativeExecutions[key] = NativeExecution(page: page, binding: binding, id: physicalReceipt ?? UUID())
+      if replaced { binding.documentRevision &+= 1 }
+      publishDocument(binding)
       if replaced {
-        binding.documentRevision &+= 1
         for observer in Self.lifecycleObservers { observer(self, binding, "onPagePhysicalReplaced", .null) }
       }
     }
@@ -791,10 +844,18 @@ public final class PageIssuer {
       movedMediaWindowInScope(source.binding, windowId: binding.windowId) {
       NowPlayingStore.shared.restore(media, tabId: binding.tabId, excluding: binding.reportedMedia)
     }
+    binding.documentRevision &+= source.binding.documentRevision
     binding.executedNavigationSeq = source.binding.executedNavigationSeq
     binding.sameProfileMove = true
     try? store.rebasePageExecutionInScope(binding.tabId, generation: binding.sessionGeneration,
       executedNavigationSeq: binding.executedNavigationSeq)
+  }
+
+  public func nativePage(_ binding: PageHostBinding) -> AnyObject? {
+    store.sequence {
+      guard currentInScope(binding, requirePage: true) else { return nil }
+      return nativeExecutions.values.first(where: { $0.binding === binding })?.page
+    }
   }
 
   public func noteExecuted(_ binding: PageHostBinding, navigationSeq: Int?) {

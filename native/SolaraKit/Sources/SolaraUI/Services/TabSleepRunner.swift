@@ -25,7 +25,9 @@ public final class TabSleepRunner {
   private let notificationCenter: NotificationCenter
   private let schedule: Schedule
   private let observePressure: ObservePressure
-  private let pendingPermission: @MainActor (String) -> Bool
+  private let isAvailable: @MainActor () -> Bool
+  private let workspaceEpoch: @MainActor () -> Int?
+  private let pendingPermission: @MainActor (PageDescriptor) -> Bool
   private var appActive = false
   private var activeSince: Double = 0
   private var activeTotal: Double = 0
@@ -44,6 +46,14 @@ public final class TabSleepRunner {
   private var runID = UUID()
   private var sweepID: UUID?
 
+  private struct Receipt {
+    let page: PageDescriptor
+    let windowId: String
+    let profileId: String
+    let placement: Int
+    let workspaceEpoch: Int
+  }
+
   @MainActor
   private final class CallTicket {
     var id: UUID?
@@ -60,7 +70,9 @@ public final class TabSleepRunner {
     notificationCenter: NotificationCenter = .default,
     schedule: @escaping Schedule = TabSleepRunner.scheduleTicks,
     observePressure: @escaping ObservePressure = TabSleepRunner.observeSystemPressure,
-    pendingPermission: @escaping @MainActor (String) -> Bool = { _ in true }
+    isAvailable: @escaping @MainActor () -> Bool = { true },
+    workspaceEpoch: @escaping @MainActor () -> Int? = { 0 },
+    pendingPermission: @escaping @MainActor (PageDescriptor) -> Bool = { _ in true }
   ) {
     self.store = store
     self.pages = pages
@@ -72,6 +84,8 @@ public final class TabSleepRunner {
     self.notificationCenter = notificationCenter
     self.schedule = schedule
     self.observePressure = observePressure
+    self.isAvailable = isAvailable
+    self.workspaceEpoch = workspaceEpoch
     self.pendingPermission = pendingPermission
   }
 
@@ -169,39 +183,48 @@ public final class TabSleepRunner {
     var slept: [String] = []
     for id in candidates {
       guard isCurrent(run), !Task.isCancelled, slept.count < policy.perSweep else { break }
-      guard let descriptor = store.sequence({ eligibleDescriptor(id) }) else { continue }
-      do {
-        guard let reasons = try await request(descriptor, .reasonsNotToSleep, run: run) else {
-          if isCurrent(run) { lastChromeReasons.removeValue(forKey: id) }
-          continue
-        }
-        guard isCurrent(run), pages.descriptor(descriptor.registration) == descriptor else { continue }
-        lastChromeReasons[id] = reasons
-        guard reasons.allSatisfy({ $0 == "pinnedTab" }) else { continue }
-        let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
-        let outcome = try await request(descriptor, command, run: run)
-        if outcome == .discarded { slept.append(id) }
-      } catch {
-        continue
-      }
+      if await discard(id, run: run, automatic: true) { slept.append(id) }
     }
     return slept
   }
 
   public func sleepOnRequest(_ id: String) async -> Bool {
-    guard isRunning, Self.activeRunner === self else { return false }
-    let run = runID
-    guard let descriptor = store.sequence({ requestable(id) ? eligibleDescriptor(id) : nil }) else { return false }
+    await discard(id, run: runID, automatic: false)
+  }
+
+  private func discard(_ id: String, run: UUID, automatic: Bool) async -> Bool {
+    guard isCurrent(run), let receipt = store.sequence({ receipt(id) }) else { return false }
     do {
-      guard let reasons = try await request(descriptor, .reasonsNotToSleep, run: run, candidate: false), isCurrent(run) else { return false }
-      lastChromeReasons[id] = reasons
+      let reply = try await request(receipt, .reasonsNotToSleep, run: run, automatic: automatic)
+      guard store.sequence({ current(receipt, run: run) && eligibleDescriptor(id) == receipt.page }) else { return false }
+      if automatic || reply != nil { lastChromeReasons[id] = reply }
+      guard let reasons = reply else { return false }
       guard reasons.allSatisfy({ $0 == "pinnedTab" }) else { return false }
       let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
-      let outcome = try await request(descriptor, command, run: run, candidate: false)
-      return outcome == .discarded
+      let outcome = try await request(receipt, command, run: run, automatic: automatic)
+      return outcome == .discarded && store.sequence {
+        guard current(receipt, run: run), let page = pages.descriptor(receipt.page.registration) else { return false }
+        if page.documentRevision == receipt.page.documentRevision { return true }
+        return store.state.live[id]?.discarded == true &&
+          receipt.page.documentRevision.map { $0 &+ 1 } == page.documentRevision
+      }
     } catch {
       return false
     }
+  }
+
+  private func receipt(_ id: String) -> Receipt? {
+    guard let epoch = workspaceEpoch(), let page = eligibleDescriptor(id), let tab = store.state.tabs[id] else { return nil }
+    return Receipt(page: page, windowId: tab.windowId, profileId: tab.profileId,
+      placement: store.pagePlacementRevision(id), workspaceEpoch: epoch)
+  }
+
+  private func current(_ receipt: Receipt, run: UUID) -> Bool {
+    let id = receipt.page.tabID
+    let tab = store.state.tabs[id]
+    return isCurrent(run) && workspaceEpoch() == receipt.workspaceEpoch && !Task.isCancelled && tab?.windowId == receipt.windowId && tab?.profileId == receipt.profileId &&
+      store.pagePlacementRevision(id) == receipt.placement && !store.memory.closingWindows.contains(receipt.windowId) &&
+      pages.descriptor(receipt.page.registration) != nil
   }
 
   private func requestable(_ id: String) -> Bool {
@@ -209,13 +232,12 @@ public final class TabSleepRunner {
     return state.tabs[id] != nil && !shownIDs(state).contains(id) && state.live[id]?.discarded != true
   }
 
-  private func request<Output>(_ descriptor: PageDescriptor, _ request: PageRequest<Output>, run: UUID, candidate: Bool = true) async throws -> Output {
+  private func request<Output>(_ receipt: Receipt, _ request: PageRequest<Output>, run: UUID, automatic: Bool) async throws -> Output {
+    let descriptor = receipt.page
     let value: PageValue = try await withCheckedThrowingContinuation { continuation in
       store.sequence {
-        guard isCurrent(run), !Task.isCancelled,
-          pages.descriptor(descriptor.registration) == descriptor,
-          eligibleDescriptor(descriptor.tabID)?.registration == descriptor.registration,
-          candidate ? candidateIDs().contains(descriptor.tabID) : requestable(descriptor.tabID) else {
+        guard current(receipt, run: run), eligibleDescriptor(descriptor.tabID) == descriptor,
+          automatic ? candidateIDs().contains(descriptor.tabID) : requestable(descriptor.tabID) else {
           continuation.resume(throwing: PageRegistryError.cancelled(descriptor.registration))
           return
         }
@@ -235,7 +257,7 @@ public final class TabSleepRunner {
   }
 
   private func isCurrent(_ run: UUID) -> Bool {
-    isRunning && Self.activeRunner === self && runID == run
+    isRunning && Self.activeRunner === self && runID == run && isAvailable()
   }
 
   private func scheduleSweep() {
@@ -273,6 +295,12 @@ public final class TabSleepRunner {
     lastShown = shown
   }
 
+  public func canFreeze(_ descriptor: PageDescriptor) -> Bool {
+    store.sequence { isAvailable() && workspaceEpoch() != nil && eligibleDescriptor(descriptor.tabID) == descriptor }
+  }
+
+  public var shownPages: Set<String> { store.sequence { shownIDs(store.state) } }
+
   private func shownIDs(_ state: BrowserState) -> Set<String> {
     var shown: Set<String> = []
     for window in state.windows.values {
@@ -289,6 +317,7 @@ public final class TabSleepRunner {
     let cursor = store.deliveryCursor()
     guard cursor.committed == cursor.delivered, observedRevision >= cursor.committed else { return [] }
     let state = store.state
+    guard state.settings["sleepInactiveTabs"]?.bool != false else { return [] }
     track(state, revision: store.rev)
     let now = activeMilliseconds
     let unused = TabSleepPolicy.unusedProfiles(profileIds: state.profiles.keys,
@@ -314,6 +343,7 @@ public final class TabSleepRunner {
 
   private func keepAliveReason(_ descriptor: PageDescriptor, state: BrowserState) -> String? {
     let id = descriptor.tabID
+    guard state.tabs[id].map({ !store.memory.closingWindows.contains($0.windowId) }) == true else { return "closing" }
     guard descriptor.protectionKnown else { return "awaiting runtime page facts" }
     if let reason = sleep.solaraReasonNotToSleep(id) { return reason }
     if Splits.splitOf(state, id) != nil { return "in a split" }
@@ -322,7 +352,7 @@ public final class TabSleepRunner {
     if live.playingAudio { return "playing audio" }
     if live.isLoading { return "loading" }
     if let reason = CaptureSleepProtection.reason?(id) { return reason }
-    if pendingPermission(id) { return "asking for permission" }
+    if pendingPermission(descriptor) { return "asking for permission" }
     guard let facts = store.pageFacts(id), facts.generation == descriptor.sessionGeneration, facts.ready != nil else { return "awaiting page facts" }
     if let runtime = descriptor.runtimeState {
       if runtime.capturing { return "capturing" }
@@ -361,6 +391,43 @@ public final class TabSleepRunner {
     return {
       source.setEventHandler(handler: nil)
       source.cancel()
+    }
+  }
+}
+
+
+@MainActor
+public final class TabFreezeTracker {
+  private let pages: PageRegistry
+  private var frozen: Set<PageRegistration> = []
+  private var thawing: Set<PageRegistration> = []
+
+  public init(pages: PageRegistry) {
+    self.pages = pages
+  }
+
+  public func freeze(_ registration: PageRegistration) {
+    guard frozen.insert(registration).inserted else { return }
+    pages.call(registration, command: .setFrozen(true)) { [self] result in
+      if case .failure(.retired) = result { retired(registration) }
+    }
+  }
+
+  public func retired(_ registration: PageRegistration) {
+    frozen.remove(registration)
+    thawing.remove(registration)
+  }
+
+  public func thaw(shown: Set<String>? = nil) {
+    for registration in frozen where shown?.contains(registration.tabID) != false {
+      guard thawing.insert(registration).inserted else { continue }
+      pages.call(registration, command: .setFrozen(false)) { [self] result in
+        thawing.remove(registration)
+        switch result {
+        case .success, .failure(.retired): retired(registration)
+        case .failure: break
+        }
+      }
     }
   }
 }

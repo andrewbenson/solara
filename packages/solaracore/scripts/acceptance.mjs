@@ -945,7 +945,7 @@ async function pageFor(tabId, urlPart) {
 }
 let mainWindow = null;
 let first;
-const nativeSleepExpected = () => process.env.SOLARA_NATIVE_TAB_SLEEP !== "0" && process.env.SOLARA_TAB_POOL !== "0";
+const nativeSleepExpected = () => process.env.SOLARA_NATIVE_TAB_SLEEP !== "0";
 let personal = null;
 const eventsOf = async (tabId) => {
   const browser = await browserOf(tabId);
@@ -3316,7 +3316,7 @@ try {
     if (!nativeSleepExpected()) {
       const runner = await dev("status");
       const store = await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.status()`);
-      if (runner.running || store?.nativeTabSleep) throw new Error(`the native runner runs although ${process.env.SOLARA_TAB_POOL === "0" ? "the pool is off and it can't see RN pages' permissions" : "SOLARA_NATIVE_TAB_SLEEP=0"}: ${JSON.stringify({ runner, store })}`);
+      if (runner.running || store?.nativeTabSleep) throw new Error(`the native runner runs with SOLARA_NATIVE_TAB_SLEEP=0: ${JSON.stringify({ runner, store })}`);
       const fallback = await openTab(`${base}/solid?c=00aa00&t=Fallback`, "Fallback", false);
       try {
         await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);

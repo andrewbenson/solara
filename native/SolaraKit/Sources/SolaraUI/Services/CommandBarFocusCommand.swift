@@ -12,7 +12,11 @@ public struct CommandBarFocusPlan: Equatable, Sendable {
   public let commands: [Command]
 
   public func isCurrent(state: BrowserState, closing: Set<String>, gateLive: Bool) -> Bool {
-    guard gateLive, let next = CommandBarFocusCommand.plan(windowId: windowId, state: state, closing: closing) else { return false }
+    guard gateLive else { return false }
+    let next = destination == .developer
+      ? CommandBarFocusCommand.developerPlan(windowId: windowId, tabId: tabId, state: state, closing: closing)
+      : CommandBarFocusCommand.plan(windowId: windowId, state: state, closing: closing)
+    guard let next else { return false }
     return next.windowId == windowId && next.tabId == tabId && next.profileId == profileId && next.text == text && next.destination == destination
   }
 
@@ -52,6 +56,16 @@ public enum CommandBarFocusCommand {
       let plan = plan(windowId: windowId, state: state, closing: []), plan.destination == .newTab,
       shown.insert(plan.tabId).inserted, state.windowUi[windowId]?.panelOpen != true else { return nil }
     return plan.commands.first
+  }
+
+  public static func developerPlan(windowId: String, tabId: String, state: BrowserState, closing: Set<String>) -> CommandBarFocusPlan? {
+    guard !closing.contains(windowId), let window = state.windows[windowId],
+      let tab = state.tabs[tabId], tab.windowId == windowId, tab.profileId == window.profileId,
+      OmniboxCommandSources.isDeveloperURL(tab.url, settings: state.settings, profileId: tab.profileId) else { return nil }
+    let selected = state.activeTabId(windowId)
+    guard selected == tabId || state.peeks[windowId].map({ $0.tabId == tabId && $0.sourceId == selected }) == true else { return nil }
+    return CommandBarFocusPlan(windowId: windowId, tabId: tabId, profileId: tab.profileId,
+      text: tab.url, destination: .developer, commands: [])
   }
 
   public static func plan(windowId: String?, state s: BrowserState, closing: Set<String>) -> CommandBarFocusPlan? {

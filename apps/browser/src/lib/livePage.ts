@@ -1,12 +1,11 @@
+import { pageMountReady, pageTransferReceipt } from "@solara/settings";
 import type { WebViewHandle } from "@solara/solaracore";
 import { requestPinHandOff } from "../components/layout/pinHandoff";
 import { useBrowser } from "../store/browser";
 import { activeTabId } from "../store/model";
-import { webviewMount, webviews } from "./webviews";
+import { onWebviewMount, webviewMount, webviews } from "./webviews";
 
 const ARRIVAL_DEADLINE_MS = 3000;
-const ARRIVAL_POLL_MS = 30;
-const SETTLE_MS = 60;
 
 const store = () => useBrowser.getState();
 
@@ -21,20 +20,50 @@ export async function withLivePage(tabId: string, act: (page: WebViewHandle, pag
     return;
   }
   const windowId = tab.windowId;
-  const before = webviewMount(holderId);
-  if (!(await requestPinHandOff(tabId))) return;
-  const shownHere = () => {
-    const holder = store().tabs[holderId];
-    return holder?.windowId === windowId && !holder.pageIn && activeTabId(store(), windowId) === holderId;
-  };
-  const until = Date.now() + ARRIVAL_DEADLINE_MS;
-  while (Date.now() < until && shownHere()) {
-    const page = webviews.get(holderId);
-    if (page && webviewMount(holderId) !== before) {
-      await new Promise((done) => setTimeout(done, SETTLE_MS));
-      if (shownHere() && webviews.get(holderId) === page) act(page, holderId);
-      return;
-    }
-    await new Promise((done) => setTimeout(done, ARRIVAL_POLL_MS));
-  }
+  const initialSelection = activeTabId(store(), windowId);
+  const transfer = pageTransferReceipt(holderId);
+  if (!transfer) return;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    let wasShown = false;
+    let readiness: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      clearTimeout(readiness);
+      unsubscribeMount();
+      unsubscribeSelection();
+      resolve();
+    };
+    const selectionChanged = () => {
+      if (finished) return;
+      const snapshot = store();
+      const holder = snapshot.tabs[holderId];
+      const selected = activeTabId(snapshot, windowId);
+      if (holder?.windowId === windowId && !holder.pageIn && selected === holderId) {
+        wasShown = true;
+      } else if (!holder || wasShown || (selected !== initialSelection && selected !== holderId)) {
+        done();
+      }
+    };
+    const arrive = () => {
+      clearTimeout(readiness);
+      selectionChanged();
+      if (finished) return;
+      const page = webviews.get(holderId);
+      const mount = webviewMount(holderId);
+      if (!wasShown || !page || !mount || mount.temporary || !pageMountReady(holderId, windowId, page.nativeTag(), transfer)) {
+        readiness = setTimeout(arrive, 25);
+        return;
+      }
+      done();
+      act(page, holderId);
+    };
+    const unsubscribeMount = onWebviewMount((id) => { if (id === holderId) queueMicrotask(arrive); });
+    const unsubscribeSelection = useBrowser.subscribe(selectionChanged);
+    const timeout = setTimeout(done, ARRIVAL_DEADLINE_MS);
+    if (!requestPinHandOff(tabId)) done();
+    else arrive();
+  });
 }

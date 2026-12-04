@@ -85,6 +85,7 @@ final class NativeCommandBarFocus {
   private let plan: CommandBarFocusPlan
   private let store: Store
   private let ownership = NativeStoreHandle.ownershipGeneration
+  private let workspaceEpoch: Int
   private weak var window: NSWindow?
   private let generation: Int?
   private let receipt: CommandBarFocusReceipt
@@ -93,15 +94,21 @@ final class NativeCommandBarFocus {
   private let sourceWasDeveloperEditor: Bool
   private var restorePageFocus: FocusMoves.PageFocus?
   private var finished = false
-  private var presentedDeveloper = false
+  private weak var developerSource: NSView?
+  private weak var preferredDeveloperSource: NSView?
+  private var usesPreferredDeveloperSource = false
   private var listener: Int?
-  private let page: PageIdentity?
+  private let page: PageActionScope?
+  private let placement: Int
+  private let peek: Peek?
   private weak var issuer: PageIssuer?
 
-  private init(_ plan: CommandBarFocusPlan, store: Store, window: NSWindow, generation: Int?, sourceWasDeveloperEditor: Bool) {
+  private init(_ plan: CommandBarFocusPlan, store: Store, window: NSWindow, generation: Int?, workspaceEpoch: Int, sourceWasDeveloperEditor: Bool) {
     let issuer = PageIssuer.shared
     self.issuer = issuer
-    page = issuer?.store.sequence { issuer?.binding(tabId: plan.tabId)?.identity }
+    page = NativeEngineCommands.pageScope(plan.tabId)
+    placement = store.pagePlacementRevision(plan.tabId)
+    peek = store.state.peeks[plan.windowId]
     Self.nextEditorRequest -= 1
     editorRequest = Self.nextEditorRequest
     receipt = CommandBarFocusReceipt(plan: plan, request: Self.nextEditorRequest, ownership: NativeStoreHandle.ownershipGeneration, deadline: ProcessInfo.processInfo.systemUptime + 0.35)
@@ -109,8 +116,9 @@ final class NativeCommandBarFocus {
     self.store = store
     self.window = window
     self.generation = generation
+    self.workspaceEpoch = workspaceEpoch
     self.sourceWasDeveloperEditor = sourceWasDeveloperEditor
-    if let view = TabPoolHost.shared.pageView(plan.tabId) { restorePageFocus = FocusMoves.preparePageFocus?(view) }
+    if let view = Self.pageView(plan.tabId) { restorePageFocus = FocusMoves.preparePageFocus?(view) }
     source = window.firstResponder.map(ObjectIdentifier.init)
     delegate = (window.firstResponder as? NSTextView)?.delegate.map { ObjectIdentifier($0) }
   }
@@ -120,8 +128,8 @@ final class NativeCommandBarFocus {
     if let id, let previous = requests.removeValue(forKey: id) { DispatchQueue.main.async { previous.retire() } }
   }
 
-  static func perform(windowId: String?) -> Bool {
-    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else {
+  static func perform(windowId: String?, developerTabId: String? = nil, developerSource: NSView? = nil) -> Bool {
+    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store, let workspaceEpoch = WindowHost.workspaceActivationEpoch else {
       #if DEBUG
       FocusMoves.trace("commandBar perform: workspace unavailable")
       #endif
@@ -132,7 +140,12 @@ final class NativeCommandBarFocus {
         for request in Array(requests.values) where request.ownership != NativeStoreHandle.ownershipGeneration { request.retire() }
       }
     }
-    guard let plan = CommandBarFocusCommand.plan(windowId: windowId, state: store.state, closing: store.memory.closingWindows) else {
+    let plan = if let developerTabId, let windowId {
+      CommandBarFocusCommand.developerPlan(windowId: windowId, tabId: developerTabId, state: store.state, closing: store.memory.closingWindows)
+    } else {
+      CommandBarFocusCommand.plan(windowId: windowId, state: store.state, closing: store.memory.closingWindows)
+    }
+    guard let plan else {
       #if DEBUG
       FocusMoves.trace("commandBar perform: plan nil")
       #endif
@@ -150,8 +163,10 @@ final class NativeCommandBarFocus {
     previous?.retire()
     NativeWorkspaceCommands.cancelPendingFindFocus(windowId: plan.windowId)
     NativeWorkspaceCommands.cancelNewTabFocus(windowId: plan.windowId, restoring: true)
-    let request = NativeCommandBarFocus(plan, store: store, window: window, generation: generation,
+    let request = NativeCommandBarFocus(plan, store: store, window: window, generation: generation, workspaceEpoch: workspaceEpoch,
       sourceWasDeveloperEditor: sourceWasDeveloperEditor)
+    request.preferredDeveloperSource = developerSource
+    request.usesPreferredDeveloperSource = developerSource != nil
     requests[plan.windowId] = request
     request.listener = store.subscribe { [weak request] commit in
       let valid = plan.isCurrent(state: commit.state, closing: [], gateLive: true)
@@ -236,13 +251,15 @@ final class NativeCommandBarFocus {
     guard let page else { return true }
     guard let issuer, PageIssuer.shared === issuer else { return false }
     return issuer.store.sequence {
-      guard let binding = issuer.binding(identity: page) else { return false }
-      return issuer.isCurrent(binding)
+      guard let binding = issuer.binding(identity: page.identity) else { return false }
+      return issuer.isCurrent(binding) && binding.documentRevision == page.documentRevision
     }
   }
 
   private var current: Bool {
-    NativeStoreHandle.ownsWorkspace && NativeStoreHandle.store === store
+    NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store
+      && WindowHost.workspaceActivationEpoch == workspaceEpoch
+      && store.pagePlacementRevision(plan.tabId) == placement && store.state.peeks[plan.windowId] == peek
       && window != nil && window === WindowHost.contentView(plan.windowId)?.window && window?.isKeyWindow == true
       && pageCurrent
       && !finished && receipt.allows(request: Self.requests[plan.windowId]?.editorRequest ?? 0,
@@ -281,22 +298,14 @@ final class NativeCommandBarFocus {
     var destination: NSView?
     switch plan.destination {
     case .developer:
-      if !presentedDeveloper {
-        presentedDeveloper = true
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          guard self.current else {
-            #if DEBUG
-            self.trace("developer: request not current")
-            #endif
-            return self.finish(restoring: true)
-          }
-          _ = await SettingsAdapters.js("toolbar.presentURL", self.plan.tabId, self.editorRequest)
-        }
+      if developerSource == nil, let window {
+        let view = usesPreferredDeveloperSource
+          ? preferredDeveloperSource : Self.visibleDeveloperSource(tabId: plan.tabId, in: window.contentView)
+        if let view, view.window === window { beginDeveloper(in: view) }
       }
-      #if DEBUG
-      trace("attempt: awaiting developer")
-      #endif
+      if developerSource == nil {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.attempt() }
+      }
       return
     case .hero:
       destination = NativeNewTabView.commandFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId)
@@ -310,10 +319,77 @@ final class NativeCommandBarFocus {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.attempt() }
   }
 
+  private static func pageView(_ tabId: String) -> NSView? {
+    if let pooled = TabPoolHost.shared.pageView(tabId) { return pooled }
+    return PageIssuer.shared?.binding(tabId: tabId)?.owner as? NSView
+  }
+
+  private static func visibleDeveloperSource(tabId: String, in root: NSView?) -> NSView? {
+    guard let root, !root.isHiddenOrHasHiddenAncestor, !root.bounds.isEmpty else { return nil }
+    if let bar = root as? SidebarAddressBarView, !bar.navigationOnly,
+      bar.state?.tabId == tabId, bar.state?.url?.developer != nil { return bar }
+    if let toolbar = root as? ToolbarView, toolbar.state?.tabId == tabId, toolbar.state?.url?.developer != nil { return toolbar }
+    for child in root.subviews.reversed() {
+      if let result = visibleDeveloperSource(tabId: tabId, in: child) { return result }
+    }
+    return nil
+  }
+
+  private func beginDeveloper(in view: NSView) {
+    let toolbar = view as? ToolbarView
+    let sidebar = view as? SidebarAddressBarView
+    let binding = toolbar?.bindingGeneration ?? sidebar?.bindingGeneration
+    let window = self.window
+    let store = self.store
+    let ownership = self.ownership
+    let workspaceEpoch = self.workspaceEpoch
+    let plan = self.plan
+    let placement = self.placement
+    let peek = self.peek
+    let scope = page
+    let token = editorRequest
+    developerSource = view
+    let finish: (ToolbarClick.Kind, String) -> Void = { [weak view, weak window] kind, text in
+      guard let view, let window else { return }
+      let toolbar = view as? ToolbarView
+      let sidebar = view as? SidebarAddressBarView
+      let end = {
+        guard (toolbar?.endDeveloperEdit(token) ?? sidebar?.endDeveloperEdit(token)) == true else { return }
+        AutoHideHost.holdsChanged(plan.windowId)
+        guard kind == .submit || kind == .cancel,
+          NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === store,
+          NativeStoreHandle.ownershipGeneration == ownership, WindowHost.workspaceActivationEpoch == workspaceEpoch,
+          view.window === window,
+          WindowHost.contentView(plan.windowId)?.window === window,
+          binding == (toolbar?.bindingGeneration ?? sidebar?.bindingGeneration),
+          store.pagePlacementRevision(plan.tabId) == placement, store.state.peeks[plan.windowId] == peek,
+          plan.isCurrent(state: store.state, closing: store.memory.closingWindows, gateLive: true) else { return }
+        if let scope {
+          guard let current = NativeEngineCommands.pageScope(plan.tabId), current.identity == scope.identity,
+            current.documentRevision == scope.documentRevision else { return }
+        }
+        if kind == .submit {
+          _ = NativeOmniboxActions.addressClick(ToolbarClick(id: "urlEdit", kind: .submit, text: text),
+            windowId: plan.windowId, tabId: plan.tabId, view: view)
+        }
+        if window.firstResponder == nil || window.firstResponder === window {
+          NativeWorkspaceCommands.restoreContentFocus(windowId: plan.windowId, store: store, tabId: plan.tabId)
+        }
+      }
+      if kind == .blur, NativeExtensionActionPopup.holdFieldBlur(from: view, fieldContainer: view, flush: end) { return }
+      end()
+    }
+    if (toolbar?.beginDeveloperEdit(token, finish: finish) ?? sidebar?.beginDeveloperEdit(token, finish: finish)) == true {
+      AutoHideHost.holdsChanged(plan.windowId)
+    } else {
+      developerSource = nil
+    }
+  }
+
   static func developerAllowed(_ token: Int, field: NSView) -> Bool {
     let allowed = requests.values.contains {
       $0.editorRequest == token && $0.plan.destination == .developer && $0.current
-        && field.window === $0.window && !field.isHiddenOrHasHiddenAncestor
+        && field.window === $0.window && $0.developerSource.map({ field.isDescendant(of: $0) }) == true && !field.isHiddenOrHasHiddenAncestor
         && ($0.sourceUnchanged || $0.developerPageHandoff)
     }
     #if DEBUG
@@ -324,7 +400,7 @@ final class NativeCommandBarFocus {
 
   private var developerPageHandoff: Bool {
     guard generation != nil, let window else { return false }
-    return plan.allowsPageHandoff(from: source, to: window.firstResponder, page: TabPoolHost.shared.pageView(plan.tabId), in: window,
+    return plan.allowsPageHandoff(from: source, to: window.firstResponder, page: Self.pageView(plan.tabId), in: window,
       fromDeveloperEditor: sourceWasDeveloperEditor)
   }
 
@@ -336,6 +412,7 @@ final class NativeCommandBarFocus {
       #endif
       return
     }
+    if let source = request.developerSource { NativeExtensionActionPopup.dropHeldFieldBlur(from: source) }
     request.claim(field)
   }
 
@@ -378,6 +455,8 @@ final class NativeCommandBarFocus {
     guard !finished else { return }
     let restore = restoring && sourceCanRestore
     finished = true
+    (developerSource as? ToolbarView)?.endDeveloperEdit(editorRequest)
+    (developerSource as? SidebarAddressBarView)?.endDeveloperEdit(editorRequest)
     if let listener { store.unsubscribe(listener); self.listener = nil }
     if let generation { WindowHost.cancelCommandFocus(generation, restoring: restore) }
     if restore, canRestoreSource, let restorePageFocus { _ = restorePageFocus { self.canRestoreSource } }
@@ -389,10 +468,11 @@ final class NativeCommandBarFocus {
 
   private var sourceCanRestore: Bool {
     guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store,
-      ownership == NativeStoreHandle.ownershipGeneration, let window, window.isKeyWindow,
+      ownership == NativeStoreHandle.ownershipGeneration, WindowHost.workspaceActivationEpoch == workspaceEpoch, let window, window.isKeyWindow,
       window === WindowHost.contentView(plan.windowId)?.window,
       window.firstResponder == nil || window.firstResponder === window,
-      store.state.activeTabId(plan.windowId) == plan.tabId, store.state.tabs[plan.tabId]?.profileId == plan.profileId,
+      store.state.activeTabId(plan.windowId) == plan.tabId || store.state.peeks[plan.windowId]?.tabId == plan.tabId,
+      store.state.tabs[plan.tabId]?.profileId == plan.profileId,
       !store.memory.closingWindows.contains(plan.windowId), pageCurrent else { return false }
     return true
   }

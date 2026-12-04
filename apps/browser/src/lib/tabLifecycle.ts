@@ -2,7 +2,7 @@ import { mediaProtectionReason } from "@solara/settings";
 import { listTasks, onSystemState, releaseProfile, setBatterySaver, systemState, type SystemState, type WebViewHandle } from "@solara/solaracore";
 import { onAppEvent, onWindowEvent } from "@solara/shell";
 import { create } from "zustand";
-import { onTabSleepRunningChanged, sleepNativeTab } from "@solara/store";
+import { onTabSleepRunningChanged, sleepNativeTab, useNativeBatterySaver } from "@solara/store";
 import { pageOf, usePages } from "../components/layout/pageState";
 import { showToast } from "../components/layout/splitActions";
 import { isInternalTab } from "../components/pages";
@@ -252,9 +252,15 @@ export function releaseUnusedProfiles() {
 const CHROME_SAVER_STATE = { off: 0, on: 3 } as const;
 
 let chromeSaver = false;
-let chromeSaverSync = 0;
+let chromeSaverSync = 0
+let nativeBatterySaver = false;
 
 export async function syncChromeBatterySaver(): Promise<boolean> {
+  nativeBatterySaver = useNativeBatterySaver?.(switchOn("chromeBatterySaver")) ?? false;
+  if (nativeBatterySaver) {
+    reschedule();
+    return true;
+  }
   const mode = switchOn("chromeBatterySaver") ? (useLifecycle.getState().batterySaver ? "on" : "off") : "default";
   const sync = ++chromeSaverSync;
   const owned = await setBatterySaver(mode).then(
@@ -283,7 +289,7 @@ function updateBatterySaver(announce: boolean) {
   if (on === useLifecycle.getState().batterySaver) return;
   useLifecycle.setState({ batterySaver: on });
   void syncChromeBatterySaver();
-  if (!on && !chromeSaver) thawAll();
+  if (!on && !chromeSaver && !nativeBatterySaver) thawAll();
   const windowId = store().ui.focusedWindowId;
   if (!announce || !windowId || !store().windows[windowId]) return;
   if (on) {
@@ -459,7 +465,7 @@ export function startTabLifecycle() {
       track(store());
       void freezeBusyTabs();
     },
-    needed: () => useLifecycle.getState().batterySaver && !chromeSaver,
+    needed: () => useLifecycle.getState().batterySaver && !chromeSaver && !nativeBatterySaver,
     watch: (changed) => useLifecycle.subscribe(changed),
   });
 

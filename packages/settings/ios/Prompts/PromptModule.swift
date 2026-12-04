@@ -197,11 +197,17 @@ final class NativePanelView: ExpoView {
         body.onHeight = { [weak self] h in self?.reportHeight(h) }
       }
       history = body
+      let panel = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      guard let instance = panel?["instance"] as? Int else { return }
+      let identity: [String: Any] = ["instance": instance, "document": panel?["document"] ?? NSNull()]
+      popover?.onDismiss = { [weak self] in
+        self?.onPanelEvent(identity.merging(["kind": "dismiss"]) { value, _ in value })
+      }
       body.onEvent = { [weak self] e in
         switch e {
         case .open(let index, let click):
-          self?.onPanelEvent(["kind": "open", "index": index, "metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt, "middle": click.middle])
-        case .fullHistory: self?.onPanelEvent(["kind": "fullHistory"])
+          self?.onPanelEvent(identity.merging(["kind": "open", "index": index, "metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt, "middle": click.middle]) { value, _ in value })
+        case .fullHistory: self?.onPanelEvent(identity.merging(["kind": "fullHistory"]) { value, _ in value })
         }
       }
       loadMark((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["newTabMark"] as? String, into: body)

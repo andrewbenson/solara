@@ -98,6 +98,9 @@ public class CefModule: Module {
     AsyncFunction("devKeptOnClose") { (browserId: Int) in SolaraCoreWebView.devKeptOnClose(browserId: Int32(browserId)) }.runOnQueue(.main)
     AsyncFunction("devFailKeptMoves") { (count: Int) in SolaraCoreWebView.devFailKeptMoves(count) }.runOnQueue(.main)
     AsyncFunction("devKeepTabsOnClose") { (count: Int) in SolaraCoreWebView.devKeepTabsOnClose(count) }.runOnQueue(.main)
+    AsyncFunction("devRevealProbe") { (action: String, tabId: String, value: String) in
+      SolaraCoreWebView.devRevealProbe(action, tabId: tabId, value: value)
+    }.runOnQueue(.main)
     AsyncFunction("devFocusPage") { (browserId: Int) in SolaraCoreWebView.devFocusPage(browserId: Int32(browserId)) }.runOnQueue(.main)
     AsyncFunction("devWindow") { (windowNumber: Int, action: String) -> String in
       guard let window = NSApp.window(withWindowNumber: windowNumber) else { return "" }
@@ -509,6 +512,13 @@ final class CefWebView: ExpoView, SolaraCoreWebViewDelegate, @preconcurrency RCT
   }
 }
 
+@MainActor
+public enum SolaraPowerState {
+  public static var snapshot: [String: Any] { SystemState.shared.snapshot }
+
+  public static func start() { SystemState.shared.start() }
+}
+
 final class SystemState {
   static let shared = SystemState()
   var onChange: (([String: Any]) -> Void)?
@@ -554,6 +564,7 @@ final class SystemState {
 
   private func changed() {
     let state = snapshot
+    SolaraCoreEventTaps.send("systemState", state)
     if Thread.isMainThread { onChange?(state) } else { DispatchQueue.main.async { self.onChange?(state) } }
   }
 

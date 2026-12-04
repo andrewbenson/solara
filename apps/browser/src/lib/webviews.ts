@@ -6,6 +6,13 @@ const mounts = new Map<string, { temporary: boolean }>();
 
 export const webviewMount = (tabId: string) => mounts.get(tabId);
 
+const mountListeners = new Set<(tabId: string) => void>();
+
+export function onWebviewMount(listener: (tabId: string) => void): () => void {
+  mountListeners.add(listener);
+  return () => { mountListeners.delete(listener); };
+}
+
 export function webviewRef(tabId: string, temporary = false) {
   let mine: WebViewHandle | null = null;
   const mount = { temporary };
@@ -15,6 +22,7 @@ export function webviewRef(tabId: string, temporary = false) {
       if (temporary && mounts.get(tabId)?.temporary === false) return;
       webviews.set(tabId, handle);
       mounts.set(tabId, mount);
+      for (const listener of mountListeners) listener(tabId);
     } else if (mine && webviews.get(tabId) === mine) {
       webviews.delete(tabId);
       mounts.delete(tabId);

@@ -129,6 +129,55 @@ struct TabViewPoolHoldTests {
     #expect(a.view.superview === rig.hiddenBox)
   }
 
+  @Test func aNegativeFrameReplyDoesNotReleaseTheOutgoingPageBeforeTheBackstop() throws {
+    let rig = Rig()
+    let outgoing = try rig.showDrawn("a", others: ["b"])
+    let incoming = try #require(rig.made["b"])
+    rig.show("b", others: ["a"])
+    try #require(rig.top(rig.card) === outgoing.view)
+
+    incoming.draw(false)
+
+    #expect(rig.top(rig.card) === outgoing.view)
+    rig.fireTimers()
+    #expect(rig.top(rig.card) === incoming.view)
+  }
+
+  @Test(arguments: [true, false])
+  func aReplyFromTheRetiredIncomingViewDoesNotReleaseTheHold(replacementDraws: Bool) throws {
+    let rig = Rig()
+    let outgoing = try rig.showDrawn("a", others: [])
+    let leaving = rig.wanted("a", .none)
+    func showing(_ identity: String) -> TabViewWanted {
+      TabViewWanted(tabId: "b", windowId: "w1", shown: .card, identity: identity, profileId: "p1")
+    }
+    rig.pool.update([showing("first"), leaving])
+    rig.turn()
+    let retired = try #require(rig.made["b"])
+    try #require(rig.top(rig.card) === outgoing.view)
+
+    rig.pool.update([showing("replacement"), leaving])
+    rig.turn()
+    let replacement = try #require(rig.made["b"])
+    try #require(replacement !== retired && retired.retired)
+
+    #expect(rig.pool.heldTabIds == ["a"])
+    #expect(rig.top(rig.card) === outgoing.view)
+    let afterReplacement = outgoing.holdLog
+    retired.draw()
+    #expect(outgoing.holdLog == afterReplacement)
+    replacement.draw(replacementDraws)
+    if !replacementDraws {
+      #expect(rig.pool.heldTabIds == ["a"])
+      #expect(rig.top(rig.card) === outgoing.view)
+      rig.fireTimers()
+    }
+    #expect(rig.pool.heldTabIds.isEmpty)
+    #expect(outgoing.holdLog == [true, false])
+    #expect(outgoing.view.superview === rig.hiddenBox)
+    #expect(rig.top(rig.card) === replacement.view)
+  }
+
   @Test func crossWindowHoldDoesNotAcknowledgeTheDestinationBeforeThePhysicalMove() throws {
     let rig = Rig()
     let outgoing = try rig.showDrawn("a", others: ["b"])

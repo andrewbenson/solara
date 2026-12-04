@@ -82,10 +82,12 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 - **Second opinion.** Risky logic (races, lifetimes, security, migrations, sync) gets an independent model review
   before and after the change. Reproduce each finding before fixing it.
 - **Verify in proportion.** Typecheck, build, and exercise the change in a hidden instance. A JS-only change needs no
-  app build (Metro reloads it; relaunch before judging). Run the checks for what you changed once before and once
+  Debug app build (Metro reloads it; relaunch before judging). Run the checks for what you changed once before and once
   after, then the nearby ones; the full suite is for engine, native lifetime, focus, quit and security changes. When
   the screen is locked, use the in-process snapshots ([docs/agent-brief.md](docs/agent-brief.md)) and list what still
   needs a visual check.
+- **Release compile gate.** Before landing a slice, require
+  `scripts/agent/build-app --as release-gate --config Release --compile-only` to pass on the combined landing tree.
 - **Errors get fixed without asking.** When `crash.log` shows up in the repo root or a crash report appears, check its
   binary UUID against the current build, find the cause and fix it; delete `crash.log` once handled.
 - **Clean up.** Quit your instances (`ac quit`, never `pkill`), stop what you started, never kill what you didn't.

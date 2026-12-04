@@ -1,5 +1,23 @@
 # Testing
 
+## Landing checks
+
+Run this check on the combined landing tree before landing each slice.
+
+```sh
+scripts/agent/build-app --as release-gate --config Release --compile-only
+```
+
+Require `RELEASE COMPILE CHECK SUCCEEDED` alongside the slice's Debug and test checks. This uses the Release
+configuration of the full app workspace, including the app's Swift targets and pods, with `SOLARA_PROBES` off.
+It compiles and links against the staged engine and skips JavaScript bundling, engine and extension embedding,
+and app signing. Reuse the gate's build directory for incremental checks.
+
+To verify a complete Release bundle, run `scripts/agent/build-app --config Release` and then
+`scripts/agent/probe-scan <Release app>` on the path it prints.
+
+## Unit tests
+
 `pnpm test` at the root runs every unit test (333 cases, 2026-10-12). Turbo caches the results; a cold run spends most
 of its time in `swift test`'s first build. Each package also runs its own:
 

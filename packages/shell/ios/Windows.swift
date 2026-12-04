@@ -47,6 +47,7 @@ public enum WindowHost {
     guard let window = WindowManager.shared.windows[windowId] else { return }
     FocusHandoff.shared.cancel(in: window)
   }
+  @MainActor public static func window(id: String) -> NSWindow? { WindowManager.shared.windows[id] }
   @MainActor public static func contentView(_ id: String) -> NSView? { WindowManager.shared.windows[id]?.contentView }
   @MainActor public static func openBrowserWindow(
     _ id: String, frame: [Double]?, incognito: Bool, profile: String, title: String, focus: Bool, chromeWindow: String?,
@@ -97,7 +98,6 @@ public enum WindowHost {
   }
 
   #if SOLARA_PROBES
-  @MainActor public static func window(id: String) -> NSWindow? { WindowManager.shared.windows[id] }
   @MainActor public static var retainedWindowId: String? { WindowManager.shared.retainedWindowId }
   #endif
 

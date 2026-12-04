@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "${SOLARA_COMPILE_ONLY:-}" == 1 ]]; then
+  exit 0
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 staged=${SOLARACORE_STAGE_DIR:-$repo/apps/browser/build-solaracore/SolaraCoreFramework}/"Chromium Framework.framework"

@@ -1,12 +1,14 @@
 #!/bin/bash
 # Builds the app into your own derived data, quietly: the full log goes to a file, and you see only what you need.
 #
-#   scripts/agent/build-app [--as NAME] [--config Debug|Release] [--force] [--owner] [--wait SECS]
+#   scripts/agent/build-app [--as NAME] [--config Debug|Release] [--compile-only] [--force] [--owner] [--wait SECS]
 #   scripts/agent/build-app -h | --help
 #
 # --as NAME     your agent name (default: $AC_LOCKED_AS, else "dev"). Builds into apps/browser/build-NAME, and is
 #               passed to `locked` so a chromium take of yours covers the engine staging.
 # --config      Debug (default) or Release.
+# --compile-only  With Release, compile and link the native app without JS bundling, engine embedding or app signing.
+#                 Use a dedicated --as name so the check has its own incremental build directory.
 # --force       build even when no native file changed.
 # --owner       build the owner's own app (its bundle id, data dir and keychain items) instead of the dev identity.
 # --wait SECS   how long to wait for a pod install, or for another build into the same derived data (default 1500).
@@ -45,10 +47,11 @@ usage() {
   exit 64
 }
 
-name=${AC_LOCKED_AS:-dev} config=Debug force="" owner="" wait=1500
+name=${AC_LOCKED_AS:-dev} config=Debug compile_only="" force="" owner="" wait=1500
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help) help ;;
+    --compile-only) compile_only=1; shift; continue ;;
     --force) force=1; shift; continue ;;
     --owner) owner=1; shift; continue ;;
   esac
@@ -62,6 +65,10 @@ while [[ $# -gt 0 ]]; do
   shift 2
 done
 [[ "$config" == Debug || "$config" == Release ]] || { echo "build-app: --config is Debug or Release" >&2; usage; }
+if [[ -n "$compile_only" && ( "$config" != Release || -n "$owner" ) ]]; then
+  echo "build-app: --compile-only requires --config Release and cannot be combined with --owner" >&2
+  usage
+fi
 [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "build-app: --as takes letters, digits, . _ -" >&2; usage; }
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -123,9 +130,13 @@ signs_with() {
   return $status
 }
 signing=()
+build_settings=()
 team_id=$(ac_identity AC_TEAM_ID)
 bundle_id=$(ac_identity AC_BUNDLE_ID)
-if [[ -n "$owner" ]]; then
+if [[ -n "$compile_only" ]]; then
+  signing=(-xcconfig macos/Dev.xcconfig)
+  build_settings=(SKIP_BUNDLING=1 SOLARA_COMPILE_ONLY=1 CODE_SIGNING_ALLOWED=NO)
+elif [[ -n "$owner" ]]; then
   if ! has_development_profile "$team_id" "$bundle_id"; then
     signing=(-xcconfig macos/AdHoc.xcconfig)
     echo "build-app: no macOS development profile for $team_id.$bundle_id on this Mac; signing ad hoc (macos/AdHoc.xcconfig)"
@@ -252,8 +263,10 @@ if [[ -n "$drift" && "$drift" != "$(cat "$drift_file" 2>/dev/null)" ]]; then
 fi
 printf '%s' "$drift" >"$drift_file"
 
-stamp=$(native_stamp) || { echo "build-app: couldn't hash the native files" >&2; exit 1; }
-stamp+=" signing:${signing[*]:-team}"
+if [[ -z "$compile_only" ]]; then
+  stamp=$(native_stamp) || { echo "build-app: couldn't hash the native files" >&2; exit 1; }
+  stamp+=" signing:${signing[*]:-team}"
+fi
 if [[ -z "$force" && $config == Debug && -d "$app" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
   echo "JS-only: Metro reloads it; no build needed (no native file changed since $app was built; --force builds anyway)"
   exit 0
@@ -262,12 +275,12 @@ fi
 start=$(date +%s)
 mkdir -p "$dd"
 
-echo "build-app: $config into ${dd#"$repo"/} (log: ${log#"$repo"/})"
+echo "build-app: $config${compile_only:+ compile check} into ${dd#"$repo"/} (log: ${log#"$repo"/})"
 (
   cd "$app_dir" &&
     "$repo/scripts/agent/locked" xcodebuild --wait "$wait" --as "$name" -- \
       xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS -derivedDataPath "$dd" \
-      -destination 'platform=macOS,arch=arm64' -configuration "$config" ${signing[@]+"${signing[@]}"} -hideShellScriptEnvironment build
+      -destination 'platform=macOS,arch=arm64' -configuration "$config" ${signing[@]+"${signing[@]}"} ${build_settings[@]+"${build_settings[@]}"} -hideShellScriptEnvironment build
 ) >"$log" 2>&1
 status=$?
 elapsed=$(($(date +%s) - start))
@@ -317,8 +330,9 @@ PY
 warnings=$(grep -E '(^|[[:space:]])warning:' "$log" | grep -v MACOSX_DEPLOYMENT_TARGET | sort -u | wc -l | tr -d ' ')
 duration="$((elapsed / 60))m $((elapsed % 60))s"
 engine_uuid() { dwarfdump --uuid "$1/Versions/Current/Chromium Framework" 2>/dev/null | awk 'NR == 1 { print $2 }'; }
-engine_src=$(engine_source)
-if [[ $status -eq 0 && -d "$engine_src" ]]; then
+engine_src=""
+[[ -z "$compile_only" ]] && engine_src=$(engine_source)
+if [[ $status -eq 0 && -z "$compile_only" && -d "$engine_src" ]]; then
   built_uuid=$(engine_uuid "$app/Contents/Frameworks/Chromium Framework.framework")
   src_uuid=$(engine_uuid "$engine_src")
   if [[ -z "$built_uuid" || "$built_uuid" != "$src_uuid" ]]; then
@@ -327,8 +341,12 @@ if [[ $status -eq 0 && -d "$engine_src" ]]; then
   fi
 fi
 if [[ $status -eq 0 ]] && grep -q '\*\* BUILD SUCCEEDED \*\*' "$log"; then
-  echo "$stamp" >"$stamp_file"
   echo "warnings: $warnings"
+  if [[ -n "$compile_only" ]]; then
+    echo "RELEASE COMPILE CHECK SUCCEEDED in $duration"
+    exit 0
+  fi
+  echo "$stamp" >"$stamp_file"
   echo "BUILD SUCCEEDED in $duration"
   echo "app: $app"
   exit 0

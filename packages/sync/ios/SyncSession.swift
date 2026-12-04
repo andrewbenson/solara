@@ -16,7 +16,7 @@ final class SyncSession {
 
   enum Failure: Error { case interrupted }
 
-  nonisolated static let enabled = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1"
+  nonisolated static let enabled = NativeSyncSelection.enabled
 
   private let send: (String, [String: Any]) -> Void
   private let eligible: () -> Bool

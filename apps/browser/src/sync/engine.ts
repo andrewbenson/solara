@@ -964,7 +964,7 @@ async function drainSyncWrites() {
 }
 
 function claimNativeSync(native: NonNullable<typeof SyncNative>) {
-  if (native.nativeSyncEnabled?.() !== true) return;
+  if (!nativeReplicaSelected()) return;
   nativeOwner = "claiming";
   clearTimeout(timer);
   timer = undefined;
@@ -2782,7 +2782,7 @@ export function startSync(host?: PairingNative) {
   started = true;
   const held = syncHeld();
   if (held) return publishUi({ status: "unavailable", error: held });
-  if (SyncNative.nativeSyncEnabled?.()) {
+  if (nativeReplicaSelected()) {
     const preparation = SyncNative.prepareNativeSync?.();
     if (!preparation) return nativeHandoverRefused();
     nativeOwner = "claiming";
@@ -2821,7 +2821,7 @@ function refuseSyncRecovery() {
 function startAdmittedSync(host?: PairingNative) {
   if (!SyncNative) return;
   if (__DEV__ && SyncNative.nativeSyncTestSealed?.()) syncRedesign.on = true;
-  if (SyncNative.nativeSyncEnabled?.() && SyncNative.nativeSyncMetadataAdmitted?.() === false) return refuseSyncRecovery();
+  if (nativeReplicaSelected() && SyncNative.nativeSyncMetadataAdmitted?.() === false) return refuseSyncRecovery();
   load();
   if (newerFormat) return publishUi({ status: "unavailable", error: NEWER_FORMAT });
   if (__DEV__) {
@@ -2830,6 +2830,7 @@ function startAdmittedSync(host?: PairingNative) {
       resolveHeldPasswords,
       doc: () => doc,
       native: SyncNative,
+      nativeReplicaSelected,
       sealing: sealingPasswords,
       ownership: () => ({ owner: nativeOwner, legacyCycles, timerArmed: timer !== undefined }),
       replicaEntries: () => ({ ...jsReplica }),

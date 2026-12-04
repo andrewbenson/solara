@@ -27,7 +27,7 @@ public struct NativeSyncJournal: Sendable {
     recovery: LegacySyncRecovery,
     keys: SyncKeys,
     directory: URL,
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1"
+    enabled: Bool = NativeSyncSelection.enabled
   ) throws {
     guard enabled else { return nil }
     let files = try LocalDocuments.JournalFiles(directory: directory)
@@ -43,7 +43,7 @@ public struct NativeSyncJournal: Sendable {
   public init?(
     recovery: LegacySyncRecovery,
     keys: SyncKeys,
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    enabled: Bool = NativeSyncSelection.enabled,
     rebuildingMissingState: Bool = false,
     read: @escaping @Sendable (String) async throws -> DocumentRead,
     insertDurablyIfAbsent: @escaping @Sendable (String, String) async throws -> Bool,

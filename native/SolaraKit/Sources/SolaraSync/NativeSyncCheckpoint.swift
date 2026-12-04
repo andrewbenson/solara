@@ -48,7 +48,7 @@ public actor NativeSyncCheckpoint {
     keys: SyncKeys,
     metadata: DocumentRead,
     state: DocumentRead,
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    enabled: Bool = NativeSyncSelection.enabled,
     rebuildingMissingState: Bool = false, usesRecoveryCoverage: Bool = false,
     read: @escaping @Sendable (String) async throws -> DocumentRead,
     recoverStorage: @escaping @Sendable () async throws -> Void = {},
@@ -92,7 +92,7 @@ public actor NativeSyncCheckpoint {
     metadata: DocumentRead,
     state: DocumentRead,
     storage: NativeSyncCheckpointStorage,
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    enabled: Bool = NativeSyncSelection.enabled,
     rebuildingMissingState: Bool = false, usesRecoveryCoverage: Bool = false
   ) throws {
     try self.init(

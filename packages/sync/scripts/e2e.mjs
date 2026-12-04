@@ -14,6 +14,8 @@ const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Bui
 const WORK = path.resolve(process.argv[3] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-sync-e2e`);
 const mixed = process.argv[4] === "--mixed";
 if (process.argv[4] && !mixed) throw new Error("Expected --mixed after the work directory");
+const swiftPeer = process.env.SOLARA_NATIVE_SYNC === "0" ? "B" : "A";
+const jsPeer = swiftPeer === "A" ? "B" : "A";
 const FOLDER = `${WORK}/folder`;
 const PORT = await freePort();
 const W = `http://127.0.0.1:${PORT}`;
@@ -35,14 +37,17 @@ async function start(name) {
       SOLARA_SYNC_DEFAULT_FOLDER: FOLDER,
       SOLARA_TEST_REAUTH: "granted",
       ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}),
-      ...(mixed ? { SOLARA_NATIVE_SYNC: name === "A" ? "1" : "0" } : {}),
+      ...(mixed ? { SOLARA_NATIVE_SYNC: name === swiftPeer ? "1" : "0" } : {}),
     },
     ready: { timeout: 120_000, test: 'const native=globalThis.expo.modules.SolaraSettings; const s=ac.store.getState(); return !!globalThis.acSync && Object.keys(s.windows).length > 0 && native.bookmarkWriterState().state === "owned" && !!s.bookmarksReady.default' },
   }));
-  if (mixed) {
-    const swift = await app.eval("return acSync.native.nativeSyncEnabled() === true");
-    if (swift !== (name === "A")) throw new Error(`${name}: wrong sync switch value`);
+  const selection = await app.eval("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() }");
+  if (selection.js !== selection.swift) throw new Error(`${name}: JS and Swift disagree on sync selection`);
+  const override = mixed ? (name === swiftPeer ? "1" : "0") : process.env.SOLARA_NATIVE_SYNC;
+  if ((override === "1" || override === "0") && selection.swift !== (override === "1")) {
+    throw new Error(`${name}: wrong sync switch value`);
   }
+  note(`${name}: JS and Swift selected ${selection.swift ? "Swift" : "JS"} sync`);
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }
 
@@ -97,22 +102,33 @@ async function until(what, test, names = [], timeout = 120_000) {
   throw new Error(`timed out: ${what}`);
 }
 
-async function settleReplica(names, read, settled, timeout = 45_000) {
-  const end = Date.now() + timeout;
+async function settleReplica(label, names, read, settled) {
+  const start = performance.now();
+  const end = start + 45_000;
+  const minimumSettleTime = 20_000;
+  const passLimit = 6;
   let result;
-  do {
+  let passes = 0;
+  let converged = false;
+  while (performance.now() < end) {
+    passes++;
     for (const name of names) {
       if (!apps[name]?.alive) throw new Error(`${name} exited before replicas settled`);
-      const remaining = end - Date.now();
-      if (remaining <= 0) return result ?? await read();
+      const remaining = end - performance.now();
+      if (remaining <= 0) break;
       await ev(name, "return acSync.syncNow()", Math.min(remaining, 5000)).catch((error) => {
         if (!apps[name].alive) throw error;
       });
     }
     result = await read();
-    if (settled(result)) break;
+    converged = settled(result);
+    const now = performance.now();
+    if (converged || (passes >= passLimit && now - start >= minimumSettleTime) || now >= end) break;
     await sleep(300);
-  } while (Date.now() < end);
+  }
+  const elapsed = ((performance.now() - start) / 1000).toFixed(1);
+  report.say(`SETTLE ${label}: ${passes} sync attempts in ${elapsed}s (${converged ? "converged" : "limit reached"})`);
+  if (!converged) check(`${label} settles`, false, `did not converge after ${passes} sync attempts in ${elapsed}s`);
   return result;
 }
 
@@ -234,7 +250,7 @@ try {
   const typed = words.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join("\n");
   check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(typed)})`)) === '{"ok":true}');
   const pair = () => Promise.all([state("A"), state("B")]);
-  let [a, b] = await settleReplica(["B", "A"], pair, ([left, right]) =>
+  let [a, b] = await settleReplica("initial merge", ["B", "A"], pair, ([left, right]) =>
     same(left, right) && text(left.bookmarks).includes("Gamma from B") &&
     left.passwords.some((p) => p.includes("ACE2E-B-shop-pass")) &&
     text(left.remoteTabs).includes("tabB") && text(right.remoteTabs).includes("tab1"));
@@ -264,11 +280,15 @@ try {
   );
   await visit("B", `${W}/visited2.html?nne2e=hist2`);
   await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B"));
-  a = await settleReplica(["B", "A"], () => state("A"), (state) =>
-    text(state.bookmarks).includes("Delta from B") && !state.history.some((url) => url.includes("hist1")) &&
-    state.history.some((url) => url.includes("hist2")) && state.settings.showFullUrl === true &&
+  const bBookmarkEditsReached = (state) => {
+    const bookmarks = text(state.bookmarks);
+    return bookmarks.includes("Beta Renamed on B") && !bookmarks.includes("Gamma from B") && bookmarks.includes("Delta from B");
+  };
+  a = await settleReplica("B edits reach A", ["B", "A"], () => state("A"), (state) =>
+    bBookmarkEditsReached(state) && !state.history.some((url) => url.includes("hist1")) &&
+    state.history.some((url) => url.includes("hist2")) && state.settings.showFullUrl === true && state.settings.cleanUp === 24 &&
     text(state.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
-  check("B's rename, delete and new bookmark reach A", text(a.bookmarks).includes("Beta Renamed on B") && !text(a.bookmarks).includes("Gamma from B") && text(a.bookmarks).includes("Delta from B"));
+  check("B's rename, delete and new bookmark reach A", bBookmarkEditsReached(a));
   check("B's history delete and new visit reach A", !a.history.some((u) => u.includes("hist1")) && a.history.some((u) => u.includes("hist2")));
   check("B's settings reach A", a.settings.showFullUrl === true && a.settings.cleanUp === 24);
   check("B's password change and deletion reach A", text(a.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
@@ -311,7 +331,7 @@ try {
   await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B"));
   const laterEditWon = (state) => text(state.bookmarks).includes("ACE2E Concurrent B") &&
     state.settings.searchEngine === "google" && state.passwords.some((p) => p.includes("ACE2E-concurrent-B"));
-  [a, b] = await settleReplica(["A", "B"], pair, ([left, right]) => same(left, right) && laterEditWon(left));
+  [a, b] = await settleReplica("concurrent edits", ["A", "B"], pair, ([left, right]) => same(left, right) && laterEditWon(left));
   check("concurrent edits converge on both Macs", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("the later edit wins (bookmark, setting, password)", laterEditWon(a));
 
@@ -485,6 +505,14 @@ try {
   const aMenu = await syncedDevicesMenu("A");
   check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
 
+  if (mixed) {
+    const trace = await apps[swiftPeer].eval("return acSync.replicaEntries()");
+    const swift = await apps[swiftPeer].eval("return acSync.native.nativeSyncOwnership()");
+    check("Swift published with zero JS replica passages", swift.completed > 0 &&
+      trace.ordinaryCycles === 0 && trace.bootstrapCycles === 0 && trace.baselineExtractions === 0, JSON.stringify(trace));
+    check("the mixed peer ran the JS replica", (await apps[jsPeer].eval("return acSync.replicaEntries()")).ordinaryCycles > 0);
+  }
+
   b = await state("B");
   await ev("B", "return acSync.stopSync({ deleteData: false })");
   const off = await state("B");
@@ -496,14 +524,6 @@ try {
   await ev("B", `return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/delta.html?nne2e=off", title: "ACE2E Made While Off" }).then(() => true)`);
   await sync("A");
   check("what B does while off stays on B", !text((await state("A")).bookmarks).includes("Made While Off"));
-
-  if (mixed) {
-    const trace = await apps.A.eval("return acSync.replicaEntries()");
-    const swift = await apps.A.eval("return acSync.native.nativeSyncOwnership()");
-    check("Swift published with zero JS replica passages", swift.completed > 0 &&
-      trace.ordinaryCycles === 0 && trace.bootstrapCycles === 0 && trace.baselineExtractions === 0, JSON.stringify(trace));
-    check("the mixed peer ran the JS replica", (await apps.B.eval("return acSync.replicaEntries()")).ordinaryCycles > 0);
-  }
 
   a = await state("A");
   const cBefore = await state("C");

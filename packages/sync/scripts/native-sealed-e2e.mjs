@@ -40,7 +40,7 @@ async function until(label, check, timeout = 35000) {
 async function start() {
   running = await launch(resolve(app), {
     data, keepData: true, probe: true,
-    env: { SOLARA_NATIVE_SYNC: "1", SOLARA_SYNC_TEST_SEALED: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder },
+    env: { SOLARA_NATIVE_SYNC: process.env.SOLARA_NATIVE_SYNC ?? "1", SOLARA_SYNC_TEST_SEALED: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder },
     ready: { timeout: 45000, test: 'return !!globalThis.acSync && !!ac.store.getState().bookmarksReady.default' },
   });
   assert.equal(await evaluate("return acSync.sealing()"), true, "native sealed mode is active");

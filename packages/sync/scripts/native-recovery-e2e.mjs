@@ -39,7 +39,7 @@ async function until(label, condition, timeout = 22000, alive = true) {
 async function start(boundary) {
   running = await launch(resolve(app), {
     data, keepData: true, probe: true,
-    env: { SOLARA_NATIVE_SYNC: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_TEST_BOUNDARY: boundary ?? null },
+    env: { SOLARA_NATIVE_SYNC: process.env.SOLARA_NATIVE_SYNC ?? "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_TEST_BOUNDARY: boundary ?? null },
     ready: { timeout: 45000, test: 'return !!globalThis.acSync && !!ac.store.getState().bookmarksReady.default' },
   });
   assert.equal(await evaluate('return typeof acSync.native.simulateNativeSyncSleep === "function"'), true, "sleep and boundary probes are available");

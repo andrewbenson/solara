@@ -33,7 +33,7 @@ public actor NativeSyncScheduler {
   private static let cadence = 15_000
 
   public init(
-    enabled: Bool = ProcessInfo.processInfo.environment["SOLARA_NATIVE_SYNC"] == "1",
+    enabled: Bool = NativeSyncSelection.enabled,
     wait: @escaping @Sendable (Duration) async throws -> Void = { try await ContinuousClock().sleep(for: $0) },
     cycle: @escaping @Sendable (_ forcePasswords: Bool) async throws -> Void,
     busyWrites: @escaping @Sendable () -> UInt64,

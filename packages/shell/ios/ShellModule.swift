@@ -493,7 +493,7 @@ public class ShellModule: Module {
       WindowManager.shared.close(id: id)
     }.runOnQueue(.main)
     AsyncFunction("animateWindowClose") { (id: String, after: String?, promise: Promise) in
-      WindowManager.shared.animateClose(id: id, after: after) { promise.resolve(nil) }
+      WindowManager.shared.animateClose(id: id, after: after) { _ in promise.resolve(nil) }
     }.runOnQueue(.main)
     AsyncFunction("setTrafficLightsCenter") { (id: String, center: [Double]?) in
       WindowManager.shared.setTrafficLightsCenter(id: id, center: center.flatMap { $0.count == 2 ? NSPoint(x: $0[0], y: $0[1]) : nil })
@@ -575,7 +575,7 @@ public class ShellModule: Module {
 
     AsyncFunction("isDarkAppearance") { () -> Bool in ShellModule.isDark }.runOnQueue(.main)
 
-    AsyncFunction("replyToTerminate") { (ok: Bool) in WindowManager.shared.replyToTerminate(ok) }.runOnQueue(.main)
+    AsyncFunction("replyToTerminate") { (ok: Bool, attempt: Int?) in WindowManager.shared.replyToTerminate(ok, attempt: attempt) }.runOnQueue(.main)
 
     AsyncFunction("confirm") { (options: [String: Any], promise: Promise) in
       let alert = ShellModule.alert(options)

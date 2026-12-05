@@ -2,10 +2,10 @@ import { useEffect, useRef, type RefObject } from "react";
 import { NativeSidebarAddressBarView, setSidebarAddressBar, type ToolbarClick } from "@solara/settings";
 import { StyleSheet } from "react-native";
 import { layout, useTheme } from "../../lib/theme";
-import { useBrowser } from "../../store/browser";
-import { activeTabId } from "../../store/model";
+import { nativeWrite } from "../../store/nativeStore";
+import { commandBarFocus, expectFocus } from "../../lib/focusClaims";
 import { useWindowId } from "../../store/hooks";
-import { setUrlAnchor, useAddressBarInSidebar, useNativeWindowPreferences, useWindowReplicaFallback } from "../layout/windowLayout";
+import { currentWindowPreferences, setUrlAnchor, useAddressBarInSidebar, useNativeWindowPreferences } from "../layout/windowLayout";
 import { useNativeToolbarModel } from "../NativeToolbar";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 
@@ -44,8 +44,7 @@ export function SidebarAddressBarState({ width }: { width: number }) {
 function usePublishedSidebarAddressBar(width: number): string {
   const windowId = useWindowId();
   const selected = useNativeWindowPreferences(windowId, (value) => value?.activeTabId);
-  const fallback = useWindowReplicaFallback((state) => activeTabId(state, windowId));
-  const tabId = selected ?? fallback ?? "";
+  const tabId = selected ?? "";
   const inSidebar = useAddressBarInSidebar();
   const theme = useTheme();
   const extensionLimit = Math.max(1, Math.floor((width - 2 * layout.sidebarInset - 10 - 3 - HOST_ROOM + 2) / 30));
@@ -54,9 +53,14 @@ function usePublishedSidebarAddressBar(width: number): string {
   const handlers = useRef<AddressBarHandlers>({ onClick: () => undefined, onAnchors: () => undefined });
   handlers.current = {
     onClick: (c) => {
-      if (c.tabId !== undefined && c.tabId !== tabId) return;
-      if (c.id === "sidebar") return useBrowser.getState().toggleSidebar(windowId);
-      if (c.id === "url" && !useBrowser.getState().tabs[tabId]?.url) return c.kind === "press" ? useBrowser.getState().openPanel(windowId, "") : undefined;
+      const window = currentWindowPreferences(windowId);
+      if (!window || (window.activeTabId ?? "") !== tabId || c.tabId !== undefined && c.tabId !== tabId) return;
+      if (c.id === "sidebar") return nativeWrite({ name: "toggleSidebar", args: [windowId] });
+      if (c.id === "url" && window.pageMounts?.entries[tabId]?.blank !== false) {
+        if (c.kind !== "press") return;
+        expectFocus(windowId, commandBarFocus);
+        return nativeWrite({ name: "openPanel", args: [windowId, ""] });
+      }
       return model.onClick(c);
     },
     onAnchors: ({ field, ...extensions }) => {

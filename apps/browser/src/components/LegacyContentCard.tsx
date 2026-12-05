@@ -1,19 +1,13 @@
-import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor, type WindowPageMounts } from "@solara/settings";
+import { littleSolaraShellActive, NativePage, nativeToolbarAvailable, tabPool, windowPaneRootsActive, windowShellActive, pageMountSuccessor } from "@solara/settings";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { StyleSheet, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 import { layout, useTheme } from "../lib/theme";
-import { wantsPage } from "../lib/tabPages";
 import { usePrewarm } from "../lib/preload";
 import { pagesPooledIn } from "../lib/pagesPool";
-import { useBrowser, type BrowserState } from "../store/browser";
-import { nativeOwnsWorkspace, nativeWrite } from "../store/nativeStore";
+import { nativeWrite } from "../store/nativeStore";
 import { useStoreWhile } from "../store/tabWatch";
 import { useWindowId } from "../store/hooks";
-import { activeTabId, wake } from "../store/model";
-import { needsPage } from "../store/pageSession";
-import { removeTabs } from "../store/tabs";
-import { splitOf } from "../store/splits";
 import type { Tab } from "../store/types";
 import { NativeBookmarksBar } from "./bookmarks/NativeBookmarksBar";
 import { POPOVER_MARGIN } from "./layout/controls";
@@ -29,8 +23,7 @@ import { nativeSplitPanes } from "./layout/nativeSplitChrome";
 import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { dockMoving, useDockMotion, usePeekEdge } from "./layout/dockMotion";
 import { FrozenPage } from "./layout/frozenPage";
-import { holderOf } from "../store/pinShare";
-import { setCardAnchor, setUrlAnchor, useCardAnchors, useNativePopoverAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths, useWindowReplicaFallback } from "./layout/windowLayout";
+import { setCardAnchor, setUrlAnchor, useCardAnchors, useNativePopoverAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
 import { SmallWindowCard } from "./SmallWindowCard";
 import { NativeDisplayShareBand } from "./media/NativeDisplayShareBand";
@@ -41,7 +34,6 @@ import { useNativeWindowAnchors } from "./layout/shellLayout";
 import { InlinePeekSlot } from "./peek/InlinePeekSlot";
 import { TabWebView } from "./InlinePage";
 import { PooledPageProps } from "./PooledPageProps";
-import { useContentServices } from "./ContentServices";
 import { PageOverlays, BesidePeekPopovers } from "./PaneContent";
 
 
@@ -55,15 +47,7 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     mounts: value.pageMounts,
     newTabOpensCommandBar: value.newTabOpensCommandBar,
   }));
-  const fallback = useWindowReplicaFallback((state) => {
-    const activeId = activeTabId(state, windowId);
-    const split = splitOf(state, activeId);
-    return { activeId, split, peekId: state.peeks[windowId]?.tabId,
-      newTabOpensCommandBar: state.settings.newTabOpens === "commandBar" };
-  });
-  const { activeId, split, peekId, newTabOpensCommandBar } = selection ?? fallback ?? {};
-  const replicaMounts = useReplicaPageMounts(windowId, small);
-  const mounts = selection?.mounts ?? replicaMounts;
+  const { activeId, split, peekId, mounts, newTabOpensCommandBar } = selection ?? {};
   const fullscreenTab = useFullscreenTab(windowId);
   const addressInSidebar = useAddressBarInSidebar();
   const showSidebarButton = useToolbarSidebarToggle(windowId);
@@ -83,7 +67,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const nativeContent = useCardAnchors((state) => nativeAnchors ? state[windowId] : undefined);
   const origin = useMemo(() => nativeContent ? { x: nativeContent.left, y: nativeContent.top } : measuredOrigin, [nativeContent, measuredOrigin]);
   const container = useRef<View>(null);
-  useContentServices();
   const shell = useWindowShell();
   const [paneRoots] = useState(() => windowPaneRootsActive(windowId));
   const [pooled] = useState(() => pagesPooledIn(windowId));
@@ -102,37 +85,20 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     return { panes: visible ? { [visible]: full } : {}, dividers: [] };
   }, [split, selection?.visibleTabIds, activeId, fullscreenTab, size.width, size.height]);
 
-  useEffect(() => {
-    if (pooled || nativeOwnsWorkspace()) return;
-    const s = useBrowser.getState();
-    for (const id of Object.keys(panes)) {
-      const t = s.tabs[id];
-      if (!t || !needsPage(t)) continue;
-      const holder = holderOf(s, id);
-      s.updateTab(id, holder ? { pageIn: holder.id, unloaded: undefined } : wake(t));
-    }
-  }, [panes, pooled, windowId]);
-
   const leaving = useTabDrag((d) => (!pooled && d.windowId === windowId && d.tabIds.length && (d.outside || !!(d.lifted ?? d.onPage)) ? d.tabIds : null));
   const [nativeSuccessor, setNativeSuccessor] = useState<{
     leaving: string[];
     value: Awaited<ReturnType<typeof pageMountSuccessor>>;
   } | null>(null);
   useEffect(() => {
-    if (!leaving || !nativeOwnsWorkspace()) return;
+    if (!leaving) return;
     let mounted = true;
     void pageMountSuccessor(windowId, leaving).then((value) => {
       if (mounted) setNativeSuccessor({ leaving, value });
     }, () => {});
     return () => { mounted = false; };
   }, [leaving, windowId]);
-  const replicaSuccessor = useMemo(() => {
-    if (!leaving || nativeOwnsWorkspace()) return null;
-    const state = useBrowser.getState();
-    const tabId = activeTabId(removeTabs(state, leaving, false), windowId);
-    return tabId && tabId !== activeTabId(state, windowId) ? { tabId, split: splitOf(state, tabId) ?? null } : null;
-  }, [leaving, windowId]);
-  const successor = nativeSuccessor?.leaving === leaving ? nativeSuccessor.value : replicaSuccessor;
+  const successor = nativeSuccessor?.leaving === leaving ? nativeSuccessor.value : null;
   const warmSplits = useMemo(() => {
     const splits = mounts?.warmSplits ?? [];
     return successor?.split && !splits.some((split) => split.id === successor.split?.id) ? [...splits, successor.split] : splits;
@@ -273,35 +239,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   );
 }
 
-function useReplicaPageMounts(windowId: string, small: boolean): WindowPageMounts | null {
-  const select = useMemo(() => {
-    let previous: BrowserState | undefined;
-    let mounts: WindowPageMounts | null = null;
-    return (state: BrowserState) => {
-      if (previous === state) return mounts;
-      previous = state;
-      const window = state.windows[windowId];
-      if (!window) return mounts = null;
-      const tabs = window.tabIds.flatMap((id) => state.tabs[id] ? [state.tabs[id]!] : []);
-      const index = window.incognito ? -1 : state.profileOrder.indexOf(window.profileId);
-      const warmTabIds = index < 0 ? NO_TABS : [state.profileOrder[index - 1], state.profileOrder[index + 1]]
-        .flatMap((profile) => profile && window.activeTabIds[profile] ? [window.activeTabIds[profile]!] : []);
-      mounts = {
-        orderedTabIds: tabs.sort((a, b) => a.createdAt - b.createdAt).map((tab) => tab.id),
-        entries: Object.fromEntries(tabs.map((tab) => [tab.id, {
-          profileId: tab.profileId, blank: !tab.url, retained: wantsPage(tab), neighbour: tab.profileId !== window.profileId,
-        }])),
-        warmTabIds,
-        warmSplits: warmTabIds.flatMap((id) => splitOf(state, id) ?? []),
-        small,
-        showSidebarButton: state.settings.showSidebarButton !== false,
-      };
-      return mounts;
-    };
-  }, [windowId, small]);
-  return useWindowReplicaFallback(select);
-}
-
 const TabPane = memo(function TabPane({
   tabId,
   windowId,
@@ -413,8 +350,7 @@ const TabPane = memo(function TabPane({
       pointerEvents={!visible || covered ? "none" : pooled ? "box-none" : "auto"}
       onTouchStart={() => {
         if (!visible || focused) return;
-        if (nativeOwnsWorkspace()) nativeWrite({ name: "activateVisiblePane", args: [windowId, tabId] });
-        else useBrowser.getState().activate(tabId);
+        nativeWrite({ name: "activateVisiblePane", args: [windowId, tabId] });
       }}
       style={{
         position: "absolute",
@@ -465,24 +401,11 @@ const TabPane = memo(function TabPane({
   );
 });
 
-function subscribeLegacyPaneOverlays(listener: () => void) {
-  const stopBrowser = useBrowser.subscribe(listener);
-  const stopPane = subscribePaneFeed(listener);
-  return () => {
-    stopBrowser();
-    stopPane();
-  };
-}
-
 const LegacyPaneOverlays = memo(function LegacyPaneOverlays(props: ComponentProps<typeof PageOverlays>) {
-  const show = useSyncExternalStore(subscribeLegacyPaneOverlays, () => {
-    const state = useBrowser.getState();
-    if (state.tabs[props.tabId]?.windowId !== props.windowId) return false;
-    const active = activeTabId(state, props.windowId);
-    const visible = props.fullscreen || active === props.tabId || splitOf(state, active)?.tabIds.includes(props.tabId) === true;
-    return visible && !paneRootDrawn(props.tabId);
-  });
-  return show ? <PageOverlays {...props} /> : null;
+  const visible = useNativeWindowPreferences(props.windowId, (window) =>
+    !!window?.pageMounts?.entries[props.tabId] && (props.fullscreen || window.paneTabIds.includes(props.tabId)));
+  const hasPaneRoot = useSyncExternalStore(subscribePaneFeed, () => paneRootDrawn(props.tabId));
+  return visible && !hasPaneRoot ? <PageOverlays {...props} /> : null;
 });
 
 const pageGroupFrame = { position: "absolute", left: 0, right: 0 } as const;

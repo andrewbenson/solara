@@ -14,29 +14,29 @@ function fixture() {
   const refs = [];
   let index = 0;
   let refIndex = 0;
-  const f = { effects, now: 1000, find: { open: true, query: "needle", count: 3, active: 2, focusRequest: 12 }, tabs: { a: { url: "https://find.test", windowId: "w" } }, replacement: { field: true, count: 2 } };
-  const state = { tabs: f.tabs, setFind: (id, patch) => { effects.push(["setFind", id, patch]); Object.assign(f.find, patch); } };
-  const useBrowser = Object.assign((select) => select(state), { getState: () => state });
+  const f = { effects, now: 1000, find: { open: true, query: "needle", count: 3, active: 2, focusRequest: 12 }, blank: false, document: "document-a", replacement: { field: true, count: 2 } };
+
   const theme = { dark: true, textPrimary: "ink", textSecondary: "dim", placeholder: "placeholder", selection: "selection", toolbarHover: "hover", toolbarPressed: "pressed", icon: "icon", iconDisabled: "disabled", rowHover: "row", panel: "panel", panelBorder: "border", panelShadowOpacity: 0.4 };
   const page = Object.fromEntries(["find", "stopFinding", "focus"].map((name) => [name, (...args) => effects.push([name, ...args])]));
   const modules = {
-    react: { memo: (fn) => fn, useEffect: () => {}, useRef: (current) => { const slot = refIndex++; refs[slot] ??= { current }; return refs[slot]; }, useState: (initial) => { const slot = index++; if (!(slot in states)) states[slot] = initial; return [states[slot], (value) => { states[slot] = value; }]; } },
+    react: { memo: (fn) => fn, useEffect: () => {}, useRef: (current) => { const slot = refIndex++; refs[slot] ??= { current: current === null ? {} : current }; return refs[slot]; }, useState: (initial) => { const slot = index++; if (!(slot in states)) states[slot] = initial; return [states[slot], (value) => { states[slot] = value; }]; } },
     "react/jsx-runtime": jsx,
     "react-native": { Animated: { Value: class { interpolate() { return "motion"; } }, View: "AnimatedView", timing: () => ({ start() {} }) }, Easing: { out: (value) => value, cubic: "cubic" }, View: "View", TextInput: "TextInput", Text: "Text", Pressable: "Pressable", StyleSheet: { absoluteFill: { position: "absolute" } }, findNodeHandle: () => 42 },
-    "@solara/settings": { nativeToolbarAvailable: () => false, NativeFindBarView: "NativeFindBarView", replacePageField: async (...args) => { effects.push(["replace", ...args]); return f.replacement; } },
+    "@solara/settings": { nativeToolbarAvailable: () => false, pageCommandReceipt: () => f.document, NativeFindBarView: "NativeFindBarView", replacePageField: async (...args) => { effects.push(["replace", ...args]); return f.replacement; } },
     "@solara/shell": { Surface: "Surface", Symbol: "Symbol" },
     "../lib/commandShortcuts": { useShortcutHint: (command) => command === "findNext" ? "⌘G" : "⇧⌘G", withShortcut: (label, hint) => `${label} (${hint})` },
     "../lib/focusClaims": { findFocus: (id) => `find:${id}`, claimFocusTag: (windowId, destination, claim) => effects.push(["claim", windowId, destination, claim()]) },
     "../lib/theme": { useTheme: () => theme, hex: (value) => value },
     "../lib/webviews": { webviews: new Map([["a", page]]) },
-    "../store/browser": { useBrowser },
+    "./layout/windowLayout": { useNativeWindowPreferences: (_id, select) => select({ pageMounts: { entries: { a: { blank: f.blank } } } }) },
+    "../store/nativeStore": { nativeWrite: ({ name, args }) => { effects.push([name, ...args]); Object.assign(f.find, args[1]); } },
     "../store/hooks": { useFind: () => f.find },
     "./primitives": { IconButton: "IconButton", useHover: () => ({ hovered: false, hoverProps: {} }) },
   };
   const exports = {};
   const { outputText } = ts.transpileModule(source, { fileName: "FindBar.tsx", compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
   new Function("require", "exports", "Date", outputText)((name) => modules[name] ?? {}, exports, { now: () => f.now });
-  f.render = () => { index = 0; refIndex = 0; const panel = exports.FindBar({ tabId: "a" }); return panel && panel.type(panel.props); };
+  f.render = () => { index = 0; refIndex = 0; const panel = exports.FindBar({ tabId: "a", windowId: "w" }); return panel && panel.type(panel.props); };
   f.native = () => {
     const visit = (node) => {
       if (!node || typeof node !== "object") return [];
@@ -74,7 +74,7 @@ test("closed find and tabs without pages mount no controls", () => {
   f.find.open = false;
   assert.equal(f.render(), null);
   f.find.open = true;
-  f.tabs.a.url = "";
+  f.blank = true;
   assert.equal(f.render(), null);
 });
 

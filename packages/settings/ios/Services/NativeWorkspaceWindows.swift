@@ -13,6 +13,43 @@ enum NativeWorkspaceWindows {
   private static var focusedFirst = false
   private static var syncedRevision = -1
 
+  @MainActor
+  struct Admission {
+    let id: String
+    let store: Store
+    weak var window: NSWindow?
+    private let ownership: Int
+    let epoch: Int
+
+    init?(_ id: String, store: Store) {
+      guard WorkspaceWrites.store === store, let epoch = WindowHost.workspaceActivationEpoch,
+        let window = WindowHost.window(id: id), store.state.windows[id] != nil else { return nil }
+      self.id = id
+      self.store = store
+      self.window = window
+      ownership = NativeStoreHandle.ownershipGeneration
+      self.epoch = epoch
+    }
+
+    var ownsWindow: Bool {
+      guard let window else { return false }
+      return WorkspaceWrites.store === store && NativeStoreHandle.ownershipGeneration == ownership
+        && WindowHost.window(id: id) === window && store.state.windows[id] != nil
+    }
+
+    var isCurrent: Bool { ownsWindow && WindowHost.workspaceActivationEpoch == epoch }
+  }
+
+  static func recordPhysicalClose(_ id: String, store: Store) {
+    store.sequenceIfNeeded {
+      guard WindowHost.window(id: id) == nil, store.state.windows[id] != nil else { return }
+      _ = try? store.dispatch([
+        Command("closeWindow", [.string(id)]),
+        Command("setWindowClosing", [.string(id), false]),
+      ], origin: .native)
+    }
+  }
+
   static func start(focusedFirst: Bool) {
     guard lifecycle == nil else { return }
     self.focusedFirst = focusedFirst

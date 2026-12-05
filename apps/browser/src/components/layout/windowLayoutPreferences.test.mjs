@@ -62,21 +62,20 @@ test("unrelated window projections keep page mount inputs stable", () => {
   assert.equal(mounts().entries.a.retained, false);
 });
 
-test("selection adopts only the native projection for the applied store revision", () => {
-  const native = { revision: 3 };
-  const { adoptSelectedWindowPreferences, applyWindowLayoutPreferences, useNativeWindowPreferences } = preferencesFixture(native);
-  const state = (tabId) => ({ windows: { w: { activeTabIds: { default: tabId } } } });
-  const receipt = (revision, tabId) => ({ generation: 1, revision, activeTabId: tabId, paneTabIds: [tabId], pageMounts: null });
-  applyWindowLayoutPreferences("w", JSON.stringify(receipt(1, "a")));
-  native.cached = receipt(2, "b");
-  adoptSelectedWindowPreferences(state("b"), state("a"));
-  native.cached = null;
-  const selected = () => useNativeWindowPreferences("w", (value) => value.activeTabId);
-  assert.equal(selected(), "a");
+test("window preferences ignore older deliveries and ended generations", () => {
+  const native = {};
+  const { currentWindowPreferences, endWindowLayoutPreferences, applyWindowLayoutPreferences } = preferencesFixture(native);
+  const receipt = (generation, revision, tabId) => ({ generation, revision, activeTabId: tabId, paneTabIds: [tabId], pageMounts: null });
+  applyWindowLayoutPreferences("w", JSON.stringify(receipt(1, 1, "a")));
+  native.cached = receipt(1, 3, "b");
+  applyWindowLayoutPreferences("w", JSON.stringify(receipt(1, 2, "a")));
+  assert.equal(currentWindowPreferences("w").activeTabId, "b");
 
-  native.cached = receipt(3, "b");
-  adoptSelectedWindowPreferences(state("b"), state("a"));
-  native.cached = null;
-  applyWindowLayoutPreferences("w", JSON.stringify(receipt(2, "a")));
-  assert.equal(selected(), "b");
+  endWindowLayoutPreferences("w", 1);
+  assert.equal(currentWindowPreferences("w"), null);
+  applyWindowLayoutPreferences("w", JSON.stringify(receipt(1, 4, "c")));
+  assert.equal(currentWindowPreferences("w"), null);
+
+  native.cached = receipt(2, 1, "d");
+  assert.equal(currentWindowPreferences("w").activeTabId, "d");
 });

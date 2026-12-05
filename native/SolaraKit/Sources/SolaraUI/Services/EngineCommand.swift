@@ -35,6 +35,18 @@ public enum EngineCommand {
   }
 
   public static let unsavedWork = #"(() => { const fields = Array.from(document.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select')); const changed = f => f.type === 'checkbox' || f.type === 'radio' ? f.checked !== f.defaultChecked : f.tagName === 'SELECT' ? Array.from(f.options).some(o => o.selected !== o.defaultSelected) : f.value !== f.defaultValue; post('result', JSON.stringify(fields.some(changed) || !!(document.activeElement && document.activeElement.isContentEditable))); })()"#
+  public static let windowCloseWork = """
+    const hasBeforeUnload = frame => {
+      try {
+        if (typeof frame.onbeforeunload === 'function') return true;
+        for (let i = 0; i < frame.frames.length; i++) {
+          if (hasBeforeUnload(frame.frames[i])) return true;
+        }
+      } catch {}
+      return false;
+    };
+    if (hasBeforeUnload(window)) post('result', 'true'); else { \(unsavedWork) }
+    """
 }
 
 public struct EngineOfferThrottle: Sendable {

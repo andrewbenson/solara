@@ -2,10 +2,8 @@ import { FileDropArea, WindowDragRegion } from "@solara/shell";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
 import { layout, useTheme } from "../lib/theme";
-import { useBrowser } from "../store/browser";
-import { useWindowId, useWindowProfileId } from "../store/hooks";
-import { downloadsIn } from "../store/ui";
-import { SIDEBAR_FOOTER_DOWNLOADS, SIDEBAR_HEADER_WITH_FIELD, useAddressBarInSidebar } from "./layout/windowLayout";
+import { useWindowId } from "../store/hooks";
+import { SIDEBAR_FOOTER_DOWNLOADS, SIDEBAR_HEADER_WITH_FIELD, useAddressBarInSidebar, useNativeWindowPreferences } from "./layout/windowLayout";
 import { DownloadsButton } from "./Downloads";
 import { PROFILE_INDICATOR_X, ProfileIndicator } from "./ProfileIndicator";
 import { PROFILE_DOTS_HEIGHT, ProfileDots, useProfileDotsShown } from "./profiles/ProfileDots";
@@ -34,10 +32,10 @@ export function Sidebar({ width }: { width: number }) {
 
 function SidebarFallback({ width, addressBar }: { width: number; addressBar: boolean }) {
   const windowId = useWindowId();
-  const current = useWindowProfileId();
+  const current = useNativeWindowPreferences(windowId, (value) => value?.profileId);
   useLayoutEffect(() => dismissHoverIn(windowId), [windowId, current]);
   const header = addressBar ? SIDEBAR_HEADER_WITH_FIELD : layout.sidebarHeader;
-  const hasDownloads = useBrowser((s) => downloadsIn(s, windowId).length > 0);
+  const hasDownloads = useNativeWindowPreferences(windowId, (value) => value?.hasDownloads === true);
   const dots = useProfileDotsShown();
   const footerDownloads = addressBar && hasDownloads;
   const pending = usePendingUpdate();

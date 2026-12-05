@@ -131,12 +131,29 @@ public struct WindowGuestProjection: Equatable, Sendable {
   public let split: SplitView?
   public let peekTabId: String?
   public let pageMounts: PageMountProjection?
+  public let profileId: String
+  public let engineProfile: String
+  public let neighbouringEngineProfiles: [String]
+  public let hasDownloads: Bool
+  public let downloadsOpen: Bool
 
   public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool, includePageMounts: Bool = false) {
     guard let window = state.windows[windowId] else { return nil }
     preferences = WindowLayoutPreferences(window: window, settings: state.settings, nativeRail: nativeRail, legacyGuest: legacyGuest)
     let selected = state.activeTabId(windowId)
     activeTabId = selected
+    profileId = window.profileId
+    engineProfile = state.engineProfile(window.profileId)
+    if !window.incognito, let index = state.profileOrder.firstIndex(of: window.profileId) {
+      neighbouringEngineProfiles = [index - 1, index + 1].compactMap { offset in
+        guard state.profileOrder.indices.contains(offset) else { return nil }
+        return state.engineProfile(state.profileOrder[offset])
+      }
+    } else {
+      neighbouringEngineProfiles = []
+    }
+    hasDownloads = state.hasSidebarDownloads(windowId)
+    downloadsOpen = state.windowUi[windowId]?.downloadsOpen == true
     commandPanel = CommandPanelProjection(window: window, tab: selected.flatMap { state.tabs[$0] },
       settings: state.settings, ui: state.windowUi[windowId])
     split = Splits.splitOf(state, selected).flatMap { $0.windowId == windowId ? $0 : nil }

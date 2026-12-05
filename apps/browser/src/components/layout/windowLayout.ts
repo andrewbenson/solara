@@ -1,37 +1,22 @@
 import { dropNativeMeasuredWidth, setNativeMeasuredWidths } from "./measuredWidths";
 import { WindowLayoutAnchorFeed, windowLayoutPreferences, type WindowLayoutAnchors, type WindowLayoutPreferences, type WindowPageMounts } from "@solara/settings";
 import { nativeSidebarShell } from "../sidebar/sidebarShell";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { create } from "zustand";
 import { switchOn } from "../../lib/killSwitches";
 import { LIGHTS_CENTER, TOP_STRIP_LIGHTS_CENTER } from "./dockMotion";
 import { layout } from "../../lib/theme";
-import { batchStoreUpdates, useBrowser, type BrowserState } from "../../store/browser";
+import { batchStoreUpdates, type BrowserState } from "../../store/browser";
 import { useWindowId } from "../../store/hooks";
-import { activeTabId } from "../../store/model";
 import { shallowEqual } from "../../store/tabWatch";
-import { nativeOwnsWorkspace, nativeStoreRev } from "../../store/nativeStore";
-import { sidebarUsesIconRail, sidebarWidthOf } from "../../store/sidebarRail";
+import { sidebarUsesIconRail } from "../../store/sidebarRail";
 
 type PreferenceReceipt = WindowLayoutPreferences | { generation: number; ended: true };
 const useNativePreferences = create<Record<string, PreferenceReceipt>>()(() => ({}));
 
 export function applyWindowLayoutPreferences(windowId: string, json: string) {
   acceptWindowLayoutPreferences(windowId, JSON.parse(json) as WindowLayoutPreferences);
-}
-
-export function adoptSelectedWindowPreferences(state: BrowserState, previous: BrowserState) {
-  if (!nativeOwnsWorkspace() || state.windows === previous.windows) return;
-  const revision = nativeStoreRev();
-  for (const [windowId, window] of Object.entries(state.windows)) {
-    const before = previous.windows[windowId];
-    if (!before || before === window) continue;
-    const selected = activeTabId(state, windowId) ?? null;
-    if (selected === (activeTabId(previous, windowId) ?? null)) continue;
-    const value = windowLayoutPreferences(windowId);
-    if (value?.revision === revision && value.activeTabId === selected) acceptWindowLayoutPreferences(windowId, value);
-  }
 }
 
 function acceptWindowLayoutPreferences(windowId: string, next: WindowLayoutPreferences) {
@@ -68,8 +53,6 @@ export function endWindowLayoutPreferences(windowId: string, generation: number)
   }
 }
 
-const noWindowPreferenceSubscription = () => () => {};
-
 export function useWindowLayoutPreferences() {
   const windowId = useWindowId();
   const native = useNativeWindowPreferences(windowId, (value) => value && ({
@@ -79,33 +62,28 @@ export function useWindowLayoutPreferences() {
     savedSidebarWidth: value.savedSidebarWidth,
     addressBar: nativeAddressBarInSidebar(value),
   }));
-  const fallback = useWindowReplicaFallback((s) => ({
-    topTabs: (s.windows[windowId]?.tabLayout ?? s.settings.tabLayout) === "top",
-    sidebarOpen: s.windows[windowId]?.sidebarOpen ?? true,
-    sidebarWidth: sidebarWidthOf(s.windows[windowId], s.settings, nativeSidebarShell(windowId)),
-    savedSidebarWidth: sidebarWidthOf(s.windows[windowId], s.settings, false),
-    addressBar: addressBarInSidebar(s, windowId),
-  }));
-  return native ?? fallback ?? { topTabs: false, sidebarOpen: true, sidebarWidth: layout.sidebarWidth, savedSidebarWidth: layout.sidebarWidth, addressBar: false };
+  return native ?? { topTabs: false, sidebarOpen: true, sidebarWidth: layout.sidebarWidth, savedSidebarWidth: layout.sidebarWidth, addressBar: false };
 }
 
-export function useWindowReplicaFallback<T>(select: (state: BrowserState) => T): T | null {
-  const readsReplica = !nativeOwnsWorkspace();
-  const selectFallback = useShallow(select);
-  return useSyncExternalStore(
-    readsReplica ? useBrowser.subscribe : noWindowPreferenceSubscription,
-    () => readsReplica ? selectFallback(useBrowser.getState()) : null,
-  );
+function latestWindowPreferences(latest: PreferenceReceipt | undefined, native: WindowLayoutPreferences | null) {
+  if (!latest || native && native.generation > latest.generation) return native;
+  if ("ended" in latest) return null;
+  return native && native.generation === latest.generation && native.revision > latest.revision ? native : latest;
+}
+
+export function currentWindowPreferences(windowId: string) {
+  return latestWindowPreferences(useNativePreferences.getState()[windowId], windowLayoutPreferences(windowId));
+}
+
+export function watchWindowPreferences(windowId: string, changed: () => void) {
+  return useNativePreferences.subscribe((state, previous) => {
+    if (state[windowId] !== previous[windowId]) changed();
+  });
 }
 
 export function useNativeWindowPreferences<T>(windowId: string, select: (value: WindowLayoutPreferences | null) => T): T {
   const [initial] = useState(() => windowLayoutPreferences(windowId));
-  return useNativePreferences(useShallow((state) => {
-    const latest = state[windowId];
-    if (!latest || initial && initial.generation > latest.generation) return select(initial);
-    if ("ended" in latest) return select(null);
-    return select(initial && initial.generation === latest.generation && initial.revision > latest.revision ? initial : latest);
-  }));
+  return useNativePreferences(useShallow((state) => select(latestWindowPreferences(state[windowId], initial))));
 }
 
 export function addressBarInSidebar(s: BrowserState, windowId: string): boolean {
@@ -121,9 +99,7 @@ export function addressBarInSidebar(s: BrowserState, windowId: string): boolean 
 
 export function useAddressBarInSidebar(): boolean {
   const windowId = useWindowId();
-  const native = useNativeWindowPreferences(windowId, (value) => value ? nativeAddressBarInSidebar(value) : undefined);
-  const fallback = useWindowReplicaFallback((s) => addressBarInSidebar(s, windowId));
-  return native ?? fallback ?? false;
+  return useNativeWindowPreferences(windowId, (value) => value ? nativeAddressBarInSidebar(value) : false);
 }
 
 export function nativeAddressBarInSidebar(value: WindowLayoutPreferences): boolean {

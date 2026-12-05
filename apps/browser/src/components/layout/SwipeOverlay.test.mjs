@@ -12,8 +12,8 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function harness(inShell = false, nativeLayout = false) {
   const h = { messages: [], navigation: [], effects: [], timers: new Map(), nextTimer: 0, time: 0, cells: [], cursor: 0, history: [{ title: "Two", url: "https://two.invalid", key: "two", offset: -1 }, { title: "One", url: "https://one.invalid", key: "one", offset: -2 }] };
-  const state = { tabs: { a: { profileId: "work" } }, history: { work: [{ url: "https://two.invalid", favicon: "two.png" }] } };
-  const useBrowser = Object.assign((fn) => fn(state), { getState: () => state });
+  h.document = "document-a";
+  h.window = { profileId: "work", paneTabIds: ["a"] };
   const cell = (initial) => {
     const index = h.cursor++;
     if (!(index in h.cells)) h.cells[index] = typeof initial === "function" ? initial() : initial;
@@ -32,13 +32,13 @@ function harness(inShell = false, nativeLayout = false) {
     "react/jsx-runtime": { Fragment: "Fragment", jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     "react-native": { Animated: animated, Easing: { bezier() {}, in() {}, ease() {} }, Image: { resolveAssetSource: () => ({ uri: "fixture://mark" }) }, StyleSheet: { absoluteFill: { position: "absolute" } }, View: "View", Text: "Text" },
     "@solara/solaracore": { SwipeArea: "SwipeArea", swipeHaptic() {} },
-    "@solara/settings": { SolaraHostedView: "HostedView", windowShellActive: () => inShell, windowNativeLayout: () => nativeLayout, sendPaneSwipe: (...args) => h.messages.push(args) },
+    "@solara/settings": { SolaraHostedView: "HostedView", windowShellActive: () => inShell, windowNativeLayout: () => nativeLayout, pageCommandReceipt: () => h.document, sendPaneSwipe: (...args) => h.messages.push(args) },
     "@solara/shell": { Surface: "Surface", Symbol: "Symbol", VisualEffect: "VisualEffect" },
     "../../lib/theme": { useTheme: () => ({ dark: false, textPrimary: "#111111", textSecondary: "#777777" }) },
-    "../../store/browser": { useBrowser },
+    "./windowLayout": { currentWindowPreferences: () => h.window },
     "../primitives": { Favicon: "Favicon", NewTabIcon: "NewTabIcon", NEW_TAB_MARK: 42 },
     "./HistoryPopover": { HistoryPopover: "HistoryPopover" },
-    "./history": { useHistoryAvailability: () => ({ back: true, forward: true }), useBackState: (tab) => ({ pageId: tab, action: "none", canGoForward: false, engineBack: false }), historyItems: () => h.historyPromise ?? Promise.resolve(h.history), goBack: (tab) => h.navigation.push(["back", tab]), goForward: (tab) => h.navigation.push(["forward", tab]), goToHistoryItem: (...args) => h.navigation.push(["item", ...args]) },
+    "./history": { useHistoryAvailability: () => ({ back: true, forward: true }), useBackState: (tab) => ({ pageId: tab, action: "none", canGoForward: false, engineBack: false }), historyItems: () => h.historyPromise ?? Promise.resolve(h.history), goBack: (tab) => h.navigation.push(["back", tab]), goForward: (tab) => h.navigation.push(["forward", tab]), goToHistoryItem: (tab, item, current) => { if (current()) h.navigation.push(["item", tab, item]); } },
     "./swipeMotion": motion,
     "./nativeLayoutFeed": { NativeLayoutFeed: class {}, useNativeLayoutFeed() {} },
     "./pageState": { usePage: (tabId, select) => select({ newTabShown: null, backToNewTab: false, engineBack: null }) },
@@ -85,7 +85,7 @@ test("swipes send native show, threshold and offset mapping on small windows", (
   assert.ok(messages.some(([, , message]) => message.op === "move" && message.x === motion.capsuleOffset(100 / 75, 82)));
 });
 
-test("the destination list waits 300ms, preserves favicons and ends on its selected item", async () => {
+test("the destination list waits 300ms and uses the native profile to resolve favicons", async () => {
   const h = harness();
   h.layout();
   h.swipe("began");
@@ -95,7 +95,7 @@ test("the destination list waits 300ms, preserves favicons and ends on its selec
   await h.advance(1);
   const message = h.messages.find(([, , value]) => value.op === "list")?.[2];
   assert.ok(message);
-  assert.deepEqual(plain(message.items), h.history.map((item) => ({ title: item.title, url: item.url, favicon: item.key === "two" ? "two.png" : null, newTab: false })));
+  assert.deepEqual(plain(message.items), h.history.map((item) => ({ title: item.title, url: item.url, favicon: null, newTab: false })));
   assert.equal(h.render().props.children[0].props.allowsVerticalMotion, true);
   h.swipe("changed", 100, 75);
   h.swipe("ended", 100, 75);
@@ -144,5 +144,18 @@ test("native layout keeps only a headless history compatibility feed", () => {
   const h = harness(true, true);
   assert.equal(h.render(), null);
   assert.deepEqual(h.messages, []);
+  assert.deepEqual(h.navigation, []);
+});
+
+
+test("a second document receives neither a delayed list nor the first document's swipe", async () => {
+  const h = harness();
+  h.layout();
+  h.swipe("began");
+  h.swipe("changed", 100);
+  h.document = "document-b";
+  await h.advance(300);
+  h.swipe("ended", 100);
+  assert.equal(h.messages.some(([, , message]) => message.op === "list"), false);
   assert.deepEqual(h.navigation, []);
 });

@@ -6,6 +6,7 @@ const { cardHoverProps, dismissHover } = await import("../sidebar/hover.ts");
 const { setSidebarUi, useSidebarUi } = await import("../sidebar/state.ts");
 const { usePages } = await import("./pageState.ts");
 const { followPeekHold } = await import("./peekHold.ts");
+const { applyWindowLayoutPreferences, endWindowLayoutPreferences } = await import("./windowLayout.ts");
 
 const stores = { browser: useBrowser, pages: usePages, sidebarUi: useSidebarUi };
 
@@ -59,7 +60,7 @@ test("a floating sidebar holds while a menu is open and lets go when it closes",
   try {
     const f = follow(true);
     assert.equal(f.held(), false);
-    assert.ok(live.browser === 1 && live.pages === 1 && live.sidebarUi === 1, JSON.stringify(live));
+    assert.ok(live.browser === 0 && live.pages === 1 && live.sidebarUi === 1, JSON.stringify(live));
     const menu = showMenu([]);
     assert.equal(f.held(), true);
     await menu;
@@ -106,4 +107,29 @@ test("a sidebar that starts floating with a menu already open starts held", asyn
   await menu;
   assert.equal(f.held(), false);
   f.stop();
+});
+
+
+test("native download and address projections hold only the originating sidebar", () => {
+  const f = follow(true);
+  const publish = (windowId, revision, downloadsOpen, addressBar = false) => {
+    applyWindowLayoutPreferences(windowId, JSON.stringify({
+      generation: 1, revision, downloadsOpen, addressBar, sidebarOpen: true, activeTabId: "t", paneTabIds: ["t"],
+    }));
+  };
+  try {
+    publish("other", 1, true);
+    assert.deepEqual(f.seen, [false]);
+    publish("w", 1, true);
+    assert.equal(f.held(), true);
+    publish("w", 2, false, true);
+    assert.equal(f.held(), false);
+    usePages.setState({ popover: { t: "siteControls" } });
+    assert.equal(f.held(), true);
+    endWindowLayoutPreferences("w", 1);
+    assert.equal(f.held(), false);
+  } finally {
+    f.stop();
+    usePages.setState({ popover: {} });
+  }
 });

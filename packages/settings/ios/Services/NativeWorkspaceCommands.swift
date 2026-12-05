@@ -12,6 +12,7 @@ enum NativeWorkspaceCommands {
   private struct CloseWarningProbe {
     let windowId: String
     var title: String?
+    var detail: String?
     var held = false
     var decide: ((NSApplication.ModalResponse) -> Void)?
   }
@@ -27,13 +28,20 @@ enum NativeWorkspaceCommands {
       closeWarningProbe = nil
       probe.decide?(action == "confirm" ? .alertFirstButtonReturn : .alertSecondButtonReturn)
     }
-    return probe.title
+    return action == "detail" ? probe.detail : probe.title
   }
   #endif
 
   private static var pending: Set<String> = []
-  private static var sheetReceipts: [String: UUID] = [:]
-  private static var sheetWindowObservers: [String: NSObjectProtocol] = [:]
+  private struct WindowSheet {
+    let alert: NSAlert
+    weak var window: NSWindow?
+    let observer: NSObjectProtocol?
+    let receipt: UUID
+  }
+  private static var sheets: [String: WindowSheet] = [:]
+  private static var reservedCloses: Set<String> = []
+  private static var closeWarningScans: [String: UUID] = [:]
   private struct NewTabFocus {
     let tabId: String
     let generation: Int?
@@ -169,9 +177,13 @@ enum NativeWorkspaceCommands {
       guard let store = WorkspaceWrites.store else { return }
       _ = try? store.dispatch(Command("updateSettings", [["warnBeforeQuitting": false]]), origin: .native)
     }
-    PageIssuer.rendererCloseAllowed = { store in
-      NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store && WindowHost.canSyncWorkspaceWindows
+    PageIssuer.rendererCloseAllowed = { store, tabId in
+      guard WorkspaceWrites.store === store, WindowHost.canSyncWorkspaceWindows,
+        let windowId = store.state.tabs[tabId]?.windowId else { return false }
+      return !reservedCloses.contains(windowId) && !store.memory.closingWindows.contains(windowId)
     }
+    WindowHost.cancelWorkspaceCloseWarnings = { cancelCloseWarnings() }
+    WindowHost.retainedSplitResponder = retainedSplitResponder
     WindowHost.closeRequest = { id in perform("closeWindow", windowId: id) }
     WindowHost.workspaceEvent = { id, event in
       guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, let store = NativeStoreHandle.store,
@@ -184,7 +196,9 @@ enum NativeWorkspaceCommands {
         command = Command("setFocusedWindow", [window])
       case .frame(let frame): command = Command("setWindowFrame", [window, .array(frame.map(JSONValue.number))])
       case .fullScreen(let on): command = Command("setWindowFullScreen", [window, .bool(on)])
-      case .closed: command = Command("closeWindow", [window])
+      case .closed:
+        NativeWorkspaceWindows.recordPhysicalClose(id, store: store)
+        return
       }
       store.enqueueSequenced(command, origin: .native)
     }
@@ -943,16 +957,18 @@ enum NativeWorkspaceCommands {
     let closes = decision.closesWindow
     let setting = decision.warningSetting
     guard let setting, before.settings.bool(setting) else { return finishClosingTabs(open, closes: closes, windowId: windowId, store: store) }
-    askClose(windowId, setting: setting, store: store) { finishClosingTabs(open, closes: closes, windowId: windowId, store: store) }
+    askClose(windowId, setting: setting, store: store, tabIds: open) { confirmation in
+      finishClosingTabs(open, closes: closes, windowId: windowId, confirmation: confirmation, store: store)
+    }
   }
 
-  private static func finishClosingTabs(_ open: [String], closes: Bool, windowId: String, store: Store) {
+  private static func finishClosingTabs(_ open: [String], closes: Bool, windowId: String, confirmation: CloseConfirmation? = nil, store: Store) {
     guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, !store.memory.closingWindows.contains(windowId) else { return }
     let current = store.state
     let remaining = open.filter { current.tabs[$0]?.windowId == windowId }
     guard !remaining.isEmpty else { return }
     let stillCloses = WorkspaceClosePolicy.tabs(remaining, windowId: windowId, state: current, lastTabKeepsWindow: store.memory.lastTabKeepsWindow).closesWindow
-    if closes && stillCloses { return animateClose(windowId, store: store) }
+    if closes && stillCloses { return animateClose(windowId, confirmation: confirmation, store: store) }
     _ = try? store.dispatch([
       Command("setSelection", [.string(windowId), []]),
       Command("closeCommandTabs", [JSONValue(remaining)]),
@@ -993,7 +1009,8 @@ enum NativeWorkspaceCommands {
   }
 
   static func closeWorkspaceTab(_ tabId: String, successor: String?) -> Bool {
-    guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return false }
+    guard let store = WorkspaceWrites.store, WindowHost.canSyncWorkspaceWindows,
+      store.state.tabs[tabId] != nil else { return false }
     closeFromControl(tabId, successor: successor, store: store)
     return true
   }
@@ -1003,44 +1020,63 @@ enum NativeWorkspaceCommands {
     guard let close = WorkspaceClosePolicy.control(tabId, state: before, lastTabKeepsWindow: store.memory.lastTabKeepsWindow) else { return }
     let windowId = close.windowId
     guard !store.memory.closingWindows.contains(windowId), !pending.contains(windowId) else { return }
-    let finish: @MainActor () -> Void = {
+    let finish: @MainActor (CloseConfirmation?) -> Void = { confirmation in
       store.sequence {
         guard current() else { return }
-        finishControlClose(tabId, close, successor: successor, store: store)
+        finishControlClose(tabId, close, successor: successor, confirmation: confirmation, store: store)
       }
     }
-    guard let setting = WorkspaceClosePolicy.controlWarning(close, state: before) else { return finish() }
-    askClose(windowId, setting: setting, store: store, then: finish)
+    guard let setting = WorkspaceClosePolicy.controlWarning(close, state: before) else { return finish(nil) }
+    askClose(windowId, setting: setting, store: store, tabIds: [tabId]) { finish($0) }
   }
 
-  private static func finishControlClose(_ tabId: String, _ close: WorkspaceControlClose, successor: String?, store: Store) {
+  private static func finishControlClose(_ tabId: String, _ close: WorkspaceControlClose, successor: String?, confirmation: CloseConfirmation?, store: Store) {
     let windowId = close.windowId
     guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === store,
       !store.memory.closingWindows.contains(windowId), store.state.tabs[tabId]?.windowId == windowId else { return }
     let current = store.state
     let now = WorkspaceClosePolicy.control(tabId, state: current, lastTabKeepsWindow: store.memory.lastTabKeepsWindow)
-    if close.last, now?.windowId == windowId, now?.closesItsWindow == true { return animateClose(windowId, store: store) }
+    if close.last, now?.windowId == windowId, now?.closesItsWindow == true { return animateClose(windowId, confirmation: confirmation, store: store) }
     _ = try? store.dispatch(Command("closeTab", [.string(tabId), successor.map(JSONValue.string) ?? .null]), origin: .native)
     materializeChanges(before: current, after: store.state)
     FrameUpdates.flush()
   }
 
+  private static func retainedSplitResponder(windowId: String, window: NSWindow) -> NSView? {
+    guard let store = WorkspaceWrites.store, let id = store.state.activeTabId(windowId),
+      Splits.splitOf(store.state, id) != nil,
+      let page = SolaraCoreWebView.liveView(transferKey: id), page.window === window else { return nil }
+    func isRenderer(_ view: NSView) -> Bool {
+      NSStringFromClass(type(of: view)) == "RenderWidgetHostViewCocoa"
+    }
+    if let current = window.firstResponder as? NSView, current.window === window, !current.isHiddenOrHasHiddenAncestor,
+      !isRenderer(current) || current.isDescendant(of: page) { return current }
+    func renderer(in view: NSView) -> NSView? {
+      guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+      if isRenderer(view), view.acceptsFirstResponder { return view }
+      return view.subviews.lazy.compactMap { renderer(in: $0) }.first
+    }
+    return renderer(in: page)
+  }
+
   private static func closeWindow(_ id: String, store: Store) {
-    guard !store.memory.closingWindows.contains(id), !pending.contains(id) else { return }
-    guard let window = store.state.windows[id] else { return }
+    guard !store.memory.closingWindows.contains(id), !pending.contains(id),
+      let window = store.state.windows[id], NativeWorkspaceWindows.Admission(id, store: store) != nil else { return }
     if !window.isSmall, WindowHost.retainLastWindow(id) { return }
     let small = window.isSmall
     guard let setting = WorkspaceClosePolicy.windowWarning(windowId: id, state: store.state), store.state.settings.bool(setting) else {
       return finishClosingWindow(id, small: small, store: store)
     }
-    askClose(id, setting: setting, store: store) { finishClosingWindow(id, small: small, store: store) }
+    askClose(id, setting: setting, store: store) { confirmation in
+      finishClosingWindow(id, small: small, confirmation: confirmation, store: store)
+    }
   }
 
-  private static func finishClosingWindow(_ id: String, small: Bool, store: Store) {
+  private static func finishClosingWindow(_ id: String, small: Bool, confirmation: CloseConfirmation? = nil, store: Store) {
     guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, store.state.windows[id] != nil,
       !store.memory.closingWindows.contains(id) else { return }
     if !small, WindowHost.retainLastWindow(id, committingClose: true) { return }
-    animateClose(id, store: store)
+    animateClose(id, confirmation: confirmation, store: store)
   }
 
   private static func moveLittleSolara(_ id: String, to profileId: String, store: Store) {
@@ -1061,26 +1097,32 @@ enum NativeWorkspaceCommands {
     NativeLittleSolara.host(id)?.dismissOverlays()
   }
 
-  private static func animateClose(_ id: String, after replacement: String? = nil, forgetTab: String? = nil, store: Store) {
-    guard let window = store.state.windows[id] else { return }
+  private static func animateClose(_ id: String, after replacement: String? = nil, forgetTab: String? = nil,
+    confirmation: CloseConfirmation? = nil, store: Store
+  ) {
+    guard let window = store.state.windows[id], let admission = NativeWorkspaceWindows.Admission(id, store: store) else { return }
     let leaving = Set(window.tabIds)
-    let generation = NativeStoreHandle.ownershipGeneration
     if replacement == nil {
       guard (try? store.dispatch(Command("setWindowClosing", [.string(id), true]), origin: .native)) != nil else { return }
       if window.isSmall { prepareLittleClose(id) }
     }
-    WindowHost.animateClose(id, after: replacement) {
-      let sameStore = NativeStoreHandle.store === store
+    WindowHost.animateClose(id, after: replacement) { completed in
       @MainActor func cancel() {
         _ = try? store.dispatch(Command("setWindowClosing", [.string(id), false]), origin: .native)
-        WindowHost.cancelWindowClose(id, restoreFocus: !window.isSmall)
+        WindowHost.cancelWindowClose(id, restoreFocus: false)
       }
-      guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.ownershipGeneration == generation, sameStore else {
-        if sameStore { cancel() }
+      guard admission.ownsWindow, completed, admission.isCurrent else { return cancel() }
+      guard confirmation?.isCurrent() != false,
+        WorkspaceClosePolicy.canFinishClose(windowId: id, leaving: leaving, state: store.state) else {
+        cancel()
+        if let confirmation {
+          DispatchQueue.main.async {
+            guard admission.isCurrent else { return }
+            confirmation.retry()
+          }
+        }
         return
       }
-      guard store.state.windows[id] != nil else { return }
-      guard WorkspaceClosePolicy.canFinishClose(windowId: id, leaving: leaving, state: store.state) else { return cancel() }
       var commands = [Command("closeWindow", [.string(id)]), Command("setWindowClosing", [.string(id), false])]
       if let forgetTab { commands.append(Command("forgetClosedTab", [.string(forgetTab)])) }
       guard (try? store.dispatch(commands, origin: .native)) != nil, store.state.windows[id] == nil else { return cancel() }
@@ -1094,29 +1136,110 @@ enum NativeWorkspaceCommands {
     return window.tabIds
   }
 
-  private static func askClose(_ id: String, setting: String, store: Store, then proceed: @escaping @MainActor () -> Void) {
-    guard let alert = closeAlert(id, store: store) else { return }
-    askGuarded(alert, windowId: id, setting: setting, store: store, then: proceed)
+  private struct CloseConfirmation {
+    let isCurrent: @MainActor () -> Bool
+    let retry: @MainActor () -> Void
+  }
+
+  private static func scanCloseWork(
+    _ targets: [String], store: Store,
+    then present: @escaping @MainActor ([String: PageIssuer.DocumentStamp]) -> Void
+  ) {
+    guard let issuer = PageIssuer.shared, issuer.store === store else { return present([:]) }
+    let pages = targets.compactMap { tabId -> (PageIdentity, PageIssuer.DocumentStamp)? in
+      guard let binding = issuer.binding(tabId: tabId), let document = issuer.documentStamp(tabId: tabId) else { return nil }
+      return (binding.identity, document)
+    }
+    guard !pages.isEmpty else { return present([:]) }
+    var remaining = pages.count
+    var dirty: [String: PageIssuer.DocumentStamp] = [:]
+    @MainActor func finish() {
+      guard remaining > 0 else { return }
+      remaining = 0
+      present(dirty.filter { issuer.documentStamp(tabId: $0.key) == $0.value })
+    }
+    store.sequenceIfNeeded {
+      for (identity, document) in pages {
+        issuer.issueInScope(tabId: identity.tabId, identity: identity, command: .evaluate(EngineCommand.windowCloseWork)) { result in
+          guard remaining > 0 else { return }
+          if (try? result.get())?.postedJSON?.bool == true { dirty[identity.tabId] = document }
+          if remaining == 1 { finish() } else { remaining -= 1 }
+        }
+      }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { finish() }
+  }
+
+  private static func askClose(
+    _ id: String, setting: String, store: Store, tabIds: [String]? = nil, then proceed: @escaping @MainActor (CloseConfirmation) -> Void
+  ) {
+    guard let admission = NativeWorkspaceWindows.Admission(id, store: store),
+      let window = store.state.windows[id], !pending.contains(id), !store.memory.closingWindows.contains(id) else { return }
+    let targets = (tabIds ?? window.tabIds).filter { store.state.tabs[$0]?.windowId == id }
+    guard !targets.isEmpty else { return }
+    let retry: @MainActor () -> Void = { askClose(id, setting: setting, store: store, tabIds: tabIds, then: proceed) }
+    @MainActor func targetsAreCurrent() -> Bool {
+      guard let current = store.state.windows[id], tabIds != nil || Set(current.tabIds) == Set(targets) else { return false }
+      return targets.allSatisfy { store.state.tabs[$0]?.windowId == id }
+    }
+    @MainActor func present(workCount: Int, documentsAreCurrent: @escaping @MainActor () -> Bool) {
+      guard admission.isCurrent,
+        let alert = closeAlert(id, store: store, workCount: workCount) else { return }
+      let confirmation = CloseConfirmation(isCurrent: {
+        targetsAreCurrent() && documentsAreCurrent()
+      }, retry: retry)
+      askGuarded(alert, windowId: id, setting: setting, store: store, reservesClose: true,
+        current: confirmation.isCurrent, onStale: retry, then: { proceed(confirmation) })
+    }
+    guard setting == "warnBeforeClosingWindow" else {
+      let receipts = targets.map { PageIssuer.shared?.commandReceipt(tabId: $0) }
+      return present(workCount: 0, documentsAreCurrent: {
+        targets.map { PageIssuer.shared?.commandReceipt(tabId: $0) } == receipts
+      })
+    }
+    let scan = UUID()
+    closeWarningScans[id] = scan
+    pending.insert(id)
+    reservedCloses.insert(id)
+    scanCloseWork(targets, store: store) { documents in
+      guard closeWarningScans[id] == scan else { return }
+      closeWarningScans[id] = nil
+      pending.remove(id)
+      reservedCloses.remove(id)
+      guard admission.isCurrent else { return }
+      guard targetsAreCurrent() else { return retry() }
+      present(workCount: documents.count) {
+        documents.allSatisfy { PageIssuer.shared?.documentStamp(tabId: $0.key) == $0.value }
+      }
+    }
   }
 
   @discardableResult
   static func askGuarded(
-    _ alert: NSAlert, windowId: String, setting: String?, store: Store, then proceed: @escaping @MainActor () -> Void
+    _ alert: NSAlert, windowId: String, setting: String?, store: Store, reservesClose: Bool = false,
+    current: @escaping @MainActor () -> Bool = { true }, onStale: (@MainActor () -> Void)? = nil, then proceed: @escaping @MainActor () -> Void
   ) -> Bool {
-    guard WorkspaceSheetGuard.claim(&pending, windowId: windowId, closing: store.memory.closingWindows) else { return false }
+    guard let admission = NativeWorkspaceWindows.Admission(windowId, store: store),
+      let window = admission.window,
+      WorkspaceSheetGuard.claim(&pending, windowId: windowId, closing: store.memory.closingWindows) else { return false }
     let receipt = UUID()
-    sheetReceipts[windowId] = receipt
-    let window = ShellDrag.window(windowId)
-    if let window {
-      sheetWindowObservers[windowId] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
-        MainActor.assumeIsolated { _ = settleSheet(windowId, receipt: receipt) }
-      }
+    let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+      MainActor.assumeIsolated { _ = settleSheet(windowId, receipt: receipt) }
     }
-    let generation = NativeStoreHandle.ownershipGeneration
-    let decide: (NSApplication.ModalResponse) -> Void = { response in
-      guard settleSheet(windowId, receipt: receipt), NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store,
-        NativeStoreHandle.ownershipGeneration == generation else { return }
-      if let setting, alert.showsSuppressionButton, alert.suppressionButton?.state == .on {
+    sheets[windowId] = WindowSheet(alert: alert, window: window, observer: observer, receipt: receipt)
+    if reservesClose { reservedCloses.insert(windowId) }
+    let decide: (NSApplication.ModalResponse) -> Void = { [weak alert] response in
+      guard settleSheet(windowId, receipt: receipt), admission.isCurrent else { return }
+      guard current() else {
+        if response == .alertFirstButtonReturn, let onStale {
+          DispatchQueue.main.async {
+            guard admission.isCurrent else { return }
+            onStale()
+          }
+        }
+        return
+      }
+      if let setting, let alert, alert.showsSuppressionButton, alert.suppressionButton?.state == .on {
         _ = try? store.dispatch(Command("updateSettings", [[setting: false]]), origin: .native)
       }
       if response == .alertFirstButtonReturn { proceed() }
@@ -1125,12 +1248,13 @@ enum NativeWorkspaceCommands {
     if let setting, closeWarningProbe?.windowId == windowId, closeWarningProbe?.title == nil,
       setting == "warnBeforeClosingWindow" || (setting == "warnBeforeClosingLastTab" && closeWarningProbe?.held == true) {
       closeWarningProbe?.title = alert.messageText
+      closeWarningProbe?.detail = alert.informativeText
       if closeWarningProbe?.held == true { closeWarningProbe?.decide = decide }
       else { decide(.alertFirstButtonReturn) }
       return true
     }
     #endif
-    if let window, window.isVisible {
+    if window.isVisible {
       alert.beginSheetModal(for: window, completionHandler: decide)
     } else {
       decide(alert.runModal())
@@ -1139,11 +1263,30 @@ enum NativeWorkspaceCommands {
   }
 
   private static func settleSheet(_ windowId: String, receipt: UUID) -> Bool {
-    guard sheetReceipts[windowId] == receipt else { return false }
-    sheetReceipts[windowId] = nil
+    guard let sheet = sheets[windowId], sheet.receipt == receipt else { return false }
+    sheets[windowId] = nil
     pending.remove(windowId)
-    if let observer = sheetWindowObservers.removeValue(forKey: windowId) { NotificationCenter.default.removeObserver(observer) }
+    reservedCloses.remove(windowId)
+    if let observer = sheet.observer { NotificationCenter.default.removeObserver(observer) }
     return true
+  }
+
+  private static func cancelCloseWarnings() {
+    #if DEBUG
+    closeWarningProbe = nil
+    #endif
+    for id in closeWarningScans.keys {
+      pending.remove(id)
+      reservedCloses.remove(id)
+    }
+    closeWarningScans.removeAll()
+    for (id, sheet) in sheets where settleSheet(id, receipt: sheet.receipt) {
+      if let parent = sheet.window, parent.attachedSheet === sheet.alert.window {
+        parent.endSheet(sheet.alert.window, returnCode: .abort)
+      } else if NSApp.modalWindow === sheet.alert.window {
+        NSApp.stopModal(withCode: .abort)
+      }
+    }
   }
 
   static func moveFromSidebar(_ tabId: String, windowId: String, target: String, store: Store) {
@@ -1214,7 +1357,7 @@ enum NativeWorkspaceCommands {
     return (state.profiles[profileId] ?? state.profiles[state.settings.defaultProfileId])?.name ?? "Incognito"
   }
 
-  private static func closeAlert(_ id: String, store: Store) -> NSAlert? {
+  private static func closeAlert(_ id: String, store: Store, workCount: Int) -> NSAlert? {
     let state = store.state
     guard let window = state.windows[id] else { return nil }
     let ids = closingTabs(in: state, windowId: id)
@@ -1230,6 +1373,7 @@ enum NativeWorkspaceCommands {
           "  • \(count) \(count == 1 ? "tab" : "tabs") in \(profileName(profile, in: state))"
         }).joined(separator: "\n")
       : "This window has \(tabs) open in your \(profileName(window.profileId, in: state)) profile."
-    return confirmAlert("Close \(tabs)?", message: message, button: count == 1 ? "Close Tab" : "Close All Tabs")
+    let work = workCount == 0 ? "" : "\n\n\(workCount) \(workCount == 1 ? "tab may have" : "tabs may have") unsaved changes."
+    return confirmAlert("Close \(tabs)?", message: message + work, button: count == 1 ? "Close Tab" : "Close All Tabs")
   }
 }

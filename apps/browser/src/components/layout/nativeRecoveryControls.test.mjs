@@ -45,12 +45,14 @@ function fixture() {
     "../../lib/theme": { layout: { sidebarInset: 10 }, useTheme: () => ({}) },
     "../../lib/commandShortcuts": { useShortcutHint: () => "", withShortcut: (value) => value },
     "../../store/browser": { useBrowser },
+    "../../store/nativeStore": { nativeWrite: ({ name, args }) => (name === "toggleSidebar" ? state.toggleSidebar : state.openPanel)(...args) },
+    "../../lib/focusClaims": { expectFocus: () => {} },
     "../../store/hooks": { useWindowId: () => "w", useActiveTabId: () => null },
     "../extensions/ToolbarExtensionHost": { extensionsFitting: () => 4 },
     "../layout/toolbarColors": { toolbarPalette: () => ({}) },
     "../layout/windowLayout": {
       useNativeWindowPreferences: () => null,
-      useWindowReplicaFallback: () => null,
+      currentWindowPreferences: () => ({ activeTabId: null, pageMounts: null }),
       useAddressBarInSidebar: () => true,
       setUrlAnchor: (...args) => effects.push(["anchor", ...args]),
     },
@@ -83,58 +85,19 @@ test("refused native settings keeps the actual Settings callback bridge for nati
   assert.deepEqual(f.effects, [["sidebar", "w"], ["search", "w", ""], ["click", "back"], ["anchor", "w", { left: 12, top: 30, width: 200, sidebar: { height: 28 } }], ["extensions", { "ext:x": [100, 30, 28, 28] }]]);
 });
 
-async function siteFixture() {
+test("site panel supplies placement and requests its page context from the native owner", () => {
   const f = fixture();
-  const model = await import("../../store/model.ts");
-  const engines = await import("../../store/engines.ts");
-  f.state.windows.w = { profileId: "work" };
-  f.state.tabs.a = { id: "a", windowId: "w", profileId: "work", url: "https://tv.apple.com/watch", title: "Temporary page", customTitle: null, favicon: "https://tv.apple.com/icon", muted: true, zoom: 1.5 };
-  Object.assign(f.state.settings, { developerMode: { work: { on: ["tv.apple.com"], off: [], reload: "reload" } }, sleepInactiveTabs: true, keepAwakeSites: ["other.test"], showFullUrl: true, protectedVideoInWebKit: true, pageEngine: "chromium", websiteEngines: {} });
   Object.assign(f.modules, {
     "@solara/settings": { ...f.modules["@solara/settings"], NativeSitePanelView: "NativeSitePanelView" },
-    "@solara/shell": { translation: false },
-    "zustand/react/shallow": { useShallow: (fn) => fn },
-    "../../store/model": model,
-    "../../lib/webviews": { webviewMount: () => null },
-    "../../store/nativeStore": { nativeOwnsWorkspace: () => false },
     "../overlayGates": { siteControlsMounted: (open, latched) => open || latched },
-    "../../store/engines": engines,
     "../omnibox/nativeBar": { useThemeTokens: () => ({}) },
     "../layout/pageState": { usePage: (id, select) => select({ security: null, blocked: 0, mediaAccess: null }) },
-    "./translate": { isNeverTranslated: () => false, useTranslateState: () => ({ status: "idle" }) },
+    "../../store/browser": { useBrowser: () => { throw new Error("the site panel must not read the workspace mirror"); } },
   });
-  const site = compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
-  return { ...f, site };
-}
-
-test("site panel supplies the refused-session workspace to its native renderer", async () => {
-  const f = await siteFixture();
-  const panel = f.site.SiteControls({ tabId: "a", open: true, top: 8, right: 8, onClosed() {} });
-  const { fallbackContext } = JSON.parse(panel.props.request);
-  assert.deepEqual(fallbackContext, {
-    tabId: "a", windowId: "w", url: "https://tv.apple.com/watch", title: "Temporary page", customTitle: null, label: "tv.apple.com", favicon: "https://tv.apple.com/icon",
-    profileId: "work", profile: "work", privatePage: false, navigationSeq: null, mount: null, pageEngine: "webkit", muted: true, playingAudio: false, zoom: 1.5,
-    showFullUrl: true, developerMode: f.state.settings.developerMode, sleepInactiveTabs: true, keepAwakeSites: ["other.test"], engineRule: null, streamingSite: true, recommendedEngine: "webkit",
+  const { SiteControls } = compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
+  const panel = SiteControls({ tabId: "a", open: true, top: 8, right: 8 });
+  assert.deepEqual(JSON.parse(panel.props.request), {
+    tabId: "a", open: true, top: 8, right: 8, dark: false, theme: {}, security: null, blocked: 0,
+    camera: false, microphone: false,
   });
-});
-
-test("refused-session native site setting and sound callbacks update only their current page", async () => {
-  const f = await siteFixture();
-  f.registration.startNativeSettings();
-  const send = async (id, name, args) => {
-    f.listeners[0].listener({ id, name, args: JSON.stringify(args) });
-    await flush();
-    assert.equal(f.replies.at(-1).error, null);
-  };
-  const source = { url: f.state.tabs.a.url, windowId: "w", profileId: "work", navigationSeq: null };
-  const developerMode = { work: { on: [], off: [], reload: "reload" } };
-  for (const [id, patch] of [[1, { showFullUrl: false }], [2, { developerMode }], [3, { keepAwakeSites: ["tv.apple.com"] }]]) await send(id, "site.settings", ["a", source, patch]);
-  await send(4, "site.muted", ["a", source, false]);
-  assert.deepEqual(f.effects, [["settings", { showFullUrl: false }], ["settings", { developerMode }], ["settings", { keepAwakeSites: ["tv.apple.com"] }], ["tab", "a", { muted: false }]]);
-  f.effects.length = 0;
-  f.state.tabs.a.url = "https://new.test";
-  await send(5, "site.settings", ["a", source, { showFullUrl: true }]);
-  await send(6, "site.muted", ["a", source, true]);
-  await send(7, "site.settings", ["missing", source, { showFullUrl: true }]);
-  assert.deepEqual(f.effects, []);
 });

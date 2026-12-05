@@ -45,6 +45,7 @@ function fixture() {
     "../../store/browser": { useBrowser },
     "../store/browser": { useBrowser },
     "../../store/hooks": { useTab: (id) => state.tabs[id], useWindowId: () => "w" },
+    "./windowLayout": { useNativeWindowPreferences: (_id, select) => select({ profileId: "p" }) },
     "./NativeToolbar": { NativeToolbar: "NativeToolbar" },
     "../primitives": { NEW_TAB_MARK: "mark" },
     "./controls": { PANEL: { inset: 16, iconSlot: 20 }, POPOVER_MARGIN: 8, Popover: "Popover" },
@@ -297,4 +298,21 @@ test("native New Tab presentation updates the holder and rejects a delayed same-
     main.present(false);
     assert.deepEqual(main.snapshot(), restored);
   }
+});
+
+test("a refused native tab close does not fall through to a workspace write", async () => {
+  const writes = [];
+  const state = { tabs: { a: { id: "a", windowId: "w" } }, windows: { w: { id: "w" } }, peeks: {}, settings: {},
+    closeTab: (...args) => writes.push(args) };
+  const closeRequests = [];
+  const { closeTab } = compile("apps/browser/src/lib/actions.ts", {
+    "@solara/settings": { closeNativeWorkspaceTab: async (...args) => { closeRequests.push(args); return false; } },
+    "../store/browser": { useBrowser: { getState: () => state } },
+    "../store/nativeStore": { nativeOwnsWorkspace: () => true },
+    "../store/model": { closesWindow: () => false },
+    "../store/newTabBar": { windowClosingWithTab: () => undefined },
+  });
+  await closeTab("a", "b");
+  assert.deepEqual(closeRequests, [["a", "b"]]);
+  assert.deepEqual(writes, []);
 });

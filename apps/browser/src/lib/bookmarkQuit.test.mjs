@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const source = readFileSync(new URL("./native.ts", import.meta.url), "utf8");
-const wiring = source.slice(source.indexOf("  onAppEvent(("), source.indexOf("\n  const nativeWindows ="));
+const wiring = source.slice(source.indexOf("  onAppEvent(("), source.indexOf("\n  startShortcutHints();"));
 const deferred = () => {
   let resolve;
   let reject;
@@ -16,8 +16,8 @@ function fixture(sync = {}) {
   let barrier = deferred();
   const events = [];
   const state = {};
-  const setup = new Function("onAppEvent", "store", "nativeOwnsWorkspace", "createWindow", "finishAnimatedCloses", "flushPersistence", "replyToTerminate", "resumePersistence", "flushBookmarkJournal", "cancelBookmarkQuit", "pauseSyncForQuit", "resumeSyncAfterQuit", `const __DEV__ = false; const quitHandlerCounts = null; let quitting = false; let quitAttempt = 0; ${wiring}; return () => quitting;`);
-  const isQuitting = setup((next) => { listener = next; }, { getState: () => state }, () => true, () => {}, () => events.push("closes"), () => events.push("workspace"), async (allow) => { events.push(allow); }, () => events.push("resume"), () => { events.push("bookmark"); return barrier.promise; }, () => events.push("cancel"), sync.pause ?? (() => null), sync.resume ?? (() => {}));
+  const setup = new Function("onAppEvent", "store", "nativeOwnsWorkspace", "nativeWorkspaceCommand", "flushPersistence", "replyToTerminate", "resumePersistence", "flushBookmarkJournal", "cancelBookmarkQuit", "pauseSyncForQuit", "resumeSyncAfterQuit", `const __DEV__ = false; const quitHandlerCounts = null; let quitting = false; let quitAttempt = 0; ${wiring}; return () => quitting;`);
+  const isQuitting = setup((next) => { listener = next; }, { getState: () => state }, () => true, () => {}, () => events.push("workspace"), async (allow) => { events.push(allow); }, () => events.push("resume"), () => { events.push("bookmark"); return barrier.promise; }, () => events.push("cancel"), sync.pause ?? (() => null), sync.resume ?? (() => {}));
   return { events, isQuitting, emit: (type) => listener({ type }), barrier: () => barrier, next: () => { barrier = deferred(); return barrier; } };
 }
 
@@ -27,10 +27,10 @@ test("quit approval waits for the durable bookmark barrier and coalesces duplica
   f.emit("willQuit");
   await turn();
   assert.equal(f.isQuitting(), true);
-  assert.deepEqual(f.events, ["closes", "workspace", "bookmark"]);
+  assert.deepEqual(f.events, ["workspace", "bookmark"]);
   f.barrier().resolve(true);
   await turn();
-  assert.deepEqual(f.events, ["closes", "workspace", "bookmark", true]);
+  assert.deepEqual(f.events, ["workspace", "bookmark", true]);
 });
 
 for (const failure of ["refused", "rejected"]) {

@@ -330,6 +330,15 @@ public class SettingsModule: Module {
     }.runOnQueue(.main)
 
     #if DEBUG
+    AsyncFunction("devWindowCloseEcho") { (tabId: String) -> Bool in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), let issuer = PageIssuer.shared,
+          let binding = issuer.binding(tabId: tabId), issuer.isCurrent(binding) else { return false }
+        _ = issuer.reserveEvent(binding, name: "onWindowClose", payload: ["withWindow": false])
+        return true
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("devCloseWarning") { (windowId: String, action: String) -> String? in
       MainActor.assumeIsolated { NativeWorkspaceCommands.devCloseWarning(windowId, action: action) }
     }.runOnQueue(.main)

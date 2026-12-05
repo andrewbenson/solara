@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("./browser.ts");
 const { launchTab } = await import("./launchTab.ts");
-const { createWindowSync } = await import("../lib/windowSync.ts");
 const S = () => useBrowser.getState();
 function fixture() {
   S().hydrate({});
@@ -53,29 +52,6 @@ test("New Window leaves the kept window intact and physical close acknowledges d
   assert.ok(S().windows[id]);
   assert.ok(!S().windows[other]);
   assert.equal(S().closedWindows.length, 1);
-});
-
-test("native retained events change persistence without removing or reopening the window", () => {
-  const { id } = fixture();
-  let emit;
-  const effects = [];
-  const sync = createWindowSync({
-    port: {
-      open: (...args) => effects.push(["open", ...args]), close: (...args) => effects.push(["close", ...args]),
-      setTitle: () => {}, windowIds: async () => [id], restoreFullScreen: () => {},
-      onEvent: (callback) => { emit = callback; }, releaseProfile: () => {},
-    },
-    getState: S, isQuitting: () => false, lightsCenter: () => null, isUtilityWindow: () => false,
-  });
-  sync.listen();
-  sync.sync(S());
-  const before = S();
-  emit({ type: "keptOnClose", id, on: true });
-  sync.sync(S(), before);
-  assert.equal(S().windows[id].keptOnClose, true);
-  assert.equal(effects.length, 1);
-  emit({ type: "keptOnClose", id, on: false });
-  assert.ok(!S().windows[id].keptOnClose);
 });
 
 test("a kept window can prewarm its active page even when ordinary restore is disabled", () => {

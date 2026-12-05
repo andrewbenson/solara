@@ -2,15 +2,13 @@ import { setWindowShellModal, windowShellActive } from "@solara/settings";
 import { useEffect, useState } from "react";
 import { useOnboarding } from "../onboarding/state";
 import { useCreateProfileOpen } from "../profiles/CreateProfile";
-import { useWindowReplicaFallback } from "./windowLayout";
 
 const MAIN_ROOT = "mainRoot";
 
 export function useMainRootModal(windowId: string): boolean {
   const profile = useCreateProfileOpen(windowId);
   const onboarding = useOnboarding((o) => o.windowId === windowId);
-  const fallbackPanel = useWindowReplicaFallback((state) => !!state.windowUi[windowId]?.panel.open);
-  return profile || onboarding || fallbackPanel === true;
+  return profile || onboarding;
 }
 
 export function useShellModal(windowId: string) {

@@ -57,23 +57,13 @@ for (const mode of ["option", "failedLaunches", null]) {
     assert.deepEqual(f.effects, ["clear", "reload"]);
   });
 
-  test(`native site panel bridge reaches its selected page clear and reload effects in mode ${mode}`, async () => {
+  test(`the site panel installs no JavaScript clear or reload route in mode ${mode}`, () => {
     const f = fixture(mode);
-    const effects = [];
-    const page = { clearSiteData: async () => { effects.push("clear"); return { cookies: 2, storage: true }; }, reload: () => effects.push("reload") };
-    let handlers;
-    const mount = {};
-    const source = { url: "https://example.test", windowId: "w", profileId: "work", navigationSeq: null, mount: 1 };
-    f.modules["../../lib/webviews"] = { webviewMount: () => mount, webviews: new Map([["tab", page]]) };
-    f.modules["../settings/nativeSettings"] = { addNativeSettingsHandlers: (value) => { handlers = value; } };
-    f.modules["../../store/nativeStore"] = { nativeOwnsWorkspace: () => false };
+    f.modules["../settings/nativeSettings"] = {
+      addNativeSettingsHandlers: () => { throw new Error("site choices belong to the native page owner"); },
+    };
     compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
-    assert.deepEqual(await handlers["site.page"]("tab", "clearSiteData", [], source), { cookies: 2, storage: true });
-    handlers["site.page"]("tab", "reload", [], source);
-    assert.deepEqual(effects, ["clear", "reload"]);
-    assert.equal(handlers["site.page"]("gone", "clearSiteData", [], source), undefined);
-    assert.equal(handlers["site.page"]("tab", "clearSiteData", [], { ...source, mount: 2 }), undefined);
-    assert.deepEqual(effects, ["clear", "reload"]);
+    assert.deepEqual(f.effects, []);
   });
 }
 

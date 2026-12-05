@@ -1,9 +1,9 @@
 import { SwipeArea, swipeHaptic, type SwipeAreaHandle, type SwipeEvent } from "@solara/solaracore";
-import { SolaraHostedView, sendPaneSwipe, windowShellActive, windowNativeLayout, publishSettingsTopic } from "@solara/settings";
+import { pageCommandReceipt, SolaraHostedView, sendPaneSwipe, windowShellActive, windowNativeLayout, publishSettingsTopic } from "@solara/settings";
 import { memo, useEffect, useRef, useState } from "react";
 import { Image, StyleSheet } from "react-native";
 import { useTheme } from "../../lib/theme";
-import { useBrowser } from "../../store/browser";
+import { currentWindowPreferences } from "./windowLayout";
 import { NEW_TAB_MARK } from "../primitives";
 import { HistoryPopover } from "./HistoryPopover";
 import { goBack, goForward, goToHistoryItem, historyItems, openHistoryMenu, useHistoryAvailability, useHistoryMenu, type HistoryItem } from "./history";
@@ -70,12 +70,16 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
     list: null as HistoryItem[] | null,
     listY: 0,
     selected: 0,
+    document: null as string | null,
     idle: undefined as ReturnType<typeof setTimeout> | undefined,
   }).current;
   const resetValues = (direction: "back" | "forward") => {
     clearTimeout(g.idle);
-    Object.assign(g, { active: true, direction, confirmed: false, width: SIZE, list: null, listY: 0, selected: 0 });
-    send({ op: "show", direction, theme: { dark: !!theme.dark, textPrimary: theme.textPrimary, textSecondary: theme.textSecondary }, profileId: useBrowser.getState().tabs[tabId]?.profileId ?? "", newTabMark });
+    Object.assign(g, { active: true, direction, confirmed: false, width: SIZE, list: null, listY: 0, selected: 0,
+      document: pageCommandReceipt(tabId) });
+    const window = currentWindowPreferences(windowId);
+    const profileId = window?.pageMounts?.entries[tabId]?.profileId ?? window?.profileId ?? "";
+    send({ op: "show", direction, theme: { dark: !!theme.dark, textPrimary: theme.textPrimary, textSecondary: theme.textSecondary }, profileId, newTabMark });
   };
 
   const setConfirmed = (confirmed: boolean) => {
@@ -90,7 +94,7 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
   const presentList = async () => {
     const gesture = g.items;
     const items = (await gesture) ?? [];
-    if (g.items !== gesture || !g.active || g.list || !g.confirmed || items.length < 2) return;
+    if (g.items !== gesture || !g.active || g.list || !g.confirmed || items.length < 2 || !currentDocument()) return;
     const { height } = sizeRef.current;
     const fit = Math.max(2, Math.floor((height / 2 + ROW / 2 - LIST_PAD - 8) / ROW));
     const list = items.slice(0, fit);
@@ -99,8 +103,7 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
     g.listY = lastDy.current;
     swipeHaptic("generic");
     g.width = LIST_WIDTH;
-    const favicons = faviconsFor(tabId, list);
-    send({ op: "list", items: list.map((item) => ({ title: item.title, url: item.url, favicon: favicons.get(item.url) ?? null, newTab: item.offset === "newTab" })) });
+    send({ op: "list", items: list.map((item) => ({ title: item.title, url: item.url, favicon: null, newTab: item.offset === "newTab" })) });
     setShown((s) => (s ? { ...s, list, selected: 0 } : s));
   };
 
@@ -151,8 +154,19 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
     if (g.confirmed && !g.list) g.idle = setTimeout(() => void presentList(), LIST_IDLE_MS);
   };
 
+  const currentDocument = () => {
+    const window = currentWindowPreferences(windowId);
+    return g.document !== null && pageCommandReceipt(tabId) === g.document
+      && (window?.peekTabId === tabId || window?.paneTabIds.includes(tabId) === true);
+  };
+
   const navigate = (direction: "back" | "forward", item: HistoryItem | null) => {
-    if (item) return void goToHistoryItem(tabId, item);
+    if (!currentDocument()) return;
+    if (item) {
+      const document = g.document;
+      const gesture = g.items;
+      return void goToHistoryItem(tabId, item, () => g.items === gesture && g.document === document && currentDocument(), document);
+    }
     if (direction === "back") goBack(tabId);
     else goForward(tabId);
   };
@@ -180,12 +194,6 @@ function LegacySwipeOverlay({ tabId, windowId, nativeAllowed = true }: { tabId: 
       {!inShell && <SolaraHostedView kind="swipeCapsule" windowId={windowId} state={JSON.stringify({ tabId, newTabMark })} pointerEvents="none" style={StyleSheet.absoluteFill} />}
     </>
   );
-}
-
-function faviconsFor(tabId: string, items: HistoryItem[]) {
-  const profileId = useBrowser.getState().tabs[tabId]?.profileId ?? "";
-  const urls = new Set(items.map((i) => i.url));
-  return new Map((useBrowser.getState().history[profileId] ?? []).filter((h) => urls.has(h.url)).map((h) => [h.url, h.favicon]));
 }
 
 const devPanes = new Map<string, React.RefObject<SwipeAreaHandle | null>[]>();

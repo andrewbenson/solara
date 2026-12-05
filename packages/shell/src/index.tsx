@@ -139,7 +139,7 @@ export type WindowEvent =
 
 export type AppEvent =
   | { type: "reopen" }
-  | { type: "willQuit" }
+  | { type: "willQuit"; attempt?: number }
   | { type: "quitCancelled" }
   | { type: "appearance"; dark: boolean }
   | { type: "resignActive" }
@@ -252,7 +252,7 @@ export type ShellNative = {
   windowIds(): Promise<string[]>;
   setAppearance(mode: "auto" | "light" | "dark"): Promise<void>;
   isDarkAppearance(): Promise<boolean>;
-  replyToTerminate(ok: boolean): Promise<void>;
+  replyToTerminate(ok: boolean, attempt?: number): Promise<void>;
   confirm(options: ConfirmOptions): Promise<{ confirmed: boolean; suppressed: boolean }>;
   prompt(options: PromptOptions): Promise<string | null>;
 };
@@ -360,7 +360,7 @@ export const windowIds = () => Shell.windowIds();
 export const setAppearance = (mode: "auto" | "light" | "dark") => Shell.setAppearance(mode);
 export const isDarkAppearance = () => Shell.isDarkAppearance();
 
-export const replyToTerminate = (ok: boolean) => Shell.replyToTerminate(ok);
+export const replyToTerminate = (ok: boolean, attempt?: number) => Shell.replyToTerminate(ok, attempt);
 
 export const confirm = (options: ConfirmOptions) => Shell.confirm(options);
 export const prompt = (options: PromptOptions) => Shell.prompt(options);

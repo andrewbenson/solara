@@ -8,7 +8,6 @@ import { useFormColors } from "./settings/controls";
 import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { FrozenPage } from "./layout/frozenPage";
 import { NativePaneFallback, useNativePaneFallbacks } from "./layout/NativePaneFallback";
-import { useContentServices } from "./ContentServices";
 import { PooledPageProps } from "./PooledPageProps";
 import { PaneContent } from "./PaneContent";
 import "./layout/devExpose";
@@ -26,7 +25,6 @@ function NativeContentGuests() {
   const windowId = useWindowId();
   const panes = useNativeWindowPreferences(windowId, (value) => value?.paneTabIds);
   const theme = useTheme();
-  useContentServices();
   useNativePanePromptsTheme(true, windowId, theme, useFormColors());
   useSplitToolbarTheme(windowId, theme);
   const fallbacks = useNativePaneFallbacks(windowId);

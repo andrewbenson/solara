@@ -2,11 +2,8 @@ import { onPanePopoversChanged, panePopovers, setPanePopover } from "@solara/set
 import type { AutofillPrompt, CrashInfo, MediaAccess, NavigationState, PasswordPrompt, SecurityInfo } from "@solara/solaracore";
 import { create } from "zustand";
 import { useBrowser } from "../../store/browser";
-import { activeTabId } from "../../store/model";
-import { peekTabId } from "../../store/peek";
-import { splitOf } from "../../store/splits";
 import { shallowEqual } from "../../store/tabWatch";
-import { useNativeWindowPreferences, useWindowReplicaFallback } from "./windowLayout";
+import { useNativeWindowPreferences } from "./windowLayout";
 
 export type PageState = {
   status: string;
@@ -105,14 +102,7 @@ export function useFullscreenTab(windowId: string): string | undefined {
     if (value.peekTabId && ids.includes(value.peekTabId)) return value.peekTabId;
     return value.paneTabIds.find((id) => ids.includes(id));
   });
-  const fallback = useWindowReplicaFallback((state) => {
-    if (!fullscreen) return undefined;
-    const active = activeTabId(state, windowId);
-    const peek = peekTabId(state, windowId);
-    const shown = [...(peek ? [peek] : []), ...(active ? (splitOf(state, active)?.tabIds ?? [active]) : [])];
-    return shown.find((id) => fullscreen.split("\n").includes(id));
-  });
-  return native ?? fallback ?? undefined;
+  return native;
 }
 
 useBrowser.subscribe((s, prev) => {

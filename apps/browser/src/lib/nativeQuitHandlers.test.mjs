@@ -12,12 +12,13 @@ for (const dev of [false, true]) test(`quit handler counters and lazy persistenc
   let listener;
   let flushes = 0;
   let resumes = 0;
-  const source = native.slice(native.indexOf("let quitting ="), native.indexOf("export const shellWindowPort"))
-    + native.slice(native.indexOf("  onAppEvent((e) =>"), native.indexOf("  const nativeWindows ="));
+  const replies = [];
+  const source = native.slice(native.indexOf("let quitting ="), native.indexOf("export function startNativeSync"))
+    + native.slice(native.indexOf("  onAppEvent((e) =>"), native.indexOf("  startShortcutHints();"));
   const api = runInNewContext(transpileModule(source.replace(/^export /gm, "") + "\n({devQuitHandlerCounts,isQuitting})", { compilerOptions: { target: 9 } }).outputText, {
     __DEV__: dev, store: { getState: () => ({}) }, onAppEvent: (fn) => { listener = fn; },
-    finishAnimatedCloses() {}, flushPersistence: () => { flushes++; }, resumePersistence: () => { resumes++; },
-    flushBookmarkJournal: async () => true, cancelBookmarkQuit() {}, replyToTerminate() {},
+    flushPersistence: () => { flushes++; }, resumePersistence: () => { resumes++; },
+    flushBookmarkJournal: async () => true, cancelBookmarkQuit() {}, replyToTerminate: (...args) => replies.push(args),
     pauseSyncForQuit: () => null, resumeSyncAfterQuit() {},
   });
   if (dev) assert.equal(api.devQuitHandlerCounts().willQuit, 0);
@@ -32,6 +33,9 @@ for (const dev of [false, true]) test(`quit handler counters and lazy persistenc
     assert.equal(api.devQuitHandlerCounts().willQuit, 1);
     assert.equal(api.devQuitHandlerCounts().quitCancelled, 1);
   }
+  listener({ type: "willQuit", attempt: 42 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(replies, [[true, 42]]);
   const required = [];
   const ac = {};
   const property = harness.slice(harness.indexOf('  if (__DEV__) Object.defineProperty(ac, "persistence"'), harness.indexOf("  (globalThis as"));

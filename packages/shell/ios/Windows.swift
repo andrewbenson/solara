@@ -17,8 +17,10 @@ public enum WindowHost {
   public static var makeWindow: (() -> NSWindow)?
   @MainActor public static var littleWindowEvent: ((String, LittleWindowEvent) -> Void)?
   @MainActor public static var preparePageTransfers: ((String) -> Void)?
+  @MainActor public static var retainedSplitResponder: ((String, NSWindow) -> NSView?)?
   @MainActor public static var closeRequest: ((String) -> Bool)?
   nonisolated(unsafe) public static var credentialAdmission: ((Bool) -> Void)?
+  @MainActor public static var cancelWorkspaceCloseWarnings: (() -> Void)?
   @MainActor public static var publishesWindowTeardown: Bool { WindowManager.shared.publishesWindowTeardown }
   @MainActor public static func beginCommandFocus(_ command: String, windowId: String, allowTextField: Bool = false) -> Int? {
     guard let window = WindowManager.shared.windows[windowId] else { return nil }
@@ -75,8 +77,10 @@ public enum WindowHost {
   @MainActor public static func retainLastWindow(_ id: String, committingClose: Bool = false) -> Bool {
     WindowManager.shared.retainLastWindow(id: id, committingClose: committingClose)
   }
-  @MainActor public static func animateClose(_ id: String, after replacement: String? = nil, done: @escaping @MainActor () -> Void) {
-    WindowManager.shared.animateClose(id: id, after: replacement) { MainActor.assumeIsolated { done() } }
+  @MainActor public static func animateClose(_ id: String, after replacement: String? = nil,
+    done: @escaping @MainActor (Bool) -> Void
+  ) {
+    WindowManager.shared.animateClose(id: id, after: replacement) { completed in MainActor.assumeIsolated { done(completed) } }
   }
   @MainActor public static var hasClosableForeignKeyWindow: Bool {
     guard WindowManager.shared.keyWindowId == nil, let key = NSApp.keyWindow, !(key is NSPanel) else { return false }
@@ -199,6 +203,39 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   #if DEBUG
   private var devForegroundLifecycle = false
+  private var devCloseObservation: DevCloseObservation?
+
+  private final class DevCloseObservation {
+    weak var window: NSWindow?
+    let number: Int
+    var closed = false
+    var exitSnapshot: [String: Any]?
+    var observer: NSObjectProtocol?
+
+    init(_ window: NSWindow) {
+      self.window = window
+      number = window.windowNumber
+      observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+        guard let self, let watched = self.window, note.object as? NSWindow === watched else { return }
+        self.closed = true
+      }
+    }
+
+    deinit {
+      if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    var state: [String: Any] {
+      var state: [String: Any] = ["number": number, "closed": closed, "visible": window?.isVisible ?? false, "allocated": window != nil]
+      state["exitSnapshot"] = exitSnapshot
+      return state
+    }
+  }
+
+  fileprivate func snapshotCloseExit(_ window: NSWindow, opacity: CGFloat) {
+    guard let observation = devCloseObservation, observation.window === window else { return }
+    observation.exitSnapshot = ["visible": window.isVisible, "opacity": opacity]
+  }
 
   func devWindowLifecycle(_ action: String, foregroundPolicy: Bool) -> [String: Any] {
     guard background else { return ["error": "background instances only"] }
@@ -210,6 +247,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
     case "activation":
       NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
     case "inventory": break
+    case let watch where watch.hasPrefix("watchClose:"):
+      guard let window = windows[String(watch.dropFirst("watchClose:".count))] else { return ["error": "no window to watch"] }
+      devCloseObservation = DevCloseObservation(window)
+    case "cancelQuit":
+      let before = quitAttempt
+      NSApp.terminate(nil)
+      guard quitStep == .saving, quitAttempt != before else { return ["error": "quit not admitted"] }
+      replyToTerminate(false, attempt: quitAttempt)
+      emit?("onAppEvent", ["type": "quitCancelled"])
     default: return ["error": "unknown action"]
     }
     let listed = NSApp.windowsMenu?.items.compactMap { item in
@@ -217,6 +263,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     } ?? []
     return [
       "retained": retainedWindowId as Any? ?? NSNull(),
+      "closeObservation": devCloseObservation?.state as Any? ?? NSNull(),
       "windowsMenu": listed,
       "scriptingCount": ShellScripting.windows.count,
       "windows": windows.map { id, window in
@@ -392,7 +439,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private var fullScreenIds = Set<String>()
   private var fullScreenTransitions = Set<String>()
-  private var fullScreenExits = Set<String>()
   private var fullScreenQueue: [String] = []
   private var fullScreenEntering: String?
   private var fullScreenFocus: String?
@@ -480,8 +526,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
       emit?("onWindowEvent", ["type": "fullScreen", "id": id, "on": fullScreen])
     }
     if entered, fullScreenEntering == id { enteredFullScreen(id) }
-    if fullScreenExits.contains(id) {
-      DispatchQueue.main.async { [weak self] in self?.continueFullScreenClose(id) }
+    if let exit = exits[id], exit.fullScreen {
+      DispatchQueue.main.async { [weak self] in self?.continueFullScreenClose(id, exit: exit) }
     }
   }
 
@@ -489,21 +535,29 @@ final class WindowManager: NSObject, NSWindowDelegate {
     fullScreenIds.contains(id) || window.styleMask.contains(.fullScreen)
   }
 
-  private func continueFullScreenClose(_ id: String) {
-    guard fullScreenExits.contains(id), !fullScreenTransitions.contains(id) else { return }
-    guard let window = windows[id], isFullScreen(window, id: id) else { return finishFullScreenClose(id) }
+  private func continueFullScreenClose(_ id: String, exit: WindowExit) {
+    guard exits[id] === exit, let window = exit.window, windows[id] === window,
+      !fullScreenTransitions.contains(id) else { return }
+    guard isFullScreen(window, id: id) else { return finishCloseAnimation(id, exit: exit) }
     window.toggleFullScreen(nil)
   }
 
-  private func finishFullScreenClose(_ id: String) {
-    guard fullScreenExits.remove(id) != nil else { return }
-    finishCloseAnimation(id)
+  private final class WindowExit {
+    weak var window: NSWindow?
+    var callbacks: [(Bool) -> Void]
+    let fullScreen: Bool
+
+    init(window: NSWindow, fullScreen: Bool, done: @escaping (Bool) -> Void) {
+      self.window = window
+      self.fullScreen = fullScreen
+      callbacks = [done]
+    }
   }
 
   private var unrevealed: [String: [() -> Void]] = [:]
   private var revealObservers: [String: NSObjectProtocol] = [:]
   private var entrances: [String: Bool] = [:]
-  private var exits: [String: [() -> Void]] = [:]
+  private var exits: [String: WindowExit] = [:]
 
   private func holdUntilContent(_ window: NSWindow, id: String, root: NSView, admit: Bool) {
     let needsReveal = !window.isVisible
@@ -692,6 +746,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private func adopt(from: NSWindow, to: NSWindow) {
     guard let id = id(of: from) else { return }
+    if let exit = exits[id] { finishCloseAnimation(id, exit: exit, completed: false) }
     NotificationCenter.default.removeObserver(self, name: nil, object: from)
     windows[id] = to
     fullScreenTransitions.remove(id)
@@ -706,9 +761,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     observeFrame(to)
     reportFrame(to)
     LeftEdgeWatcher.shared.registered(id)
-    if fullScreenExits.contains(id) {
-      DispatchQueue.main.async { [weak self] in self?.continueFullScreenClose(id) }
-    }
   }
 
   private func openAux(id: String, kind: String, title: String) {
@@ -779,35 +831,58 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
   }
 
-  func animateClose(id: String, after replacement: String?, done: @escaping () -> Void) {
+  func animateClose(id: String, after replacement: String?, done: @escaping (Bool) -> Void) {
     closingIntents.insert(id)
-    if exits[id] != nil { return exits[id]!.append(done) }
+    if let exit = exits[id] { return exit.callbacks.append(done) }
     guard let window = windows[id], isBrowserWindow(window), window.isVisible, !window.isMiniaturized,
-      unrevealed[id] == nil else { return done() }
-    exits[id] = [done]
+      unrevealed[id] == nil else { return done(true) }
+    let exit = WindowExit(window: window, fullScreen: isFullScreen(window, id: id) || fullScreenTransitions.contains(id), done: done)
+    exits[id] = exit
     if keyOnReveal === window { keyOnReveal = nil }
     if typeAhead?.window === window { endTypeAhead(send: false) }
-    if isFullScreen(window, id: id) || fullScreenTransitions.contains(id) {
-      fullScreenExits.insert(id)
-      continueFullScreenClose(id)
-      DispatchQueue.main.asyncAfter(deadline: .now() + Self.fullScreenCloseWait) { [weak self] in self?.finishFullScreenClose(id) }
+    if exit.fullScreen {
+      continueFullScreenClose(id, exit: exit)
+      DispatchQueue.main.asyncAfter(deadline: .now() + Self.fullScreenCloseWait) { [weak self] in
+        self?.finishCloseAnimation(id, exit: exit)
+      }
       return
     }
     if replacement == nil, !smallIds.contains(id), window.isKeyWindow { nextKeyWindow(after: window)?.makeKey() }
-    let finish: () -> Void = { [weak self] in self?.finishCloseAnimation(id) }
-    if let replacement, replacement != id, windows[replacement] != nil {
+    if let replacement, replacement != id, let successor = windows[replacement] {
       return whenRevealed(replacement) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + WindowMotion.Style.little.entranceDuration) { [weak window] in
-          if let window { ChromeWindows.orderOutForLittleClose(window) }
-          finish()
+        DispatchQueue.main.asyncAfter(deadline: .now() + WindowMotion.Style.little.entranceDuration) { [weak self, weak successor] in
+          guard let self else { return }
+          self.finishCloseAnimation(id, exit: exit, completed: successor != nil && self.windows[replacement] === successor)
         }
       }
     }
-    WindowMotion.exit(window, style: motionStyle(id), orderOut: closeOrdering(id), then: finish)
+    let orderOut = closeOrdering(id)
+    WindowMotion.exit(window, style: motionStyle(id), orderOut: { [weak self] window in
+      guard self?.exits[id] === exit else { return }
+      orderOut(window)
+    }) { [weak self, weak window] in
+      guard let self, self.exits[id] === exit else { return }
+      self.finishCloseAnimation(id, exit: exit)
+      if let window, self.windows[id] === window, !window.isVisible, !window.isMiniaturized {
+        window.orderFront(nil)
+      }
+    }
   }
 
-  private func finishCloseAnimation(_ id: String) {
-    exits.removeValue(forKey: id)?.forEach { $0() }
+  private func finishCloseAnimation(_ id: String, exit: WindowExit, completed: Bool = true) {
+    guard exits[id] === exit else { return }
+    exits[id] = nil
+    let current = exit.window != nil && exit.window === windows[id]
+    closingIntents.remove(id)
+    exit.callbacks.forEach { $0(completed && current) }
+  }
+
+  private func finishClosesForQuit() {
+    MainActor.assumeIsolated { WindowHost.cancelWorkspaceCloseWarnings?() }
+    for (id, exit) in exits {
+      let exitedFullScreen = exit.window.map { !isFullScreen($0, id: id) && !fullScreenTransitions.contains(id) } == true
+      finishCloseAnimation(id, exit: exit, completed: !exit.fullScreen || exitedFullScreen)
+    }
   }
 
   private func motionStyle(_ id: String) -> WindowMotion.Style { smallIds.contains(id) ? .little : .main }
@@ -822,6 +897,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func close(id: String) {
     LeftEdgeWatcher.shared.watch(id: id, on: false, hold: 0)
+    if let exit = exits[id] { finishCloseAnimation(id, exit: exit, completed: false) }
     closingIntents.remove(id)
     revealRetained(id: id)
     privateIds.remove(id)
@@ -859,7 +935,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func cancelClose(id: String, restoreFocus: Bool) {
     closingIntents.remove(id)
-    if restoreFocus { focus(id: id) }
+    if restoreFocus, !termination.isTerminating, windows[id]?.isKeyWindow == true { focus(id: id) }
   }
 
   func focus(id: String, cancellingClose: Bool = false) {
@@ -871,8 +947,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
         id: id, frame: o.frame, incognito: o.incognito, title: o.title, focus: true, kind: o.kind, profile: o.profile, size: o.size,
         pointer: o.pointer)
     }
+    guard let window = windows[id] else { return }
+    let previous = window.initialFirstResponder
+    let responder = isRetained(id) ? MainActor.assumeIsolated { WindowHost.retainedSplitResponder?(id, window) } : nil
+    if let responder {
+      window.initialFirstResponder = responder
+      if window.firstResponder !== responder { window.makeFirstResponder(responder) }
+    }
     revealRetained(id: id)
-    windows[id]?.makeKeyAndOrderFront(nil)
+    window.makeKeyAndOrderFront(nil)
+    if let responder, window.initialFirstResponder === responder { window.initialFirstResponder = previous }
   }
 
   func setTitle(id: String, title: String) {
@@ -905,10 +989,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let window = notification.object as? NSWindow, let id = id(of: window) else { return }
     LeftEdgeWatcher.shared.watch(id: id, on: false, hold: 0)
+    if let exit = exits[id] { finishCloseAnimation(id, exit: exit, completed: false) }
     closingIntents.remove(id)
     revealRetained(id: id)
     privateIds.remove(id)
-    NotificationCenter.default.post(name: Notification.Name("SolaraPrivateWindowClosed"), object: nil, userInfo: ["id": id])
     NotificationCenter.default.removeObserver(self, name: nil, object: window)
     windows[id] = nil
     entrances[id] = nil
@@ -922,6 +1006,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if !small { reportWorkspaceEvent(id, .closed) }
       emit?("onWindowEvent", ["type": "close", "id": id])
     }
+    if ChromeWindows.root(of: window) != nil {
+      MainActor.assumeIsolated { WindowHost.preparePageTransfers?(id) }
+    }
+    NotificationCenter.default.post(name: Notification.Name("SolaraPrivateWindowClosed"), object: nil, userInfo: ["id": id])
     DispatchQueue.main.async {
       if ChromeWindows.root(of: window) != nil { return ChromeWindows.removeRoot(of: window) }
       window.contentViewController = nil
@@ -1038,11 +1126,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
   func shouldTerminate() -> NSApplication.TerminateReply {
     if termination.approved { return .terminateNow }
     guard appEventsObserved, let emit else {
+      finishClosesForQuit()
       beginTermination()
       quitAfterUpdaterSettles()
       return .terminateLater
     }
     guard UpdateQuitApproval.consume() || confirmActiveDownloads() else { return .terminateCancel }
+    finishClosesForQuit()
     quitAttempt += 1
     quitStep = .saving
     beginTermination()
@@ -1058,9 +1148,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let bookmarkTimer = Timer(timeInterval: 30, repeats: false) { _ in finishBookmarks(false) }
     bookmarkQuitWait = bookmarkTimer
     RunLoop.main.add(bookmarkTimer, forMode: .common)
-    for id in Array(exits.keys) { finishCloseAnimation(id) }
     DocumentStore.flushBookmarksForQuit(finishBookmarks)
-    emit("onAppEvent", ["type": "willQuit"])
+    emit("onAppEvent", ["type": "willQuit", "attempt": attempt])
     waitForSave()
     return .terminateLater
   }
@@ -1124,7 +1213,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     return alert.runModal() == .alertFirstButtonReturn
   }
 
-  func replyToTerminate(_ ok: Bool) {
+  func replyToTerminate(_ ok: Bool, attempt: Int? = nil) {
+    if let attempt, attempt != quitAttempt || quitStep != .saving { return }
     guard !termination.approved, quitStep != .waitingForUpdater && quitStep != .waitingForBookmarks else { return }
     saveWait?.invalidate()
     saveWait = nil
@@ -1191,6 +1281,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   private func cancelTermination() {
+    MainActor.assumeIsolated { WindowHost.cancelWorkspaceCloseWarnings?() }
     DocumentStore.cancelBookmarkQuit()
     if termination.cancel() { DocumentStore.reopen() }
     WindowHost.credentialAdmission?(true)
@@ -1345,7 +1436,12 @@ enum WindowMotion {
       layer?.removeAnimation(forKey: exitKey)
       view?.alphaValue = 1
       CATransaction.commit()
-      if let window { restoreShadow(window) }
+      if let window {
+        restoreShadow(window)
+        #if DEBUG
+        if let view { WindowManager.shared.snapshotCloseExit(window, opacity: view.alphaValue) }
+        #endif
+      }
       done()
     }
     CATransaction.begin()

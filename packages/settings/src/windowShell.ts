@@ -85,6 +85,11 @@ export type WindowLayoutPreferences = {
   paneTabIds: string[];
   split: WindowPaneSplit | null;
   peekTabId: string | null;
+  profileId: string;
+  engineProfile: string;
+  neighbouringEngineProfiles: string[];
+  hasDownloads: boolean;
+  downloadsOpen: boolean;
   pageMounts: WindowPageMounts | null;
 };
 

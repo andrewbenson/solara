@@ -5,8 +5,6 @@ import { Animated, StyleSheet, View, type ViewStyle } from "react-native";
 import { layout } from "../lib/theme";
 import { panePromptsNativeIn } from "../lib/pagesPool";
 import { useTabValue } from "../store/tabWatch";
-import { activeTabId } from "../store/model";
-import { splitOf } from "../store/splits";
 import { CliControlPill } from "./CliControlPill";
 import { FindBar } from "./FindBar";
 import { POPOVER_MARGIN } from "./layout/controls";
@@ -15,14 +13,13 @@ import { patchPage, useFullscreenTab, usePages } from "./layout/pageState";
 import { SadTab, StatusBubble } from "./layout/PaneOverlays";
 import { useNativePanePromptsPane } from "./layout/nativePaneOverlays";
 import { markPaneRootDrawn, usePaneStatusStyle, usePopoversOverCard } from "./layout/paneFeed";
-import { addressBarInSidebar, nativeAddressBarInSidebar, useNativeWindowPreferences, useWindowReplicaFallback } from "./layout/windowLayout";
+import { nativeAddressBarInSidebar, useNativeWindowPreferences } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
 import { AutofillPrompt, PasswordPrompt } from "./site/Prompts";
 import { SiteControls } from "./site/SitePanelHost";
 import { ZOOM_POPOVER_WIDTH, ZoomPopover } from "./site/ZoomHost";
 import { SelectionHost } from "./site/SelectionHost";
 import { NavigationOverlays } from "./layout/SwipeOverlay";
-import { isSmallWindow } from "../store/small";
 
 
 const usePaneOverlayAnchors = create<PaneOverlayAnchors>(() => ({}));
@@ -71,7 +68,7 @@ export function PageOverlays({
   });
   return (
     <>
-      <FindBar tabId={tabId} />
+      <FindBar tabId={tabId} windowId={windowId} />
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, statusStyle]}>
         <StatusBubble tabId={tabId} windowId={windowId} />
       </Animated.View>
@@ -97,7 +94,6 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
     const mounts = value.pageMounts;
     const split = mounts && value.split?.tabIds.includes(tabId) ? value.split : undefined;
     return {
-      hasMounts: !!mounts,
       split,
       focused: !!split && value.activeTabId === tabId,
       small: mounts?.small,
@@ -107,23 +103,10 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
       addressBar: nativeAddressBarInSidebar(value),
     };
   });
-  const replica = useWindowReplicaFallback((state) => {
-    if (!shown) return null;
-    const split = splitOf(state, tabId);
-    return {
-      split,
-      focused: !!split && activeTabId(state, windowId) === tabId,
-      small: isSmallWindow(state.windows[windowId]),
-      showSidebarButton: state.settings.showSidebarButton !== false,
-      peekShown: !!state.peeks[windowId]?.tabId,
-      topTabs: (state.windows[windowId]?.tabLayout ?? state.settings.tabLayout) === "top",
-      addressBar: addressBarInSidebar(state, windowId),
-    };
-  });
-  const { split, focused, small, showSidebarButton, peekShown } = (native?.hasMounts ? native : replica) ?? {};
+  const { split, focused, small, showSidebarButton, peekShown } = native ?? {};
   const fullscreenTab = useFullscreenTab(windowId);
-  const topTabs = native?.topTabs ?? replica?.topTabs ?? false;
-  const addressInSidebar = native?.addressBar ?? replica?.addressBar ?? false;
+  const topTabs = native?.topTabs ?? false;
+  const addressInSidebar = native?.addressBar ?? false;
   const [nativePrompts] = useState(() => panePromptsNativeIn(windowId));
   const [nativeLayout] = useState(() => windowNativeLayout(windowId));
   const statusStyle = usePaneStatusStyle(tabId);
@@ -178,11 +161,7 @@ const NativePageContent = memo(function NativePageContent({ windowId, tabId, inS
     blank: value.pageMounts.entries[tabId]?.blank === true,
     emptyCard: value.newTabOpensCommandBar,
   }));
-  const replica = useWindowReplicaFallback((state) => ({
-    blank: !state.tabs[tabId]?.url,
-    emptyCard: state.settings.newTabOpens === "commandBar",
-  }));
-  const { blank, emptyCard } = native ?? replica ?? {};
+  const { blank, emptyCard } = native ?? {};
   useEffect(() => {
     if (blank) patchPage(tabId, { wasNewTab: true });
   }, [blank, tabId]);

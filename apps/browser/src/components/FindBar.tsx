@@ -5,20 +5,21 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Animated, Easing, findNodeHandle, StyleSheet, View } from "react-native";
 import { hex, useTheme } from "../lib/theme";
 import { webviews } from "../lib/webviews";
-import { useBrowser } from "../store/browser";
+import { nativeWrite } from "../store/nativeStore";
+import { useNativeWindowPreferences } from "./layout/windowLayout";
 import { useFind } from "../store/hooks";
 import type { FindState } from "../store/types";
-import { replacePageField } from "@solara/settings";
-import { NativeFindBarView, type NativeFindEvent } from "@solara/settings";
+import { NativeFindBarView, pageCommandReceipt, replacePageField, type NativeFindEvent } from "@solara/settings";
 
-export const FindBar = memo(function FindBar({ tabId }: { tabId: string }) {
-  const hasPage = useBrowser((s) => !!s.tabs[tabId]?.url);
+export const FindBar = memo(function FindBar({ tabId, windowId }: { tabId: string; windowId: string }) {
+  const hasPage = useNativeWindowPreferences(windowId, (value) =>
+    value?.peekTabId === tabId || value?.pageMounts?.entries[tabId]?.blank === false);
   const find = useFind(tabId);
   if (!find.open || !hasPage) return null;
-  return <FindBarPanel key={tabId} tabId={tabId} find={find} />;
+  return <FindBarPanel key={tabId} windowId={windowId} tabId={tabId} find={find} />;
 });
 
-function FindBarPanel({ tabId, find }: { tabId: string; find: FindState }) {
+function FindBarPanel({ windowId, tabId, find }: { windowId: string; tabId: string; find: FindState }) {
   const previousHint = useShortcutHint("findPrevious");
   const nextHint = useShortcutHint("findNext");
   const theme = useTheme();
@@ -28,7 +29,7 @@ function FindBarPanel({ tabId, find }: { tabId: string; find: FindState }) {
   useEffect(() => {
     Animated.timing(appear, { toValue: 1, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
   }, []);
-  const setFind = (patch: Partial<FindState>) => useBrowser.getState().setFind(tabId, patch);
+  const setFind = (patch: Partial<FindState>) => nativeWrite({ name: "setFind", args: [tabId, patch] });
   const run = (backwards: boolean, query = find.query, findNext = true) => {
     if (!query) setFind({ count: null, active: 0 });
     void webviews.get(tabId)?.find(query, !backwards, findNext);
@@ -46,8 +47,10 @@ function FindBarPanel({ tabId, find }: { tabId: string; find: FindState }) {
     return () => clearTimeout(timer);
   }, [note]);
   const replace = async (all: boolean) => {
-    if (!find.query) return;
+    const document = pageCommandReceipt(tabId);
+    if (!find.query || !document) return;
     const { field, count } = await replacePageField(tabId, find.query, replacement, all);
+    if (!nativeRef.current || pageCommandReceipt(tabId) !== document) return;
     if (!field) return setNote({ text: "Not in a text field", error: true });
     if (all || !count) setNote({ text: count ? `${count} replaced` : "No matches", error: !count });
     run(false, find.query, false);
@@ -74,8 +77,7 @@ function FindBarPanel({ tabId, find }: { tabId: string; find: FindState }) {
     else if (e.kind === "replacement") setReplacement(e.text);
     else if (e.kind === "replace") void replace(e.all);
     else if (e.kind === "focused") {
-      const windowId = useBrowser.getState().tabs[tabId]?.windowId;
-      if (windowId) claimFocusTag(windowId, findFocus(tabId), () => findNodeHandle(nativeRef.current));
+      claimFocusTag(windowId, findFocus(tabId), () => findNodeHandle(nativeRef.current));
       if (find.query) void webviews.get(tabId)?.find(find.query, true, false);
     }
   };

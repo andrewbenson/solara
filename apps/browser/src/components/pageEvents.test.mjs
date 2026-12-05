@@ -23,6 +23,8 @@ const navigation = (url = "https://a.test/", more = {}) => ({ url, title: url, i
 
 const candidate = { handlers: source, webView: webViewSource, pool: pooledSource, history: historySource, prompts: promptsSource, answers: answersSource };
 const credentialTest = process.env.SOLARA_PAGE_EVENTS_BASELINE;
+const usesPasswordReceipts = ({ answers }) => answers.includes("answerPasswordOffer");
+const usesAutofillReceipts = ({ answers }) => answers.includes("answerAutofillOffer");
 
 function harness({ owned = true, pooled = false, quitting = false, sources = candidate, paired = false, engine = "chromium" } = {}) {
   const calls = [];
@@ -141,10 +143,8 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
     if (!pooled) webviews.set("t", {
       ...webView.pooledWebViewHandle(async (method, args) => route(registration, method, args)),
       setMuted: noop,
-      ...(sources === candidate ? {} : {
-        resolvePasswordPrompt: (...args) => route(registration, "resolvePasswordPrompt", args),
-        resolveAutofillPrompt: (...args) => route(registration, "resolveAutofillPrompt", args),
-      }),
+      ...(usesPasswordReceipts(sources) ? {} : { resolvePasswordPrompt: (...args) => route(registration, "resolvePasswordPrompt", args) }),
+      ...(usesAutofillReceipts(sources) ? {} : { resolveAutofillPrompt: (...args) => route(registration, "resolveAutofillPrompt", args) }),
     });
   }
   const events = load("pageEvents", paired
@@ -671,8 +671,8 @@ const passwordRoute = ({ registration, method, args }) => {
 
 async function credentialTrace(sources, pooled, script, replay = false, engine = "chromium") {
   const h = harness({ sources, pooled, paired: true, engine });
-  const receipts = sources.answers.includes("answerPasswordOffer");
-  const autofillReceipts = sources.answers.includes("answerAutofillOffer");
+  const receipts = usesPasswordReceipts(sources);
+  const autofillReceipts = usesAutofillReceipts(sources);
   const identity = h.identity;
   const next = { ...identity, sessionGeneration: "H", registrationGeneration: 2 };
   const a = "https://a.test/";

@@ -129,7 +129,7 @@ public final class PageIssuer {
   public static var consumeLittleWindowEvent: (@MainActor (PageIssuer, PageHostBinding, String) -> Bool)?
   public static var consumePageOpen: (@MainActor (PageIssuer, PageHostBinding, JSONObject) -> Void)?
   public static var routeRendererActivation: (@MainActor (PageIssuer, PageHostBinding, Bool) -> Void)?
-  public static var rendererCloseAllowed: (@MainActor (Store) -> Bool)?
+  public static var rendererCloseAllowed: (@MainActor (Store, String) -> Bool)?
   public static var consumePeekEscape: (@MainActor (PageIssuer, PageHostBinding) -> Bool)?
   public static var consumeLifecycleEvent: (@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Bool)?
   public static var consumePromptEvent: (@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Bool)?
@@ -646,6 +646,7 @@ public final class PageIssuer {
       return nil
     }
     let escape = name == "onCommand" && payload["command"]?.string == "escape"
+    if name == "onWindowClose", Self.rendererCloseAllowed?(store, binding.tabId) != true { return nil }
     if escape || name == "onWindowClose", store.sequence({
       guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return false }
       if escape, Self.consumeLifecycleEvent?(self, binding, name, payload) == true || Self.consumePeekEscape?(self, binding) == true {
@@ -666,7 +667,7 @@ public final class PageIssuer {
       for observer in Self.lifecycleObservers { observer(self, binding, name, payload) }
       if name == "onWindowClose" {
         store.sequence {
-          guard Self.rendererCloseAllowed?(store) == true, currentInScope(binding, requirePage: true) else { return }
+          guard Self.rendererCloseAllowed?(store, binding.tabId) == true, currentInScope(binding, requirePage: true) else { return }
           let options: JSONValue = ["lastClosesWindow": true, "windowClosedByChrome": .bool(payload["withWindow"]?.bool == true)]
           _ = try? store.dispatch(Command("closeTabs", [JSONValue([binding.tabId]), options]), origin: .engine)
         }

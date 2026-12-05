@@ -106,7 +106,7 @@ try {
   for (const restoreSession of [true, false]) {
     const data = join(scratch, `restore-${restoreSession}`);
     const fixture = session({
-      windows: [{ id: "w1", activeTabIds: { default: "a" } }],
+      windows: [{ id: "w1", frame: [48, 90, 900, 600], activeTabIds: { default: "a" } }],
       tabs: ["a", "b", "pin"].map((id) => ({ id, url: pageURL(id), pinned: id === "pin" })),
       groups: [{ id: "g", windowId: "w1", profileId: "default", name: "Reading", icon: null, color: null, collapsed: false, pinned: false, tabIds: ["a", "b"], createdAt: 0 }],
       splits: [{ id: "sp", windowId: "w1", tabIds: ["a", "b"], orientation: "horizontal", sizes: [0.5, 0.5] }],

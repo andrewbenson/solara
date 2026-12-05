@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import { NativePanelView, windowShellActive, windowNativeLayout, type NativePanelEvent } from "@solara/settings";
 import { useTheme } from "../../lib/theme";
-import { useBrowser } from "../../store/browser";
+import { useNativeWindowPreferences } from "./windowLayout";
 import { openModeFor, openUrl } from "../bookmarks/actions";
 import { openInternalPage } from "../pages/urls";
 import { NEW_TAB_MARK } from "../primitives";
@@ -21,13 +21,8 @@ export function HistoryPopover(props: { tabId: string; windowId: string; anchors
 function LegacyHistoryPopover({ tabId, windowId, anchors, nativeAllowed = true }: { tabId: string; windowId: string; anchors: { back: number; forward: number }; nativeAllowed?: boolean }) {
   const menu = useHistoryMenu((s) => (s.menu?.tabId === tabId ? s.menu : null));
   const theme = useTheme();
-  const profileId = useBrowser((s) => s.tabs[tabId]?.profileId ?? "");
-  const favicons = useMemo(() => {
-    if (!menu) return new Map<string, string | null>();
-    const history = useBrowser.getState().history[profileId] ?? [];
-    const urls = new Set(menu.items.map((i) => i.url));
-    return new Map(history.filter((h) => urls.has(h.url)).map((h) => [h.url, h.favicon]));
-  }, [menu, profileId]);
+  const profileId = useNativeWindowPreferences(windowId, (window) =>
+    window?.pageMounts?.entries[tabId]?.profileId ?? window?.profileId ?? "");
   const [inShell] = useState(() => nativeAllowed && windowShellActive(windowId));
   const { frame, ref, onLayout } = usePageFrame();
   useEffect(() => () => void (useHistoryMenu.getState().menu?.tabId === tabId && closeHistoryMenu()), [tabId]);
@@ -36,7 +31,7 @@ function LegacyHistoryPopover({ tabId, windowId, anchors, nativeAllowed = true }
     instance: menu.instance,
     pageId: menu.pageId,
     document: menu.document,
-    items: menu.items.map((item) => ({ title: item.title, url: item.url, favicon: favicons.get(item.url) ?? null, newTab: item.offset === "newTab" })),
+    items: menu.items.map((item) => ({ title: item.title, url: item.url, newTab: item.offset === "newTab" })),
     profileId,
     dark: !!theme.dark,
     theme: { textPrimary: theme.textPrimary, textSecondary: theme.textSecondary, icon: theme.icon },
@@ -54,7 +49,7 @@ function LegacyHistoryPopover({ tabId, windowId, anchors, nativeAllowed = true }
   };
 
   const onPanelEvent = (ev: { kind: string; instance?: unknown; document?: unknown; index?: unknown; metaKey?: unknown; shiftKey?: unknown; altKey?: unknown; middle?: unknown }) => {
-    if (!menu || useHistoryMenu.getState().menu !== menu || useBrowser.getState().tabs[tabId]?.windowId !== windowId) return;
+    if (!menu || useHistoryMenu.getState().menu !== menu) return;
     if (ev.instance !== menu.instance || ev.document !== menu.document || !menu.current()) return;
     if (ev.kind === "dismiss") return closeHistoryMenu();
     if (ev.kind === "fullHistory") {

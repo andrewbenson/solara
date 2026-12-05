@@ -1,7 +1,7 @@
 import "./lib/jsErrors";
 import "./lib/productName";
 import "./lib/nativeEvents";
-import { tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
+import { startNativeWorkspaceWindows, tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
 import { launchChromeCommittedAt, scheduleAfterChrome } from "@solara/shell";
 import { useEffect, useState } from "react";
 import { AppRegistry, unstable_batchedUpdates } from "react-native";
@@ -11,6 +11,7 @@ import { AreaBoundary } from "./components/AreaBoundary";
 import { afterFirstWindow, installAfterFirstWindowScheduler } from "./lib/afterFirstWindow";
 import { jsErrorsSurvivable } from "./lib/jsErrors";
 import { startAppIntegrationPresentation, startScriptLoading } from "./lib/appIntegration";
+import { switchOn } from "./lib/killSwitches";
 import { startNativeSync } from "./lib/native";
 import { startPersistence } from "./lib/persist";
 import { startPooledPages } from "./components/pooledPages";
@@ -23,11 +24,10 @@ import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
 import { startNotifications } from "./lib/notifications";
 import { startNativeSettings } from "./components/settings/nativeSettings";
-import { adoptSelectedWindowPreferences } from "./components/layout/windowLayout";
+import { nativeOwnsWorkspace } from "./store/nativeStore";
 
 probeStore("browser", useBrowser);
 setStoreBatching(unstable_batchedUpdates);
-useBrowser.subscribe(adoptSelectedWindowPreferences);
 installAfterFirstWindowScheduler(scheduleAfterChrome);
 if (perfProbeEnabled) afterFirstWindow(() => {
   void launchChromeCommittedAt().then((at) => {
@@ -40,6 +40,7 @@ startTabPages();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);
 startTabReveal();
 startNativeSync();
+if (nativeOwnsWorkspace()) void startNativeWorkspaceWindows(switchOn("focusedWindowFirst"));
 startScriptLoading();
 startAppIntegrationPresentation();
 startTabLifecycle();

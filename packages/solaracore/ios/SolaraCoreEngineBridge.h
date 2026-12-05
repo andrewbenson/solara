@@ -43,6 +43,16 @@ typedef NS_ERROR_ENUM(SolaraCoreBookmarkURLErrorDomain, SolaraCoreBookmarkURLErr
 + (nullable NSDictionary<NSString *, id> *)matchHooks:(NSString *)url NS_SWIFT_NAME(matchHooks(_:));
 @end
 
+@interface SolaraCoreCredentialGate : NSObject
++ (void)noteTab:(NSString *)tabId profile:(nullable NSString *)profileId window:(nullable NSString *)windowId
+    NS_SWIFT_NAME(note(tab:profile:window:));
++ (void)revokeAll;
++ (void)setAdmissionOpen:(BOOL)open NS_SWIFT_NAME(setAdmission(open:));
+#if DEBUG
++ (void)setDevRevokeBeforeApply:(BOOL)on NS_SWIFT_NAME(setDevRevokeBeforeApply(_:));
+#endif
+@end
+
 @interface SolaraCoreCliSidebar : NSObject
 + (BOOL)setHandler:(nullable NSString * (^)(NSString *request))handler;
 @end

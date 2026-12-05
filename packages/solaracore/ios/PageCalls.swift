@@ -137,7 +137,7 @@ public enum PageCalls {
     "zoomStep", "find", "stopFinding", "print", "runPageCommand", "showDevTools", "executeJavaScript", "evaluate",
     "navigationEntries", "capturePicture", "downloadFavicon", "downloadImage", "mediaCommand",
     "requestPictureInPicture", "takeControlPress", "exitPictureInPicture", "getSecurityInfo", "pageCookies",
-    "openBlockedPopup", "clearSiteData", "resolvePasswordPrompt", "resolveAutofillPrompt", "executeExtensionAction",
+    "openBlockedPopup", "clearSiteData", "answerPasswordOffer", "resolveAutofillPrompt", "executeExtensionAction",
     "resolveDisplayMedia", "mediaCaptureSourceId", "resolveUnresponsive", "discard", "setFrozen", "reasonsNotToSleep",
     "sleepIfEligible",
   ]
@@ -190,7 +190,9 @@ public enum PageCalls {
     case "pageCookies": return web.pageCookies(try a.strings(required: 0)) { resolve($0 ?? []) }
     case "openBlockedPopup": web.openBlockedPopup(try a.string(required: 0), always: a.bool(1) ?? false)
     case "clearSiteData": return web.clearSiteData { resolve($0) }
-    case "resolvePasswordPrompt": web.resolvePasswordPrompt(try a.string(required: 0), username: a.string(1), password: a.string(2))
+    case "answerPasswordOffer":
+      return resolve(web.answerPasswordOffer(try a.string(required: 0), presentation: try a.string(required: 1),
+        action: try a.string(required: 2), username: a.string(3), password: a.string(4)))
     case "resolveAutofillPrompt": web.resolveAutofillPrompt(try a.int(required: 0), action: try a.string(required: 1))
     case "executeExtensionAction": return resolve(web.executeExtensionAction(try a.string(required: 0)))
     case "resolveDisplayMedia": web.resolveDisplayMedia(try a.string(required: 0), sourceId: a.string(1), audio: try a.bool(required: 2))

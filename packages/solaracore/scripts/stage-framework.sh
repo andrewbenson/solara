@@ -14,7 +14,8 @@ if [[ "${1:-}" == --key ]]; then
   exit 0
 fi
 
-built="${CHROMIUM_SRC:-$HOME/chromium-build/chromium_git/chromium/src}/out/Release_GN_arm64/$name.framework"
+chromium_src="${CHROMIUM_SRC:-$HOME/chromium-build/chromium_git/chromium/src}"
+built="$chromium_src/out/Release_GN_arm64/$name.framework"
 resolve_source() {
   if [[ -n "${SOLARACORE_FRAMEWORK:-}" ]]; then
     echo "$SOLARACORE_FRAMEWORK"
@@ -33,6 +34,10 @@ resolve_source() {
   wanted=$(sed -n 's/^export CHROMIUM_VERSION=//p' "$repo/engine/patches/build/env.sh")
   [[ -d "$built" ]] && have=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$built/Versions/Current/Resources/Info.plist" 2>/dev/null || true)
   if [[ -n "$wanted" && "${have:-}" == "$wanted" ]]; then
+    CHROMIUM_SRC="$chromium_src" "$repo/scripts/lib/engine-fresh.sh" "$built" "$chromium_src" >&2 || {
+      echo "error: the engine built in $built is not this checkout's engine/ (the reason is above)" >&2
+      return 1
+    }
     echo "engine: using the engine built in $built (Chromium $have): no prebuilt engine fits this checkout (${refusal#error: })" >&2
     echo "$built"
     return

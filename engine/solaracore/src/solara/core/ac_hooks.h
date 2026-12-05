@@ -144,6 +144,8 @@ extern void (*g_solara_autofill_suggestions_shown)(
 }
 
 extern bool (*g_solara_password_bubble)(content::WebContents* web_contents);
+extern void (*g_solara_password_operation_installed)(
+    content::WebContents* web_contents);
 
 extern bool (*g_solara_device_chooser)(
     content::RenderFrameHost* requester,

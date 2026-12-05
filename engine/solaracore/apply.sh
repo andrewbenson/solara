@@ -1752,6 +1752,24 @@ hook(["void (*g_solara_created_window_link)(content::WebContents* contents,\n",
       "    g_solara_created_window_link(new_contents_impl,\n"], edit, CONTENT_HOOKS)
 PYHOOK
 
+hook "$src/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc" "password operation installation" <<'PY'
+import re
+definition = "void (*g_solara_password_operation_installed)(\n    content::WebContents* web_contents) = nullptr;\n\n"
+installation = re.compile(r"^( *)passwords_data_\.On(Pending|Update)Password\(std::move\(form_manager\)\);\n", re.M)
+def notify(match):
+    pad = match.group(1)
+    return (match.group(0) + pad + "if (g_solara_password_operation_installed) {\n" + pad +
+            "  g_solara_password_operation_installed(web_contents());\n" + pad + "}\n")
+def edit(s):
+    at = s.index("void ManagePasswordsUIController::OnPasswordSubmitted(")
+    s = s[:at] + definition + s[at:]
+    s, count = installation.subn(notify, s)
+    if count != 4:
+        sys.exit(f"apply.sh: password operation installation found {count} installations, not 4")
+    return s
+hook([definition], edit)
+PY
+
 if [[ $mode == check ]]; then
   exit "$drift"
 fi

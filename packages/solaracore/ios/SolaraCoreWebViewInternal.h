@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)devToolsChanged:(nullable NSView *)devToolsView;
 @property (nonatomic, readonly, nullable) NSView *dockedDevToolsView;
 - (void)emit:(NSString *)name payload:(NSDictionary<NSString *, id> *)payload;
+- (void)emitPasswordPrompt:(NSDictionary<NSString *, id> *)prompt source:(SolaraCoreTab *)source;
+- (void)emitAutofillPrompt:(NSDictionary<NSString *, id> *)prompt;
 + (void)keepTransfersOfWindow:(NSWindow *)window;
 + (NSArray<SolaraCoreTab *> *)tabsToKeep:(NSArray<SolaraCoreTab *> *)tabs closingWindow:(NSWindow *)window closedByChrome:(BOOL)closedByChrome;
 + (void)moveKeptTabs:(NSArray<SolaraCoreTab *> *)tabs closingWindow:(NSWindow *)window;

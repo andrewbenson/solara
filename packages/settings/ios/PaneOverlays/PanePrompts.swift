@@ -62,6 +62,7 @@ enum PanePrompts {
   static func start() {
     guard !started else { return }
     started = true
+    WindowHost.credentialAdmission = { open in SolaraCoreCredentialGate.setAdmission(open: open) }
     TabSleepPermissionFeed.pending = { tabId in
       guard active(tabId) != nil, let browserId = NativeStoreHandle.store?.pageFacts(tabId)?.ready?.browserId,
         browsers.tab(browserId) == tabId else { return nil }
@@ -156,8 +157,16 @@ enum PanePrompts {
     let orphaned = browsers.drain()
     for request in orphaned { SolaraCorePromptAnswers.permission(request.id, result: "dismiss", remember: false) }
     observedStore = next
+    SolaraCoreCredentialGate.revokeAll()
+    if let next {
+      for (id, tab) in next.state.tabs.map { SolaraCoreCredentialGate.note(tab: id, profile: tab.profileId, window: tab.windowId) }
+    }
     storeSubscription = next?.subscribe { commit in
       guard !commit.changes.tabs.isEmpty || !commit.changes.windows.isEmpty || !commit.changes.profiles.isEmpty else { return }
+      for id in commit.changes.tabs.upserted + commit.changes.tabs.removed {
+        let tab = commit.state.tabs[id]
+        SolaraCoreCredentialGate.note(tab: id, profile: tab?.profileId, window: tab?.windowId)
+      }
       DispatchQueue.main.async { tabsMoved() }
     }
   }
@@ -589,7 +598,7 @@ enum PanePrompts {
       page.password = nil
       page.chosenUsername = nil
       update(tabId, page)
-      js("pane.password", windowId, tabId, action, username, prompt.key)
+      sendCredentialAnswer(.password, windowId, tabId, action, username, prompt.receipt, prompt.presentation)
     case .autofill:
       guard let prompt = page.autofill, shown == receipt(binding, prompt.key) else { return }
       let action: String
@@ -600,7 +609,7 @@ enum PanePrompts {
       }
       page.autofill = nil
       update(tabId, page)
-      js("pane.autofill", windowId, tabId, prompt.id, action)
+      sendCredentialAnswer(.autofill, windowId, tabId, prompt.id, action)
     case .externalApp:
       guard let request = page.externalApp, shown == receipt(binding, request.key) else { return }
       if case .toggle(let on) = event {
@@ -757,6 +766,21 @@ enum PanePrompts {
     return kind != .externalApp || pages[tabId]?.externalApp?.id != id
   }
   #endif
+
+  private enum CredentialAnswer: String {
+    case password = "pane.password"
+    case autofill = "pane.autofill"
+  }
+
+  private static func sendCredentialAnswer(_ command: CredentialAnswer, _ args: Any...) {
+    Task { @MainActor in
+      do {
+        _ = try await SettingsJS.shared.invoke(command.rawValue, args)
+      } catch {
+        NSLog("[pane prompts] credential answer failed")
+      }
+    }
+  }
 
   private static func js(_ name: String, _ args: Any...) {
     Task { @MainActor in

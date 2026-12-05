@@ -279,13 +279,17 @@ final class PanePopover<Body: NSView> {
   }
 
   #if DEBUG
-    func describe(_ inWindow: (NSView, CGRect) -> [Double]) -> [String: Any] {
+    func describe(_ inWindow: (NSView, CGRect) -> [Double], controls allowed: Set<String>? = nil) -> [String: Any] {
       var controls: [String: [Double]] = [:]
       func walk(_ view: NSView) {
         if view.accessibilityRole() == .button, let name = view.accessibilityLabel() { controls[name] = inWindow(view, view.bounds) }
         view.subviews.forEach(walk)
       }
-      walk(body)
+      if let allowed, let prompt = body as? PromptBodyView {
+        controls = prompt.diagnosticActionFrames(allowed).mapValues { inWindow(prompt, $0) }
+      } else if allowed == nil {
+        walk(body)
+      }
       return ["hidden": wrap.isHiddenOrHasHiddenAncestor, "frame": inWindow(wrap, wrap.bounds), "card": inWindow(popover, popover.cardFrame), "opacity": popover.presentedOpacity, "progress": popover.progress, "controls": controls]
     }
   #endif
@@ -809,7 +813,18 @@ final class PaneOverlayHost {
         tabs[tabId, default: [:]]["sadTab"] = ["mode": (view.showing?.rawValue).map { $0 as Any } ?? NSNull(), "hidden": view.isHiddenOrHasHiddenAncestor, "frame": inWindow(view, view.bounds), "controls": view.controlFrames.mapValues { inWindow(view, $0) }]
       }
       for (tabId, zoom) in zooms { tabs[tabId, default: [:]]["zoom"] = zoom.describe(inWindow) }
-      for entry in prompts.values { tabs[entry.tabId, default: [:]][entry.kind.rawValue] = entry.popover.describe(inWindow).merging(["key": entry.key]) { _, key in key } }
+      for entry in prompts.values {
+        let info: [String: Any]
+        switch entry.kind {
+        case .password:
+          info = entry.popover.describe(inWindow, controls: ["save", "update", "never", "nope", "dismiss", "close"])
+        case .autofill:
+          info = entry.popover.describe(inWindow, controls: ["accept", "decline", "close"])
+        default:
+          info = entry.popover.describe(inWindow).merging(["key": entry.key]) { _, key in key }
+        }
+        tabs[entry.tabId, default: [:]][entry.kind.rawValue] = info
+      }
       for entry in choosers.values { tabs[entry.tabId, default: [:]]["deviceChooser"] = entry.popover.describe(inWindow).merging(["id": entry.id]) { _, id in id } }
       for (tabId, history) in histories { tabs[tabId, default: [:]]["history"] = history.describe(inWindow) }
       let casts = NativeCast.panePickers(windowId)

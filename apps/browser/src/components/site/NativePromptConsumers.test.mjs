@@ -22,7 +22,7 @@ const sources = {
   "../../lib/theme": `export const useTheme = () => globalThis.nativePromptConsumersTest.theme;`,
   "../../lib/productName": `export const PRODUCT = "Solara";`,
   "../../lib/webviews": `export const webviews = new Map([["a", {
-    resolvePasswordPrompt: (...args) => globalThis.nativePromptConsumersTest.actions.push(["password", ...args]),
+    answerPasswordOffer: (...args) => { globalThis.nativePromptConsumersTest.actions.push(["password", ...args]); return Promise.resolve("applied"); },
     resolveAutofillPrompt: (...args) => globalThis.nativePromptConsumersTest.actions.push(["autofill", ...args]),
   }]]);`,
   "../primitives": `export const useHover = () => ({hovered:false,hoverProps:{}});`,
@@ -55,13 +55,25 @@ beforeEach(() => Object.assign(f, {
 }));
 
 test("native password updates retain the selected username and dismissal behavior", () => {
-  f.page.passwordPrompt = {origin:"https://login.test",username:"Ada",state:"update",usernames:["Ada","Grace"],passwordLength:12};
+  f.page.passwordPrompt = {origin:"https://login.test",username:"Ada",state:"update",usernames:["Ada","Grace"],passwordLength:12,receipt:"7.1",presentation:"3"};
   let body = promptChild(render(prompts.PasswordPrompt));
   body.onChoice("Grace");
   body = promptChild(render(prompts.PasswordPrompt));
   body.onButton("update");
-  assert.deepEqual(f.actions[0],["password","update",{username:"Grace"}]);
+  assert.deepEqual(f.actions[0],["password",{receipt:"7.1",presentation:"3"},"update",{username:"Grace"}]);
   assert.equal(f.page.passwordPrompt,null);
+});
+
+test("an inline password answer names its own offer and leaves a newer one in place", () => {
+  f.page.passwordPrompt = {origin:"https://login.test",username:"Ada",state:"save",usernames:[],passwordLength:12,receipt:"7.1",presentation:"3"};
+  const body = promptChild(render(prompts.PasswordPrompt));
+  f.page.passwordPrompt = {...f.page.passwordPrompt,receipt:"7.2",presentation:"4"};
+  body.onButton("save");
+  assert.deepEqual(f.actions[0],["password",{receipt:"7.1",presentation:"3"},"save",{username:"Ada"}]);
+  assert.equal(f.page.passwordPrompt?.receipt,"7.2");
+  f.page.passwordPrompt = {origin:"https://login.test",username:"Ada",state:"save",usernames:[],passwordLength:12};
+  promptChild(render(prompts.PasswordPrompt)).onButton("save");
+  assert.equal(f.actions.length,1);
 });
 
 test("native autofill prompts forward the prompt id and answer", () => {

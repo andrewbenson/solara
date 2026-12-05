@@ -10,7 +10,6 @@ import { cliCommand, cliProduct, useCliIndicator } from "../../lib/cliControl";
 import { mediaTheme } from "../media/nativeMedia";
 
 const VERSION = 1;
-const passwordPromptKey = (prompt: { origin: string; username: string; state: string }) => `${prompt.origin}|${prompt.username}|${prompt.state === "update" ? "update" : "save"}`;
 type HistoryMenuIdentity = { instance: number; document: string | null };
 export type PaneHistoryEvent = HistoryMenuIdentity & ({ kind: "open"; index: number; metaKey: boolean; shiftKey: boolean; altKey: boolean; middle: boolean } | { kind: "fullHistory" | "dismiss" });
 export type PaneClick = { metaKey: boolean; shiftKey: boolean; altKey: boolean };
@@ -54,15 +53,16 @@ addNativeSettingsHandlers({
         pageCommandReceipt(menu.pageId) !== menu.document) return;
     claim?.onHistoryEvent?.(event);
   },
-  "pane.password": (_windowId: string, tabId: string, action: PasswordPromptAnswer, username: string, key?: string) => {
+  "pane.password": (_windowId: string, tabId: string, action: PasswordPromptAnswer, username: string, receipt: string, presentation: string) => {
+    if (typeof receipt !== "string" || !receipt || typeof presentation !== "string" || !presentation) return "rejected";
     const shown = pageOf(tabId).passwordPrompt;
-    if (shown && key !== undefined && passwordPromptKey(shown) !== key) return;
-    patchPage(tabId, { passwordPrompt: null });
-    void webviews.get(tabId)?.resolvePasswordPrompt(action, action === "save" || action === "update" ? { username } : undefined);
+    if (shown && shown.receipt !== receipt) return "rejected";
+    if (shown) patchPage(tabId, { passwordPrompt: null });
+    return webviews.get(tabId)?.answerPasswordOffer({ receipt, presentation }, action, action === "save" || action === "update" ? { username } : undefined);
   },
   "pane.autofill": (_windowId: string, tabId: string, id: number, action: AutofillPromptAnswer) => {
     if (pageOf(tabId).autofillPrompt?.id === id) patchPage(tabId, { autofillPrompt: null });
-    void webviews.get(tabId)?.resolveAutofillPrompt(id, action);
+    return webviews.get(tabId)?.resolveAutofillPrompt(id, action);
   },
 });
 

@@ -2,7 +2,6 @@
 
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
-#include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
@@ -97,46 +96,26 @@ void ReportShown(content::WebContents* contents,
   if (!contents || !FocusedField::FromWebContents(contents)) {
     return;
   }
-  NSMutableArray* items = [NSMutableArray array];
+  NSUInteger count = 0;
   for (const autofill::Suggestion& suggestion : suggestions) {
-    if (suggestion.type == autofill::SuggestionType::kSeparator) {
-      continue;
+    if (suggestion.type != autofill::SuggestionType::kSeparator && count < 255) {
+      ++count;
     }
-    NSMutableArray* labels = [NSMutableArray array];
-    for (const auto& row : suggestion.labels) {
-      for (const auto& text : row) {
-        if (!text.value.empty()) {
-          [labels addObject:base::SysUTF16ToNSString(text.value)];
-        }
-      }
-    }
-    NSMutableArray* minor = [NSMutableArray array];
-    for (const auto& text : suggestion.minor_texts) {
-      if (!text.value.empty()) {
-        [minor addObject:base::SysUTF16ToNSString(text.value)];
-      }
-    }
-    [items addObject:@{
-      @"label" : base::SysUTF16ToNSString(suggestion.main_text.value),
-      @"sublabel" : [labels componentsJoinedByString:@" "],
-      @"minorText" : [minor componentsJoinedByString:@" "],
-      @"type" : base::SysUTF8ToNSString(autofill::SuggestionTypeToString(suggestion.type)),
-    }];
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(
-                     [](base::WeakPtr<content::WebContents> contents, NSArray* items) {
+                     [](base::WeakPtr<content::WebContents> contents, NSUInteger count) {
                        if (!contents) {
                          return;
                        }
                        SolaraCoreTab* tab = TabBridge::GetOrCreate(contents.get())->tab();
                        id<SolaraCoreTabDelegate> delegate = tab.delegate;
                        if ([delegate respondsToSelector:@selector
-                                     (tab:didShowAutofillSuggestions:)]) {
-                         [delegate tab:tab didShowAutofillSuggestions:items];
+                                     (tab:didShowAutofillSuggestionCount:)]) {
+                         [delegate tab:tab didShowAutofillSuggestionCount:count];
                        }
                      },
-                     contents->GetWeakPtr(), items));
+                     contents->GetWeakPtr(), count));
 }
 
 }

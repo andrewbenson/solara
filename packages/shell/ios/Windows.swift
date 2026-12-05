@@ -18,6 +18,7 @@ public enum WindowHost {
   @MainActor public static var littleWindowEvent: ((String, LittleWindowEvent) -> Void)?
   @MainActor public static var preparePageTransfers: ((String) -> Void)?
   @MainActor public static var closeRequest: ((String) -> Bool)?
+  nonisolated(unsafe) public static var credentialAdmission: ((Bool) -> Void)?
   @MainActor public static var publishesWindowTeardown: Bool { WindowManager.shared.publishesWindowTeardown }
   @MainActor public static func beginCommandFocus(_ command: String, windowId: String, allowTextField: Bool = false) -> Int? {
     guard let window = WindowManager.shared.windows[windowId] else { return nil }
@@ -1037,14 +1038,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
   func shouldTerminate() -> NSApplication.TerminateReply {
     if termination.approved { return .terminateNow }
     guard appEventsObserved, let emit else {
-      termination.begin()
+      beginTermination()
       quitAfterUpdaterSettles()
       return .terminateLater
     }
     guard UpdateQuitApproval.consume() || confirmActiveDownloads() else { return .terminateCancel }
     quitAttempt += 1
     quitStep = .saving
-    termination.begin()
+    beginTermination()
     let attempt = quitAttempt
     let finishBookmarks: (Bool) -> Void = { [weak self] saved in
       guard let self, self.quitAttempt == attempt, self.quitStep == .saving else { return }
@@ -1184,9 +1185,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
     quitAttempt += 1
   }
 
+  private func beginTermination() {
+    WindowHost.credentialAdmission?(false)
+    termination.begin()
+  }
+
   private func cancelTermination() {
     DocumentStore.cancelBookmarkQuit()
     if termination.cancel() { DocumentStore.reopen() }
+    WindowHost.credentialAdmission?(true)
   }
 
   func reopen() {

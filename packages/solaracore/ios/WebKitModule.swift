@@ -111,7 +111,7 @@ public class WebKitModule: Module {
       AsyncFunction("pageCookies") { (view: WebKitTabView, urls: [String], promise: Promise) in view.call("pageCookies", [urls], promise) }.runOnQueue(.main)
       AsyncFunction("openBlockedPopup") { (view: WebKitTabView, id: String, always: Bool?, promise: Promise) in view.call("openBlockedPopup", [id, always ?? false], promise) }.runOnQueue(.main)
       AsyncFunction("clearSiteData") { (view: WebKitTabView, promise: Promise) in view.call("clearSiteData", [], promise) }.runOnQueue(.main)
-      AsyncFunction("resolvePasswordPrompt") { (view: WebKitTabView, action: String, username: String?, password: String?, promise: Promise) in view.call("resolvePasswordPrompt", [action, username as Any? ?? NSNull(), password as Any? ?? NSNull()], promise) }.runOnQueue(.main)
+      AsyncFunction("answerPasswordOffer") { (_: WebKitTabView, _: String, _: String, _: String, _: String?, _: String?) -> String in "rejected" }.runOnQueue(.main)
       AsyncFunction("resolveAutofillPrompt") { (view: WebKitTabView, promptId: Int, action: String, promise: Promise) in view.call("resolveAutofillPrompt", [promptId, action], promise) }.runOnQueue(.main)
       AsyncFunction("executeExtensionAction") { (view: WebKitTabView, extensionId: String, promise: Promise) in view.call("executeExtensionAction", [extensionId], promise) }.runOnQueue(.main)
       AsyncFunction("resolveDisplayMedia") { (view: WebKitTabView, id: String, sourceId: String?, audio: Bool, promise: Promise) in view.call("resolveDisplayMedia", [id, sourceId as Any? ?? NSNull(), audio], promise) }.runOnQueue(.main)

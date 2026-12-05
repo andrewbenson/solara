@@ -2231,13 +2231,11 @@ NSMapTable<SolaraCoreProfile *, SolaraCoreWindowController *> *StandaloneWindows
 }
 
 - (void)window:(SolaraCoreWindow *)window passwordPrompt:(NSDictionary<NSString *, id> *)prompt forTab:(SolaraCoreTab *)tab {
-  SolaraCoreWebView *view = [self viewFor:tab];
-  if (view) solaracore_host::NotePasswordPromptSource(view, nil);
-  [view emit:@"passwordPrompt" payload:prompt];
+  [[self viewFor:tab] emitPasswordPrompt:prompt source:tab];
 }
 
 - (void)window:(SolaraCoreWindow *)window autofillPrompt:(NSDictionary<NSString *, id> *)prompt forTab:(SolaraCoreTab *)tab {
-  [[self viewFor:tab] emit:@"autofillPrompt" payload:prompt];
+  [[self viewFor:tab] emitAutofillPrompt:prompt];
 }
 
 - (BOOL)windowShouldClose:(SolaraCoreWindow *)window {
@@ -2429,11 +2427,6 @@ constexpr double kPermissionInputDelay = 0.5;
 NSMutableSet<SolaraCorePopupWindow *> *PopupWindows() {
   static NSMutableSet *windows = [NSMutableSet set];
   return windows;
-}
-
-NSMapTable<SolaraCoreWebView *, NSPointerArray *> *PasswordPromptSources() {
-  static NSMapTable *sources = [NSMapTable weakToStrongObjectsMapTable];
-  return sources;
 }
 
 NSString *HostAndPort(NSURLComponents *parts) {
@@ -2917,8 +2910,7 @@ NSImage *_Nullable PermissionIcon(NSDictionary *request) {
     NSLog(@"[solaracore] dropped a popup's password prompt: its opener is gone");
     return;
   }
-  solaracore_host::NotePasswordPromptSource(opener, tab);
-  [opener emit:@"passwordPrompt" payload:prompt];
+  [opener emitPasswordPrompt:prompt source:tab];
 }
 
 - (void)window:(SolaraCoreWindow *)window didRemoveTab:(SolaraCoreTab *)tab {
@@ -3030,24 +3022,6 @@ bool AskPermissionInPopupWindow(SolaraCoreTab *tab, NSDictionary *request) {
 void DropPopupWindowPermission(NSString *requestId) {
   for (SolaraCorePopupWindow *popup in PopupWindows().allObjects)
     if ([popup dropPermission:requestId]) return;
-}
-
-void NotePasswordPromptSource(SolaraCoreWebView *view, SolaraCoreTab *source) {
-  if (!source) {
-    [PasswordPromptSources() removeObjectForKey:view];
-    return;
-  }
-  NSPointerArray *route = [NSPointerArray weakObjectsPointerArray];
-  [route addPointer:(__bridge void *)source];
-  [PasswordPromptSources() setObject:route forKey:view];
-}
-
-SolaraCoreTab *PasswordPromptTab(SolaraCoreWebView *view, SolaraCoreTab *own) {
-  NSPointerArray *route = [PasswordPromptSources() objectForKey:view];
-  if (!route) return own;
-  [PasswordPromptSources() removeObjectForKey:view];
-  SolaraCoreTab *source = (__bridge SolaraCoreTab *)[route pointerAtIndex:0];
-  return source.closed ? nil : source;
 }
 
 void ActToggleFullScreen(NSWindow *window) {

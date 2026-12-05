@@ -7,10 +7,16 @@ public struct PanePasswordPrompt: Equatable, Sendable {
   public var update: Bool
   public var passwordLength: Int
   public var federation: String
+  public var receipt: String
+  public var presentation: String
 
   public init?(_ payload: [String: Any]) {
-    guard let state = payload["state"] as? String, state == "save" || state == "update", let origin = payload["origin"] as? String else { return nil }
+    guard let state = payload["state"] as? String, state == "save" || state == "update", let origin = payload["origin"] as? String,
+      let receipt = payload["receipt"] as? String, !receipt.isEmpty, let presentation = payload["presentation"] as? String, !presentation.isEmpty
+    else { return nil }
     self.origin = origin
+    self.receipt = receipt
+    self.presentation = presentation
     username = payload["username"] as? String ?? ""
     usernames = payload["usernames"] as? [String] ?? []
     update = state == "update"
@@ -18,7 +24,7 @@ public struct PanePasswordPrompt: Equatable, Sendable {
     federation = payload["federation"] as? String ?? ""
   }
 
-  public var key: String { "\(origin)|\(username)|\(update ? "update" : "save")" }
+  public var key: String { presentation }
 }
 
 public struct PaneAutofillPrompt: Equatable, Sendable {
@@ -138,8 +144,15 @@ public struct PanePromptPage: Equatable, Sendable {
     case "onUnresponsive": unresponsive = true
     case "onResponsive": unresponsive = false
     case "onPasswordPrompt":
-      password = PanePasswordPrompt(payload)
-      chosenUsername = nil
+      if payload["state"] as? String == "retired" {
+        guard let receipt = payload["receipt"] as? String, password?.receipt == receipt else { break }
+        password = nil
+        chosenUsername = nil
+      } else {
+        let next = PanePasswordPrompt(payload)
+        if next?.receipt != password?.receipt { chosenUsername = nil }
+        password = next
+      }
     case "onAutofillPrompt":
       if let prompt = PaneAutofillPrompt(payload) {
         autofill = prompt

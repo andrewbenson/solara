@@ -7,8 +7,15 @@ import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data"].includes(arg))) {
-  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe] [--keep-data]
+if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data", "--password-only", "--password-lifetimes"].includes(arg))) {
+  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe | --password-only | --password-lifetimes] [--keep-data]
+
+--password-lifetimes runs only the password answer lifetimes. Each holds a real answer in the app's answer adapter,
+changes what the answer was for, releases it and checks the saved logins: a replacement decision, a navigation, a
+dismissed decision answered again, a profile move and back, a quit that is cancelled and a host move. None may save,
+and a genuinely new offer then saves through its own card. An offer survives a fragment change and saves, a
+pushState to another page drops it as on main, and a popup's offer (with and without an opener) saves through the
+opener's card. With --inline the same answers go through the inline card's programmatic route.
 
 Native page prompts in pooled and inline hosts. Password: a real form submission brings Chrome's save
 prompt; RN mounts no PasswordPrompt and the native popover sits 8 points from the pane's top right at 350 wide, with
@@ -37,7 +44,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/login")
-    return res.end(page("Login", `<form action="/done" method="get"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
+    return res.end(page("Login", `<form action="/done" method="${url.searchParams.has("get") ? "get" : "post"}"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
   if (url.pathname === "/done") return res.end(page("Done", "signed in"));
   res.end(page("Other", "other"));
 });
@@ -100,6 +107,7 @@ const crossPrompt = (windowId, kind, shown) => {
       Object.keys({ ...shown.controls, ...current.controls }).every((label) => nearRect(read.controls?.[label], current.controls?.[label])) &&
       (current.key === undefined || read.key === current.key) && (current.id === undefined || read.id === current.id);
   }, windowId).catch((error) => {
+    if (kind === "password" || kind === "autofill") throw new Error(`${kind} diagnostics did not match across snapshot endpoints`);
     throw new Error(`${error.message}; initial JS ${JSON.stringify(shown)}; last JS ${JSON.stringify(current)}`);
   });
 };
@@ -125,6 +133,7 @@ async function submit(user, pass) {
   const target = await until("its DevTools target", async () => (await app.pageTarget(`${base}/login`)) ?? null, 5000);
   const cdp = await devtools(target);
   try {
+    await cdp.send("Runtime.evaluate", { expression: "document.getElementById('u').value = ''; document.getElementById('p').value = ''" });
     for (const [field, text] of [["u", user], ["p", pass]]) {
       await cdp.send("Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
       await cdp.send("Input.insertText", { text });
@@ -185,39 +194,373 @@ try {
         window.mediaKinds.includes("panePrompts") === kinds.includes("panePrompts");
     });
 
+    if (args.includes("--password-lifetimes")) {
+      const saved = async (username, windowId = "w1") =>
+        (await app.snapshot({ windowId, savedLogin: { origin: base, username } })).savedLogin?.exists === true;
+      const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
+      const offer = () => until("the offer in the store", `const p = ac.pageState.getState().pages.a?.passwordPrompt; return p && (p.state === "save" || p.state === "update") ? p : null;`, 10000);
+      const login = async (tag) => {
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login?${tag}`)}, { userInitiated: true }); return true;`);
+        await until("the login page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/login?${tag}`)} || null;`, 10000);
+      };
+      const card = (windowId = "w1", action = "save") =>
+        until("the native password card", `return promptIn(${jsLiteral(windowId)}, "password").then((p) => p?.controls[${jsLiteral(action)}] ? p : null);`, 8000);
+      const clickCard = async (windowId = "w1", action = "save") => {
+        const shown = await card(windowId, action);
+        await sleep(800);
+        await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(shown.controls[action]))}).then(() => true);`);
+      };
+      const answerOffer = (shown, action, username) => run(`const view = ac.webviews.get("a");
+        return typeof view.answerPasswordOffer === "function"
+          ? view.answerPasswordOffer({ receipt: ${jsLiteral(shown.receipt ?? "")}, presentation: ${jsLiteral(shown.presentation ?? "")} }, ${jsLiteral(action)}${username ? `, { username: ${jsLiteral(username)} }` : ""})
+          : view.resolvePasswordPrompt(${jsLiteral(action)}${username ? `, { username: ${jsLiteral(username)} }` : ""}).then(() => null);`);
+      const holding = `const view = ac.webviews.get("a");
+        const name = typeof view.answerPasswordOffer === "function" ? "answerPasswordOffer" : "resolvePasswordPrompt";
+        const original = view[name];
+        view[name] = (...args) => new Promise((done, reject) => {
+          globalThis.releaseFixturePasswordAnswer = () => {
+            delete globalThis.releaseFixturePasswordAnswer;
+            return Promise.resolve(original.apply(view, args)).then((outcome) => { done(outcome); return outcome ?? null; }, (error) => { reject(error); return "failed"; });
+          };
+          view[name] = original;
+        });`;
+      const answerHeld = async () => {
+        if (inline) {
+          const shown = await offer();
+          await run(`${holding}
+            void view.answerPasswordOffer({ receipt: ${jsLiteral(shown.receipt ?? "")}, presentation: ${jsLiteral(shown.presentation ?? "")} }, "save",
+            { username: ${jsLiteral(shown.username)} }).catch(() => {}); return true;`);
+        } else {
+          await run(`${holding}\nreturn true;`);
+          await clickCard();
+        }
+        await until("the answer is held in the adapter", "return typeof globalThis.releaseFixturePasswordAnswer === 'function' || null;");
+      };
+      const release = () => run("return globalThis.releaseFixturePasswordAnswer();");
+      const answerOwn = async (username, windowId = "w1") => {
+        if (inline) {
+          const outcome = await answerOffer(await offer(), "save", username);
+          if (outcome !== "applied") throw new Error(`the current offer answered ${outcome}`);
+        } else {
+          await clickCard(windowId);
+        }
+        await until("the current offer saves through its own card", () => saved(username, windowId), 8000).catch(async (error) => {
+          const facts = await run(`const p = ac.pageState.getState().pages.a?.passwordPrompt;
+            return C.listPasswords("").then((r) => (r?.passwords ?? []).length).catch(() => null)
+              .then((rows) => ({ outcomes: globalThis.__passwordOutcomes ?? null, offer: p ? p.state + (p.receipt ? "+receipt" : "") : null, rows }));`).catch(() => null);
+          throw new Error(`${error.message} ${JSON.stringify(facts)}`);
+        });
+      };
+      const freshSave = async (username) => {
+        await login(`fresh-${username}`);
+        await submit(username, `${username}-fresh`);
+        await offer();
+        await answerOwn(username);
+      };
+      const lifetime = (name, body) => rep.check(`${tag}-password-${name}`, body);
+      await run(`const view = ac.webviews.get("a");
+        if (typeof view.answerPasswordOffer === "function" && !view.__recording) {
+          const original = view.answerPasswordOffer;
+          view.answerPasswordOffer = (...args) => Promise.resolve(original.apply(view, args)).then((outcome) => {
+            (globalThis.__passwordOutcomes ??= []).push(outcome);
+            return outcome;
+          });
+          view.__recording = true;
+        }
+        return true;`);
+
+      await lifetime("stale-answer", async () => {
+        const username = "solara-stale-fixture-user";
+        await login("stale");
+        await submit(username, "solara-stale-fixture-first");
+        await answerHeld();
+        await login("stale-replacement");
+        await submit(username, "solara-stale-fixture-second");
+        await offer();
+        const outcome = await release();
+        await sleep(900);
+        if (await saved(username)) throw new Error("the delayed answer saved the replacement decision");
+        await answerOwn(username);
+        return { held: outcome };
+      });
+
+      await lifetime("navigation-answer", async () => {
+        const username = "solara-navigation-fixture-user";
+        await login("navigation");
+        await submit(username, "solara-navigation-fixture-first");
+        await answerHeld();
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?away`)}, { userInitiated: true }); return true;`);
+        await until("the navigation", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/other?away`)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        const outcome = await release();
+        await sleep(900);
+        if (await saved(username)) throw new Error("an answer held across a navigation saved");
+        await freshSave(username);
+        return { held: outcome };
+      });
+
+      await lifetime("consumed-answer", async () => {
+        const username = "solara-consumed-fixture-user";
+        await login("consumed");
+        await submit(username, "solara-consumed-fixture-first");
+        const shown = await offer();
+        if (inline) {
+          await answerOffer(shown, "dismiss");
+        } else {
+          await clickCard("w1", "dismiss");
+          await promptGone("w1", "password");
+        }
+        if (!inline) await until("dismiss reaches the answer adapter", "return !ac.pageState.getState().pages.a?.passwordPrompt || null;");
+        const again = await answerOffer(shown, "save");
+        await sleep(900);
+        if (await saved(username)) throw new Error("a dismissed operation accepted another answer");
+        await freshSave(username);
+        return { again };
+      });
+
+      await lifetime("revoked-between-claim-and-apply", async () => {
+        const username = "solara-interleave-fixture-user";
+        await login("interleave");
+        await submit(username, "solara-interleave-fixture-first");
+        const shown = await offer();
+        if (!(await run(`return typeof C.devCredentialRevokeBeforeApply === "function" ? C.devCredentialRevokeBeforeApply(true).then(() => true) : false;`)))
+          throw new Error("the DEBUG revoke-before-apply hook is missing");
+        let outcome = null;
+        try {
+          if (inline) outcome = await answerOffer(shown, "save", username);
+          else await clickCard();
+          await sleep(900);
+        } finally {
+          await run(`return C.devCredentialRevokeBeforeApply(false).then(() => true);`);
+        }
+        if (await saved(username)) throw new Error("an answer claimed before a revocation and applied after it saved");
+        if (inline && outcome !== "retired") throw new Error(`the interleaved answer returned ${outcome}`);
+        await freshSave(username);
+        return { outcome };
+      });
+
+      await lifetime("profile-answer", async () => {
+        const username = "solara-profile-fixture-user";
+        await login("profile");
+        await submit(username, "solara-profile-fixture-first");
+        await answerHeld();
+        await run(`const S = () => ac.store.getState(); const before = Object.keys(S().profiles); S().createProfile({ name: "Work" });
+          globalThis.__work = Object.keys(S().profiles).find((k) => !before.includes(k)); S().moveTabToProfile("a", globalThis.__work); return true;`);
+        await until("the tab in the other profile", "return ac.store.getState().tabs.a?.profileId === globalThis.__work || null;", 8000);
+        await run(`ac.store.getState().moveTabToProfile("a", "default"); return true;`);
+        await until("the tab back home", `return ac.store.getState().tabs.a?.profileId === "default" || null;`, 8000);
+        const outcome = await release().catch((error) => `failed: ${error.message}`);
+        await sleep(900);
+        if (await saved(username)) throw new Error("an answer held across a profile move and back saved");
+        await freshSave(username);
+        return { held: outcome };
+      });
+
+      await lifetime("quit-cancel-answer", async () => {
+        const username = "solara-quit-fixture-user";
+        await login("quit");
+        await submit(username, "solara-quit-fixture-first");
+        await offer();
+        const done = await until("the submitted page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000);
+        const cdp = await devtools(done);
+        try {
+          await cdp.send("Page.enable");
+          const dialogs = [];
+          cdp.on("Page.javascriptDialogOpening", (dialog) => dialogs.push(dialog.type));
+          await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
+          await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
+          await answerHeld();
+          await run('globalThis.__quitTrace = []; globalThis.__quitSubscription = ac.shell.onAppEvent((e) => { if (e.type === "willQuit" || e.type === "quitCancelled") __quitTrace.push(e.type); }); return true;');
+          if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
+          await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
+          await cdp.send("Page.handleJavaScriptDialog", { accept: false });
+          await until("the quit is cancelled", 'return __quitTrace.includes("quitCancelled") || null;', 10000);
+        } finally {
+          await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
+          cdp.close();
+        }
+        const outcome = await release();
+        await sleep(900);
+        if (await saved(username)) throw new Error("an answer held across a cancelled quit saved");
+        if (!inline) await until("the pre-quit card is gone", `return promptIn("w1", "password").then((p) => !p || null);`, 5000);
+        await freshSave(username);
+        return { held: outcome };
+      });
+
+      await lifetime("fragment-keeps-offer", async () => {
+        const username = "solara-fragment-fixture-user";
+        await login("fragment");
+        await submit(username, "solara-fragment-fixture-pass");
+        await offer();
+        const done = await devtools(await until("the submitted page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
+        try {
+          await done.send("Runtime.evaluate", { expression: 'location.hash = "section"; true' });
+          await until("the fragment change", `return ac.store.getState().tabs.a?.url?.endsWith("#section") || null;`, 8000);
+          await sleep(500);
+          await offer();
+          await answerOwn(username);
+          const other = "solara-pushed-fixture-user";
+          await login("pushed");
+          await submit(other, "solara-pushed-fixture-pass");
+          await offer();
+        } finally {
+          done.close();
+        }
+        const pushed = await devtools(await until("the second result page", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
+        try {
+          await pushed.send("Runtime.evaluate", { expression: 'history.pushState({}, "", "/done?pushed"); true' });
+        } finally {
+          pushed.close();
+        }
+        await until("a pushState that changes the page drops the offer, as on main", "return !ac.pageState.getState().pages.a?.passwordPrompt || null;", 8000);
+        if (!inline) await promptGone("w1", "password");
+        return { fragmentKept: true, pushStateDropped: true };
+      });
+
+      await lifetime("back-forward-cache-answer", async () => {
+        const username = "solara-bfcache-fixture-user";
+        await login("get&bfcache");
+        await submit(username, "solara-bfcache-fixture-first");
+        await offer();
+        const done = await devtools(await until("the submitted page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
+        try {
+          await done.send("Runtime.evaluate", { expression: 'addEventListener("pageshow", (event) => { window.__restored = event.persisted; }); true' });
+        } finally {
+          done.close();
+        }
+        const doneUrl = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
+        await answerHeld();
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?bfcache`)}, { userInitiated: true }); return true;`);
+        await until("the navigation away", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/other?bfcache`)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await run(`return ac.webviews.get("a").goBack().then(() => true);`);
+        await until("back on the result page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(doneUrl)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        const back = await devtools(await until("the restored page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
+        let restored = null;
+        try {
+          restored = await until("the restored page reports", async () => {
+            const value = await back.eval("window.__restored === undefined ? null : window.__restored");
+            return value === null ? null : { value };
+          }, 3000).then(({ value }) => value).catch(() => false);
+        } finally {
+          back.close();
+        }
+        const outcome = await release();
+        await sleep(900);
+        if (await saved(username)) throw new Error("an answer held across leaving and returning to the page saved");
+        await freshSave(username);
+        return { held: outcome, restoredFromBackForwardCache: restored };
+      });
+
+      await lifetime("popup-route", async () => {
+        const routed = {};
+        for (const [variant, features] of [["popup", "popup,width=420,height=520"], ["popup-noopener", "popup,noopener,width=420,height=520"]]) {
+          const username = `solara-${variant}-fixture-user`;
+          const from = `${base}/other?${variant}`;
+          await run(`ac.store.getState().navigate("a", ${jsLiteral(from)}, { userInitiated: true }); return true;`);
+          await until("the opener page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(from)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+          const opener = await devtools(await until("the opener's DevTools target", async () => (await app.pageTarget(from)) ?? null, 5000));
+          try {
+            await opener.send("Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/login?${variant}`)}, "_blank", ${jsLiteral(features)}); true`, userGesture: true });
+          } finally {
+            opener.close();
+          }
+          const target = await until("the popup's DevTools target", async () => (await app.pageTarget(`${base}/login?${variant}`)) ?? null, 8000);
+          const cdp = await devtools(target);
+          try {
+            await until("the popup's form", async () => (await cdp.eval("!!document.getElementById('go')")) || null, 8000);
+            await cdp.send("Runtime.evaluate", { expression: "document.getElementById('u').value = ''; document.getElementById('p').value = ''" });
+            for (const [field, text] of [["u", username], ["p", `${username}-pass`]]) {
+              await cdp.send("Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
+              await cdp.send("Input.insertText", { text });
+            }
+            const box = JSON.parse(await cdp.eval("JSON.stringify(document.getElementById('go').getBoundingClientRect())"));
+            const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
+            await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
+          } finally {
+            await cdp.send("Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
+            cdp.close();
+          }
+          await offer();
+          await answerOwn(username);
+          routed[variant] = true;
+          const done = await until("the popup's result page", async () => (await app.pageTarget(`${base}/done`)) ?? null, 5000).catch(() => null);
+          if (done) {
+            const closer = await devtools(done);
+            await closer.send("Runtime.evaluate", { expression: "window.close(); true" }).catch(() => {});
+            closer.close();
+          }
+        }
+        return routed;
+      });
+
+      await lifetime("host-answer", async () => {
+        const username = "solara-host-fixture-user";
+        await login("host");
+        await submit(username, "solara-host-fixture-first");
+        const before = (await offer()).presentation;
+        await answerHeld();
+        await run(`ac.store.getState().newTab("w1"); return true;`);
+        const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        if (!to) throw new Error("no new window");
+        if (!inline) await until("the card in the destination", `return promptIn(${jsLiteral(to)}, "password");`, 8000);
+        else await until("the tab in the destination", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(to)} || null;`, 8000);
+        const outcome = await release();
+        await sleep(900);
+        if (await saved(username, to)) throw new Error("an answer held across a host move saved");
+        if (inline) await until("a fresh card after the move", `return (ac.pageState.getState().pages.a?.passwordPrompt?.presentation ?? ${jsLiteral(before)}) !== ${jsLiteral(before)} || null;`, 8000);
+        await answerOwn(username, to);
+        return { held: outcome };
+      });
+
+      await app.quit();
+      app = null;
+      continue;
+    }
+
     if (!inline) await rep.check(`${tag}-password-save`, async () => {
-      await submit("ada", "s3cret-pass");
+      const username = "solara-canary-credential-user";
+      const password = "solara-canary-credential-pass";
+      await submit(username, password);
       await until("the prompt reaches the store", `return ac.pageState.getState().pages.a?.passwordPrompt?.state === "save" || null;`, 10000);
-      const shown = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.password && !d.tabs.a.password.hidden && d.tabs.a.password.controls.Save ? d.tabs.a.password : null);`, 6000);
-      await crossPrompt("w1", "password", shown);
+      const shown = await until("the native prompt", `return promptIn("w1", "password").then((p) => p?.controls.save || p?.controls.Save ? p : null);`, 6000);
+      const snapshot = await crossPrompt("w1", "password", shown);
+      const receipt = await run(`return ac.pageState.getState().pages.a?.passwordPrompt?.receipt ?? null;`);
+      if (!receipt) throw new Error("the offer reached the store without its receipt");
+      const recent = await run(`const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devEvents(Number(id)) : null;`);
+      if (!recent?.some((event) => event.name === "passwordPrompt" && event.payload?.state === "save")) throw new Error("no fresh password diagnostic record");
+      if ([shown, snapshot, recent].some((record) => {
+        const encoded = JSON.stringify(record ?? null);
+        return encoded.includes(username) || encoded.includes(password) || encoded.includes(receipt);
+      })) throw new Error("password diagnostics include a credential marker");
       if (await run(`return rnPrompt();`)) throw new Error("RN still draws the password prompt");
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 350) > 0.5 || Math.abs(fx + fw - 8 - (cx + cw)) > 0.5 || Math.abs(fy + 8 - cy) > 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
-      for (const title of ["Never on This Site", "Not Now", "Save"]) if (!shown.controls[title]) throw new Error(`no ${title}: ${Object.keys(shown.controls)}`);
+      for (const action of ["never", "dismiss", "save"]) if (!shown.controls[action]) throw new Error(`missing password control ${action}`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.Save))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.save))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 3000);
       await promptGone("w1", "password");
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.passwordPrompt || null;`, 3000);
-      const readSaved = `return C.listPasswords("").then((l) => (l.passwords || []).find((x) => x.username === "ada") || null);`;
-      let saved = await until("the saved login", readSaved, 8000);
-      const query = { origin: base, username: "ada" };
-      const savedOrigin = new URL(saved.origin).origin;
-      if (savedOrigin !== base) throw new Error(`saved login belongs to ${savedOrigin}, expected ${base}`);
-      await untilSnapshot("native saved login", async (_, snapshot) => {
-        saved = await run(readSaved);
-        return !!saved && new URL(saved.origin).origin === base && snapshot.savedLogin?.exists === !!saved;
-      }, "w1", 8000, { savedLogin: query });
-      return { card: shown.card, saved: !!saved };
+      const query = { origin: base, username };
+      await untilSnapshot("native saved login", (_, snapshot) => snapshot.savedLogin?.exists === true,
+        "w1", 8000, { savedLogin: query });
+      return { card: shown.card, saved: true, diagnosticMarkersAbsent: true };
     });
+
+    if (args.includes("--password-only") && !inline) {
+      await app.quit();
+      app = null;
+      continue;
+    }
 
     if (!inline) await rep.check(`${tag}-password-gone-on-navigation`, async () => {
       await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
-      await submit("grace", "an0ther-pass");
+      await submit("solara-grace-marker", "solara-grace-marker-pass");
       await until("a second prompt", `return ac.pageState.getState().pages.a?.passwordPrompt || null;`, 10000);
-      await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.password || null);`, 6000);
+      const second = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.password || null);`, 6000);
+      if (JSON.stringify(second).includes("solara-grace-marker")) throw new Error("password diagnostics include a credential marker");
       await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.passwordPrompt || null;`, 8000);
       await until("the native prompt goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 4000);
@@ -252,19 +595,22 @@ try {
     });
 
     if (!inline) await rep.check(`${tag}-autofill`, async () => {
-      const card = (id) => ({ id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Visa ending in 1111", "Ada Lovelace"] });
+      const marker = "solara-canary-autofill-card";
+      const card = (id) => ({ id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: marker, decline: "No thanks", footer: "", lines: ["Visa ending in 1111", marker] });
       await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(41))});`);
       await until("the prompt reaches the store", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === 41 || null;`, 4000);
-      const shown = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.autofill && !d.tabs.a.autofill.hidden && d.tabs.a.autofill.controls["No thanks"] ? d.tabs.a.autofill : null);`, 6000);
-      await crossPrompt("w1", "autofill", shown);
+      const shown = await until("the native prompt", `return promptIn("w1", "autofill").then((p) => p?.controls.decline ? p : null);`, 6000);
+      const snapshot = await crossPrompt("w1", "autofill", shown);
+      if ([shown, snapshot].some((record) => JSON.stringify(record).includes(marker)) || Object.hasOwn(shown, "key"))
+        throw new Error("autofill diagnostics include offer data");
       if (await run(`return rnDrawn("AutofillPrompt");`)) throw new Error("RN still draws the autofill prompt");
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 350) > 0.5 || Math.abs(fx + fw - 8 - (cx + cw)) > 0.5 || Math.abs(fy + 8 - cy) > 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
-      if (!shown.controls.Save) throw new Error(`no Save: ${Object.keys(shown.controls)}`);
+      if (!shown.controls.accept) throw new Error("missing autofill accept control");
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["No thanks"]))}).then(() => true);`);
+      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.decline))}).then(() => true);`);
       await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null);`, 3000);
       await promptGone("w1", "autofill");
       await until("the store's prompt clears", `return !ac.pageState.getState().pages.a?.autofillPrompt || null;`, 3000);
@@ -429,10 +775,12 @@ try {
     await rep.check(`${tag}-prompts-move-with-their-tab`, async () => {
       if (!inline) {
         await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
-        await submit("hopper", "th1rd-pass");
+        await submit("solara-hopper-marker", "solara-hopper-marker-pass");
         await until("a password prompt", `return ac.pageState.getState().pages.a?.passwordPrompt || null;`, 10000);
         const sourcePrompt = await until("drawn in w1", `return promptIn("w1", "password");`, 6000);
-        await crossPrompt("w1", "password", sourcePrompt);
+        const sourceSnapshot = await crossPrompt("w1", "password", sourcePrompt);
+        if ([sourcePrompt, sourceSnapshot].some((record) => JSON.stringify(record).includes("solara-hopper-marker")))
+          throw new Error("password diagnostics include a credential marker");
       }
       await run(`ac.store.getState().newTab("w1"); return true;`);
       const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
@@ -440,10 +788,8 @@ try {
       if (!inline) {
         await until("the password prompt leaves w1", `return promptIn("w1", "password").then((p) => !p || null);`, 5000);
         await promptGone("w1", "password");
-        const movedPassword = await until("and shows in the new window", `return promptIn(${jsLiteral(to)}, "password");`, 5000).catch(async (e) => {
-          const seen = await run(`return native(${jsLiteral(to)}).then((d) => ({ overlays: d, prompt: !!ac.pageState.getState().pages.a?.passwordPrompt, window: ac.store.getState().tabs.a?.windowId }));`).catch((x) => String(x));
-          throw new Error(`${e.message}; ${JSON.stringify(seen)}`);
-        });
+        const movedPassword = await until("the password card in the destination", `return promptIn(${jsLiteral(to)}, "password");`, 5000)
+          .catch(() => { throw new Error("the password card did not render in the destination"); });
         await crossPrompt(to, "password", movedPassword);
         await untilSnapshot("password prompt tab ownership", (_, state) => state.tabs.some((tab) => tab.id === "a" && tab.windowId === to), to);
       }
@@ -559,7 +905,7 @@ try {
           throw new Error("the registered page rejected its offer");
         await until("the named offer reaches the compatibility adapter", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === ${jsLiteral(id)} || null;`);
         await untilSnapshot("the named offer renders a card with an answer control", window =>
-          window?.paneOverlays?.tabs?.a?.autofill?.controls?.Save, "w1");
+          window?.paneOverlays?.tabs?.a?.autofill?.controls?.accept, "w1");
       };
       await showOffer(43);
       await run('return expo.modules.SolaraSettings.devEngineCommands("confirm");');

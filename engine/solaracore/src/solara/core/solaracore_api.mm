@@ -3178,16 +3178,6 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
   }
 }
 
-- (NSDictionary<NSString*, id>*)passwordPrompt {
-  return solaracore::PasswordPrompt(_contents);
-}
-
-- (void)resolvePasswordPrompt:(NSString*)action
-                     username:(NSString*)username
-                     password:(NSString*)password {
-  solaracore::ResolvePasswordPrompt(_contents, action, username, password);
-}
-
 - (NSDictionary<NSString*, id>*)autofillPrompt {
   return solaracore::AutofillPrompt(_contents);
 }
@@ -3197,6 +3187,48 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
 }
 
 @end
+
+NSDictionary<NSString*, id>* ac_password_offer_v1(SolaraCoreTab* tab) {
+  return solaracore::LivePasswordOffer(tab.contents);
+}
+
+NSString* ac_password_claim_v1(SolaraCoreTab* source,
+                               SolaraCoreTab* route,
+                               NSString* receipt,
+                               NSString* action,
+                               NSString** outcome) {
+  std::string result = "rejected";
+  std::string claim;
+  if (source.contents && receipt.length && action.length) {
+    claim = solaracore::ClaimPasswordOperation(
+        source.contents, route.contents, base::SysNSStringToUTF8(receipt),
+        base::SysNSStringToUTF8(action), &result);
+  }
+  if (outcome) {
+    *outcome = base::SysUTF8ToNSString(result);
+  }
+  return claim.empty() ? nil : base::SysUTF8ToNSString(claim);
+}
+
+NSString* ac_password_apply_v1(NSString* claim,
+                               NSString* username,
+                               NSString* password) {
+  if (!claim.length) {
+    return @"rejected";
+  }
+  return base::SysUTF8ToNSString(solaracore::ApplyPasswordOperation(
+      base::SysNSStringToUTF8(claim), username, password));
+}
+
+void ac_credentials_revoke_v1(SolaraCoreTab* tab) {
+  if (tab.contents) {
+    solaracore::RevokePasswordOperations(tab.contents);
+  }
+}
+
+void ac_credentials_admission_v1(BOOL open) {
+  solaracore::SetCredentialAdmission(open);
+}
 
 void ac_desktop_capture_answer_v1(SolaraCoreTab* tab, NSString* receipt,
                                   NSString* source, BOOL shareAudio) {

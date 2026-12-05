@@ -45,8 +45,6 @@ NSUInteger PopupWindowCount();
 NSArray<NSDictionary *> *PopupOrigins();
 bool AskPermissionInPopupWindow(SolaraCoreTab *tab, NSDictionary *request);
 void DropPopupWindowPermission(NSString *requestId);
-void NotePasswordPromptSource(SolaraCoreWebView *view, SolaraCoreTab *_Nullable source);
-SolaraCoreTab *_Nullable PasswordPromptTab(SolaraCoreWebView *view, SolaraCoreTab *_Nullable own);
 
 }
 

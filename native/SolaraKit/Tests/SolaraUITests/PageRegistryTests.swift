@@ -537,7 +537,7 @@ private final class ControlledPageTimeouts {
       ("pageCookies", [.array([.string("https://example.test")])], .pageCookies(["https://example.test"])),
       ("openBlockedPopup", [.string("value"), .bool(true)], .openBlockedPopup("value", true)),
       ("clearSiteData", [], .clearSiteData),
-      ("resolvePasswordPrompt", [.string("value"), .null, .null], .resolvePasswordPrompt("value", nil, nil)),
+      ("answerPasswordOffer", [.string("value"), .string("value"), .string("value"), .null, .null], .answerPasswordOffer("value", "value", "value", nil, nil)),
       ("resolveAutofillPrompt", [.number(1), .string("value")], .resolveAutofillPrompt(1, "value")),
       ("executeExtensionAction", [.string("value")], .executeExtensionAction("value")),
       ("resolveDisplayMedia", [.string("value"), .null, .bool(true)], .resolveDisplayMedia("value", nil, true)),
@@ -607,10 +607,11 @@ private final class ControlledPageTimeouts {
 
   @Test func boxedNilArgumentsFromExpoAreNull() throws {
     let missing: String? = nil
-    let args: [Any] = ["save", "ada", missing as Any]
+    let args: [Any] = ["1.1", "1", "save", "ada", missing as Any]
     let values = try args.map { try PageValue(any: $0) }
-    #expect(values == [.string("save"), .string("ada"), .null])
-    #expect(try PageCommand.decode(method: "resolvePasswordPrompt", args: values) == .resolvePasswordPrompt("save", "ada", nil))
+    #expect(values == [.string("1.1"), .string("1"), .string("save"), .string("ada"), .null])
+    #expect(try PageCommand.decode(method: "answerPasswordOffer", args: values) == .answerPasswordOffer("1.1", "1", "save", "ada", nil))
+    #expect(throws: (any Error).self) { try PageCommand.decode(method: "resolvePasswordPrompt", args: [.string("save"), .null, .null]) }
     let nested: [String: Any] = ["source": Optional<Any>.none as Any, "inner": [Optional(Optional<Int>.none) as Any]]
     #expect(try PageValue(any: nested) == .object(["source": .null, "inner": .array([.null])]))
   }

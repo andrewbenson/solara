@@ -4,11 +4,49 @@ import Testing
 
 @Suite struct PanePromptSpecsTests {
   private func take(_ page: inout PanePromptPage, _ name: String, _ payload: [String: Any]) -> Bool { page.take(name, payload) }
-  private let save: [String: Any] = ["state": "save", "origin": "https://www.example.com", "username": "ada", "passwordLength": 20, "federation": "", "usernames": ["ada"]]
+  private let save: [String: Any] = ["state": "save", "origin": "https://www.example.com", "username": "ada", "passwordLength": 20, "federation": "",
+    "usernames": ["ada"], "receipt": "9.1", "presentation": "4"]
 
   @Test func savedPromptsAreNotShown() {
     #expect(PanePasswordPrompt(["state": "saved", "origin": "https://a.test"]) == nil)
     #expect(PanePasswordPrompt(save)?.update == false)
+  }
+
+  @Test func anOfferWithoutItsReceiptOrPresentationIsNotShown() {
+    var bare = save
+    bare["receipt"] = nil
+    #expect(PanePasswordPrompt(bare) == nil)
+    var unpresented = save
+    unpresented["presentation"] = ""
+    #expect(PanePasswordPrompt(unpresented) == nil)
+  }
+
+  @Test func eachPresentationIsItsOwnCard() {
+    var page = PanePromptPage()
+    #expect(take(&page, "onPasswordPrompt", save))
+    let first = page.password?.key
+    page.chosenUsername = "grace"
+    var again = save
+    again["presentation"] = "5"
+    #expect(take(&page, "onPasswordPrompt", again))
+    #expect(page.password?.key != first)
+    #expect(page.chosenUsername == "grace")
+    var replaced = save
+    replaced["receipt"] = "9.2"
+    replaced["presentation"] = "6"
+    #expect(take(&page, "onPasswordPrompt", replaced))
+    #expect(page.chosenUsername == nil)
+  }
+
+  @Test func aRetirementRemovesOnlyItsOwnOffer() {
+    var page = PanePromptPage()
+    var current = save
+    current["receipt"] = "9.2"
+    _ = take(&page, "onPasswordPrompt", current)
+    #expect(!take(&page, "onPasswordPrompt", ["state": "retired", "receipt": "9.1"]))
+    #expect(page.password?.receipt == "9.2")
+    #expect(take(&page, "onPasswordPrompt", ["state": "retired", "receipt": "9.2"]))
+    #expect(page.password == nil)
   }
 
   @Test func aNewPageDropsThePrompt() {

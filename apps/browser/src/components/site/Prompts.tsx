@@ -14,25 +14,32 @@ const hostOf = (origin: string) => {
 };
 
 export function showPasswordPrompt(tabId: string, prompt: ChromePasswordPrompt) {
-  patchPage(tabId, { passwordPrompt: prompt.state === "saved" ? null : prompt });
+  if (prompt.state === "retired") {
+    if (prompt.receipt && pageOf(tabId).passwordPrompt?.receipt === prompt.receipt) patchPage(tabId, { passwordPrompt: null });
+    return;
+  }
+  const offered = (prompt.state === "save" || prompt.state === "update") && !!prompt.receipt && !!prompt.presentation;
+  patchPage(tabId, { passwordPrompt: offered ? prompt : null });
 }
 
 export function PasswordPrompt({ tabId, right, top }: { tabId: string; right: number; top: number }) {
   const prompt = usePage(tabId, (p) => p.passwordPrompt);
   const [chosen, setChosen] = useState<string | null>(null);
-  const guard = usePromptInputGuard(prompt ? `${prompt.origin}|${prompt.username}|${prompt.state}` : null);
+  const guard = usePromptInputGuard(prompt ? `${prompt.receipt}|${prompt.presentation}` : null);
   if (!prompt) return null;
   const site = hostOf(prompt.origin);
   const update = prompt.state === "update";
   const username = chosen ?? prompt.username;
   const answer = guard((action: PasswordPromptAnswer) => {
-    void webviews.get(tabId)?.resolvePasswordPrompt(action, action === "save" || action === "update" ? { username } : undefined);
+    const { receipt, presentation } = prompt;
+    if (!receipt || !presentation) return;
+    void webviews.get(tabId)?.answerPasswordOffer({ receipt, presentation }, action, action === "save" || action === "update" ? { username } : undefined).catch(() => undefined);
     setChosen(null);
-    patchPage(tabId, { passwordPrompt: null });
+    if (pageOf(tabId).passwordPrompt?.receipt === receipt) patchPage(tabId, { passwordPrompt: null });
   });
   const choices = update && prompt.usernames.length > 1 ? prompt.usernames : [];
   return (
-    <PromptPopover key={`${prompt.origin}|${prompt.username}|${prompt.state}`} width={update ? 310 : 350} top={top} right={right} modal={false}>
+    <PromptPopover key={`${prompt.receipt}|${prompt.presentation}`} width={update ? 310 : 350} top={top} right={right} modal={false}>
       <NativePromptBody
         spec={{
           icons: ["key.fill"],

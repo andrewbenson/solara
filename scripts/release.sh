@@ -289,7 +289,7 @@ elif [ -n "$framework_engine" ]; then
   [ "$framework_engine" = "$(git -C "$root" rev-parse HEAD:engine)" ] \
     || die "SOLARACORE_FRAMEWORK_ENGINE is $framework_engine but HEAD's engine tree is $(git -C "$root" rev-parse HEAD:engine): that framework wasn't built from this commit's engine"
 fi
-if [ "$phase" = all ] && [ "$engine_from_out" = 1 ]; then
+if { [ "$phase" = all ] || [ "$phase" = build ]; } && [ "$engine_from_out" = 1 ]; then
   "$root/scripts/lib/engine-fresh.sh" "$framework_src" "$chromium_src" || exit 1
 fi
 

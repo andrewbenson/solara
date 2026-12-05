@@ -141,8 +141,14 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 - (void)openBlockedPopup:(NSString *)popupId always:(BOOL)always NS_SWIFT_NAME(openBlockedPopup(_:always:));
 - (void)clearSiteData:(void (^)(NSDictionary<NSString *, id> *result))completion NS_SWIFT_NAME(clearSiteData(_:));
 
-- (void)resolvePasswordPrompt:(NSString *)action username:(nullable NSString *)username password:(nullable NSString *)password
-    NS_SWIFT_NAME(resolvePasswordPrompt(_:username:password:));
+- (NSString *)answerPasswordOffer:(NSString *)receipt
+                      presentation:(NSString *)presentation
+                            action:(NSString *)action
+                          username:(nullable NSString *)username
+                          password:(nullable NSString *)password
+    NS_SWIFT_NAME(answerPasswordOffer(_:presentation:action:username:password:));
++ (void)retireCredentialOffersForTab:(nullable NSString *)transferKey;
++ (void)reofferCredentialsForTab:(NSString *)transferKey;
 - (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString *)action NS_SWIFT_NAME(resolveAutofillPrompt(_:action:));
 - (nullable NSString *)executeExtensionAction:(NSString *)extensionId NS_SWIFT_NAME(executeExtensionAction(_:));
 

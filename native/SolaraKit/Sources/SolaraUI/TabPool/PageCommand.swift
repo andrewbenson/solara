@@ -124,7 +124,7 @@ public enum PageCommand: Equatable, Sendable {
   case pageCookies([String])
   case openBlockedPopup(String, Bool)
   case clearSiteData
-  case resolvePasswordPrompt(String, String?, String?)
+  case answerPasswordOffer(String, String, String, String?, String?)
   case resolveAutofillPrompt(Int, String)
   case executeExtensionAction(String)
   case resolveDisplayMedia(String, String?, Bool)
@@ -169,7 +169,7 @@ public enum PageCommand: Equatable, Sendable {
     case .pageCookies: "pageCookies"
     case .openBlockedPopup: "openBlockedPopup"
     case .clearSiteData: "clearSiteData"
-    case .resolvePasswordPrompt: "resolvePasswordPrompt"
+    case .answerPasswordOffer: "answerPasswordOffer"
     case .resolveAutofillPrompt: "resolveAutofillPrompt"
     case .executeExtensionAction: "executeExtensionAction"
     case .resolveDisplayMedia: "resolveDisplayMedia"
@@ -201,7 +201,8 @@ public enum PageCommand: Equatable, Sendable {
     case .requestPictureInPicture(let time, let control), .takeControlPress(let time, let control): [.number(time), .number(Double(control))]
     case .pageCookies(let urls): [.array(urls.map(PageValue.string))]
     case .openBlockedPopup(let id, let always): [.string(id), .bool(always)]
-    case .resolvePasswordPrompt(let action, let username, let password): [.string(action), username.map(PageValue.string) ?? .null, password.map(PageValue.string) ?? .null]
+    case .answerPasswordOffer(let receipt, let presentation, let action, let username, let password):
+      [.string(receipt), .string(presentation), .string(action), username.map(PageValue.string) ?? .null, password.map(PageValue.string) ?? .null]
     case .resolveAutofillPrompt(let id, let action): [.number(Double(id)), .string(action)]
     case .resolveDisplayMedia(let request, let source, let audio): [.string(request), source.map(PageValue.string) ?? .null, .bool(audio)]
     case .finishPageIssue(let guardValue): [PageValue(json: guardValue.json)]
@@ -247,7 +248,7 @@ public enum PageCommand: Equatable, Sendable {
     case .pageCookies: .array
     case .openBlockedPopup: .none
     case .clearSiteData: .object
-    case .resolvePasswordPrompt: .none
+    case .answerPasswordOffer: .string
     case .resolveAutofillPrompt: .none
     case .executeExtensionAction: .optionalString
     case .resolveDisplayMedia: .none
@@ -270,7 +271,7 @@ public enum PageCommand: Equatable, Sendable {
     case .loadUrl, .goBack, .goForward, .goToOffset, .reload, .forceReload, .stopLoading, .focus, .setMuted, .zoomStep,
       .find, .stopFinding, .print, .runPageCommand, .showDevTools, .executeJavaScript, .mediaCommand,
       .requestPictureInPicture, .takeControlPress, .exitPictureInPicture, .openBlockedPopup, .clearSiteData,
-      .resolvePasswordPrompt, .resolveAutofillPrompt, .resolveDisplayMedia, .resolveUnresponsive,
+      .answerPasswordOffer, .resolveAutofillPrompt, .resolveDisplayMedia, .resolveUnresponsive,
       .discard, .setFrozen, .sleepIfEligible, .nativeTag, .finishPageIssue: false
     }
   }
@@ -278,7 +279,7 @@ public enum PageCommand: Equatable, Sendable {
   public func supports(engine: PageEngine) -> Bool {
     guard engine == .webKit else { return true }
     return switch self {
-    case .showDevTools, .pageCookies, .openBlockedPopup, .resolvePasswordPrompt, .resolveAutofillPrompt,
+    case .showDevTools, .pageCookies, .openBlockedPopup, .answerPasswordOffer, .resolveAutofillPrompt,
       .executeExtensionAction, .resolveDisplayMedia, .mediaCaptureSourceId,
       .resolveUnresponsive, .discard, .setFrozen, .downloadImage: false
     default: true
@@ -375,9 +376,9 @@ public enum PageCommand: Equatable, Sendable {
     case "clearSiteData":
       try a.limit(0)
       return .clearSiteData
-    case "resolvePasswordPrompt":
-      try a.limit(3)
-      return .resolvePasswordPrompt(try a.string(0), try a.optionalString(1), try a.optionalString(2))
+    case "answerPasswordOffer":
+      try a.limit(5)
+      return .answerPasswordOffer(try a.string(0), try a.string(1), try a.string(2), try a.optionalString(3), try a.optionalString(4))
     case "resolveAutofillPrompt":
       try a.limit(2)
       return .resolveAutofillPrompt(try a.int(0), try a.string(1))

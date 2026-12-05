@@ -18,6 +18,16 @@ SOLARACORE_EXPORT void ac_desktop_capture_answer_v1(
     BOOL shareAudio);
 SOLARACORE_EXPORT NSDictionary<NSString*, id>* _Nullable
 ac_desktop_capture_state_v1(SolaraCoreTab* _Nullable tab);
+SOLARACORE_EXPORT NSDictionary<NSString*, id>* _Nullable ac_password_offer_v1(
+    SolaraCoreTab* tab);
+SOLARACORE_EXPORT NSString* _Nullable ac_password_claim_v1(
+    SolaraCoreTab* source, SolaraCoreTab* _Nullable route, NSString* receipt,
+    NSString* action, NSString* _Nullable* _Nullable outcome);
+SOLARACORE_EXPORT NSString* ac_password_apply_v1(NSString* claim,
+                                                 NSString* _Nullable username,
+                                                 NSString* _Nullable password);
+SOLARACORE_EXPORT void ac_credentials_revoke_v1(SolaraCoreTab* tab);
+SOLARACORE_EXPORT void ac_credentials_admission_v1(BOOL open);
 
 #ifdef __cplusplus
 }
@@ -267,7 +277,7 @@ SOLARACORE_EXPORT
 - (void)tab:(SolaraCoreTab*)tab externalAppRequest:(NSDictionary<NSString*, id>*)request;
 - (void)tab:(SolaraCoreTab*)tab requestsActivation:(NSString*)reason;
 - (void)tab:(SolaraCoreTab*)tab didChangePictureInPicture:(NSDictionary<NSString*, id>*)state;
-- (void)tab:(SolaraCoreTab*)tab didShowAutofillSuggestions:(NSArray<NSDictionary<NSString*, NSString*>*>*)items;
+- (void)tab:(SolaraCoreTab*)tab didShowAutofillSuggestionCount:(NSUInteger)count;
 - (void)tab:(SolaraCoreTab*)tab didBlockRequests:(int)count lastURL:(NSString*)url;
 - (NSArray<NSDictionary<NSString*, NSString*>*>*)tab:(SolaraCoreTab*)tab
                          contextMenuItemsForSelection:(NSString*)text;
@@ -321,10 +331,6 @@ SOLARACORE_EXPORT
 - (void)devToolsLayoutForSize:(NSSize)size
                      devTools:(NSRect*)devToolsFrame
                          page:(NSRect*)pageFrame;
-@property(readonly, nullable) NSDictionary<NSString*, id>* passwordPrompt;
-- (void)resolvePasswordPrompt:(NSString*)action
-                     username:(nullable NSString*)username
-                     password:(nullable NSString*)password;
 @property(readonly, nullable) NSDictionary<NSString*, id>* autofillPrompt;
 - (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString*)action;
 

@@ -1,5 +1,10 @@
 _SolaraCoreMain
 _ac_desktop_capture_answer_v1
 _ac_desktop_capture_state_v1
+_ac_password_offer_v1
+_ac_password_claim_v1
+_ac_password_apply_v1
+_ac_credentials_revoke_v1
+_ac_credentials_admission_v1
 _OBJC_CLASS_$_SolaraCore*
 _OBJC_METACLASS_$_SolaraCore*

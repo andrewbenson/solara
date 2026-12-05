@@ -128,9 +128,6 @@ public extension PageRequest where Output == Void {
   static func mediaCommand(_ action: String, seconds: Double = 0) -> Self { .void(.mediaCommand(action, seconds)) }
   static var exitPictureInPicture: Self { .void(.exitPictureInPicture) }
   static func openBlockedPopup(_ id: String, always: Bool = false) -> Self { .void(.openBlockedPopup(id, always)) }
-  static func resolvePasswordPrompt(_ action: String, username: String? = nil, password: String? = nil) -> Self {
-    .void(.resolvePasswordPrompt(action, username, password))
-  }
   static func resolveAutofillPrompt(_ id: Int, action: String) -> Self { .void(.resolveAutofillPrompt(id, action)) }
   static func resolveDisplayMedia(_ id: String, sourceID: String?, audio: Bool = false) -> Self { .void(.resolveDisplayMedia(id, sourceID, audio)) }
   static func resolveUnresponsive(_ terminate: Bool) -> Self { .void(.resolveUnresponsive(terminate)) }
@@ -231,4 +228,13 @@ public extension PageRequest where Output == PageDiscardOutcome {
 
 public extension PageRequest where Output == [String]? {
   static var reasonsNotToSleep: Self { Self(command: .reasonsNotToSleep) { value in value == .null ? nil : try pageDecoded(value) } }
+}
+
+public extension PageRequest where Output == String {
+  static func answerPasswordOffer(_ receipt: String, presentation: String, action: String, username: String? = nil, password: String? = nil) -> Self {
+    Self(command: .answerPasswordOffer(receipt, presentation, action, username, password)) { value in
+      guard case .string(let outcome) = value else { throw PageRegistryError.invalidValue }
+      return outcome
+    }
+  }
 }

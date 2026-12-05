@@ -81,6 +81,7 @@ public class CefModule: Module {
     }.runOnQueue(.main)
     AsyncFunction("chromeWindows") { SolaraCoreHost.chromeWindows }.runOnQueue(.main)
     #if DEBUG
+    AsyncFunction("devCredentialRevokeBeforeApply") { (on: Bool) in SolaraCoreCredentialGate.setDevRevokeBeforeApply(on) }.runOnQueue(.main)
     AsyncFunction("devResolveExternalApp") { (id: String, open: Bool, remember: Bool) in
       SolaraCoreHost.resolveExternalApp(id, open: open, remember: remember)
     }.runOnQueue(.main)
@@ -384,7 +385,7 @@ public class CefModule: Module {
       AsyncFunction("pageCookies") { (view: CefWebView, urls: [String], promise: Promise) in view.call("pageCookies", [urls], promise) }.runOnQueue(.main)
       AsyncFunction("openBlockedPopup") { (view: CefWebView, id: String, always: Bool?, promise: Promise) in view.call("openBlockedPopup", [id, always ?? false], promise) }.runOnQueue(.main)
       AsyncFunction("clearSiteData") { (view: CefWebView, promise: Promise) in view.call("clearSiteData", [], promise) }.runOnQueue(.main)
-      AsyncFunction("resolvePasswordPrompt") { (view: CefWebView, action: String, username: String?, password: String?, promise: Promise) in view.call("resolvePasswordPrompt", [action, username as Any? ?? NSNull(), password as Any? ?? NSNull()], promise) }.runOnQueue(.main)
+      AsyncFunction("answerPasswordOffer") { (view: CefWebView, receipt: String, presentation: String, action: String, username: String?, password: String?, promise: Promise) in view.call("answerPasswordOffer", [receipt, presentation, action, username as Any? ?? NSNull(), password as Any? ?? NSNull()], promise) }.runOnQueue(.main)
       AsyncFunction("resolveAutofillPrompt") { (view: CefWebView, promptId: Int, action: String, promise: Promise) in view.call("resolveAutofillPrompt", [promptId, action], promise) }.runOnQueue(.main)
       AsyncFunction("executeExtensionAction") { (view: CefWebView, extensionId: String, promise: Promise) in view.call("executeExtensionAction", [extensionId], promise) }.runOnQueue(.main)
       AsyncFunction("resolveDisplayMedia") { (view: CefWebView, id: String, sourceId: String?, audio: Bool, promise: Promise) in view.call("resolveDisplayMedia", [id, sourceId as Any? ?? NSNull(), audio], promise) }.runOnQueue(.main)

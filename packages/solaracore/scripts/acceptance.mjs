@@ -361,7 +361,7 @@ const server = createServer((req, res) => {
   if (url.pathname === "/adfirst") {
     return res.end(adFirstPage(url));
   }
-  if (url.pathname === "/login") return res.end(page("Login", `<form action="/b" method="get"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
+  if (url.pathname === "/login") return res.end(page("Login", `<form action="/b" method="${url.searchParams.has("get") ? "get" : "post"}"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
   if (url.pathname === "/text") return res.end(page("Text", `<p id="t" style="font: 20px sans-serif; margin: 40px">Hello selection world, select me please</p>`));
   if (url.pathname === "/drag")
     return res.end(page("Drag", `<div id="card" draggable="true" style="position: absolute; left: 40px; top: 40px; width: 180px; height: 60px; background: #ccd">card</div>
@@ -713,7 +713,7 @@ async function launch(logName = "app.out.log", env = {}, args = [], opts = {}) {
     data, log: join(scratch, logName), args, ready: false,
     env: {
       SOLARA_TEST_REAUTH: "granted", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_ALLOW_AUDIO: "1",
-      ...Object.fromEntries(["SOLARA_ALLOW_OCCLUSION", "SOLARA_TRACE_VISIBILITY", "SOLARA_TRACE_PIP", "SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_TAB_SLEEP", "SOLARA_TAB_POOL"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+      ...Object.fromEntries(["SOLARA_ALLOW_OCCLUSION", "SOLARA_TRACE_VISIBILITY", "SOLARA_TRACE_PIP", "SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_TAB_SLEEP", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_TAB_POOL"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
       SOLARA_TRAFFIC_LIGHTS_LOG: lightsLog,
       ...(castSafe ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: `solara-cast-${randomUUID()}`, SOLARA_LAUNCH_SWITCHES_OPTION: "1" } : {}),
       ...(selected.has("bookmarks-distribution-default") ? { SOLARA_RELEASE_LAUNCH: "1", SOLARA_NATIVE_BOOKMARKS: null } : {}),
@@ -951,6 +951,21 @@ const eventsOf = async (tabId) => {
   const browser = await browserOf(tabId);
   return browser ? evalApp(`return globalThis.expo.modules.SolaraCEF.devEvents(${jsLiteral(browser)})`) : [];
 };
+class CredentialFixtureFailure extends Error {}
+const credentialWait = (phase, test, timeout) => until(phase, test, timeout).catch((error) => {
+  if (error instanceof CredentialFixtureFailure) throw error;
+  throw new CredentialFixtureFailure(`credential fixture failed at ${phase}`);
+});
+const assertNoCredentialMarkers = (records, markers) => {
+  const serialized = JSON.stringify(records);
+  if (markers.some((marker) => serialized.includes(marker)))
+    throw new CredentialFixtureFailure("credential diagnostics include a fixture marker");
+};
+const assertCredentialLogs = (markers) => {
+  const files = ["dev-console.log", "js-errors.1.log"].map((file) => join(data, file));
+  const logs = [instance.output(), instance.jsErrors(), ...files.filter(existsSync).map((file) => readFileSync(file, "utf8"))];
+  assertNoCredentialMarkers(logs, markers);
+};
 const state = () =>
   evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(mainWindow)}] ?? Object.values(s.windows).filter((w) => !w.incognito && w.kind !== "small").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
     return { windowId: w?.id, profileId: w?.profileId, tabs: (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, favicon: s.tabs[id]?.favicon?.slice(0, 40), adoptId: s.tabs[id]?.adoptId, profileId: s.tabs[id]?.profileId, loading: s.live[id]?.isLoading, back: s.live[id]?.canGoBack, fwd: s.live[id]?.canGoForward })), active: w ? w.activeTabIds[w.profileId] : null, windows: Object.keys(s.windows).length, profiles: s.profileOrder };`);
@@ -1065,14 +1080,24 @@ async function check(name, fn) {
   if (recovered.has(name)) return;
   currentCheck = name;
   if (process.env.SOLARA_TRACE_VISIBILITY) log(`  [check ${stamp()}] ${name}`);
-  let failure = null;
+  const credentialFixture = ["password-prompt", "autofill-save-prompts", "autofill-suggestions", "passwords", "passwords-more"].includes(name);
   const started = Date.now();
   await report.check(name, async () => {
-    const evidence = await fn();
+    let evidence;
+    try {
+      evidence = await fn();
+    } catch (error) {
+      if (!credentialFixture || error instanceof CredentialFixtureFailure) throw error;
+      throw new CredentialFixtureFailure("credential fixture failed");
+    }
     results.push({ name, ok: true, evidence, ms: Date.now() - started });
     return evidence;
   }, {
     async onFail(e) {
+      if (credentialFixture) {
+        results.push({ name, ok: false, error: e.message, ms: Date.now() - started });
+        return;
+      }
       let snapshot = null;
       try {
         snapshot = await state();
@@ -2343,13 +2368,36 @@ try {
   });
 
   await check("password-prompt", async () => {
+    const username = "solara-canary-login-user";
+    const password = "solara-canary-login-pass";
+    const updatePassword = "solara-canary-update-pass";
+    const editedPassword = "solara-canary-edited-pass";
+    const markers = [username, password, updatePassword, editedPassword];
+    const phaseAfter = (phase, after) => credentialWait(`the password ${phase} diagnostic`, async () => {
+      const records = await eventsOf(first.id);
+      assertNoCredentialMarkers(records, markers);
+      const entry = records.findLast((event) => event.name === "passwordPrompt" && event.t > after && event.payload.state === phase);
+      if (!entry) return null;
+      if (Object.keys(entry.payload).length !== 1) throw new Error("password diagnostics exposed offer fields");
+      return entry.t;
+    }, 10000);
+    const currentOffer = (phase) => credentialWait(`the ${phase} offer's receipt`, () => evalApp(`const p = ac.pageState.getState().pages[${jsLiteral(first.id)}]?.passwordPrompt;
+      return p?.state === ${jsLiteral(phase)} && p.receipt && p.presentation ? { receipt: p.receipt, presentation: p.presentation } : null`), 10000);
+    const answerCurrent = async (phase, action, edits) => {
+      const offer = await currentOffer(phase);
+      const outcome = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerPasswordOffer(${JSON.stringify(offer)}, ${jsLiteral(action)}${edits ? `, ${JSON.stringify(edits)}` : ""})`);
+      if (outcome !== "applied") throw new CredentialFixtureFailure(`the ${phase} answer was ${typeof outcome === "string" && outcome.length < 12 ? outcome : "not applied"}`);
+      const again = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerPasswordOffer(${JSON.stringify(offer)}, ${jsLiteral(action)})`);
+      if (again === "applied") throw new CredentialFixtureFailure(`the ${phase} receipt answered twice`);
+    };
     await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true`);
-    await until("the login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Login" && !t.loading));
+    await credentialWait("the login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Login" && !t.loading));
     const typedIn = [];
     try {
       const t = await pageFor(first.id, `${base}/login`);
       typedIn.push(t);
-      for (const [field, text] of [["u", "nnformuser"], ["p", "form-s3cret"]]) {
+      const beforeSave = (await eventsOf(first.id)).at(-1)?.t ?? 0;
+      for (const [field, text] of [["u", username], ["p", password]]) {
         await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
         await cdp(t, "Input.insertText", { text });
       }
@@ -2358,22 +2406,18 @@ try {
       const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
       await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
-      const e = await until("onPasswordPrompt", async () => (await eventsOf(first.id)).findLast((x) => x.name === "passwordPrompt"), 10000);
-      const p = e.payload;
-      if (p.state !== "save") throw new Error("expected a save offer");
-      if (Object.keys(p).some((key) => key !== "state")) throw new Error("password diagnostics exposed offer data");
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolvePasswordPrompt("save")`);
-      const saved = await until("the saved login", async () => {
-        const list = await evalApp(`return globalThis.expo.modules.SolaraCEF.listPasswords("")`);
-        return list.passwords?.find((x) => x.username === "nnformuser") ?? null;
-      }, 10000);
-      const seen = (await eventsOf(first.id)).filter((x) => x.name === "passwordPrompt").length;
+      await phaseAfter("save", beforeSave);
+      await answerCurrent("save", "save");
+      const loginOrigin = `${base}/`;
+      const loginExists = (value) => evalApp(`return globalThis.expo.modules.SolaraCEF.getPassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(username)}).then((r) => r?.password === ${jsLiteral(value)})`);
+      await credentialWait("the saved login", () => loginExists(password), 10000);
       await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login?again`)}, { userInitiated: true }); return true`);
-      await until("the login page again", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?again") && !t.loading));
+      await credentialWait("the login page again", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?again") && !t.loading));
       const t2 = await pageFor(first.id, `${base}/login?again`);
       typedIn.push(t2);
       await cdp(t2, "Runtime.evaluate", { expression: "document.getElementById('u').value = ''; document.getElementById('p').value = ''" });
-      for (const [field, text] of [["u", "nnformuser"], ["p", "form-s3cret-2"]]) {
+      const beforeUpdate = (await eventsOf(first.id)).at(-1)?.t ?? 0;
+      for (const [field, text] of [["u", username], ["p", updatePassword]]) {
         await cdp(t2, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
         await cdp(t2, "Input.insertText", { text });
       }
@@ -2382,15 +2426,33 @@ try {
       const at2 = { x: box2.x + box2.width / 2, y: box2.y + box2.height / 2, button: "left", clickCount: 1 };
       await cdp(t2, "Input.dispatchMouseEvent", { type: "mousePressed", ...at2, buttons: 1 });
       await cdp(t2, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at2, buttons: 0 });
-      const u = await until("the update prompt", async () => (await eventsOf(first.id)).filter((x) => x.name === "passwordPrompt")[seen], 10000);
-      if (u.payload.state !== "update") throw new Error("expected an update offer");
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolvePasswordPrompt("update", { password: "edited-s3cret" })`);
-      const edited = await until("the edited password", async () => {
-        const r = await cef(`getPassword("", ${jsLiteral(saved.origin)}, "nnformuser")`);
-        return r?.password === "edited-s3cret" ? r : null;
-      }, 10000);
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.deletePassword("", ${jsLiteral(saved.origin)}, "nnformuser")`);
-      return { prompt: p.state, update: u.payload.state, edited: !!edited };
+      await phaseAfter("update", beforeUpdate);
+      await answerCurrent("update", "update", { password: editedPassword });
+      await credentialWait("the edited password", () => loginExists(editedPassword), 10000);
+      assertNoCredentialMarkers(await eventsOf(first.id), markers);
+      assertCredentialLogs(markers);
+      await cef(`deletePassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(username)})`);
+      const getUser = "get-form-user";
+      const getPassword = "get-form-value";
+      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login?get`)}, { userInitiated: true }); return true`);
+      await credentialWait("the GET login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?get") && !t.loading));
+      const t3 = await pageFor(first.id, `${base}/login?get`);
+      typedIn.push(t3);
+      const beforeGet = (await eventsOf(first.id)).at(-1)?.t ?? 0;
+      for (const [field, text] of [["u", getUser], ["p", getPassword]]) {
+        await cdp(t3, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(field)}).focus()` });
+        await cdp(t3, "Input.insertText", { text });
+      }
+      const r3 = await cdp(t3, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('go').getBoundingClientRect())", returnByValue: true });
+      const box3 = JSON.parse(r3.result.value);
+      const at3 = { x: box3.x + box3.width / 2, y: box3.y + box3.height / 2, button: "left", clickCount: 1 };
+      await cdp(t3, "Input.dispatchMouseEvent", { type: "mousePressed", ...at3, buttons: 1 });
+      await cdp(t3, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at3, buttons: 0 });
+      await phaseAfter("save", beforeGet);
+      await answerCurrent("save", "save");
+      await credentialWait("the GET form's saved login", () => evalApp(`return globalThis.expo.modules.SolaraCEF.getPassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(getUser)}).then((r) => r?.password === ${jsLiteral(getPassword)})`), 10000);
+      await cef(`deletePassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(getUser)})`);
+      return { prompt: "save", update: "update", edited: true, get: true, singleUse: true, diagnosticMarkersAbsent: true };
     } finally {
       for (const target of typedIn) await cdp(target, "Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
       await backToA();
@@ -5833,27 +5895,40 @@ try {
 
   await check("autofill-save-prompts", async () => {
     const prompts = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillPrompt");
-    const appPrompt = () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(first.id)}]?.autofillPrompt ?? null`);
+    const email = "solara-canary-autofill@example.com";
+    const markers = [email, "1 Meadow Lane", "Springfield", "The mascot", "4111111111111111", "5555555555554444"];
+    const appPrompt = () => evalApp(`const p = ac.pageState.getState().pages[${jsLiteral(first.id)}]?.autofillPrompt;
+      return p ? { id: p.id, kind: p.kind, controlsPresent: !!(p.title && p.accept && p.decline),
+        addressMatches: JSON.stringify(p.lines ?? []).includes("Springfield"),
+        updateMatches: JSON.stringify(p.changes ?? []).includes(${jsLiteral(email)}),
+        cardMatches: JSON.stringify(p.lines ?? []).includes("1111") } : null`);
     const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
     let lastOffer = 0;
     let after = 0;
-    const offerAfter = (kind, what) => until(what, async () => {
+    const offerAfter = (kind, what) => credentialWait(what, async () => {
       const prompt = await appPrompt();
       if (prompt?.kind !== kind || prompt.id <= lastOffer) return null;
-      const events = await prompts();
+      const records = await eventsOf(first.id);
+      assertNoCredentialMarkers(records, markers);
+      const events = records.filter((x) => x.name === "autofillPrompt");
       const fresh = events.filter(({ t }) => t > after);
       if (fresh.some((event) => Object.keys(event.payload).some((key) => key !== "closed" && key !== "kind")))
-        throw new Error("autofill diagnostics exposed offer data");
+        throw new CredentialFixtureFailure("autofill diagnostics exposed offer fields");
       if (!fresh.some(({ payload }) => payload.kind === kind && payload.closed !== true)) return null;
       lastOffer = prompt.id;
       return prompt;
     }, 10000);
     const answer = (id, action) => evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolveAutofillPrompt(${jsLiteral(id)}, ${jsLiteral(action)})`);
-    const addresses = async (profile = "") => (await cef(`listAddresses(${jsLiteral(profile)})`))?.addresses ?? [];
-    const cards = async (profile = "") => (await cef(`listCards(${jsLiteral(profile)})`))?.cards ?? [];
+    const fixtureAddresses = (profile = "") => evalApp(`return globalThis.expo.modules.SolaraCEF.listAddresses(${jsLiteral(profile)}).then((result) => {
+      const addresses = result?.addresses ?? [];
+      return { saved: addresses.some((x) => x.city === "Springfield"),
+        updated: addresses.some((x) => x.email === ${jsLiteral(email)}), count: Math.min(2, addresses.length) };
+    });`);
+    const hasCard = (last4) => evalApp(`return globalThis.expo.modules.SolaraCEF.listCards("")
+      .then((result) => (result?.cards ?? []).some((card) => card.last4 === ${jsLiteral(last4)}));`);
     const sendForm = async (path, title, values) => {
       await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(secureBase + path)}, { userInitiated: true }); return true`);
-      await until(title, async () => (await state()).tabs.find((x) => x.id === first.id && x.title === title && x.url?.endsWith(path) && !x.loading), 15000);
+      await credentialWait(title, async () => (await state()).tabs.find((x) => x.id === first.id && x.title === title && x.url?.endsWith(path) && !x.loading), 15000);
       const t = await pageFor(first.id, path);
       for (const [id, text] of values) {
         await cdp(t, "Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(id)}).focus()` });
@@ -5864,7 +5939,7 @@ try {
       const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
       await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
-      await until("the form sent", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Saved" && !x.loading), 15000);
+      await credentialWait("the form sent", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Saved" && !x.loading), 15000);
     };
     const address = [["name", "Jane Doe"], ["street", "1 Meadow Lane"], ["city", "Springfield"], ["state", "IL"], ["zip", "62701"], ["country", "United States"]];
     const card = (number, name) => [["ccname", name], ["ccnumber", number], ["ccmonth", "12"], ["ccyear", "2031"]];
@@ -5872,29 +5947,26 @@ try {
     let other = null;
     try {
       await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-      await until("A shown", async () => (await state()).active === first.id);
+      await credentialWait("A shown", async () => (await state()).active === first.id);
 
       await sendForm("/address", "Address", address);
       const save = await offerAfter("saveAddress", "the save-address offer");
-      if (save.kind !== "saveAddress" || !save.title || !save.accept || !save.decline || !JSON.stringify(save.lines).includes("Springfield"))
-        throw new Error("unexpected save offer");
+      if (!save.controlsPresent || !save.addressMatches) throw new CredentialFixtureFailure("unexpected save address offer");
       await answer(save.id, "accept");
-      const saved = await until("the address saved", async () => (await addresses()).find((a) => a.city === "Springfield") ?? null);
-      await until("the offer gone from the page", async () => ((await appPrompt()) === null ? true : null), 5000);
+      const saved = await credentialWait("the address saved", async () => (await fixtureAddresses()).saved);
+      await credentialWait("the offer gone from the page", async () => ((await appPrompt()) === null ? true : null), 5000);
 
-      const email = "big.mascot@example.com";
       await sendForm("/address?email", "Address", [...address.slice(0, 1), ["email", email], ...address.slice(1)]);
       const update = await offerAfter("updateAddress", "the update-address offer");
-      if (update.kind !== "updateAddress" || !JSON.stringify(update.changes ?? []).includes(email))
-        throw new Error("unexpected update offer");
+      if (!update.updateMatches) throw new CredentialFixtureFailure("unexpected update address offer");
       const beforeSwitch = await closeCount();
       other = await openTab(`${base}/b`, "Page B");
-      await until("the offer closed by the tab switch", async () => (await closeCount()) > beforeSwitch, 8000);
+      await credentialWait("the offer closed by the tab switch", async () => (await closeCount()) > beforeSwitch, 8000);
       await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-      await until("A shown again", async () => (await state()).active === first.id);
+      await credentialWait("A shown again", async () => (await state()).active === first.id);
       await sleep(1500);
       if (await appPrompt()) throw new Error("the offer came back after the tab switch");
-      if ((await addresses()).some((a) => a.email === email)) throw new Error("the ignored update was saved");
+      if ((await fixtureAddresses()).updated) throw new CredentialFixtureFailure("the ignored address update was saved");
 
       await sendForm("/address?email", "Address", [...address.slice(0, 1), ["email", email], ...address.slice(1)]);
       const update2 = await offerAfter("updateAddress", "the update offer again");
@@ -5903,24 +5975,24 @@ try {
       const beforeProfile = await closeCount();
       profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Prompts" })`);
       await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(profileB)}); return true`);
-      await until("profile B shown", async () => (await state()).profileId === profileB);
+      await credentialWait("profile B shown", async () => (await state()).profileId === profileB);
       await sleep(1000);
       await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
-      await until("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
+      await credentialWait("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
       if (kept?.id !== update2.id) throw new Error("the pending update changed during the profile switch");
       if ((await closeCount()) !== beforeProfile) throw new Error("the profile switch closed the offer");
       await answer(update2.id, "accept");
-      const updated = await until("the address updated", async () => (await addresses()).find((a) => a.email === email) ?? null);
-      if ((await addresses()).length !== 1) throw new Error("unexpected addresses");
-      if ((await addresses(profileB)).length) throw new Error("profile B got the address");
+      const updated = await credentialWait("the address updated", async () => (await fixtureAddresses()).updated);
+      if ((await fixtureAddresses()).count !== 1) throw new CredentialFixtureFailure("unexpected address count");
+      if ((await fixtureAddresses(profileB)).count) throw new CredentialFixtureFailure("profile B got the address");
 
       await sendForm("/card", "Card", card("4111111111111111", "The mascot"));
       const cardOffer = await offerAfter("saveCard", "the save-card offer");
-      if (cardOffer.kind !== "saveCard" || !JSON.stringify(cardOffer.lines).includes("1111")) throw new Error("unexpected card offer");
+      if (!cardOffer.cardMatches) throw new CredentialFixtureFailure("unexpected save card offer");
       await answer(cardOffer.id, "accept");
-      const savedCard = await until("the card saved", async () => (await cards()).find((c) => c.last4 === "1111") ?? null);
+      const savedCard = await credentialWait("the card saved", () => hasCard("1111"));
       await sendForm("/card", "Card", card("5555555555554444", "The mascot"));
       const declined = await offerAfter("saveCard", "the second card's offer");
       const beforeDecline = await closeCount();
@@ -5928,11 +6000,13 @@ try {
       await sleep(500);
       if ((await appPrompt())?.id !== declined.id || (await closeCount()) !== beforeDecline)
         throw new Error("a stale card answer displaced the competing offer");
-      if ((await cards()).some((c) => c.last4 === "4444")) throw new Error("a stale card answer saved the competing offer");
+      if (await hasCard("4444")) throw new CredentialFixtureFailure("a stale card answer saved the competing offer");
       await answer(declined.id, "decline");
-      await until("the declined offer closed", async () => (await closeCount()) > beforeDecline && (await appPrompt()) === null, 5000);
+      await credentialWait("the declined offer closed", async () => (await closeCount()) > beforeDecline && (await appPrompt()) === null, 5000);
       await sleep(1000);
-      if ((await cards()).some((c) => c.last4 === "4444")) throw new Error("the declined card was saved");
+      if (await hasCard("4444")) throw new CredentialFixtureFailure("the declined card was saved");
+      assertNoCredentialMarkers(await eventsOf(first.id), markers);
+      assertCredentialLogs(markers);
       return {
         save: !!saved,
         freshRedactedOffers: true,
@@ -5944,8 +6018,10 @@ try {
         staleAnswerKeptCompetingCard: true,
       };
     } finally {
-      for (const a of await addresses().catch(() => [])) await cef(`deleteAutofillEntry("", ${jsLiteral(a.id)})`).catch(() => null);
-      for (const c of await cards().catch(() => [])) await cef(`deleteAutofillEntry("", ${jsLiteral(c.id)})`).catch(() => null);
+      await evalApp(`const C = globalThis.expo.modules.SolaraCEF;
+        return Promise.all([C.listAddresses(""), C.listCards("")]).then(([a, c]) =>
+          [...(a?.addresses ?? []), ...(c?.cards ?? [])].reduce((pending, item) =>
+            pending.then(() => C.deleteAutofillEntry("", item.id)), Promise.resolve())).then(() => true);`).catch(() => null);
       if (other) await closeTab(other.id).catch(() => null);
       if (profileB) await evalApp(`ac.store.getState().deleteProfile(${jsLiteral(profileB)}); return true`).catch(() => null);
       await backToA();
@@ -7538,21 +7614,30 @@ try {
   // MARK: Pages, profiles and windows
 
   await check("autofill-suggestions", async () => {
+    const city = "Springfield";
+    const login = "solara-canary-fill-user";
+    const password = "solara-canary-fill-pass";
     await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
     const go = async (path, title) => {
       await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}${path}`)}, { userInitiated: true }); return true`);
-      await until(title, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && t.url?.endsWith(path) && !t.loading), 10000);
+      await credentialWait(title, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && t.url?.endsWith(path) && !t.loading), 10000);
       await sleep(500);
-      return until(`${title} renderer`, () => pageFor(first.id, `${base}${path}`), 10000);
+      return credentialWait(`${title} renderer`, () => pageFor(first.id, `${base}${path}`), 10000);
     };
-    const suggestions = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillSuggestions");
+    const suggestions = async () => {
+      const events = await eventsOf(first.id);
+      const suggestions = events.filter((x) => x.name === "autofillSuggestions");
+      assertNoCredentialMarkers(events, [login, password]);
+      assertNoCredentialMarkers(suggestions, [city]);
+      return suggestions;
+    };
     const shownSince = async (count) => {
       const all = await suggestions();
       if (all.length <= count) return null;
       const { payload } = all.at(-1);
       if (Object.keys(payload).some((key) => key !== "count"))
-        throw new Error("autofill diagnostics exposed suggestion fields");
-      return Number.isSafeInteger(payload.count) && payload.count > 0 ? payload.count : null;
+        throw new CredentialFixtureFailure("autofill diagnostics exposed suggestion fields");
+      return Number.isSafeInteger(payload.count) && payload.count > 0 && payload.count <= 255 ? payload.count : null;
     };
     const shownCount = async () => (await suggestions()).length;
     const key = async (t, k) => {
@@ -7562,36 +7647,34 @@ try {
       if (k === "Enter") await cdp(t, "Input.dispatchKeyEvent", { type: "char", ...at, text: "\r" });
       await cdp(t, "Input.dispatchKeyEvent", { type: "keyUp", ...at });
     };
-    const value = async (t) => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('c').value", returnByValue: true })).result.value;
+    const pickedCity = async (t) => (await cdp(t, "Runtime.evaluate", { expression: `document.getElementById('c').value === ${jsLiteral(city)}`, returnByValue: true })).result.value;
     try {
       let t = await go("/form", "Form");
-      await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('c').value = 'Springfield'; document.getElementById('b').click(); 1" });
-      t = await until("the form submitted", async () => (await state()).tabs.find((x) => x.id === first.id && x.url?.includes("/form?city=") && !x.loading) && pageFor(first.id, "/form?city="), 10000);
+      await cdp(t, "Runtime.evaluate", { expression: `document.getElementById('c').value = ${jsLiteral(city)}; document.getElementById('b').click(); 1` });
+      t = await credentialWait("the form submitted", async () => (await state()).tabs.find((x) => x.id === first.id && x.url?.includes("/form?city=") && !x.loading) && pageFor(first.id, "/form?city="), 10000);
       await sleep(1500);
       await cdp(t, "Page.navigate", { url: `${base}/form` });
-      await until("the form again", async () => (await state()).tabs.find((x) => x.id === first.id && x.url === `${base}/form` && !x.loading), 10000);
+      await credentialWait("the form again", async () => (await state()).tabs.find((x) => x.id === first.id && x.url === `${base}/form` && !x.loading), 10000);
       await sleep(800);
-      t = await until("the form renderer", () => pageFor(first.id, `${base}/form`), 10000);
+      t = await credentialWait("the form renderer", () => pageFor(first.id, `${base}/form`), 10000);
       let count = await shownCount();
       const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('c').getBoundingClientRect())", returnByValue: true })).result.value);
       const at = { x: box.x + 20, y: box.y + box.height / 2, button: "left", clickCount: 1 };
       await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
       await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
-      const clicked = await until("the dropdown on a click", async () => shownSince(count), 6000);
+      const clicked = await credentialWait("the dropdown on a click", async () => shownSince(count), 6000);
       await sleep(300);
       await key(t, "ArrowDown");
       await sleep(300);
       await key(t, "Enter");
-      const picked = await until("the picked entry in the field", async () => ((await value(t)) === "Springfield" ? true : null), 4000)
-        .catch(async (e) => { throw new Error(`${e.message}; field "${await value(t)}"`); });
+      const picked = await credentialWait("the picked entry in the field", () => pickedCity(t), 4000);
       await cdp(t, "Runtime.evaluate", { expression: "const c = document.getElementById('c'); c.value = ''; c.blur(); c.focus(); 1", userGesture: true });
       await sleep(400);
       count = await shownCount();
       const browser = await browserOf(first.id);
       const shown = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${jsLiteral(browser)}, false)`);
-      const command = await until("the dropdown from showAutofillSuggestions", async () => shownSince(count), 6000)
-        .catch((e) => { throw new Error(`${e.message}; showAutofillSuggestions answered ${shown}`); });
-      await cef(`savePassword("", ${jsLiteral(base)}, "nnfill", "fill-s3cret")`);
+      const command = await credentialWait("the dropdown from showAutofillSuggestions", () => shownSince(count), 6000);
+      await cef(`savePassword("", ${jsLiteral(base)}, ${jsLiteral(login)}, ${jsLiteral(password)})`);
       t = await go("/login?fill", "Login");
       await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('u').focus(); 1", userGesture: true });
@@ -7600,14 +7683,11 @@ try {
       await sleep(400);
       count = await shownCount();
       await evalApp(`ac.runCommand({ command: "autofill", arg: "passwords", windowId: ${jsLiteral(mainWindow)} }); return true`);
-      const passwords = await until("the saved passwords", async () => shownSince(count), 6000)
-        .catch(async (e) => {
-          const direct = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${jsLiteral(browser)}, true)`);
-          throw new Error(`${e.message}; direct command answered ${direct}`);
-        });
+      const passwords = await credentialWait("the saved passwords", () => shownSince(count), 6000);
+      assertCredentialLogs([login, password]);
       return { click: clicked, picked, command, shown, passwords };
     } finally {
-      await cef(`deletePassword("", ${jsLiteral(base)}, "nnfill")`).catch(() => null);
+      await cef(`deletePassword("", ${jsLiteral(base)}, ${jsLiteral(login)})`).catch(() => null);
       await backToA();
     }
   });

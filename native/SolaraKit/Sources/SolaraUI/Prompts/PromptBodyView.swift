@@ -86,6 +86,9 @@ final class PromptPressable: HoverFillView {
   var fill: (Bool, Bool) -> CGColor? = { _, _ in nil }
   var onDoublePress: (() -> Void)?
   var acceptsFirstClick = false
+  #if DEBUG
+  var diagnosticAction: String?
+  #endif
   private var mouseDownEvent: NSEvent?
   override var acceptsFirstResponder: Bool { onPress != nil && !isHiddenOrHasHiddenAncestor }
   override var canBecomeKeyView: Bool { acceptsFirstResponder && super.canBecomeKeyView }
@@ -182,6 +185,17 @@ public final class PromptBodyView: NSView, PromptInputProtectionOwner {
   public var onHeight: (CGFloat) -> Void = { _ in }
   private var state: PromptState?
   private var reported: CGFloat = 0
+
+  #if DEBUG
+  public func diagnosticActionFrames(_ allowed: Set<String>) -> [String: CGRect] {
+    var frames: [String: CGRect] = [:]
+    for case let button as PromptPressable in subviews {
+      guard let action = button.diagnosticAction, allowed.contains(action) else { continue }
+      frames[action] = button.convert(button.bounds, to: self)
+    }
+    return frames
+  }
+  #endif
 
   public override var isFlipped: Bool { true }
 
@@ -296,6 +310,9 @@ public final class PromptBodyView: NSView, PromptInputProtectionOwner {
       close.toolTip = "Dismiss"
       close.setAccessibilityRole(.button)
       close.setAccessibilityLabel("Dismiss")
+      #if DEBUG
+      close.diagnosticAction = "close"
+      #endif
       let x = NSImageView(frame: CGRect(x: 4, y: 4, width: 14, height: 14))
       x.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
       x.imageScaling = .scaleNone
@@ -488,6 +505,9 @@ public final class PromptBodyView: NSView, PromptInputProtectionOwner {
       b.onPress = { [weak self] in self?.onEvent(.button(id)) }
       b.setAccessibilityRole(.button)
       b.setAccessibilityLabel(spec.title)
+      #if DEBUG
+      b.diagnosticAction = id
+      #endif
       made.append((b, bw))
       addSubview(b)
     }

@@ -988,6 +988,9 @@ bool WindowHost::OfferPasswordSave(content::WebContents* contents) {
     if (!prompt) {
       return false;
     }
+    if (![prompt[@"state"] isEqualToString:@"saved"] && !prompt[@"receipt"]) {
+      return true;
+    }
     PasswordPromptShown(contents);
     [delegate window:owner
         passwordPrompt:prompt

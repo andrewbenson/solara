@@ -29,6 +29,7 @@
 #include "solara/core/ac_hooks.h"
 #include "solara/core/ac_pinned_links.h"
 #include "solara/core/ac_browser.h"
+#include "solara/core/ac_password_prompt.h"
 #include "solara/core/ac_cast_dialog.h"
 #include "solara/core/ac_browser_window.h"
 #include "solara/core/ac_device_chooser.h"
@@ -214,6 +215,7 @@ void InstallChromeHooks() {
   g_solara_notification_bridge_factory = &solara::CreateNotificationPlatformBridge;
   g_solara_notification_provider_attempt = &solara::RecordNotificationProviderAttempt;
   g_solara_password_bubble = &HandlePasswordBubble;
+  g_solara_password_operation_installed = &PasswordOperationInstalled;
   g_solara_extension_install_prompt = &HostExtensionInstallPrompt;
   g_solara_device_chooser = &HandleDeviceChooser;
   g_solara_wants_cast_dialog = &WantsCastDialog;

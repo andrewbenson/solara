@@ -7,7 +7,7 @@ import SolaraUI
     _ = page.take("onNavigationChange", ["url": "https://example.test/"])
     _ = page.take("onPopupBlocked", ["id": "popup", "origin": "https://example.test", "url": "https://example.test/popup"])
     #expect(page.popups.count == 1)
-    _ = page.take("onPasswordPrompt", ["state": "save", "origin": "https://example.test/"])
+    _ = page.take("onPasswordPrompt", ["state": "save", "origin": "https://example.test/", "receipt": "1.1", "presentation": "1"])
     _ = page.take("onAutofillPrompt", ["id": 7, "kind": "saveCard"])
     _ = page.take("onExternalApp", ["id": "external", "title": "Open app?"])
     page.enqueue(PanePermissionRequest(["id": "permission", "browserId": 1])!)

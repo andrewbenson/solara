@@ -32,7 +32,7 @@ constexpr CFTimeInterval kLeaveScreenDelay = 0.1;
 constexpr CFTimeInterval kDrawnFallbackDelay = 6.0 / 60;
 constexpr CFTimeInterval kDrawnSettleDelay = 2.0 / 60;
 constexpr CFTimeInterval kRevealBackstopSeconds = 5;
-constexpr int64_t kInlineRevealBackstop = 250 * NSEC_PER_MSEC;
+constexpr int64_t kPooledRevealBackstop = 250 * NSEC_PER_MSEC;
 constexpr CFTimeInterval kNeighbourPagesAwakeSeconds = 10;
 
 bool NeighbourPagesAlwaysLive() {
@@ -2198,7 +2198,7 @@ static BOOL InTabPage(NSView *view) {
     return;
   }
   const CFTimeInterval now = CACurrentMediaTime();
-  if (_offerCover) {
+  if ([self coveredForReveal]) {
     if (!_focusRestorePausedAt && now - _focusActivatedAt <= kFocusRestoreWindow) {
       _focusRestorePausedAt = now;
     }
@@ -2208,7 +2208,6 @@ static BOOL InTabPage(NSView *view) {
     _focusOnActivate = NO;
     return;
   }
-  if ([self coveredForReveal]) return;
   SolaraCoreWindowController *controller = self.controller;
   SolaraCoreProfile *profile = _tab.profile;
   if (!controller || controller.coreWindow.closing || controller.coreWindow.activeProfile != profile ||
@@ -2242,34 +2241,11 @@ static SolaraCoreWebView *ViewForKey(NSString *key) {
   return nil;
 }
 
-+ (void)revealTab:(NSString *)transferKey {
-  if (!transferKey.length) return;
-  NSString *key = [transferKey copy];
-  OnMain(^{
-    SolaraCoreWebView *view = ViewForKey(key);
-    if (!view.window) return;
-    [view revealFrom:nil];
-  });
-}
-
-+ (void)dropTabReveals:(NSString *)transferKey {
-  if (!transferKey.length) return;
-  NSString *key = [transferKey copy];
-  OnMain(^{
-    SolaraCoreWebView *view = ViewForKey(key);
-    [view dropWindowReveals];
-  });
-}
-
-- (void)revealFrom:(SolaraCoreWebView *)source {
-  [self revealFrom:source whileCurrent:^BOOL { return YES; }];
-}
-
-- (void)revealFrom:(SolaraCoreWebView *)source whileCurrent:(BOOL (^)(void))current {
+- (void)revealFrom:(SolaraCoreWebView *)source inlinePage:(BOOL)inlinePage whileCurrent:(BOOL (^)(void))current {
   NSWindow *window = self.window;
   if (!current() || !window || (source && (source.window != window || source->_tab.profile != _tab.profile))) return;
   [SolaraCoreWebView dropRevealsInWindow:window except:self];
-  [self revealAheadFrom:source whileCurrent:current];
+  [self revealAheadFrom:source inlinePage:inlinePage whileCurrent:current];
 }
 
 - (void)dropWindowReveals {
@@ -2300,12 +2276,6 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   for (NSView *v = b.superview; v; v = v.superview)
     if ([chain containsObject:v]) return v;
   return nil;
-}
-
-+ (void)revealOffered:(NSString *)adoptId over:(NSString *)transferKey {
-  if (!adoptId.length || !transferKey.length) return;
-  NSString *offer = [adoptId copy], *key = [transferKey copy];
-  OnMain(^{ [ViewForKey(key) revealOffer:offer]; });
 }
 
 - (void)revealOffer:(NSString *)offer {
@@ -2459,7 +2429,7 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   }
 }
 
-- (void)revealAheadFrom:(SolaraCoreWebView *)source whileCurrent:(BOOL (^)(void))current {
+- (void)revealAheadFrom:(SolaraCoreWebView *)source inlinePage:(BOOL)inlinePage whileCurrent:(BOOL (^)(void))current {
   NSWindow *window = self.window;
   NSView *page = _tab.view;
   if (_visible || _revealed || _standalone || _closing || !window || !page || page.superview != self) return;
@@ -2539,7 +2509,8 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
     [window makeFirstResponder:previous];
   }
 #endif
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kInlineRevealBackstop), dispatch_get_main_queue(), ^{
+  const int64_t backstop = inlinePage ? (int64_t)(kRevealBackstopSeconds * NSEC_PER_SEC) : kPooledRevealBackstop;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, backstop), dispatch_get_main_queue(), ^{
     SolaraCoreWebView *view = weakSelf;
     if (view && view->_revealGeneration == generation && view->_revealed) [view dropReveal];
   });
@@ -2548,6 +2519,12 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
 - (void)endReveal {
   if (!_revealed) return;
   _revealed = NO;
+  if (_focusRestorePausedAt && !_offerCover) {
+    if (_revealPainted) _focusActivatedAt += CACurrentMediaTime() - _focusRestorePausedAt;
+    else _focusOnActivate = NO;
+    _focusRestorePausedAt = 0;
+    [self scheduleFocusRestore];
+  }
   _revealPainted = NO;
   _revealInputSuppression = nil;
   if (SolaraCoreWebView *source = _revealSource) {
@@ -2572,8 +2549,8 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   if (window) [SolaraCoreWebView dropRevealsInWindow:window except:self];
 }
 
-+ (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value {
 #if DEBUG
++ (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value {
   if (!solaracore_host::TestHooksAllowed()) return @{};
   SolaraCoreWebView *view = ViewForKey(tabId);
   if ([action isEqualToString:@"armInline"]) {
@@ -2616,10 +2593,8 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   return @{@"reply" : @(gDevRevealReply != nil), @"covering" : @(covering),
     @"input" : gDevRevealInput ?: NSNull.null, @"offer" : gDevRevealOfferId ?: NSNull.null,
     @"loading" : @(gDevRevealOffer.loading), @"promoted" : @(promoted)};
-#else
-  return @{};
-#endif
 }
+#endif
 
 - (void)leaveScreen {
   const NSUInteger generation = ++_leaveGeneration;

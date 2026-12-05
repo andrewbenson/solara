@@ -6,6 +6,16 @@ import Testing
 
 @MainActor
 @Suite(.serialized) struct TabSleepRunnerTests {
+  private static let workProbe = PageCommand.evaluate(EngineCommand.tabSleepWork)
+
+  private static func successfulReply(_ command: PageCommand) -> PageValue {
+    switch command {
+    case .reasonsNotToSleep: .array([])
+    case workProbe: .string("false")
+    default: .string("discarded")
+    }
+  }
+
   @MainActor
   private final class Fixture {
     let store: Store
@@ -14,6 +24,7 @@ import Testing
     var now: Double = 0
     var commands: [String: [PageCommand]] = [:]
     var replies: [String: Result<PageValue, PageRegistryError>] = [:]
+    var workReply: PageValue = .string("false")
     var outcomes: [String: String] = [:]
     var beforeReasons: ((String) -> Void)?
     var pendingPermission: Set<String> = []
@@ -54,6 +65,7 @@ import Testing
           capture().map { descriptor in
             var descriptor = descriptor
             descriptor.protectionKnown = true
+            descriptor.documentRevision = 0
             return descriptor
           }
         })
@@ -75,6 +87,8 @@ import Testing
         if command == .reasonsNotToSleep {
           beforeReasons?(id)
           finish(replies[id] ?? .success(.array([])))
+        } else if command == workProbe {
+          finish(.success(workReply))
         } else {
           finish(.success(.string(outcomes[id] ?? "discarded")))
         }
@@ -113,7 +127,7 @@ import Testing
     let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
     let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .pooled, owner: owner, context: context) { command, finish in
       fixture.commands["target0", default: []].append(command)
-      finish(.success(command == .reasonsNotToSleep ? .array([]) : .string("discarded")))
+      finish(.success(Self.successfulReply(command)))
     })
     issuer.noteDelivery(binding)
     #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
@@ -166,8 +180,8 @@ import Testing
     case capture, replacement, document
   }
 
-  @Test(arguments: InlineChange.allCases)
-  func inlineProtectionIsRecheckedAfterChromeProbe(change: InlineChange) async throws {
+  @Test(arguments: InlineChange.allCases, [(false, false), (false, true), (true, false), (true, true)])
+  func inlineProtectionIsRecheckedAfterProbe(change: InlineChange, timing: (manual: Bool, duringWork: Bool)) async throws {
     let fixture = try Fixture(registerPages: false)
     let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
     let owner = NSObject()
@@ -176,12 +190,14 @@ import Testing
     issuer.beginRuntime(runtime)
     let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
     var receiveProbe: ((@escaping PageRegistry.Completion) -> Void)?
-    let perform: PageRegistry.Perform = { command, finish in
-      fixture.commands["target0", default: []].append(command)
-      if command == .reasonsNotToSleep { receiveProbe?(finish) }
-      else { finish(.success(.string("discarded"))) }
-    }
+    var commands: [Int: [PageCommand]] = [:]
+    let delayedCommand: PageCommand = timing.duringWork ? Self.workProbe : .reasonsNotToSleep
     func attach(_ owner: NSObject, browser: Int) throws -> PageHostBinding {
+      let perform: PageRegistry.Perform = { command, finish in
+        commands[browser, default: []].append(command)
+        if command == delayedCommand { receiveProbe?(finish) }
+        else { finish(.success(Self.successfulReply(command))) }
+      }
       let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .reactNative,
         owner: owner, runtimeID: runtime, context: context, perform: perform))
       issuer.noteDelivery(binding)
@@ -197,7 +213,7 @@ import Testing
     receiveProbe = { reply in
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          defer { reply(.success(.array([]))) }
+          defer { reply(.success(Self.successfulReply(delayedCommand))) }
           if change == .document {
             let previous = binding.documentRevision
             _ = issuer.reserveEvent(binding, name: "onDocumentCommitted", payload: [:])
@@ -213,10 +229,12 @@ import Testing
     #expect(page.protectionKnown)
     #expect(page.ready?.browserId == 100)
     #expect(runner.canFreeze(page))
-    #expect(await runner.sweep().isEmpty)
+    if timing.manual { #expect(await runner.sleepOnRequest("target0") == false) }
+    else { #expect(await runner.sweep().isEmpty) }
     withExtendedLifetime((owner, replacementOwner)) {}
     #expect(protectedBeforeReply)
-    #expect(fixture.commands["target0"] == [.reasonsNotToSleep])
+    let expected: [PageCommand] = timing.duringWork ? [.reasonsNotToSleep, Self.workProbe] : [.reasonsNotToSleep]
+    #expect(commands == [100: expected])
     if let current = issuer.binding(tabId: "target0") {
       _ = issuer.reserveEvent(current, name: "onMediaAccess", payload: ["camera": false])
     }
@@ -230,7 +248,8 @@ import Testing
     let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
     let perform: PageRegistry.Perform = { command, finish in
       fixture.commands["target0", default: []].append(command)
-      finish(.success(command == .reasonsNotToSleep ? .array([.string("pinnedTab")]) : .string("discarded")))
+      let reply: PageValue = command == .reasonsNotToSleep ? .array([.string("pinnedTab")]) : Self.successfulReply(command)
+      finish(.success(reply))
     }
     let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .pooled,
       owner: owner, context: context, perform: perform))
@@ -279,7 +298,7 @@ import Testing
     defer { runner.stop() }
     let before = fixture.store.state
     #expect(await runner.sweep() == ["target0"])
-    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, .sleepIfEligible(true)])
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(true)])
     #expect(runner.lastChromeReasons["target0"] == ["pinnedTab"])
     #expect(fixture.store.state == before)
   }
@@ -312,7 +331,7 @@ import Testing
     #expect(fixture.commands["active"] == nil)
     #expect(fixture.commands["target0"] == nil)
     #expect(fixture.commands["target1"] == nil)
-    #expect(fixture.commands["target2"] == [.reasonsNotToSleep, .sleepIfEligible(false)])
+    #expect(fixture.commands["target2"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
     #expect(fixture.store.state.windows["window"]?.keptOnClose == true)
     #expect(fixture.store.state.windows["window"]?.activeTabIds == before.windows["window"]?.activeTabIds)
     #expect(fixture.store.state.splits["background"] == before.splits["background"])
@@ -339,6 +358,18 @@ import Testing
     #expect(fixture.commands["target0"] == [.reasonsNotToSleep])
   }
 
+  @Test(arguments: [PageValue.string("true"), .null, .string("null"), .string("0"), .string("invalid")])
+  func dirtyOrUnavailableWorkProtectsAgainstManualAndAutomaticSleep(_ reply: PageValue) async throws {
+    let fixture = try Fixture()
+    fixture.workReply = reply
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(!(await runner.sleepOnRequest("target0")))
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .reasonsNotToSleep, Self.workProbe])
+  }
+
   @Test func capCountsSuccessfulDiscards() async throws {
     let fixture = try Fixture(count: 3)
     fixture.outcomes["target0"] = "refused"
@@ -346,8 +377,8 @@ import Testing
     #expect(runner.start())
     defer { runner.stop() }
     #expect(await runner.sweep() == ["target1"])
-    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, .sleepIfEligible(false)])
-    #expect(fixture.commands["target1"] == [.reasonsNotToSleep, .sleepIfEligible(false)])
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
+    #expect(fixture.commands["target1"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
     #expect(fixture.commands["target2"] == nil)
   }
 
@@ -564,7 +595,7 @@ import Testing
     #expect(await runner.sweep().isEmpty)
     #expect(fixture.commands.isEmpty)
     #expect(await runner.sleepOnRequest("target0"))
-    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, .sleepIfEligible(false)])
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
   }
 
   @Test func sleepOnRequestRefusesAProtectedTabWithoutAskingChrome() async throws {

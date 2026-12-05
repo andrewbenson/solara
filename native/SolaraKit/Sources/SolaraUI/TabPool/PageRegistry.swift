@@ -271,8 +271,8 @@ public final class PageRegistry {
   }
 
   @discardableResult
-  public func call(_ registration: PageRegistration, command: PageCommand, completion: @escaping Completion) -> UUID {
-    let action: @MainActor () -> UUID = { self.callRaw(registration, command: command, completion: completion) }
+  public func call(_ registration: PageRegistration, command: PageCommand, timeout: Duration? = nil, completion: @escaping Completion) -> UUID {
+    let action: @MainActor () -> UUID = { self.callRaw(registration, command: command, timeout: timeout, completion: completion) }
     return callScope?(action) ?? action()
   }
 
@@ -300,7 +300,8 @@ public final class PageRegistry {
   }
 
   @discardableResult
-  private func callRaw(_ registration: PageRegistration, command: PageCommand, completion: @escaping Completion) -> UUID {
+  private func callRaw(_ registration: PageRegistration, command: PageCommand, timeout: Duration? = nil,
+    completion: @escaping Completion) -> UUID {
     guard let entry = entries[registration.tabID], entry.descriptor.registration == registration else {
       return complete(.failure(.retired(registration)), completion: completion)
     }
@@ -320,7 +321,7 @@ public final class PageRegistry {
     if command.waitsForTheUser {
       cancelDeadline = {}
     } else {
-      cancelDeadline = scheduleTimeout(timeout) { [weak self] in
+      cancelDeadline = scheduleTimeout(timeout ?? self.timeout) { [weak self] in
         self?.finish(id, result: .failure(.timedOut(registration)))
       }
     }

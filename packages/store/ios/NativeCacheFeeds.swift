@@ -9,14 +9,18 @@ internal import SolaraStore
 final class NativeCacheFeeds {
   private let store: Store
   private let launchTab: EarlyLaunchTabProvider
+  private let switchCache: URL
+  private let batterySaver: (Bool) -> Void
   private let lastTab: LastTabPolicyProvider
   private var directoryWatch: DispatchSourceFileSystemObject?
   private var launchObserver: NSObjectProtocol?
   private var appearance: NSKeyValueObservation?
 
-  init(store: Store, folder: URL) {
+  init(store: Store, folder: URL, batterySaver: @escaping (Bool) -> Void) {
     self.store = store
     let cache = folder.appending(path: "switches-cache.json")
+    switchCache = cache
+    self.batterySaver = batterySaver
     launchTab = EarlyLaunchTabProvider(store: store, environment: ProcessInfo.processInfo.environment["SOLARA_SWITCHES"], readCache: { try? Data(contentsOf: cache) })
     lastTab = LastTabPolicyProvider(store: store)
     let fd = open(folder.path, O_EVTONLY)
@@ -42,6 +46,8 @@ final class NativeCacheFeeds {
 
   private func refreshSwitches() {
     apply { try self.launchTab.refresh() }
+    batterySaver(EarlyLaunchTabProvider.resolve(environment: ProcessInfo.processInfo.environment["SOLARA_SWITCHES"],
+      cache: try? Data(contentsOf: switchCache), name: "chromeBatterySaver"))
   }
 
   private func appFinishedLaunching() {

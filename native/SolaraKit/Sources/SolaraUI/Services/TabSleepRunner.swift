@@ -199,7 +199,9 @@ public final class TabSleepRunner {
       guard store.sequence({ current(receipt, run: run) && eligibleDescriptor(id) == receipt.page }) else { return false }
       if automatic || reply != nil { lastChromeReasons[id] = reply }
       guard let reasons = reply else { return false }
-      guard reasons.allSatisfy({ $0 == "pinnedTab" }) else { return false }
+      guard reasons.allSatisfy({ $0 == "pinnedTab" }), receipt.page.documentRevision != nil else { return false }
+      let work = try await request(receipt, .evaluate(EngineCommand.tabSleepWork), run: run, automatic: automatic, timeout: .seconds(2))
+      guard work == .bool(false) else { return false }
       let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
       let outcome = try await request(receipt, command, run: run, automatic: automatic)
       return outcome == .discarded && store.sequence {
@@ -232,7 +234,8 @@ public final class TabSleepRunner {
     return state.tabs[id] != nil && !shownIDs(state).contains(id) && state.live[id]?.discarded != true
   }
 
-  private func request<Output>(_ receipt: Receipt, _ request: PageRequest<Output>, run: UUID, automatic: Bool) async throws -> Output {
+  private func request<Output>(_ receipt: Receipt, _ request: PageRequest<Output>, run: UUID, automatic: Bool,
+    timeout: Duration? = nil) async throws -> Output {
     let descriptor = receipt.page
     let value: PageValue = try await withCheckedThrowingContinuation { continuation in
       store.sequence {
@@ -242,7 +245,7 @@ public final class TabSleepRunner {
           return
         }
         let ticket = CallTicket()
-        ticket.id = pages.call(descriptor.registration, command: request.command) { [weak self] result in
+        ticket.id = pages.call(descriptor.registration, command: request.command, timeout: timeout) { [weak self] result in
           ticket.completed = true
           if let id = ticket.id { self?.pendingCalls.remove(id) }
           continuation.resume(with: result)
@@ -261,7 +264,7 @@ public final class TabSleepRunner {
   }
 
   private func scheduleSweep() {
-    guard isRunning, sweepID == nil else { return }
+    guard isRunning, sweepID == nil, store.state.settings["sleepInactiveTabs"]?.bool != false else { return }
     tickTask = Task { @MainActor [weak self] in _ = await self?.sweep() }
   }
 

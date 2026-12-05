@@ -46,11 +46,8 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 + (void)releaseTransfer:(NSString *)transferKey;
 + (void)startLaunchTab:(NSString *)transferKey url:(NSString *)url profile:(NSString *)profile;
 + (void)claimLaunchTab:(NSString *)transferKey url:(NSString *)url profile:(NSString *)profile;
-+ (void)revealTab:(NSString *)transferKey;
-+ (void)dropTabReveals:(NSString *)transferKey;
-+ (void)revealOffered:(NSString *)adoptId over:(NSString *)transferKey;
-- (void)revealFrom:(nullable SolaraCoreWebView *)source NS_SWIFT_NAME(reveal(from:));
-- (void)revealFrom:(nullable SolaraCoreWebView *)source whileCurrent:(BOOL (^)(void))current NS_SWIFT_NAME(reveal(from:whileCurrent:));
+- (void)revealFrom:(SolaraCoreWebView *)source inlinePage:(BOOL)inlinePage whileCurrent:(BOOL (^)(void))current
+    NS_SWIFT_NAME(reveal(from:inlinePage:whileCurrent:));
 - (void)revealOffer:(NSString *)adoptId target:(NSString *)target whileCurrent:(BOOL (^)(void))current NS_SWIFT_NAME(revealOffer(_:target:whileCurrent:));
 - (void)dropWindowReveals;
 - (void)revealOffer:(NSString *)adoptId;
@@ -88,8 +85,10 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 + (NSInteger)devLiveExtensionViews:(NSString *)host NS_SWIFT_NAME(devLiveExtensionViews(_:));
 + (NSArray<NSDictionary<NSString *, id> *> *)devPictureInPicture NS_SWIFT_NAME(devPictureInPicture());
 + (NSString *)devPictureInPictureAction:(NSString *)action NS_SWIFT_NAME(devPictureInPictureAction(_:));
+#if DEBUG
 + (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value
     NS_SWIFT_NAME(devRevealProbe(_:tabId:value:));
+#endif
 + (BOOL)devFocusPageOfBrowser:(int)browserId NS_SWIFT_NAME(devFocusPage(browserId:));
 + (NSInteger)devKeepTabsOnClose:(NSInteger)count NS_SWIFT_NAME(devKeepTabsOnClose(_:));
 + (NSInteger)devFailKeptMoves:(NSInteger)count NS_SWIFT_NAME(devFailKeptMoves(_:));

@@ -6,8 +6,6 @@ type StoreStatus = ({ active: true; frozen?: boolean } | { active: false; reason
 
 type NativeStoreModule = {
   status(): StoreStatus;
-  useNativeBatterySaver?(chrome: boolean): boolean;
-  sleepTab?(tabId: string): Promise<boolean | null>;
   snapshot(): string | null;
   dispatch(commandJSON: string, sinceRev: number): string | null;
   catchUp(sinceRev: number): string | null;
@@ -23,7 +21,6 @@ type NativeStoreModule = {
   syncAnchor?(): string | null;
   setSyncAnchor?(anchor: string): boolean;
   addListener(event: "onStoreCommit", listener: (payload: { event: string }) => void): EventSubscription;
-  addListener(event: "onTabSleepRunning", listener: (payload: { running: boolean }) => void): EventSubscription;
 };
 
 export type StoreCommand = { name: string; args: unknown[] };
@@ -112,12 +109,6 @@ export function flushProblem(result: string): boolean {
   return result !== "saved" && !result.startsWith("skipped:");
 }
 
-export function onTabSleepRunningChanged(listener: (running: boolean) => void): () => void {
-  if (!native) return () => {};
-  const subscription = native.addListener("onTabSleepRunning", ({ running }) => listener(running === true));
-  return () => subscription.remove();
-}
-
 export function onForeignCommit(listener: (commit: ForeignCommit) => void): () => void {
   if (!native) return () => {};
   const subscription = native.addListener("onStoreCommit", ({ event }) => listener(JSON.parse(event)));
@@ -154,14 +145,6 @@ export function installPageReportWriter(writer: (command: StoreCommand) => Dispa
 
 export function pageReport(tabId: string, report: PageReport): DispatchResponse | null {
   return pageReportWriter?.({ name: "pageReport", args: [tabId, report] }) ?? null;
-}
-
-export function useNativeBatterySaver(chrome: boolean): boolean {
-  return native?.useNativeBatterySaver?.(chrome) ?? false;
-}
-
-export function sleepNativeTab(tabId: string): Promise<boolean | null> {
-  return native?.sleepTab?.(tabId) ?? Promise.resolve(null);
 }
 
 export function nativePageFacts(tabId: string): PageFacts | null {

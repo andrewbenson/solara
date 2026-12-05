@@ -84,7 +84,7 @@ enum NativeTabReveal {
                 guard let incoming = page(tab, in: window, issuer: issuer), let document = documents[tab],
                   issuer.documentStamp(tabId: tab) == document, next.pagePlacementRevision(tab) == placements[tab] else { outgoing.dropWindowReveals(); return }
                 let slot = incoming.superview
-                incoming.reveal(from: outgoing, whileCurrent: { [weak incoming, weak slot] in
+                incoming.reveal(from: outgoing, inlinePage: issuer.binding(tabId: tab)?.host == .reactNative, whileCurrent: { [weak incoming, weak slot] in
                   staysCurrent(true) && slot != nil && incoming?.superview === slot &&
                     issuer.documentStamp(tabId: tab) == document && next.pagePlacementRevision(tab) == placements[tab]
                 })

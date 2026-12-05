@@ -27,8 +27,13 @@ const until = async (name, body, milliseconds = 12000) => {
   let last;
   while (Date.now() < deadline) {
     assert.ok(app.alive, "the owned app is alive");
-    last = await app.eval(body, { timeout: 1500 });
-    if (last) return last;
+    try {
+      last = await app.eval(body, { timeout: Math.min(1500, Math.max(1, deadline - Date.now())) });
+      if (last) return last;
+    } catch (error) {
+      if (!/eval timed out/.test(error.message)) throw error;
+      last = error.message;
+    }
     await sleep(100);
   }
   throw new Error(`${name}: never matched (${JSON.stringify(last)})`);

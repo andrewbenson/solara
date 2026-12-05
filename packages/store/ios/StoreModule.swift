@@ -10,12 +10,11 @@ internal import SolaraSyncAdapter
 public class StoreModule: Module {
   private var subscription: Int?
   private var pageRuntimeID: UUID?
-  private var runnerObserver: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("SolaraStoreAdapter")
 
-    Events("onStoreCommit", "onTabSleepRunning")
+    Events("onStoreCommit")
 
     OnCreate {
       PairingServices.shared.registerStore(healthy: {
@@ -33,8 +32,6 @@ public class StoreModule: Module {
     }
 
     OnDestroy {
-      if let observer = self.runnerObserver { NotificationCenter.default.removeObserver(observer) }
-      self.runnerObserver = nil
       let sink = StoreModuleSink(self)
       pageMain {
         guard let module = sink.module else { return }
@@ -42,13 +39,20 @@ public class StoreModule: Module {
       }
     }
 
-    Function("useNativeBatterySaver") { (chrome: Bool) -> Bool in
-      pageMain { NativeStore.shared?.tabSleep.useNativeBatterySaver(chrome: chrome) == true }
+    AsyncFunction("sleepTab") { (tabId: String) async -> Bool in
+      await NativeStore.shared?.tabSleep.sleepOnRequest(tabId) ?? false
     }
 
-    AsyncFunction("sleepTab") { (tabId: String) async -> Bool? in
-      await NativeStore.shared?.tabSleep.sleepOnRequest(tabId)
-    }
+    #if DEBUG
+    AsyncFunction("devBatterySaver") { (simulation: String?) -> String in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(),
+          let sleep = NativeStore.shared?.tabSleep else { return "{}" }
+        let simulated = simulation.flatMap { try? JSONValue.parse($0) }?.object
+        return JSONValue.object(sleep.batterySaverStatus(simulated: simulated)).text()
+      }
+    }.runOnQueue(.main)
+    #endif
 
     AsyncFunction("devTabSleep") { (action: String) async -> String in
       await devTabSleep(action)
@@ -144,12 +148,6 @@ public class StoreModule: Module {
     }
 
     OnStartObserving {
-      if self.runnerObserver == nil {
-        let sink = EventSink(module: self)
-        self.runnerObserver = NotificationCenter.default.addObserver(forName: NativeTabSleep.runningChanged, object: nil, queue: nil) { note in
-          sink.module?.sendEvent("onTabSleepRunning", ["running": note.userInfo?["running"] as? Bool ?? false])
-        }
-      }
       guard self.subscription == nil, let bridge = NativeStore.shared?.bridge else { return }
       let sink = EventSink(module: self)
       self.subscription = bridge.observeForeignCommits { event in
@@ -160,8 +158,6 @@ public class StoreModule: Module {
     OnStopObserving {
       if let id = self.subscription { NativeStore.shared?.bridge.store.unsubscribe(id) }
       self.subscription = nil
-      if let observer = self.runnerObserver { NotificationCenter.default.removeObserver(observer) }
-      self.runnerObserver = nil
     }
   }
 }

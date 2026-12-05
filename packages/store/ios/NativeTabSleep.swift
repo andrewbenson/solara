@@ -2,6 +2,7 @@ import AppKit
 import Synchronization
 import SolaraCore
 internal import SolaraModel
+internal import SolaraOmnibox
 internal import SolaraStore
 internal import SolaraUI
 
@@ -10,6 +11,7 @@ final class NativeTabSleep {
   private let store: Store
   private let runner: TabSleepRunner
   private let batterySaver: NativeBatterySaver
+  private var chromeBatterySaver = true
   private var lifecycle: Int?
   private var settingsObserver: Int?
   private var feedObserver: NSObjectProtocol?
@@ -18,19 +20,26 @@ final class NativeTabSleep {
   private var cancelProfileRelease: (@MainActor () -> Void)?
   private var configured: (sleeps: Bool, minutes: Int)?
   private nonisolated let running = Mutex(false)
-  nonisolated static let runningChanged = Notification.Name("SolaraNativeTabSleepRunningChanged")
 
-  var isRunning: Bool { runner.isRunning }
+  var isRunning: Bool { runner.isRunning && configured?.sleeps == true }
 
   nonisolated var runningNow: Bool { running.withLock { $0 } }
 
-  func useNativeBatterySaver(chrome: Bool) -> Bool {
-    LaunchSwitches.shared.isOn(.nativeTabSleep) && batterySaver.start(chrome: chrome)
+  func configureBatterySaver(chrome: Bool) {
+    chromeBatterySaver = chrome
+    reconcile()
   }
 
-  func sleepOnRequest(_ id: String) async -> Bool? {
-    guard runner.isRunning else { return nil }
-    return await runner.sleepOnRequest(id)
+  func engineDidStart() { batterySaver.negotiate() }
+
+  #if DEBUG
+  func batterySaverStatus(simulated: JSONObject?) -> JSONObject {
+    batterySaver.devStatus(simulated: simulated)
+  }
+  #endif
+
+  func sleepOnRequest(_ id: String) async -> Bool {
+    await runner.sleepOnRequest(id)
   }
 
   func sweepNow() async -> [String] { await runner.sweep() }
@@ -67,11 +76,13 @@ final class NativeTabSleep {
   private func reconcile() {
     guard !stopped else { return }
     let ownsStore = NativeStoreHandle.ownsWorkspace && NativeStoreHandle.store === store
-    if ownsStore {
+    if ownsStore && !NativeStoreHandle.frozen {
+      batterySaver.start(chrome: chromeBatterySaver)
       if cancelProfileRelease == nil {
         cancelProfileRelease = TabSleepRunner.scheduleTicks(30_000) { [weak self] in self?.releaseUnusedProfiles() }
       }
     } else {
+      batterySaver.stop()
       cancelProfileRelease?()
       cancelProfileRelease = nil
       loadedProfiles.removeAll()
@@ -81,18 +92,11 @@ final class NativeTabSleep {
     let minutes = KeepAwakeSites.sleepAfterMinutes(settings["sleepTabsAfterMinutes"])
     configured = (sleeps, minutes)
     runner.policy = TabSleepPolicy.Configuration(idleMs: Double(minutes) * 60_000)
-    let wanted = sleeps && LaunchSwitches.shared.isOn(.nativeTabSleep) && !NativeStore.safeMode && NativeStoreHandle.ownsWorkspace && TabSleepPermissionFeed.servesPages
-    guard wanted, !NativeStoreHandle.frozen, NativeStoreHandle.store === store else {
+    if ownsStore && !NativeStoreHandle.frozen && TabSleepPermissionFeed.servesPages {
+      runner.start()
+    } else {
       runner.stop()
-      publishRunning(startPending: wanted && NativeStoreHandle.resolve == nil)
-      return
     }
-    let wasRunning = running.withLock { value in
-      defer { value = true }
-      return value
-    }
-    runner.start()
-    if !wasRunning, runner.isRunning { NotificationCenter.default.post(name: Self.runningChanged, object: nil, userInfo: ["running": true]) }
     publishRunning()
   }
 
@@ -112,19 +116,15 @@ final class NativeTabSleep {
     for profile in unused { SolaraCoreHost.releaseProfile(profile) }
   }
 
-  private func publishRunning(startPending: Bool = false) {
+  private func publishRunning() {
     let runner = runner
     if runner.isRunning {
       HeavyTabs.sleep = { (id: String) async -> Bool in await runner.sleepOnRequest(id) }
     } else {
       HeavyTabs.sleep = nil
     }
-    let now = runner.isRunning || startPending
-    let changed = running.withLock { value in
-      defer { value = now }
-      return value != now
-    }
-    if changed { NotificationCenter.default.post(name: Self.runningChanged, object: nil, userInfo: ["running": now]) }
+    let now = isRunning
+    running.withLock { $0 = now }
   }
 
   nonisolated func stop() {
@@ -157,6 +157,8 @@ private final class NativeBatterySaver {
   private let pages = PageRegistry.shared
   private var chrome: Bool?
   private var chromeOwns = false
+  private var session: UUID?
+  private var warmTask: Task<Void, Never>?
   private var enabled: Bool?
   private var lowBatteryHeld = false
   private var setting: String?
@@ -177,6 +179,9 @@ private final class NativeBatterySaver {
   init(store: Store, runner: TabSleepRunner) {
     self.store = store
     self.runner = runner
+    SolaraCoreEventTaps.observers.append { [weak self] name, _ in
+      if name == "systemState" { self?.reconcile(announce: true) }
+    }
   }
 
   private var current: Bool {
@@ -187,19 +192,17 @@ private final class NativeBatterySaver {
     activeTotal + (activeSince.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0)
   }
 
-  func start(chrome: Bool) -> Bool {
-    guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen,
-      NativeStoreHandle.store === store, !NativeStore.safeMode else { return false }
+  func start(chrome: Bool) {
     if self.chrome != nil {
+      guard self.chrome != chrome else { return }
       self.chrome = chrome
+      revision += 1
       reconcile()
-      return true
+      return
     }
     self.chrome = chrome
+    session = UUID()
     SolaraPowerState.start()
-    SolaraCoreEventTaps.observers.append { [weak self] name, _ in
-      if name == "systemState" { self?.reconcile() }
-    }
     activeSince = NSApp?.isActive == true ? ProcessInfo.processInfo.systemUptime : nil
     for (name, active) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -218,14 +221,35 @@ private final class NativeBatterySaver {
       if case .retired(let registration) = event { self?.freezes.retired(registration) }
       self?.track()
     }
-    stopTimer = TabSleepRunner.scheduleTicks(30_000) { [weak self] in self?.sweep() }
+    stopTimer = TabSleepRunner.scheduleTicks(30_000) { [weak self] in
+      self?.negotiate()
+      self?.sweep()
+    }
     reconcile()
     track()
-    return true
+    warmTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(3))
+      guard !Task.isCancelled else { return }
+      await self?.warmRecentTabs()
+    }
   }
 
   func stop() {
+    guard chrome != nil else { return }
     chrome = nil
+    session = nil
+    warmTask?.cancel()
+    warmTask = nil
+    negotiating = false
+    sweeping = false
+    appliedMode = nil
+    enabled = nil
+    chromeOwns = false
+    setting = nil
+    hiddenAt.removeAll()
+    lowBatteryHeld = false
+    activeTotal = 0
+    activeSince = nil
     revision += 1
     if let listener { store.unsubscribe(listener) }
     listener = nil
@@ -247,9 +271,64 @@ private final class NativeBatterySaver {
     }
   }
 
-  private func reconcile() {
-    guard current else { return }
+  #if DEBUG
+  private var simulatedPower: JSONObject?
+
+  func devStatus(simulated: JSONObject?) -> JSONObject {
+    simulatedPower = simulated
+    reconcile()
+    let sys = power
+    return ["enabled": .bool(enabled == true), "chromeOwns": .bool(chromeOwns),
+      "mode": appliedMode.map(JSONValue.string) ?? .null, "negotiating": .bool(negotiating),
+      "onBattery": .bool(sys["onBattery"] as? Bool == true),
+      "level": (sys["batteryLevel"] as? Double).map(JSONValue.number) ?? .null,
+      "lowPowerMode": .bool(sys["lowPowerMode"] as? Bool == true)]
+  }
+  #endif
+
+  private var power: [String: Any] {
+    #if DEBUG
+    var system = SolaraPowerState.snapshot
+    for (key, value) in simulatedPower ?? [:] { system[key] = PageValue(json: value).foundation }
+    return system
+    #else
+    return SolaraPowerState.snapshot
+    #endif
+  }
+
+  private func warmRecentTabs() async {
+    guard current, !NativeStore.safeMode else { return }
     let sys = SolaraPowerState.snapshot
+    guard sys["onBattery"] as? Bool != true, sys["lowPowerMode"] as? Bool != true,
+      sys["memoryPressure"] as? String == "normal" else { return }
+    let gb = (sys["physicalMemory"] as? Double ?? 0) / 1_073_741_824
+    let count = gb >= 32 ? 4 : gb >= 16 ? 3 : gb >= 8 ? 1 : 0
+    let state = store.state
+    let shown = runner.shownPages
+    let since = Date().timeIntervalSince1970 * 1000 - 86_400_000
+    func wantsWarmth(_ tab: Tab, in state: BrowserState) -> Bool {
+      !tab.url.isEmpty && !hasPage(tab) && tab.unloaded != true && state.sharedPageHolder(tab.id) == nil &&
+        state.windows[tab.windowId]?.profileId == tab.profileId &&
+        SettingsOpening.internalPage(of: tab.url, isAppScheme: isAppScheme) == nil
+    }
+    let ids = state.tabs.values.filter { $0.lastActiveAt >= since && !shown.contains($0.id) && wantsWarmth($0, in: state) }
+      .sorted { $0.lastActiveAt > $1.lastActiveAt }.prefix(count).map(\.id)
+    for id in ids {
+      try? await Task.sleep(for: .seconds(2))
+      guard current, !Task.isCancelled else { return }
+      _ = try? store.transact { session in
+        session.update { state in
+          guard var tab = state.tabs[id], wantsWarmth(tab, in: state) else { return }
+          session.wake(&tab)
+          state.tabs[id] = tab
+        }
+      }
+    }
+  }
+
+  private func reconcile(announce: Bool = false) {
+    guard current else { return }
+    let sys = power
     let next = store.state.settings.string("batterySaverWhen") ?? "lowBattery"
     if next != setting {
       setting = next
@@ -260,27 +339,32 @@ private final class NativeBatterySaver {
     lowBatteryHeld = next == "lowBattery" && battery && (lowBatteryHeld || level.map { $0 <= 20 } == true)
     let wanted = next != "never" && (sys["lowPowerMode"] as? Bool == true || (battery && next == "unplugged") || lowBatteryHeld)
     if enabled != wanted {
+      let changed = enabled != nil
       enabled = wanted
       revision += 1
+      if announce && changed {
+        NotificationCenter.default.post(name: Notification.Name("SolaraBatterySaverChanged"), object: nil,
+          userInfo: ["enabled": wanted])
+      }
       if !wanted { thaw() }
     }
     negotiate()
   }
 
-  private func negotiate() {
-    guard current, !negotiating, let chrome, let enabled else { return }
+  func negotiate() {
+    guard current, SolaraCoreHost.isStarted, !negotiating, let session, let chrome, let enabled else { return }
     let mode = chrome ? (enabled ? "on" : "off") : "default"
     guard mode != appliedMode else { return }
     negotiating = true
     SolaraCoreEngineBridge.call("ac_battery_saver", profile: "", args: JSONValue.object(["mode": .string(mode)]).text()) { [weak self] raw in
       let state = (try? JSONValue.parse(raw))?["state"]?.int
       Task { @MainActor in
-        guard let self, self.current else { return }
+        guard let self, self.current, self.session == session else { return }
         self.negotiating = false
-        self.appliedMode = mode
+        self.appliedMode = state == nil ? nil : mode
         self.chromeOwns = mode != "default" && state == (mode == "on" ? 3 : 0)
         if self.chromeOwns { self.thaw() }
-        self.negotiate()
+        if state != nil { self.negotiate() }
       }
     }
   }

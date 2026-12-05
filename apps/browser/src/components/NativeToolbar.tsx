@@ -5,7 +5,6 @@ import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { findNodeHandle, Image, StyleSheet, View, type NativeSyntheticEvent } from "react-native";
 import { layout, useTheme } from "../lib/theme";
-import { webviews } from "../lib/webviews";
 import { usePageProgress } from "../store/pageProgress";
 import { useTabValue } from "../store/tabWatch";
 import { type ToolbarGeometry } from "./layout/geometry";
@@ -97,7 +96,6 @@ export async function toolbarFallbackClick(windowId: string, tabId: string, c: T
   if (c.id === "urlEdit") {
     if (c.kind === "focus") return claimFocusTag(windowId, urlEditFocus(tabId), focusHandle);
     endUrlEdit(tabId);
-    if (c.kind !== "blur") void webviews.get(tabId)?.focus();
     return;
   }
   if (c.id === "back" || c.id === "forward") {

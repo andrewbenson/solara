@@ -34,7 +34,49 @@ public enum EngineCommand {
     return Plan(tab: tab, source: currentEngine, engine: destination)
   }
 
-  public static let unsavedWork = #"(() => { const fields = Array.from(document.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select')); const changed = f => f.type === 'checkbox' || f.type === 'radio' ? f.checked !== f.defaultChecked : f.tagName === 'SELECT' ? Array.from(f.options).some(o => o.selected !== o.defaultSelected) : f.value !== f.defaultValue; post('result', JSON.stringify(fields.some(changed) || !!(document.activeElement && document.activeElement.isContentEditable))); })()"#
+  public static let unsavedWork = unsavedWorkProbe(forSleep: false)
+  static let tabSleepWork = unsavedWorkProbe(forSleep: true)
+
+  private static func unsavedWorkProbe(forSleep: Bool) -> String {
+    let fields = forSleep ? """
+      const ignored = new Set(["hidden", "submit", "button", "reset", "image", "search", "checkbox", "radio", "range", "color"]);
+      for (const field of doc.querySelectorAll("input, textarea")) {
+        if (field.disabled || field.readOnly) continue;
+        if (field.type === "file" ? field.files?.length : !ignored.has(field.type) && field.value && field.value !== field.defaultValue) return true;
+      }
+      """ : """
+      const fields = doc.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select');
+      for (const field of fields) {
+        if (field.type === 'checkbox' || field.type === 'radio') {
+          if (field.checked !== field.defaultChecked) return true;
+        } else if (field.tagName === 'SELECT') {
+          if (Array.from(field.options).some(option => option.selected !== option.defaultSelected)) return true;
+        } else if (field.value !== field.defaultValue) {
+          return true;
+        }
+      }
+      """
+    let editable = forSleep ? " && active.textContent.trim()" : ""
+    let check = forSleep ? """
+      const frameHasWork = frame => typeof frame.onbeforeunload === "function" || dirty(frame.document);
+      let unsaved = frameHasWork(window);
+      for (let i = 0; !unsaved && i < window.frames.length; i++) {
+        try { unsaved = frameHasWork(window.frames[i]); } catch {}
+      }
+      """ : "const unsaved = dirty(document);"
+    return """
+    (() => {
+      const dirty = doc => {
+        \(fields)
+        const active = doc.activeElement;
+        return !!(active && active.isContentEditable\(editable));
+      };
+      \(check)
+      post("result", JSON.stringify(unsaved));
+    })()
+    """
+  }
+
   public static let windowCloseWork = """
     const hasBeforeUnload = frame => {
       try {

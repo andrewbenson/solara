@@ -1,9 +1,7 @@
-import { developerModeOf, isDeveloperMode, NO_DEVELOPER_MODE, developerHostOf, type DeveloperModeState, type DeveloperReload } from "../../lib/developerMode";
-import { resolveInput } from "@solara/core";
+import { developerModeOf, isDeveloperMode, NO_DEVELOPER_MODE, developerHostOf, type DeveloperModeState } from "../../lib/developerMode";
 import { create } from "zustand";
 import { useBrowser } from "../../store/browser";
 import { useTabLive } from "../../store/hooks";
-import { searchUrlPrefix } from "../../store/settings";
 import { incognitoOriginal, isIncognitoProfile } from "../../store/model";
 import type { Settings } from "../../store/settings";
 
@@ -31,23 +29,6 @@ export function canToggleDeveloperModeFor(tabId: string | undefined): boolean {
   return !!tab && !isIncognitoProfile(tab.profileId) && !!developerHostOf(tab.url);
 }
 
-function updateProfile(profileId: string, change: (state: DeveloperModeState) => DeveloperModeState) {
-  const s = useBrowser.getState();
-  const all = s.settings.developerMode ?? {};
-  s.updateSettings({ developerMode: { ...all, [profileId]: change(developerModeFor(s.settings, profileId)) } });
-}
-
-export function developerReloadFor(tabId: string): DeveloperReload {
-  const tab = tabOf(tabId);
-  return tab ? developerModeFor(useBrowser.getState().settings, tab.profileId).reload : "reload";
-}
-
-export function setDeveloperReload(tabId: string, reload: DeveloperReload) {
-  const tab = tabOf(tabId);
-  if (!tab || isIncognitoProfile(tab.profileId) || developerReloadFor(tabId) === reload) return;
-  updateProfile(tab.profileId, (state) => ({ ...state, reload }));
-}
-
 export function useTabDeveloperMode(tabId: string | undefined): boolean {
   return useBrowser((s) => {
     const tab = tabId ? s.tabs[tabId] : undefined;
@@ -57,19 +38,8 @@ export function useTabDeveloperMode(tabId: string | undefined): boolean {
 
 export const useUrlEdit = create<{ tabId: string | null; request: number }>(() => ({ tabId: null, request: 0 }));
 
-export function startUrlEdit(tabId: string) {
-  useUrlEdit.setState((s) => ({ tabId, request: Math.max(0, s.request) + 1 }));
-}
-
 export function endUrlEdit(tabId: string) {
   if (useUrlEdit.getState().tabId === tabId) useUrlEdit.setState({ tabId: null });
-}
-
-export function submitUrlEdit(tabId: string, text: string) {
-  endUrlEdit(tabId);
-  const s = useBrowser.getState();
-  const url = resolveInput(text, searchUrlPrefix(s.settings));
-  if (url && s.tabs[tabId]) s.navigate(tabId, url);
 }
 
 export function useToolbarSiteColor(tabId: string | undefined): string | null {

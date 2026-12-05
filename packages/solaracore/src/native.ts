@@ -39,12 +39,6 @@ export type CefNative = {
   addListener(name: "onProfileLoaded", listener: (event: { profile: string }) => void): EventSubscription;
   engineInfo(): Promise<EngineInfo>;
   chromeWindows(): Promise<ChromeWindowState[]>;
-  prepareTransfer(key: string): void;
-  releaseTransfer(key: string): void;
-  claimLaunchTab?(key: string, url: string, profile: string): void;
-  revealTab?(key: string): void;
-  dropTabReveals?(key: string): void;
-  revealOffered?(adoptId: string, key: string): void;
   routeLinkTabs?(urls: string[]): Promise<{ profile?: string; adoptIds?: (string | null)[] }>;
   addListener(name: "onTabStrip", listener: (tx: TabStripTransaction) => void): EventSubscription;
   tabStripCommand(id: number, command: TabStripCommand): Promise<void>;

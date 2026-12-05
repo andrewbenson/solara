@@ -93,18 +93,6 @@ export type ChromeWindowState = {
 };
 export const chromeWindows = () => Cef.chromeWindows();
 export const devWindowAction = (windowNumber: number, action: string) => Cef.devWindow(windowNumber, action);
-export const prepareTabTransfer = (transferKey: string) => {
-  Cef.prepareTransfer(transferKey);
-  WebKit?.prepareTransfer(transferKey);
-};
-export const releaseTabTransfer = (transferKey: string) => {
-  Cef.releaseTransfer(transferKey);
-  WebKit?.releaseTransfer(transferKey);
-};
-export const claimLaunchTab = (transferKey: string, url: string, profile: string) => Cef.claimLaunchTab?.(transferKey, url, profile);
-export const revealTab = (transferKey: string) => Cef.revealTab?.(transferKey);
-export const dropTabReveals = (transferKey: string) => Cef.dropTabReveals?.(transferKey);
-export const revealOffered = (adoptId: string, overTransferKey: string) => Cef.revealOffered?.(adoptId, overTransferKey);
 export type LinkRoute = { profile?: string; adoptIds?: (string | null)[]; dismissed?: number[] };
 export const routeLinkTabs = (urls: string[]): Promise<LinkRoute> => Cef.routeLinkTabs?.(urls) ?? Promise.resolve({});
 export const listComponents = () => Cef.components();

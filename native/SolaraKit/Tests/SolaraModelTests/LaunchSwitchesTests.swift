@@ -6,7 +6,7 @@ import Testing
 @Suite struct LaunchSwitchesTests {
   static let defaultOn: Set<LaunchSwitch> = [
     .nativeShell, .nativeTopStrip, .nativeBookmarksBar, .nativeBookmarks,
-    .shellPanes, .nativePagesPool, .shellMainTop, .nativeTabSleep,
+    .shellPanes, .nativePagesPool, .shellMainTop,
   ]
   static let shippedSurfaces = defaultOn.filter { !$0.storable(distribution: true) && $0 != .nativeBookmarks }
 
@@ -81,17 +81,6 @@ import Testing
     #expect(!enabled.isOn(.syncRedesign))
     let old = LaunchSwitches(environment: ["SOLARA_SYNC_REDESIGN": "1", "SOLARA_DATA_DIR": "/tmp/bookmark-owner"], defaults: nil, distribution: false, skipStored: false)
     #expect(!old.isOn(.nativeBookmarks))
-  }
-
-  @Test func nativeTabSleepIsOnByDefaultAndCanBeDisabledInDevelopment() {
-    for distribution in [false, true] {
-      let initial = LaunchSwitches(environment: [:], defaults: nil, distribution: distribution, skipStored: false)
-      #expect(initial.isOn(.nativeTabSleep))
-      let disabled = LaunchSwitches(environment: ["SOLARA_NATIVE_TAB_SLEEP": "0"], defaults: nil, distribution: distribution, skipStored: false)
-      #expect(disabled.isOn(.nativeTabSleep) == distribution)
-      #expect(disabled.fromEnvironment(.nativeTabSleep) == !distribution)
-      #expect(!LaunchSwitch.nativeTabSleep.storable(distribution: distribution))
-    }
   }
 
   @Test func theNativeBookmarksBarIsOnByDefaultInDevelopmentAndDistribution() {

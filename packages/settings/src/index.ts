@@ -17,8 +17,7 @@ type NativeSettingsModule = {
   closeWorkspaceTab?(tabId: string, successor: string | null): Promise<boolean>;
   workspaceCommand?(command: string, arg: string | null, windowId: string | null): boolean;
   pageCommandReceipt?(tabId: string): string | null;
-  pageTransferReceipt?(tabId: string): string | null;
-  pageMountReady?(tabId: string, windowId: string, tag: number | null, transfer: string): boolean;
+  pageNavigationEntries?(tabId: string): Promise<string>;
   openSplitPane?(windowId: string, options: string): string | null;
   openLinkInSplit?(sourceTabId: string, url: string, adoptId: string | null): void;
   presentStoreUnavailable?(detail: string): boolean;
@@ -497,9 +496,11 @@ export function closeNativeWorkspaceTab(tabId: string, successor?: string): Prom
   return native?.closeWorkspaceTab?.(tabId, successor ?? null) ?? Promise.resolve(false);
 }
 
+export async function pageNavigationEntries(tabId: string): Promise<{ url: string; title: string; current: boolean }[]> {
+  const rows = await native?.pageNavigationEntries?.(tabId);
+  return rows ? JSON.parse(rows) : [];
+}
 export const pageCommandReceipt = (tabId: string) => native?.pageCommandReceipt?.(tabId) ?? null;
-export const pageTransferReceipt = (tabId: string) => native?.pageTransferReceipt?.(tabId) ?? null;
-export const pageMountReady = (tabId: string, windowId: string, tag: number | null, transfer: string) => native?.pageMountReady?.(tabId, windowId, tag, transfer) ?? false;
 
 export function nativeWorkspaceCommand(command: string, arg: string | null | undefined, windowId: string | null): boolean {
   return native?.workspaceCommand?.(command, arg ?? null, windowId) ?? false;

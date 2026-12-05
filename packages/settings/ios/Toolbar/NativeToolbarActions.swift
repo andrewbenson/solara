@@ -67,19 +67,8 @@ enum NativeToolbarActions {
       }
       NativePaneOverlays.host(windowId)?.closeNavigationMenu(tabId)
       let disposition = ToolbarActionCommand.historyDisposition(click)
-      let shown = (source as? ToolbarView)?.state?.newTabShown ?? (source as? SidebarAddressBarView)?.state?.newTabShown
-      if shown == true { return false }
       if disposition == .current {
-        if NativePinnedPageCommands.perform(click.id, arg: argument(["tabId": .string(tabId)]), windowId: windowId) { return true }
-        let live = store.state.live[tabId]
-        if back ? live?.canGoBack == true : live?.canGoForward == true {
-          return issue(back ? .goBack : .goForward, tabId: tabId)
-        }
-        if back && NativeEngineCommands.hasBack(tabId) {
-          NativeEngineCommands.request(tabId: tabId, action: "back", options: [:]) { _ in }
-          return true
-        }
-        return false
+        return NativePinnedPageCommands.perform(click.id, arg: argument(["tabId": .string(tabId)]), windowId: windowId)
       }
       let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
       let holderNavigation = store.state.tabs[holder]?.navigation

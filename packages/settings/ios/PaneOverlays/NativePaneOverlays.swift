@@ -1097,29 +1097,14 @@ private final class NativeNavigationSwipe {
   #endif
 
   private func navigate(_ action: NavigationSwipeAction) {
-    guard current, let registry = PageIssuer.shared?.registry, let state = NativeStoreHandle.store?.state else { return }
-    let pageID = self.pageID(in: state)
-    let live = state.live[pageID]
-    let shown = historyFacts(pageID).newTabShown
-    var compatibility: [String: Any]?
+    guard current, let store = WorkspaceWrites.store else { return }
     switch action {
     case .step(let direction):
-      if registration.registrationGeneration == 0 || shown || (direction == .back && live?.canGoBack != true) { compatibility = ["kind": direction.rawValue] }
-      else if pageID != registration.tabID { NativePinnedPageCommands.request(direction == .back ? "back" : "forward", tabId: registration.tabID) }
-      else { registry.call(registration, command: direction == .back ? .goBack : .goForward) { _ in } }
+      let command = direction == .back ? "back" : "forward"
+      _ = NativePinnedPageCommands.perform(command,
+        arg: JSONValue.object(["tabId": .string(registration.tabID)]).text(), windowId: windowId)
     case .item(let item):
-      if shown || item.newTab { compatibility = ["kind": "item", "title": item.title, "url": item.url, "offset": item.newTab ? "newTab" : item.offset] }
-      else if pageID != registration.tabID { NativePinnedPageCommands.request("historyOffset", tabId: registration.tabID, offset: item.offset) }
-      else { registry.call(registration, command: .goToOffset(item.offset)) { _ in } }
-    }
-    if let compatibility, let issuer = PageIssuer.shared, let document = issuer.commandReceipt(tabId: pageID) {
-      let ownership = NativeStoreHandle.ownershipGeneration
-      Task { @MainActor [weak self] in
-        guard let self, self.current, PageIssuer.shared === issuer,
-          NativeStoreHandle.ownershipGeneration == ownership, self.pageID(in: issuer.store.state) == pageID,
-          issuer.commandReceipt(tabId: pageID) == document else { return }
-        _ = await SettingsAdapters.js("pane.navigationCompatibility", self.windowId, self.registration.tabID, Double(self.generation), Double(self.registration.registrationGeneration), self.compatibilityURL, compatibility, "\(ownership):\(document)")
-      }
+      NativeWorkspaceCommands.selectHistory(tabId: registration.tabID, offset: item.offset, newTab: item.newTab, store: store)
     }
   }
 

@@ -24,8 +24,6 @@ export type WebKitNative = {
   addListener(name: "onWebKitDownload", listener: (d: Download) => void): EventSubscription;
   addListener(name: "onWebKitPermission", listener: (p: PermissionRequest) => void): EventSubscription;
   addListener(name: "onWebKitPermissionDismissed", listener: (p: { id: string }) => void): EventSubscription;
-  prepareTransfer(key: string): void;
-  releaseTransfer(key: string): void;
   resolvePermission(id: string, result: PermissionResult, remember: boolean): Promise<void>;
   downloadCommand(action: "cancel" | "pause" | "resume", id: string): Promise<void>;
   externalAppAllowances(profile: string): Promise<ExternalAppAllowance[]>;

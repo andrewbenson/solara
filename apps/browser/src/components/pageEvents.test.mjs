@@ -16,8 +16,6 @@ const answersSource = read("./layout/nativePaneOverlays.ts");
 const holdSource = read("../lib/nativeEvents.ts");
 const pooledSource = read("./pooledPages.ts");
 const historySource = read("./layout/history.ts");
-const lifecycleSource = read("../lib/tabLifecycle.ts");
-const sleepPolicySource = read("../lib/tabSleepPolicy.ts");
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const navigation = (url = "https://a.test/", more = {}) => ({ url, title: url, isLoading: false, canGoBack: true, canGoForward: false, themeColor: null, ...more });
 
@@ -91,7 +89,7 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
     "./pageState": pageState,
     "../layout/pageState": pageState,
     "./promptGuard": { usePromptInputGuard: () => (answer) => answer },
-    "../store/nativeStore": { nativeOwnsWorkspace: () => owned, nativeTabSleepRunning: () => false },
+    "../store/nativeStore": { nativeOwnsWorkspace: () => owned },
     "../store/browser": { useBrowser },
     "../store/model": { activeTabId: () => "t", engineProfile: (id) => id, isIncognitoProfile: () => false, navigationTo: (url) => ({ seq: 2, url }) },
     "../store/peek": { peekTabId: () => null },
@@ -113,7 +111,6 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
     "../../store/browser": { useBrowser },
     "../../store/openers": { backClosesToOpener: () => undefined },
     "../../store/changes": { changedIds: (next, before) => next.t === before.t ? [] : ["t"] },
-    "../../lib/livePage": { livePageId: (id) => id },
     "../store/pageProgress": { setPageProgress: (_id, value) => { progressValue = value; } },
   };
   function load(name, contents) {
@@ -132,9 +129,6 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
   }
   const webView = load("WebView", sources.webView);
   mocks["@solara/solaracore"] = { ...webView, releaseProfile: spy("releaseProfile") };
-  mocks["./tabSleepPolicy"] = load("tabSleepPolicy", sleepPolicySource);
-  const lifecycle = load("tabLifecycle", lifecycleSource);
-  mocks["../lib/tabLifecycle"] = lifecycle;
   let prompts;
   if (paired) {
     prompts = load("Prompts", sources.prompts ?? promptsSource);
@@ -181,7 +175,7 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
   return { calls, state, page, events, prompts, nativeAnswers, history, historyCalls, replaceTab,
     progress: () => progressValue, setEntries: (value) => { entries = value; }, answers: navigationHandlers,
     projectHistory: (entry) => { projectedHistory = { newTabShown: entry, backToNewTab: true, historyKnown: true }; },
-    setInlineRegistration: (id) => { registration = id; }, session, handlers, webView, props, identity, report, emit, hold, startPool, lifecycle, webviews, setAuthority: (value) => { authority = value; }, setQuitting: (value) => { quitting = value; } };
+    setInlineRegistration: (id) => { registration = id; }, session, handlers, webView, props, identity, report, emit, hold, startPool, webviews, setAuthority: (value) => { authority = value; }, setQuitting: (value) => { quitting = value; } };
 }
 
 const semantics = (calls) => calls.filter(({ name }) => ["updateTab", "updateLive", "navigated", "closeTab"].includes(name));
@@ -380,33 +374,12 @@ test("native clear matches a null navigation without clearing a reopened overlay
   pool.stop();
 });
 
-test("sleeping consumers follow native live facts and retain JS fallback", () => {
-  const native = harness();
-  native.lifecycle.noteDiscarded("t");
-  assert.equal(native.lifecycle.useIsSleeping("t"), false);
-  native.state.live.t.discarded = true;
-  assert.equal(native.lifecycle.useIsSleeping("t"), true);
-  native.state.live.t.discarded = false;
-  assert.equal(native.lifecycle.useIsSleeping("t"), false);
-  const fallback = harness({ owned: false });
-  fallback.state.live.t.discarded = true;
-  assert.equal(fallback.lifecycle.useIsSleeping("t"), false);
-  fallback.lifecycle.noteDiscarded("t");
-  assert.equal(fallback.lifecycle.useIsSleeping("t"), true);
-});
-
-test("native ready leaves profile release and discarded facts with Swift", () => {
+test("native ready leaves discarded facts with Swift", () => {
   const h = harness();
   h.state.live.t.discarded = true;
-  h.lifecycle.noteDiscarded("t");
   h.emit("onReady", { browserId: 12 });
   assert.equal(h.state.live.t.discarded, true);
-  assert.equal(h.lifecycle.useLifecycle.getState().discarded.t, true);
   assert.deepEqual(semantics(h.calls), []);
-  h.webviews.clear();
-  h.state.windows = {};
-  h.lifecycle.releaseUnusedProfiles();
-  assert.equal(h.calls.filter(({ name }) => name === "releaseProfile").length, 0);
 });
 
 test("RN context prop setters do not attach before the complete prop batch", () => {

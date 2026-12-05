@@ -1,4 +1,3 @@
-import * as developerButtons from "../site/DeveloperButtons";
 import * as developerMode from "../site/developerMode";
 import { usePages } from "./pageState";
 import * as splitActions from "./splitActions";
@@ -8,5 +7,5 @@ import { useWidths } from "./measuredWidths";
 import { nativeWindowAnchorFeed, useCardAnchors, useUrlAnchors } from "./windowLayout";
 
 if (__DEV__) {
-  (globalThis as { acLayout?: unknown }).acLayout = { pages: usePages, anchors: useUrlAnchors, cardAnchors: useCardAnchors, nativeAnchors: nativeWindowAnchorFeed, measuredWidths: useWidths, toasts: splitActions.useToasts, splitActions, tabDrag, peek: devPeeks, dock: devDocks, dockMotion: useDockMotion, developer: { ...developerMode, ...developerButtons } };
+  (globalThis as { acLayout?: unknown }).acLayout = { pages: usePages, anchors: useUrlAnchors, cardAnchors: useCardAnchors, nativeAnchors: nativeWindowAnchorFeed, measuredWidths: useWidths, toasts: splitActions.useToasts, splitActions, tabDrag, peek: devPeeks, dock: devDocks, dockMotion: useDockMotion, developer: developerMode };
 }

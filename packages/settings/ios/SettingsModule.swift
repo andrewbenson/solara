@@ -124,6 +124,11 @@ public class SettingsModule: Module {
       }
     }
 
+    AsyncFunction("pageNavigationEntries") { (tabId: String) async -> String in
+      await readPageNavigationEntries(tabId)
+    }
+
+    #if DEBUG
     Function("pageTransferReceipt") { (tabId: String) -> String? in
       onPageCommandMain { () -> String? in
         guard !NativeStoreHandle.frozen, let issuer = PageIssuer.shared,
@@ -150,6 +155,7 @@ public class SettingsModule: Module {
         }
       }
     }
+    #endif
 
     Function("workspaceCommand") { (command: String, arg: String?, windowId: String?) -> Bool in
       if Thread.isMainThread { return MainActor.assumeIsolated { NativeWorkspaceCommands.perform(command, arg: arg, windowId: windowId) } }
@@ -624,6 +630,14 @@ final class SettingsEventSink: @unchecked Sendable {
 
   init(module: SettingsModule) {
     self.module = module
+  }
+}
+
+@MainActor private func readPageNavigationEntries(_ tabId: String) async -> String {
+  await withCheckedContinuation { reply in
+    NativeWorkspaceCommands.readHistory(tabId) { entries in
+      reply.resume(returning: JSONValue.array(entries).text())
+    }
   }
 }
 

@@ -47,16 +47,6 @@ for (const mode of ["option", "failedLaunches", null]) {
     assert.deepEqual(f.effects, [["site", "work", "https://example.test"]]);
   });
 
-  test(`developer Clear Cookies and Refresh reaches site data effect in mode ${mode}`, async () => {
-    const f = fixture(mode);
-    const page = { clearSiteData: async () => { f.effects.push("clear"); }, reload: () => f.effects.push("reload") };
-    f.modules["../../lib/webviews"] = { webviews: new Map([["tab", page]]) };
-    f.modules["../../lib/livePage"] = { withLivePage: async (id, run) => run(page) };
-    const { runDeveloperReloadChoice } = compile("apps/browser/src/components/site/DeveloperButtons.tsx", f.modules);
-    await runDeveloperReloadChoice("tab", "clearCookies");
-    assert.deepEqual(f.effects, ["clear", "reload"]);
-  });
-
   test(`the site panel installs no JavaScript clear or reload route in mode ${mode}`, () => {
     const f = fixture(mode);
     f.modules["../settings/nativeSettings"] = {

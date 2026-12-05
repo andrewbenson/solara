@@ -12,14 +12,12 @@ import { bookmarkCatalog } from "../store/bookmarkProjection";
 import { commandHandlers, runCommand } from "./commands";
 import * as favicons from "./favicons";
 import { probeStore } from "./perfProbe";
-import { useLifecycle } from "./tabLifecycle";
 import { webviews } from "./webviews";
 
 export function startDevHarness() {
   probeStore("pages", usePages);
   probeStore("sidebarUi", useSidebarUi);
   probeStore("favicons", favicons.useFavicons);
-  probeStore("lifecycle", useLifecycle);
   for (const level of ["error", "warn"] as const) {
     const original = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
@@ -45,9 +43,6 @@ export function startDevHarness() {
   const ac = {
     store, actions, runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
     pageState: usePages,
-    get withLivePage(): typeof import("./livePage").withLivePage {
-      return require("./livePage").withLivePage;
-    },
     reload: () => setTimeout(() => require("react-native").DevSettings.reload(), 100),
     panelFrameMarks: () => require("./perfMarks").panelFrameMarks() as [string, number][],
     get bookmarks(): typeof import("./bookmarkWriter").bookmarkWriter {

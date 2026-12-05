@@ -462,20 +462,18 @@ try {
         };
         look();
       });
-      const sweepBoth = (tabId, hadPage) => store.devTabSleep("sweep")
-        .then((native) => (globalThis.acLifecycle ? acLifecycle.sweep({ idleMs: 0 }) : Promise.resolve(null))
-          .then((js) => pool.devPageIds().then((after) => ({ tabId, hadPage, nativeSweep: JSON.parse(native), jsSweep: js, pageAfterSweep: after.includes(tabId) }))));
+      const sweep = (tabId, hadPage) => store.devTabSleep("sweep")
+        .then((native) => pool.devPageIds().then((after) => ({ tabId, hadPage, nativeSweep: JSON.parse(native), pageAfterSweep: after.includes(tabId) })));
       return expo.modules.SolaraApp.devPostKeys("w1", [{ key: "t", keyCode: 17, modifiers: ["command"] }])
         .then(findPlaceholder)
-        .then((tabId) => tabId ? pool.devPageIds().then((ids) => sweepBoth(tabId, ids.includes(tabId))) : { tabId });
+        .then((tabId) => tabId ? pool.devPageIds().then((ids) => sweep(tabId, ids.includes(tabId))) : { tabId });
     `, 12000);
     Object.assign(partial, raced);
-    const { tabId, hadPage, nativeSweep, jsSweep } = raced;
+    const { tabId, hadPage, nativeSweep } = raced;
     assert.ok(tabId, "placeholder made");
     assert.equal(hadPage, false, "the sweep ran while the placeholder had no page");
     assert.equal(nativeSweep.error, undefined, JSON.stringify(nativeSweep));
     assert.ok(!(nativeSweep.slept ?? []).includes(tabId), "native sleep skipped the placeholder");
-    assert.ok(!(jsSweep ?? []).includes(tabId), "JS sleep skipped the placeholder");
     const state = await nativeState();
     assert.equal(state.tabs[tabId]?.newTabPlaceholder, true);
     assert.equal(active(state), tabId);

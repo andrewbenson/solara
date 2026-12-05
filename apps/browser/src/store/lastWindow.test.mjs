@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("./browser.ts");
-const { launchTab } = await import("./launchTab.ts");
 const S = () => useBrowser.getState();
 function fixture() {
   S().hydrate({});
@@ -52,13 +51,4 @@ test("New Window leaves the kept window intact and physical close acknowledges d
   assert.ok(S().windows[id]);
   assert.ok(!S().windows[other]);
   assert.equal(S().closedWindows.length, 1);
-});
-
-test("a kept window can prewarm its active page even when ordinary restore is disabled", () => {
-  const { id, a } = fixture();
-  S().updateSettings({ restoreSession: false });
-  S().setWindowKeptOnClose(id, true);
-  assert.equal(launchTab(S(), id)?.id, a);
-  S().setWindowKeptOnClose(id, false);
-  assert.equal(launchTab(S(), id), null);
 });

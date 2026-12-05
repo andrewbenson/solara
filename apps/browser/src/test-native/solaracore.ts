@@ -244,7 +244,6 @@ function engineCall(name: string, profile: string, json: string | null): Promise
 }
 
 export const cancelledDownloads: string[] = [];
-export const revealedTabs: string[] = [];
 export const linkRoute: { next: LinkRoute } = { next: {} };
 export const extensionAnswers = {
   actionStates: async (_browserId: number, _ids: string[]): Promise<Record<string, ActionState>> => ({}),
@@ -277,12 +276,6 @@ const cef: Modules["SolaraCEF"] = {
   notificationDebugDisplayed: async () => unfaked("SolaraCEF", "notificationDebugDisplayed"),
   engineInfo: () => unfaked("SolaraCEF", "engineInfo"),
   chromeWindows: () => Promise.resolve([]),
-  prepareTransfer: () => {},
-  releaseTransfer: () => {},
-  claimLaunchTab: () => {},
-  revealTab: (key) => void revealedTabs.push(key),
-  dropTabReveals: (key) => void revealedTabs.push(`drop over ${key}`),
-  revealOffered: (adoptId, key) => void revealedTabs.push(`${adoptId} over ${key}`),
   routeLinkTabs: () => Promise.resolve(linkRoute.next),
   tabStripCommand: (id, command) => (tabStripHost().command(command, id), Promise.resolve()),
   tabStrips: () => tabStripHost().snapshot(),
@@ -393,8 +386,6 @@ export const solaraCoreNativeModules: Modules = {
 const webKitEvents = nativeEvents();
 const webKit: SolaraCoreOptionalNativeModules["SolaraWebKit"] = {
   addListener: webKitEvents.addListener,
-  prepareTransfer: () => {},
-  releaseTransfer: () => {},
   resolvePermission: () => Promise.resolve(),
   downloadCommand: (action, id) => (action === "cancel" && cancelledDownloads.push(id), Promise.resolve()),
   externalAppAllowances: () => Promise.resolve([]),

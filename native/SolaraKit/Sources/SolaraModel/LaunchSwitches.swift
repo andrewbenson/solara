@@ -18,7 +18,6 @@ public enum LaunchSwitch: String, CaseIterable, Sendable {
   case nativeBookmarks = "SOLARA_NATIVE_BOOKMARKS"
   case syncRedesign = "SOLARA_SYNC_REDESIGN"
   case nativeServices = "SOLARA_NATIVE_SERVICES"
-  case nativeTabSleep = "SOLARA_NATIVE_TAB_SLEEP"
 
   public static let experiments: [LaunchSwitch] = [
     .nativeShell, .shellPanes, .nativeTopStrip,
@@ -30,7 +29,7 @@ public enum LaunchSwitch: String, CaseIterable, Sendable {
   static let developmentOnly: Set<LaunchSwitch> = [.syncRedesign, .nativeBookmarks]
   public static let onByDefault: Set<LaunchSwitch> = [
     .nativeShell, .nativeTopStrip, .nativeBookmarksBar, .nativeBookmarks,
-    .shellPanes, .nativePagesPool, .shellMainTop, .nativeTabSleep,
+    .shellPanes, .nativePagesPool, .shellMainTop,
   ]
 
   public var needs: [LaunchSwitch] {

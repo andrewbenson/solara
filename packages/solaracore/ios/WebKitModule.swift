@@ -17,8 +17,6 @@ public class WebKitModule: Module {
     }
 
     AsyncFunction("prepareContentBlocker") { MainActor.assumeIsolated { WebKitStartup.prepareContentBlocker() } }.runOnQueue(.main)
-    Function("prepareTransfer") { (key: String) in WebKitHub.shared.prepareTransfer(key) }
-    Function("releaseTransfer") { (key: String) in WebKitHub.shared.releaseTransfer(key) }
     AsyncFunction("resolvePermission") { (id: String, result: String, remember: Bool?) in
       WebKitHub.shared.resolvePermission(id, result: result, remember: remember ?? false)
     }.runOnQueue(.main)

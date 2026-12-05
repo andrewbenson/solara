@@ -152,104 +152,6 @@ test("a delayed shell history event does not select a row from a reopened menu",
   assert.deepEqual(f.effects, [["dismiss"], ["history", "a", "two"]]);
 });
 
-test("compatibility handoff ignores a temporary mount while the destination page arrives", async () => {
-  const f = fixture();
-  const mounts = compile("apps/browser/src/lib/webviews.ts", f.modules);
-  const state = {
-    tabs: { copy: { windowId: "target", pageIn: "holder" }, holder: { windowId: "source" } },
-    active: { target: "copy" },
-  };
-  const oldRef = mounts.webviewRef("holder");
-  let ready = false;
-  let physical = "source";
-  oldRef({ label: "old source" });
-  const { withLivePage } = compile("apps/browser/src/lib/livePage.ts", {
-    "@solara/settings": {
-      pageTransferReceipt: () => "source-document",
-      pageMountReady: (id, windowId, tag, receipt) => id === "holder" && windowId === physical && tag === 2 && ready && receipt === "source-document",
-    },
-    "../store/browser": { useBrowser: { getState: () => state, subscribe: () => () => {} } },
-    "../store/model": { activeTabId: (snapshot, windowId) => snapshot.active[windowId] },
-    "../components/layout/pinHandoff": { requestPinHandOff: () => {
-      state.tabs.holder.windowId = "target";
-      state.active.target = "holder";
-      oldRef(null);
-      return true;
-    } },
-    "./webviews": mounts,
-  });
-  const issued = [];
-  const completion = withLivePage("copy", (page) => issued.push(page.label));
-  const temporaryRef = mounts.webviewRef("holder", true);
-  temporaryRef({ label: "temporary", nativeTag: () => 1 });
-  await new Promise((resolve) => setImmediate(resolve));
-  const destinationRef = mounts.webviewRef("holder");
-  destinationRef({ label: "destination", nativeTag: () => 2 });
-  temporaryRef(null);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(issued, []);
-  physical = "target";
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.deepEqual(issued, []);
-  ready = true;
-  await completion;
-
-  assert.deepEqual(issued, ["destination"]);
-});
-
-test("compatibility arrival keeps the original physical document and ends on deselection", async () => {
-  async function arrival(scenario) {
-    const mounts = compile("apps/browser/src/lib/webviews.ts", fixture().modules);
-    const page = { nativeTag: () => 2 };
-    mounts.webviewRef("holder")(page);
-    const state = {
-      tabs: { copy: { windowId: "target", pageIn: "holder" }, holder: { windowId: "source" } },
-      active: { target: "copy" },
-    };
-    let physicallyArrived = false;
-    let document = "original";
-    const listeners = new Set();
-    const select = (id) => {
-      state.active.target = id;
-      for (const listener of listeners) listener(state);
-    };
-    const { withLivePage } = compile("apps/browser/src/lib/livePage.ts", {
-      "@solara/settings": {
-        pageTransferReceipt: () => document,
-        pageMountReady: (id, window, tag, receipt) => physicallyArrived &&
-          id === "holder" && window === "target" && tag === 2 && receipt === document,
-      },
-      "../store/browser": { useBrowser: {
-        getState: () => state,
-        subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
-      } },
-      "../store/model": { activeTabId: (snapshot, window) => snapshot.active[window] },
-      "../components/layout/pinHandoff": { requestPinHandOff: () => {
-        state.tabs.holder.windowId = "target";
-        select("holder");
-        return true;
-      } },
-      "./webviews": mounts,
-    });
-    const issued = [];
-    const pending = withLivePage("copy", (handle) => issued.push(handle));
-    if (scenario === "reselect") {
-      select("another");
-      await new Promise((resolve) => setTimeout(resolve, 70));
-      select("holder");
-    }
-    if (scenario === "new document") document = "replacement";
-    physicallyArrived = true;
-    await pending;
-    assert.equal(listeners.size, 0);
-    return { issued, page };
-  }
-  const { issued, page } = await arrival("original");
-  assert.deepEqual(issued, [page]);
-  assert.deepEqual((await arrival("new document")).issued, []);
-  assert.deepEqual((await arrival("reselect")).issued, []);
-});
-
 test("native New Tab presentation updates the holder and rejects a delayed same-URL document", () => {
   const path = "apps/browser/src/components/layout/history.ts";
   const fixture = (source) => {
@@ -258,7 +160,7 @@ test("native New Tab presentation updates the holder and rejects a delayed same-
       tabs: { copy: { windowId: "w1", pageIn: "holder", url }, holder: { windowId: "w2", url, title: "First" } },
       updateTab: (id, patch) => Object.assign(state.tabs[id], patch),
     };
-    const pages = { copy: {}, holder: {} };
+    const pages = { copy: {}, holder: { backToNewTab: true } };
     const handlers = {};
     let document = "first";
     compile(path, {

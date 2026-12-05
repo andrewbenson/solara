@@ -1,40 +1,19 @@
 import { useSyncExternalStore } from "react";
-import { pageCommandReceipt, pageTransferReceipt, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
-import { isPageCurrent, nativePageFacts } from "@solara/store";
+import { pageCommandReceipt, pageNavigationEntries, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import { create } from "zustand";
 import { publishPageContext } from "../pageEvents";
-import { goBackAcrossEngines } from "../../lib/engines";
-import { livePageId, withLivePage } from "../../lib/livePage";
-import { webviews } from "../../lib/webviews";
 import { useBrowser } from "../../store/browser";
 import { changedIds } from "../../store/changes";
-import { closeTab } from "../../lib/actions";
-import { backClosesToOpener, backSelection } from "../../store/openers";
+import { backSelection } from "../../store/openers";
 import { useShallow } from "zustand/react/shallow";
-import type { BrowserState } from "../../store/browser";
-import { backAction, knownHistoryFor, type BackAction, type BackFacts } from "./backAction";
+import { backAction, knownHistoryFor, type BackAction } from "./backAction";
 import { internalPageOf, tabDestination } from "../pages/urls";
 import { pageOf, patchPage, usePage } from "./pageState";
 
 const store = () => useBrowser.getState();
 
-function backFacts(s: BrowserState, tabId: string): { pageId: string; facts: BackFacts } {
-  const pageId = livePageId(tabId);
-  const page = pageOf(pageId);
-  const live = s.live[pageId];
-  return {
-    pageId,
-    facts: {
-      newTabShown: !!page.newTabShown,
-      canGoBack: !!live?.canGoBack,
-      engineBack: nativeEngineBackAvailable(pageId),
-      backToNewTab: !!page.backToNewTab,
-      historyKnown: !!live && page.historyKnown,
-      opener: backClosesToOpener(s, tabId),
-    },
-  };
-}
+const livePageId = (tabId: string) => store().tabs[tabId]?.pageIn ?? tabId;
 
 const subscribeEngineBack = (notify: () => void) => {
   const subscription = onEngineBackChanged(notify);
@@ -57,31 +36,11 @@ export function useHistoryAvailability(tabId: string) {
 }
 
 export function goBack(tabId: string): void {
-  if (nativeWorkspaceCommand("back", JSON.stringify({ tabId }), null)) return;
-  const { pageId, facts } = backFacts(store(), tabId);
-  const action = backAction(facts);
-  if (action === "opener") return closeToOpener(tabId, facts.opener!);
-  if (action === "none") return;
-  if (pageId !== tabId) return void withLivePage(tabId, (_, id) => goBackInPage(id));
-  goBackInPage(tabId);
-}
-
-function goBackInPage(tabId: string): void {
-  if (pageOf(tabId).newTabShown) return;
-  if (store().live[tabId]?.canGoBack) return void webviews.get(tabId)?.goBack();
-  if (nativeEngineBackAvailable(tabId)) return void goBackAcrossEngines(tabId);
-  if (pageOf(tabId).backToNewTab) showNewTab(tabId);
-}
-
-function closeToOpener(tabId: string, opener: string): void {
-  closeTab(tabId, opener).catch((error: unknown) => console.warn(`[back] closing ${tabId} for its opener failed`, error));
+  nativeWorkspaceCommand("back", JSON.stringify({ tabId }), null);
 }
 
 export function goForward(tabId: string): void {
-  if (nativeWorkspaceCommand("forward", JSON.stringify({ tabId }), null)) return;
-  if (livePageId(tabId) !== tabId) return void withLivePage(tabId, (_, id) => goForward(id));
-  if (pageOf(tabId).newTabShown) return hideNewTab(tabId);
-  void webviews.get(tabId)?.goForward();
+  nativeWorkspaceCommand("forward", JSON.stringify({ tabId }), null);
 }
 
 function showNewTab(tabId: string, keep?: { url: string; title: string }) {
@@ -91,12 +50,6 @@ function showNewTab(tabId: string, keep?: { url: string; title: string }) {
   publishPageContext(tabId);
   const internal = internalPageOf(tabDestination(tab)) !== null;
   store().updateTab(tabId, { url: "", title: "", favicon: null, ...(internal ? { navigation: null } : {}) });
-}
-
-function goBackToNewTab(tabId: string, offset: number, first: { url: string; title: string }) {
-  if (!pageOf(tabId).backToNewTab || pageOf(tabId).newTabShown) return;
-  if (offset) void webviews.get(tabId)?.goToOffset(offset);
-  showNewTab(tabId, offset ? first : undefined);
 }
 
 function hideNewTab(tabId: string) {
@@ -121,12 +74,13 @@ export type HistoryItem = {
   title: string;
   url: string;
   offset: number | "newTab";
+  fromOffset?: number;
 };
 
 export async function historyItems(asked: string, direction: -1 | 1, max = 15): Promise<HistoryItem[]> {
   const tabId = livePageId(asked);
   const page = pageOf(tabId);
-  const list = (await webviews.get(tabId)?.navigationEntries()) ?? [];
+  const list = await pageNavigationEntries(asked);
   const current = list.findIndex((e) => e.current);
   if (page.newTabShown) {
     if (direction < 0) return [];
@@ -145,39 +99,15 @@ export async function historyItems(asked: string, direction: -1 | 1, max = 15): 
       items.push({ key: String(i), title: e.title || e.url, url: e.url, offset: i - current });
     }
   }
-  if (direction < 0 && page.backToNewTab && items.length < max) items.push({ key: "newTab", title: "New Tab", url: "", offset: "newTab" });
+  if (direction < 0 && page.backToNewTab && items.length < max) items.push({ key: "newTab", title: "New Tab", url: "", offset: "newTab", fromOffset: -Math.max(0, current) });
   return items;
 }
 
 export async function goToHistoryItem(tabId: string, item: HistoryItem, current = () => true, document?: string | null): Promise<void> {
   if (!current()) return;
-  if (typeof item.offset === "number" && item.offset !== 0 && !pageOf(livePageId(tabId)).newTabShown &&
-      nativeWorkspaceCommand("historyOffset", JSON.stringify({ tabId, offset: item.offset, document }), null)) return;
-  const holder = livePageId(tabId);
-  if (holder !== tabId) {
-    const transfer = pageTransferReceipt(holder);
-    const request = compatibilityMenuRequest;
-    return withLivePage(tabId, (_, id) => {
-      const arrived = () => request === compatibilityMenuRequest && pageTransferReceipt(id) === transfer;
-      void goToHistoryItem(id, item, arrived, pageCommandReceipt(id));
-    });
-  }
-  const page = pageOf(tabId);
-  if (item.offset === "newTab") {
-    const list = (await webviews.get(tabId)?.navigationEntries()) ?? [];
-    if (!current()) return;
-    const index = list.findIndex((e) => e.current);
-    if (index <= 0 || !list[0]) return goBack(tabId);
-    return goBackToNewTab(tabId, -index, list[0]);
-  }
-  if (page.newTabShown) {
-    hideNewTab(tabId);
-    if (item.offset) void webviews.get(tabId)?.goToOffset(item.offset);
-    return;
-  }
-  if (item.offset === -1) return goBack(tabId);
-  if (item.offset === 1) return goForward(tabId);
-  if (item.offset) void webviews.get(tabId)?.goToOffset(item.offset);
+  const newTab = item.offset === "newTab";
+  const offset = typeof item.offset === "number" ? item.offset : item.fromOffset ?? 0;
+  nativeWorkspaceCommand("historyItem", JSON.stringify({ tabId, offset, newTab, document }), null);
 }
 
 let nativeMenuRequest = 0;
@@ -204,12 +134,11 @@ export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
   const instance = ++compatibilityMenuRequest;
   const pageId = livePageId(tabId);
   const document = pageCommandReceipt(pageId);
-  const handle = webviews.get(pageId);
   const tab = store().tabs[pageId];
   const current = () => instance === compatibilityMenuRequest && livePageId(tabId) === pageId &&
     store().tabs[tabId]?.windowId === windowId && store().tabs[pageId]?.windowId === tab?.windowId &&
     store().tabs[pageId]?.navigation?.seq === tab?.navigation?.seq && store().tabs[pageId]?.url === tab?.url &&
-    webviews.get(pageId) === handle && pageCommandReceipt(pageId) === document;
+    pageCommandReceipt(pageId) === document;
   const items = await historyItems(tabId, direction);
   if (!items.length || !current()) return;
   useHistoryMenu.setState({ menu: { tabId, direction, items, instance, pageId, document, current } });
@@ -218,31 +147,14 @@ export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
 export const closeHistoryMenu = () => useHistoryMenu.setState({ menu: null });
 
 
-type NavigationCompatibilityAction = { kind: "back" | "forward" } | ({ kind: "item" } & HistoryItem);
-const nativeNavigationCurrent = (windowId: string, tabId: string, generation: number) => generation > 0 && windowNativeLayoutGeneration(windowId) === generation && store().tabs[tabId]?.windowId === windowId;
-
 addNativeSettingsHandlers({
-  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean, document?: string) => {
+  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean,
+    document?: string | null, firstUrl?: string | null, firstTitle?: string | null) => {
     const tab = store().tabs[tabId];
-    if (tab?.windowId !== windowId || tab.url !== sourceUrl ||
-        (document !== undefined && pageCommandReceipt(tabId) !== document)) return;
-    if (showing) showNewTab(tabId);
+    if (tab?.windowId !== windowId || tab.url !== sourceUrl || pageCommandReceipt(tabId) !== (document ?? null)) return false;
+    if (showing && !pageOf(tabId).backToNewTab) return false;
+    if (showing) showNewTab(tabId, typeof firstUrl === "string" ? { url: firstUrl, title: firstTitle ?? "" } : undefined);
     else hideNewTab(tabId);
-  },
-  "pane.navigationCompatibility": (windowId: string, tabId: string, generation: number, registrationGeneration: number, sourceUrl: string, action: NavigationCompatibilityAction, document?: string) => {
-    const facts = nativePageFacts(tabId);
-    const pageCurrent = () => {
-      if (!nativeNavigationCurrent(windowId, tabId, generation) ||
-          (document !== undefined && pageCommandReceipt(livePageId(tabId)) !== document)) return false;
-      if (registrationGeneration === 0) {
-        const tab = store().tabs[tabId];
-        return !!tab && tab.url === sourceUrl && (internalPageOf(tabDestination(tab)) !== null || !tabDestination(tab));
-      }
-      return !!facts && isPageCurrent({ tabId, sessionGeneration: facts.generation, registrationGeneration });
-    };
-    if (!pageCurrent()) return;
-    if (action.kind === "back") goBack(tabId);
-    else if (action.kind === "forward") goForward(tabId);
-    else if (action.kind === "item") void goToHistoryItem(tabId, action, pageCurrent, document);
+    return true;
   },
 });

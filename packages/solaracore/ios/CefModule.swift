@@ -105,22 +105,16 @@ public class CefModule: Module {
     AsyncFunction("devKeptOnClose") { (browserId: Int) in SolaraCoreWebView.devKeptOnClose(browserId: Int32(browserId)) }.runOnQueue(.main)
     AsyncFunction("devFailKeptMoves") { (count: Int) in SolaraCoreWebView.devFailKeptMoves(count) }.runOnQueue(.main)
     AsyncFunction("devKeepTabsOnClose") { (count: Int) in SolaraCoreWebView.devKeepTabsOnClose(count) }.runOnQueue(.main)
+    #if DEBUG
     AsyncFunction("devRevealProbe") { (action: String, tabId: String, value: String) in
       SolaraCoreWebView.devRevealProbe(action, tabId: tabId, value: value)
     }.runOnQueue(.main)
+    #endif
     AsyncFunction("devFocusPage") { (browserId: Int) in SolaraCoreWebView.devFocusPage(browserId: Int32(browserId)) }.runOnQueue(.main)
     AsyncFunction("devWindow") { (windowNumber: Int, action: String) -> String in
       guard let window = NSApp.window(withWindowNumber: windowNumber) else { return "" }
       return ACChromeWindowHost.devAction(action, window: window) ?? ""
     }.runOnQueue(.main)
-    Function("prepareTransfer") { (key: String) in SolaraCoreWebView.prepareTransfer(key) }
-    Function("releaseTransfer") { (key: String) in SolaraCoreWebView.releaseTransfer(key) }
-    Function("claimLaunchTab") { (key: String, url: String, profile: String) in
-      SolaraCoreWebView.claimLaunchTab(key, url: url, profile: profile)
-    }
-    Function("revealTab") { (key: String) in SolaraCoreWebView.revealTab(key) }
-    Function("dropTabReveals") { (key: String) in SolaraCoreWebView.dropTabReveals(key) }
-    Function("revealOffered") { (adoptId: String, key: String) in SolaraCoreWebView.revealOffered(adoptId, over: key) }
     AsyncFunction("routeLinkTabs") { (urls: [String]) -> [String: Any] in SolaraCoreWebView.routeLinkTabs(urls) }.runOnQueue(.main)
     AsyncFunction("tabStripCommand") { (id: Int, command: [String: Any]) in
       if SolaraCoreTabStrip.commandsClaimed { return NSLog("[tabs] a script sent a strip command after Swift took over the strip; dropped") }

@@ -11,5 +11,3 @@ export const hasOwnOrSharedPage = (t: Tab) => hasPage(t) || !!t.pageIn;
 export const isLazy = (t: Tab) => !!t.url && !hasPage(t);
 
 export const needsPage = (t: Tab) => isLazy(t) && !t.pageIn;
-
-export const restoredLazily = (t: Tab) => needsPage(t) && !t.unloaded;

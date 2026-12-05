@@ -279,14 +279,8 @@ JS retains presentation projections for both hosts, including favicon, prompts, 
 There are no duplicate JS created/gone/navigation/media/download/discard/ready writes on the owned path.
 The page issuer marks profiles loaded on page readiness for native resource release. Sleeping hooks read owned live.discarded.
 
-Automatic sleeping is native by default (`LaunchSwitch.nativeTabSleep`). `status().nativeTabSleep` is the runner's
-lock-backed running value, not just the launch switch; JS's `nativeTabSleepRunning()` also requires native workspace
-ownership. While it is true, `lib/tabLifecycle` makes no automatic sleep decisions. The runner runs only while
-`TabSleepPermissionFeed.servesPages`: its permission feed knows only pooled pages, so with the pool or the shell off
-it stays off and the JS fallback decides, as it does with `SOLARA_NATIVE_TAB_SLEEP=0` in development or without native
-workspace ownership. Both paths honor `sleepInactiveTabs`. The native page attachment protects capture and the
-New Tab Forward overlay before any presentation events reach JavaScript. Manual sleep uses the runner while it is
-available. Swift releases unused profiles in the owned workspace. Battery saver still has JavaScript callers.
+The store's `nativeTabSleep` status reports automatic sweep availability. Swift runs the same permission and
+page-fact checks for inline and pooled pages. Turning automatic sleep off leaves eligible manual sleep available.
 
 `updateRNPageContext(tabId, sessionGeneration, context): boolean` publishes only to the exact current attachment;
 `isRNPageCurrent(tabId, sessionGeneration): boolean` is nonactivating. The shared RN/pool helpers

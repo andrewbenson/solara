@@ -12,11 +12,11 @@ public final class EarlyLaunchTabProvider: Sendable {
     self.readCache = readCache
   }
 
-  public static func resolve(environment: String?, cache: Data?) -> Bool {
+  public static func resolve(environment: String?, cache: Data?, name: String = "launchTab") -> Bool {
     var override: Bool?
     for part in (environment ?? "").components(separatedBy: ",") {
       let pair = part.components(separatedBy: "=").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      guard pair.count >= 2, pair[0] == "launchTab" else { continue }
+      guard pair.count >= 2, pair[0] == name else { continue }
       switch pair[1] {
       case "off", "0", "false": override = false
       case "on", "1", "true": override = true
@@ -25,7 +25,7 @@ public final class EarlyLaunchTabProvider: Sendable {
     }
     if let override { return override }
     guard let cache, let document = try? JSONValue.parse(cache) else { return true }
-    return document["switches"]?["launchTab"] != .bool(false)
+    return document["switches"]?[name] != .bool(false)
   }
 
   public func refresh() throws {

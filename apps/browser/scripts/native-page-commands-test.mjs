@@ -11,6 +11,8 @@ assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-page-com
 const baseline = process.argv.includes("--baseline");
 const slice10Only = process.argv.includes("--slice10-only");
 const historyPresentationOnly = process.argv.includes("--history-presentation-only");
+const batteryMode = process.argv.find(arg => arg.startsWith("--battery="))?.split("=")[1];
+const earlyClaim = process.argv.includes("--early-claim");
 const revealMode = process.argv.find(arg => arg.startsWith("--reveal="))?.split("=")[1];
 const offeredFocus = revealMode === "offered-focus";
 const closeWarningOnly = process.argv.includes("--close-warning-only");
@@ -238,13 +240,11 @@ async function sharedPinNewTabPresentation(base) {
   if (!baseline) {
     const frozen = Object.values((await nativeState()).tabs).find(t => t.windowId === "w1" && t.pageIn === blank)?.id;
     assert.ok(frozen);
-    await step("compatibility command waits for the physically moved page", () => run(`
-      void ac.withLivePage(${jsLiteral(frozen)}, page => {
-        void page.evaluate("post('result', JSON.stringify(location.pathname))").then(value => { globalThis.slice10CompatibilityResult = value; });
-      });
-      return true;
-    `), async (_, state) => state.tabs[blank].windowId === "w1" && state.tabs[blank].url === url &&
-      (await run("return globalThis.slice10CompatibilityResult;")) === "/first-in-new-tab");
+    const before = loads("/first-in-new-tab");
+    await step("native reload waits for the physically moved page", () =>
+      menu("w1", "reload", JSON.stringify({ tabId: frozen })), async (_, state) =>
+        state.tabs[blank].windowId === "w1" && state.tabs[blank].url === url &&
+        loads("/first-in-new-tab") > before && await mountedIn(blank, "w1"));
   }
   await run(`ac.store.getState().pinTabs([${jsLiteral(blank)}], false); return true;`);
 }
@@ -400,6 +400,69 @@ async function adoptedPageFocus(base, delivery) {
   }
 }
 
+async function batteryNegotiation(mode) {
+  const readChrome = () => run('return expo.modules.SolaraCEF.engineCall("ac_battery_saver", "", "{}").then(JSON.parse);');
+  const system = await run('return expo.modules.SolaraCEF.systemState();');
+  const native = (input = null) => run(`return expo.modules.SolaraStoreAdapter.devBatterySaver(${jsLiteral(input && JSON.stringify(input))}).then(JSON.parse);`);
+  const setting = (batterySaverWhen) => run(`ac.store.getState().updateSettings({ batterySaverWhen: ${jsLiteral(batterySaverWhen)} }); return true;`);
+  const expect = async (label, enabled, chrome = true, nativeStatus = true) => {
+    let observed;
+    const expectedMode = chrome ? (enabled ? "on" : "off") : "default";
+    await until(label, async () => {
+      const engine = await readChrome();
+      const saver = nativeStatus ? await nativeLast() : null;
+      observed = { engine, saver };
+      return (!chrome || engine.state === (enabled ? 3 : 0)) &&
+        (!nativeStatus || (saver.enabled === enabled && saver.chromeOwns === chrome && saver.mode === expectedMode && !saver.negotiating));
+    });
+    pass(label, observed);
+  };
+  let input = null;
+  const nativeLast = () => native(input);
+  if (mode === "main") {
+    await setting("never");
+    await expect("real power source with Battery Saver set to Never", false, true, false);
+    await setting("unplugged");
+    await expect("real power source with Battery Saver set to When unplugged", system.onBattery || system.lowPowerMode, true, false);
+    pass("VM system power state", system);
+    return;
+  }
+  if (mode === "real") {
+    await setting("never");
+    await expect("real power source with Battery Saver set to Never", false);
+    await setting("unplugged");
+    await expect("real power source with Battery Saver set to When unplugged", system.onBattery || system.lowPowerMode);
+    pass("VM system power state", system);
+    return;
+  }
+  try {
+    input = { onBattery: true, batteryLevel: 0.21, lowPowerMode: false };
+    await native(input);
+    await setting("lowBattery");
+    if (mode === "fallback") {
+      await expect("fallback sampler requests Chrome's default above 20%", false, false);
+      input.batteryLevel = 0.2;
+      await expect("fallback sampler takes responsibility at 20%", true, false);
+      input.onBattery = false;
+      await expect("fallback sampler disables on AC", false, false);
+      return;
+    }
+    await expect("simulated 21% leaves Chrome Battery Saver off", false);
+    input.batteryLevel = 0.2;
+    await expect("simulated 20% enables Chrome Battery Saver", true);
+    input.batteryLevel = 0.21;
+    await expect("simulated 21% retains Battery Saver after reaching 20%", true);
+    input.onBattery = false;
+    await expect("simulated AC power clears the low battery latch", false);
+    input.lowPowerMode = true;
+    await expect("simulated Low Power Mode enables Chrome Battery Saver", true);
+    await setting("never");
+    await expect("Never disables Battery Saver during simulated Low Power Mode", false);
+  } finally {
+    await native(null);
+  }
+}
+
 async function revealPaintBoundaries(base, mode) {
   const probe = (action, id = "a", value = "") =>
     run(`return expo.modules.SolaraCEF.devRevealProbe(${jsLiteral(action)}, ${jsLiteral(id)}, ${jsLiteral(value)});`);
@@ -413,8 +476,12 @@ async function revealPaintBoundaries(base, mode) {
       await run('ac.store.getState().activate("b"); return true;');
       await until("inline reveal reaches AppKit hit testing and page focus", async () => (await probe("status", "b")).input);
       assert.deepEqual((await probe("status", "b")).input, { hitIncoming: false, focusedIncoming: false });
-      await until("inline cover ends even with its frame reply withheld", async () => !(await probe("status", "b")).covering, 2000);
-      pass("inline cover blocks AppKit page hit testing and focus until its backstop");
+      await until("incoming inline renderer acknowledges its frame", async () => (await probe("status", "b")).reply);
+      await sleep(350);
+      const held = await probe("status", "b");
+      assert.equal(held.covering, true, "inline reveal must retain the outgoing view while the acknowledgement is withheld");
+      assert.equal((await probe("release", "b")).covering, false, "the matching acknowledgement releases the outgoing view");
+      pass("inline cover holds past the old deadline and releases on the incoming frame acknowledgement");
     } finally {
       await probe("clear", "b");
     }
@@ -459,9 +526,12 @@ driver: try {
     data: join(output, "data"), fresh: true, onboarded: true, probe: true, keepData: true,
     env: {
       SOLARA_NATIVE_WINDOW_LAYOUT: process.env.SOLARA_NATIVE_WINDOW_LAYOUT ?? "1",
+      SOLARA_TAB_POOL: process.env.SOLARA_TAB_POOL,
+      SOLARA_SWITCHES: process.env.SOLARA_SWITCHES,
       SOLARA_TRACE_VISIBILITY: process.env.SOLARA_TRACE_VISIBILITY,
     },
     session: session({
+      ...(earlyClaim ? { launchTab: { id: "a", url: `${base}/a`, profile: "" } } : {}),
       windows: [{ id: "w1", frame: [80, 80, 1100, 800], activeTabIds: { default: "a" } }],
       tabs: [
         { id: "a", url: `${base}/a`, title: "A" },
@@ -482,6 +552,18 @@ driver: try {
   handlerBaseline = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${jsLiteral(baseline)}); return stats;`);
 
   pass("native layout capability", { layout: await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");') });
+  if (earlyClaim) {
+    await until("the early renderer is ready in the selected tab", state => state.live.a?.isLoading === false);
+    assert.equal(loads("/a"), 1, "mounting the early page must reuse the launched document");
+    pass("early launch mounts the same renderer with one navigation", { loads: loads("/a") });
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
+  if (batteryMode) {
+    await batteryNegotiation(batteryMode);
+    console.log(`${evidence.length}/${evidence.length} passed`);
+    break driver;
+  }
   if (revealMode) {
     if (offeredFocus) {
       await adoptedPageFocus(base, process.argv.find(arg => arg.startsWith("--delivery="))?.split("=")[1] ?? "normal");
@@ -601,8 +683,12 @@ driver: try {
     pass("bookmark menu target and consumed no-ops", { windowId, tabId });
   }
   await openBookmarkIn("w1", "a");
+  const fixtureLoads = loads("/a");
   await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/a`)}); return true;`);
-  await until("bookmark leaves page ready for existing checks", (s) => s.tabs.a.url === `${base}/a`);
+  await until("bookmark leaves page ready for existing checks", async (s) =>
+    loads("/a") > fixtureLoads && s.tabs.a.url === `${base}/a` && s.live?.a?.isLoading === false &&
+    await run(`return ac.webviews.get("a").navigationEntries().then(entries =>
+      entries.some(entry => entry.current && entry.url === ${jsLiteral(`${base}/a`)}));`));
   if (!baseline) await sharedPinCommands(base);
   if (!baseline) {
     const engineUrl = `${base}/engine-consent`;

@@ -108,6 +108,12 @@ extension Session {
 }
 
 extension Store {
+  public func earlyLaunchTabHint(in state: BrowserState) -> JSONValue {
+    guard state.caches.earlyLaunchTab ?? config.earlyLaunchTab else { return .null }
+    return Session(state: state, memory: committedMemory, env: env, config: config, now: 0)
+      .launchTab(state, state.ui.focusedWindowId)
+  }
+
   public func sessionDocument(of state: BrowserState? = nil) -> SessionDocument {
     let s = state ?? self.state
     let session = Session(state: s, memory: committedMemory, env: env, config: config, now: 0)

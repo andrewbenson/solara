@@ -23,7 +23,7 @@ export const SWITCHES = {
     live: true,
   },
   launchTab: {
-    about: "The focused window's page starts loading as the app starts, before its window is up (store/launchTab.ts).",
+    about: "The focused window's page starts loading as the app starts, before its window is up (SessionDocument.swift).",
     owner: "launch",
     removeBy: "2026-12-15",
     live: false,
@@ -47,7 +47,7 @@ export const SWITCHES = {
     live: false,
   },
   chromeBatterySaver: {
-    about: "Battery Saver is Chrome's own (its battery saver mode: busy background tabs freeze, frame rate and timers are reduced); off, our sampler freezes busy background tabs over CDP (lib/tabLifecycle.ts).",
+    about: "Battery Saver is Chrome's own (its battery saver mode: busy background tabs freeze, frame rate and timers are reduced); off, Solara’s native sampler freezes busy background tabs (NativeTabSleep.swift).",
     owner: "tab lifecycle",
     removeBy: "2026-12-15",
     live: false,

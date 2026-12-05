@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SolaraCore
 internal import SolaraBridgeCore
 internal import SolaraModel
 internal import SolaraOmnibox
@@ -50,12 +51,13 @@ public final class NativeStore: Sendable {
   init(host: StoreHost, launch: SafeLaunch, folder: URL) {
     profileDataCleanup = NativeProfileDataCleanup(store: host.bridge.store, writer: host.writer)
     privateSessionEffects = NativePrivateSessionEffects(store: host.bridge.store)
-    tabSleep = NativeTabSleep(store: host.bridge.store)
+    let tabSleep = NativeTabSleep(store: host.bridge.store)
+    self.tabSleep = tabSleep
     keepAwakeSites = NativeKeepAwakeSites(store: host.bridge.store, folder: folder)
     self.host = host
     let bridge = host.bridge
     self.launch = launch
-    caches = NativeCacheFeeds(store: bridge.store, folder: folder)
+    caches = NativeCacheFeeds(store: bridge.store, folder: folder, batterySaver: tabSleep.configureBatterySaver)
     strips = StripTransport(store: bridge.store, engine: SolaraCoreStripEngine(), trouble: { NSLog("[store] %@", $0) })
   }
 
@@ -218,6 +220,19 @@ public final class NativeStore: Sendable {
         }
       }
       shared = NativeStore(host: host, launch: launch, folder: folder)
+      _ = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { [weak store] _ in
+        MainActor.assumeIsolated {
+          guard let store, let native = NativeStore.shared, native.bridge.store === store else { return }
+          native.tabSleep.engineDidStart()
+          let state = store.state
+          let hint = store.earlyLaunchTabHint(in: state)
+          let id = hint["id"]?.string ?? ""
+          let url = hint["url"]?.string ?? ""
+          let profile = hint["profile"]?.string ?? ""
+          let valid = !safeMode && !NativeStoreHandle.frozen && !id.isEmpty && state.tabs[id]?.navigation?.url == url
+          SolaraCoreWebView.claimLaunchTab(valid ? id : "", url: valid ? url : "", profile: valid ? profile : "")
+        }
+      }
       NativeSettingsHandle.active = true
       NativeStoreHandle.hadSessionAtLaunch = legacySessionBytes > 0 || launch.report.source == .database
       NativeStoreHandle.ownsWorkspace = ownsWorkspace

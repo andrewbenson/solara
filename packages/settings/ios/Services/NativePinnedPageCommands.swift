@@ -113,7 +113,7 @@ enum NativePinnedPageCommands {
   }
 
   static func perform(_ command: String, arg: String?, windowId: String?) -> Bool {
-    let history = ["back", "forward", "historyOffset"].contains(command)
+    let history = ["back", "forward", "historyOffset", "historyItem"].contains(command)
     guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else { return !history }
     let route = CommandRoute.resolve(command, windowId: windowId, state: store.state, closing: store.memory.closingWindows)
     let options = arg.flatMap { try? JSONValue.parse($0) }
@@ -124,11 +124,20 @@ enum NativePinnedPageCommands {
       let holder = store.state.sharedPageHolder(id)?.id
       if let document = options?["document"]?.string,
         PageIssuer.shared?.commandReceipt(tabId: holder ?? id).map({ "\(NativeStoreHandle.ownershipGeneration):\($0)" }) != document { return true }
+      if command == "historyOffset" || command == "historyItem" {
+        if let offset = options?["offset"]?.int {
+          NativeWorkspaceCommands.selectHistory(tabId: id, offset: offset, newTab: options?["newTab"]?.bool == true, store: store)
+        }
+        return true
+      }
+      let direction: PageMenuHistory = command == "back" ? .back : .forward
       let facts = store.menuHistoryFacts(holder ?? id)
-      if facts.newTabShown || (command == "back" && facts.backToNewTab &&
-        store.state.live[holder ?? id]?.canGoBack != true && !NativeEngineCommands.hasBack(holder ?? id)) { return false }
-      if holder == nil && command != "historyOffset" {
-        return NativeWorkspaceCommands.performHistory(command == "back" ? .back : .forward, tabId: id, store: store)
+      if facts.newTabShown || holder == nil || (direction == .back && facts.backToNewTab &&
+        store.state.live[holder ?? id]?.canGoBack != true && !NativeEngineCommands.hasBack(holder ?? id)) {
+        if !NativeWorkspaceCommands.performHistory(direction, tabId: id, store: store) {
+          NativeWorkspaceCommands.presentHistory(direction, tabId: id, store: store)
+        }
+        return true
       }
     }
     request(command, tabId: id, offset: options?["offset"]?.int)

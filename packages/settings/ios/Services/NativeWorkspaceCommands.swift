@@ -67,6 +67,7 @@ enum NativeWorkspaceCommands {
   private static var findFocus: [Int: FindFocus] = [:]
   private static var expiredFindRequests: [Int] = []
   private static var lastFindRequest = 0
+  private static var batteryToastObserver: NSObjectProtocol?
   private static var menuLifecycle: Int?
   private static var menuListener: Int?
   private static var menuStore: Store?
@@ -147,6 +148,21 @@ enum NativeWorkspaceCommands {
     }
     NativePinnedPageCommands.start()
     NativeTabReveal.install()
+    if batteryToastObserver == nil {
+      batteryToastObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraBatterySaverChanged"),
+        object: nil, queue: .main) { note in
+        let enabled = note.userInfo?["enabled"] as? Bool == true
+        MainActor.assumeIsolated {
+          guard let store = WorkspaceWrites.store, let windowId = store.state.ui.focusedWindowId,
+            store.state.windows[windowId] != nil else { return }
+          let toast = SplitToastSpec(id: -1_100_000, title: enabled ? "Battery Saver Mode Activated" : "Battery Saver Mode Deactivated",
+            message: enabled ? "Busy background tabs are paused." : nil, icon: enabled ? "battery.25" : "battery.100.bolt",
+            action: enabled ? "Settings" : nil)
+          NativeSplitChrome.showNativeToast(toast, windowId: windowId,
+            action: enabled ? { NativeSettingsWindow.openFromURL(pane: "advanced") } : nil)
+        }
+      }
+    }
     NativeDownloadsPanel.start()
     NativeDownloadReceiver.start()
     ToolbarView.commandURLFocusAllowed = { NativeCommandBarFocus.developerAllowed($0, field: $1) }
@@ -358,10 +374,11 @@ enum NativeWorkspaceCommands {
     return true
   }
 
-  private static func presentHistory(_ direction: PageMenuHistory, tabId: String, store: Store) {
+  static func presentHistory(_ direction: PageMenuHistory, tabId: String, store: Store,
+    first: (url: String, title: String)? = nil, offset: Int = 0) {
     let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
-    guard let page = store.state.tabs[holder], let issuer = PageIssuer.shared, issuer.store === store,
-      let document = issuer.commandReceipt(tabId: holder) else { return }
+    guard let page = store.state.tabs[holder], let issuer = PageIssuer.shared, issuer.store === store else { return }
+    let document = issuer.commandReceipt(tabId: holder)
     let ownership = NativeStoreHandle.ownershipGeneration
     let shown = store.menuHistoryFacts(holder).newTabShown
     Task { @MainActor in
@@ -369,13 +386,69 @@ enum NativeWorkspaceCommands {
         NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
         (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, store.state.tabs[holder] == page,
         store.menuHistoryFacts(holder).newTabShown == shown, issuer.commandReceipt(tabId: holder) == document else { return }
-      _ = await SettingsAdapters.js("pane.historyPresentation", holder, page.windowId, page.url, direction == .back, "\(ownership):\(document)")
+      let accepted = await SettingsAdapters.js("pane.historyPresentation", holder, page.windowId, page.url, direction == .back,
+        document.map { "\(ownership):\($0)" as Any } ?? NSNull(), first.map { $0.url as Any } ?? NSNull(),
+        first.map { $0.title as Any } ?? NSNull())
+      guard accepted as? Bool == true, offset != 0, WorkspaceWrites.store === store, !NativeStoreHandle.frozen,
+        NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
+        (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, store.state.tabs[holder]?.windowId == page.windowId,
+        issuer.commandReceipt(tabId: holder) == document else { return }
+      issuePage(.goToOffset(offset), tabId: holder)
+    }
+  }
+
+  static func readHistory(_ tabId: String, completion: @escaping ([JSONValue]) -> Void) {
+    guard let store = WorkspaceWrites.store, !NativeStoreHandle.frozen, let issuer = PageIssuer.shared,
+      issuer.store === store, let tab = store.state.tabs[tabId],
+      !store.memory.closingWindows.contains(tab.windowId) else { completion([]); return }
+    let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
+    let owner = NativeStoreHandle.ownershipGeneration
+    let selection = store.workspaceActivationStamp(tab.windowId)
+    issuer.store.sequence {
+      guard let binding = issuer.binding(tabId: holder), issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else {
+        completion([])
+        return
+      }
+      let document = issuer.documentStamp(tabId: holder)
+      issuer.issueInScope(tabId: holder, identity: binding.identity, command: .navigationEntries) { result in
+        guard WorkspaceWrites.store === store, !NativeStoreHandle.frozen, owner == NativeStoreHandle.ownershipGeneration,
+          PageIssuer.shared === issuer, store.state.tabs[tabId] == tab,
+          !store.memory.closingWindows.contains(tab.windowId), store.workspaceActivationStamp(tab.windowId) == selection,
+          (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, issuer.documentStamp(tabId: holder) == document,
+          case .success(let value) = result else { completion([]); return }
+        completion(value.json.array ?? [])
+      }
+    }
+  }
+
+  static func selectHistory(tabId: String, offset: Int, newTab: Bool, store: Store) {
+    let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
+    let facts = store.menuHistoryFacts(holder)
+    if newTab {
+      guard facts.backToNewTab, !facts.newTabShown else { return }
+      if offset != 0 {
+        readHistory(tabId) { entries in
+          guard let first = entries.first, let url = first["url"]?.string,
+            let index = entries.firstIndex(where: { $0["current"]?.bool == true }), offset == -index else { return }
+          presentHistory(.back, tabId: tabId, store: store, first: (url, first["title"]?.string ?? ""), offset: offset)
+        }
+      } else {
+        presentHistory(.back, tabId: tabId, store: store)
+      }
+    } else if facts.newTabShown {
+      presentHistory(.forward, tabId: tabId, store: store, offset: offset)
+    } else if offset != 0 {
+      NativePinnedPageCommands.request("historyOffset", tabId: tabId, offset: offset)
     }
   }
 
   private static func historyWithoutClosing(_ direction: PageMenuHistory, pageId: String, store: Store) -> Bool? {
     let facts = store.menuHistoryFacts(pageId)
     if facts.newTabShown { return direction == .back }
+    if let tab = store.state.tabs[pageId],
+      SettingsOpening.internalPage(of: tab.navigation?.url ?? tab.url, isAppScheme: isAppScheme) != nil {
+      return direction == .forward
+    }
     if direction == .forward || store.state.live[pageId]?.canGoBack == true {
       issuePage(direction == .back ? .goBack : .goForward, tabId: pageId)
       return true
@@ -694,7 +767,7 @@ enum NativeWorkspaceCommands {
     if command == "togglePageEngine" { return NativeEngineCommands.perform(command, arg: arg, windowId: windowId) }
     if command == "toggleDeveloperMode" { return NativeSiteControls.toggleDeveloperMode(windowId: windowId) }
     if NativeExtensionCommands.perform(command, arg: arg, windowId: windowId) { return true }
-    if PinnedPageCommand.commands.contains(command), NativePinnedPageCommands.perform(command, arg: arg, windowId: windowId) { return true }
+    if PinnedPageCommand.commands.contains(command) || command == "historyItem", NativePinnedPageCommands.perform(command, arg: arg, windowId: windowId) { return true }
     if TabFocusCommand.commands.contains(command) { return NativeTabFocusCommands.perform(command, arg: arg, windowId: windowId) }
     if BrowserServiceCommand.commands.contains(command) { return NativeBrowserServiceCommands.perform(command, arg: arg, windowId: windowId) }
     if NativeBookmarkCommands.formCommands.contains(command) { return NativeBookmarkCommands.showForm(command, arg: arg, windowId: windowId) }

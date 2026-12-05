@@ -713,7 +713,7 @@ async function launch(logName = "app.out.log", env = {}, args = [], opts = {}) {
     data, log: join(scratch, logName), args, ready: false,
     env: {
       SOLARA_TEST_REAUTH: "granted", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_ALLOW_AUDIO: "1",
-      ...Object.fromEntries(["SOLARA_ALLOW_OCCLUSION", "SOLARA_TRACE_VISIBILITY", "SOLARA_TRACE_PIP", "SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_TAB_SLEEP", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_TAB_POOL"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+      ...Object.fromEntries(["SOLARA_ALLOW_OCCLUSION", "SOLARA_TRACE_VISIBILITY", "SOLARA_TRACE_PIP", "SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_TAB_POOL"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
       SOLARA_TRAFFIC_LIGHTS_LOG: lightsLog,
       ...(castSafe ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: `solara-cast-${randomUUID()}`, SOLARA_LAUNCH_SWITCHES_OPTION: "1" } : {}),
       ...(selected.has("bookmarks-distribution-default") ? { SOLARA_RELEASE_LAUNCH: "1", SOLARA_NATIVE_BOOKMARKS: null } : {}),
@@ -945,7 +945,6 @@ async function pageFor(tabId, urlPart) {
 }
 let mainWindow = null;
 let first;
-const nativeSleepExpected = () => process.env.SOLARA_NATIVE_TAB_SLEEP !== "0";
 let personal = null;
 const eventsOf = async (tabId) => {
   const browser = await browserOf(tabId);
@@ -3091,19 +3090,19 @@ try {
     const tab = await openTab(`${base}/d?discard`, "Page D", true);
     const browser = await browserOf(tab.id);
     const renderer = async () => (await evalApp(`return globalThis.expo.modules.SolaraCEF.listTasks()`)).some((t) => t.browserIds?.includes(Number(browser)));
-    const flags = () => evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live[${jsLiteral(tab.id)}]?.discarded, loaded: l.loaded.includes(${jsLiteral(tab.id)}) }`);
+    const flags = () => evalApp(`const sleeping = !!ac.store.getState().live[${jsLiteral(tab.id)}]?.discarded; return { sleeping, loaded: !sleeping && ac.webviews.has(${jsLiteral(tab.id)}) }`);
     const raw = (opts) => evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).discard(${jsLiteral(opts)})`);
     try {
       const out = {};
       if (!(await renderer())) throw new Error("no renderer before the discard");
       out.unload = await raw({ unload: true });
       out.afterUnload = { renderer: await renderer(), ...(await flags()) };
-      out.slept = await evalApp(`return globalThis.acLifecycle.sleepTab(${jsLiteral(tab.id)})`);
+      out.slept = await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.sleepTab(${jsLiteral(tab.id)})`);
       out.afterSleep = { renderer: await until("the renderer gone", async () => ((await renderer()) ? null : "gone"), 5000).catch(() => "still there"), ...(await flags()) };
       out.again = await raw();
       const other = await openTab(`${base}/e?refused`, "Page E", true);
       try {
-        out.refusedSlept = await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return globalThis.acLifecycle.sleepTab(${jsLiteral(other.id)})`);
+        out.refusedSlept = await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return globalThis.expo.modules.SolaraStoreAdapter.sleepTab(${jsLiteral(other.id)})`);
         out.refusedFlags = await evalApp(`return !!ac.store.getState().live[${jsLiteral(other.id)}]?.discarded`);
       } finally {
         await closeTab(other.id);
@@ -3152,7 +3151,7 @@ try {
     const awake = async (id) => {
       await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
       await until(`${id} reloaded`, async () => {
-        const l = await evalApp(`const l = globalThis.acLifecycle.state(); return { sleeping: !!ac.store.getState().live[${jsLiteral(id)}]?.discarded, loaded: l.loaded.includes(${jsLiteral(id)}) }`);
+        const l = await evalApp(`const sleeping = !!ac.store.getState().live[${jsLiteral(id)}]?.discarded; return { sleeping, loaded: !sleeping && ac.webviews.has(${jsLiteral(id)}) }`);
         const tab = (await state()).tabs.find((t) => t.id === id);
         return !l.sleeping && l.loaded && tab && !tab.loading ? true : null;
       }, 15000);
@@ -3165,7 +3164,10 @@ try {
     try {
       const plain = await openTab(`${base}/b?sleep-plain`, "Page B", true);
       opened.push(plain.id);
-      out.plainReasons = await reasons(plain.id);
+      out.plainReasons = await until("the background page leaves the visible strip state", async () => {
+        const current = await reasons(plain.id);
+        return Array.isArray(current) && !current.includes("visible") ? current : null;
+      }, 5000).catch(() => reasons(plain.id));
       out.plainSlept = await sleepIfEligible(plain.id);
       await awake(plain.id);
       out.plainSleptAgain = await sleepIfEligible(plain.id);
@@ -3276,7 +3278,7 @@ try {
         const list = await cef(`sleepExceptions("")`);
         return list?.some((domain) => domain === "later.example") && list.some((domain) => domain === "other.example") ? list : null;
       }, 5000).catch(() => cef(`sleepExceptions("")`));
-      if (nativeSleepExpected()) {
+      {
         writeFileSync(join(data, ".solara-probe-scratch"), "");
         const running = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep("status")`)).running;
         await evalApp(`ac.store.getState().updateSettings({ sleepInactiveTabs: false }); return true`);
@@ -3375,23 +3377,6 @@ try {
   await check("native-tab-sleep", async () => {
     writeFileSync(join(data, ".solara-probe-scratch"), "");
     const dev = async (action) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep(${jsLiteral(action)})`));
-    if (!nativeSleepExpected()) {
-      const runner = await dev("status");
-      const store = await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.status()`);
-      if (runner.running || store?.nativeTabSleep) throw new Error(`the native runner runs with SOLARA_NATIVE_TAB_SLEEP=0: ${JSON.stringify({ runner, store })}`);
-      const fallback = await openTab(`${base}/solid?c=00aa00&t=Fallback`, "Fallback", false);
-      try {
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-        await until("the hidden tab tracked by the JS fallback", () => evalApp(`return ${jsLiteral(fallback.id)} in globalThis.acLifecycle.state().hiddenAt || null`), 5000);
-        const slept = await until("the JS sweep sleeping a hidden tab with the native runner off", async () => {
-          const ids = await evalApp(`return globalThis.acLifecycle.sweep({ protectedRecent: 0, idleMs: 0 })`);
-          return (await live(fallback.id))?.discarded === true ? ids : null;
-        }, 20000);
-        return { fallback: true, slept };
-      } finally {
-        await closeTab(fallback.id).catch(() => null);
-      }
-    }
     const started = await until("the native runner running by default", async () => ((await dev("status")).running ? true : null), 10000).catch(() => false);
     if (!started) throw new Error(`the native runner isn't running: ${JSON.stringify(await dev("status"))}`);
     const sleeping = async (id) => (await live(id))?.discarded === true;

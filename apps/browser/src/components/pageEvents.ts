@@ -8,7 +8,6 @@ import { adoptIconPage, noteFavicon, noteIconPage, shouldDropFavicon } from "../
 import { restoredThemeColor } from "../lib/launchLook";
 import { takeStartedNavigation } from "../lib/earlyNavigate";
 import { isQuitting } from "../lib/native";
-import { noteDiscarded, noteReady } from "../lib/tabLifecycle";
 import { noteIssued, webviews } from "../lib/webviews";
 import { handoffLoaded } from "../lib/pageHandoff";
 import { useBrowser } from "../store/browser";
@@ -194,7 +193,6 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
     },
     onReady: (browserId) => {
       setBrowserId(tabId, browserId);
-      noteReady(tabId, session.factsOwner);
       if (tab()?.muted) void webviews.get(tabId)?.setMuted(true);
     },
     onNavigationChange: ({ url: reported, title, canGoBack, canGoForward, isLoading, themeColor, themeColorSource, initialDocumentAccessed, committedInitial }) => {
@@ -306,7 +304,6 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       patchPage(tabId, { backToNewTab: false, status: "", historyKnown: false });
       if (session.factsOwner === "js") store().updateLive(tabId, { isLoading: false, canGoBack: false, canGoForward: false, playingAudio: false });
       setPageProgress(tabId, 0);
-      if (session.factsOwner === "js") noteDiscarded(tabId);
     },
     onActivateRequest: ({ reason }) => {
       const t = tab();

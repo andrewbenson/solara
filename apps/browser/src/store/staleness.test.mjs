@@ -1,33 +1,14 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { mount } from "../test-hooks.mjs";
 
 globalThis.__DEV__ = false;
 
-const solaracore = import.meta.resolve("@solara/solaracore");
-const stubs = {
-  "@solara/solaracore": `export * from ${JSON.stringify(solaracore)};
-    export const listTasks = async () => [];
-    export const onSystemState = () => ({ remove() {} });
-    export const systemState = async () => null;
-    export const releaseProfile = async () => {};`,
-  "../components/layout/splitActions": "export const showToast = () => {};",
-  "../components/settings/windows": "export const openSettings = () => {};",
-  "../components/pages": "export const isInternalTab = (t) => !/^https?:/.test(t.url ?? '');",
-};
-registerHooks({
-  resolve(specifier, context, next) {
-    if (!context.parentURL?.endsWith("/lib/tabLifecycle.ts") || !(specifier in stubs)) return next(specifier, context);
-    return { url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`, shortCircuit: true };
-  },
-});
 const { useBrowser } = await import("./browser.ts");
 const { useIsActiveTab, useTab, useTabLive, WindowContext } = await import("./hooks.ts");
 const { useTabValue, useStoreWhile, shallowEqual } = await import("./tabWatch.ts");
 const { usePageProgress, setPageProgress } = await import("./pageProgress.ts");
 const { useSidebarUi, setSidebarUi } = await import("../components/sidebar/state.ts");
-const { useIsSleeping, noteDiscarded, noteReady } = await import("../lib/tabLifecycle.ts");
 const { usePage, usePages, patchPage } = await import("../components/layout/pageState.ts");
 const { useFavicons, useFavicon, useFaviconTheme, pageKey } = await import("../lib/favicons.ts");
 const { engineProfile } = await import("./model.ts");
@@ -55,7 +36,7 @@ const sidebarFeed = (tabId, windowId) =>
         playing: useTabLive(tabId, (live) => !!live.playingAudio),
         loading: useTabLive(tabId, (live) => !!live.isLoading),
         renaming: useSidebarUi((u) => u.renaming?.kind === "tab" && u.renaming.id === tabId),
-        sleeping: useIsSleeping(tabId),
+        sleeping: useTabLive(tabId, (live) => !!live.discarded),
         capture: usePage(tabId, (p) => !!p.mediaAccess),
         profile: useTabValue(tabId, (t) => t?.profileId),
       };
@@ -104,9 +85,9 @@ test("the native sidebar feed: created, renamed, re-iconed, pinned, flagged, bad
   patchPage(a, { mediaAccess: null });
   assert.equal(ra.value.capture, false, "capture badge off");
 
-  noteDiscarded(a);
+  S().updateLive(a, { discarded: true });
   assert.equal(ra.value.sleeping, true, "asleep");
-  noteReady(a);
+  S().updateLive(a, { discarded: false });
   assert.equal(ra.value.sleeping, false, "awake");
 
   const c = S().newTab(w, { url: "https://c.com/", background: true });

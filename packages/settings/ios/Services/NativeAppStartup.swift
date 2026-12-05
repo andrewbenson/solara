@@ -11,11 +11,7 @@ final class NativeAppStartup {
   private var installed = false
   private var result: String?
   private var completed = false
-  private var offered = false
-  private var refused = true
-  typealias FirstWindowWork = @MainActor (@escaping OwnedStoreStartup.IsCurrent) -> Void
   private var firstWindowCleanup: (@MainActor () -> Void)?
-  var scheduleFirstWindow: (@MainActor (@escaping FirstWindowWork) -> (@MainActor () -> Void))?
   private var updated = false
   private var development = false
   private var presentation: (([String: Any]) -> Void)?
@@ -50,7 +46,6 @@ final class NativeAppStartup {
     self.presentation = presentation
     development = options["development"] as? Bool ?? false
     let refused = options["persistenceRefused"] as? Bool ?? true
-    self.refused = refused
     let safeMode = options["safeMode"] as? Bool ?? true
     let version = AppModule.systemInfo["appVersion"] as? String ?? ""
     let hasSession = !refused && OnboardingAdapter.hadSessionAtLaunch
@@ -99,33 +94,35 @@ final class NativeAppStartup {
     return result
   }
 
-  func complete(onboardingActive: Bool = false) {
+  func complete() {
     guard result != nil else { return NSLog("[appIntegration] presentation completed before startup") }
     let first = !completed
     completed = true
     let waiting = pending
     pending = []
     for event in waiting { emit(event) }
-    if !offered, !refused, !Self.isolated, firstWindowCleanup == nil, workspace != nil {
-      firstWindowCleanup = scheduleFirstWindow? { [weak self] isCurrent in
-        self?.firstWindowCleanup = nil
-        Task { @MainActor in
-          do { try await self?.firstWindow(onboardingActive: onboardingActive, isCurrent: isCurrent) }
-          catch { NSLog("[defaultBrowserOffer] %@", String(describing: error)) }
-        }
-      }
-    }
     guard first, AppStartupPolicy.opensReleaseNotes(
       updated: updated, development: development, isolated: Self.isolated, force: AppModule.systemInfo["forceReleaseNotes"] as? Bool ?? false)
     else { return }
     _ = perform("releaseNotes", windowId: nil)
   }
 
+  func scheduleFirstWindow(isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    guard !Self.isolated else { return }
+    let token = NativeLaunchWork.afterFirstWindow("native.defaultBrowserOffer") { [weak self] in
+      guard isCurrent(), let self else { return }
+      self.firstWindowCleanup = nil
+      Task { @MainActor in
+        do { try await self.firstWindow(isCurrent: isCurrent) }
+        catch { NSLog("[defaultBrowserOffer] %@", String(describing: error)) }
+      }
+    }
+    firstWindowCleanup = { NativeLaunchWork.cancel(token) }
+  }
+
   func cancelFirstWindow() {
     firstWindowCleanup?()
     firstWindowCleanup = nil
-    scheduleFirstWindow = nil
-    offered = false
   }
 
   func disconnect() {
@@ -171,12 +168,11 @@ final class NativeAppStartup {
     return true
   }
 
-  private func firstWindow(onboardingActive: Bool, isCurrent: OwnedStoreStartup.IsCurrent) async throws {
-    guard isCurrent(), !offered, !refused else { return }
-    offered = true
+  private func firstWindow(isCurrent: OwnedStoreStartup.IsCurrent) async throws {
+    guard isCurrent() else { return }
     let saved = read("default-browser-offer.json")
     guard AppStartupPolicy.defaultOffer(saved: saved, testInstance: Self.isolated) == .eligible, let saved else { return }
-    let onboarding = !(read("onboarding.json")?["completedAt"]?.truthy ?? false) || onboardingActive || NativeOnboarding.isActive
+    let onboarding = !(read("onboarding.json")?["completedAt"]?.truthy ?? false) || NativeOnboarding.isActive
     let isDefault = onboarding ? false : SystemServices.isDefaultBrowser()
     let offer = AppStartupPolicy.completeDefaultOffer(saved: saved, onboarding: onboarding, isDefault: isDefault, now: Self.now)
     try await saveDurably("default-browser-offer.json", offer.document)
@@ -187,7 +183,9 @@ final class NativeAppStartup {
     guard action == "click" else { return }
     guard let store = workspace else { return unavailable("notification click") }
     let writer = StoreWorkspaceWriter(store: store, showWindow: ShellScripting.showWindow)
-    switch AppStartupPolicy.notificationTarget(state: store.state, action: action, tabId: tabId, windowId: windowId) {
+    switch AppStartupPolicy.notificationTarget(
+      state: store.state, action: action, tabId: tabId, windowId: windowId, closing: store.memory.closingWindows
+    ) {
     case .none: break
     case .tab(let id):
       let window = store.state.tabs[id]?.windowId

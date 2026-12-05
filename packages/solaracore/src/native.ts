@@ -21,9 +21,6 @@ export function valueOr<T extends object, F>(result: Result<T>, fallback: F): T 
 }
 
 export type CefNative = {
-  addListener(name: "onNotificationEvent", listener: (event: Record<string, unknown>) => void): EventSubscription;
-  notificationWatch(): Promise<Record<string, unknown>>;
-  notificationConsume(event: Record<string, unknown>): Promise<Record<string, unknown>>;
   notificationControl(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   notificationDebugSnapshot(): Promise<Record<string, unknown>>;
   notificationDebugDisplayed(profile: string, origin: string): Promise<Record<string, unknown>>;
@@ -39,7 +36,6 @@ export type CefNative = {
   addListener(name: "onProfileLoaded", listener: (event: { profile: string }) => void): EventSubscription;
   engineInfo(): Promise<EngineInfo>;
   chromeWindows(): Promise<ChromeWindowState[]>;
-  routeLinkTabs?(urls: string[]): Promise<{ profile?: string; adoptIds?: (string | null)[] }>;
   addListener(name: "onTabStrip", listener: (tx: TabStripTransaction) => void): EventSubscription;
   tabStripCommand(id: number, command: TabStripCommand): Promise<void>;
   tabStrips(): Promise<TabStripTransaction>;

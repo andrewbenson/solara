@@ -11,10 +11,10 @@ public class AppModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("SolaraApp")
-    Constant("apiVersion") { () -> Int in 150 }
+    Constant("apiVersion") { () -> Int in 151 }
     Constant("sidebarRail") { true }
     Constant("sidebarPosition") { NativeSidebarPositionCapability.enabled }
-    Events("onNotificationResponse", "onPendingUpdate")
+    Events("onPendingUpdate")
 
     AsyncFunction("waitForLaunchIdle") { (id: String, promise: Promise) in
       MainActor.assumeIsolated { LaunchAdmission.whenIdle(id) { promise.resolve($0) } }
@@ -28,19 +28,9 @@ public class AppModule: Module {
 
     OnCreate {
       DispatchQueue.main.async {
-        NotificationHub.shared.install()
         AppIcons.restore()
         DockTile.relabel()
         AppUpdater.shared.start()
-      }
-    }
-
-    OnStartObserving("onNotificationResponse") {
-      DispatchQueue.main.async { [weak self] in
-        NotificationHub.shared.onResponse = { id, action, info in
-          self?.sendEvent("onNotificationResponse", ["id": id, "action": action, "data": info["data"] as Any])
-        }
-        NotificationHub.shared.flushPending()
       }
     }
 
@@ -147,7 +137,6 @@ public class AppModule: Module {
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("setScriptLoading") { (ids: [String]) in ShellScripting.setLoading(ids) }.runOnQueue(.main)
 
     Function("systemInfo") { () -> [String: Any] in Self.systemInfo }
 

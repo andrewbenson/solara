@@ -5,65 +5,71 @@ import React
 
 public struct OpenURLBatch: Sendable, Equatable {
   public var urls: [String]
-  public var profile: String?
+  public var profileId: String?
 
-  public init(urls: [String], profile: String? = nil) {
+  public init(urls: [String], profileId: String? = nil) {
     self.urls = urls
-    self.profile = profile
+    self.profileId = profileId
   }
 }
 
 public enum OpenURLInbox {
-  static var pending: [(urls: [String], sourceApp: String?, pointer: NSPoint)] = []
-  static var pendingRouted: [(batch: OpenURLBatch, pointer: NSPoint)] = []
-  static var pendingOutside: [(urls: [URL], sourceApp: String?)] = []
-  static var deliver: (([String], NSPoint, String?) -> Void)?
-  @MainActor public static var nativeDeliver: (@MainActor ([String], NSPoint, String?) -> Bool)?
+  public typealias Admission = @MainActor @Sendable ([String]) -> [String]?
+  private struct Incoming {
+    let urls: [String]
+    let sourceApp: String?
+    let pointer: NSPoint
+    let admission: Admission
+  }
+
+  private static var pending: [Incoming] = []
+  private static var pendingRouted: [(OpenURLBatch, NSPoint, Admission)] = []
+  private static var pendingOutside: [([URL], String?, Admission)] = []
+  @MainActor public static var nativeAdmission: (() -> Admission)?
+  @MainActor public static var nativeDeliver: (([String], NSPoint, String?) -> Bool)?
   nonisolated(unsafe) public static var hook: (([String], String?) -> [OpenURLBatch])?
   nonisolated(unsafe) public static var hookPending = false
 
-  private static var canDeliver: Bool {
-    MainActor.assumeIsolated { nativeDeliver != nil || deliver != nil }
+  private static func admission() -> Admission {
+    MainActor.assumeIsolated { nativeAdmission?() ?? { $0 } }
   }
 
   public static func receive(_ urls: [URL], sourceApp: String? = nil) {
-    let pointer = NSEvent.mouseLocation
-    let strings = urls.map(\.absoluteString)
-    guard canDeliver, !hookPending else {
-      pending.append((strings, sourceApp, pointer))
+    receive(urls, sourceApp: sourceApp, admission: admission())
+  }
+
+  private static func receive(_ urls: [URL], sourceApp: String?, admission: @escaping Admission) {
+    let incoming = Incoming(urls: urls.map(\.absoluteString), sourceApp: sourceApp, pointer: NSEvent.mouseLocation, admission: admission)
+    guard MainActor.assumeIsolated({ nativeDeliver != nil }), !hookPending else {
+      pending.append(incoming)
       return
     }
-    hand(strings, sourceApp: sourceApp, pointer: pointer)
+    hand(incoming)
   }
 
-  static func hand(_ urls: [String], sourceApp: String?, pointer: NSPoint) {
-    let batches = hook?(urls, sourceApp) ?? [OpenURLBatch(urls: urls)]
-    for batch in batches where !batch.urls.isEmpty { send(batch, pointer: pointer) }
+  private static func hand(_ incoming: Incoming) {
+    guard let urls = MainActor.assumeIsolated({ incoming.admission(incoming.urls) }), !urls.isEmpty else { return }
+    let batches = hook?(urls, incoming.sourceApp) ?? [OpenURLBatch(urls: urls)]
+    for batch in batches { send(batch, pointer: incoming.pointer, admission: incoming.admission) }
   }
 
-  private static func send(_ batch: OpenURLBatch, pointer: NSPoint) {
-    if MainActor.assumeIsolated({ nativeDeliver?(batch.urls, pointer, batch.profile) == true }) { return }
-    if let deliver { deliver(batch.urls, pointer, batch.profile) }
-    else { pendingRouted.append((batch, pointer)) }
-  }
-
-  static func deliverRouted(_ batch: OpenURLBatch) {
-    let pointer = NSEvent.mouseLocation
-    guard canDeliver, !hookPending else {
-      pendingRouted.append((batch, pointer))
-      return
+  private static func send(_ batch: OpenURLBatch, pointer: NSPoint, admission: @escaping Admission) {
+    MainActor.assumeIsolated {
+      guard let urls = admission(batch.urls), !urls.isEmpty else { return }
+      if nativeDeliver?(urls, pointer, batch.profileId) != true {
+        pendingRouted.append((OpenURLBatch(urls: urls, profileId: batch.profileId), pointer, admission))
+      }
     }
-    send(batch, pointer: pointer)
   }
 
   public static func flushPending() {
-    guard canDeliver, !hookPending else { return }
+    guard MainActor.assumeIsolated({ nativeDeliver != nil }), !hookPending else { return }
     let routed = pendingRouted
     pendingRouted = []
-    for item in routed { send(item.batch, pointer: item.pointer) }
+    for (batch, pointer, admission) in routed { send(batch, pointer: pointer, admission: admission) }
     let waiting = pending
     pending = []
-    for batch in waiting { hand(batch.urls, sourceApp: batch.sourceApp, pointer: batch.pointer) }
+    for incoming in waiting { hand(incoming) }
   }
 
   public static func hooksReady(_ newHook: (([String], String?) -> [OpenURLBatch])?) {
@@ -72,35 +78,43 @@ public enum OpenURLInbox {
     hookPending = false
     let outside = pendingOutside
     pendingOutside = []
-    for item in outside { receiveFromOutside(item.urls, sourceApp: item.sourceApp) }
+    for (urls, sourceApp, admission) in outside { receiveFromOutside(urls, sourceApp: sourceApp, admission: admission) }
     flushPending()
   }
 
   public static func receiveFromOutside(_ urls: [URL], sourceApp: String? = nil) {
-    guard OutsideURLs.forwarded else { return receive(urls, sourceApp: sourceApp) }
-    guard !hookPending else { return pendingOutside.append((urls, sourceApp)) }
-    guard let hook else { return OutsideURLs.forward(urls) }
+    receiveFromOutside(urls, sourceApp: sourceApp, admission: admission())
+  }
+
+  private static func receiveFromOutside(_ urls: [URL], sourceApp: String?, admission: @escaping Admission) {
+    guard OutsideURLs.forwarded else { return receive(urls, sourceApp: sourceApp, admission: admission) }
+    guard !hookPending else { return pendingOutside.append((urls, sourceApp, admission)) }
+    let pointer = NSEvent.mouseLocation
+    guard let hook else { return OutsideURLs.forward(urls, fallback: { receive(urls, sourceApp: sourceApp, admission: admission) }) }
     var forwarded: [URL] = []
     for batch in hook(urls.map(\.absoluteString), sourceApp) where !batch.urls.isEmpty {
-      if batch.profile != nil {
-        deliverRouted(batch)
+      if batch.profileId != nil {
+        send(batch, pointer: pointer, admission: admission)
       } else {
         let kept = Set(batch.urls)
         forwarded += urls.filter { kept.contains($0.absoluteString) }
       }
     }
-    if !forwarded.isEmpty { OutsideURLs.forward(forwarded) }
+    if !forwarded.isEmpty {
+      let links = forwarded
+      OutsideURLs.forward(links, fallback: { receive(links, sourceApp: sourceApp, admission: admission) })
+    }
   }
 }
 
 enum OutsideURLs {
   static let forwarded = OutsideURLRoute.forwards(ProcessInfo.processInfo.environment)
 
-  static func forward(_ urls: [URL]) {
+  static func forward(_ urls: [URL], fallback: @escaping @MainActor @Sendable () -> Void) {
     guard let first = urls.first else { return }
     guard case let .forward(path, newInstance) = route(for: first) else {
       NSLog("\(Bundle.main.productName): no other copy or browser to hand \(urls.count) outside link(s) to; opening them here")
-      return OpenURLInbox.receive(urls)
+      return MainActor.assumeIsolated { fallback() }
     }
     let app = URL(fileURLWithPath: path)
     let configuration = NSWorkspace.OpenConfiguration()
@@ -109,7 +123,7 @@ enum OutsideURLs {
     NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: configuration) { _, error in
       guard let error else { return }
       NSLog("\(Bundle.main.productName): couldn't hand outside links to \(path) (\(error.localizedDescription)); opening them here")
-      DispatchQueue.main.async { OpenURLInbox.receive(urls) }
+      DispatchQueue.main.async { fallback() }
     }
   }
 
@@ -396,7 +410,7 @@ public class ShellModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("SolaraShell")
-    Events("onCommand", "onOpenURLs", "onWindowEvent", "onAppEvent")
+    Events("onCommand", "onWindowEvent", "onAppEvent")
 
     OnCreate {
       _ = installTextFieldSelectAll
@@ -466,15 +480,6 @@ public class ShellModule: Module {
 
     OnStartObserving("onAppEvent") {
       DispatchQueue.main.async { WindowManager.shared.appEventsObserved = true }
-    }
-
-    OnStartObserving("onOpenURLs") {
-      DispatchQueue.main.async { [weak self] in
-        OpenURLInbox.deliver = { urls, pointer, profile in
-          self?.sendEvent("onOpenURLs", ["urls": urls, "pointer": [pointer.x, pointer.y], "profile": profile.map { $0 as Any } ?? NSNull()])
-        }
-        OpenURLInbox.flushPending()
-      }
     }
 
     AsyncFunction("openWindow") { (id: String, options: [String: Any]) in

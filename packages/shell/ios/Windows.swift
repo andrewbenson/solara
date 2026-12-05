@@ -13,6 +13,7 @@ public enum WorkspaceWindowEvent: Sendable {
 }
 
 public enum WindowHost {
+  @MainActor public static var createOnReopen: (() -> Void)?
   @MainActor public static var workspaceEvent: ((String, WorkspaceWindowEvent) -> Void)?
   public static var makeWindow: (() -> NSWindow)?
   @MainActor public static var littleWindowEvent: ((String, LittleWindowEvent) -> Void)?
@@ -1290,7 +1291,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
   func reopen() {
     if restoreRetainedWindow() { return }
     guard retention.shouldCreateWindow(hasVisibleBrowser: hasVisibleBrowserWindow, terminating: termination.isTerminating) else { return }
-    emit?("onAppEvent", ["type": "reopen"])
+    MainActor.assumeIsolated { WindowHost.createOnReopen?() }
   }
 }
 

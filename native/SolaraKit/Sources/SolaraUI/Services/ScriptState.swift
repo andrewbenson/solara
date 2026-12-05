@@ -34,14 +34,14 @@ public enum ScriptState {
     return "\(profileName(state, window.profileId)) — \(label)\(more)"
   }
 
-  public static func build(_ state: BrowserState, loading: Set<String>) -> [String: Any] {
+  public static func build(_ state: BrowserState) -> [String: Any] {
     let windows: [[String: Any]] = state.windowOrder.compactMap { id in
       guard let window = state.windows[id] else { return nil }
       let tabs: [[String: Any]] = state.viewTabIds(id).compactMap { tabId in
         guard let tab = state.tabs[tabId] else { return nil }
         return [
           "id": tabId, "title": tab.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? tab.title, "url": tab.url,
-          "loading": loading.contains(tabId), "pinned": tab.pinned,
+          "loading": state.live[tabId]?.isLoading == true, "pinned": tab.pinned,
         ]
       }
       return [

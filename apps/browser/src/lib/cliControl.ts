@@ -30,13 +30,13 @@ function readSaved(): Saved {
   }
 }
 
-const saved = readSaved();
+const saved: Saved = __DEV__ ? readSaved() : {};
 
 export const useCli = create<CliState>(() => ({
   server: null,
   installing: null,
   step: null,
-  installedVersion: installedCliVersion(),
+  installedVersion: __DEV__ ? installedCliVersion() : null,
   binPath: saved.binPath ?? null,
   error: saved.error ?? null,
 }));

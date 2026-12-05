@@ -118,18 +118,19 @@ extension Session {
 
 extension Session {
   public func openExternalLinks(
-    _ urls: [String], engineProfile: String?, adoptIds: [String?], dismissed: Set<Int>, pointer: [Double]?
+    _ urls: [String], engineProfile: String?, profileId: String? = nil, adoptIds: [String?], dismissed: Set<Int>, pointer: [Double]?
   ) -> String? {
     let before = state
+    if let profileId, before.profiles[profileId] == nil || Ids.isIncognitoProfile(profileId) { return nil }
     let last = lastActiveProfile(before)
     let routedProfile = engineProfile.flatMap { engine in
       before.engineProfile(last) == engine ? last : before.profileOrder.first { before.engineProfile($0) == engine }
     }
-    let profile = routedProfile ?? last
+    let profile = profileId ?? routedProfile ?? last
     var offers = Set<String>()
     let links = urls.enumerated().compactMap { index, url -> (url: String, adoptId: String?)? in
       guard !dismissed.contains(index) else { return nil }
-      let adopt = routedProfile != nil && adoptIds.indices.contains(index) ? adoptIds[index] : nil
+      let adopt = profileId == nil && routedProfile != nil && adoptIds.indices.contains(index) ? adoptIds[index] : nil
       if let adopt, !offers.insert(adopt).inserted { return nil }
       return (url, adopt)
     }
@@ -146,7 +147,7 @@ extension Session {
       _ = createWindow(options)
       return nil
     }
-    var target = mainWindowFor(before, profile)
+    var target = mainWindowFor(before, profile, allowOtherProfile: profileId == nil)
     for link in links {
       let s = state
       guard let id = target, let window = s.windows[id] else {

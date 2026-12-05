@@ -715,34 +715,16 @@ function save() {
   })();
 }
 
-let latestPresentation: SyncUi | undefined;
-
 function publishPresentation(state: SyncUi) {
   if (!SyncNative?.publishPresentation) return;
-  const { profiles, profileOrder } = useBrowser.getState();
-  const { status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError, remoteTabs } = state;
+  const { status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError } = state;
   SyncNative.publishPresentation(JSON.stringify({
     generation,
     deviceId: doc.deviceId,
-    status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError, remoteTabs,
-    localProfiles: profileOrder.flatMap((id) => {
-      const profile = profiles[id];
-      if (!profile) return [];
-      const owner = profile.dataId ? profiles[profile.dataId] : undefined;
-      return [{
-        id,
-        name: profile.name,
-        accentHex: profileAccent(profile),
-        icon: profile.icon,
-        sharesDataWith: owner?.name,
-        synced: state.profiles[id]?.enabled,
-      }];
-    }),
-    heldPasswords: Object.entries(state.heldPasswords ?? {}).map(([profileId, count]) => ({
-      profileId,
-      profileName: profileOrder.length > 1 ? profiles[profileId]?.name : undefined,
-      count,
-    })),
+    status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError,
+    remoteTabRecords: enabled ? remoteTabRecords() : {},
+    profileFlags: Object.fromEntries(Object.entries(state.profiles).map(([id, link]) => [id, link.enabled])),
+    heldPasswords: Object.entries(state.heldPasswords ?? {}).map(([profileId, count]) => ({ profileId, count })),
     remoteProfiles: state.remoteProfiles.map((profile) => ({
       ...profile,
       accentHex: profileAccent({ color: profile.color }),
@@ -752,7 +734,7 @@ function publishPresentation(state: SyncUi) {
 
 function publishUi(patch: Partial<SyncUi> = {}) {
   void pushBookmarkSyncLinks();
-  useSync.setState((previous) => (latestPresentation = {
+  useSync.setState((previous) => ({
     ...previous,
     enabled: doc.enabled,
     folder: doc.folder,
@@ -764,7 +746,7 @@ function publishUi(patch: Partial<SyncUi> = {}) {
     passwordsError: passwordsPause(),
     ...patch,
   }));
-  if (latestPresentation) publishPresentation(latestPresentation);
+  publishPresentation(useSync.getState());
 }
 
 const STORE_BACKED = ["set:", "prof:", "pth:", "share:", "devmode:", "pin", "pord:", "pgc:", "pgh:", "tilefold:"];
@@ -1839,6 +1821,18 @@ async function resetFromElsewhere(interrupted?: () => boolean) {
   publishUi({ status: "reset", error: "This device is out of sync. Sync may have been reset from another device." });
 }
 
+function remoteTabRecords(): Record<string, { deviceId: string; name: string; tabs: DeviceTabs["tabs"] }[]> {
+  return Object.fromEntries(Object.entries(doc.profiles).flatMap(([id, link]) => {
+    const scope = doc.scopes[`p:${link.syncId}`];
+    if (!scope || !link.enabled) return [];
+    const records = [...visible(scope, "tabs:")].map(([key, value]) => {
+      const { n: name, tabs } = value as DeviceTabs;
+      return { deviceId: key.slice(5), name, tabs };
+    });
+    return [[id, records] as const];
+  }));
+}
+
 function summarize(): Pick<SyncUi, "devices" | "remoteTabs" | "remoteProfiles"> {
   const app = doc.scopes[APP_SCOPE];
   if (!app) return { devices: [], remoteTabs: {}, remoteProfiles: [] };
@@ -1849,15 +1843,11 @@ function summarize(): Pick<SyncUi, "devices" | "remoteTabs" | "remoteProfiles"> 
   const names = new Map([...visible(app, "dev:")].map(([k, v]) => [k.slice(4), (v as DeviceRecord).n]));
   const devices: SyncedDevice[] = [...names].map(([id, name]) => ({ id, name, lastSeen: lastSeen.get(id) ?? null, current: id === doc.deviceId }));
   devices.sort((a, b) => Number(b.current) - Number(a.current) || (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
-  const remoteTabs: Record<string, RemoteTabs[]> = {};
-  for (const [profileId, link] of Object.entries(doc.profiles)) {
-    const scope = doc.scopes[`p:${link.syncId}`];
-    if (!scope || !link.enabled) continue;
-    remoteTabs[profileId] = [...visible(scope, "tabs:")]
-      .map(([k, v]) => ({ deviceId: k.slice(5), value: v as DeviceTabs }))
-      .filter(({ deviceId, value }) => deviceId !== doc.deviceId && names.has(deviceId) && value.tabs.length > 0)
-      .map(({ deviceId, value }) => ({ deviceId, name: names.get(deviceId) || value.n || "Unknown Device", tabs: value.tabs.map((t) => ({ url: t.u, title: t.t })) }));
-  }
+  const remoteTabs = __DEV__ ? Object.fromEntries(
+    Object.entries(remoteTabRecords()).map(([profileId, entries]) => [profileId, entries
+      .filter(({ deviceId, tabs }) => deviceId !== doc.deviceId && names.has(deviceId) && tabs.length > 0)
+      .map(({ deviceId, name, tabs }) => ({ deviceId, name: names.get(deviceId) || name || "Unknown Device", tabs: tabs.map((t) => ({ url: t.u, title: t.t })) }))]),
+  ) : {};
   const linked = new Set(Object.values(doc.profiles).map((l) => l.syncId));
   const removing = new Set(doc.removing?.flatMap((r) => r.ids));
   const remoteProfiles = [...visible(app, "prof:")]
@@ -2974,7 +2964,6 @@ function watchBrowserChanges() {
   onBookmarkWriterState(bookmarksChanged);
   useBrowser.subscribe((s, prev) => {
     if (s.bookmarksReady !== prev.bookmarksReady && bookmarkWriterState().state === "legacy") bookmarksChanged();
-    if (latestPresentation && (s.profiles !== prev.profiles || s.profileOrder !== prev.profileOrder)) publishPresentation(latestPresentation);
     if (doc.enabled && !pairingPending() && s.historyReady !== prev.historyReady) void noteWhatThisMacHas("h:");
     if (!doc.enabled || running) return;
     if (s.settings !== prev.settings || s.profiles !== prev.profiles || s.groups !== prev.groups || (s.bookmarks !== prev.bookmarks && bookmarkWriterState().state === "legacy")) scheduleSync();

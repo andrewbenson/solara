@@ -41,14 +41,6 @@ export type NotificationOptions = {
   data?: Record<string, unknown>;
 };
 
-export type NotificationResponse = {
-  id: string;
-  action: "click" | "close";
-  tabId: string | null;
-  windowId: string | null;
-  data: unknown;
-};
-
 export type SystemInfo = {
   appName: string;
   appVersion: string;
@@ -81,7 +73,6 @@ export type AppModule = {
   cancelLaunchIdle(id: string): Promise<void>;
   launchChromeCommittedAt(): Promise<number | null>;
   sidebarPosition?: boolean;
-  addListener(name: "onNotificationResponse", listener: (e: NotificationResponse) => void): EventSubscription;
   addListener(name: "onPendingUpdate", listener: (e: { update: PendingUpdate | null }) => void): EventSubscription;
   pendingUpdate?(): Promise<PendingUpdate | null>;
   installPendingUpdate?(): Promise<void>;
@@ -105,7 +96,6 @@ export type AppModule = {
   postNotification(options: NotificationOptions): Promise<string | null>;
   removeNotifications(ids: string[]): Promise<void>;
   openNotificationSettings(): Promise<void>;
-  setScriptLoading(ids: string[]): Promise<void>;
   systemInfo(): SystemInfo;
   openExternalURL(url: string): Promise<boolean>;
   launchEnvironment(name: string): string | null;
@@ -180,9 +170,7 @@ export const requestNotificationPermission = () => App.requestNotificationPermis
 export const postNotification = (options: NotificationOptions) => App.postNotification(options);
 export const removeNotifications = (ids: string[]) => App.removeNotifications(ids);
 export const openNotificationSettings = () => App.openNotificationSettings();
-export const onNotificationResponse = (listener: (e: NotificationResponse) => void) => App.addListener("onNotificationResponse", listener);
 
-export const setScriptLoading = (ids: string[]) => App.setScriptLoading(ids);
 
 export const systemInfo = () => App.systemInfo();
 export const openExternalURL = (url: string) => App.openExternalURL(url);

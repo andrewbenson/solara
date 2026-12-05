@@ -163,8 +163,12 @@ public class SystemModule: Module {
     AsyncFunction("recordShortcut") { (promise: Promise) in ShortcutRecorder.shared.record(promise) }.runOnQueue(.main)
     AsyncFunction("cancelRecording") { ShortcutRecorder.shared.finish(nil) }.runOnQueue(.main)
 
-    AsyncFunction("setThinScrollBars") { (thin: Bool) in ThinScrollBars.set(thin) }.runOnQueue(.main)
+    AsyncFunction("setThinScrollBars") { (thin: Bool) in SystemServices.setThinScrollBars(thin) }.runOnQueue(.main)
   }
+}
+
+extension SystemServices {
+  public static func setThinScrollBars(_ enabled: Bool) { ThinScrollBars.set(enabled) }
 }
 
 enum ThinScrollBars {

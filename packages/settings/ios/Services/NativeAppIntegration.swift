@@ -20,7 +20,24 @@ final class NativeAppIntegration {
   private var observer: Int?
   private var isCurrent: OwnedStoreStartup.IsCurrent?
   private var scriptRev = -1
-  private var scriptLoading: Set<String> = []
+  private var preferences = AppPreferenceProjection()
+
+  private static let notificationOwner = UUID().uuidString
+  private static let notifications = NotificationDeliveryQueue<[String: Any]> { event, next in
+    SolaraCoreNotifications.consume(event) { result in
+      if result["ok"] as? Bool != true, let error = result["error"] as? String, error != "stale notification envelope" {
+        NSLog("[notifications] envelope rejected: %@", error)
+      }
+      next()
+    }
+  }
+
+  static func startNotificationTransport() {
+    SolaraCoreNotifications.setEventHandler({ notifications.enqueue($0) }, owner: notificationOwner)
+    SolaraCoreNotifications.watch { result in
+      if result["ok"] as? Bool != true { NSLog("[notifications] watch failed: %@", result["error"] as? String ?? "unavailable") }
+    }
+  }
 
   private static var storeStatus: AppIntegrationStoreStatus {
     AppIntegrationPolicy.storeStatus(
@@ -118,11 +135,19 @@ final class NativeAppIntegration {
     }
     ShellScripting.refresh = { MainActor.assumeIsolated { NativeAppIntegration.shared.refreshScriptState() } }
     observer = store.subscribe { [weak self] commit in
-      guard AppIntegrationPolicy.handoffNeedsUpdate(commit.changes) else { return }
+      let handoff = AppIntegrationPolicy.handoffNeedsUpdate(commit.changes)
+      let settings = commit.changes.settingsChanged
+      let removed = commit.changes.settingsRemoved
+      let appearance = settings.contains("appearance") || removed.contains("appearance")
+      let scrollBars = settings.contains("pageScrollBars") || removed.contains("pageScrollBars")
+      guard handoff || appearance || scrollBars else { return }
       DispatchQueue.main.async {
-        if isCurrent() { self?.queueHandoff() }
+        guard isCurrent(), let self else { return }
+        if handoff { self.queueHandoff() }
+        if appearance || scrollBars { self.applyPreferences() }
       }
     }
+    applyPreferences()
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstHandoffDelay) { [weak self] in
       if isCurrent() { self?.syncHandoff() }
     }
@@ -142,7 +167,7 @@ final class NativeAppIntegration {
     handoff = HandoffTracker()
     handoffQueued = false
     scriptRev = -1
-    scriptLoading = []
+    preferences = AppPreferenceProjection()
   }
 
   func perform(_ command: String, windowId: String?) -> Bool {
@@ -179,11 +204,16 @@ final class NativeAppIntegration {
   private func refreshScriptState() {
     guard isCurrent?() == true, let store else { return }
     let (rev, state) = store.snapshot
-    let loading = ShellScripting.loadingTabs
-    guard rev != scriptRev || loading != scriptLoading else { return }
+    guard rev != scriptRev else { return }
     scriptRev = rev
-    scriptLoading = loading
-    ShellScripting.setState(ScriptState.build(state, loading: loading))
+    ShellScripting.setState(ScriptState.build(state))
+  }
+
+  private func applyPreferences() {
+    guard isCurrent?() == true, let settings = store?.state.settings else { return }
+    let changes = preferences.adopt(settings)
+    if let appearance = changes.appearance { ShellScripting.setAppearance(appearance) }
+    if let thin = changes.thinScrollBars { SystemServices.setThinScrollBars(thin) }
   }
 
   func diagnostics(storeStatus: AppIntegrationStoreStatus? = nil) -> String {

@@ -138,7 +138,6 @@ export type WindowEvent =
   | { type: "closeRequest"; id: string };
 
 export type AppEvent =
-  | { type: "reopen" }
   | { type: "willQuit"; attempt?: number }
   | { type: "quitCancelled" }
   | { type: "appearance"; dark: boolean }
@@ -153,7 +152,6 @@ export type AppEvent =
 
 type ShellEvents = {
   onCommand: (e: CommandEvent) => void;
-  onOpenURLs: (e: { urls: string[]; pointer?: [number, number]; profile?: string | null }) => void;
   onWindowEvent: (e: WindowEvent) => void;
   onAppEvent: (e: AppEvent) => void;
 };
@@ -371,8 +369,6 @@ export function onAppEvent(listener: (event: AppEvent) => void): EventSubscripti
   appEventListeners.add(listener);
   return { remove: () => void appEventListeners.delete(listener) };
 }
-export const onOpenURLs = (listener: (urls: string[], pointer?: [number, number], profile?: string) => void) =>
-  Shell.addListener("onOpenURLs", ({ urls, pointer, profile }) => listener(urls, pointer, profile ?? undefined));
 
 export const WindowDragRegion = requireNativeViewManager<
   ViewProps & { titleBarDoubleClick?: boolean; onRegionDoubleClick?: () => void; clickable?: boolean; onRegionClick?: () => void }

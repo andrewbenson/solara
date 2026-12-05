@@ -46,7 +46,7 @@ public final class SettingsModel {
     if let subscription { store.unsubscribe(subscription) }
   }
 
-  static func profiles(_ state: BrowserState) -> [SettingsProfile] {
+  public static func profiles(_ state: BrowserState) -> [SettingsProfile] {
     state.profileOrder.compactMap { id in
       state.profiles[id].map {
         SettingsProfile(

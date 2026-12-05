@@ -6,7 +6,6 @@ import type {
   CliControlStatus,
   EngineBookmark,
   HistoryChange,
-  LinkRoute,
   TabStripCommand,
   TabStripTransaction,
 } from "@solara/solaracore";
@@ -244,7 +243,6 @@ function engineCall(name: string, profile: string, json: string | null): Promise
 }
 
 export const cancelledDownloads: string[] = [];
-export const linkRoute: { next: LinkRoute } = { next: {} };
 export const extensionAnswers = {
   actionStates: async (_browserId: number, _ids: string[]): Promise<Record<string, ActionState>> => ({}),
 };
@@ -269,14 +267,11 @@ const cef: Modules["SolaraCEF"] = {
   },
   addListener: (name: string, listener: (payload: never) => void) =>
     name === "onTabStrip" ? tabStripHost().listen(listener as (tx: TabStripTransaction) => void) : cefEvents.addListener(name, listener),
-  notificationWatch: async () => unfaked("SolaraCEF", "notificationWatch"),
-  notificationConsume: async () => unfaked("SolaraCEF", "notificationConsume"),
   notificationControl: async () => unfaked("SolaraCEF", "notificationControl"),
   notificationDebugSnapshot: async () => unfaked("SolaraCEF", "notificationDebugSnapshot"),
   notificationDebugDisplayed: async () => unfaked("SolaraCEF", "notificationDebugDisplayed"),
   engineInfo: () => unfaked("SolaraCEF", "engineInfo"),
   chromeWindows: () => Promise.resolve([]),
-  routeLinkTabs: () => Promise.resolve(linkRoute.next),
   tabStripCommand: (id, command) => (tabStripHost().command(command, id), Promise.resolve()),
   tabStrips: () => tabStripHost().snapshot(),
   devWindow: () => Promise.resolve(""),

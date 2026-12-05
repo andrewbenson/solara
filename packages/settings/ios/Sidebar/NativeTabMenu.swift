@@ -400,7 +400,7 @@ enum NativeSidebarMenus {
     return !tabs.isEmpty && tabs.allSatisfy(\.muted)
   }
 
-  private static func overflowItems(_ state: BrowserState, window: BrowserWindow, ids: [String], devices: [[String: Any]]) -> [TabMenuItem] {
+  private static func overflowItems(_ state: BrowserState, window: BrowserWindow, ids: [String], devices: [RemoteTabsPresentation.Device]) -> [TabMenuItem] {
     let now = Date().timeIntervalSince1970 * 1000
     let selected = state.activeTabId(window.id)
     let open = ids.compactMap { id in
@@ -440,8 +440,13 @@ enum NativeSidebarMenus {
   private static func groupTitle(_ entry: ClosedGroup) -> String { "\(entry.group.name) (\(countLabel(entry.tabs.count)))" }
   private static func countLabel(_ count: Int) -> String { "\(count) \(count == 1 ? "Tab" : "Tabs")" }
 
-  private static func syncRoutes(_ profile: String) -> [[String: Any]] {
-    SyncModule.presentation?.dict("remoteTabs")?.list(profile) ?? []
+  private static func syncRoutes(_ profile: String) -> [RemoteTabsPresentation.Device] {
+    guard let presentation = SyncModule.presentation,
+      let raw = presentation.dict("remoteTabRecords"), let bytes = try? JSONSerialization.data(withJSONObject: raw),
+      let records = (try? JSONValue.parse(bytes))?.object else { return [] }
+    let devices = presentation.list("devices").compactMap(SyncAdapter.device)
+    let names = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { name, _ in name })
+    return RemoteTabsPresentation(records: records, names: names, current: devices.first(where: \.current)?.id).devices(for: profile)
   }
 
   #if DEBUG
@@ -451,24 +456,24 @@ enum NativeSidebarMenus {
   }
   #endif
 
-  private static func syncedDevices(_ devices: [[String: Any]]) -> TabMenuItem? {
+  private static func syncedDevices(_ devices: [RemoteTabsPresentation.Device]) -> TabMenuItem? {
     guard !devices.isEmpty else { return nil }
-    func tabs(_ index: Int, _ device: [String: Any]) -> [TabMenuItem] {
-      [.init(title: "Recent Tabs", enabled: false)] + (device["tabs"] as? [[String: String]] ?? []).enumerated().map {
-        .init(id: "synced:\(index):\($0.offset)", title: $0.element["title"] ?? $0.element["url"] ?? "")
+    func tabs(_ index: Int, _ device: RemoteTabsPresentation.Device) -> [TabMenuItem] {
+      [.init(title: "Recent Tabs", enabled: false)] + device.tabs.enumerated().map {
+        .init(id: "synced:\(index):\($0.offset)", title: $0.element.title)
       }
     }
     if devices.count == 1 {
-      let name = devices[0]["name"] as? String ?? ""
+      let name = devices[0].name
       let kind = name.replacingOccurrences(of: "’", with: "'").components(separatedBy: "'s ").dropFirst().joined(separator: "'s ").jsTrim()
       return .init(id: "synced", title: "Your \(kind.isEmpty ? name : kind) Tabs", symbol: "macbook.and.iphone", children: tabs(0, devices[0]))
     }
     return .init(id: "synced", title: "Your Devices", symbol: "macbook.and.iphone", children: devices.enumerated().map {
-      .init(title: $0.element["name"] as? String ?? "", symbol: "laptopcomputer", children: tabs($0.offset, $0.element))
+      .init(title: $0.element.name, symbol: "laptopcomputer", children: tabs($0.offset, $0.element))
     })
   }
 
-  private static func run(_ choice: String, window: BrowserWindow, devices: [[String: Any]], store: Store) {
+  private static func run(_ choice: String, window: BrowserWindow, devices: [RemoteTabsPresentation.Device], store: Store) {
     let id = JSONValue.string(window.id)
     let command: Command
     switch choice {
@@ -496,9 +501,8 @@ enum NativeSidebarMenus {
       } else if !window.incognito, choice.hasPrefix("synced:") {
         let indices = choice.split(separator: ":").dropFirst().compactMap { Int($0) }
         guard indices.count == 2, devices.indices.contains(indices[0]),
-          let tabs = devices[indices[0]]["tabs"] as? [[String: String]], tabs.indices.contains(indices[1]),
-          let url = tabs[indices[1]]["url"] else { return }
-        command = Command("newTab", [id, ["url": .string(url)]])
+          devices[indices[0]].tabs.indices.contains(indices[1]) else { return }
+        command = Command("newTab", [id, ["url": .string(devices[indices[0]].tabs[indices[1]].url)]])
       } else { return }
     }
     let before = store.state

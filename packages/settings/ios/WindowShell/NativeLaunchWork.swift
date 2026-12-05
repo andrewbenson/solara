@@ -41,6 +41,10 @@ public enum NativeLaunchScheduler {
     profileLoading?.acceptLaunch()
   }
 
+  public static func prepareApplicationURLs() {
+    NativeWorkspaceCommands.installApplicationURLs()
+  }
+
   public static func install() {
     guard !installed else { return }
     installed = true
@@ -58,6 +62,13 @@ public enum NativeLaunchScheduler {
     NativeLaunchWork.install()
     NativeLegacyHistoryMigration.start()
     let integration = NativeAppIntegration.shared
+    NativeLittleSolara.startWindowLifecycle()
+    NativeWorkspaceCommands.installApplicationURLs()
+    WindowHost.createOnReopen = { NativeWorkspaceWindows.reopen() }
+    ShellLiveNotifications.receiveResponses { action, tabId, windowId in
+      NativeAppStartup.shared.notification(action: action, tabId: tabId, windowId: windowId)
+    }
+    NativeAppIntegration.startNotificationTransport()
     startup.install { store, isCurrent in
       let profiles = WorkspaceProfileLoading(store: store, isCurrent: isCurrent)
       profileLoading = profiles
@@ -65,12 +76,8 @@ public enum NativeLaunchScheduler {
       let warmup = NativeProfileWarmup.shared
       warmup.start(store: store, isCurrent: isCurrent)
       integration.start(store: store, isCurrent: isCurrent)
-      NativeAppStartup.shared.scheduleFirstWindow = { run in
-        let token = NativeLaunchWork.afterFirstWindow("native.defaultBrowserOffer") {
-          if isCurrent() { run(isCurrent) }
-        }
-        return { NativeLaunchWork.cancel(token) }
-      }
+      NativeCliControl.shared.bind(store: store, isCurrent: isCurrent)
+      NativeAppStartup.shared.scheduleFirstWindow(isCurrent: isCurrent)
       if !SolaraCoreHost.safeMode {
         DispatchQueue.main.async {
           guard isCurrent() else { return }
@@ -85,6 +92,7 @@ public enum NativeLaunchScheduler {
         profiles.stop()
         warmup.stop()
         integration.stop()
+        NativeCliControl.shared.unbind()
         NativeAppStartup.shared.cancelFirstWindow()
       }
     }

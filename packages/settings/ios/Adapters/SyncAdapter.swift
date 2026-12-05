@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SolaraStore
 import SolaraUI
 import SolaraSyncAdapter
 
@@ -17,6 +18,21 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   func syncStateUpdates() -> AsyncStream<SyncState> {
     let updates = SyncModule.presentationUpdates()
     let (stream, continuation) = AsyncStream<SyncState>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let ownership = OwnedStoreStartup()
+    ownership.install { store, isCurrent in
+      let subscription = store.subscribe { commit in
+        guard !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") else { return }
+        Task { @MainActor in
+          guard isCurrent() else { return }
+          continuation.yield(Self.state(SyncModule.presentation) ?? Self.unavailable)
+        }
+      }
+      continuation.yield(Self.state(SyncModule.presentation) ?? Self.unavailable)
+      return {
+        store.unsubscribe(subscription)
+        continuation.yield(Self.state(SyncModule.presentation) ?? Self.unavailable)
+      }
+    }
     let task = Task {
       for await json in updates {
         let value = try? JSONSerialization.jsonObject(with: Data(json.utf8))
@@ -24,7 +40,10 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
       }
       continuation.finish()
     }
-    continuation.onTermination = { _ in task.cancel() }
+    continuation.onTermination = { _ in
+      task.cancel()
+      Task { @MainActor in ownership.stop() }
+    }
     return stream
   }
 
@@ -165,6 +184,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     let typeFlags = dict.dict("types") ?? [:]
     var types: [SyncDataType: Bool] = [:]
     for type in SyncDataType.allCases { types[type] = typeFlags[type.rawValue] as? Bool ?? true }
+    let profiles = WorkspaceWrites.store.map { SettingsModel.profiles($0.state).map(ProfilesAdapter.summary) } ?? []
+    let flags = dict.dict("profileFlags") ?? [:]
     return SyncState(
       status: status,
       enabled: dict.bool("enabled") ?? false,
@@ -174,9 +195,13 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
       error: dict.string("error"),
       pending: dict.int("pending") ?? 0,
       devices: dict.list("devices").compactMap(device),
-      localProfiles: dict.list("localProfiles").compactMap(localProfile),
+      localProfiles: SyncState.localProfileRows(profiles, flags: flags.compactMapValues { $0 as? Bool }),
       remoteProfiles: dict.list("remoteProfiles").compactMap(remoteProfile),
-      heldPasswords: dict.list("heldPasswords").compactMap(heldPasswords),
+      heldPasswords: dict.list("heldPasswords").compactMap { fields in
+        guard var held = heldPasswords(fields) else { return nil }
+        held.profileName = profiles.count > 1 ? profiles.first { $0.id == held.profileId }?.name : nil
+        return held
+      },
       passwordsError: dict.string("passwordsError"),
       installation: dict.string("installation")
     )
@@ -188,17 +213,12 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
 
   static func heldPasswords(_ dict: [String: Any]) -> SyncHeldPasswords? {
     guard let id = dict.string("profileId"), let count = dict.int("count"), count > 0 else { return nil }
-    return SyncHeldPasswords(profileId: id, profileName: dict.string("profileName"), count: count)
+    return SyncHeldPasswords(profileId: id, count: count)
   }
 
   static func device(_ dict: [String: Any]) -> SyncDevice? {
     guard let id = dict.string("id") else { return nil }
     return SyncDevice(id: id, name: dict.string("name") ?? "", lastSeen: dict.date("lastSeen"), current: dict.bool("current") ?? false)
-  }
-
-  static func localProfile(_ dict: [String: Any]) -> SyncLocalProfile? {
-    guard let id = dict.string("id") else { return nil }
-    return SyncLocalProfile(id: id, badge: badge(dict), sharesDataWith: dict.string("sharesDataWith"), synced: dict.bool("synced"))
   }
 
   static func remoteProfile(_ dict: [String: Any]) -> SyncRemoteProfile? {

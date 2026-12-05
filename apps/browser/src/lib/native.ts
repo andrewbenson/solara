@@ -9,7 +9,7 @@ import {
   setThinScrollBars,
 } from "@solara/shell";
 import { Appearance } from "react-native";
-import { cancelBookmarkQuit, flushBookmarkJournal, nativeWorkspaceCommand } from "@solara/settings";
+import { cancelBookmarkQuit, flushBookmarkJournal } from "@solara/settings";
 import { nativeOwnsWorkspace } from "../store/nativeStore";
 import { useBrowser } from "../store/browser";
 import { noteUnhandledCommand } from "./commands";
@@ -34,8 +34,10 @@ export function startNativeSync() {
   if (__DEV__) onCommand(noteUnhandledCommand);
 
   if (!nativeOwnsWorkspace()) store.getState().setAppDark(Appearance.getColorScheme() === "dark");
-  void setAppearance(store.getState().settings.appearance);
-  void setThinScrollBars(store.getState().settings.pageScrollBars === "thin");
+  if (!nativeOwnsWorkspace()) {
+    void setAppearance(store.getState().settings.appearance);
+    void setThinScrollBars(store.getState().settings.pageScrollBars === "thin");
+  }
   if (!nativeOwnsWorkspace()) void isDarkAppearance().then((dark) => {
     if (!nativeOwnsWorkspace()) store.getState().setAppDark(dark);
   });
@@ -43,7 +45,6 @@ export function startNativeSync() {
   onAppEvent((e) => {
     const s = store.getState();
     if (e.type === "appearance" && !nativeOwnsWorkspace()) s.setAppDark(e.dark);
-    if (e.type === "reopen") nativeWorkspaceCommand("newWindow", null, null);
     if (e.type === "willQuit") {
       if (quitting) return;
       if (__DEV__ && quitHandlerCounts) quitHandlerCounts.willQuit++;
@@ -80,7 +81,8 @@ export function startNativeSync() {
   });
 
   startShortcutHints();
-  store.subscribe((s, prev) => {
+  if (!nativeOwnsWorkspace()) store.subscribe((s, prev) => {
+    if (nativeOwnsWorkspace()) return;
     if (s.settings.appearance !== prev.settings.appearance) void setAppearance(s.settings.appearance);
     if (s.settings.pageScrollBars !== prev.settings.pageScrollBars) void setThinScrollBars(s.settings.pageScrollBars === "thin");
   });

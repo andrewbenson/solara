@@ -66,6 +66,11 @@ enum NativeWorkspaceWindows {
     }
   }
 
+  static func reopen() {
+    guard lifecycle != nil else { return }
+    _ = NativeWorkspaceCommands.perform("newWindow", windowId: nil)
+  }
+
   static func materializeChanges(before: BrowserState, after: BrowserState) {
     let existing = WindowHost.browserWindowIDs
     for id in after.windowOrder where before.windows[id] == nil && !existing.contains(id) {

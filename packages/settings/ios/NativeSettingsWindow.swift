@@ -112,7 +112,6 @@ enum NativeSettingsWindow {
       NativeStoreHandle.store?.silencesNotifications(profileDirectory: directory, origin: origin) ?? false
     }
     SettingsPrewarm.schedule()
-    NativeCliControl.shared.startWhenReady()
     NativeMemoryTrim.shared.startWhenReady()
     NativeUserScripts.shared.startWhenReady()
     NativeSiteControls.shared.startWhenReady()
@@ -177,7 +176,9 @@ enum NativeSettingsWindow {
     made.onPaneAppear = { place in
       guard !SettingsPrewarm.warming else { return }
       SettingsTimings.paneAppeared(place.pane.rawValue)
+      #if DEBUG
       SettingsDev.paneAppeared(place.pane.rawValue)
+      #endif
     }
     SettingsAdapters.register(made, store: store)
     context = made

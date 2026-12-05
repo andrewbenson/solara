@@ -19,15 +19,11 @@ public enum SolaraCoreEventTaps {
 }
 
 public class CefModule: Module {
-  private let notificationConsumer = UUID().uuidString
   public func definition() -> ModuleDefinition {
     Name("SolaraCEF")
-    Events("onDownload", "onPermission", "onPermissionDismissed", "onContentBlocker", "onSystemState", "onEngineEvent", "onTabStrip", "onNotificationEvent", "onProfileLoaded")
+    Events("onDownload", "onPermission", "onPermissionDismissed", "onContentBlocker", "onSystemState", "onEngineEvent", "onTabStrip", "onProfileLoaded")
 
     OnCreate {
-      DispatchQueue.main.async {
-        SolaraCoreNotifications.setEventHandler({ [weak self] event in self?.sendEvent("onNotificationEvent", event) }, owner: self.notificationConsumer)
-      }
       SolaraCoreEngineBridge.setEventHandler { [weak self] topic, json in self?.sendEvent("onEngineEvent", ["topic": topic, "payload": json]) }
       SolaraCoreTabStrip.setHandler { [weak self] tx in
         self?.sendEvent("onTabStrip", tx)
@@ -51,18 +47,6 @@ public class CefModule: Module {
       SystemState.shared.start()
     }
 
-    OnDestroy {
-      let owner = self.notificationConsumer
-      DispatchQueue.main.async {
-        SolaraCoreNotifications.clearEventHandler(owner)
-      }
-    }
-    AsyncFunction("notificationWatch") { (promise: Promise) in
-      MainActor.assumeIsolated { SolaraCoreNotifications.watch { promise.resolve($0) } }
-    }.runOnQueue(.main)
-    AsyncFunction("notificationConsume") { (event: [String: Any], promise: Promise) in
-      MainActor.assumeIsolated { SolaraCoreNotifications.consume(event) { promise.resolve($0) } }
-    }.runOnQueue(.main)
     AsyncFunction("notificationControl") { (payload: [String: Any], promise: Promise) in
       MainActor.assumeIsolated { SolaraCoreNotifications.control(payload) { promise.resolve($0) } }
     }.runOnQueue(.main)
@@ -115,7 +99,6 @@ public class CefModule: Module {
       guard let window = NSApp.window(withWindowNumber: windowNumber) else { return "" }
       return ACChromeWindowHost.devAction(action, window: window) ?? ""
     }.runOnQueue(.main)
-    AsyncFunction("routeLinkTabs") { (urls: [String]) -> [String: Any] in SolaraCoreWebView.routeLinkTabs(urls) }.runOnQueue(.main)
     AsyncFunction("tabStripCommand") { (id: Int, command: [String: Any]) in
       if SolaraCoreTabStrip.commandsClaimed { return NSLog("[tabs] a script sent a strip command after Swift took over the strip; dropped") }
       SolaraCoreTabStrip.command(id, command: command)

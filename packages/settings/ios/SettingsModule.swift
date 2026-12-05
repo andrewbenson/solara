@@ -244,8 +244,8 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("completeAppStartup") { (onboardingActive: Bool) in
-      MainActor.assumeIsolated { NativeAppStartup.shared.complete(onboardingActive: onboardingActive) }
+    AsyncFunction("completeAppStartup") {
+      MainActor.assumeIsolated { NativeAppStartup.shared.complete() }
     }.runOnQueue(.main)
 
     AsyncFunction("closeNewTabReleaseNotes") {
@@ -254,10 +254,6 @@ public class SettingsModule: Module {
 
     AsyncFunction("cancelOnboardingReplay") { (requestId: String) in
       MainActor.assumeIsolated { NativeAppStartup.shared.cancelOnboardingReplay(requestId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("appIntegrationNotification") { (action: String, tabId: String?, windowId: String?) in
-      MainActor.assumeIsolated { NativeAppStartup.shared.notification(action: action, tabId: tabId, windowId: windowId) }
     }.runOnQueue(.main)
 
     AsyncFunction("installCli") { (reason: String, promise: Promise) in
@@ -341,11 +337,11 @@ public class SettingsModule: Module {
       MainActor.assumeIsolated { NativeOnboarding.drive(action, argument) }
     }.runOnQueue(.main)
 
+    #if DEBUG
     AsyncFunction("devSettings") { (action: String, argument: String?) -> String in
       MainActor.assumeIsolated { SettingsDev.drive(action, argument) }
     }.runOnQueue(.main)
 
-    #if DEBUG
     AsyncFunction("devWindowCloseEcho") { (tabId: String) -> Bool in
       MainActor.assumeIsolated {
         guard SolaraCoreTestHooksAllowed(), let issuer = PageIssuer.shared,
@@ -437,12 +433,13 @@ public class SettingsModule: Module {
         return String(decoding: data, as: UTF8.self)
       }
     }.runOnQueue(.main)
-    #endif
 
     AsyncFunction("devSettingsSwitch") { (pane: String, promise: Promise) in
       nonisolated(unsafe) let reply = promise
       MainActor.assumeIsolated { SettingsDev.switchPane(pane) { reply.resolve($0) } }
     }.runOnQueue(.main)
+
+    #endif
 
     AsyncFunction("devTimings") { () -> String in
       MainActor.assumeIsolated { SettingsTimings.takeJSON() }

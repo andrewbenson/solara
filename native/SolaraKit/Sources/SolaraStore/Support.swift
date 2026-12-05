@@ -132,10 +132,10 @@ extension Session {
     return !w.incognito && !w.isSmall && !memory.closingWindows.contains(w.id)
   }
 
-  func mainWindowFor(_ s: BrowserState, _ profileId: String? = nil) -> String? {
+  func mainWindowFor(_ s: BrowserState, _ profileId: String? = nil, allowOtherProfile: Bool = true) -> String? {
     let order = OrderedSet(s.ui.focusOrder + s.windowOrder).elements.filter { isMainWindow(s.windows[$0]) }
     let profiled = profileId.flatMap { p in order.first { s.windows[$0]!.profileId == p } }
-    return profiled ?? order.first
+    return profiled ?? (allowOtherProfile ? order.first : nil)
   }
 
   func originalProfile(_ s: BrowserState, _ w: BrowserWindow?) -> String? {

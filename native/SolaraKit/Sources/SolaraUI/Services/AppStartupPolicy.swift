@@ -105,10 +105,10 @@ public enum AppStartupPolicy {
     updated && shouldOpenAfterUpdate(development: development, isolated: isolated, force: force)
   }
 
-  public static func notificationTarget(state: BrowserState, action: String, tabId: String?, windowId: String?) -> AppNotificationTarget {
+  public static func notificationTarget(state: BrowserState, action: String, tabId: String?, windowId: String?, closing: Set<String> = []) -> AppNotificationTarget {
     guard action == "click" else { return .none }
-    if let tabId, !tabId.isEmpty, state.tabs[tabId] != nil { return .tab(tabId) }
-    if let windowId, !windowId.isEmpty, state.windows[windowId] != nil { return .window(windowId) }
+    if let tabId, !tabId.isEmpty, let tab = state.tabs[tabId], !closing.contains(tab.windowId) { return .tab(tabId) }
+    if let windowId, !windowId.isEmpty, state.windows[windowId] != nil, !closing.contains(windowId) { return .window(windowId) }
     return .none
   }
 

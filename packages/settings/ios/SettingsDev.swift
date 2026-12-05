@@ -1,10 +1,9 @@
+#if DEBUG
 import AppKit
 import SolaraShell
-#if DEBUG
 import SolaraSyncAdapter
 import Carbon
 import SwiftUI
-#endif
 import SolaraModel
 import SolaraStore
 import SolaraUI
@@ -13,7 +12,6 @@ import SolaraUI
 enum SettingsDev {
   private static var awaiting: (pane: String, asked: Date, done: (String) -> Void)?
   static private(set) var lastSwitch: [String: Any]?
-  #if DEBUG
   private static var filterListChange: [String: Any] = [:]
   private static var pairingFixtureHost: SyncPairingFixtureHost?
 
@@ -21,7 +19,6 @@ enum SettingsDev {
     pairingFixtureHost?.destroy()
     pairingFixtureHost = nil
   }
-  #endif
 
   static func paneAppeared(_ pane: String) {
     guard let waiting = awaiting, waiting.pane == pane else { return }
@@ -121,7 +118,6 @@ enum SettingsDev {
     return out
   }
 
-  #if DEBUG
   private static func liveControl(_ argument: String, in settings: NSWindow) -> Bool {
     let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
     guard let key = parts.first, let target = LiveSettingsControlProbe.view(for: key),
@@ -174,7 +170,6 @@ enum SettingsDev {
     out["settingsNotes"] = notes
     return out
   }
-  #endif
 
   static func drive(_ action: String, _ argument: String?) -> String {
     let window = NativeSettingsWindow.window
@@ -225,7 +220,6 @@ enum SettingsDev {
       }
     case "sendFeedback":
       NativeAppIntegration.shared.sendFeedback(argument)
-    #if DEBUG
     case "profileStats":
       let env = ProcessInfo.processInfo.environment
       guard env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false,
@@ -300,12 +294,11 @@ enum SettingsDev {
       let env = ProcessInfo.processInfo.environment
       guard env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false else { return #"{"error":"test instances only"}"# }
       return json(configFiles(argument, window: window))
-    #endif
     case "front":
       return json(["front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, "active": NSApp.isActive])
     case "scriptState":
       guard let state = NativeStoreHandle.store?.state else { return #"{"error":"no store"}"# }
-      return json(ScriptState.build(state, loading: ShellScripting.loadingTabs))
+      return json(ScriptState.build(state))
     case "handoff":
       let activities = NSApp.windows.compactMap { window -> [String: Any]? in
         guard let activity = window.userActivity else { return nil }
@@ -381,7 +374,6 @@ enum SettingsDev {
   }
 }
 
-#if DEBUG
 @MainActor
 enum SecureFieldProbe {
   static func holder() -> Int {
@@ -437,7 +429,6 @@ enum SecureFieldProbe {
     return nil
   }
 }
-#endif
 
 #if SOLARA_PROBES
 @MainActor
@@ -448,4 +439,5 @@ public enum SettingsRead {
     return ["layout": SettingsDev.lastSwitch ?? NSNull(), "search": search]
   }
 }
+#endif
 #endif

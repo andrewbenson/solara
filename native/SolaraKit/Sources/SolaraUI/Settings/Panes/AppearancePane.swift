@@ -18,7 +18,6 @@ public struct AppIconChoice: Identifiable, Equatable, @unchecked Sendable {
 public protocol AppearanceServices: AnyObject {
   func appIcons(size: CGFloat) async -> (icons: [AppIconChoice], current: String?)
   func setAppIcon(_ id: String) async
-  func setAppearance(_ mode: String) async
 }
 
 @MainActor
@@ -50,7 +49,6 @@ public final class AppearancePaneModel: SettingsPaneProvider {
 
   func chooseAppearance(_ mode: String) {
     store.set("appearance", mode)
-    Task { await services.setAppearance(mode) }
   }
 
   func chooseIcon(_ id: String) {

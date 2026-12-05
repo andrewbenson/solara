@@ -95,35 +95,59 @@ enum NativeWorkspaceCommands {
     }
   }
 
-  private static func openExternalLinks(_ inputs: [String], pointer: NSPoint, profile: String?) -> Bool {
+  private static func openExternalLinks(_ urls: [String], pointer: NSPoint, profileId: String?) -> Bool {
     guard SolaraCoreHost.launchLinksReady, let store = WorkspaceWrites.store else { return false }
-    let before = store.state
-    let urls = inputs.filter { input in
-      if before.settings.bool("allowJavaScriptFromAppleEvents") { return true }
-      let resolved = resolveInput(toAppUrl(input.jsTrim()), search: searchUrlPrefix(before.settings))
-      return ![input, resolved].contains { url in
-        let trimmed = url.unicodeScalars.drop(while: { $0.value <= 32 })
-        return String(String.UnicodeScalarView(trimmed.filter { ![9, 10, 13].contains($0.value) })).lowercased().hasPrefix("javascript:")
-      }
-    }
-    guard !urls.isEmpty else { return true }
-    let route = profile == nil ? SolaraCoreWebView.routeLinkTabs(urls) : [:]
-    let routedProfile = profile ?? route["profile"] as? String
+    guard let epoch = WindowHost.workspaceActivationEpoch else { return true }
+    let generation = NativeStoreHandle.ownershipGeneration
+    let route = profileId == nil ? SolaraCoreWebView.routeLinkTabs(urls) : [:]
+    let engineProfile = route["profile"] as? String
     let adopt = (route["adoptIds"] as? [Any] ?? []).map { $0 as? String }
     let dismissed = Set(route["dismissed"] as? [Int] ?? [])
+    guard WorkspaceWrites.store === store, NativeStoreHandle.ownershipGeneration == generation,
+      WindowHost.workspaceActivationEpoch == epoch else { return true }
     var focus: String?
+    let before = store.state
     guard (try? store.transact { session in
-      focus = session.openExternalLinks(urls, engineProfile: routedProfile, adoptIds: adopt, dismissed: dismissed,
+      let blocked = urls.indices.filter { !ExternalLinkDelivery.permits(urls[$0], settings: session.state.settings) }
+      focus = session.openExternalLinks(urls, engineProfile: engineProfile, profileId: profileId, adoptIds: adopt, dismissed: dismissed.union(blocked),
         pointer: [Double(pointer.x), Double(pointer.y)])
     }) != nil else { return true }
+    guard WorkspaceWrites.store === store, NativeStoreHandle.ownershipGeneration == generation,
+      WindowHost.workspaceActivationEpoch == epoch else { return true }
     materializeChanges(before: before, after: store.state)
-    if let focus { ShellScripting.showWindow(focus) }
+    if let focus, before.windows[focus] != nil, WorkspaceWrites.store === store,
+      NativeStoreHandle.ownershipGeneration == generation, WindowHost.workspaceActivationEpoch == epoch,
+      store.state.windows[focus] != nil, !store.memory.closingWindows.contains(focus) {
+      ShellScripting.showWindow(focus)
+    }
     FrameUpdates.flush()
     return true
   }
 
   private static let utilityCommands: Set<String> = ["openSettings", "keyboardShortcuts", "importBrowserData"]
   private static let profileCommands: Set<String> = ["switchProfile", "nextProfile", "previousProfile", "newProfile", "openProfileMenu"]
+
+  static func installApplicationURLs() {
+    guard urlLifecycle == nil else { return }
+    OpenURLInbox.nativeAdmission = {
+      guard let store = WorkspaceWrites.store, let epoch = WindowHost.workspaceActivationEpoch else { return { _ in nil } }
+      let receipt = ExternalLinkDelivery(ownership: NativeStoreHandle.ownershipGeneration, settings: store.state.settings)
+      return { [weak store] urls in
+        guard let store, WorkspaceWrites.store === store, WindowHost.workspaceActivationEpoch == epoch else { return nil }
+        return receipt.deliver(urls, ownership: NativeStoreHandle.ownershipGeneration, settings: store.state.settings)
+      }
+    }
+    OpenURLInbox.nativeDeliver = { urls, pointer, profileId in
+      openExternalLinks(urls, pointer: pointer, profileId: profileId)
+    }
+    launchLinksObserver = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated { OpenURLInbox.flushPending() }
+    }
+    urlLifecycle = NativeStoreHandle.subscribeLifecycle {
+      observeApplicationURLs()
+      OpenURLInbox.flushPending()
+    }
+  }
 
   static func install() {
     ShortcutsAdapter.install()
@@ -133,19 +157,6 @@ enum NativeWorkspaceCommands {
       menuLifecycle = NativeStoreHandle.subscribeLifecycle { bindMenus() }
     }
     NativeBookmarkCommands.installMenu()
-    if urlLifecycle == nil {
-      NativeLittleSolara.startWindowLifecycle()
-      OpenURLInbox.nativeDeliver = { urls, pointer, profile in
-        openExternalLinks(urls, pointer: pointer, profile: profile)
-      }
-      launchLinksObserver = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { _ in
-        MainActor.assumeIsolated { OpenURLInbox.flushPending() }
-      }
-      urlLifecycle = NativeStoreHandle.subscribeLifecycle {
-        observeApplicationURLs()
-        OpenURLInbox.flushPending()
-      }
-    }
     NativePinnedPageCommands.start()
     NativeTabReveal.install()
     if batteryToastObserver == nil {
@@ -343,7 +354,6 @@ enum NativeWorkspaceCommands {
     }
     guard let outcome = ViewMenuCommand.perform(command, arg: arg, windowId: windowId, store: store) else { return true }
     if let target = outcome.focusWindow { ShellScripting.showWindow(target) }
-    if let appearance = outcome.appearance { ShellScripting.setAppearance(appearance) }
     FrameUpdates.flush()
     return true
   }

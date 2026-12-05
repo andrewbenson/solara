@@ -1150,6 +1150,15 @@ private final class NotificationDelegateCompletion<Value>: @unchecked Sendable {
 
 @MainActor public enum ShellLiveNotifications {
   public static var silencesSite: ((_ profileDirectory: String, _ origin: String) -> Bool)?
+  public static func receiveResponses(_ receive: @escaping (String, String?, String?) -> Void) {
+    NotificationHub.shared.install()
+    NotificationHub.shared.onResponse = { _, action, info in
+      let data = info["data"] as? [String: Any]
+      receive(action, data?["tabId"] as? String, data?["windowId"] as? String)
+    }
+    NotificationHub.shared.flushPending()
+  }
+
   public static func requestCalendarAlertPermission() async -> Bool {
     await withCheckedContinuation { continuation in
       NotificationHub.shared.requestPermission { continuation.resume(returning: $0) }

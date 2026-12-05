@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 
 const appURL = new URL("./appIntegration.ts", import.meta.url).href;
 const f = globalThis.appIntegrationTest = {
-  state: { live: {} }, subscriptions: [], loading: [], startup: [], help: [], notifications: [], cancelled: [],
+  state: {}, startup: [], help: [], cancelled: [],
 };
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const sources = {
@@ -17,22 +17,15 @@ const sources = {
       f.options = options;
       return await new Promise((resolve) => { f.resolveStartup = resolve; });
     };
-    export const completeNativeAppStartup = async (active) => { f.startup.push(["complete", active]); };
-    export const nativeAppIntegrationNotification = async (response) => { f.notifications.push(response); };
-  `,
-  "@solara/shell": `
-    const f = globalThis.appIntegrationTest;
-    export const onNotificationResponse = (fn) => { f.notification = fn; };
-    export const setScriptLoading = async (ids) => { f.loading.push(ids); };
+    export const completeNativeAppStartup = async () => { f.startup.push(["complete"]); };
   `,
   "../components/onboarding/state": `
     const f = globalThis.appIntegrationTest;
     export const startOnboarding = (id, step, requestId) => { if (f.startError) throw new Error("failed mount"); f.help.push(["onboarding", id, step, requestId]); };
-    export const resumeOnboarding = (saved) => { f.startup.push(["resume", saved]); f.active = true; };
-    export const useOnboarding = { getState: () => ({ windowId: f.active ? "w" : null }) };
+    export const resumeOnboarding = (saved) => { f.startup.push(["resume", saved]); };
   `,
   "../components/onboarding/tour/state": `export const endToolTour = () => {}; export const startToolTour = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
-  "../store/browser": `export const useBrowser = { getState: () => globalThis.appIntegrationTest.state, subscribe: (fn) => { globalThis.appIntegrationTest.subscriptions.push(fn); } };`,
+  "../store/browser": `export const useBrowser = { getState: () => globalThis.appIntegrationTest.state };`,
   "../store/model": `export const resolveWindowId = () => globalThis.appIntegrationTest.noWindow ? null : "w";`,
   "../store/nativeStore": `export const nativeSafeMode = () => true;`,
   "./persistLatch": `export const persistenceRefused = () => false;`,
@@ -49,18 +42,15 @@ const integration = await import("./appIntegration.ts");
 after(() => { hooks.deregister(); delete globalThis.appIntegrationTest; delete globalThis.__DEV__; });
 
 test("native launch guards and presentation report completion after onboarding", async () => {
-  integration.startScriptLoading();
   const startup = integration.startAppIntegrationPresentation();
   integration.startAppIntegrationPresentation();
   assert.equal("startAppIntegration" in integration, false);
   assert.deepEqual(f.options, { development: true, persistenceRefused: false, safeMode: true, hostedOnboarding: true });
-  assert.deepEqual(f.loading, [[]]);
-  assert.equal(f.subscriptions.length, 1);
   await Promise.resolve();
   assert.deepEqual(f.startup, []);
   f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}' });
   await startup;
-  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }], ["complete", true]]);
+  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }], ["complete"]]);
 });
 
 test("native presentation retains onboarding, tour and unowned URL effects", () => {
@@ -69,35 +59,6 @@ test("native presentation retains onboarding, tour and unowned URL effects", () 
   f.presentation({ action: "openURL", windowId: "w", url: "https://example.com" });
   assert.deepEqual(f.help, [["onboarding", "w", "intro", "replay-1"], ["tool", "w"], ["urls", ["https://example.com"], "w"]]);
 });
-
-test("generic Hub responses reach Swift", () => {
-  const click = { id: "other", action: "click", tabId: "t", windowId: "w" };
-  f.notification(click);
-  assert.deepEqual(f.notifications, [click]);
-});
-
-test("loading coalesces for 100 ms, reads the latest live state, and deduplicates", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const change = (live) => {
-    const prev = f.state;
-    f.state = { ...prev, live };
-    f.subscriptions[0](f.state, prev);
-  };
-  change({ a: { isLoading: true } });
-  t.mock.timers.tick(50);
-  change({ a: { isLoading: true }, b: { isLoading: false } });
-  t.mock.timers.tick(49);
-  assert.deepEqual(f.loading, [[]]);
-  t.mock.timers.tick(1);
-  assert.deepEqual(f.loading, [[], ["a"]]);
-  change({ a: { isLoading: true }, b: { isLoading: false } });
-  t.mock.timers.tick(100);
-  assert.deepEqual(f.loading, [[], ["a"]]);
-  change({});
-  t.mock.timers.tick(100);
-  assert.deepEqual(f.loading, [[], ["a"], []]);
-});
-
 
 for (const failure of ["hostOff", "noWindow", "startError"]) {
   test(`failed presentation clears its replay when ${failure}`, () => {

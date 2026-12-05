@@ -38,7 +38,7 @@ import Testing
     let s = try state([
       "profileOrder": ["p", "q"], "windowOrder": ["w", "i"],
       "profiles": ["p": ["id": "p", "name": "Personal"], "q": ["id": "q", "name": "Work"]],
-      "settings": ["defaultProfileId": "p"],
+      "settings": ["defaultProfileId": "p"], "live": ["a": ["isLoading": true]],
       "tabs": [
         "a": ["id": "a", "windowId": "w", "profileId": "p", "url": "https://a.example/", "title": "A", "pinned": true],
         "b": ["id": "b", "windowId": "w", "profileId": "p", "url": "https://www.b.example/", "title": "B", "customTitle": "Bee"],
@@ -50,7 +50,7 @@ import Testing
         "i": ["id": "i", "profileId": "incognito-1", "incognito": true, "tabIds": ["d"], "activeTabIds": ["incognito-1": "d"]],
       ],
     ])
-    let built = ScriptState.build(s, loading: ["a"])
+    let built = ScriptState.build(s)
     let windows = try #require(built["windows"] as? [[String: Any]])
     #expect(windows.count == 2)
     #expect(windows[0]["title"] as? String == "Personal — Bee & 1 Tab")

@@ -93,8 +93,6 @@ export type ChromeWindowState = {
 };
 export const chromeWindows = () => Cef.chromeWindows();
 export const devWindowAction = (windowNumber: number, action: string) => Cef.devWindow(windowNumber, action);
-export type LinkRoute = { profile?: string; adoptIds?: (string | null)[]; dismissed?: number[] };
-export const routeLinkTabs = (urls: string[]): Promise<LinkRoute> => Cef.routeLinkTabs?.(urls) ?? Promise.resolve({});
 export const listComponents = () => Cef.components();
 
 export const beginTracing = () => Cef.beginTracing();

@@ -238,11 +238,11 @@ public final class NativeStore: Sendable {
       NativeStoreHandle.ownsWorkspace = ownsWorkspace
       NativeStoreHandle.ownedWorkspaceAtLaunch = ownsWorkspace
       NativeStoreHandle.opened = true
+      NativeSettingsHandle.resolve = { NativeStore.settingsModel }
+      NativeStoreHandle.resolve = { NativeStore.shared?.bridge.store }
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           StoreAppearanceWatch.start()
-          NativeSettingsHandle.resolve = { NativeStore.settingsModel }
-          NativeStoreHandle.resolve = { NativeStore.shared?.bridge.store }
           if NativeStore.ownsWorkspace { NativeStore.shared?.strips.start() }
         }
       }

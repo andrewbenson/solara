@@ -6,6 +6,7 @@ const reasons = [];
 const replies = [];
 let installedVersion = null;
 let legacyInstalls = 0;
+let versionReads = 0;
 globalThis.acTestNativeModules = {
   SolaraSettings: {
     servicesActive: () => false,
@@ -15,7 +16,7 @@ globalThis.acTestNativeModules = {
     },
   },
   SolaraCli: {
-    installedVersion: () => installedVersion,
+    installedVersion: () => { versionReads++; return installedVersion; },
     install: async () => {
       legacyInstalls++;
       return { ok: false, appVersion: "", error: "The legacy installer ran.", lines: [] };
@@ -25,6 +26,10 @@ globalThis.acTestNativeModules = {
 };
 const cli = await import("./cliControl.ts");
 const { documentWrites } = await import("../test-native/index.ts");
+
+test("the release bridge does not read CLI installation state at startup", () => {
+  assert.equal(versionReads, 0);
+});
 
 test("an install from the RN pane runs in Swift with the old native-services switch off", async () => {
   const writes = documentWrites.length;

@@ -2,12 +2,10 @@ import {
   cancelNativeOnboardingReplay,
   completeNativeAppStartup,
   hostedKinds,
-  nativeAppIntegrationNotification,
   onAppIntegrationPresentation,
   startNativeAppStartup,
 } from "@solara/settings";
-import { onNotificationResponse, setScriptLoading } from "@solara/shell";
-import { startOnboarding, resumeOnboarding, useOnboarding } from "../components/onboarding/state";
+import { startOnboarding, resumeOnboarding } from "../components/onboarding/state";
 import { endToolTour, startToolTour } from "../components/onboarding/tour/state";
 import { useBrowser } from "../store/browser";
 import { nativeSafeMode } from "../store/nativeStore";
@@ -49,9 +47,6 @@ export function startAppIntegrationPresentation() {
       console.warn(`[appIntegration] ${action} presentation failed`, error);
     }
   });
-  onNotificationResponse((response) => {
-    void nativeAppIntegrationNotification(response).catch((error) => console.warn("[appIntegration] notification failed", error));
-  });
   return startNativeAppStartup({
     development: __DEV__,
     persistenceRefused: persistenceRefused(),
@@ -64,27 +59,6 @@ export function startAppIntegrationPresentation() {
       if (onboarding === "start") startOnboarding();
       if (onboarding === "resume" && savedJSON) resumeOnboarding(JSON.parse(savedJSON));
     }
-    await completeNativeAppStartup(useOnboarding.getState().windowId !== null);
+    await completeNativeAppStartup();
   }).catch((error) => console.warn("[appIntegration] startup failed", error));
-}
-
-export function startScriptLoading() {
-  let lastJson = "";
-  const push = () => {
-    const s = useBrowser.getState();
-    const ids = Object.keys(s.live).filter((id) => s.live[id]?.isLoading);
-    const json = JSON.stringify(ids);
-    if (json === lastJson) return;
-    lastJson = json;
-    void setScriptLoading(ids);
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  useBrowser.subscribe((s, prev) => {
-    if (s.live === prev.live) return;
-    timer ??= setTimeout(() => {
-      timer = undefined;
-      push();
-    }, 100);
-  });
-  push();
 }

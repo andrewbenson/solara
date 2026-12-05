@@ -47,8 +47,10 @@ final class NativeCliControl {
   @ObservationIgnored private var activeBrowsers = CliActiveTabBrowsers()
   @ObservationIgnored private var sentTabProfiles: [String: String]?
   @ObservationIgnored private var profileGeneration: Int?
-  @ObservationIgnored private var model: SettingsModel?
-  @ObservationIgnored private var started = false
+  @ObservationIgnored private weak var store: Store?
+  @ObservationIgnored private var subscription: Int?
+  @ObservationIgnored private var ownership: UUID?
+  @ObservationIgnored private var installed = false
   @ObservationIgnored private var indicatorHide: DispatchWorkItem?
   @ObservationIgnored private var running: [([String: Any]) -> Void] = []
 
@@ -59,17 +61,44 @@ final class NativeCliControl {
     error = saved["error"] as? String
   }
 
-  func startWhenReady(tries: Int = 40) {
-    guard Self.active, !started else { return }
-    if let model = NativeSettingsHandle.model { return start(model: model) }
-    guard tries > 0 else { return NSLog("[cli] the native store never opened, so CLI control stays off") }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { NativeCliControl.shared.startWhenReady(tries: tries - 1) }
+  func bind(store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    installObservers()
+    self.store = store
+    let owner = UUID()
+    ownership = owner
+    subscription = store.subscribe { [weak self] commit in
+      let changed = commit.changes.settingsChanged.contains("cliControl") || commit.changes.settingsRemoved.contains("cliControl")
+      DispatchQueue.main.async {
+        guard let self, isCurrent(), self.ownership == owner else { return }
+        if changed { self.settingChanged() }
+        self.pushActiveTab()
+      }
+    }
+    settingChanged()
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.upgradeDelay) { [weak self] in
+      guard isCurrent(), let self, self.ownership == owner else { return }
+      self.upgradeIfBehind()
+    }
   }
 
-  func start(model: SettingsModel) {
-    guard Self.active, !started else { return }
-    started = true
-    self.model = model
+  func unbind() {
+    guard ownership != nil else { return }
+    ownership = nil
+    if let subscription { store?.unsubscribe(subscription) }
+    SolaraCoreServices.call("ac_cli_control", profile: "", args: ["on": false]) { @Sendable _ in }
+    subscription = nil
+    store = nil
+    sync = CliControlSync()
+    activeTabSync = CliActiveTabSync()
+    server = nil
+    sentTabProfiles = nil
+    profileGeneration = nil
+    updateIndicator()
+  }
+
+  private func installObservers() {
+    guard !installed else { return }
+    installed = true
     CliPillIndicator.shared.onStop = { NativeCliControl.shared.stop() }
     showPill()
     SolaraCoreCliSidebar.setHandler { request in
@@ -80,8 +109,6 @@ final class NativeCliControl {
       Task { @MainActor in NativeCliControl.shared.heard(status) }
     }
     observeActiveTabs()
-    settingChanged()
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.upgradeDelay) { [weak self] in self?.upgradeIfBehind() }
   }
 
   private func sidebar(_ request: String) -> String {
@@ -99,22 +126,21 @@ final class NativeCliControl {
     }
   }
 
-  private var settingOn: Bool { model?.value("cliControl")?.bool ?? false }
+  private var settingOn: Bool { store?.displayState.settings.bool("cliControl") ?? false }
 
   private func settingChanged() {
-    withObservationTracking {
-      _ = model?.settings
-    } onChange: {
-      Task { @MainActor in NativeCliControl.shared.settingChanged() }
-    }
-    guard let call = sync.settingChanged(settingOn) else { return }
+    guard let owner = ownership, let call = sync.settingChanged(settingOn) else { return }
     let args: [String: Any]? = switch call.call {
     case .status: nil
     case .set(let on): ["on": on]
     }
     SolaraCoreServices.call("ac_cli_control", profile: "", args: args) { @Sendable result in
       let status = CliControlServer(result)
-      Task { @MainActor in NativeCliControl.shared.settled(call.request, status) }
+      Task { @MainActor in
+        let cli = NativeCliControl.shared
+        guard cli.ownership == owner, WorkspaceWrites.store === cli.store else { return }
+        cli.settled(call.request, status)
+      }
     }
   }
 
@@ -124,6 +150,7 @@ final class NativeCliControl {
   }
 
   private func heard(_ status: CliControlServer) {
+    guard let store, WorkspaceWrites.store === store else { return }
     if sync.event(status, settingOn: settingOn) { stop() }
     adoptServer()
   }
@@ -137,9 +164,6 @@ final class NativeCliControl {
   private func observeActiveTabs() {
     if let transaction = Self.stripTransaction(SolaraCoreTabStrip.allStrips) {
       activeBrowsers = CliActiveTabBrowsers(snapshot: transaction)
-    }
-    NativeStoreHandle.store?.subscribe { _ in
-      DispatchQueue.main.async { MainActor.assumeIsolated { NativeCliControl.shared.pushActiveTab() } }
     }
     SolaraCoreEventTaps.observers.append { [weak self] name, payload in
       guard name == "tabStrip", let transaction = Self.stripTransaction(payload) else { return }
@@ -159,7 +183,7 @@ final class NativeCliControl {
   private func pushActiveTab() {
     let serving = server?.state == "on" || server?.state == "starting"
     var chromeId: Int?
-    if serving, let store = NativeStoreHandle.store {
+    if serving, let store, WorkspaceWrites.store === store {
       let memory = store.memory.chromeTabs
       let browsers = activeBrowsers.map(memory)
       var sessionIds: [String: Int] = [:]
@@ -191,7 +215,8 @@ final class NativeCliControl {
   }
 
   func stop() {
-    model?.update(["cliControl": .bool(false)])
+    guard let store, WorkspaceWrites.store === store else { return }
+    _ = try? store.dispatch(Command("updateSettings", [["cliControl": false]]), origin: .native)
   }
 
   private func showPill() {

@@ -28,7 +28,6 @@ public enum ShellScripting {
   private static var pushedProfiles: [ProfileInfo] = []
   nonisolated(unsafe) public static var refresh: (() -> Void)?
   nonisolated(unsafe) public static var availabilityError: (() -> String?)?
-  nonisolated(unsafe) public private(set) static var loadingTabs: Set<String> = []
 
   static var windowInfos: [WindowInfo] {
     guard requireReady() else { return [] }
@@ -40,10 +39,6 @@ public enum ShellScripting {
     guard requireReady() else { return [] }
     refresh?()
     return pushedProfiles
-  }
-
-  static func setLoading(_ ids: [String]) {
-    loadingTabs = Set(ids)
   }
 
   nonisolated(unsafe) public static var nativeCommand: (([String: Any], @escaping (Any?, String?) -> Void) -> Bool)?

@@ -10,7 +10,7 @@ import { registerPaneRoot } from "./PaneRoot";
 import { AreaBoundary } from "./components/AreaBoundary";
 import { afterFirstWindow, installAfterFirstWindowScheduler } from "./lib/afterFirstWindow";
 import { jsErrorsSurvivable } from "./lib/jsErrors";
-import { startAppIntegrationPresentation, startScriptLoading } from "./lib/appIntegration";
+import { startAppIntegrationPresentation } from "./lib/appIntegration";
 import { switchOn } from "./lib/killSwitches";
 import { startNativeSync } from "./lib/native";
 import { startPersistence } from "./lib/persist";
@@ -19,7 +19,6 @@ import { perfMark, perfProbeEnabled, probeStore } from "./lib/perfProbe";
 import { startPairingSync } from "./sync/pairingNative";
 import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
-import { startNotifications } from "./lib/notifications";
 import { startNativeSettings } from "./components/settings/nativeSettings";
 import { nativeOwnsWorkspace } from "./store/nativeStore";
 
@@ -32,11 +31,9 @@ if (perfProbeEnabled) afterFirstWindow(() => {
   }).catch((error) => console.warn("[launch] native chrome mark failed", error));
 });
 startPersistence();
-startNotifications();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);
 startNativeSync();
 if (nativeOwnsWorkspace()) void startNativeWorkspaceWindows(switchOn("focusedWindowFirst"));
-startScriptLoading();
 startAppIntegrationPresentation();
 startPairingSync();
 startPerfMarks();

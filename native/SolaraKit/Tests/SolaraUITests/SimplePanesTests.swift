@@ -6,7 +6,6 @@ import Testing
 
 @MainActor
 final class FakeAppearanceServices: AppearanceServices {
-  var appearance: String?
   var icon: String?
 
   func appIcons(size: CGFloat) async -> (icons: [AppIconChoice], current: String?) {
@@ -14,7 +13,6 @@ final class FakeAppearanceServices: AppearanceServices {
     return ([AppIconChoice(id: "default", name: "Default", preview: image), AppIconChoice(id: "night", name: "Night", preview: image), AppIconChoice(id: "glass", name: "Glass", preview: image)], icon ?? "default")
   }
   func setAppIcon(_ id: String) async { icon = id }
-  func setAppearance(_ mode: String) async { appearance = mode }
 }
 
 @MainActor
@@ -185,7 +183,7 @@ struct SimplePanesTests {
     #expect(TabsPaneModel.cleanUpHours(store) == 168)
   }
 
-  @Test func appearanceChoiceWritesTheSettingAndTellsTheApp() async {
+  @Test func appearanceChoiceWritesTheSetting() async {
     let store = FakeSettingsStore()
     let services = FakeAppearanceServices()
     let model = AppearancePaneModel(services: services, store: store)

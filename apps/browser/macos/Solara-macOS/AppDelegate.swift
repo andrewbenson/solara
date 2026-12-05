@@ -70,7 +70,11 @@ final class AppDelegate: ExpoAppDelegate {
   override func application(_ application: NSApplication, open urls: [URL]) {
     if storeUnavailable { return MainActor.assumeIsolated { StoreUnavailableWindow.droppedOpen(urls) } }
     let sourceApp = NSAppleEventManager.shared().currentAppleEvent != nil ? SolaraCoreHost.senderOfCurrentAppleEvent() : SolaraCoreHost.takeLaunchLinkSender()
-    OpenURLInbox.receiveFromOutside(urls, sourceApp: sourceApp)
+    MainActor.assumeIsolated {
+      NativeHooks.start()
+      NativeLaunchScheduler.prepareApplicationURLs()
+      OpenURLInbox.receiveFromOutside(urls, sourceApp: sourceApp)
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { storeUnavailable }

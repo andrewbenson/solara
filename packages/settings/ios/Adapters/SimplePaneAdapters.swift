@@ -65,9 +65,6 @@ final class AppearanceAdapter: AppearanceServices {
 
   func setAppIcon(_ id: String) async { SystemServices.setAppIcon(id) }
 
-  func setAppearance(_ mode: String) async {
-    NSApp.appearance = mode == "light" ? NSAppearance(named: .aqua) : mode == "dark" ? NSAppearance(named: .darkAqua) : nil
-  }
 }
 
 @MainActor

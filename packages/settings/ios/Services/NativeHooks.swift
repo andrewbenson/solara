@@ -454,28 +454,29 @@ public final class NativeHooks: HooksServices {
 
   static func links(_ urls: [String], app signed: String?, runtime: HooksRuntime) -> [OpenURLBatch] {
     let hooks = runtime.hooks
-    let names = runtime.names
+    let state = WorkspaceWrites.store?.state
     let sender = hooks.sender(signed)
     let app = sender?.identifier
     var batches: [OpenURLBatch] = []
     for url in urls {
-      var engine: String?
+      var profileId: String?
       var display: String?
       if let route = hooks.routeLink(url, app: sender) {
-        if let found = names.engine(display: route.profile) {
-          engine = found
+        if let state, let found = ProfileNames.profileID(display: route.profile, in: state) {
+          profileId = found
           display = route.profile
           runtime.note("openIn", route.rule, "a link from \(app ?? "another app") → \(route.profile)")
         } else {
-          runtime.note("openIn", route.rule, "no profile named \(route.profile)")
+          runtime.note("openIn", route.rule, "no unique profile named \(route.profile)")
+          continue
         }
       }
       if let rule = hooks.blocksLink(url, app: sender, profile: display) {
         runtime.note("block", rule, "dropped a link from \(app ?? "another app")")
         continue
       }
-      if let index = batches.firstIndex(where: { $0.profile == engine }) { batches[index].urls.append(url) } else {
-        batches.append(OpenURLBatch(urls: [url], profile: engine))
+      if let index = batches.firstIndex(where: { $0.profileId == profileId }) { batches[index].urls.append(url) } else {
+        batches.append(OpenURLBatch(urls: [url], profileId: profileId))
       }
       runtime.fire(HookEventData(event: .linkOpened, url: url, profile: display, sender: sender))
     }
@@ -611,11 +612,12 @@ final class ProfileNames: @unchecked Sendable {
     return display(engine: engine)
   }
 
-  func engine(display name: String) -> String? {
-    lock.lock()
-    defer { lock.unlock() }
+  static func profileID(display name: String, in state: BrowserState) -> String? {
     let wanted = name.lowercased()
-    return byEngine.first { $0.value.lowercased() == wanted }?.key
+    let matches = state.profiles.compactMap { id, profile in
+      !Ids.isIncognitoProfile(id) && profile.name.lowercased() == wanted ? id : nil
+    }
+    return matches.count == 1 ? matches.first : nil
   }
 
   func engineDirectories(display name: String) -> [String] {

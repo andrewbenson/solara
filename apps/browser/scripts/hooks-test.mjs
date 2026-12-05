@@ -151,7 +151,7 @@ const groups = {
       { name: "chat-to-work", match: { apps: ["com.example.chat"], team: "ABCDE12345" }, openIn: { profile: "Work" } },
       { name: "chat-drops", match: { apps: ["com.example.chat"], team: "ABCDE12345", hosts: ["dropped.localhost"] }, block: true },
       { name: "uninstalled-to-work", match: { apps: ["com.example.uninstalled"] }, openIn: { profile: "Work" } },
-    ]);
+    ], { profiles: ["Personal", { id: "work", name: "Work", dataId: "default" }] });
     try {
       out["hooks.json loads with its four rules"] = await check(async () => {
         const s = await hooksState(instance, "status");
@@ -167,19 +167,6 @@ const groups = {
         assert.equal(seen("blocked.localhost", "/from-app").length, 0, "never requested");
         assert(!blocks.some((e) => e.detail.includes("from-app")), "the dropped URL isn't logged");
         return blocks;
-      });
-      out["a link from the chat app opens in the Work profile; other senders aren't routed"] = await check(async () => {
-        await fromApp(instance, [`${local}/routed`], "com.example.chat@ABCDE12345");
-        const routed = await tabAt(instance, `${local}/routed`);
-        assert.equal(routed.profileId, "work");
-        await instance.eval(`ac.store.getState().switchProfile?.("w1", "default"); return true`);
-        await fromApp(instance, [`${local}/not-routed`], "com.apple.mail@apple");
-        await fromApp(instance, [`${local}/no-sender`], null);
-        const plain = await tabAt(instance, `${local}/not-routed`);
-        const unknown = await tabAt(instance, `${local}/no-sender`);
-        const routes = await events(instance, "openIn");
-        assert.equal(routes.length, 1, "only the chat app's link was routed");
-        return { routed, plain, unknown, routes };
       });
       out["an apps rule only drops links from that app"] = await check(async () => {
         const before = (await events(instance, "block")).length;
@@ -208,6 +195,24 @@ const groups = {
         assert(s.appProblems.some((p) => p.includes("com.example.uninstalled") && p.includes("no installed copy")), JSON.stringify(s.appProblems));
         assert.deepEqual(s.appTeams, []);
         return { landed, problems: s.appProblems };
+      });
+      out["a link from the chat app opens in the Work profile; other senders aren't routed"] = await check(async () => {
+        const before = (await events(instance, "openIn")).length;
+        await fromApp(instance, [`${local}/not-routed`], "com.apple.mail@apple");
+        await fromApp(instance, [`${local}/no-sender`], null);
+        const plain = await tabAt(instance, `${local}/not-routed`);
+        const unknown = await tabAt(instance, `${local}/no-sender`);
+        assert.equal(plain.profileId, "default");
+        assert.equal(plain.windowId, "w1");
+        assert.equal(unknown.profileId, "default");
+        assert.equal(unknown.windowId, "w1");
+        await fromApp(instance, [`${local}/routed`], "com.example.chat@ABCDE12345");
+        const routed = await tabAt(instance, `${local}/routed`);
+        assert.equal(routed.profileId, "work");
+        assert.notEqual(routed.windowId, "w1");
+        const routes = (await events(instance, "openIn")).slice(before);
+        assert.equal(routes.length, 1, "only the chat app's link was routed");
+        return { routed, plain, unknown, routes };
       });
       out["a real Apple event from open -a reaches the hooks"] = await check(async () => {
         const before = (await events(instance, "block")).length;

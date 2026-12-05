@@ -33,7 +33,6 @@ export const windows = {
 };
 export const emitAppEvent = (event: AppEvent) => shellEvents.emit("onAppEvent", event);
 export const emitCommand = (event: CommandEvent) => shellEvents.emit("onCommand", event);
-export const emitOpenURLs = (urls: string[], pointer?: [number, number]) => shellEvents.emit("onOpenURLs", { urls, pointer });
 
 const shell: Modules["SolaraShell"] = {
   addListener: shellEvents.addListener,
@@ -109,7 +108,7 @@ const shell: Modules["SolaraShell"] = {
 
 const appEvents = nativeEvents();
 const app: Modules["SolaraApp"] & { apiVersion: number } = {
-  apiVersion: 150,
+  apiVersion: 151,
   waitForLaunchIdle: () => Promise.resolve(false),
   cancelLaunchIdle: () => Promise.resolve(),
   launchChromeCommittedAt: () => Promise.resolve(null),
@@ -136,7 +135,6 @@ const app: Modules["SolaraApp"] & { apiVersion: number } = {
   postNotification: () => Promise.resolve(null),
   removeNotifications: () => Promise.resolve(),
   openNotificationSettings: () => Promise.resolve(),
-  setScriptLoading: () => Promise.resolve(),
   systemInfo: () => ({ ...appInfo }) as SystemInfo,
   openExternalURL: () => Promise.resolve(false),
   launchEnvironment: (name) => environment.get(name) ?? null,

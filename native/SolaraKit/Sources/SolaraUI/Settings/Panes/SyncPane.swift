@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SolaraModel
 import SwiftUI
 
 public enum SyncStatus: String, Sendable, Equatable {
@@ -164,6 +165,14 @@ public struct SyncHeldPasswords: Sendable, Equatable, Identifiable {
 }
 
 public struct SyncState: Sendable, Equatable {
+  public static func localProfileRows(_ profiles: [ProfileSummary], flags: [String: Bool]) -> [SyncLocalProfile] {
+    profiles.map { profile in
+      let ownerName = profile.dataId.flatMap { id in profiles.first { $0.id.jsEquals(id) }?.name }
+      let badge = SyncProfileBadge(name: profile.name, accentHex: profile.accent, icon: profile.icon)
+      return SyncLocalProfile(id: profile.id, badge: badge, sharesDataWith: ownerName, synced: flags[profile.id])
+    }
+  }
+
   public var installation: String?
   public var status: SyncStatus
   public var enabled: Bool

@@ -56,6 +56,7 @@ public enum NativeLaunchScheduler {
         }, focusWindow: ShellScripting.showWindow)
     }
     NativeLaunchWork.install()
+    NativeLegacyHistoryMigration.start()
     let integration = NativeAppIntegration.shared
     startup.install { store, isCurrent in
       let profiles = WorkspaceProfileLoading(store: store, isCurrent: isCurrent)

@@ -11,7 +11,7 @@ const { startNativeStore } = await import("../store/nativeStore.ts");
 const { bookmarkUuidFor } = await import("../store/bookmarks.ts");
 const { refuseSafeHistoryDeletion } = await import("../store/safeLibraryEdits.ts");
 const { migrateBookmarksFile, reloadBookmarks, startBookmarks } = await import("./bookmarks.ts");
-const { migrateHistoryFile, reloadHistory, startHistory } = await import("./history.ts");
+const { reloadHistory, startHistory } = await import("./history.ts");
 const notices = [];
 shellNativeModules.SolaraShell.confirm = async (options) => { notices.push(options); return { confirmed: false, suppressed: false }; };
 const S = () => useBrowser.getState();
@@ -131,22 +131,22 @@ test("pending legacy history deletion/clear are visibly refused; unrelated URLs/
   assert.equal(refuseSafeHistoryDeletion("", undefined, Date.now() + 10000), false);
   S().removeHistory("default", ["https://unrelated.example/"]); await settle();
   assert.equal(stub.chromeHistory("").has("https://unrelated.example/"), false);
-  launch(false); await migrateHistoryFile(Date.now(), { keepMs: 0 }); await reloadHistory();
+  launch(false); stub.docs.delete("history.json"); await reloadHistory();
   assert.equal(S().history.default.some((row) => row.url === "https://legacy.example/"), true);
   S().removeHistory("default", ["https://legacy.example/"]); await settle();
   assert.equal(stub.chromeHistory("").has("https://legacy.example/"), false); assert.equal(stub.docs.has("history.json"), false);
 });
 
-test("safe automatic legacy imports keep source files and make no engine writes; normal controls import/remove them", async () => {
+test("safe automatic legacy imports keep source files and make no engine writes", async () => {
   reset(); stub.docs.set("bookmarks.json", legacyBookmarks); stub.docs.set("history.json", legacyHistory);
   assert.equal(await migrateBookmarksFile({ keepMs: 0 }), "kept");
-  assert.equal(await migrateHistoryFile(Date.now(), { keepMs: 0 }), "kept");
+  const stop = startHistory();
+  try { await settle(); } finally { stop(); }
   assert.equal(stub.bookmarkOpsSent.length, 0); assert.equal(stub.chromeHistory("").size, 0);
   assert.equal(stub.chromeBookmarks("").has(nodeId), false);
   assert.equal(stub.docs.get("bookmarks.json"), legacyBookmarks); assert.equal(stub.docs.get("history.json"), legacyHistory);
   launch(false);
   assert.equal(await migrateBookmarksFile({ keepMs: 0 }), "moved");
-  assert.equal(await migrateHistoryFile(Date.now(), { keepMs: 0 }), "moved");
-  assert.equal(stub.chromeBookmarks("").has(nodeId), true); assert.equal(stub.chromeHistory("").has("https://legacy.example/"), true);
-  assert.equal(stub.docs.has("bookmarks.json"), false); assert.equal(stub.docs.has("history.json"), false);
+  assert.equal(stub.chromeBookmarks("").has(nodeId), true);
+  assert.equal(stub.docs.has("bookmarks.json"), false);
 });

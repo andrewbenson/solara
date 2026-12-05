@@ -75,12 +75,23 @@ final class SolaraHistoryClient: EngineClient {
   }
 
   func deleteHistory(urls: [String], engineProfile: String) async throws {
-    _ = try await call("ac_history_delete_urls", profile: engineProfile, args: ["urls": urls])
+    guard let store = NativeStoreHandle.store else { throw LibraryCommandError.historyUnavailable }
+    let generation = NativeStoreHandle.ownershipGeneration
+    let current: @MainActor @Sendable () -> Bool = {
+      guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === store,
+        NativeStoreHandle.ownershipGeneration == generation, NativeProfileLoading.isLoaded(engineProfile) else { return false }
+      let state = store.state
+      return state.profiles.keys.contains { !Ids.isIncognitoProfile($0) && state.engineProfile($0).jsEquals(engineProfile) }
+    }
+    try await NativeLegacyHistory.withMutation(engine: engineProfile, isCurrent: current) {
+      try NativeLegacyHistory.fence(store: store, engine: engineProfile, urls: Set(urls), since: nil)
+      try await removeLibraryHistory(urls: urls, engineProfile: engineProfile, isCurrent: current)
+    }
   }
 
   func removeLibraryHistory(urls: [String], engineProfile: String, isCurrent: () -> Bool) async throws {
     try await HistoryRemovalReceipt.remove(isCurrent: isCurrent) {
-      try await deleteHistory(urls: urls, engineProfile: engineProfile)
+      _ = try await call("ac_history_delete_urls", profile: engineProfile, args: ["urls": urls])
     } awaitBackend: {
       try await historyBackendBarrier(engineProfile: engineProfile)
     }
@@ -367,9 +378,6 @@ enum NativeHistoryCatalog {
       let input = try JSONDecoder().decode(HistoryVisitsPayload.self, from: data)
       guard !input.pages.isEmpty else { return 0 }
       try await ensureEngine(engineProfile)
-      if input.legacyMigration == true {
-        return try await NativeLegacyHistory.add(input.pages, toleranceMs: input.toleranceMs, engine: engineProfile)
-      }
       return try await catalog.addHistoryVisits(pages: input.pages, toleranceMs: input.toleranceMs, engineProfile: engineProfile)
     case "applyBookmarks":
       throw BookmarkCoordinatorError.ownershipUnavailable
@@ -392,7 +400,7 @@ enum NativeHistoryCatalog {
   }
 
   private struct HistoryRowsPayload: Decodable { var rows: [HistoryImportRow] }
-  private struct HistoryVisitsPayload: Decodable { var pages: [HistoryVisitPage]; var toleranceMs: Double; var legacyMigration: Bool? }
+  private struct HistoryVisitsPayload: Decodable { var pages: [HistoryVisitPage]; var toleranceMs: Double }
   private struct BookmarkOpsPayload: Decodable { var ops: [BookmarkOperation] }
 
   static func bookmarksSnapshot(engineProfile: String) -> [String: Any] {
@@ -461,8 +469,8 @@ final class NativeLibraryWindowAdmission {
 }
 
 @MainActor
-private enum NativeLegacyHistory {
-  private static var active = Set<JSKey>()
+enum NativeLegacyHistory {
+  private static let mutations = HistoryMutationAdmission()
 
   private static func document(_ engine: String) -> String {
     "history-removals-" + HistoryImportReceipts.identity(Data(engine.utf8)) + ".json"
@@ -475,44 +483,56 @@ private enum NativeLegacyHistory {
     return (text, Set(try JSONDecoder().decode([String].self, from: Data(text.utf8))))
   }
 
-  static func fence(target: NativeLibraryTarget, urls: Set<String>?, since: Double?, isCurrent: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(8)
-    while active.contains(JSKey(target.engine)) {
-      guard isCurrent(), ContinuousClock.now < deadline else { throw CancellationError() }
-      try await Task.sleep(for: .milliseconds(30))
-    }
-    guard isCurrent() else { throw CancellationError() }
-    if SolaraCoreHost.safeMode || target.store.config.safeMode { return }
-    let result = DocumentStore.readResult("history.json")
+  static func read(_ name: String) throws -> String? {
+    let result = DocumentStore.readResult(name)
     if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
-    guard let contents = result["contents"] else { return }
+    return result["contents"]
+  }
+
+  static func withMutation<T>(engine: String, migrating: Bool = false, isCurrent: @MainActor () -> Bool,
+                              _ work: @MainActor () async throws -> T) async throws -> T {
+    try await mutations.withMutation(engine: engine, migrating: migrating, isCurrent: isCurrent, work)
+  }
+
+  static func fence(store: Store, engine: String, urls: Set<String>?, since: Double?) throws {
+    guard let contents = try read(LegacyHistoryMigration.sourceName) else { return }
     let canonical: (String) -> String? = { try? SolaraCoreEngineBridge.canonicalBookmarkURL($0) }
-    let state = target.store.state
-    let keys = try LegacyHistoryDeletion.replayKeys(contents, engineProfile: target.engine, engineForProfile: { id in
+    let state = store.state
+    let engineForProfile: (String) -> String? = { id in
       guard state.profiles[id] != nil, !Ids.isIncognitoProfile(id) else { return nil }
       return state.engineProfile(id)
-    }, canonicalURL: canonical, urls: urls.map { Set($0.compactMap(canonical)) }, since: since)
+    }
+    if SolaraCoreHost.safeMode || store.config.safeMode {
+      guard !LegacyHistoryDeletion.refuses(contents, engineProfile: engine, engineForProfile: engineForProfile,
+        urls: urls, since: since, canonicalURL: canonical) else { throw LibraryCommandError.historyUnavailable }
+      return
+    }
+    let keys = try LegacyHistoryDeletion.replayKeys(contents, engineProfile: engine, engineForProfile: engineForProfile,
+      canonicalURL: canonical, urls: urls.map { Set($0.compactMap(canonical)) }, since: since)
     guard !keys.isEmpty else { return }
-    let (old, excluded) = try exclusions(target.engine)
+    let (old, excluded) = try exclusions(engine)
     guard !keys.isSubset(of: excluded) else { return }
     let next = try JSONEncoder().encode(keys.union(excluded).sorted())
-    guard try DocumentStore.compareAndWrite(document(target.engine), expected: old.map { Data($0.utf8) },
+    guard try DocumentStore.compareAndWrite(document(engine), expected: old.map { Data($0.utf8) },
       contents: String(decoding: next, as: UTF8.self), admitted: { true }) else {
       throw LibraryCommandError.historyUnavailable
     }
   }
 
-  static func add(_ pages: [HistoryVisitPage], toleranceMs: Double, engine: String) async throws -> Int {
-    let key = JSKey(engine)
-    guard active.insert(key).inserted else { throw LibraryCommandError.historyUnavailable }
-    defer { active.remove(key) }
-    let (_, excluded) = try exclusions(engine)
-    let filtered = LegacyHistoryDeletion.withoutDeletedVisits(pages, excluding: excluded) {
-      try? SolaraCoreEngineBridge.canonicalBookmarkURL($0)
+  static func add(engine: String, pages: [HistoryVisitPage], admitted: LegacyHistoryMigration.Admission) async throws -> Bool {
+    try await withMutation(engine: engine, migrating: true, isCurrent: { !Task.isCancelled }) {
+      guard try admitted() else { return false }
+      let (_, excluded) = try exclusions(engine)
+      let filtered = LegacyHistoryDeletion.withoutDeletedVisits(pages, excluding: excluded) {
+        try? SolaraCoreEngineBridge.canonicalBookmarkURL($0)
+      }
+      guard try admitted() else { return false }
+      guard !filtered.isEmpty else { return true }
+      let added = try await NativeHistoryCatalog.catalog.addHistoryVisits(pages: filtered,
+        toleranceMs: LegacyHistoryMigration.toleranceMs, engineProfile: engine)
+      if added > 0 { try await NativeHistoryCatalog.client.historyBackendBarrier(engineProfile: engine) }
+      return true
     }
-    let added = try await NativeHistoryCatalog.catalog.addHistoryVisits(pages: filtered, toleranceMs: toleranceMs, engineProfile: engine)
-    if added > 0 { try await NativeHistoryCatalog.client.historyBackendBarrier(engineProfile: engine) }
-    return added
   }
 }
 
@@ -551,14 +571,15 @@ struct NativeLibraryTarget {
     do {
       try await NativeHistoryCatalog.ensureEngine(engine)
       guard current, isCurrent() else { return .stale }
-      try await NativeLegacyHistory.fence(target: self, urls: selected, since: nil) { current && isCurrent() }
-      guard current, isCurrent() else { return .stale }
-      if refusesLegacyHistory(urls: selected, since: nil) { return .legacyHistory }
-      try await NativeHistoryCatalog.client.removeLibraryHistory(urls: urls, engineProfile: engine) {
-        current && isCurrent()
+      return try await NativeLegacyHistory.withMutation(engine: engine, isCurrent: { current && isCurrent() }) {
+        if refusesLegacyHistory(urls: selected, since: nil) { return .legacyHistory }
+        try NativeLegacyHistory.fence(store: store, engine: engine, urls: selected, since: nil)
+        try await NativeHistoryCatalog.client.removeLibraryHistory(urls: urls, engineProfile: engine) {
+          current && isCurrent()
+        }
+        NativeHistoryCatalog.catalog.favicons?.invalidate(engineProfile: engine, pages: urls)
+        return current && isCurrent() ? .completed : .stale
       }
-      NativeHistoryCatalog.catalog.favicons?.invalidate(engineProfile: engine, pages: urls)
-      return current && isCurrent() ? .completed : .stale
     } catch {
       return current && isCurrent() ? .failed : .stale
     }
@@ -571,12 +592,19 @@ struct NativeLibraryTarget {
     do {
       try await NativeHistoryCatalog.ensureEngine(engine)
       if history {
-        let cutoff = since.map { ($0.timeIntervalSince1970 * 1000).rounded() }
-        try await NativeLegacyHistory.fence(target: self, urls: nil, since: cutoff) { current && isCurrent() }
+        return try await NativeLegacyHistory.withMutation(engine: engine, isCurrent: { current && isCurrent() }) {
+          if refusesLegacyHistory(urls: nil, since: since) { return .legacyHistory }
+          try NativeLegacyHistory.fence(store: store, engine: engine, urls: nil, since: since.map { ($0.timeIntervalSince1970 * 1000).rounded() })
+          return await performClear(kinds: kinds, since: since)
+        }
       }
     } catch { return current && isCurrent() ? .failed : .stale }
     guard current, isCurrent() else { return .stale }
-    if history && refusesLegacyHistory(urls: nil, since: since) { return .legacyHistory }
+    return await performClear(kinds: kinds, since: since)
+  }
+
+  private func performClear(kinds: [BrowsingDataKind], since: Date?) async -> BrowsingDataResult {
+    let history = kinds.contains(.history)
     let types = kinds.map(\.rawValue)
     let from = since.map { ($0.timeIntervalSince1970 * 1000).rounded() } ?? 0
     let state = store.state
@@ -610,8 +638,12 @@ struct NativeLibraryTarget {
     let result = DocumentStore.readResult("history.json")
     if result["failure"] != nil { return true }
     guard let contents = result["contents"] else { return false }
-    return LegacyHistoryDeletion.refuses(contents, engineProfile: engine, engineForProfile: store.state.engineProfile,
-      urls: urls, since: since.map { ($0.timeIntervalSince1970 * 1000).rounded() })
+    let state = store.state
+    return LegacyHistoryDeletion.refuses(contents, engineProfile: engine, engineForProfile: { id in
+      guard state.profiles[id] != nil, !Ids.isIncognitoProfile(id) else { return nil }
+      return state.engineProfile(id)
+    }, urls: urls, since: since.map { ($0.timeIntervalSince1970 * 1000).rounded() },
+      canonicalURL: { try? SolaraCoreEngineBridge.canonicalBookmarkURL($0) })
   }
 }
 

@@ -165,27 +165,19 @@ public enum HistoryRemovalReceipt {
 }
 
 public enum LegacyHistoryDeletion {
-  public static func refuses(_ contents: String, engineProfile: String, engineForProfile: (String) -> String,
-                             urls: Set<String>?, since: Double?) -> Bool {
-    guard let document = try? JSONSerialization.jsonObject(with: Data(contents.utf8)) as? [String: Any] else { return true }
-    guard let history = document["history"], !(history is NSNull) else { return false }
-    guard let profiles = history as? [String: Any] else { return true }
-    for (profile, rawRows) in profiles where engineForProfile(profile).utf16.elementsEqual(engineProfile.utf16) {
-      guard let rows = rawRows as? [[String: Any]] else { return true }
+  public static func refuses(_ contents: String, engineProfile: String, engineForProfile: (String) -> String?,
+                             urls: Set<String>?, since: Double?, canonicalURL: (String) -> String? = { $0 }) -> Bool {
+    guard let source = try? LegacyHistorySource(contents) else { return true }
+    let selected = urls.map { Set($0.compactMap(canonicalURL)) }
+    for (profile, rawRows) in source.history where engineForProfile(profile)?.jsEquals(engineProfile) == true {
+      guard let rows = rawRows.array else { return true }
       for row in rows {
-        if let urls {
-          guard let url = row["url"] as? String else { return true }
-          if !urls.contains(url) { continue }
+        if let selected {
+          guard let url = row["url"]?.string else { return true }
+          guard let canonical = canonicalURL(url), selected.contains(canonical) else { continue }
         }
-        guard let since else { return true }
-        let times = row["visitTimes"] as? [Double] ?? []
-        if !times.isEmpty {
-          if times.contains(where: { $0 >= since }) { return true }
-        } else if let at = row["lastVisit"] as? Double {
-          if at >= since { return true }
-        } else {
-          return true
-        }
+        guard let since, let page = LegacyHistorySource.page(row) else { return true }
+        if page.visitTimes.contains(where: { $0 >= since }) { return true }
       }
     }
     return false
@@ -193,20 +185,14 @@ public enum LegacyHistoryDeletion {
 
   public static func replayKeys(_ contents: String, engineProfile: String, engineForProfile: (String) -> String?,
                                 canonicalURL: (String) -> String?, urls: Set<String>?, since: Double?) throws -> Set<String> {
-    guard let document = try JSONSerialization.jsonObject(with: Data(contents.utf8)) as? [String: Any] else {
-      throw LibraryCommandError.historyUnavailable
-    }
-    guard let history = document["history"], !(history is NSNull) else { return [] }
-    guard let profiles = history as? [String: Any] else { throw LibraryCommandError.historyUnavailable }
+    let source = try LegacyHistorySource(contents)
     var keys: Set<String> = []
-    for (profile, rawRows) in profiles where engineForProfile(profile)?.utf16.elementsEqual(engineProfile.utf16) == true {
-      guard let rows = rawRows as? [[String: Any]] else { throw LibraryCommandError.historyUnavailable }
+    for (profile, rawRows) in source.history where engineForProfile(profile)?.jsEquals(engineProfile) == true {
+      guard let rows = rawRows.array else { throw LibraryCommandError.historyUnavailable }
       for row in rows {
-        guard let url = row["url"] as? String, let canonical = canonicalURL(url),
+        guard let page = LegacyHistorySource.page(row), let canonical = canonicalURL(page.url),
           urls?.contains(canonical) != false else { continue }
-        let times = (row["visitTimes"] as? [Double]).flatMap { $0.isEmpty ? nil : $0 }
-          ?? (row["lastVisit"] as? Double).map { [$0] } ?? []
-        for at in times where at.isFinite && since.map({ at >= $0 }) != false {
+        for at in page.visitTimes where since.map({ at >= $0 }) != false {
           keys.insert(replayKey(url: canonical, at: at))
         }
       }

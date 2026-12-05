@@ -108,6 +108,10 @@ final class DocumentWriteStore: @unchecked Sendable {
   }
 
   func compareAndWrite(_ url: URL, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
+    try compareAndReplace(url, expected: expected, contents: contents, admitted: admitted)
+  }
+
+  func compareAndReplace(_ url: URL, expected: Data?, contents: String?, admitted: () -> Bool) throws -> Bool {
     let key = url.lastPathComponent
     return try lane(key).sync {
       lock.lock()
@@ -118,7 +122,8 @@ final class DocumentWriteStore: @unchecked Sendable {
       do { current = try Data(contentsOf: url) }
       catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
       guard current == expected, admitted() else { return false }
-      try DurableDocument.write(contents, to: url)
+      if let contents { try DurableDocument.write(contents, to: url) }
+      else { try FileManager.default.removeItem(at: url) }
       return true
     }
   }

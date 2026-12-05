@@ -4,18 +4,8 @@ import { test } from "node:test";
 globalThis.__DEV__ = false;
 const { useBrowser } = await import("../store/browser.ts");
 const { reloadHistory, startHistory } = await import("./history.ts");
-const { installAfterFirstWindowScheduler } = await import("./afterFirstWindow.ts");
-let firstWindowReady = false;
-const firstWindowTasks = [];
-installAfterFirstWindowScheduler((task) => {
-  if (firstWindowReady) queueMicrotask(task);
-  else firstWindowTasks.push(task);
-  return () => {};
-});
-const firstWindowCommitted = () => {
-  firstWindowReady = true;
-  for (const task of firstWindowTasks.splice(0)) queueMicrotask(task);
-};
+const { emitHistoryMigrationEvaluated, historyMigrationTestState } = await import("../test-native/expo.ts");
+
 const stub = await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();
@@ -110,35 +100,44 @@ test("history.json: a quit before the first window leaves it untouched for the n
   stub.historyDbs.clear();
   const now = Date.now();
   stub.docs.set("history.json", legacy(["https://old.com/"], now));
-  const stop1 = startHistory();
-  await new Promise((r) => setTimeout(r, 30));
-  stop1();
-  firstWindowCommitted();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.ok(stub.docs.has("history.json"), "the file stays for the next launch");
-  assert.equal(stub.chromeHistory("").size, 0, "nothing half-moved");
-  assert.equal(S().history.default, undefined, "and no view read while it waited");
+  historyMigrationTestState.status = () => ({ evaluated: [], ready: [] });
+  const stop = startHistory();
+  try {
+    await tick();
+    assert.equal(S().history.default, undefined);
+    stop();
+    historyMigrationTestState.status = () => ({ evaluated: [""], ready: [""] });
+    emitHistoryMigrationEvaluated();
+    await tick();
+    assert.ok(stub.docs.has("history.json"));
+    assert.equal(stub.chromeHistory("").size, 0);
+    assert.equal(S().history.default, undefined);
+  } finally {
+    stop();
+    historyMigrationTestState.status = null;
+  }
 });
 
-test("history.json: a quit right after the move keeps the file until Chrome has committed; moving again adds nothing twice", async () => {
+test("relaunching the read bridge while the native service retains the source preserves the engine visits", async () => {
   S().hydrate({});
   stub.docs.clear();
   stub.historyDbs.clear();
   const now = Date.now();
-  stub.docs.set("history.json", legacy(["https://old.com/", "https://older.com/"], now));
-  const stop1 = startHistory();
-  await until(() => (S().history.default ?? []).length === 2, "moved and shown");
-  stop1();
-  assert.ok(stub.docs.has("history.json"), "kept a while after the move (Chrome commits a few seconds later)");
-  const visits = () => [...stub.chromeHistory("").values()].map((r) => r.visits.length);
-  assert.deepEqual(visits(), [2, 2]);
-  S().hydrate({});
-  const stop2 = startHistory();
-  await until(() => (S().history.default ?? []).length === 2, "shown after the second launch");
-  assert.deepEqual(visits(), [2, 2], "no visit doubled");
-  assert.deepEqual(
-    S().history.default.map((h) => h.url).sort(),
-    ["https://old.com/", "https://older.com/"],
-  );
-  stop2();
+  const urls = ["https://old.com/", "https://older.com/"];
+  const source = legacy(urls, now);
+  stub.docs.set("history.json", source);
+  for (const url of urls) {
+    stub.chromeVisit("", url, url, now - DAY);
+    stub.chromeVisit("", url, url, now - 1000);
+  }
+  for (let launch = 0; launch < 2; launch++) {
+    const stop = startHistory();
+    try {
+      await until(() => S().historyReady.default, "native readiness reaches the view");
+      assert.deepEqual(S().history.default.map((row) => row.url).sort(), urls);
+      assert.deepEqual([...stub.chromeHistory("").values()].map((row) => row.visits.length), [2, 2]);
+      assert.equal(stub.docs.get("history.json"), source);
+    } finally { stop(); }
+    S().hydrate({});
+  }
 });

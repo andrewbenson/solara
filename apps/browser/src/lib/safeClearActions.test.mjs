@@ -104,6 +104,7 @@ test("history clear keeps the backend outcome if the request expires after dispa
     'let engine = "work"; let current = true; let store = (state: State(), unused: false)',
     "func refusesLegacyHistory(urls: Set<String>?, since: Date?) -> Bool { false }",
     clear,
+    declaration(catalog, "func performClear(kinds:"),
     "}",
   ].join("\n");
   assert.deepEqual(runNative("HistoryClear.swift", production, [], true), { before: true, during: true, dispatched: 1 });
@@ -125,7 +126,7 @@ test("profile deletion retires both history receipt families", () => {
 
 test("library history clear purges hook logs and profile launch pictures", () => {
   const catalog = source("packages/settings/ios/NativeHistoryCatalog.swift");
-  const clear = declaration(catalog, "func clear(kinds:");
+  const clear = declaration(catalog, "func performClear(kinds:");
   assert.match(clear, /SolaraHistoryCleared/);
   assert.match(clear, /forgetHistoryPictures\(profile: engine/);
 });

@@ -8,7 +8,7 @@ const { docs, documentWrites, bookmarkOpsSent } = await import("../test-native/i
 const { useBrowser } = await import("../store/browser.ts");
 const { startNativeStore } = await import("../store/nativeStore.ts");
 const { migrateBookmarksFile, startBookmarks } = await import("./bookmarks.ts");
-const { migrateHistoryFile } = await import("./history.ts");
+const { startHistory } = await import("./history.ts");
 const { startFavicons } = await import("./favicons.ts");
 startNativeStore();
 
@@ -24,7 +24,8 @@ test("safe fallback keeps legacy bookmarks without migrating or deleting them", 
 
 test("safe fallback keeps legacy history without migrating or deleting it", async () => {
   docs.set("history.json", historyFile);
-  assert.equal(await migrateHistoryFile(Date.now(), { keepMs: 0 }), "kept");
+  const stop = startHistory();
+  try { await new Promise(setImmediate); } finally { stop(); }
   assert.equal(docs.get("history.json"), historyFile);
 });
 

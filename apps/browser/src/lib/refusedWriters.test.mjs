@@ -35,18 +35,6 @@ for (const refused of [false, true]) {
     const h = await shell();
     if (refused) h.refuse();
     const state = { profiles: { default: { id: "default" } } };
-    const history = load("./history.ts", "readRedactedLegacy,dropImportedLegacyRows,moveLegacyHistory", {
-      ...h.context, nativeSafeMode: () => false, useBrowser: { getState: () => state },
-      engineIdOf: () => "", engineProfile: () => "", engineProfileLoaded: () => true,
-      isIncognitoProfile: () => false, nativeAddHistoryVisits: async () => {},
-    });
-    h.docs.set("history.json", JSON.stringify({ history: { gone: [] } }));
-    h.docs.set("profile-data-tombstones.json", JSON.stringify({ aliases: ["gone"], deleted: [] }));
-    await history.readRedactedLegacy();
-    h.docs.set("history.json", JSON.stringify({ history: { default: [] } }));
-    await history.dropImportedLegacyRows(new Map([["default", "[]"]]));
-    h.docs.set("history.json", JSON.stringify({ history: {} }));
-    await history.moveLegacyHistory(1000, 0);
     const favicons = load("./favicons.ts", "removeLegacyFiles", { ...h.context, nativeSafeMode: () => false }, (s) => s.slice(s.indexOf("function removeLegacyFiles("), s.indexOf("export function startFavicons(")));
     h.docs.set("favicons-default.json", "{}");
     favicons.removeLegacyFiles(state);
@@ -72,45 +60,19 @@ for (const refused of [false, true]) {
     j.inStepAt(2, {});
     if (refused) assert.deepEqual(h.calls, []);
     else {
-      for (const call of ["save history.json", "remove history.json", "remove favicons-default.json", "write sync-extensions.json", "write sync-pw-ledger.json", "write sync-edits.json", "write sync-edits.gen"]) assert.ok(h.calls.includes(call), call);
-      assert.equal(h.calls.filter((c) => c === "save history.json").length, 2);
+      for (const call of ["remove favicons-default.json", "write sync-extensions.json", "write sync-pw-ledger.json", "write sync-edits.json", "write sync-edits.gen"]) assert.ok(h.calls.includes(call), call);
       assert.equal(h.calls.filter((c) => c === "write sync-pw-ledger.json").length, 2);
       assert.equal(h.calls.filter((c) => c === "write sync-edits.gen").length, 4);
     }
   });
 }
 
-test("refusal after asynchronous ledger migration and history import blocks the eventual shell call", async () => {
+test("refusal after asynchronous ledger migration blocks the eventual shell call", async () => {
   const h = await shell();
   const ledger = load("../sync/ledgerPasswords.ts", "migrateLedger", { ...h.context, readLedgerDoc });
   h.docs.set("sync-pw-ledger.json", JSON.stringify({ v: 1, profiles: {} }));
   await ledger.migrateLedger(async () => { h.refuse(); return JSON.stringify({ v: 2, profiles: {} }); });
   assert.deepEqual(h.calls, []);
-  const g = await shell();
-  const history = load("./history.ts", "moveLegacyHistory", {
-    ...g.context, nativeSafeMode: () => false, useBrowser: { getState: () => ({ profiles: { default: { id: "default" } } }) },
-    engineIdOf: () => "", engineProfile: () => "", engineProfileLoaded: () => true, isIncognitoProfile: () => false,
-    nativeAddHistoryVisits: async () => { g.refuse(); },
-  });
-  g.docs.set("history.json", JSON.stringify({ history: { default: [{ url: "https://a.test", lastVisit: 1 }] } }));
-  await history.moveLegacyHistory(1000, 0);
-  assert.deepEqual(g.calls, []);
-});
-
-for (const refused of [false, true]) test(`legacy retention removal with refusal ${refused} after scheduling`, async () => {
-  const h = await shell();
-  const timers = [];
-  const history = load("./history.ts", "moveLegacyHistory", {
-    ...h.context, setTimeout: (fn) => (timers.push(fn), 1), nativeSafeMode: () => false,
-    useBrowser: { getState: () => ({ profiles: {} }) }, engineProfile: () => "", isIncognitoProfile: () => false,
-  });
-  h.docs.set("history.json", JSON.stringify({ history: {} }));
-  await history.moveLegacyHistory(1000, 1);
-  assert.equal(timers.length, 1);
-  if (refused) h.refuse();
-  await timers[0]();
-  await new Promise(setImmediate);
-  assert.deepEqual(h.calls, refused ? [] : ["remove history.json"]);
 });
 
 const engineSource = readFileSync(new URL("../sync/engine.ts", import.meta.url), "utf8");

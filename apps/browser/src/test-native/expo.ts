@@ -1,5 +1,5 @@
 import type * as Expo from "expo-modules-core";
-import { solaraCoreNativeModules, solaraCoreOptionalNativeModules } from "./solaracore";
+import { loadedEngineProfiles, solaraCoreNativeModules, solaraCoreOptionalNativeModules } from "./solaracore";
 import { shellNativeModules, shellOptionalNativeModules } from "./shell";
 import { nativeEvents } from "./events";
 
@@ -14,6 +14,9 @@ const settingsCommands: Record<string, string> = {
 const settingsListeners = new Map<string, (value: unknown) => void>();
 
 export const emitBookmarkProjection = () => settingsListeners.get("onBookmarkProjectionChanged")?.({});
+
+export const historyMigrationTestState: { status: (() => { evaluated: string[]; ready: string[] }) | null } = { status: null };
+export const emitHistoryMigrationEvaluated = () => settingsListeners.get("onHistoryMigrationEvaluated")?.({});
 
 type TestBookmarkWriter = { flushBookmarkJournal?(): Promise<boolean>; cancelBookmarkQuit?(): void; projectionDelta?(token: string | null): unknown; binding?(profileId: string): unknown; submitCompact?(...args: unknown[]): Promise<unknown>; acknowledgeReceipt?(...args: unknown[]): unknown; projection?(): unknown; reload?(): Promise<void>; state(): unknown; snapshot(profileId: string): unknown; replace(...args: unknown[]): unknown; replaceWithRecords(...args: unknown[]): unknown; submit(...args: unknown[]): Promise<unknown>; ackBookmarkFacts(...args: unknown[]): unknown; observeBookmarkRecords(...args: unknown[]): unknown; clearBookmarkFacts(...args: unknown[]): unknown; setBookmarkSyncLinks(...args: unknown[]): unknown };
 const testBookmarkWriter = (): TestBookmarkWriter => {
@@ -63,6 +66,9 @@ const settingsModule = {
   addListener: (name: string, listener: (value: unknown) => void) => {
     settingsListeners.set(name, listener);
     return { remove: () => { settingsListeners.delete(name); } };
+  },
+  historyMigrationStatus: async () => historyMigrationTestState.status?.() ?? {
+    evaluated: [...loadedEngineProfiles], ready: [...loadedEngineProfiles],
   },
   libraryCommand: async (kind: string, profile: string, payload: Record<string, unknown>) => {
     const name = settingsCommands[kind];

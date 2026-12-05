@@ -278,21 +278,23 @@ final class ImportRunEngine: ImportEngine {
     let document = { (request: String) in "history-import-" + request + ".json" }
     do {
       try await NativeHistoryCatalog.ensureEngine(engine)
-      return try await Self.historyReceipts.run(engine: engine, rows: imported, isCurrent: { target.current }) { request in
-        let result = DocumentStore.readResult(document(request))
-        if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
-        guard let text = result["contents"] else { return nil }
-        return try JSONDecoder().decode(HistoryImportReceipts.Receipt.self, from: Data(text.utf8))
-      } saveReceipt: { request, previous, next in
-        guard target.current, try DocumentStore.compareAndWriteHistoryImportReceipt(document(request),
-          expected: previous.map { try encode.encode($0) },
-          contents: String(decoding: try encode.encode(next), as: UTF8.self)) else {
-          throw LibraryCommandError.historyUnavailable
+      return try await NativeLegacyHistory.withMutation(engine: engine, isCurrent: { target.current }) {
+        return try await Self.historyReceipts.run(engine: engine, rows: imported, isCurrent: { target.current }) { request in
+          let result = DocumentStore.readResult(document(request))
+          if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
+          guard let text = result["contents"] else { return nil }
+          return try JSONDecoder().decode(HistoryImportReceipts.Receipt.self, from: Data(text.utf8))
+        } saveReceipt: { request, previous, next in
+          guard target.current, try DocumentStore.compareAndWriteHistoryImportReceipt(document(request),
+            expected: previous.map { try encode.encode($0) },
+            contents: String(decoding: try encode.encode(next), as: UTF8.self)) else {
+            throw LibraryCommandError.historyUnavailable
+          }
+        } query: { rows, phase in
+          try await client.queryImportedVisits(rows, engineProfile: engine, phase: phase)
+        } write: { missing in
+          try await NativeHistoryCatalog.catalog.importHistory(rows: missing, engineProfile: engine)
         }
-      } query: { rows, phase in
-        try await client.queryImportedVisits(rows, engineProfile: engine, phase: phase)
-      } write: { missing in
-        try await NativeHistoryCatalog.catalog.importHistory(rows: missing, engineProfile: engine)
       }
     } catch {
       NSLog("[history] the import's history receipt was unavailable")

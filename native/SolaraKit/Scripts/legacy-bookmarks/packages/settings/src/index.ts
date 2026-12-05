@@ -17,6 +17,7 @@ type NativeSettingsModule = {
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
   focusSearch(): Promise<void>;
   startHistoryCatalog?(profiles: string[]): Promise<void>;
+  historyMigrationStatus?(): Promise<{ evaluated: string[]; ready: string[] }>;
   devHistorySnapshot?(profile: string): Promise<{ count: number; ready: boolean; floor: number | "-Infinity"; revision: number }>;
   devBookmarksSnapshot?(profile: string): Promise<{ count: number; ready: boolean; revision: number }>;
   devFaviconLookup?(page: string, engineProfile: string): Promise<{ bytes: number; source: string }>;
@@ -43,6 +44,7 @@ type NativeSettingsModule = {
   libraryCommand?(kind: string, engineProfile: string, payload: Record<string, unknown>): Promise<unknown>;
   reply(id: number, resultJSON: string | null, error: string | null): Promise<void>;
   publish(topic: string, json: string): Promise<void>;
+  addListener(event: "onHistoryMigrationEvaluated", listener: () => void): EventSubscription;
   addListener(event: "onPanePopoversChanged", listener: (event: { values: Record<string, PanePopoverKind> }) => void): EventSubscription;
   addListener(event: "onAppIntegrationPresentation", listener: (event: AppIntegrationPresentation) => void): EventSubscription;
   addListener(event: "onBookmarkWriterState", listener: (state: BookmarkWriterState) => void): EventSubscription;
@@ -143,6 +145,8 @@ export const navigateNativeSettings = (pane: string | null, profileId: string | 
 
 export const focusNativeSettingsSearch = () => native?.focusSearch().catch(() => {});
 
+export const historyMigrationStatus = () => native?.historyMigrationStatus?.();
+export const onHistoryMigrationEvaluated = (listener: () => void) => native?.addListener("onHistoryMigrationEvaluated", listener);
 export const startNativeHistoryCatalog = (profiles: string[]) => native?.startHistoryCatalog?.(profiles).catch(() => {});
 
 const unavailableBookmarks = (reason: string): BookmarkWriterState => ({ state: "read-only-unavailable", reason });

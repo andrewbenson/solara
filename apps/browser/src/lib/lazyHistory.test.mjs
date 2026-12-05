@@ -10,13 +10,11 @@ function harness() {
   const loaded = new Set([""]);
   const loadListeners = new Set();
   const historyListeners = new Set();
-  const reads = [], watches = [], adds = [], catalogs = [], firstWindow = [];
-  const docs = new Map();
+  const reads = [], watches = [], catalogs = [];
   const databases = new Map();
-  let beforeAdd = async () => {};
   let beforeReply = async () => {};
-  let clock = 0;
-  const timers = new Set();
+  let migrationListener = () => {};
+  let status = () => ({ evaluated: [...loaded], ready: [...loaded] });
   const database = (engine) => {
     if (!databases.has(engine)) databases.set(engine, new Map());
     return databases.get(engine);
@@ -29,47 +27,33 @@ function harness() {
     for (const listener of [...subscribers]) listener(state, previous);
   }, subscribe: (listener) => (subscribers.add(listener), () => subscribers.delete(listener)) };
   const context = { console, Date, Set, Map, Promise, queueMicrotask,
-    clearTimeout: (timer) => { timers.delete(timer); },
-    setTimeout: (fn, ms) => { const timer = { fn, at: clock + (ms ?? 0) }; timers.add(timer); return timer; },
-    persistenceRefused: () => false, nativeSafeMode: () => false, useBrowser, MAX_HISTORY: 5000, MAX_VISIT_TIMES: 50,
+    useBrowser, MAX_HISTORY: 5000, MAX_VISIT_TIMES: 50,
     engineProfile: (id) => (state.profiles[id]?.dataId ?? id) === "default" ? "" : (state.profiles[id]?.dataId ?? id),
-    engineIdOf: (profile) => (profile.dataId ?? profile.id) === "default" ? "" : (profile.dataId ?? profile.id),
     isIncognitoProfile: (id) => id.startsWith("incognito:"),
     engineProfileLoaded: (engine) => loaded.has(engine), refreshLoadedProfiles: async () => {},
     onLoadedProfilesChanged: (listener) => (loadListeners.add(listener), () => loadListeners.delete(listener)),
     onHistoryChanged: (listener) => (historyListeners.add(listener), { remove: () => historyListeners.delete(listener) }),
-    readDocument: (name) => docs.get(name) ?? null,
-    readDocumentResult: (name) => docs.has(name) ? { contents: docs.get(name) } : { missing: true },
-    saveDocument: async (name, text) => { docs.set(name, text); }, removeDocument: (name) => docs.delete(name),
-    afterFirstWindow: (fn) => { firstWindow.push(fn); },
+    historyMigrationStatus: async () => status(),
+    onHistoryMigrationEvaluated: (listener) => {
+      migrationListener = listener;
+      return { remove: () => { migrationListener = () => {}; } };
+    },
     watchHistory: async (engine) => { watches.push(engine); },
     queryHistory: async (engine) => { reads.push(engine); const rows = [...database(engine).values()]; await beforeReply(engine); return rows; },
     startNativeHistoryCatalog: async (engines) => { catalogs.push([...engines]); },
-    nativeAddHistoryVisits: async (engine, pages) => {
-      adds.push({ engine, pages });
-      await beforeAdd(engine, pages);
-      for (const page of pages) {
-        const times = [...new Set([...(database(engine).get(page.url)?.visitTimes ?? []), ...page.visitTimes])].sort((a, b) => a - b);
-        database(engine).set(page.url, { url: page.url, title: page.title, visits: times.length, visitTimes: times });
-        for (const at of page.visitTimes) for (const listener of [...historyListeners]) queueMicrotask(() => listener({ kind: "visit", profile: engine, url: page.url, title: page.title, visits: times.length, at }));
-      }
-      return pages.length;
-    },
   };
   const source = stripTypeScriptTypes(readFileSync(new URL("./history.ts", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-  const api = runInNewContext(`${source}\n({ startHistory, migrateHistoryFile, reloadHistory });`, context);
-  return { api, docs, loaded, reads, watches, adds, catalogs, databases, useBrowser, state: () => state,
-    firstWindow: () => { for (const fn of firstWindow.splice(0)) fn(); },
-    beforeAdd: (fn) => { beforeAdd = fn; },
+  const api = runInNewContext(`${source}\n({ startHistory, reloadHistory });`, context);
+  return { api, reads, watches, catalogs, databases, useBrowser, state: () => state,
+    status: (next) => { status = next; migrationListener(); },
     beforeReply: (fn) => { beforeReply = fn; },
     emit: (change) => { for (const listener of [...historyListeners]) listener(change); },
-    advance: async (ms) => {
-      clock += ms;
-      for (const timer of [...timers].sort((a, b) => a.at - b.at)) if (timer.at <= clock) { timers.delete(timer); timer.fn(); }
-      await settle();
-    },
-    admit: (engine) => { loaded.add(engine); for (const listener of [...loadListeners]) listener(); } };
+    admit: (engine) => {
+      loaded.add(engine);
+      for (const listener of [...loadListeners]) listener();
+      migrationListener();
+    } };
 }
 const settle = async () => { for (let n = 0; n < 20; n++) await new Promise((resolve) => setImmediate(resolve)); };
 const row = (url) => ({ url, title: url, visits: 1, lastVisit: Date.now(), visitTimes: [Date.now()] });
@@ -278,94 +262,25 @@ test("an unchanged history read still initializes shared aliases and updates rea
   } finally { stop(); }
 });
 
-test("deferred legacy rows stay durable and cold history reads wait until migration writes complete", async () => {
+test("the read bridge waits for the native evaluation before watching a loaded engine", async () => {
   const h = harness();
-  const source = JSON.stringify({ history: { default: [row("https://warm.test/")], cold: [row("https://cold.test/")] } });
-  h.docs.set("history.json", source);
+  h.status(() => ({ evaluated: [], ready: [] }));
   const stop = h.api.startHistory();
-  let release;
   try {
-    h.firstWindow();
-    await settle();
-    assert.deepEqual(Object.keys(JSON.parse(h.docs.get("history.json")).history).sort(), ["cold", "default"], "imported rows stay through Chrome's commit window");
-    await h.advance(15_000);
-    assert.deepEqual(Object.keys(JSON.parse(h.docs.get("history.json")).history), ["cold"], "only the cold profile's rows stay queued");
-    assert.deepEqual(h.adds.map((add) => add.engine), [""]);
-    assert.equal(h.state().historyReady.default, true);
-    assert.equal(h.state().historyReady.cold, undefined);
-    assert.equal(h.state().history.default[0].url, "https://warm.test/");
-    const gate = new Promise((resolve) => { release = resolve; });
-    h.beforeAdd(async (engine) => { if (engine === "cold") await gate; });
     h.admit("cold");
     await settle();
-    assert.ok(h.adds.some((add) => add.engine === "cold"));
-    assert.equal(h.reads.includes("cold"), false, "first cold read cannot race the legacy import");
+    assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.catalogs, []);
+    h.status(() => ({ evaluated: ["", "cold"], ready: [""] }));
+    await settle();
+    assert.deepEqual(h.reads.sort(), ["", "cold"]);
+    assert.equal(h.state().historyReady.default, true);
     assert.equal(h.state().historyReady.cold, undefined);
-    release();
+    h.databases.get("cold").set("https://cold.test/", { url: "https://cold.test/", title: "Cold", visits: 1, visitTimes: [100] });
+    h.status(() => ({ evaluated: ["", "cold"], ready: ["", "cold"] }));
     await settle();
     assert.equal(h.state().historyReady.cold, true);
     assert.equal(h.state().history.cold[0].url, "https://cold.test/");
-    assert.ok(h.docs.has("history.json"), "retention delay keeps durable source after final migration");
-  } finally { release?.(); stop(); }
-});
-
-
-test("warm profile without a legacy source becomes ready while another profile is deferred", async () => {
-  const h = harness();
-  h.docs.set("history.json", JSON.stringify({ history: { cold: [row("https://cold-only.test/")] } }));
-  const stop = h.api.startHistory();
-  try {
-    h.firstWindow();
-    await settle();
-    assert.equal(h.state().historyReady.default, true);
-    assert.equal(h.state().historyReady.cold, undefined);
-    assert.ok(h.docs.has("history.json"));
-    assert.equal(h.adds.length, 0);
-  } finally { stop(); }
-});
-
-test("a migrated engine's legacy rows leave the file, so later loads and relaunches never add them back", async () => {
-  const h = harness();
-  h.docs.set("history.json", JSON.stringify({ history: { default: [row("https://cleared.test/")], cold: [row("https://cold.test/")] } }));
-  let stop = h.api.startHistory();
-  try {
-    h.firstWindow();
-    await settle();
-    assert.deepEqual(h.adds.map((add) => add.engine), [""]);
-    h.useBrowser.setState((state) => ({ profiles: { ...state.profiles, later: { id: "later" } } }));
-    h.admit("later");
-    await settle();
-    assert.deepEqual(h.adds.map((add) => add.engine), [""], "a load during the commit window doesn't import the same rows twice");
-    assert.ok(JSON.parse(h.docs.get("history.json")).history.default, "the rows stay until the commit window passes");
-    await h.advance(15_000);
-    h.databases.get("").clear();
-    stop();
-    stop = h.api.startHistory();
-    h.firstWindow();
-    await settle();
-    assert.deepEqual(h.adds.map((add) => add.engine), [""], "the cleared profile's legacy visits are never imported again");
-    assert.equal(h.databases.get("").has("https://cleared.test/"), false);
-    assert.deepEqual(Object.keys(JSON.parse(h.docs.get("history.json")).history), ["cold"]);
-  } finally { stop(); }
-});
-
-test("an engine already shown before its legacy rows import is read again, not marked ready without them", async () => {
-  const h = harness();
-  h.useBrowser.setState((state) => ({ profiles: { ...state.profiles, frozen: { id: "frozen" } } }));
-  h.docs.set("history.json", JSON.stringify({ history: { default: [row("https://late.test/")], cold: [row("https://cold.test/")], frozen: [row("https://frozen.test/")] } }));
-  let failFirst = true;
-  h.beforeAdd(async (engine) => { if (engine === "" && failFirst) { failFirst = false; throw new Error("busy"); } });
-  const stop = h.api.startHistory();
-  try {
-    h.firstWindow();
-    await settle();
-    assert.ok(h.reads.includes(""), "the warm profile is shown after the failed pass");
-    assert.notEqual(h.state().historyReady.default, true);
-    h.admit("cold");
-    await settle();
-    assert.ok(h.databases.get("").has("https://late.test/"), "the second pass imports the warm profile's rows");
-    assert.equal(h.state().historyReady.default, true);
-    assert.deepEqual(h.state().history.default.map((entry) => entry.url), ["https://late.test/"], "its view includes the imported rows");
   } finally { stop(); }
 });
 

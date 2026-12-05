@@ -1,20 +1,10 @@
-import { persistenceRefused } from "./persistLatch";
-import { nativeSafeMode } from "../store/nativeStore";
 import { onHistoryChanged, queryHistory, watchHistory, type EngineHistoryEntry, type HistoryChange } from "@solara/solaracore";
-import { readDocument, readDocumentResult, removeDocument, saveDocument } from "@solara/shell";
-import { nativeAddHistoryVisits, startNativeHistoryCatalog } from "@solara/settings";
+import { historyMigrationStatus, onHistoryMigrationEvaluated, startNativeHistoryCatalog } from "@solara/settings";
 import { useBrowser, type BrowserState } from "../store/browser";
 import { engineProfileLoaded, onLoadedProfilesChanged, refreshLoadedProfiles } from "./lazyProfiles";
-import { afterFirstWindow } from "./afterFirstWindow";
 import { MAX_HISTORY, MAX_VISIT_TIMES } from "../store/history";
 import { engineProfile, isIncognitoProfile } from "../store/model";
 import type { HistoryEntry } from "../store/types";
-import { engineIdOf } from "../store/profiles";
-
-const LEGACY_FILE = "history.json";
-const LEGACY_TOLERANCE_MS = 60_000;
-const CHUNK = 500;
-const LEGACY_KEPT_MS = 15_000;
 
 const store = () => useBrowser.getState();
 
@@ -41,8 +31,7 @@ function viewOf(engine: string): HistoryEntry[] {
   return [];
 }
 
-let legacyMoved = false;
-const legacyMigratedEngines = new Set<string>();
+let readyEngines = new Set<string>();
 
 function sameHistory(current: HistoryEntry[] | undefined, list: HistoryEntry[]): boolean {
   return current === list || !!current && current.length === list.length && list.every((entry, index) => {
@@ -62,15 +51,23 @@ function viewPatch(s: ReturnType<typeof useBrowser.getState>, engine: string, li
   const was = ids.map((id) => s.historyFloor[id] ?? -Infinity).reduce((a, b) => Math.max(a, b), -Infinity);
   const full = list.length >= MAX_HISTORY ? list[list.length - 1]!.lastVisit : -Infinity;
   const next = Math.max(floor ?? was, full, evictedUpTo);
-  const ready = legacyMoved || legacyMigratedEngines.has(engine);
+  const ready = readyEngines.has(engine);
   const sameList = ids.every((id) => sameHistory(s.history[id], list));
   const sameFloor = ids.every((id) => (s.historyFloor[id] ?? -Infinity) === next);
-  const sameReady = !ready || ids.every((id) => s.historyReady[id]);
+  const sameReady = ids.every((id) => !!s.historyReady[id] === ready);
   if (sameList && sameFloor && sameReady) return {};
+  let historyReady = s.historyReady;
+  if (!sameReady) {
+    historyReady = { ...historyReady };
+    for (const id of ids) {
+      if (ready) historyReady[id] = true;
+      else delete historyReady[id];
+    }
+  }
   return {
     ...(sameList ? {} : { history: { ...s.history, ...Object.fromEntries(ids.map((id) => [id, list])) } }),
     ...(sameFloor ? {} : { historyFloor: { ...s.historyFloor, ...Object.fromEntries(ids.map((id) => [id, next])) } }),
-    ...(sameReady ? {} : { historyReady: { ...s.historyReady, ...Object.fromEntries(ids.map((id) => [id, true as const])) } }),
+    ...(sameReady ? {} : { historyReady }),
   };
 }
 
@@ -135,7 +132,6 @@ export function applyHistoryChange(list: HistoryEntry[], change: Exclude<History
 type Load = { running: Promise<void>; again: boolean; queued: HistoryChange[] };
 const loads = new Map<string, Load>();
 const loaded = new Set<string>();
-const migrating = new Set<string>();
 
 function withRowsAddedDuringTheRead(list: HistoryEntry[], shownBefore: Set<string>, shownNow: HistoryEntry[], queued: HistoryChange[]): { list: HistoryEntry[]; evictedUpTo: number } {
   const listed = new Set(list.map((h) => h.url));
@@ -212,7 +208,6 @@ function applyPending() {
   };
   for (const change of changes) {
     const engine = change.profile;
-    if (migrating.has(engine)) continue;
     const running = loads.get(engine);
     if (running) {
       running.queued.push(change);
@@ -231,258 +226,55 @@ function applyPending() {
   show();
 }
 
-type LegacyFile = { history?: Record<string, HistoryEntry[]> };
-type LegacyRetirement = { aliases: Set<string>; engines: Set<string> };
-type LegacyRead = { file: LegacyFile; json: string; retired: LegacyRetirement };
-let legacyWork: Promise<unknown> = Promise.resolve();
-let legacyRewritePending = false;
-let legacyRetry: ReturnType<typeof setTimeout> | null = null;
-
-function queueLegacy<T>(work: () => Promise<T>): Promise<T> {
-  const next = legacyWork.then(work, work);
-  legacyWork = next.catch(() => {});
-  return next;
-}
-
-function retryLegacyRedaction() {
-  if (legacyRetry) return;
-  legacyRetry = setTimeout(() => {
-    legacyRetry = null;
-    void redactLegacyHistoryFile();
-  }, 2000);
-}
-
-function retiredLegacyIds(): LegacyRetirement {
-  const read = readDocumentResult("profile-data-tombstones.json");
-  if ("failure" in read) throw new Error(read.failure);
-  if ("missing" in read) return { aliases: new Set(), engines: new Set() };
-  const value: unknown = JSON.parse(read.contents);
-  const ledger = value as { deleted?: unknown; aliases?: unknown };
-  const deleted = Array.isArray(value) ? value : ledger.deleted ?? [];
-  const aliases = Array.isArray(value) ? [] : ledger.aliases ?? [];
-  if (!Array.isArray(deleted) || !Array.isArray(aliases) || ![...deleted, ...aliases].every((id) => typeof id === "string")) throw new Error("Profile deletion history is malformed.");
-  return { aliases: new Set(aliases), engines: new Set(deleted) };
-}
-
-function redactedLegacyFile(file: LegacyFile, retired: LegacyRetirement): LegacyFile {
-  const live = store().profiles;
-  const retiredRow = (id: string) => retired.aliases.has(id) || (!live[id] && (retired.engines.has(id) || (id === "default" && retired.engines.has(""))));
-  const history = Object.fromEntries(Object.entries(file.history ?? {}).filter(([id]) => !retiredRow(id)));
-  return Object.keys(history).length === Object.keys(file.history ?? {}).length ? file : { ...file, history };
-}
-
-async function readRedactedLegacy(): Promise<LegacyRead | null> {
-  const read = readDocumentResult(LEGACY_FILE);
-  if ("failure" in read) throw new Error(read.failure);
-  if ("missing" in read) return null;
-  const file = JSON.parse(read.contents) as LegacyFile;
-  const retired = retiredLegacyIds();
-  const next = redactedLegacyFile(file, retired);
-  const json = next !== file ? JSON.stringify(next) : read.contents;
-  if (next !== file || legacyRewritePending) {
-    legacyRewritePending = true;
-    try {
-      if (persistenceRefused()) return { file: next, json, retired };
-      await saveDocument(LEGACY_FILE, json);
-      legacyRewritePending = false;
-      if (legacyRetry) clearTimeout(legacyRetry);
-      legacyRetry = null;
-    } catch (error) {
-      retryLegacyRedaction();
-      throw error;
-    }
-  }
-  return { file: next, json, retired };
-}
-
-function redactLegacyHistoryFile(): Promise<void> {
-  return queueLegacy(async () => {
-    if (nativeSafeMode()) return;
-    try {
-      await readRedactedLegacy();
-    } catch (error) {
-      console.warn(`[history] redacting ${LEGACY_FILE} failed; keeping it queued`, error);
-      retryLegacyRedaction();
-    }
-  });
-}
-
-const legacyDropsPending = new Map<string, string>();
-const legacyImportedPass = new Set<string>();
-const legacyRowsOf = (sources: { profileId: string; list: HistoryEntry[] }[]) => JSON.stringify(sources.map((source) => [source.profileId, source.list]));
-
-async function dropImportedLegacyRows(imported: Map<string, string>) {
-  const current = imported.size ? await readRedactedLegacy() : null;
-  const history = current?.file.history;
-  const unchanged = (id: string) => imported.has(id) && JSON.stringify(history?.[id]) === imported.get(id);
-  if (!history || !Object.keys(history).some(unchanged)) return;
-  if (persistenceRefused()) return;
-  await saveDocument(LEGACY_FILE, JSON.stringify({ ...current!.file, history: Object.fromEntries(Object.entries(history).filter(([id]) => !unchanged(id))) }));
-}
-
-async function scheduleLegacyDrop(perEngine: Map<string, { profileId: string; list: HistoryEntry[] }[]>, engines: string[], keepMs: number) {
-  if (!engines.length) return;
-  const imported = new Map(engines.flatMap((engine) => perEngine.get(engine)!.map((source) => [source.profileId, JSON.stringify(source.list)] as const)));
-  if (!keepMs) return dropImportedLegacyRows(imported);
-  const rows = new Map(engines.map((engine) => [engine, legacyRowsOf(perEngine.get(engine)!)]));
-  for (const [engine, json] of rows) legacyDropsPending.set(engine, json);
-  setTimeout(() => void queueLegacy(async () => {
-    try {
-      if (!nativeSafeMode()) await dropImportedLegacyRows(imported);
-    } catch (error) {
-      console.warn(`[history] keeping migrated rows in ${LEGACY_FILE} for now`, error);
-    } finally {
-      for (const [engine, json] of rows) if (legacyDropsPending.get(engine) === json) legacyDropsPending.delete(engine);
-    }
-  }), keepMs);
-}
-
-async function moveLegacyHistory(now: number, keepMs: number): Promise<"none" | "moved" | "kept"> {
-  if (nativeSafeMode()) return "kept";
-  let legacy: LegacyRead | null;
-  try {
-    legacy = await readRedactedLegacy();
-  } catch (error) {
-    console.warn(`[history] ${LEGACY_FILE} cannot be safely migrated; leaving it`, error);
-    return "kept";
-  }
-  if (!legacy) return "none";
-  const source = legacy;
-  const s = store();
-  const perEngine = new Map<string, { profileId: string; list: HistoryEntry[] }[]>();
-  for (const [profileId, list] of Object.entries(legacy.file.history ?? {})) {
-    const profile = s.profiles[profileId];
-    if (!profile || isIncognitoProfile(profileId) || !Array.isArray(list)) continue;
-    const engine = engineIdOf(profile);
-    if (legacy.retired.aliases.has(profileId) || legacy.retired.engines.has(engine)) continue;
-    perEngine.set(engine, [...(perEngine.get(engine) ?? []), { profileId, list }]);
-  }
-  for (const engine of engineProfiles(s)) if (!perEngine.has(engine)) legacyMigratedEngines.add(engine);
-  const deferred = [...perEngine.keys()].some((engine) => !engineProfileLoaded(engine));
-  const importing = [...perEngine.keys()].filter((engine) => engineProfileLoaded(engine) && legacyDropsPending.get(engine) !== legacyRowsOf(perEngine.get(engine)!));
-  legacyImportedPass.clear();
-  for (const engine of importing) migrating.add(engine);
-  try {
-    for (const [engine, sources] of perEngine) {
-      if (!importing.includes(engine)) continue;
-      for (const { profileId, list } of sources) {
-        const admitted = () => {
-          const retired = retiredLegacyIds();
-          const profile = store().profiles[profileId];
-          return profile && engineIdOf(profile) === engine && !retired.aliases.has(profileId) && !retired.engines.has(engine);
-        };
-        if (!admitted()) continue;
-        const pages = list
-          .filter((e) => e && typeof e.url === "string")
-          .map((e) => ({
-            url: e.url,
-            title: e.title ?? "",
-            visitTimes: (e.visitTimes?.length ? e.visitTimes : [e.lastVisit]).filter((t) => typeof t === "number"),
-          }))
-          .filter((p) => p.visitTimes.length);
-        for (let i = 0; i < pages.length; i += CHUNK) {
-          if (!admitted()) break;
-          await nativeAddHistoryVisits(engine, pages.slice(i, i + CHUNK), LEGACY_TOLERANCE_MS, true);
-        }
-        if (admitted()) { legacyMigratedEngines.add(engine); legacyImportedPass.add(engine); break; }
-      }
-    }
-    if (deferred) await scheduleLegacyDrop(perEngine, importing.filter((engine) => legacyImportedPass.has(engine)), keepMs);
-    legacy = await readRedactedLegacy();
-  } catch (error) {
-    console.warn(`[history] moving ${LEGACY_FILE} into Chrome failed; trying again next launch`, error);
-    return "kept";
-  } finally {
-    for (const engine of importing) migrating.delete(engine);
-  }
-  if (!legacy) return "none";
-  if (deferred) return "kept";
-  const completed = redactedLegacyFile(source.file, legacy.retired);
-  const migrated = completed === source.file ? source.json : JSON.stringify(completed);
-  if (legacy.json !== migrated) return "kept";
-  const removeMoved = () => queueLegacy(async () => {
-    if (nativeSafeMode()) return;
-    try {
-      const current = await readRedactedLegacy();
-      if (current?.json === migrated && !legacyRewritePending && !persistenceRefused()) removeDocument(LEGACY_FILE);
-    } catch (error) {
-      console.warn(`[history] keeping ${LEGACY_FILE} after its migration`, error);
-    }
-  });
-  if (keepMs) setTimeout(() => void removeMoved(), keepMs);
-  else {
-    if (readDocument(LEGACY_FILE) === migrated && !legacyRewritePending && !persistenceRefused()) removeDocument(LEGACY_FILE);
-  }
-  return "moved";
-}
-
-export function migrateHistoryFile(now = Date.now(), { keepMs = LEGACY_KEPT_MS } = {}): Promise<"none" | "moved" | "kept"> {
-  return queueLegacy(() => moveLegacyHistory(now, keepMs));
-}
-
 export function startHistory() {
   const events = onHistoryChanged(changed);
-  const loadAll = (s: Pick<BrowserState, "profiles">) => {
-    void startNativeHistoryCatalog(engineProfiles(s));
-    for (const engine of engineProfiles(s).filter(engineProfileLoaded)) if (!loaded.has(engine) && !loads.has(engine)) void load(engine);
-  };
-  let moving = readDocument(LEGACY_FILE) !== null;
+  let evaluated = new Set<string>();
   let stopped = false;
-  let migrationEnabled = !moving;
-  let legacySettled = false;
-  if (!moving) {
-    loadAll(store());
-    void refreshLoadedProfiles().then(() => { if (!stopped) loadAll(store()); });
-  }
-  const migrate = () => {
-    if (stopped) return;
-    migrationEnabled = true;
-    void migrateHistoryFile().then((result) => {
-      if (stopped) return;
-      legacyMoved = result !== "kept";
-      legacySettled = legacyMoved;
-      if (moving) {
-        moving = false;
-        loadAll(store());
-      } else if (result === "moved") void reloadHistory();
-      else {
-        loadAll(store());
-        for (const engine of loaded) {
-          if (legacyImportedPass.has(engine)) void load(engine);
-          else setView(engine, viewOf(engine));
-        }
-      }
-    });
+  let request = 0;
+  const loadAll = (s: Pick<BrowserState, "profiles">) => {
+    if (!evaluated.size) return;
+    const engines = engineProfiles(s);
+    void startNativeHistoryCatalog(engines);
+    for (const engine of engines.filter(engineProfileLoaded)) {
+      if (evaluated.has(engine) && !loaded.has(engine) && !loads.has(engine)) void load(engine);
+    }
   };
-  if (moving) afterFirstWindow(() => { void refreshLoadedProfiles().then(migrate); });
-  else migrate();
-  const stopLoads = onLoadedProfilesChanged(() => {
-    if (legacySettled) loadAll(store());
-    else if (migrationEnabled) migrate();
-  });
+  const refresh = async () => {
+    const ticket = ++request;
+    const status = await historyMigrationStatus();
+    if (!status || stopped || ticket !== request) return;
+    const previous = readyEngines;
+    readyEngines = new Set(status.ready);
+    evaluated = new Set(status.evaluated);
+    for (const engine of loaded) {
+      if (readyEngines.has(engine) && !previous.has(engine)) void load(engine);
+      else if (!readyEngines.has(engine) && previous.has(engine)) setView(engine, viewOf(engine));
+    }
+    loadAll(store());
+  };
+  const update = () => void refresh().catch((error) => console.warn("[history] migration status unavailable", error));
+  const migration = onHistoryMigrationEvaluated(update);
+  update();
+  void refreshLoadedProfiles().then(() => { if (!stopped) loadAll(store()); });
+  const stopLoads = onLoadedProfilesChanged(() => loadAll(store()));
   const stop = useBrowser.subscribe((s, prev) => {
     if (s.profiles === prev.profiles) return;
-    void redactLegacyHistoryFile();
-    if (!moving) loadAll(s);
+    loadAll(s);
     for (const id of Object.keys(s.profiles)) {
-      if (prev.profiles[id] || isIncognitoProfile(id) || s.history[id]) continue;
-      const list = viewOf(engineProfile(id));
-      if (list.length) setView(engineProfile(id), list);
+      if (prev.profiles[id] || isIncognitoProfile(id)) continue;
+      const engine = engineProfile(id);
+      if (loaded.has(engine)) setView(engine, viewOf(engine));
     }
   });
   return () => {
     stopped = true;
+    migration?.remove();
     events.remove();
     stop();
     stopLoads();
     pending = [];
     loaded.clear();
-    legacyMoved = false;
-    legacyMigratedEngines.clear();
-    legacyDropsPending.clear();
-    legacyImportedPass.clear();
-    if (legacyRetry) clearTimeout(legacyRetry);
-    legacyRetry = null;
+    readyEngines.clear();
   };
 }
 

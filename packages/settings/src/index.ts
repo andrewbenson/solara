@@ -31,6 +31,7 @@ type NativeSettingsModule = {
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
   focusSearch(): Promise<void>;
   startHistoryCatalog?(profiles: string[]): Promise<void>;
+  historyMigrationStatus?(): Promise<{ evaluated: string[]; ready: string[] }>;
   bookmarkWriterAPIVersion?(): number;
   bookmarkWriterState?(): BookmarkWriterState;
   bookmarkProjection?(): string;
@@ -63,6 +64,7 @@ type NativeSettingsModule = {
   addListener(event: "onAppIntegrationPresentation", listener: (event: AppIntegrationPresentation) => void): EventSubscription;
   addListener(event: "onBookmarkProjectionChanged", listener: (event: Record<string, never>) => void): EventSubscription;
   addListener(event: "onBookmarkWriterState", listener: (state: BookmarkWriterState) => void): EventSubscription;
+  addListener(event: "onHistoryMigrationEvaluated", listener: () => void): EventSubscription;
   addListener(event: "onFaviconInvalidated", listener: () => void): EventSubscription;
   addListener(event: "onSettingsCall", listener: (call: SettingsCall) => void): EventSubscription;
 };
@@ -156,6 +158,9 @@ export const navigateNativeSettings = (pane: string | null, profileId: string | 
 
 export const focusNativeSettingsSearch = () => native?.focusSearch().catch(() => {});
 
+export const historyMigrationStatus = () => native?.historyMigrationStatus?.();
+export const onHistoryMigrationEvaluated = (listener: () => void) =>
+  native?.addListener("onHistoryMigrationEvaluated", listener);
 export const startNativeHistoryCatalog = (profiles: string[]) => native?.startHistoryCatalog?.(profiles).catch(() => {});
 
 export const nativeFaviconURI = (page: string, source: string | null, profileId: string, dark: boolean) =>
@@ -420,11 +425,11 @@ export const nativeImportHistoryRows = (engineProfile: string, rows: { url: stri
 
 const addingHistory = new Map<string, Promise<unknown>>();
 
-export function nativeAddHistoryVisits(engineProfile: string, pages: { url: string; title: string; visitTimes: number[] }[], toleranceMs = 1000, legacyMigration = false): Promise<number> {
+export function nativeAddHistoryVisits(engineProfile: string, pages: { url: string; title: string; visitTimes: number[] }[], toleranceMs = 1000): Promise<number> {
   if (!pages.length) return Promise.resolve(0);
   const run = (addingHistory.get(engineProfile) ?? Promise.resolve())
     .catch(() => {})
-    .then(() => libraryCommand<number>("addHistoryVisits", engineProfile, { pages, toleranceMs, legacyMigration }));
+    .then(() => libraryCommand<number>("addHistoryVisits", engineProfile, { pages, toleranceMs }));
   addingHistory.set(engineProfile, run);
   return run;
 }

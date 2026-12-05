@@ -341,6 +341,13 @@ public enum DocumentStore {
     return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: admitted)
   }
 
+  public static func compareAndReplaceHistory(expected: Data, contents: String?) throws -> Bool {
+    let name = "history.json"
+    guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode),
+      SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else { return false }
+    return try writes.compareAndReplace(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })
+  }
+
   public static func compareAndWriteHistoryImportReceipt(_ name: String, expected: Data?, contents: String) throws -> Bool {
     guard name.range(of: #"^history-import-[0-9a-f]{64}-[0-9a-f]{64}\.json$"#, options: .regularExpression) != nil else { return false }
     return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })

@@ -163,24 +163,6 @@ try {
     assert.equal(await hasCookie(), true);
   });
 
-  await rep.check("M2 cannot replay a visit deleted while its old source survives", async () => {
-    const url = "https://history-fixture.test/migration-replay";
-    const visit = { url, title: "Legacy replay", visitTimes: [now], lastVisit: now, visits: 1 };
-    await seed("", [url]);
-    await openHistory();
-    await until("the visit did not appear", async () => (await page())?.shown.includes(url));
-    writeFileSync(join(scratch, "data", "history.json"), JSON.stringify({ history: { default: [visit], [other]: [visit] } }));
-    assert.equal(await action("remove", url), true);
-    await until("native removal did not finish", async () => !(await rows("")).includes(url));
-    const migration = { pages: [visit], toleranceMs: 60_000, legacyMigration: true };
-    const replayed = await evaluate(`return expo.modules.SolaraSettings.libraryCommand("addHistoryVisits", "", ${jsLiteral(migration)})`);
-    assert.equal(replayed, 0);
-    assert.ok(!(await rows("")).includes(url));
-    const isolated = await evaluate(`return expo.modules.SolaraSettings.libraryCommand("addHistoryVisits", ${jsLiteral(otherEngine)}, ${jsLiteral(migration)})`);
-    assert.equal(isolated, 1);
-    await until("the other profile did not import its visit", async () => (await rows(otherEngine)).includes(url));
-  });
-
   await rep.check("Profiles clears only the profile displayed in Settings", async () => {
     await evaluate(`ac.openSettings("profiles", ${jsLiteral(other)}); return true`);
     await until("the selected profile did not open in Settings", async () => {
@@ -241,6 +223,50 @@ try {
     const repeated = await load();
     assert.deepEqual(await imported(), original);
     assert.equal(repeated, 0);
+  });
+
+  await rep.check("M2 cannot replay a visit deleted while its old source survives", async () => {
+    await app.quit();
+    const data = join(scratch, "legacy-replay");
+    const source = join(data, "history.json");
+    const removed = "https://history-fixture.test/migration-replay";
+    const retained = "https://history-fixture.test/migration-retained";
+    const visitTimes = [now - 180_000, now - 60_000];
+    const fixture = JSON.stringify({ history: { default: [removed, retained].map((url) => ({
+      url, title: "Legacy replay", visitTimes, lastVisit: visitTimes[1], visits: visitTimes.length,
+    })) } });
+    const open = (files) => launch(resolve(appPath), { data, onboarded: true, keepData: true, files });
+    const migrationReady = () => until("Default did not finish evaluating legacy history", () =>
+      evaluate('return expo.modules.SolaraSettings.historyMigrationStatus().then(({ ready }) => ready.includes(""))'));
+    const visits = async (url) => {
+      const result = await evaluate('return expo.modules.SolaraCEF.engineCall("ac_history_query", "", "{}")');
+      const row = JSON.parse(result).entries.find((entry) => entry.u === url);
+      return row ? [row.n, [...row.v].sort((a, b) => a - b)] : null;
+    };
+    const expected = [visitTimes.length, visitTimes];
+
+    app = await open({ "history.json": fixture });
+    await migrationReady();
+    assert.deepEqual(await visits(removed), expected);
+    assert.deepEqual(await visits(retained), expected);
+    assert.equal(readFileSync(source, "utf8"), fixture);
+
+    const id = await evaluate("return Object.keys(ac.store.getState().windows)[0]");
+    await evaluate(`const id = ${jsLiteral(id)}; ac.store.getState().setFocusedWindow(id);
+      ac.pages.openInternalPage("history", id); return true`);
+    await until("migrated row did not appear in History", async () => {
+      const result = await evaluate("return expo.modules.SolaraPages.devPages()");
+      return JSON.parse(result).pages.some((page) => page.kind === "history" && page.shown.includes(removed));
+    });
+    assert.equal(await evaluate(`return expo.modules.SolaraPages.devHistoryMutation(${jsLiteral(id)}, "remove", ${jsLiteral(removed)})`), true);
+    await until("native removal did not finish", async () => (await visits(removed)) === null);
+    await app.quit();
+    assert.equal(readFileSync(source, "utf8"), fixture, "the legacy source must survive the deletion and quit");
+
+    app = await open();
+    await migrationReady();
+    assert.deepEqual(await visits(removed), null, "the deleted legacy visits replayed after relaunch");
+    assert.deepEqual(await visits(retained), expected, "relaunch must preserve each retained visit exactly once");
   });
 
 } finally {

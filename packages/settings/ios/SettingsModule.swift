@@ -13,6 +13,7 @@ import SolaraSyncAdapter
 public class SettingsModule: Module {
   private let bookmarkProjectionFeed = NativeBookmarkProjectionFeed()
   private var bookmarkProjectionObserver: NSObjectProtocol?
+  private var historyMigrationObserver: NSObjectProtocol?
   private var faviconObserver: NSObjectProtocol?
   private var bookmarkStateTask: Task<Void, Never>?
   public func definition() -> ModuleDefinition {
@@ -26,7 +27,7 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated")
+    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated", "onHistoryMigrationEvaluated")
 
     OnCreate {
       NativeBookmarkLaunch.select()
@@ -36,6 +37,9 @@ public class SettingsModule: Module {
       }
       self.faviconObserver = NotificationCenter.default.addObserver(forName: FaviconLibrary.didInvalidate, object: nil, queue: nil) { _ in
         projectionSink.module?.sendEvent("onFaviconInvalidated", [:])
+      }
+      self.historyMigrationObserver = NotificationCenter.default.addObserver(forName: NativeLegacyHistoryMigration.didEvaluate, object: nil, queue: .main) { _ in
+        projectionSink.module?.sendEvent("onHistoryMigrationEvaluated", [:])
       }
       _ = NativeLiveEngine.shared
       DispatchQueue.main.async { MainActor.assumeIsolated {
@@ -80,6 +84,8 @@ public class SettingsModule: Module {
       self.bookmarkProjectionObserver = nil
       if let observer = self.faviconObserver { NotificationCenter.default.removeObserver(observer) }
       self.faviconObserver = nil
+      if let observer = self.historyMigrationObserver { NotificationCenter.default.removeObserver(observer) }
+      self.historyMigrationObserver = nil
     }
 
     AsyncFunction("faviconURI") { (page: String, source: String?, profileId: String, dark: Bool) async -> String? in
@@ -258,6 +264,10 @@ public class SettingsModule: Module {
         }
       }
     }.runOnQueue(.main)
+
+    AsyncFunction("historyMigrationStatus") { () async -> [String: [String]] in
+      await NativeLegacyHistoryMigration.status
+    }
 
     AsyncFunction("startHistoryCatalog") { (profiles: [String], promise: Promise) in
       nonisolated(unsafe) let reply = promise

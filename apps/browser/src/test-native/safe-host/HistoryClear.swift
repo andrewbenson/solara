@@ -18,9 +18,12 @@ enum NativeHistoryCatalog {
 }
 
 enum NativeLegacyHistory {
-  static func fence(target: ClearTarget, urls: Set<String>?, since: Double?, isCurrent: () -> Bool) async throws {
+  static func withMutation<T>(engine: String, isCurrent: () -> Bool, _ work: () async throws -> T) async throws -> T {
     guard isCurrent() else { throw CancellationError() }
+    return try await work()
   }
+
+  static func fence(store: (state: State, unused: Bool), engine: String, urls: Set<String>?, since: Double?) throws {}
 }
 
 enum SolaraCoreServices {

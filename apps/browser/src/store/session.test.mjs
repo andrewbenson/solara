@@ -2,19 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("./browser.ts");
 const model = await import("./model.ts");
-const { migrateHistoryFile, reloadHistory, startHistory } = await import("../lib/history.ts");
-const { installAfterFirstWindowScheduler } = await import("../lib/afterFirstWindow.ts");
-let firstWindowReady = false;
-const firstWindowTasks = [];
-installAfterFirstWindowScheduler((task) => {
-  if (firstWindowReady) queueMicrotask(task);
-  else firstWindowTasks.push(task);
-  return () => {};
-});
-const firstWindowCommitted = () => {
-  firstWindowReady = true;
-  for (const task of firstWindowTasks.splice(0)) queueMicrotask(task);
-};
+const { reloadHistory, startHistory } = await import("../lib/history.ts");
 const stub = await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();
@@ -100,61 +88,6 @@ test("profiles sharing data still share it after a save and reload", () => {
 const flushEvents = () => new Promise((r) => setTimeout(r, 0));
 const DAY = 86_400_000;
 
-test("history.json moves into Chrome once: Chrome's own visits aren't doubled, a second run adds nothing", async () => {
-  reset();
-  stub.docs.clear();
-  stub.historyDbs.clear();
-  const now = Date.now();
-  const work = S().createProfile({ name: "Work" });
-  const shared = S().createProfile({ name: "Shared", shareWith: work });
-  stub.chromeVisit("", "https://a.com/", "A", now - DAY + 20_000);
-  stub.chromeVisit("", "https://d.com/", "D", now - DAY);
-  const entry = (url, times, title = url) => ({ url, title, favicon: null, visits: times.length, lastVisit: times.at(-1), visitTimes: times });
-  const list = [
-    entry("https://a.com/", [now - DAY]),
-    entry("https://b.com/", [now - 3 * DAY, now - 2 * DAY]),
-    entry("https://d.com/", [now - DAY, now - DAY + 30_000]),
-    entry("https://old.com/", [now - 200 * DAY]),
-  ];
-  const workList = [entry("https://c.com/", [now - DAY])];
-  stub.docs.set("history.json", JSON.stringify({ version: 2, history: { default: list, [work]: workList, [shared]: workList, gone: [entry("https://x.com/", [now])] } }));
-
-  assert.equal(await migrateHistoryFile(now, { keepMs: 0 }), "moved");
-  const visits = (profile, url) => stub.chromeHistory(profile).get(url)?.visits.length ?? 0;
-  assert.equal(visits("", "https://a.com/"), 1, "a visit Chrome has isn't added again");
-  assert.equal(visits("", "https://b.com/"), 2);
-  assert.equal(visits("", "https://d.com/"), 2, "one visit Chrome has accounts for one saved visit");
-  assert.equal(visits("", "https://old.com/"), 1, "a visit older than 90 days moves too, since Solara keeps old history");
-  assert.equal(visits(work, "https://c.com/"), 1, "profiles sharing data add their list once");
-  assert.equal(stub.historyDbs.get(null).has("gone"), false, "a deleted profile's list goes");
-  assert.equal(stub.docs.has("history.json"), false, "the file is deleted");
-
-  stub.docs.set("history.json", JSON.stringify({ version: 2, history: { default: list, [work]: workList } }));
-  assert.equal(await migrateHistoryFile(now, { keepMs: 0 }), "moved");
-  assert.deepEqual([visits("", "https://a.com/"), visits("", "https://b.com/"), visits("", "https://d.com/"), visits(work, "https://c.com/")], [1, 2, 2, 1]);
-  assert.equal(await migrateHistoryFile(now, { keepMs: 0 }), "none");
-});
-
-test("history.json's move goes before watching Chrome's history; the view then has the moved visits", async () => {
-  reset();
-  stub.docs.clear();
-  stub.historyDbs.clear();
-  stub.historyWatches.length = 0;
-  const now = Date.now();
-  const entry = (url, times) => ({ url, title: url, favicon: null, visits: times.length, lastVisit: times.at(-1), visitTimes: times });
-  stub.docs.set("history.json", JSON.stringify({ version: 2, history: { default: [entry("https://moved.com/", [now - DAY, now - 1000])] } }));
-  const stop = startHistory();
-  assert.deepEqual(stub.historyWatches, [], "not watched while the file moves");
-  await new Promise((r) => setTimeout(r, 50));
-  assert.ok(stub.docs.has("history.json"));
-  assert.equal(stub.chromeHistory("").size, 0, "nothing moved before the first window");
-  firstWindowCommitted();
-  for (let i = 0; i < 50 && !S().history.default?.length; i++) await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(stub.historyWatches, [""], "watched once it's in");
-  assert.equal(S().history.default?.[0]?.url, "https://moved.com/");
-  assert.equal(S().history.default[0].visits, 2);
-  stop();
-});
 
 test("history is a view of Chrome's: visits, deletions and a relaunch all read back what Chrome has", async () => {
   reset();

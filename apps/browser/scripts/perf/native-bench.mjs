@@ -1072,9 +1072,9 @@ async function postSeen(app, spec) {
   return null;
 }
 
-const journeyState = (app) => app.run(`const j = ac.journeys(); const s = ac.store.getState();
+const journeyState = (app) => app.run(`const j = ac.journeys();
   return { on: j.on, native: j.native, pending: j.pending, samples: j.samples, counts: j.counts, marks: j.marks,
-    queries: j.queries, tabs: Object.keys(s.tabs).length, focused: s.ui.focusedWindowId };`);
+    queries: j.queries };`);
 
 async function waitFor(app, accept, timeout, every = 60) {
   for (const end = Date.now() + timeout; Date.now() < end; ) {
@@ -1095,6 +1095,7 @@ function markAfter(st, kind, from) {
 const markOf = (st, key, kind, from) => (st.marks[key] ?? []).filter(([k, at]) => k === kind && at >= from - 1).map(([, at]) => at).sort((a, b) => a - b)[0] ?? NaN;
 
 const pad2 = (n) => String(n).padStart(2, "0");
+const journeyWindow = (app) => app.run(`return ac.benchWindow ? ac.benchWindow().windowId : ${WINDOW};`);
 
 function delivery(app, at) {
   const keys = app.marks().filter((m) => m.keydown !== undefined && Math.abs(m.made - at) < 100);
@@ -1135,7 +1136,7 @@ async function newTabKey(app, side, i, k) {
   const key = await postSeen(app, "text:n");
   if (!key) return { lost: "key never arrived", tab: p.key };
   const done = await waitFor(app, (st) => !!querySample(st, p.key, "n", key.at, before.queries), 8000, 120);
-  const barKey = `bar:${await app.run(`return ${WINDOW};`)}`;
+  const barKey = `bar:${await journeyWindow(app)}`;
   const shown = done && (await waitFor(app, (st) => markOf(st, barKey, "keyShown", key.at) >= 0, 1500, 60));
   if (!done) {
     const now = await journeyState(app);
@@ -1148,7 +1149,7 @@ async function newTabKey(app, side, i, k) {
   return {
     tab: p.key, query: correlated.query, generation: correlated.generation, keyAt: correlated.keyAt,
     committedAt: correlated.committedAt, shownAt: correlated.shownAt,
-    js: p.heard - press.at,
+    ...(p.source === "native" ? { nativeStore: p.heard - press.at } : { js: p.heard - press.at }),
     commit: p.bar - press.at,
     shown: markOf(done, p.key, "bar", press.at) - press.at,
     typeable: markOf(done, p.key, "typeable", press.at) - press.at,
@@ -1173,11 +1174,11 @@ async function navigateByEnter(app, side, id, from) {
     if (!tab) return { lost: "no bar" };
     if (!(await waitFor(app, (st) => markOf(st, tab, "typeable", press.at) >= 0, 5000, 150))) return { lost: "never typeable", tab };
   } else {
-    const w = JSON.stringify(await app.run(`return ${WINDOW};`));
+    const w = JSON.stringify(await journeyWindow(app));
     let open = false;
     for (let attempt = 0; attempt < 2 && !open; attempt++) {
       if (!(await postSeen(app, "cmd+l"))) continue;
-      for (const end = Date.now() + 2500; !open && Date.now() < end; await sleep(60)) open = await app.run(`return !!ac.store.getState().windowUi[${w}]?.panel.open;`);
+      for (const end = Date.now() + 2500; !open && Date.now() < end; await sleep(60)) open = await app.run(`return ac.benchWindow ? ac.benchWindow(${w}).panelOpen : !!ac.store.getState().windowUi[${w}]?.panel.open;`);
     }
     if (!open) return { lost: "no panel" };
   }
@@ -1209,9 +1210,14 @@ async function navigateByEnter(app, side, id, from) {
   };
 }
 
+function appUsesMetro(side) {
+  return [...opt.env, ...side.env].some((entry) => entry.startsWith("SOLARA_JS_LOCATION="));
+}
+
 async function journeyRun(side, i, parts) {
   const dir = freshDir(side, `journeys-${i}`);
   writeFileSync(join(dir, "bench-perf"), "1");
+  if (appUsesMetro(side)) writeFileSync(join(dir, ".solara-probe-scratch"), "", { mode: 0o600 });
   const n = +opt["journey-n"];
   const app = new Instance(side, dir);
   app.env.push("AC_BENCH_KEYLOG=1");
@@ -1567,6 +1573,7 @@ function summary(res) {
   };
   const of = (kind, field) => (r) => r[kind].map((x) => x[field]);
   pooled("J2 ⌘T key → JS has the new tab", of("j2", "js"));
+  pooled("J2 ⌘T key → native store has the new tab", of("j2", "nativeStore"));
   pooled("J2 ⌘T key → its command bar committed", of("j2", "commit"));
   pooled("J2 ⌘T key → that commit on screen", of("j2", "shown"));
   pooled("J2 ⌘T key → bar focused and on screen (typeable)", of("j2", "typeable"));

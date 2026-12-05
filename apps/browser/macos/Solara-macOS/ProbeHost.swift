@@ -1,6 +1,10 @@
 #if SOLARA_PROBES
 import AppKit
 import CoreFoundation
+#if DEBUG
+import CryptoKit
+import SolaraModel
+#endif
 import SolaraCore
 import Foundation
 import SolaraProbes
@@ -78,7 +82,16 @@ final class ProbeHost {
         switch request.command {
         case "probe.hello":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
-          response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"], "pid": getpid()]]
+          var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
+          #if DEBUG
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click"]
+          #endif
+          response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
+        #if DEBUG
+        case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click":
+          let result = try workspaceProbe(request)
+          response = ["id": id, "protocol": 1, "result": result]
+        #endif
         case "earlyWindow.decision":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           response = ["id": id, "protocol": 1, "result": SolaraCoreHost.devEarlyWindowDecision]
@@ -246,6 +259,57 @@ final class ProbeHost {
       reply(response, id: id, expiresAtMs: expiresAtMs)
     }
   }
+
+  #if DEBUG
+  private func workspaceProbe(_ request: ProbeRequest) throws -> [String: Any] {
+    guard let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
+      let host = NativeStore.shared, let store = NativeStoreHandle.store else { throw ProbeFailure.invalidArgument }
+    guard let model = store.state.windows[windowId], !model.incognito,
+      let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
+    try checkGate(request)
+    switch request.command {
+    case "workspace.refusalSnapshot":
+      guard Set(request.args.keys) == ["windowId"],
+        store.state.windows.count == 1, store.state.tabs.count <= 32,
+        store.state.tabs.values.allSatisfy({ $0.windowId == windowId }) else { throw ProbeFailure.invalidArgument }
+      let captured = store.snapshot
+      let state = captured.state.stateJSON
+      let fields = ["tabs", "windows", "groups", "splits", "windowOrder", "selection", "selectionAnchors",
+        "closedTabs", "closedGroups", "closedWindows", "parkedPins"]
+      let fingerprints = Dictionary(uniqueKeysWithValues: fields.compactMap { field in
+        state[field].map { value in
+          let bytes = Data(value.text(sortedKeys: true).utf8)
+          return (field, SHA256.hash(data: bytes).description)
+        }
+      })
+      return ["revision": captured.rev, "frozen": NativeStoreHandle.frozen, "fingerprints": fingerprints,
+        "renaming": SidebarRefusalProbe.renaming(windowId: windowId) as Any? ?? NSNull(),
+        "sheet": window.attachedSheet != nil]
+    case "workspace.freeze":
+      guard Set(request.args.keys) == ["windowId"] else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      host.freeze()
+      FrameUpdates.flush()
+      return ["frozen": NativeStoreHandle.frozen]
+    case "sidebar.row":
+      guard Set(request.args.keys) == ["windowId", "id"], let id = request.args["id"] as? String,
+        !id.isEmpty, id.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
+      return ["frame": SidebarRefusalProbe.row(windowId: windowId, id: id) as Any? ?? NSNull()]
+    case "input.click":
+      guard Set(request.args.keys) == ["windowId", "x", "y"],
+        let x = Self.number(request.args["x"]), let y = Self.number(request.args["y"]),
+        let frame = window.contentView?.superview?.bounds,
+        x >= 0, y >= 0, x < frame.width, y < frame.height else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      let point = "\(x),\(y)"
+      _ = ACChromeWindowHost.devAction("fakeActiveClicks", window: window)
+      let target = ACChromeWindowHost.devAction("click:" + point, window: window) ?? ""
+      return ["delivered": !target.isEmpty]
+    default:
+      throw ProbeFailure.unsupported
+    }
+  }
+  #endif
 
   private static func storeUnavailableState() -> [String: Any] {
     var state = StoreUnavailableWindow.probeState()

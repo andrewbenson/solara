@@ -1,4 +1,5 @@
 #import "SolaraCoreFieldTiming.h"
+#import "SolaraCoreHost.h"
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -53,6 +54,16 @@ void SetEnabled(bool enabled) {
       gPresentObserver = [NSNotificationCenter.defaultCenter addObserverForName:@"ACFieldMarkAtPresent" object:nil queue:nil usingBlock:^(NSNotification *note) {
         NSArray *mark = [note.object isKindOfClass:NSArray.class] ? note.object : nil;
         if (mark.count == 2) ACFieldMarkAtPresent(mark[0], mark[1]);
+#if DEBUG
+        else if (mark.count == 3 && [mark[2] isEqual:@"input"]) {
+          const double at = gLastInputAt.load();
+          const double now = ACFieldNow();
+          if (at > 0 && at <= now && now - at <= 1000) {
+            ACFieldMark(mark[0], @"newTabInput", at);
+            ACFieldMark(mark[0], mark[1], now);
+          }
+        }
+#endif
         else if (mark.count == 3) ACFieldMarkNow(mark[0], mark[1]);
       }];
     } else if (!enabled && gPresentObserver) {
@@ -183,6 +194,12 @@ RCT_EXPORT_METHOD(markPresented : (NSString *)key kind : (NSString *)kind) {
     ACFieldMarkAtPresent(k, what);
   }];
 }
+
+#if DEBUG
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(devNativeNewTabProbe) {
+  return @(SolaraCoreTestHooksAllowed());
+}
+#endif
 
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(lastInput) {
   return @[ @(round(gLastInputAt.load() * 10) / 10), @(gLastInputKind.load()) ];

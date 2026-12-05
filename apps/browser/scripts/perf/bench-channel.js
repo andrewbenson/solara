@@ -3,7 +3,6 @@ import * as shell from "@solara/shell";
 import { readDocument, writeDocument } from "@solara/shell";
 import * as actions from "../../src/lib/actions";
 import { runCommand } from "../../src/lib/commands";
-import { webviews } from "../../src/lib/webviews";
 import { usePages } from "../../src/components/layout/pageState";
 import { useBrowser } from "../../src/store/browser";
 import { devJourneys } from "../../src/lib/perfMarks";
@@ -16,7 +15,6 @@ const ac = {
   pages: usePages,
   actions,
   runCommand,
-  webviews,
   shell,
   now: () => Date.now(),
   journeys: devJourneys,
@@ -40,6 +38,16 @@ const ac = {
     pausedUntil = Date.now() + ms;
   },
 };
+if (__DEV__) {
+  const native = requireOptionalNativeModule("SolaraStoreAdapter");
+  if (typeof native?.devBenchTabProbe === "function") {
+    ac.benchWindow = (windowId = null) => {
+      const snapshot = native.devBenchTabProbe(windowId, null);
+      if (snapshot === null) throw new Error("native benchmark window unavailable");
+      return JSON.parse(snapshot);
+    };
+  }
+}
 globalThis.ac = ac;
 
 const idOf = (source) => source?.match(/^\/\/ *(\S+)/)?.[1];

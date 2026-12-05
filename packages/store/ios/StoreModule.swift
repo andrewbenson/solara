@@ -44,6 +44,34 @@ public class StoreModule: Module {
     }
 
     #if DEBUG
+    Function("devBenchTabProbe") { (windowId: String?, tabId: String?) -> String? in
+      guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(),
+        let store = NativeStore.shared?.bridge.store else { return nil }
+      let state = store.state
+      guard let id = windowId ?? state.ui.focusedWindowId ?? state.windowOrder.first,
+        let window = state.windows[id], !window.incognito, window.fields.kind == nil else { return nil }
+      if let tabId {
+        guard let tab = benchFixtureTab(tabId, window: window, state: state) else { return nil }
+        return JSONValue.object(["url": .string(tab.url), "title": .string(tab.title), "live": state.live[tabId]?.jsonValue ?? .null]).text()
+      }
+      let tabs = window.tabIds.filter { id in
+        benchFixtureTab(id, window: window, state: state)?.pinned == false
+      }
+      return JSONValue.object(["windowId": .string(id), "active": JSONValue(state.activeTabId(id)),
+        "panelOpen": .bool(state.windowUi[id]?.panelOpen == true), "tabs": JSONValue(tabs)]).text()
+    }
+
+    AsyncFunction("devBenchActivateTabProbe") { (windowId: String, tabId: String) -> Bool in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(), let store = WorkspaceWrites.store,
+          let window = store.state.windows[windowId], !window.incognito, window.fields.kind == nil,
+          benchFixtureTab(tabId, window: window, state: store.state) != nil else { return false }
+        guard (try? store.dispatch(Command("activate", [.string(tabId)]), origin: .native)) != nil else { return false }
+        FrameUpdates.flush()
+        return store.state.activeTabId(windowId) == tabId
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("devBatterySaver") { (simulation: String?) -> String in
       MainActor.assumeIsolated {
         guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(),
@@ -228,6 +256,13 @@ private func pageFactsJSON(_ tabId: String, _ facts: PageFacts) -> JSONValue {
 }
 
 #if DEBUG
+private func benchFixtureTab(_ id: String, window: BrowserWindow, state: BrowserState) -> Tab? {
+  guard let tab = state.tabs[id], tab.windowId == window.id, tab.profileId == window.profileId,
+    let url = URL(string: tab.url), url.scheme == "http", url.host == "127.0.0.1",
+    url.user == nil, url.password == nil else { return nil }
+  return tab
+}
+
 private func debugSnapshotFailure() -> String? {
   let environment = ProcessInfo.processInfo.environment
   guard let folder = environment["SOLARA_DATA_DIR"], !folder.isEmpty else { return nil }

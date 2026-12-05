@@ -9,6 +9,7 @@ type NativeTiming = {
   markFrame(key: string, kind: string): void;
   markPresented?(key: string, kind: string): void;
   lastInput(): [at: number, kind: number];
+  devNativeNewTabProbe?(): boolean;
   drain(): [key: string, kind: string, at: number][];
 };
 
@@ -16,13 +17,16 @@ const native = NativeModules.ACFieldTiming as NativeTiming | undefined;
 const samples = new Map<string, number[]>();
 const counts = new Map<string, number>();
 const marks = new Map<string, [string, number][]>();
-const pending: ({ journey: "j2"; key: string; t0: number; heard: number; bar?: number; barSettled?: boolean; keyAt?: number; suggested?: number; query?: string; generation?: string } | { journey: "j4"; key: string; t0: number; until?: number })[] = [];
+const admittedNewTabs = new Set<string>();
+const unpairedBars = new Map<string, number>();
+const pending: ({ journey: "j2"; key: string; t0: number; heard: number; source?: "native"; bar?: number; barSettled?: boolean; keyAt?: number; suggested?: number; query?: string; generation?: string } | { journey: "j4"; key: string; t0: number; until?: number })[] = [];
 type QuerySample = { tabId: string; query: string; generation: string; keyAt: number; committedAt?: number; shownAt?: number; invalidated?: boolean };
 const queries: QuerySample[] = [];
 const queryLatencies: { query: string; generation: string; ms: number }[] = [];
 const panelMarks: [string, number][] = [];
 const probedLatency: number[] = [];
 let started = false;
+let nativeNewTabs = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 if (perfProbeEnabled) (globalThis as { __omniboxLatency?: number[] }).__omniboxLatency = probedLatency;
@@ -46,13 +50,36 @@ function pullMarks(now: number) {
     if (!list) marks.set(key, (list = []));
     list.push([kind, at]);
   }
+  if (nativeNewTabs) {
+    for (const [key, list] of marks) {
+      if (admittedNewTabs.has(key)) continue;
+      const t0 = list.find(([kind]) => kind === "newTabInput")?.[1];
+      if (t0 === undefined) continue;
+      const committed = mark(key, "newTabStore", t0);
+      if (committed === null) continue;
+      admittedNewTabs.add(key);
+      const at = unpairedBars.get(key);
+      unpairedBars.delete(key);
+      const bar = at !== undefined && at >= t0 - 1 ? at : undefined;
+      const query = bar === undefined ? undefined : findLast(queries, (q) => q.tabId === key && q.keyAt >= bar);
+      begin({ journey: "j2", key, t0, heard: committed, source: "native", bar,
+        keyAt: query?.keyAt, query: query?.query, generation: query?.generation,
+        suggested: query?.invalidated ? undefined : query?.committedAt });
+    }
+    for (const [key, at] of unpairedBars) {
+      if (now - at >= 5000) unpairedBars.delete(key);
+    }
+  }
   for (const query of queries) {
     if (!query.invalidated && query.committedAt !== undefined) query.shownAt = mark(`omnibox:${query.tabId}:${query.generation}`, "suggestFrame", query.keyAt) ?? undefined;
   }
   for (const [key, list] of marks) {
     const fresh = list.filter(([, at]) => now - at < 120_000);
     if (fresh.length) marks.set(key, fresh);
-    else marks.delete(key);
+    else {
+      marks.delete(key);
+      admittedNewTabs.delete(key);
+    }
   }
 }
 
@@ -76,11 +103,14 @@ function watchStore(s: BrowserState, prev: BrowserState) {
 function begin(p: (typeof pending)[number]) {
   if (pending.length >= 50) pending.shift();
   pending.push(p);
-  if (!timer) timer = setTimeout(tick, 1000);
+  scheduleTick();
+}
+
+function scheduleTick() {
+  if (timer === undefined && (pending.length || unpairedBars.size)) timer = setTimeout(tick, 1000);
 }
 
 function tick() {
-  timer = undefined;
   const now = Date.now();
   pullMarks(now);
   for (let i = pending.length - 1; i >= 0; i--) {
@@ -94,7 +124,7 @@ function tick() {
           const typeable = mark(p.key, "typeable", p.t0);
           if (typeable !== null || now - p.t0 >= 5000) {
             p.barSettled = true;
-            sample("j2_js", p.heard - p.t0);
+            sample(p.source === "native" ? "j2_native_store" : "j2_js", p.heard - p.t0);
             sample("j2_commit", p.bar - p.t0);
             sample("j2_shown", (mark(p.key, "bar", p.t0) ?? p.t0) - p.t0);
             sample("j2_typeable", typeable === null ? null : typeable - p.t0);
@@ -131,28 +161,37 @@ function tick() {
     }
     if (done) pending.splice(i, 1);
   }
-  if (pending.length) timer = setTimeout(tick, 1000);
+  timer = undefined;
+  scheduleTick();
 }
 
 export function startPerfMarks() {
   if (started || readDocument("bench-perf") !== "1") return;
   started = true;
   native?.setEnabled(true);
-  useBrowser.subscribe(watchStore);
+  nativeNewTabs = __DEV__ && native?.devNativeNewTabProbe?.() === true;
+  if (!nativeNewTabs) useBrowser.subscribe(watchStore);
 }
 
 function newTabFor(tabId: string) { return pending.find((p) => p.journey === "j2" && p.key === tabId); }
 export function journeyBarCommitted(tabId: string) {
   if (!started) return;
+  const at = Date.now();
   const p = newTabFor(tabId);
-  if (!p || p.journey !== "j2" || p.bar !== undefined) return;
-  p.bar = Date.now();
+  if (p?.journey === "j2") {
+    if (p.bar !== undefined) return;
+    p.bar = at;
+  } else {
+    if (!nativeNewTabs || admittedNewTabs.has(tabId) || unpairedBars.has(tabId)) return;
+    unpairedBars.set(tabId, at);
+  }
   native?.markFrame(tabId, "bar");
+  scheduleTick();
 }
 export function journeyBarFocused(tabId: string) {
   if (!started) return;
   const p = newTabFor(tabId);
-  if (p?.journey === "j2" && p.bar !== undefined) native?.markFrame(tabId, "typeable");
+  if ((p?.journey === "j2" && p.bar !== undefined) || unpairedBars.has(tabId)) native?.markFrame(tabId, "typeable");
 }
 export function journeyKeystroke(tabId: string, query?: string, generation?: string) {
   if (!started) return;
@@ -213,4 +252,7 @@ export function sampleOmniboxLatency(ms: number, query?: string, generation?: st
   }
   if (perfProbeEnabled && probedLatency.length < 10_000) probedLatency.push(ms);
 }
-export const devJourneys = () => ({ on: started, native: !!native, pending: pending.map((p) => ({ ...p })), samples: Object.fromEntries(samples), counts: Object.fromEntries(counts), marks: Object.fromEntries(marks), queries: queries.map((q) => ({ ...q })), queryLatencies: queryLatencies.map((q) => ({ ...q })) });
+export const devJourneys = () => {
+  if (nativeNewTabs) pullMarks(Date.now());
+  return { on: started, native: !!native, pending: pending.map((p) => ({ ...p })), samples: Object.fromEntries(samples), counts: Object.fromEntries(counts), marks: Object.fromEntries(marks), queries: queries.map((q) => ({ ...q })), queryLatencies: queryLatencies.map((q) => ({ ...q })) };
+};

@@ -5,7 +5,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [appArg, outputArg] = process.argv.slice(2);
+const [appArg, outputArg, mode] = process.argv.slice(2);
+assert.ok(mode === undefined || mode === "--native-only", "unknown driver mode");
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/fallback-refused-test.mjs <Debug app> <fresh output directory>");
 const appPath = resolve(appArg);
 const output = resolve(outputArg);
@@ -30,9 +31,10 @@ async function exercise(layout, chosen) {
   const app = await launch(appPath, {
     data: join(output, chosen.replaceAll(" ", "-")), fresh: true, onboarded: true, probe: true, session: fixture(layout, chosen === "pinned calendar tab menu"),
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_NATIVE_WINDOW_LAYOUT: layout === "top" ? "1" : "0" },
-    ready: "return !!ac.sidebarRows && !!ac.pages.tileFolders && !!expo.modules.SolaraStoreAdapter.freeze && !!expo.modules.SolaraShell.devContextMenu;",
+    ready: "return !!expo.modules.SolaraHosted && !!expo.modules.SolaraShell.devContextMenu;",
   });
   const run = (body) => app.eval(body, { timeout: 3000 });
+  const probe = (command, args = {}) => app.probe(command, { windowId: "w1", ...args }, { timeout: 3000 });
   const until = async (label, read, ms = 5000) => {
     const deadline = Date.now() + ms;
     let last;
@@ -50,7 +52,7 @@ async function exercise(layout, chosen) {
     const dev = (action) => run(`return expo.modules.SolaraCEF.devWindow(${win}, ${q(action)});`);
     await dev("fakeActiveClicks");
     const point = async (x, y) => {
-      await run(`return ac.shell.devSetPointer("w1", {x:${x},y:${y}});`);
+      assert.equal(await run(`return expo.modules.SolaraApp.devSetPointer("w1", ${x}, ${y}, true);`), true);
       await sleep(120);
     };
     const press = async (x, y) => {
@@ -59,45 +61,47 @@ async function exercise(layout, chosen) {
       await sleep(50);
       await dev(`mouse:up:${x},${y},1`);
     };
-    const row = (id) => until(`sidebar row ${id}`, () => run(`return ac.sidebarRows.measureRow("w1", ${q(id)});`));
-    const state = () => run(`const keys = ["tabs","windows","groups","splits","windowOrder","selection","selectionAnchors","closedTabs","closedGroups","closedWindows","parkedPins"];
-      const pick = (s) => Object.fromEntries(keys.filter((k) => s[k] !== undefined).map((k) => [k,s[k]]));
-      return { native: pick(JSON.parse(expo.modules.SolaraStoreAdapter.snapshot()).data), js: pick(ac.store.getState()) };`);
-    const frozen = () => run('return expo.modules.SolaraStoreAdapter.status().frozen === true;');
+    const row = (id) => until(`sidebar row ${id}`, async () => (await probe("sidebar.row", { id })).frame);
+    const state = () => probe("workspace.refusalSnapshot");
+    const replica = () => run(`const keys = ["tabs","windows","groups","splits","windowOrder","selection","selectionAnchors","closedTabs","closedGroups","closedWindows","parkedPins"];
+      const state = ac.store.getState();
+      return Object.fromEntries(keys.filter((key) => state[key] !== undefined).map((key) => [key, state[key]]));`);
+    const freeze = async () => assert.equal((await probe("workspace.freeze")).frozen, true);
     const leg = async (name, action, perform) => {
       if (name !== chosen) return;
       return rep.check(name, async () => {
         await run('return expo.modules.SolaraShell.devContextMenu("arm", null);');
-        const before = await state();
+        const before = { native: await state(), js: await replica() };
         const offset = app.output().length;
         await perform();
         await sleep(400);
-        const after = await state();
+        const after = { native: await state(), js: await replica() };
         const log = app.output().slice(offset);
-        evidence.push({ name, before, after, log });
+        const folderPanelMirror = await run('return ac.pages.tileFolders.panel.getState().open;');
+        evidence.push({ name, before, after, log, folderPanelMirror });
         writeFileSync(join(output, "evidence.json"), q(evidence));
-        assert.deepEqual(after, before, `${name} changes neither the Swift store nor its JS replica`);
+        assert.deepEqual(after.native.fingerprints, before.native.fingerprints, `${name} leaves Swift workspace state unchanged`);
+        assert.deepEqual(after.js, before.js, `${name} leaves the JS replica unchanged`);
+        assert.ok(after.native.frozen, "the workspace remains frozen");
+        assert.equal(after.native.renaming, null, "no native rename editor");
+        assert.equal(after.native.sheet, false, "no sheet appeared");
         if (action) assert.ok(log.includes(`${action} refused:`), `${name} logs its refusal: ${log}`);
-        const open = await run('return ac.pages.tileFolders.panel.getState().open;');
-        assert.equal(open, null, "no JS or mirrored folder panel");
-        const snapshot = await app.snapshot({ windowId: "w1", topStrip: true }, { timeout: 3000 });
+        assert.equal(folderPanelMirror, null, "no JS or mirrored folder panel");
+        const snapshot = await probe("state.snapshot", { topStrip: true, fields: ["windows.folderPanel", "windows.topStrip"] });
         assert.ok(snapshot.consistent, "native snapshot is consistent");
         assert.ok(snapshot.windows.every((w) => !w.folderPanel?.visible && !w.topStrip?.panelOpen), "no native panel");
         const menu = await run('return expo.modules.SolaraShell.devContextMenu("read", null);');
         assert.ok(!Array.isArray(menu.items), `no JS menu appeared: ${q(menu)}`);
-        const info = JSON.parse(await dev("winfo"));
-        assert.ok(!info.sheet, "no sheet appeared");
         evidence.at(-1).snapshot = snapshot;
         writeFileSync(join(output, "evidence.json"), q(evidence));
       });
     };
     if (layout === "top") {
       const target = await until("native strip tab c", async () => {
-        const items = JSON.parse(await run('return expo.modules.SolaraTopStrip.items("w1");'));
+        const items = (await probe("state.snapshot", { topStrip: true, fields: ["windows.topStrip"] })).windows[0]?.topStrip?.items;
         return items?.items.find((item) => item.kind === "tab" && item.id === "c" && item.width > 0);
       });
-      assert.equal(await run('return expo.modules.SolaraStoreAdapter.freeze();'), true);
-      await until("strip store frozen", frozen);
+      await freeze();
       await leg("strip click after freeze", "[strip] click", () => press(target.windowX + Math.min(target.width / 2, 55), target.windowY + target.height / 2));
       return;
     }
@@ -122,9 +126,9 @@ async function exercise(layout, chosen) {
       return;
     }
     const tab = await row("c");
-    const folder = await until("folder tile", () => run('return ac.pages.tileFolders.measure("w1", "tf");'));
-    const probe = JSON.parse(await run('return expo.modules.SolaraSidebarDrag.startProbe("w1");'));
-    const group = probe.items.find((item) => item.kind === "group" && (item.groupId === "g" || String(item.key).includes("g")));
+    const folder = await row("tf");
+    const sidebar = JSON.parse(await run('return expo.modules.SolaraSidebarDrag.startProbe("w1");'));
+    const group = sidebar.items.find((item) => item.kind === "group" && (item.groupId === "g" || String(item.key).includes("g")));
     assert.ok(group?.w > 0, "group is laid out");
     const groupX = Math.round(group.x + Math.min(60, group.w / 3));
     let groupY;
@@ -140,11 +144,7 @@ async function exercise(layout, chosen) {
       if (/SidebarIconButton/.test(await dev(`hit:${x},${tabY}`))) { closeX = x; break; }
     }
     assert.ok(Number.isFinite(closeX), "native close button found");
-    const freeze = async () => {
-      assert.equal(await run('return expo.modules.SolaraStoreAdapter.freeze();'), true);
-      await until("sidebar store frozen", frozen);
-    };
-    const renaming = () => run('return ac.sidebarRows.useSidebarUi.getState().renaming?.id ?? null;');
+    const renaming = async () => (await state()).renaming;
     if (chosen === "rename open at freeze") {
       for (const n of [1, 2]) {
         await point(tabX, tabY);
@@ -163,17 +163,81 @@ async function exercise(layout, chosen) {
     await leg("rename open at freeze", null, async () => {
       await freeze();
       await until("the freeze closes the rename field", async () => (await renaming()) === null);
-      await run('return ac.shell.devTypeKeys("w1", "Refused title", 10);');
-      await run('return ac.shell.devTypeKeys("w1", "\\r", 10);');
+      await run('return expo.modules.SolaraApp.devTypeKeys("w1", "Refused title", 10);');
+      await run('return expo.modules.SolaraApp.devTypeKeys("w1", "\\r", 10);');
     });
     await leg("external drop after freeze", "[sidebar] drop", async () => {
-      await run(`return ac.shell.devFileDrag.drag("w1", "move", ${tabX}, ${tabY}, {urls:["https://example.com/refused-drop"]});`);
+      await run(`return expo.modules.SolaraFileDrop.devDrag("w1", "move", ${tabX}, ${tabY}, {urls:["https://example.com/refused-drop"]});`);
       await sleep(200);
-      await run(`return ac.shell.devFileDrag.drag("w1", "drop", ${tabX}, ${tabY});`);
+      await run(`return expo.modules.SolaraFileDrop.devDrag("w1", "drop", ${tabX}, ${tabY}, null);`);
     });
   } finally {
     await app.quit();
   }
+}
+
+async function nativeParity() {
+  const app = await launch(appPath, {
+    data: join(output, "native-only"), fresh: true, onboarded: true, session: fixture("sidebar", false),
+    env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1" },
+    ready: false,
+  });
+  const probe = (command, args = {}) => app.probe(command, { windowId: "w1", ...args }, { timeout: 2000 });
+  const until = async (label, read) => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const result = await read().catch((error) => {
+        if (["notReady", "windowGone"].includes(error.code) || error.message === "native probes unavailable") return null;
+        throw error;
+      });
+      if (result) return result;
+      await sleep(100);
+    }
+    throw new Error(`${label}: deadline exceeded`);
+  };
+  const snapshot = () => probe("state.snapshot", { fields: ["windows.activeTabIds", "windows.folderPanel", "tabs.title", "tabs.live"] });
+  const click = async (id) => {
+    const frame = await until(`row ${id}`, async () => (await probe("sidebar.row", { id })).frame);
+    assert.equal((await probe("input.click", { x: frame.x + Math.min(frame.width / 2, 60), y: frame.y + frame.height / 2 })).delivered, true);
+  };
+  try {
+    const before = await until("the seeded active page is live", async () => {
+      const state = await snapshot();
+      if (state.consistent && state.windows[0].activeTabIds.default === "a" &&
+        state.tabs.some((t) => t.id === "a" && t.title === "A")) return state;
+    });
+    await click("c");
+    const active = await until("native click selects tab c and makes its page live", async () => {
+      const state = await snapshot();
+      if (state.consistent && state.windows[0].activeTabIds.default === "c" &&
+        state.tabs.some((t) => t.id === "c" && t.title === "C")) return state;
+    });
+    assert.ok(active.storeRevision > before.storeRevision);
+    const page = await app.page((target) => target.title === "C" && target.url.startsWith("data:text/html"));
+    try {
+      assert.equal(await page.eval("document.title"), "C");
+    } finally {
+      page.close();
+    }
+    assert.equal((await probe("workspace.freeze")).frozen, true);
+    const frozen = await probe("workspace.refusalSnapshot");
+    const offset = app.output().length;
+    await click("tf");
+    await until("refusal from the native folder control", async () => app.output().slice(offset).includes("[sidebar] folder refused:"));
+    const after = await probe("workspace.refusalSnapshot");
+    const surface = await snapshot();
+    assert.deepEqual(after.fingerprints, frozen.fingerprints);
+    assert.equal(surface.windows[0].activeTabIds.default, "c");
+    assert.ok(!surface.windows[0].folderPanel?.visible && !after.sheet);
+    writeFileSync(join(output, "native-only-evidence.json"), q({ before, active, frozen, after, surface }));
+  } finally {
+    await app.quit();
+  }
+}
+
+if (mode === "--native-only") {
+  await rep.check("native-only hidden workspace probe parity", nativeParity);
+  process.exit(rep.summary() ? 0 : 1);
 }
 
 for (const [layout, name] of [

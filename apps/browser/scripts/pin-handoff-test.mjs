@@ -51,9 +51,9 @@ try {
           settings: { appearance, warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false },
         }),
       });
-      await until("page ready", 'return ac.store.getState().tabs.a?.title === "PIN" && !!ac.webviews.get("a");');
+      page = await app.page((target) => target.url === url && target.title === "PIN");
+      assert.equal(await page.eval("document.title"), "PIN", "the fixture document committed");
       const handlers = await app.eval("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
-      page = await app.page("/pin");
       await page.eval('globalThis.pinHandoffMarker = "same-document"; true');
       const originalTarget = await app.pageTarget("/pin");
       const number = await app.eval('return globalThis.expo.modules.SolaraCEF.chromeWindows().then(windows => windows.find(window => window.visible)?.window);');

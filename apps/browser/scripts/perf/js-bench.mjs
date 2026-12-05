@@ -86,7 +86,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const appDir = resolve(here, "../..");
 const repo = resolve(appDir, "../..");
 const defaultOut = process.env.AC_PERF_OUT ?? "/tmp/ac-perf-js";
-const BENCH_REVISION = 7;
+const BENCH_REVISION = 8;
 
 const [command, ...rest] = process.argv.slice(2);
 const flags = {};
@@ -407,6 +407,7 @@ async function run() {
       const dataDir = join(out, "data", `${label}-${flags.append ? `${Date.now()}-` : ""}${r}`);
       rmSync(dataDir, { recursive: true, force: true });
       writeSeed(dataDir, origin, version);
+      writeFileSync(join(dataDir, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
       if (flags.seed === "small") smallSession(dataDir);
       if (flags.probe) writeFileSync(join(dataDir, "perf-probe"), flags.probe);
       const cdpPort = 9500 + r + (label.length % 50) * 10;

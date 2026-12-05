@@ -325,48 +325,72 @@ const scenarios = {
   },
 
   async storeUpdate({ count = 60 } = {}) {
-    await quiet();
-    const s = S();
-    const w = windowId();
-    const front = activeId();
     const pages = ac.nativePages;
     const native = pages.ownsLive();
-    const candidates = s.windows[w].tabIds.filter((id) => id !== front && s.tabs[id]?.profileId === s.windows[w].profileId && !s.tabs[id].pinned);
-    const bg = candidates.find((id) => s.live[id] && (!native || pages.facts(id)?.ready)) ?? candidates[0];
-    if (!bg || (!native && !s.live[bg])) throw new Error("no loaded background tab for live-fact churn");
-    if (native && (!pages.facts(bg)?.ready || S().live[bg]?.isLoading !== false)) {
-      S().activate(bg);
+    const adapter = globalThis.expo.modules.SolaraStoreAdapter;
+    const probe = typeof adapter.devBenchTabProbe === "function"
+      ? (window, tab) => JSON.parse(adapter.devBenchTabProbe(window ?? null, tab ?? null) ?? "null")
+      : null;
+    const scope = probe?.();
+    if (probe && !scope) throw new Error("native benchmark workspace is unavailable");
+    const w = scope ? scope.windowId : windowId();
+    const front = scope ? scope.active : activeId();
+    const candidates = (scope?.tabs ?? S().windows[w].tabIds.filter((id) =>
+      S().tabs[id]?.profileId === S().windows[w].profileId && !S().tabs[id].pinned)).filter((id) => id !== front);
+    const read = (id) => {
+      if (probe) return probe(w, id);
+      const state = S();
+      const tab = state.tabs[id];
+      return tab && { url: tab.url, title: tab.title, live: state.live[id] };
+    };
+    async function activate(id) {
+      if (!probe) return S().activate(id);
+      if (!(await adapter.devBenchActivateTabProbe(w, id))) throw new Error(`native activation refused for ${id}`);
+    }
+    async function settle(ms = 400) {
+      if (!probe) return quiet(ms);
+      await until(() => !read(front)?.live?.isLoading, 8000);
+      await sleep(ms);
+    }
+    await settle();
+    const bg = candidates.find((id) => read(id)?.live && (!native || pages.facts(id)?.ready)) ?? candidates[0];
+    if (!bg || (!native && !read(bg)?.live)) throw new Error("no loaded background tab for live-fact churn");
+    if (native && (!pages.facts(bg)?.ready || read(bg)?.live?.isLoading !== false)) {
+      await activate(bg);
       try {
-        if (!(await until(() => pages.facts(bg)?.ready && S().live[bg]?.isLoading === false, 15000)))
+        if (!(await until(() => pages.facts(bg)?.ready && read(bg)?.live?.isLoading === false, 15000)))
           throw new Error(`native background page ${bg} did not settle`);
         await sleep(500);
       } finally {
-        S().activate(front);
+        await activate(front);
       }
-      await quiet(800);
+      await settle(800);
     }
     const update = (isLoading) => {
-      if (!native) return S().updateLive(bg, { isLoading });
+      if (!native) return timed(() => S().updateLive(bg, { isLoading }));
       const facts = pages.facts(bg);
-      const live = S().live[bg];
-      const tab = S().tabs[bg];
-      if (!facts || !live || !tab) throw new Error(`native background page ${bg} disappeared`);
-      const out = pages.report(bg, { type: "navigation", generation: facts.generation, url: tab.url, title: tab.title,
-        isLoading, canGoBack: !!live.canGoBack, canGoForward: !!live.canGoForward, themeColor: live.themeColor ?? null });
+      const tab = read(bg);
+      const live = tab?.live;
+      if (!facts || !live) throw new Error(`native background page ${bg} disappeared`);
+      const report = { type: "navigation", generation: facts.generation, url: tab.url, title: tab.title,
+        isLoading, canGoBack: !!live.canGoBack, canGoForward: !!live.canGoForward, themeColor: live.themeColor ?? null };
+      let out;
+      const elapsed = timed(() => { out = pages.report(bg, report); });
       if (!out || out.error) throw new Error(`native page report refused: ${out?.error ?? "no response"}`);
-      if (S().live[bg]?.isLoading !== isLoading) throw new Error(`native loading report for ${bg} was not applied`);
+      if (read(bg)?.live?.isLoading !== isLoading) throw new Error(`native loading report for ${bg} was not applied`);
+      return elapsed;
     };
     P.reset();
     const steps = [];
     try {
       for (let i = 0; i < count; i++) {
-        steps.push(timed(() => update(i % 2 === 0)));
+        steps.push(update(i % 2 === 0));
         await sleep(5);
       }
-      timed(() => update(false));
-      return { steps, stats: P.read() };
+      update(false);
+      return { steps, stats: P.read(), source: probe ? "nativeSnapshot" : "replica" };
     } finally {
-      if (S().live[bg]?.isLoading) update(false);
+      if (read(bg)?.live?.isLoading) update(false);
     }
   },
 

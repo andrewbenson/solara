@@ -135,3 +135,16 @@ enum NativeWorkspaceRename {
     }
   }
 }
+
+#if DEBUG
+@MainActor
+public enum SidebarRefusalProbe {
+  public static func row(windowId: String, id: String) -> [String: Double]? {
+    NativeSidebar.rowFrame(windowId: windowId, key: id)
+  }
+
+  public static func renaming(windowId: String) -> String? {
+    NativeWorkspaceRename.override(windowId).flatMap { $0 }.map(WorkspaceActionRouter.renameId)
+  }
+}
+#endif

@@ -846,6 +846,13 @@ enum NativeWorkspaceCommands {
       }
       guard !commands.isEmpty else { return true }
       let commit = try store.dispatch(commands, origin: .native)
+      #if DEBUG
+      if command == "newTab", let id = commit.result?.string,
+        let tab = commit.state.tabs[id], tab.url.isEmpty, before.tabs[id] == nil,
+        commit.state.activeTabId(tab.windowId) == id {
+        NotificationCenter.default.post(name: Notification.Name("ACFieldMarkAtPresent"), object: [id, "newTabStore", "input"])
+      }
+      #endif
       materializeChanges(before: before, after: store.state)
       if command == "newTab", let id = commit.result?.string, before.windows[windowId ?? ""]?.isSmall == true,
         let target = store.state.tabs[id]?.windowId { ShellScripting.showWindow(target) }

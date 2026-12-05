@@ -157,8 +157,10 @@ final class NativeAppStartup {
         self?.cancelOnboardingReplay(requestId)
       }
       emit(["action": command, "windowId": windowId as Any? ?? NSNull(), "requestId": requestId])
-    case "toolTour", "endToolTour":
-      emit(["action": command, "windowId": windowId as Any? ?? NSNull()])
+    case "toolTour":
+      if let id = presentationWindow(windowId) { NativeToolTour.start(windowId: id) }
+    case "endToolTour":
+      NativeToolTour.end()
     case "videoTour":
       if let url = AppStartupPolicy.videoURL(page: AppModule.systemInfo["videoTourURL"] as? String) { open(url, windowId: windowId) }
     case "releaseNotes":
@@ -236,7 +238,7 @@ final class NativeAppStartup {
       NSLog("[appIntegration] waiting for JS presentation: %@", event["action"] as? String ?? "unknown")
       return
     }
-    if let action = event["action"] as? String, action == "showOnboarding" || action == "toolTour" {
+    if event["action"] as? String == "showOnboarding" {
       var resolved = event
       resolved["windowId"] = presentationWindow(event["windowId"] as? String) as Any? ?? NSNull()
       presentation(resolved)

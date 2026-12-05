@@ -86,9 +86,6 @@ public class SidebarDragModule: Module {
 
     AsyncFunction("devTabMenu") { (windowId: String, tabId: String) -> Bool in
       FrameUpdates.readOnMain {
-        if WorkspaceWrites.store != nil {
-          Task { @MainActor in _ = await SettingsAdapters.js("sidebar.action", windowId, "handled", tabId, [String: Any]()) }
-        }
         return NativeTabMenu.open(tabId, windowId: windowId)
       }
     }.runOnQueue(.main)

@@ -245,10 +245,12 @@ final class StripProfileIndicator: StripHoverView {
   private var fills: (hover: NSColor, pressed: NSColor) = (.clear, .clear)
   private var showName = true
   private var enabled = true
+  var allowsKeyboardActivation = false
   var leadingPadding: CGFloat = StripControlsLayout.pad { didSet { placeContents() } }
   var onPress: (() -> Void)?
 
   override var accessibleName: String? { label.stringValue }
+  override var keyboardActivationEnabled: Bool { allowsKeyboardActivation && enabled }
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -308,7 +310,13 @@ final class StripProfileIndicator: StripHoverView {
     super.mouseDown(with: event)
   }
 
-  override func press(_ mods: SidebarClickMods) { onPress?() }
+  override func isAccessibilityEnabled() -> Bool { enabled }
+  override func accessibilityPerformPress() -> Bool {
+    guard enabled else { return false }
+    return super.accessibilityPerformPress()
+  }
+
+  override func press(_ mods: SidebarClickMods) { if enabled { onPress?() } }
   override func contextMenu() {}
 }
 

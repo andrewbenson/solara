@@ -81,14 +81,11 @@ test("late toolbar and sidebar writers cannot replace a native URL batch", async
   layout.dropNativeWindowAnchors("late-url");
 });
 
-test("native intrinsic widths reject late RN measurements and unchanged publications stay quiet", async () => {
+test("native strip widths publish only changes and retire with their window", async () => {
   const layout = await import("./windowLayout.ts");
   const measured = await import("./measuredWidths.ts");
-  const profile = "Native Width Fixture";
-  const sample = { ...batch(1, 1), windowId: "native-width", profileTitle: profile, profileNameWidth: 71, stripAvailableWidth: 908 };
+  const sample = { ...batch(1, 1), windowId: "native-width", stripAvailableWidth: 908 };
   layout.applyNativeWindowAnchors(sample);
-  measured.setMeasuredWidth(`profile-name|${profile}`, 99);
-  assert.equal(measured.useWidths.getState()[`profile-name|${profile}`], 71);
   assert.equal(measured.useWidths.getState()["window-strip|native-width"], 908);
   let changes = 0;
   const stop = measured.useWidths.subscribe(() => changes++);

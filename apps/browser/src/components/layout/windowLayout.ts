@@ -36,7 +36,7 @@ function sameTabIds(before: string[], after: string[]) {
 }
 
 function samePageMounts(before: WindowPageMounts | null, after: WindowPageMounts | null) {
-  return before === after || !!before && !!after && before.small === after.small && before.showSidebarButton === after.showSidebarButton
+  return before === after || !!before && !!after && before.small === after.small && before.showSidebarButton === after.showSidebarButton && before.peekPageColor === after.peekPageColor
     && sameTabIds(before.warmTabIds, after.warmTabIds)
     && JSON.stringify(before.warmSplits) === JSON.stringify(after.warmSplits)
     && sameTabIds(before.orderedTabIds, after.orderedTabIds)
@@ -84,6 +84,12 @@ export function watchWindowPreferences(windowId: string, changed: () => void) {
 export function useNativeWindowPreferences<T>(windowId: string, select: (value: WindowLayoutPreferences | null) => T): T {
   const initial = useMemo(() => windowLayoutPreferences(windowId), [windowId]);
   return useNativePreferences(useShallow((state) => select(latestWindowPreferences(state[windowId], initial))));
+}
+
+export function usePagePresentationColor(windowId: string, tabId: string) {
+  return useNativeWindowPreferences(windowId, (value) =>
+    value?.pageMounts?.entries[tabId]?.pageColor ??
+    (value?.peekTabId === tabId ? value.pageMounts?.peekPageColor : null) ?? "plum");
 }
 
 export function addressBarInSidebar(s: BrowserState, windowId: string): boolean {
@@ -167,7 +173,7 @@ export function applyNativeWindowAnchors(batch: WindowLayoutAnchors) {
   const popovers = Object.fromEntries(Object.entries(batch.anchors).filter(([name]) => name.startsWith("peekPopover:")).map(([name, rect]) => [name.slice("peekPopover:".length), rect]));
   const old = useNativePopoverAnchors.getState()[batch.windowId];
   if (JSON.stringify(old) !== JSON.stringify(popovers)) useNativePopoverAnchors.setState({ [batch.windowId]: popovers });
-  setNativeMeasuredWidths({ [`profile-name|${batch.profileTitle}`]: batch.profileNameWidth, [`window-strip|${batch.windowId}`]: batch.stripAvailableWidth });
+  setNativeMeasuredWidths({ [`window-strip|${batch.windowId}`]: batch.stripAvailableWidth });
   const bounds = batch.anchors.window;
   if (bounds && JSON.stringify(useNativeWindowBounds.getState()[batch.windowId]) !== JSON.stringify(bounds)) useNativeWindowBounds.setState({ [batch.windowId]: bounds });
   const content = batch.anchors.content;

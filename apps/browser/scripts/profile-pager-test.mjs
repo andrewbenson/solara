@@ -35,7 +35,11 @@ const P = globalThis.expo.modules.SolaraProfilePager;
 const H = globalThis.expo.modules.SolaraHosted;
 const st = () => ac.store.getState();
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = (id) => C.chromeWindows().then((ws) => { const f = st().windows[id].frame; const w = ws.filter((w) => w.hasRoot).find((w) => { const r = w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0] - f[0]) < 2 && Math.abs(r[2] - f[2]) < 2; }); return w || null; });
+const win = (id) => P.describe(id).then((value) => {
+  const pager = JSON.parse(value);
+  const number = pager.sidebar?.windowNumber || pager.strip?.windowNumber;
+  return C.chromeWindows().then((windows) => windows.find((w) => w.hasRoot && w.window === number) ?? null);
+});
 const swipe = (id, x, y, steps) => win(id).then((w) => S.devSimulate(x, y, w.window, steps, true));
 `;
 let app = null;
@@ -145,7 +149,9 @@ try {
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1" },
     ready: "return !!ac.store.getState().windows.w1 && !!ac.store.getState().windows.w2",
   });
-  await until("both windows", `return Promise.all([win("w1"), win("w2")]).then((ws) => ws.every(Boolean) || null);`, 15000);
+  const windows = await until("two distinct pager windows", `return Promise.all([win("w1"), win("w2")]).then(([side, strip]) =>
+    side && strip && side.window !== strip.window ? [side.window, strip.window] : null);`, 15000);
+  rep.log(`app window numbers: sidebar ${windows[0]}, strip ${windows[1]}`);
   await sleep(1500);
   await reset();
 

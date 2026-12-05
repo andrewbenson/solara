@@ -37,7 +37,7 @@ function NativeContentGuests() {
           <PaneContent windowId={windowId} tabId={tabId} shown nativeFallback />
         </NativePaneFallback>
       ))}
-      {pool && tabIds.map((tabId) => <PooledPageProps key={tabId} pool={pool} tabId={tabId} />)}
+      {pool && tabIds.map((tabId) => <PooledPageProps key={tabId} pool={pool} windowId={windowId} tabId={tabId} />)}
       {tabIds.map((tabId) => <SplitToolbarPageFacts key={tabId} tabId={tabId} />)}
       {tabIds.map((tabId) => <FrozenPage key={tabId} windowId={windowId} tabId={tabId} headless />)}
     </>

@@ -39,7 +39,6 @@ public class HostedModule: Module {
       if NativeBookmarksBar.enabled { HostedViews.declare(NativeBookmarksBar.kind) }
       HostedViews.declare(PanePrompts.kind)
       if NativeSidebarShell.enabled { HostedViews.declare(NativeSidebarShell.topic) }
-      HostedViews.declare(NativeToolTour.kind)
       HostedViews.declare(HostedPersonalize.kind)
       HostedViews.declare(HostedCheckInBanner.kind)
       HostedViews.declare(HostedPostcard.postcardKind)
@@ -57,7 +56,7 @@ public class HostedModule: Module {
         FrameUpdates.readOnMain {
           HostedViews.emit = { body in sink.module?.sendEvent("onHostedEvent", body) }
           NativeStatusBubble.register(); NativeSidebar.register(); NativeTabPickers.register()
-          NativeToolTour.register()
+          CompatibilityProfileChrome.register()
           HostedPersonalize.register()
           HostedCheckInBanner.register()
           HostedPostcard.register()
@@ -79,6 +78,14 @@ public class HostedModule: Module {
     }
 
     #if DEBUG
+      AsyncFunction("devCompatibilityProfiles") { (windowId: String) -> String in
+        FrameUpdates.readOnMain {
+          let value = CompatibilityProfileChrome.describe(windowId: windowId)
+          let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data("[]".utf8)
+          return String(decoding: data, as: UTF8.self)
+        }
+      }.runOnQueue(.main)
+
       Function("setPersonalizeOpen") { (windowId: String?) in
         if Thread.isMainThread {
           FrameUpdates.readOnMain { HostedPersonalize.setOpen(windowId) }

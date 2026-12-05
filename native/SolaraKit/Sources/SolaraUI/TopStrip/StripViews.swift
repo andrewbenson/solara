@@ -84,6 +84,30 @@ class StripHoverView: NSView {
 
   var accessibleName: String? { nil }
   var accessibleSelected: Bool? { nil }
+  var keyboardActivationEnabled: Bool { false }
+
+  override var acceptsFirstResponder: Bool { keyboardActivationEnabled && !passive && !isHiddenOrHasHiddenAncestor }
+  override var canBecomeKeyView: Bool { acceptsFirstResponder }
+  override var focusRingMaskBounds: NSRect { bounds }
+
+  override func drawFocusRingMask() {
+    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+  }
+
+  override func keyDown(with event: NSEvent) {
+    guard acceptsFirstResponder, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+      return super.keyDown(with: event)
+    }
+    switch event.keyCode {
+    case 36, 49, 76:
+      if !event.isARepeat { press(SidebarClickMods(event.modifierFlags)) }
+    case 48:
+      if event.modifierFlags.contains(.shift) { window?.selectPreviousKeyView(self) }
+      else { window?.selectNextKeyView(self) }
+    default:
+      super.keyDown(with: event)
+    }
+  }
 
   @objc(devToolTipAt:) func devToolTip(at point: NSValue) -> String? { toolTip }
 

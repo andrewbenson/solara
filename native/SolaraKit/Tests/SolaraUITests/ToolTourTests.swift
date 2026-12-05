@@ -26,45 +26,48 @@ struct ToolTourTests {
     }
   }
 
-  static func state(session: Int, active: Bool = true, index: Int = 0, target: CGRect? = nil, dark: Bool = true, video: Bool = false) -> String {
-    let stops = TourFixture.stops.map { s -> [String: Any] in
-      var json: [String: Any] = ["id": s.id, "title": s.title, "body": s.body, "anchored": s.anchored, "placement": s.placement.rawValue]
-      if let r = s.radius { json["radius"] = r }
-      if let p = s.pad { json["pad"] = p }
-      return json
-    }
-    var state: [String: Any] = ["session": session, "active": active, "index": index, "stops": active ? stops : [], "dark": dark, "video": video]
-    if let target { state["target"] = ["x": target.minX, "y": target.minY, "width": target.width, "height": target.height] }
-    let data = try! JSONSerialization.data(withJSONObject: state)
-    return String(decoding: data, as: UTF8.self)
+  static func show(_ model: ToolTourModel, index: Int = 0, target: CGRect? = nil, video: Bool = false) {
+    let stops = TourFixture.stops
+    let available = Dictionary(uniqueKeysWithValues: stops.filter(\.anchored).map { ($0.id, CGRect(x: 1, y: 1, width: 2, height: 2)) })
+    let theme = PageTheme(dark: true, tokens: [:])
+    if !model.active { model.start(stops: stops, video: video, theme: theme, anchors: available) }
+    let anchors = target.map { [stops[index].id: $0] } ?? [:]
+    model.step(index - model.index, anchors: anchors)
   }
 
-  @Test func anOlderSessionNeverBringsTheTourBack() {
+  @Test func filtersUnavailableStopsAndDoesNotAdvanceAClosedTour() {
     let model = ToolTourModel()
-    model.apply(Self.state(session: 2))
-    #expect(model.visible)
-    model.apply(Self.state(session: 2, active: false))
+    let target = CGRect(x: 10, y: 20, width: 30, height: 40)
+    let anchors = ["tabs": target]
+    let theme = PageTheme(dark: true, tokens: [:])
+    model.start(stops: TourFixture.stops, video: false, theme: theme, anchors: anchors)
+    #expect(model.stops.map(\.id) == ["tabs", "done"])
+    #expect(model.target == target)
+    model.step(-1, anchors: anchors)
+    #expect(model.index == 0)
+    model.step(1, anchors: anchors)
+    #expect(model.last && model.target == nil)
+    model.step(1, anchors: anchors)
+    model.step(-1, anchors: anchors)
     #expect(!model.visible)
-    model.apply(Self.state(session: 1))
-    #expect(!model.visible)
-    model.apply(Self.state(session: 3))
-    #expect(model.visible)
+    model.start(stops: TourFixture.stops, video: true, theme: theme, anchors: [:])
+    #expect(model.session == 2 && model.stops.map(\.id) == ["done"] && model.video)
   }
 
   @Test func clicksPassOnlyThroughTheHoleWhileShown() {
     let model = ToolTourModel()
     model.size = CGSize(width: 1360, height: 860)
-    model.apply(Self.state(session: 1, target: CGRect(x: 447, y: 331, width: 651, height: 112)))
+    Self.show(model, target: CGRect(x: 447, y: 331, width: 651, height: 112))
     #expect(model.passesThrough(CGPoint(x: 700, y: 380)))
     #expect(!model.passesThrough(CGPoint(x: 100, y: 100)))
-    model.apply(Self.state(session: 1, index: 3, target: CGRect(x: 190, y: 47, width: 1163, height: 806)))
+    Self.show(model, index: 3, target: CGRect(x: 190, y: 47, width: 1163, height: 806))
     model.cardHeight = 169
     let card = model.cardOrigin
     #expect(!model.passesThrough(CGPoint(x: card.x + 250, y: card.y + 140)))
     #expect(model.passesThrough(CGPoint(x: card.x - 20, y: card.y - 20)))
-    model.apply(Self.state(session: 1, index: 4))
+    Self.show(model, index: 4)
     #expect(!model.passesThrough(CGPoint(x: 680, y: 430)))
-    model.apply(Self.state(session: 1, active: false))
+    model.end()
     #expect(model.passesThrough(CGPoint(x: 100, y: 100)))
   }
 
@@ -73,16 +76,17 @@ struct ToolTourTests {
     let model = ToolTourModel()
     let old = CGRect(x: 10, y: 20, width: 50, height: 28)
     let fresh = CGRect(x: 40, y: 60, width: 50, height: 28)
-    model.apply(Self.state(session: 1))
+    Self.show(model)
     model.recordControlFrame("Next", frame: old, session: 1, index: 0)
     #expect(model.controlFrames["Next"] == old)
-    model.apply(Self.state(session: 1, index: 1))
+    Self.show(model, index: 1)
     #expect(model.controlFrames["Next"] == nil)
     model.recordControlFrame("Next", frame: old, session: 1, index: 0)
     #expect(model.controlFrames["Next"] == nil)
     model.recordControlFrame("Next", frame: fresh, session: 1, index: 1)
     #expect(model.controlFrames["Next"] == fresh)
-    model.apply(Self.state(session: 2))
+    model.end()
+    Self.show(model)
     #expect(model.controlFrames.isEmpty)
     model.recordControlFrame("Next", frame: old, session: 1, index: 0)
     #expect(model.controlFrames.isEmpty)
@@ -100,7 +104,7 @@ struct ToolTourTests {
     let model = ToolTourModel()
     var sent: [String] = []
     model.send = { sent.append($0) }
-    model.apply(Self.state(session: 1, index: 4, video: true))
+    Self.show(model, index: 4, video: true)
     #expect(model.last)
     model.send("next")
     #expect(sent == ["next"])
@@ -116,7 +120,7 @@ struct ToolTourTests {
     ]
     for (index, target) in targets.enumerated() {
       let host = ToolTourHost()
-      host.model.apply(Self.state(session: 1, index: index, target: target))
+      Self.show(host.model, index: index, target: target)
       try await render(host, backdrop: backdrop, size: size, to: directory.appendingPathComponent("step\(index).png"))
     }
   }

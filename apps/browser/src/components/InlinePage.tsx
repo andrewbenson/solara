@@ -9,10 +9,11 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
 import { useTheme } from "../lib/theme";
 import { useBrowser } from "../store/browser";
-import { shallowEqual, useProfilesValue, useTabValue } from "../store/tabWatch";
-import { engineProfile, isIncognitoProfile } from "../store/model";
+import { shallowEqual, useTabValue } from "../store/tabWatch";
+import { engineProfile } from "../store/model";
 import type { Tab } from "../store/types";
 import { usePages } from "./layout/pageState";
+import { usePagePresentationColor } from "./layout/windowLayout";
 
 const webViewTab = (t: Tab | undefined) => ({ navigation: t?.navigation, adoptId: t?.adoptId, profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
 
@@ -28,7 +29,7 @@ function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engi
   const { navigation, adoptId, profileId, shownUrl } = useTabValue(tabId, webViewTab, shallowEqual);
   const tab = () => useBrowser.getState().tabs[tabId];
   const ref = useMemo(() => webviewRef(tabId, peekOf !== undefined), [tabId, peekOf]);
-  const pageColor = useProfilesValue(profileId, (profiles) => (isIncognitoProfile(profileId) ? "incognito" : (profiles[profileId]?.color ?? "plum")));
+  const pageColor = usePagePresentationColor(windowId, tabId);
   const theme = useTheme();
   const backdrop = useMemo(() => opaqueCard(theme), [theme.card, theme.windowTint[0], theme.windowTint[1]]);
 

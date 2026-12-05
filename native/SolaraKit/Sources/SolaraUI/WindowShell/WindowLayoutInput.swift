@@ -46,12 +46,13 @@ public struct WindowLayoutPreferences: Equatable, Sendable {
 public struct PageMountProjection: Equatable, Sendable {
   public struct Entry: Equatable, Sendable {
     public let profileId: String
+    public let pageColor: String
     public let blank: Bool
     public let retained: Bool
     public let neighbour: Bool
 
     public var json: JSONObject {
-      ["profileId": .string(profileId), "blank": .bool(blank), "retained": .bool(retained), "neighbour": .bool(neighbour)]
+      ["profileId": .string(profileId), "pageColor": .string(pageColor), "blank": .bool(blank), "retained": .bool(retained), "neighbour": .bool(neighbour)]
     }
   }
 
@@ -63,6 +64,7 @@ public struct PageMountProjection: Equatable, Sendable {
   public let small: Bool
   public let showSidebarButton: Bool
   public let needsPreparation: Bool
+  public let peekPageColor: String?
 
   public init?(state: BrowserState, windowId: String) {
     guard let window = state.windows[windowId] else { return nil }
@@ -70,8 +72,11 @@ public struct PageMountProjection: Equatable, Sendable {
     let visible = Splits.visiblePaneIds(state, windowId: windowId)
     visibleTabIds = visible
     orderedTabIds = tabs.sorted { $0.createdAt < $1.createdAt }.map(\.id)
+    func pageColor(_ tab: Tab) -> String {
+      Ids.isIncognitoProfile(tab.profileId) ? "incognito" : (state.profiles[tab.profileId]?.color ?? "plum")
+    }
     entries = Dictionary(tabs.map { tab in
-      (tab.id, Entry(profileId: tab.profileId, blank: tab.url.isEmpty, retained: Self.retains(tab),
+      (tab.id, Entry(profileId: tab.profileId, pageColor: pageColor(tab), blank: tab.url.isEmpty, retained: Self.retains(tab),
         neighbour: tab.profileId != window.profileId))
     }, uniquingKeysWith: { first, _ in first })
     let warm: [String]
@@ -84,11 +89,20 @@ public struct PageMountProjection: Equatable, Sendable {
     } else {
       warm = []
     }
+    peekPageColor = state.peeks[windowId].flatMap { state.tabs[$0.tabId] }
+      .flatMap { $0.windowId == windowId ? pageColor($0) : nil }
     warmTabIds = warm
     warmSplits = warm.compactMap { Splits.splitOf(state, $0) }.filter { $0.windowId == windowId }
     small = window.isSmall
     showSidebarButton = state.settings["showSidebarButton"]?.bool ?? true
     needsPreparation = visible.contains { state.tabs[$0].map(needsPage) == true }
+  }
+
+  public static func openFind(_ state: BrowserState, windowId: String, tabId: String, paneTabIds: [String]) -> FindState? {
+    guard let tab = state.tabs[tabId], tab.windowId == windowId,
+      state.peeks[windowId]?.tabId == tabId || (!tab.url.isEmpty && paneTabIds.contains(tabId)),
+      let find = state.find[tabId], find.json["open"]?.bool == true else { return nil }
+    return find
   }
 
   public static func retains(_ tab: Tab) -> Bool {
@@ -99,7 +113,7 @@ public struct PageMountProjection: Equatable, Sendable {
     let entries = JSONObject(orderedTabIds.compactMap { id in self.entries[id].map { (id, .object($0.json)) } })
     return ["orderedTabIds": JSONValue(orderedTabIds), "entries": .object(entries),
       "warmTabIds": JSONValue(warmTabIds), "warmSplits": .array(warmSplits.map { .object($0.json) }),
-      "small": .bool(small), "showSidebarButton": .bool(showSidebarButton)]
+      "small": .bool(small), "showSidebarButton": .bool(showSidebarButton), "peekPageColor": JSONValue(peekPageColor)]
   }
 }
 
@@ -199,8 +213,8 @@ public struct WindowGuestProjection: Equatable, Sendable {
     peekTabId = peek
     var visibleFind: [String: FindState] = [:]
     if includePageMounts {
-      for id in panes + (peek.map { [$0] } ?? []) where state.tabs[id]?.windowId == windowId {
-        if let find = state.find[id], find.json["open"]?.bool == true { visibleFind[id] = find }
+      for id in panes + (peek.map { [$0] } ?? []) {
+        visibleFind[id] = PageMountProjection.openFind(state, windowId: windowId, tabId: id, paneTabIds: panes)
       }
     }
     findByTab = visibleFind

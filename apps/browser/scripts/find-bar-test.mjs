@@ -62,12 +62,25 @@ const helpers = `
 const S = () => ac.store.getState();
 const bars = (id) => acPerf.findFibers("FindBarPanel", 50).filter((f) => f.memoizedProps.tabId === id && f.child);
 const descendants = (root) => { const out = []; const visit = (f) => { if (!f) return; out.push(f); visit(f.child); visit(f.sibling); }; visit(root.child); return out; };
-const rendering = (id) => bars(id).map((bar) => { const nodes = descendants(bar); const native = nodes.find((f) => typeof f.memoizedProps?.onFindEvent === "function"); return { native: !!native, state: native ? JSON.parse(native.memoizedProps.state) : null, rnFields: nodes.filter((f) => typeof f.memoizedProps?.onChangeText === "function").length }; });
+const rendering = (id) => Promise.all(bars(id).map((bar) => {
+  const nodes = descendants(bar);
+  const native = nodes.find((f) => typeof f.memoizedProps?.state === "string" &&
+    (f.memoizedProps?.tabId === id || typeof f.memoizedProps?.onFindEvent === "function"));
+  const findBar = globalThis.expo.modules.SolaraFindBar;
+  const state = findBar?.devFindBar ? findBar.devFindBar(bar.memoizedProps.windowId, id) : native?.memoizedProps.state;
+  return Promise.resolve(state).then((value) => ({
+    native: !!native, state: value ? JSON.parse(value) : null,
+    rnFields: nodes.filter((f) => typeof f.memoizedProps?.onChangeText === "function").length,
+  }));
+}));
 const measure = (id) => new Promise((done) => { let node = bars(id)[0]?.child; while (node && typeof node.stateNode?.measureInWindow !== "function") node = node.child; if (!node) return done(null); node.stateNode.measureInWindow((x,y,w,h) => done([x,y,w,h])); });
 `;
 const evidence = { baseline, app: resolve(appArg), viewport: [1280, 800], findCrop: [340, 40], littleViewport: [900, 640], input: "AppKit devKeyEquivalent send:true and devClick; no simulated native find events", foregroundBefore: frontApp(), bundle: frozenBundle ? { path: resolve(bundleArg), sha256: createHash("sha256").update(frozenBundle).digest("hex"), bytes: frozenBundle.length, assets: existsSync(assetRoot) ? assetRoot : null } : null, legs: [] };
 let instance = null;
-const run = (body, timeout = 5000) => instance.eval(helpers + body, { timeout });
+const run = (body, timeout = 5000) => instance.eval(helpers + body, { timeout }).catch((error) => {
+  error.message += `\nDriver action: ${body.slice(0, 220)}`;
+  throw error;
+});
 const until = async (label, body, timeout = 10000) => {
   const end = Date.now() + timeout;
   let last;
@@ -125,14 +138,14 @@ const query = async (windowId, tabId, text, count) => {
 const clickInFind = async (windowId, tabId, x, y) => {
   const frame = await run(`return measure(${JSON.stringify(tabId)});`);
   assert.ok(frame, "find frame");
-  const clicked = await run(`return ac.shell.devClick(${JSON.stringify(windowId)}, { x: ${frame[0] + x}, y: ${frame[1] + y}, asKey: true, wait: 100 });`);
+  const clicked = await run(`return ac.shell.devClick(${JSON.stringify(windowId)}, { x: ${frame[0] + x}, y: ${frame[1] + y}, asKey: true, queued: true, wait: 100 });`);
   assert.equal(clicked.error, undefined, JSON.stringify(clicked));
   return clicked;
 };
 const pageEval = (tabId, expression) => run(`return ac.webviews.get(${JSON.stringify(tabId)}).evaluate(${JSON.stringify(`post("result", JSON.stringify(${expression}))`)});`);
 const clickEditable = async () => {
   const bounds = await pageEval("a", '(() => { const r = document.querySelector("input").getBoundingClientRect(); return [r.x + 3, r.y + r.height / 2]; })()');
-  const clicked = await run(`return ac.shell.devClick("w1", { in: "page", x: ${bounds[0]}, y: ${bounds[1]}, asKey: true, wait: 100 });`);
+  const clicked = await run(`return ac.shell.devClick("w1", { in: "page", x: ${bounds[0]}, y: ${bounds[1]}, asKey: true, queued: true, wait: 100 });`);
   assert.equal(clicked.error, undefined, JSON.stringify(clicked));
   assert.equal(await pageEval("a", 'document.activeElement.tagName'), "INPUT");
   return clicked;
@@ -156,7 +169,7 @@ const exerciseReplacement = async (leg) => {
     await clickInFind("w1", "a", 70, 60);
     await type("w1", "x");
     await clickInFind("w1", "a", 270, 60);
-    const shown = await until("noneditable replacement note", 'const r = rendering("a")[0]; const text = bars("a").flatMap(descendants).flatMap((f) => typeof f.memoizedProps?.children === "string" ? [f.memoizedProps.children] : []); return r?.state?.note === "Not in a text field" || text.includes("Not in a text field") ? { r, text } : null;');
+    const shown = await until("noneditable replacement note", 'return rendering("a").then(([r]) => { const text = bars("a").flatMap(descendants).flatMap((f) => typeof f.memoizedProps?.children === "string" ? [f.memoizedProps.children] : []); return r?.state?.note === "Not in a text field" || text.includes("Not in a text field") ? { r, text } : null; });');
     return { shown, capture: await capture(leg, "main-replace-noneditable", "w1", "a", 79) };
   });
   await press("w1", "\u001b", 53);
@@ -211,7 +224,7 @@ const exercise = async (leg, label, windowId, tabId) => {
     await run(`const web = ac.webviews.get(${JSON.stringify(tabId)}); if (!web) throw new Error("missing fixture page"); return web.focus();`);
     const result = await press(windowId, "f", 3, ["command"]);
     await until("find opened", `return S().find[${JSON.stringify(tabId)}]?.open ? true : null;`);
-    const rows = await until("find mounted", `const r = rendering(${JSON.stringify(tabId)}); return r.length ? r : null;`);
+    const rows = await until("find mounted", `return rendering(${JSON.stringify(tabId)}).then((r) => r.length ? r : null);`);
     assert.equal(rows.length, 1, JSON.stringify(rows));
     if (!baseline) {
       assert.equal(rows[0].native, true, JSON.stringify(rows));
@@ -249,7 +262,7 @@ const exercise = async (leg, label, windowId, tabId) => {
       await run(`S().updateSettings({ appearance: ${JSON.stringify(appearance)} }); return true;`);
       await rep.check(`${leg}/${appearance}/count`, async () => {
         await query(windowId, tabId, "needle", 3);
-        await until("appearance", `const r = rendering(${JSON.stringify(tabId)})[0]; return !r?.native || r.state.dark === ${appearance === "dark"} ? true : null;`);
+        await until("appearance", `return rendering(${JSON.stringify(tabId)}).then(([r]) => !r?.native || r.state?.dark === ${appearance === "dark"} ? true : null);`);
         return capture(leg, `main-${appearance}-count`, windowId, tabId);
       });
       await rep.check(`${leg}/${appearance}/no-results`, async () => {

@@ -30,6 +30,7 @@ function fixture() {
   let event;
   const settings = {
     hostedKinds: () => ["onboarding"],
+    nativeWorkspaceCommand: () => true,
     SolaraHostedView: () => null,
     onHostedEvent: (kind, windowId, listener) => { event = { kind, windowId, listener }; },
   };
@@ -44,7 +45,6 @@ function fixture() {
     "../../store/browser": { useBrowser: { getState: () => browser } },
     "../../store/model": model,
     "./sites": {},
-    "./tour/state": { endToolTour: () => {} },
     "../../store/nativeStore": {},
     "@solara/store": {},
   });
@@ -55,7 +55,6 @@ function fixture() {
     "react-native": { StyleSheet: { absoluteFill: {} } },
     "../../store/hooks": { useWindowId: () => "B" },
     "./state": state,
-    "./tour/ToolTour": { ToolTour: () => null },
   });
   const render = () => overlay.OnboardingOverlay();
   render();
@@ -65,7 +64,7 @@ function fixture() {
       assert.equal(event.kind, "onboarding");
       if (event.windowId === windowId) event.listener("dismissed", { session }, windowId);
     },
-    props: () => render().props.children[0].props,
+    props: () => render()?.props,
   };
 }
 

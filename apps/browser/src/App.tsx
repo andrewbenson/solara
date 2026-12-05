@@ -11,10 +11,9 @@ import { NativeSidebar } from "./components/sidebar/NativeSidebar";
 import { useShellModal } from "./components/layout/shellModal";
 import { ShellBackdrop } from "./components/layout/ShellBackdrop";
 import { LittleSolaraWindow } from "./components/littleSolara/LittleSolaraWindow";
-import { switchOn } from "./lib/killSwitches";
 import { ThemeScope } from "./lib/theme";
 import { useWindowId, WindowContext } from "./store/hooks";
-import { useNativeWindowBounds, useNativeWindowPreferences } from "./components/layout/windowLayout";
+import { nativeAddressBarInSidebar, useNativeWindowBounds, useNativeWindowPreferences } from "./components/layout/windowLayout";
 import { useNativeWindowAnchors } from "./components/layout/nativeWindowAnchors";
 
 export function WindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
@@ -56,7 +55,7 @@ function NativeLayoutGuests() {
   const windowId = useWindowId();
   const preferences = useNativeWindowPreferences(windowId, (value) => value && ({
     topTabs: value.topTabs,
-    addressBar: value.addressBar && (value.sidebarOpen || switchOn("sidebarSlide")),
+    addressBar: nativeAddressBarInSidebar(value),
   }));
   return (
     <>

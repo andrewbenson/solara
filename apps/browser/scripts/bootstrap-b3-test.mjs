@@ -45,25 +45,10 @@ const settingsKey = (key, keyCode, modifiers = []) => app.eval(
 );
 
 const mounted = (component, label) => app.eval(`
-  const label = ${JSON.stringify(label)};
-  const root = acPerf.findFibers(${JSON.stringify(component)}).find((fiber) => fiber.child);
-  if (!root) return null;
-  function* descendants(node) {
-    for (let child = node.child; child; child = child.sibling) {
-      yield child;
-      yield* descendants(child);
-    }
-  }
-  const button = [...descendants(root)].find((fiber) =>
-    fiber.memoizedProps?.accessibilityLabel === label && fiber.stateNode?.measureInWindow);
-  if (!button) return null;
-  const props = button.memoizedProps;
-  const subtree = [...descendants(button)];
-  const text = subtree.some((fiber) => fiber.memoizedProps?.children === label);
-  const ink = subtree.find((fiber) => fiber.memoizedProps?.style?.borderRadius === 3)?.memoizedProps.style.opacity ?? null;
-  return new Promise((done) => button.stateNode.measureInWindow((x, y, width, height) =>
-    done({ frame: [x, y, width, height], role: props.accessibilityRole, label: props.accessibilityLabel,
-      selected: props.accessibilityState?.selected ?? null, text, ink })));
+  return expo.modules.SolaraHosted.devCompatibilityProfiles(${windowArgument}).then(JSON.parse).then((rows) =>
+    rows.find((row) => row.label === ${JSON.stringify(label)} &&
+      (row.selected === undefined) === (${JSON.stringify(component)} === "ProfileIndicator")) ?? null);
+
 `);
 const hasFrame = (frame) => Array.isArray(frame) && frame.every(Number.isFinite) && frame[2] > 0 && frame[3] > 0;
 const hasControl = (value) => value?.role === "button" && hasFrame(value.frame);

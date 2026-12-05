@@ -226,19 +226,6 @@ public class SettingsModule: Module {
       NativeCliControl.active
     }
 
-    AsyncFunction("replacePageField") { (tabId: String, query: String, replacement: String, all: Bool, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      MainActor.assumeIsolated {
-        guard let issuer = PageIssuer.shared, let binding = issuer.binding(tabId: tabId), issuer.isCurrent(binding) else {
-          reply.resolve(["field": false, "count": 0]); return
-        }
-        issuer.issue(tabId: tabId, identity: binding.identity, command: .evaluate(FindEditingScript.replace(query: query, replacement: replacement, all: all))) { result in
-          if case .success(let value) = result { reply.resolve(value.foundation) }
-          else { reply.resolve(["field": false, "count": 0]) }
-        }
-      }
-    }.runOnQueue(.main)
-
     AsyncFunction("startAppStartup") { (optionsJSON: String, promise: Promise) in
       nonisolated(unsafe) let reply = promise
       let sink = SettingsEventSink(module: self)
@@ -257,10 +244,6 @@ public class SettingsModule: Module {
 
     AsyncFunction("completeAppStartup") {
       MainActor.assumeIsolated { NativeAppStartup.shared.complete() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("closeNewTabReleaseNotes") {
-      MainActor.assumeIsolated { NativeNewTabNotices.shared.closePage() }
     }.runOnQueue(.main)
 
     AsyncFunction("cancelOnboardingReplay") { (requestId: String) in

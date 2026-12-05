@@ -4,7 +4,6 @@ type SettingsCall = { id: number; name: string; args: string };
 
 type NativeSettingsModule = {
   available(): boolean;
-  replacePageField(tabId: string, query: string, replacement: string, all: boolean): Promise<{ field: boolean; count: number }>;
   servicesActive?(): boolean;
   popupCounts?(): Record<string, number>;
   paneOverlayAnchors?(): PaneOverlayAnchors;
@@ -24,7 +23,6 @@ type NativeSettingsModule = {
   presentStoreUnavailable?(detail: string): boolean;
   startAppStartup(optionsJSON: string): Promise<string>;
   completeAppStartup(): Promise<void>;
-  closeNewTabReleaseNotes(): Promise<void>;
   cancelOnboardingReplay(requestId: string): Promise<void>;
   installCli?(reason: string): Promise<Record<string, unknown>>;
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
@@ -79,7 +77,6 @@ export type BookmarkRecordObservation = { key: string; hlc: string };
 export type BookmarkFactClear = { key: string; seq: string };
 export type BookmarkWriterSnapshot = BookmarkWriterBinding & { revision: string; hasView?: boolean; readyForSync?: boolean; ready: boolean; document: string; wireDocument?: string; wireBaselineKeys?: string[]; facts: Record<string, BookmarkEditFact> };
 
-
 export type LiveShadowSnapshot = {
   folders: { id: string; items: number; hidden: number; completed: number; status: string | null }[];
   connectedSources: string[];
@@ -120,8 +117,7 @@ export function nativeServicesActive(): boolean {
 export const nativeInstallCli = (reason: string) =>
   native?.installCli ? native.installCli(reason) : Promise.reject(new Error("native services are off"));
 
-
-export type AppIntegrationPresentation = { action: "showOnboarding" | "toolTour" | "endToolTour" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
+export type AppIntegrationPresentation = { action: "showOnboarding" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
 export type AppStartupOptions = { development: boolean; persistenceRefused: boolean; safeMode: boolean; hostedOnboarding: boolean };
 export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null };
 
@@ -135,9 +131,6 @@ export async function startNativeAppStartup(options: AppStartupOptions): Promise
 
 export const completeNativeAppStartup = (): Promise<void> =>
   native?.completeAppStartup() ?? Promise.reject(new Error("native app startup unavailable"));
-
-export const closeNewTabReleaseNotes = (): Promise<void> =>
-  native?.closeNewTabReleaseNotes() ?? Promise.resolve();
 
 export const cancelNativeOnboardingReplay = (requestId: string): Promise<void> =>
   native?.cancelOnboardingReplay(requestId) ?? Promise.reject(new Error("native app startup unavailable"));
@@ -504,10 +497,6 @@ export const pageCommandReceipt = (tabId: string) => native?.pageCommandReceipt?
 
 export function nativeWorkspaceCommand(command: string, arg: string | null | undefined, windowId: string | null): boolean {
   return native?.workspaceCommand?.(command, arg ?? null, windowId) ?? false;
-}
-
-export function replacePageField(tabId: string, query: string, replacement: string, all: boolean): Promise<{ field: boolean; count: number }> {
-  return native?.replacePageField(tabId, query, replacement, all) ?? Promise.resolve({ field: false, count: 0 });
 }
 
 export type PanePopoverKind = "zoom" | "siteControls" | "popups";

@@ -52,12 +52,13 @@ function fixture() {
     "../layout/toolbarColors": { toolbarPalette: () => ({}) },
     "../layout/windowLayout": {
       useNativeWindowPreferences: () => null,
-      currentWindowPreferences: () => ({ activeTabId: null, pageMounts: null }),
+      currentWindowPreferences: () => ({ activeTabId: "a" }),
       useAddressBarInSidebar: () => true,
       setUrlAnchor: (...args) => effects.push(["anchor", ...args]),
     },
     "../Toolbar": { GLYPH: 13 },
     "../NativeToolbar": { useNativeToolbarModel: () => ({ tab: null, state: null, onClick: (click) => effects.push(["click", click.id]), onAnchors: (anchors) => effects.push(["extensions", anchors]) }) },
+    "../layout/history": { useHistoryMenu: { getState: () => ({ menu: null }) }, openHistoryMenu: (...args) => effects.push(["history", ...args]) },
     "../settings/nativeSettings": registration,
   };
   return { registration, modules, state, effects, listeners, replies };
@@ -65,7 +66,7 @@ function fixture() {
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-test("refused native settings keeps the actual Settings callback bridge for native sidebar controls", async () => {
+test("the compatibility sidebar keeps placement and history menu presentation callbacks", async () => {
   const f = fixture();
   const { SidebarHeaderTools } = compile("apps/browser/src/components/sidebar/AddressBar.tsx", f.modules);
   assert.equal(SidebarHeaderTools({ width: 240 }).type, "NativeSidebarAddressBarView");
@@ -78,11 +79,10 @@ test("refused native settings keeps the actual Settings callback bridge for nati
     await flush();
     assert.equal(f.replies.at(-1).error, null);
   };
-  await send(1, "sidebar.addressClick", ["w", { id: "sidebar", kind: "press" }]);
-  await send(2, "sidebar.addressClick", ["w", { id: "url", kind: "press" }]);
-  await send(3, "sidebar.addressClick", ["w", { id: "back", kind: "press" }]);
-  await send(4, "sidebar.addressAnchors", ["w", { field: [12, 30, 200, 28], "ext:x": [100, 30, 28, 28] }]);
-  assert.deepEqual(f.effects, [["sidebar", "w"], ["search", "w", ""], ["click", "back"], ["anchor", "w", { left: 12, top: 30, width: 200, sidebar: { height: 28 } }], ["extensions", { "ext:x": [100, 30, 28, 28] }]]);
+  await send(1, "sidebar.historyMenu", ["w", "a", "back"]);
+  await send(2, "sidebar.historyMenu", ["w", "retired", "forward"]);
+  await send(3, "sidebar.addressAnchors", ["w", { field: [12, 30, 200, 28], "ext:x": [100, 30, 28, 28] }]);
+  assert.deepEqual(f.effects, [["history", "a", -1], ["anchor", "w", { left: 12, top: 30, width: 200, sidebar: { height: 28 } }]]);
 });
 
 test("site panel supplies placement and requests its page context from the native owner", () => {

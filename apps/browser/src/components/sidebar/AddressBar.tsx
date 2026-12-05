@@ -1,27 +1,26 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { NativeSidebarAddressBarView, setSidebarAddressBar, type ToolbarClick } from "@solara/settings";
+import { NativeSidebarAddressBarView, setSidebarAddressBar } from "@solara/settings";
 import { StyleSheet } from "react-native";
 import { layout, useTheme } from "../../lib/theme";
-import { nativeWrite } from "../../store/nativeStore";
-import { commandBarFocus, expectFocus } from "../../lib/focusClaims";
 import { useWindowId } from "../../store/hooks";
 import { currentWindowPreferences, setUrlAnchor, useAddressBarInSidebar, useNativeWindowPreferences } from "../layout/windowLayout";
 import { useNativeToolbarModel } from "../NativeToolbar";
+import { closeHistoryMenu, openHistoryMenu, useHistoryMenu } from "../layout/history";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 
 const HOST_ROOM = 84;
 
-export function SidebarAddressRow(_: { width: number }) {
-  return null;
-}
-
-type AddressBarHandlers = { onClick: (c: ToolbarClick) => unknown; onAnchors: (anchors: Record<string, [number, number, number, number]>) => void };
+type AddressBarHandlers = { onAnchors: (anchors: Record<string, [number, number, number, number]>) => void };
 
 const addressBarHandlers = new Map<string, RefObject<AddressBarHandlers>>();
 
 addNativeSettingsHandlers({
-  "sidebar.addressClick": (windowId: string, click: ToolbarClick) => {
-    void addressBarHandlers.get(windowId)?.current?.onClick(click);
+  "sidebar.historyMenu": (windowId: string, tabId: string, side: "back" | "forward") => {
+    if (!addressBarHandlers.has(windowId) || currentWindowPreferences(windowId)?.activeTabId !== tabId) return;
+    const direction = side === "back" ? -1 : 1;
+    const open = useHistoryMenu.getState().menu;
+    if (open?.tabId === tabId && open.direction === direction) closeHistoryMenu();
+    else void openHistoryMenu(tabId, direction);
   },
   "sidebar.addressAnchors": (windowId: string, anchors: Record<string, [number, number, number, number]>) => {
     addressBarHandlers.get(windowId)?.current?.onAnchors(anchors);
@@ -50,22 +49,10 @@ function usePublishedSidebarAddressBar(width: number): string {
   const extensionLimit = Math.max(1, Math.floor((width - 2 * layout.sidebarInset - 10 - 3 - HOST_ROOM + 2) / 30));
   const look = { resting: theme.pinnedResting, stroke: theme.pinnedRestingStroke, hover: theme.tabHover, placeholder: theme.placeholder, prompt: "Search or enter address" };
   const model = useNativeToolbarModel({ tabId, geometry: SIDEBAR_GEOMETRY, windowId, inSplit: false, focused: true, sidebar: { extensionLimit, look } }, noFocusHandle);
-  const handlers = useRef<AddressBarHandlers>({ onClick: () => undefined, onAnchors: () => undefined });
+  const handlers = useRef<AddressBarHandlers>({ onAnchors: () => undefined });
   handlers.current = {
-    onClick: (c) => {
-      const window = currentWindowPreferences(windowId);
-      if (!window || (window.activeTabId ?? "") !== tabId || c.tabId !== undefined && c.tabId !== tabId) return;
-      if (c.id === "sidebar") return nativeWrite({ name: "toggleSidebar", args: [windowId] });
-      if (c.id === "url" && window.pageMounts?.entries[tabId]?.blank !== false) {
-        if (c.kind !== "press") return;
-        expectFocus(windowId, commandBarFocus);
-        return nativeWrite({ name: "openPanel", args: [windowId, ""] });
-      }
-      return model.onClick(c);
-    },
-    onAnchors: ({ field, ...extensions }) => {
+    onAnchors: ({ field }) => {
       if (field && field[2] && inSidebar) setUrlAnchor(windowId, { left: field[0], top: field[1], width: field[2], sidebar: { height: field[3] } });
-      model.onAnchors(extensions);
     },
   };
   useEffect(() => {

@@ -10,6 +10,14 @@ import SolaraUI
 
 @MainActor
 enum NativeProfilePager {
+  static func select(windowId: String, profileId: String) {
+    if let host = hosts[windowId] {
+      host.switchTo(profileId)
+    } else {
+      _ = try? WorkspaceWrites.store?.dispatch(Command("switchProfile", [.string(windowId), .string(profileId)]), origin: .native)
+    }
+  }
+
   static var hosts: [String: ProfilePagerHost] = [:]
 
   static func start(_ shell: WindowShellView, subscribeToStore: Bool = true) -> ProfilePagerHost? {
@@ -445,11 +453,7 @@ public class ProfilePagerModule: Module {
 
     AsyncFunction("switchTo") { (windowId: String, profileId: String) in
       MainActor.assumeIsolated {
-        if let host = NativeProfilePager.hosts[windowId] {
-          host.switchTo(profileId)
-        } else {
-          _ = try? WorkspaceWrites.store?.dispatch(Command("switchProfile", [.string(windowId), .string(profileId)]), origin: .native)
-        }
+        NativeProfilePager.select(windowId: windowId, profileId: profileId)
       }
     }.runOnQueue(.main)
 

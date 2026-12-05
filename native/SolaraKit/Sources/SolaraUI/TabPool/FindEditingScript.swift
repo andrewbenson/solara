@@ -6,6 +6,12 @@ public enum FindEditingScript {
     return "(" + body + ")(" + arguments + ")"
   }
 
+  public static func replacementCount(_ response: PageValue) -> Int? {
+    let value = response.postedJSON ?? response.json
+    guard value["field"]?.bool == true else { return nil }
+    return value["count"]?.int
+  }
+
   private static func encode(_ value: String) -> String {
     String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), as: UTF8.self)
   }

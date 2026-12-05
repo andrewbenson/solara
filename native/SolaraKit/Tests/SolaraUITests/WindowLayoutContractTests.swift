@@ -70,14 +70,33 @@ struct WindowLayoutContractTests {
     #expect(try chrome().title == "Incognito")
   }
 
+  @Test func pageMountColorTracksTheNativeProfileForWarmAndPrivateTabs() throws {
+    var state = try projectionState()
+    state.profiles["work"] = Profile(id: "work", name: "Work", color: "blue", icon: nil, createdAt: 1)
+    state.tabs["b"]?.profileId = "work"
+    state.tabs["c"]?.profileId = "incognito:w@default"
+    func mounts() throws -> PageMountProjection {
+      try #require(PageMountProjection(state: state, windowId: "w"))
+    }
+    #expect(try mounts().entries["a"]?.pageColor == "plum")
+    #expect(try mounts().entries["b"]?.pageColor == "blue")
+    #expect(try mounts().entries["c"]?.pageColor == "incognito")
+    state.profiles["work"]?.color = "green"
+    #expect(try mounts().entries["b"]?.pageColor == "green")
+  }
+
   @Test func guestFindOnlyProjectsTheVisibleTabInItsWindow() throws {
     var state = try projectionState()
+    #expect(state.tabs["a"]?.url.isEmpty == true)
+    state.tabs["b"]?.url = "https://example.test/b"
     state.find["a"] = FindState(json: ["open": true, "query": "visible", "count": 2, "active": 1])
     state.find["b"] = FindState(json: ["open": true, "query": "hidden", "count": 4, "active": 1])
     func find() throws -> [String: FindState] {
       try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true, includePageMounts: true)).findByTab
     }
 
+    #expect(try find()["a"] == nil)
+    state.tabs["a"]?.url = "https://example.test/a"
     #expect(try find()["a"]?.json["query"] == "visible")
     #expect(try find()["b"] == nil)
     state.windows["w"]?.activeTabIds["default"] = "b"

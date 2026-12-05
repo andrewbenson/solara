@@ -343,22 +343,17 @@ final class SidebarHost {
     case .click(let tabId, let mods):
       if WorkspaceActionRouter.ownedClick(windowId: windowId, tabId: tabId, mods: mods) {
         FrameUpdates.flush()
-        call("handled", tabId)
-      } else if mods.none, activateWithoutSelection(tabId) {
-        call("handled", tabId)
-      } else {
+      } else if !(mods.none && activateWithoutSelection(tabId)) {
         NSLog("[sidebar] click refused: native store unavailable, dispatch failed or target stale")
       }
     case .close(let tabId):
       if let owned = WorkspaceActionRouter.ownedClose(tabId: tabId, middle: false) {
-        call("handled", tabId)
         NativeWorkspaceCommands.runCloseRoute(owned.route, tabId: tabId, store: owned.store)
       } else {
         NSLog("[sidebar] close refused: native store unavailable, dispatch failed or target stale")
       }
     case .middleClick(let tabId):
       if let owned = WorkspaceActionRouter.ownedClose(tabId: tabId, middle: true) {
-        call("handled", tabId)
         NativeWorkspaceCommands.runCloseRoute(owned.route, tabId: tabId, store: owned.store)
       } else {
         NSLog("[sidebar] middleClick refused: native store unavailable, dispatch failed or target stale")
@@ -366,13 +361,12 @@ final class SidebarHost {
     case .rename(let kind, let id):
       if !NativeWorkspaceRename.begin(windowId: windowId, kind: kind == "group" ? .group : .tab, id: id) { NSLog("[sidebar] rename refused: native store unavailable, dispatch failed or target stale") }
     case .backToPinned(let tabId):
-      if NativeTabMenu.sidebarAction("backToPinned", tabId: tabId, windowId: windowId) { call("handled", tabId) } else { NSLog("[sidebar] backToPinned refused: native store unavailable, dispatch failed or target stale") }
+      if !NativeTabMenu.sidebarAction("backToPinned", tabId: tabId, windowId: windowId) { NSLog("[sidebar] backToPinned refused: native store unavailable, dispatch failed or target stale") }
     case .tileDoubleClick(let tabId):
-      if NativeTabMenu.sidebarAction("tileDoubleClick", tabId: tabId, windowId: windowId) { call("handled", tabId) } else { NSLog("[sidebar] tileDoubleClick refused: native store unavailable, dispatch failed or target stale") }
+      if !NativeTabMenu.sidebarAction("tileDoubleClick", tabId: tabId, windowId: windowId) { NSLog("[sidebar] tileDoubleClick refused: native store unavailable, dispatch failed or target stale") }
     case .toggleMute(let tabId):
-      if NativeTabMenu.sidebarAction("toggleMute", tabId: tabId, windowId: windowId) { call("handled", tabId) } else { NSLog("[sidebar] toggleMute refused: native store unavailable, dispatch failed or target stale") }
+      if !NativeTabMenu.sidebarAction("toggleMute", tabId: tabId, windowId: windowId) { NSLog("[sidebar] toggleMute refused: native store unavailable, dispatch failed or target stale") }
     case .tabMenu(let tabId):
-      if WorkspaceWrites.store != nil { call("handled", tabId) }
       let opened = NativeTabMenu.open(tabId, windowId: windowId)
       if !opened {
         NSLog("[sidebar] tabMenu refused: native store unavailable, dispatch failed or target stale")
@@ -392,7 +386,7 @@ final class SidebarHost {
     case .newTabDoubleClick:
       _ = NativeWorkspaceCommands.perform("newTab", windowId: windowId)
     case .folder(let folderId):
-      if NativeTileFolders.toggle(windowId: windowId, folderId: folderId) { call("handled", folderId) } else { NSLog("[sidebar] folder refused: native store unavailable, dispatch failed or target stale") }
+      if !NativeTileFolders.toggle(windowId: windowId, folderId: folderId) { NSLog("[sidebar] folder refused: native store unavailable, dispatch failed or target stale") }
     case .folderMenu(let folderId):
       if !NativeTileFolders.folderMenu(windowId: windowId, folderId: folderId) { NSLog("[sidebar] folderMenu refused: native store unavailable, dispatch failed or target stale") }
     case .tidy:
@@ -405,7 +399,6 @@ final class SidebarHost {
     case .scrolled:
       if NativeTileFolders.owned {
         NativeTileFolders.close(in: windowId)
-        call("handled", "")
       } else {
         NSLog("[sidebar] scrolled refused: native store unavailable, dispatch failed or target stale")
       }
@@ -439,14 +432,6 @@ final class SidebarHost {
     }
   }
 
-  private func call(_ name: String, _ id: String, _ extra: [String: Any] = [:]) {
-    let windowId = windowId
-    let payload = SidebarPayload(extra)
-    Task { @MainActor [weak self] in
-      guard let self, !self.stopped else { return }
-      _ = await SettingsAdapters.js("sidebar.action", windowId, name, id, payload.value)
-    }
-  }
 }
 
 @MainActor

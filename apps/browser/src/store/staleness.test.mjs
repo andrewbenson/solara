@@ -5,13 +5,18 @@ import { mount } from "../test-hooks.mjs";
 globalThis.__DEV__ = false;
 
 const { useBrowser } = await import("./browser.ts");
-const { useIsActiveTab, useTab, useTabLive, WindowContext } = await import("./hooks.ts");
+const { useTabLive, WindowContext } = await import("./hooks.ts");
 const { useTabValue, useStoreWhile, shallowEqual } = await import("./tabWatch.ts");
 const { usePageProgress, setPageProgress } = await import("./pageProgress.ts");
 const { useSidebarUi, setSidebarUi } = await import("../components/sidebar/state.ts");
 const { usePage, usePages, patchPage } = await import("../components/layout/pageState.ts");
 const { useFavicons, useFavicon, useFaviconTheme, pageKey } = await import("../lib/favicons.ts");
-const { engineProfile } = await import("./model.ts");
+const { activeTabId, engineProfile } = await import("./model.ts");
+
+const selectedTab = (tabId) => useBrowser((s) => {
+  const tab = s.tabs[tabId];
+  return !!tab && activeTabId(s, tab.windowId, tab.profileId) === tabId;
+});
 
 const S = () => useBrowser.getState();
 const setup = () => {
@@ -24,14 +29,14 @@ const setup = () => {
 const sidebarFeed = (tabId, windowId) =>
   mount(
     () => {
-      const tab = useTab(tabId);
+      const tab = useTabValue(tabId, (tab) => tab);
       return {
         title: tab?.customTitle ?? tab?.title,
         url: tab?.url,
         pinned: tab?.pinned,
         favicon: tab?.favicon,
         gone: !tab,
-        active: useIsActiveTab(tabId),
+        active: selectedTab(tabId),
         selected: useBrowser((s) => !!s.selection[windowId]?.includes(tabId)),
         playing: useTabLive(tabId, (live) => !!live.playingAudio),
         loading: useTabLive(tabId, (live) => !!live.isLoading),
@@ -115,10 +120,10 @@ test("the native sidebar feed follows title changes", () => {
   r.unmount();
 });
 
-test("useTab, useTabLive and useIsActiveTab follow a tab through its life, and a tab id reused after a close", () => {
+test("tab readers and useTabLive follow a tab through its life and retire its values when it closes", () => {
   const { w, a } = setup();
   const b = S().newTab(w, { url: "https://b.com/", background: true });
-  const h = mount(() => ({ tab: useTab(b), loading: useTabLive(b, (l) => l.isLoading), active: useIsActiveTab(b) }));
+  const h = mount(() => ({ tab: useTabValue(b, (tab) => tab), loading: useTabLive(b, (l) => l.isLoading), active: selectedTab(b) }));
   assert.equal(h.value.tab.url, "https://b.com/");
   S().updateTab(b, { url: "https://b2.com/" });
   assert.equal(h.value.tab.url, "https://b2.com/");

@@ -13,6 +13,84 @@ struct SidebarChromeTests {
       dots: (0..<dots).map { SidebarChromeDot(id: "p\($0)", name: "P\($0)", slot: $0 < 2 ? Double($0) : nil) }, savedWidth: 220, update: update)
   }
 
+  @Test func compatibilityDotsUseButtonGeometryAndTrackProfileOrder() throws {
+    let view = CompatibilityProfileChromeView(control: .dots)
+    view.frame = CGRect(x: 0, y: 0, width: 200, height: 41)
+    var chrome = state()
+    chrome.currentProfileId = "p1"
+    view.update(chrome)
+    view.layout()
+    let first = try #require(view.subviews.first)
+    let selected = try #require(view.subviews.dropFirst().first)
+    #expect(first.frame == CGRect(x: 82, y: 5, width: 12, height: 28))
+    #expect(first.accessibilityRole() == .button && first.accessibilityLabel() == "P0")
+    #expect((selected.accessibilityValue() as? NSNumber)?.boolValue == true)
+    var choices: [String] = []
+    view.onProfile = { choices.append($0) }
+    #expect(first.acceptsFirstResponder && first.canBecomeKeyView)
+    first.keyDown(with: try key(" ", code: 49))
+    first.keyDown(with: try key("\r", code: 36))
+    first.keyDown(with: try key(" ", code: 49, repeated: true))
+    #expect(first.accessibilityPerformPress())
+    #expect(choices == ["p0", "p0", "p0"])
+    chrome.dots.reverse()
+    chrome.dots[0].name = "Renamed"
+    view.update(chrome)
+    #expect(view.subviews.first?.accessibilityLabel() == "Renamed")
+    chrome.dots = []
+    view.update(chrome)
+    #expect(view.subviews.isEmpty)
+  }
+
+  @Test func compatibilityIndicatorFitsTheAvailableRoomAndDisablesPrivateProfileSwitching() throws {
+    let view = CompatibilityProfileChromeView(control: .indicator)
+    let control = try #require(view.subviews.first as? StripProfileIndicator)
+    view.frame = CGRect(x: 0, y: 0, width: 140, height: 35)
+    var chrome = state()
+    view.update(chrome)
+    view.layout()
+    #expect(control.frame.width == StripControlsLayout.nameWidth("Work") + 18)
+    #expect(control.accessibilityRole() == .button && control.accessibilityLabel() == "Work")
+    #expect(control.acceptsFirstResponder && control.canBecomeKeyView)
+    var menus = 0
+    view.onMenu = { menus += 1 }
+    control.keyDown(with: try key(" ", code: 49))
+    control.keyDown(with: try key("\r", code: 36))
+    #expect(control.accessibilityPerformPress())
+    #expect(menus == 3)
+    view.frame.size.width = 32
+    view.layout()
+    #expect(control.frame.width == 32)
+    chrome.controls.incognito = true
+    chrome.controls.title = "Incognito"
+    view.update(chrome)
+    view.layout()
+    #expect(control.accessibilityLabel() == "Incognito" && !control.isAccessibilityEnabled())
+    #expect(!control.acceptsFirstResponder && !control.canBecomeKeyView)
+    #expect(!control.accessibilityPerformPress())
+  }
+
+  @Test func compatibilityTooltipShowsNarrowProfileNames() {
+    let host = NSView(frame: CGRect(x: 0, y: 0, width: 250, height: 500))
+    let anchor = NSView(frame: CGRect(x: 120, y: 45, width: 12, height: 28))
+    host.addSubview(anchor)
+    let tooltip = SidebarDotTooltip()
+    tooltip.compatibility = true
+    for name in ["i", "l", "I", "Work"] {
+      tooltip.show(name, above: anchor)
+      tooltip.appear(name)
+      #expect(!tooltip.isHidden && tooltip.text == name)
+      #expect(!tooltip.frame.isEmpty && host.bounds.contains(tooltip.frame))
+      tooltip.hide()
+    }
+  }
+
+  private func key(_ characters: String, code: UInt16, repeated: Bool = false) throws -> NSEvent {
+    try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+      isARepeat: repeated, keyCode: code))
+  }
+
   @Test func unusedProfileIconPickerIsNotAllocatedDuringChromeLifecycle() {
     let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
     #expect((view.iconPopover as ProfileIconPopover?) == nil)

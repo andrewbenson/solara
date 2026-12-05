@@ -42,6 +42,10 @@ while IFS= read -r -d '' binary; do
     echo "error: Debug Settings dispatcher registration in $binary" >&2
     found=1
   fi
+  if grep -qxE 'devCompatibilityProfiles|devFindBar' <<<"$text"; then
+    echo "error: Debug profile or Find dispatcher registration in $binary" >&2
+    found=1
+  fi
   if grep -qxE 'devOnboarding|OnboardingProbe(Modifier)?' <<<"$text"; then
     echo "error: Debug onboarding probe or dispatcher string in $binary" >&2
     found=1

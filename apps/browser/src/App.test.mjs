@@ -31,7 +31,7 @@ test("opening and closing onboarding updates shell ownership without redrawing p
     "./components/settings/windows": { isUtilityWindowId: () => false },
     "./store/hooks": { useWindowId: () => "w", WindowContext: react.createContext("w") },
     "./lib/theme": { ThemeScope: ({ children }) => children },
-    "./components/layout/windowLayout": { useNativeWindowBounds: () => 800, useNativeWindowPreferences: (_id, select) => select({ topTabs: false, addressBar: false }) },
+    "./components/layout/windowLayout": { useNativeWindowBounds: () => 800, nativeAddressBarInSidebar: (value) => value.addressBar, useNativeWindowPreferences: (_id, select) => select({ topTabs: false, addressBar: false }) },
     "./components/layout/nativeWindowAnchors": { useNativeWindowAnchors() {} },
   };
   modules["./windowLayout"] = { useWindowReplicaFallback: () => null };

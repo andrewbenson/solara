@@ -377,7 +377,7 @@ const TabPane = memo(function TabPane({
         <View pointerEvents={pooled ? "box-none" : "auto"} style={{ height: Math.max(0, frame.height - current.viewport) }}>
           {visible && !fullscreen && !(nativeSplitPanes && pooled) && <NativeDisplayShareBand windowId={windowId} tabId={tabId} />}
           <View pointerEvents={pooled ? "box-none" : "auto"} style={{ flex: 1 }}>
-            {pooled && tabPool && <PooledPageProps pool={tabPool} tabId={tabId} />}
+            {pooled && tabPool && <PooledPageProps pool={tabPool} windowId={windowId} tabId={tabId} />}
             {!pooled && (mounted || prewarmed) && <TabWebView windowId={windowId} tabId={tabId} visible={visible && !newTabShown && !isNewTab} warm={!!warm && !newTabShown && !isNewTab} neighbour={neighbour} />}
             {visible && isNewTab && !small && !nativePane && (inSplit ? <SplitFallback windowId={windowId} tabId={tabId} /> : emptyCard ? null : <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} />)}
             {visible && <NativePage internalTabId={tabId} style={StyleSheet.absoluteFill} />}

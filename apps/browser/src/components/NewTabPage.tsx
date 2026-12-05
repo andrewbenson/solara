@@ -78,7 +78,7 @@ function NativeNewTabPage({ windowId, tabId, toolbar = true }: { windowId: strin
         marks={marksFor(theme.profileColor === "incognito" ? "neutral" : theme.profileColor)}
         onLayout={setHero}
       />
-      {size && bar && <NewTabExtras windowId={windowId} tabId={tabId} bar={bar} onboarding={onboarding} />}
+      {size && bar && <NewTabExtras windowId={windowId} tabId={tabId} onboarding={onboarding} />}
     </View>
   );
 }

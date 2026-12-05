@@ -24,14 +24,6 @@ public struct ToolTourStop: Equatable, Sendable {
     self.radius = radius
     self.pad = pad
   }
-
-  init?(json: [String: Any]) {
-    guard let id = json["id"] as? String, let title = json["title"] as? String, let body = json["body"] as? String else { return nil }
-    self.init(
-      id: id, title: title, body: body, anchored: json["anchored"] as? Bool ?? false,
-      placement: (json["placement"] as? String).flatMap(Placement.init(rawValue:)) ?? .below,
-      radius: (json["radius"] as? NSNumber)?.doubleValue, pad: (json["pad"] as? NSNumber)?.doubleValue)
-  }
 }
 
 public struct ToolTourHole: Equatable, Sendable {
@@ -126,22 +118,40 @@ public final class ToolTourModel {
   public var hole: ToolTourHole { ToolTourLayout.spotlight(stop, target: target, size: size) }
   public var cardOrigin: CGPoint { ToolTourLayout.placeCard(stop, spot: hole, size: size, height: cardHeight ?? ToolTourLayout.guessedCardHeight) }
 
-  public func apply(_ json: String) {
-    guard let data = json.data(using: .utf8), let state = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-    let incoming = state["session"] as? Int ?? 0
-    guard incoming >= session else { return }
-    if incoming != session { cardHeight = nil }
-    session = incoming
-    let stops = (state["stops"] as? [[String: Any]] ?? []).compactMap(ToolTourStop.init(json:))
-    active = (state["active"] as? Bool ?? false) && !stops.isEmpty
-    self.stops = active ? stops : []
-    index = state["index"] as? Int ?? 0
-    target = (state["target"] as? [String: Any]).flatMap(Self.rect)
-    video = state["video"] as? Bool ?? false
-    let dark = state["dark"] as? Bool ?? false
-    let tokens = state["theme"] as? [String: String] ?? [:]
-    let next = PageTheme(dark: dark, tokens: tokens, panelShadowOpacity: (state["panelShadowOpacity"] as? NSNumber)?.doubleValue)
-    if next != theme { theme = next }
+  public func start(stops: [ToolTourStop], video: Bool, theme: PageTheme, anchors: [String: CGRect]) {
+    session += 1
+    self.stops = stops.filter { !$0.anchored || anchors[$0.id] != nil }
+    active = !self.stops.isEmpty
+    index = 0
+    cardHeight = nil
+    self.video = video
+    refresh(anchors: anchors, theme: theme)
+  }
+
+  public func step(_ delta: Int, anchors: [String: CGRect]) {
+    guard active else { return }
+    let next = max(0, index + delta)
+    guard stops.indices.contains(next) else { return end() }
+    index = next
+    updateTarget(anchors)
+  }
+
+  public func end() {
+    active = false
+    stops = []
+    index = 0
+    target = nil
+    cardHeight = nil
+  }
+
+  public func refresh(anchors: [String: CGRect], theme: PageTheme) {
+    if theme != self.theme { self.theme = theme }
+    updateTarget(anchors)
+  }
+
+  private func updateTarget(_ anchors: [String: CGRect]) {
+    let next = stop.flatMap { anchors[$0.id] }
+    if target != next { target = next }
   }
 
   public func passesThrough(_ point: CGPoint) -> Bool {
@@ -150,10 +160,4 @@ public final class ToolTourModel {
     return !card.contains(point) && hole.rect.contains(point)
   }
 
-  static func rect(_ json: [String: Any]) -> CGRect? {
-    guard let x = (json["x"] as? NSNumber)?.doubleValue, let y = (json["y"] as? NSNumber)?.doubleValue,
-      let width = (json["width"] as? NSNumber)?.doubleValue, let height = (json["height"] as? NSNumber)?.doubleValue, width > 0, height > 0
-    else { return nil }
-    return CGRect(x: x, y: y, width: width, height: height)
-  }
 }

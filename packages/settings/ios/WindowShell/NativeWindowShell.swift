@@ -906,6 +906,15 @@ extension ShellHost {
     return endpoints
   }
 
+  func tourAnchors(in root: NSView) -> [String: CGRect] {
+    guard !layoutStopped, let batch = layoutAnchors.current, shell.window === root.window else { return [:] }
+    let names = ["commandBar": "commandBar", "tabs": "tabs", "sidebar": "sidebarButton", "split": "page"]
+    return names.reduce(into: [:]) { result, entry in
+      guard let anchor = batch.anchors["tour:" + entry.value] else { return }
+      result[entry.key] = shell.convert(anchor, to: root)
+    }
+  }
+
   func anchorPayload() -> [String: Any]? {
     guard !layoutStopped, let batch = layoutAnchors.current else { return nil }
     let input = batch.snapshot.input

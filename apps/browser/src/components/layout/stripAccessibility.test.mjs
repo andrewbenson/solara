@@ -5,7 +5,6 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
-const hover = () => ({ hovered: false, hoverProps: {} });
 const react = {
   memo: (component) => component,
   createContext: (value) => ({ value }),
@@ -26,28 +25,6 @@ function load(path, modules, suffix = "") {
   };
   new Function("require", "exports", "__DEV__", code)((name) => modules[name] ?? common[name] ?? {}, exports, false);
   return exports;
-}
-
-for (const incognito of [false, true]) {
-  test(`profile control announces its button name with incognito=${incognito}`, () => {
-    const { ProfileIndicator } = load("../ProfileIndicator.tsx", {
-      "../store/hooks": { useWindowId: () => "w1" },
-      "./layout/windowLayout": {
-        useNativeWindowPreferences: (_, select) => select({
-          profileChrome: { privateWindow: incognito, title: incognito ? "Incognito" : "Personal", count: 2 },
-        }),
-      },
-      "../lib/theme": { useTheme: () => ({}), profileNameColor: () => "#000000" },
-      "./layout/measuredWidths": { useMeasuredWidth: () => 50 },
-      "./primitives": { useHover: hover },
-    });
-    const pressable = ProfileIndicator({ room: 140 }).props.children[1];
-    assert.equal(pressable.type, "Pressable");
-    assert.equal(pressable.props.accessible, true);
-    assert.equal(pressable.props.accessibilityRole, "button");
-    assert.equal(pressable.props.accessibilityLabel, incognito ? "Incognito" : "Personal");
-    assert.equal(pressable.props.disabled, incognito);
-  });
 }
 
 for (const disabled of [false, true]) {

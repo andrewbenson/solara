@@ -5,7 +5,6 @@ type WindowShellModule = {
   nativeLayout?(windowId: string): boolean;
   nativeLayoutGeneration?(windowId: string): number;
   layoutAnchorsAvailable?(windowId: string): boolean;
-  layoutAnchors?(windowId: string): Promise<string>;
   observeLayoutAnchors?(windowId: string, enabled: boolean, generation: number | null, reader: string): Promise<string>;
   layoutPreferences?(windowId: string): string | null;
   pageMountSuccessor?(windowId: string, leaving: string[]): Promise<string | null>;
@@ -49,11 +48,12 @@ export type WindowPaneSplit = {
 
 export type WindowPageMounts = {
   orderedTabIds: string[];
-  entries: Record<string, { profileId: string; blank: boolean; retained: boolean; neighbour: boolean } | undefined>;
+  entries: Record<string, { profileId: string; pageColor: string; blank: boolean; retained: boolean; neighbour: boolean } | undefined>;
   warmTabIds: string[];
   warmSplits: WindowPaneSplit[];
   small: boolean;
   showSidebarButton: boolean;
+  peekPageColor: string | null;
 };
 
 export async function pageMountSuccessor(windowId: string, leaving: string[]): Promise<{ tabId: string; split: WindowPaneSplit | null } | null> {
@@ -231,9 +231,4 @@ export function windowLayoutAnchorsAvailable(windowId: string): boolean {
 export async function observeWindowLayoutAnchors(windowId: string, enabled: boolean, reader: string, windowGeneration: number | null = null): Promise<WindowLayoutObservation | null> {
   const json = await native?.observeLayoutAnchors?.(windowId, enabled, windowGeneration, reader);
   return json ? JSON.parse(json) as WindowLayoutObservation | null : null;
-}
-
-export async function readWindowLayoutAnchors(windowId: string): Promise<WindowLayoutAnchors | null> {
-  const json = await native?.layoutAnchors?.(windowId);
-  return json ? JSON.parse(json) as WindowLayoutAnchors | null : null;
 }

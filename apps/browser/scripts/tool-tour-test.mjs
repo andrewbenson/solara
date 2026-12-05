@@ -6,8 +6,8 @@ import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data")) {
-  console.error(`usage: node tool-tour-test.mjs <Debug Solara.app> [--keep-data]
+if (!appArg || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data" && arg !== "--stale-mirror")) {
+  console.error(`usage: node tool-tour-test.mjs <Debug Solara.app> [--keep-data] [--stale-mirror]
 
 Starts the native tool tour in a fresh window (1360×860) and clicks through it in-process: a click inside the spotlight
 reaches the page, one on the dimmed rest does nothing, Next and Back step, Done ends it, and a skipped tour stays
@@ -16,6 +16,7 @@ gone.`);
 }
 const appPath = resolve(appArg);
 const keep = args.includes("--keep-data");
+const staleMirror = args.includes("--stale-mirror");
 const scratch = mkdtempSync(join(tmpdir(), "ac-tool-tour-"));
 const data = join(scratch, "data");
 const rep = reporter(join(scratch, "tool-tour-test.log"), { name: "tool-tour-test" });
@@ -72,11 +73,17 @@ const measuredControl = async (label) => {
   return { ...point, hole: tour.hole };
 };
 try {
-  app = await launch(appPath, { data, onboarded: true });
+  app = await launch(appPath, { data, onboarded: true, env: staleMirror ? {
+    SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_B3_MIRROR_TEST: "1",
+  } : {} });
   rep.log(`instance: pid ${app.pid}, data ${data}`);
   await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraApp?.devWorkspaceMenuCommand" });
   const snapshot = await untilSnapshot("browser window", (state) => state.windows.some((window) => window.kind === "browser"));
   windowId = snapshot.windows.find((window) => window.kind === "browser").id;
+  if (staleMirror) {
+    assert.equal(await run(`return expo.modules.SolaraWindowShell.nativeLayout(${JSON.stringify(windowId)});`), false);
+    assert.equal(await run("return ac.pauseProfileWindowMirror();"), true);
+  }
   await rep.check("the native tour steps, passes clicks through its spotlight and stays closed", () => tourChecks());
 } finally {
   await app?.quit();
@@ -86,10 +93,6 @@ try {
 process.exit(rep.summary() ? 0 : 1);
 
 async function tourChecks() {
-  const kinds = await app.eval("return globalThis.expo.modules.SolaraHosted?.kinds() ?? [];");
-  assert.ok(kinds.includes("toolTour"), "the toolTour kind is registered");
-  rep.log("tour: native");
-
   await start();
   const started = { active: true, index: 0, stops: ["commandBar", "tabs", "sidebar", "split", "done"] };
   await assertNativeTour("tour start", started);
@@ -103,7 +106,8 @@ async function tourChecks() {
   const hole = await click(spotlight.x, spotlight.y);
   assert.notEqual(hole.hit, "ToolTourHost", "a click in the spotlight reaches the page");
   await assertNativeTour("spotlight click", started);
-  await click(100, 600);
+  const dim = await click(100, 600);
+  assert.equal(dim.hit, "ToolTourHost", "a click on the dimmed page stays in the tour");
   await assertNativeTour("dim click", started);
   rep.log("spotlight passes clicks through, the dim swallows them");
 
@@ -119,6 +123,7 @@ async function tourChecks() {
     const { x, y, hole } = await measuredControl(control);
     if (index === 4) assert.ok(x >= hole[0] && x <= hole[0] + hole[2] && y >= hole[1] && y <= hole[1] + hole[3], "the split stop's measured Next is inside the spotlight");
     const after = await click(x, y);
+    assert.equal(after.hit, "ToolTourHost", `${label} is hit-testable`);
     await assertNativeTour(`${label} (hit ${after.hit})`, { ...started, index });
     rep.log(`${label} → stop ${index + 1}`);
   }

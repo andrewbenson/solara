@@ -1,16 +1,8 @@
 import { requireNativeViewManager } from "expo-modules-core";
 import type { ComponentType } from "react";
-import type { NativeSyntheticEvent, ViewProps } from "react-native";
+import type { ViewProps } from "react-native";
 
-export type NativeFindEvent =
-  | { kind: "query"; text: string }
-  | { kind: "step"; backwards: boolean }
-  | { kind: "close" }
-  | { kind: "replacement"; text: string }
-  | { kind: "replace"; all: boolean }
-  | { kind: "focused" };
-
-export type NativeFindBarProps = ViewProps & { state: string; onFindEvent?(e: NativeSyntheticEvent<NativeFindEvent>): void };
+export type NativeFindBarProps = ViewProps & { windowId: string; tabId: string; state: string };
 
 let View: ComponentType<NativeFindBarProps> | null = null;
 

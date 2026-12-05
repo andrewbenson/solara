@@ -10,6 +10,13 @@ final class NativeNewTabView: ExpoView {
   private static var introReceipts = NewTabIntroReceipts()
   private static let live = NSHashTable<NativeNewTabView>.weakObjects()
 
+  static func tourView(windowId: String, tabId: String) -> NativeNewTabView? {
+    live.allObjects.first {
+      $0.windowId == windowId && $0.tabId == tabId && $0.window != nil &&
+        !$0.isHiddenOrHasHiddenAncestor && !$0.hero.barFrame.isEmpty
+    }
+  }
+
   static func focusHero(windowId: String, tabId: String) -> Bool {
     guard let view = live.allObjects.first(where: {
       $0.windowId == windowId && $0.tabId == tabId && $0.canFocusHero

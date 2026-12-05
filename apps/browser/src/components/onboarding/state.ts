@@ -1,4 +1,4 @@
-import { hostedKinds } from "@solara/settings";
+import { hostedKinds, nativeWorkspaceCommand } from "@solara/settings";
 import { launchEnvironment, readDocument, stopIntroMusic, writeDocument } from "@solara/shell";
 import { persistenceRefused } from "../../lib/persistLatch";
 import { create } from "zustand";
@@ -7,7 +7,6 @@ import { resolveWindowId, tabLayoutOf } from "../../store/model";
 import type { Settings } from "../../store/settings";
 import type { ProfileColor } from "../../store/types";
 import { pinSites } from "./sites";
-import { endToolTour, startToolTour } from "./tour/state";
 import { nativeOwnsWorkspace, nativeSafeMode, nativeWrite, writeState } from "../../store/nativeStore";
 import { encodeCommand } from "@solara/store";
 
@@ -332,7 +331,7 @@ export function startOnboardingInWindow(windowId: string, requestId?: string) {
 
 function mountOnboarding(id: string, step: OnboardingStep, requestId: string | null) {
   if (persistenceRefused()) return;
-  endToolTour();
+  nativeWorkspaceCommand("endToolTour", null, id);
   useOnboarding.setState((s) => ({ ...FRESH, windowId: id, requestId: requestId || null, step, sub: 0, leaving: false, tourAfter: false, session: s.session + 1 }));
   if (!hostedKinds().includes("onboarding")) save({ step, sub: 0, source: null, preset: "dia", picked: {} });
 }
@@ -372,7 +371,7 @@ export function dismissOnboarding(session: number) {
   const { session: current, windowId, tourAfter } = useOnboarding.getState();
   if (current !== session) return;
   useOnboarding.setState({ windowId: null, requestId: null, step: "intro", leaving: false, tourAfter: false });
-  if (tourAfter && windowId) startToolTour(windowId);
+  if (tourAfter && windowId) nativeWorkspaceCommand("toolTour", null, windowId);
 }
 
 export function maybeStartOnboarding() {

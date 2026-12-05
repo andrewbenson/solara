@@ -56,20 +56,15 @@ function NativeSidebarFeed({ windowId, state, dropOver, addressBar }: { windowId
   return addressBar ? <SidebarAddressBarState width={width} /> : null;
 }
 
-
-addNativeSettingsHandlers({
+if (__DEV__) addNativeSettingsHandlers({
   "sidebar.action": (
     windowId: string,
     name: string,
     id: string,
     extra: { kind?: "tab" | "group"; seq?: number; windows?: Record<string, number> },
   ) => {
-    if (__DEV__ && name === "renameState") return void applyNativeRenameState(windowId, extra.kind ?? null, id, Number(extra.seq ?? 0));
-    if (__DEV__ && name === "renameReset") return resetNativeRenames(extra.windows ?? {});
-    switch (name) {
-      case "handled":
-        return;
-    }
+    if (name === "renameState") applyNativeRenameState(windowId, extra.kind ?? null, id, Number(extra.seq ?? 0));
+    if (name === "renameReset") resetNativeRenames(extra.windows ?? {});
   },
 });
 

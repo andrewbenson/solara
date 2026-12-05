@@ -25,7 +25,6 @@ const sources = {
     export const startOnboardingInWindow = (id, requestId) => { if (f.startError) throw new Error("failed mount"); f.help.push(["onboarding", id, "intro", requestId]); };
     export const resumeOnboarding = (saved, id) => { f.startup.push(["resume", saved, id]); };
   `,
-  "../components/onboarding/tour/state": `export const endToolTour = () => {}; export const startToolTour = async () => { throw new Error("legacy tour mount"); }; export const startToolTourInWindow = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
   "../store/browser": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
   "../store/nativeStore": `export const nativeSafeMode = () => true;`,
   "./persistLatch": `export const persistenceRefused = () => false;`,
@@ -58,16 +57,15 @@ test("native launch guards and presentation report completion after onboarding",
   assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }, "native-window"], ["complete"]]);
 });
 
-test("native presentation retains onboarding, tour and unowned URL effects", () => {
+test("native presentation retains onboarding and unowned URL effects", () => {
   f.mirrorUnavailable = true;
   try {
     f.presentation({ action: "showOnboarding", windowId: "w", requestId: "replay-1" });
-    f.presentation({ action: "toolTour", windowId: "w" });
   } finally {
     f.mirrorUnavailable = false;
   }
   f.presentation({ action: "openURL", windowId: "w", url: "https://example.com" });
-  assert.deepEqual(f.help, [["onboarding", "w", "intro", "replay-1"], ["tool", "w"], ["urls", ["https://example.com"], "w"]]);
+  assert.deepEqual(f.help, [["onboarding", "w", "intro", "replay-1"], ["urls", ["https://example.com"], "w"]]);
 });
 
 for (const failure of ["hostOff", "noWindow", "startError"]) {

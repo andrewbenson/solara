@@ -6,7 +6,6 @@ import {
   startNativeAppStartup,
 } from "@solara/settings";
 import { startOnboardingInWindow, resumeOnboarding } from "../components/onboarding/state";
-import { endToolTour, startToolTourInWindow } from "../components/onboarding/tour/state";
 import { nativeSafeMode } from "../store/nativeStore";
 import { openUrls } from "./actions";
 import { persistenceRefused } from "./persistLatch";
@@ -32,11 +31,6 @@ export function startAppIntegrationPresentation() {
             return void console.warn("[appIntegration] no window for onboarding");
           }
           return startOnboardingInWindow(windowId, requestId);
-        case "endToolTour":
-          return endToolTour();
-        case "toolTour":
-          if (!windowId) return void console.warn("[appIntegration] no window for tool tour");
-          return void startToolTourInWindow(windowId).catch((error) => console.warn("[appIntegration] tool tour failed", error));
         case "openURL":
           if (url) openUrls([url], windowId);
       }

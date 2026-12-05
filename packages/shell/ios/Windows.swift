@@ -53,6 +53,7 @@ public enum WindowHost {
   }
   @MainActor public static func window(id: String) -> NSWindow? { WindowManager.shared.windows[id] }
   @MainActor public static func contentView(_ id: String) -> NSView? { WindowManager.shared.windows[id]?.contentView }
+  @MainActor public static func embeddedContent(of window: NSWindow) -> NSView? { ServerWindowDrag.embeddedRoot(window) }
   @MainActor public static func openBrowserWindow(
     _ id: String, frame: [Double]?, incognito: Bool, profile: String, title: String, focus: Bool, chromeWindow: String?,
     small: Bool, size: [Double]?, claim: String? = nil, pointer: CGPoint? = nil, behind: String? = nil,

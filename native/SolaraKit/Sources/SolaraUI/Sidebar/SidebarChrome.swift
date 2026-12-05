@@ -894,6 +894,7 @@ final class SidebarDotTooltip: NSView {
   private let label = StripLabel()
   private var keycaps: [SidebarKeycap] = []
   private var shownKeycaps = 0
+  var compatibility = false
   private var dark = false
   private(set) var usesGlass = false
   private(set) var shortcut: String?
@@ -944,11 +945,15 @@ final class SidebarDotTooltip: NSView {
     ring.shadowOpacity = dark ? 0.15 : 0.08
     plate.backgroundColor = (dark ? NSColor(srgbRed: 0x26 / 255, green: 0x26 / 255, blue: 0x26 / 255, alpha: 1) : panel).cgColor
     plate.borderColor = border.cgColor
+    if compatibility {
+      ring.cornerRadius = 4.5
+      plate.cornerRadius = 4
+    }
     paint()
   }
 
   private func paint() {
-    usesGlass = !reduceTransparency
+    usesGlass = !compatibility && !reduceTransparency
     let ink = NSColor(white: dark ? 1 : 0, alpha: 1)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -1017,7 +1022,7 @@ final class SidebarDotTooltip: NSView {
     guard let anchor, let superview else { return }
     var parent = anchor.superview
     while parent != nil, !(parent is SidebarChromeView) { parent = parent?.superview }
-    guard let sidebar = parent ?? anchor.superview else { return }
+    guard let sidebar = compatibility ? superview : parent ?? anchor.superview else { return }
     let m = SidebarDotTooltipMetrics.self
     self.text = text
     label.stringValue = text
@@ -1041,15 +1046,18 @@ final class SidebarDotTooltip: NSView {
     let shortcutWidth = widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * m.keycapGap
     let windowBounds = sidebar.convert(superview.bounds, from: superview).insetBy(dx: 4, dy: 4)
     var room = windowBounds
-    if (sidebar as? SidebarChromeView)?.state?.rail != true {
+    if !compatibility, (sidebar as? SidebarChromeView)?.state?.rail != true {
       room = room.intersection(sidebar.bounds.insetBy(dx: 4, dy: 0))
     }
-    let tail = keys.isEmpty ? m.trailing : m.labelToKeys + shortcutWidth + m.keysInset
-    let size = NSSize(width: min(room.width, textWidth + m.leading + tail), height: m.height)
+    let leading = compatibility ? 7.0 : m.leading
+    let tail = compatibility ? 7.0 : keys.isEmpty ? m.trailing : m.labelToKeys + shortcutWidth + m.keysInset
+    let size = NSSize(width: min(room.width, textWidth + leading + tail), height: compatibility ? 25 : m.height)
     let item = anchor.convert(anchor.bounds, to: sidebar)
-    let y = sidebar.isFlipped ? item.minY - m.gap - size.height : item.maxY + m.gap
+    let gap = compatibility ? 3.75 : m.gap
+    let y = sidebar.isFlipped ? item.minY - gap - size.height : item.maxY + gap
     let target = NSRect(x: max(room.minX, min((item.midX - size.width / 2).rounded(), room.maxX - size.width)), y: y, width: size.width, height: size.height)
-    guard size.width >= shortcutWidth + m.leading + m.keysInset + m.labelToKeys, room.contains(target) else { return hide() }
+    let minimumWidth = compatibility ? leading + tail + 1 : shortcutWidth + m.leading + m.keysInset + m.labelToKeys
+    guard size.width >= minimumWidth, room.contains(target) else { return hide() }
     let scale = window?.backingScaleFactor ?? 2
     func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
     let placed = sidebar.convert(target, to: superview)
@@ -1060,8 +1068,8 @@ final class SidebarDotTooltip: NSView {
     plate.frame = bounds.insetBy(dx: 0.5, dy: 0.5)
     CATransaction.commit()
     paint()
-    let labelWidth = max(0, size.width - m.leading - tail)
-    label.frame = NSRect(x: m.leading, y: 0, width: labelWidth, height: size.height)
+    let labelWidth = max(0, size.width - leading - tail)
+    label.frame = NSRect(x: leading, y: 0, width: labelWidth, height: size.height)
     var keyX = size.width - m.keysInset - shortcutWidth
     for (keycap, width) in zip(keycaps, widths) {
       keycap.frame = NSRect(x: pixel(keyX), y: pixel((size.height - m.keycapHeight) / 2), width: pixel(keyX + width) - pixel(keyX), height: m.keycapHeight)
@@ -1183,4 +1191,184 @@ public final class SidebarResizeHandle: NSView {
       commit(target)
     }
   }
+}
+
+@MainActor
+public final class CompatibilityProfileChromeView: NSView {
+  public enum Control: Equatable { case dots, indicator }
+
+  public var onProfile: (String) -> Void = { _ in }
+  public var onMenu: () -> Void = {}
+  private let control: Control
+  private let indicator = StripProfileIndicator()
+  private let tooltip = SidebarDotTooltip()
+  private var dots: [CompatibilityProfileDot] = []
+  private var chrome: SidebarChromeState?
+  private var tracking: NSTrackingArea?
+
+  public init(control: Control) {
+    self.control = control
+    super.init(frame: .zero)
+    tooltip.compatibility = true
+    if control == .indicator {
+      indicator.allowsKeyboardActivation = true
+      indicator.focusRingType = .exterior
+      indicator.onPress = { [weak self] in self?.onMenu() }
+      addSubview(indicator)
+    }
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  public override var isFlipped: Bool { true }
+
+  public override func hitTest(_ point: NSPoint) -> NSView? {
+    let hit = super.hitTest(point)
+    return hit === self ? nil : hit
+  }
+
+  public func update(_ state: SidebarChromeState?) {
+    guard chrome != state else { return }
+    chrome = state
+    if control == .dots {
+      let profiles = state?.dots ?? []
+      if dots.map(\.profileId) != profiles.map(\.id) { tooltip.hide() }
+      while dots.count > profiles.count { dots.removeLast().removeFromSuperview() }
+      while dots.count < profiles.count {
+        let dot = CompatibilityProfileDot()
+        dot.onChoose = { [weak self, weak dot] in
+          guard let self, let dot else { return }
+          self.tooltip.hide()
+          self.onProfile(dot.profileId)
+        }
+        addSubview(dot)
+        dots.append(dot)
+      }
+      let dark = state?.dark == true
+      tooltip.look(dark: dark, panel: CSSColor(state?.theme["panel"] ?? "")?.ns ?? .windowBackgroundColor,
+        border: CSSColor(state?.theme["panelBorder"] ?? "")?.ns ?? .clear)
+      for (dot, profile) in zip(dots, profiles) {
+        dot.profileId = profile.id
+        dot.name = profile.name
+        dot.selected = profile.id == state?.currentProfileId
+        dot.ink = dark ? .white : .black
+        dot.repaint()
+      }
+    }
+    needsLayout = true
+  }
+
+  private func indicatorLayout(_ profile: StripControlsState) -> StripIndicatorLayout {
+    StripControlsLayout.indicator(textWidth: StripControlsLayout.nameWidth(profile.title),
+      room: bounds.width, incognito: profile.incognito, profiles: profile.profiles)
+  }
+
+  public override func layout() {
+    super.layout()
+    if control == .indicator {
+      guard let chrome else { indicator.isHidden = true; return }
+      let profile = chrome.controls
+      let layout = indicatorLayout(profile)
+      indicator.isHidden = !layout.shown
+      indicator.set(title: profile.title, showName: layout.showName,
+        color: CSSColor(profile.nameColor)?.ns ?? .labelColor,
+        hover: profile.incognito ? .clear : CSSColor(chrome.theme["tabHover"] ?? "")?.ns ?? .clear,
+        pressed: profile.incognito ? .clear : CSSColor(chrome.theme["tabPressed"] ?? "")?.ns ?? .clear,
+        enabled: !profile.incognito, tooltip: profile.incognito ? nil : "Switch between profiles")
+      indicator.frame = CGRect(x: 0, y: 0.5, width: layout.width, height: StripControlsLayout.height)
+    } else {
+      let x = (bounds.width - CGFloat(dots.count) * 12) / 2
+      for (index, dot) in dots.enumerated() {
+        dot.frame = CGRect(x: x + CGFloat(index) * 12, y: 5, width: 12, height: 28)
+      }
+    }
+  }
+
+  public override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let tracking { removeTrackingArea(tracking) }
+    let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self)
+    addTrackingArea(area)
+    tracking = area
+  }
+
+  public override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+  public override func mouseExited(with event: NSEvent) { updateHover(nil) }
+
+  public override func mouseMoved(with event: NSEvent) {
+    updateHover(convert(event.locationInWindow, from: nil))
+  }
+
+  private func updateHover(_ point: CGPoint?) {
+    if control == .indicator {
+      indicator.hovered = point.map { !indicator.isHidden && indicator.frame.contains($0) } ?? false
+      return
+    }
+    let dot = point.flatMap { point in dots.first { $0.frame.contains(point) } }
+    guard dot !== dots.first(where: \.hovered) else { return }
+    for item in dots { item.hovered = item === dot }
+    tooltip.hide()
+    if let dot { tooltip.show(dot.name, above: dot) }
+  }
+
+  public override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow == nil {
+      tooltip.hide()
+      tooltip.removeFromSuperview()
+    }
+    super.viewWillMove(toWindow: newWindow)
+  }
+
+  #if DEBUG
+  public func describe() -> [[String: Any]] {
+    guard let root = window?.contentView, !isHiddenOrHasHiddenAncestor else { return [] }
+    func rect(_ view: NSView) -> [CGFloat] {
+      let frame = view.convert(view.bounds, to: root)
+      return [frame.minX, root.isFlipped ? frame.minY : root.bounds.height - frame.maxY, frame.width, frame.height]
+    }
+    if control == .indicator {
+      guard !indicator.isHidden, let controls = chrome?.controls else { return [] }
+      return [["label": controls.title, "frame": rect(indicator), "text": indicatorLayout(controls).showName, "role": "button"]]
+    }
+    return dots.map { ["label": $0.name, "frame": rect($0), "selected": $0.selected, "ink": Double($0.inkOpacity * 100).rounded() / 100, "role": "button"] }
+  }
+  #endif
+}
+
+@MainActor
+private final class CompatibilityProfileDot: StripHoverView {
+  var profileId = ""
+  var name = ""
+  var selected = false
+  var ink: NSColor = .black
+  var onChoose: (() -> Void)?
+  private let dot = CALayer()
+
+  var inkOpacity: Float { selected ? 0.85 : hovered ? 0.4 : 0.2 }
+  override var accessibleName: String? { name }
+  override var keyboardActivationEnabled: Bool { true }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    focusRingType = .exterior
+    dot.cornerRadius = 3
+    dot.actions = SurfaceLayer.noActions
+    layer?.addSublayer(dot)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func layout() {
+    super.layout()
+    dot.frame = CGRect(x: bounds.midX - 3, y: bounds.midY - 3, width: 6, height: 6)
+  }
+
+  override func repaint() {
+    dot.backgroundColor = ink.cgColor
+    dot.opacity = inkOpacity
+  }
+
+  override func press(_ mods: SidebarClickMods) { onChoose?() }
+
+  override func accessibilityValue() -> Any? { NSNumber(value: selected) }
 }

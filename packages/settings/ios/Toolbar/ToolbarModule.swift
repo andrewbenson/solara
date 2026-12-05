@@ -431,22 +431,24 @@ enum SidebarAddressBridge {
       guard let presented = source.state else { return }
       let target = NativeStoreHandle.store?.state.activeTabId(windowId)
       if NativeStoreHandle.ownsWorkspace, presented.tabId != (target ?? "") { return }
-      if NativeToolbarActions.perform(click, source: source, windowId: windowId, target: .window) { return }
-      let bar = SidebarAddressBars.shared.existing(windowId)
-      if NativeOmniboxActions.ownsActions, click.id == "url" || click.id == "urlEdit",
-        NativeStoreHandle.store?.state.activeTabId(windowId) == nil { return }
-      if let store = NativeStoreHandle.store, let tabId = store.state.activeTabId(windowId),
-        click.id == "urlEdit" || click.kind == .menu || bar?.state?.url?.developer == nil,
-        NativeOmniboxActions.addressClick(click, windowId: windowId, tabId: tabId, view: bar) {
-        if click.id == "urlEdit", click.kind == .submit {
-          Task { @MainActor in _ = await SettingsAdapters.js("sidebar.addressClick", windowId, ["tabId": tabId, "id": "urlEdit", "kind": "cancel", "nativeActions": true]) }
+      if click.id == "url", click.kind == .press,
+        let store = WorkspaceWrites.store, !store.memory.closingWindows.contains(windowId),
+        !source.isHiddenOrHasHiddenAncestor, let window = source.window, WindowHost.window(id: windowId) === window,
+        store.state.windows[windowId] != nil,
+        (target.flatMap { store.state.tabs[$0]?.url.isEmpty } ?? true) {
+        if (try? store.dispatch(Command("openPanel", [.string(windowId), ""]), origin: .native)) != nil {
+          NativeOmniboxView.hosts[windowId]?.view?.openNativePanel(text: "")
         }
         return
       }
-      guard NativeToolbarActions.allowsFallback(click) else { return }
-      var payload: [String: Any] = ["id": click.id, "kind": click.kind.rawValue, "meta": click.meta, "alt": click.alt, "shift": click.shift, "text": click.text ?? NSNull()]
-      payload["tabId"] = presented.tabId
-      Task { @MainActor in _ = await SettingsAdapters.js("sidebar.addressClick", windowId, payload) }
+      if NativeToolbarActions.perform(click, source: source, windowId: windowId, target: .window) { return }
+      let bar = SidebarAddressBars.shared.existing(windowId)
+      if let tabId = target, click.id == "urlEdit" || click.kind == .menu || bar?.state?.url?.developer == nil,
+        NativeOmniboxActions.addressClick(click, windowId: windowId, tabId: tabId, view: bar) { return }
+      guard NativeToolbarActions.allowsFallback(click), click.kind == .menu,
+        click.id == "back" || click.id == "forward", let target else { return }
+      let direction = click.id
+      Task { @MainActor in _ = await SettingsAdapters.js("sidebar.historyMenu", windowId, target, direction) }
     }
     SidebarAddressBars.shared.onAnchors = { windowId, anchors in
       NativeWindowShell.host(windowId)?.scheduleLayoutProjection()

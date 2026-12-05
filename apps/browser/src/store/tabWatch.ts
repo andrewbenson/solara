@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useBrowser, type BrowserState } from "./browser";
 import type { Tab } from "./types";
 
@@ -50,30 +50,6 @@ export function useTabValue<T>(tabId: string, select: (tab: Tab | undefined) => 
 }
 
 const inert = Object.assign((_: () => void) => () => {}, { inert: true });
-
-const profileWatchers = new Set<() => void>();
-let watchingProfiles = false;
-
-function watchProfiles(listener: () => void): () => void {
-  if (!watchingProfiles) {
-    watchingProfiles = true;
-    subscribeOf(useBrowser)((s, prev) => {
-      if (s.profiles !== prev.profiles) for (const l of [...profileWatchers]) l();
-    });
-  }
-  profileWatchers.add(listener);
-  return () => profileWatchers.delete(listener);
-}
-
-export function useProfilesValue<T>(key: string, select: (profiles: BrowserState["profiles"]) => T): T {
-  const read = () => select(useBrowser.getState().profiles);
-  const [value, setValue] = useState(read);
-  useEffect(() => {
-    setValue(read());
-    return watchProfiles(() => setValue(read()));
-  }, [key]);
-  return value;
-}
 
 export function useStoreWhile<S, T>(store: Readable<S>, live: boolean, select: (s: S) => T): T {
   return useSyncExternalStore(live ? subscribeOf(store) : inert, () => select(store.getState()));

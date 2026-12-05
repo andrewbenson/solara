@@ -1,3 +1,4 @@
+import { SolaraHostedView } from "@solara/settings";
 import { FileDropArea, WindowDragRegion } from "@solara/shell";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
@@ -5,9 +6,7 @@ import { layout, useTheme } from "../lib/theme";
 import { useWindowId } from "../store/hooks";
 import { SIDEBAR_FOOTER_DOWNLOADS, SIDEBAR_HEADER_WITH_FIELD, useAddressBarInSidebar, useNativeWindowPreferences } from "./layout/windowLayout";
 import { DownloadsButton } from "./Downloads";
-import { PROFILE_INDICATOR_X, ProfileIndicator } from "./ProfileIndicator";
-import { PROFILE_DOTS_HEIGHT, ProfileDots, useProfileDotsShown } from "./profiles/ProfileDots";
-import { SidebarAddressRow, SidebarHeaderTools } from "./sidebar/AddressBar";
+import { SidebarHeaderTools } from "./sidebar/AddressBar";
 import { dismissHoverIn } from "./sidebar/hover";
 import { ResizeHandle } from "./sidebar/ResizeHandle";
 import { NativeSidebar, nativeSidebarShell, shellColumnFitsAddressBar } from "./sidebar/NativeSidebar";
@@ -16,6 +15,8 @@ import { useHover } from "./primitives";
 import { installUpdateNow, UPDATE_PILL_BAND, UPDATE_PILL_HEIGHT, UPDATE_PILL_TEXT, updatePillTooltip, usePendingUpdate } from "../lib/pendingUpdate";
 
 const GLOW_ROOM = 24;
+const PROFILE_INDICATOR_X = 84;
+const PROFILE_DOTS_HEIGHT = 41;
 
 export function Sidebar({ width }: { width: number }) {
   const windowId = useWindowId();
@@ -36,7 +37,7 @@ function SidebarFallback({ width, addressBar }: { width: number; addressBar: boo
   useLayoutEffect(() => dismissHoverIn(windowId), [windowId, current]);
   const header = addressBar ? SIDEBAR_HEADER_WITH_FIELD : layout.sidebarHeader;
   const hasDownloads = useNativeWindowPreferences(windowId, (value) => value?.hasDownloads === true);
-  const dots = useProfileDotsShown(windowId);
+  const dots = useNativeWindowPreferences(windowId, (value) => (value?.profileChrome?.dots.length ?? 0) > 1);
   const footerDownloads = addressBar && hasDownloads;
   const pending = usePendingUpdate();
   const footerRow = dots || footerDownloads ? PROFILE_DOTS_HEIGHT : 0;
@@ -61,7 +62,7 @@ function SidebarFallback({ width, addressBar }: { width: number; addressBar: boo
 
       {footerRow ? (
         <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: footerRow }}>
-          {dots ? <ProfileDots windowId={windowId} /> : null}
+          {dots ? <SolaraHostedView kind="compatibilityProfileDots" windowId={windowId} style={StyleSheet.absoluteFill} /> : null}
           {footerDownloads ? (
             <View style={{ position: "absolute", left: layout.sidebarInset, bottom: SIDEBAR_FOOTER_DOWNLOADS.bottom }}>
               <DownloadsButton windowId={windowId} />
@@ -73,13 +74,10 @@ function SidebarFallback({ width, addressBar }: { width: number; addressBar: boo
       <View style={{ height: header }}>
         <WindowDragRegion style={StyleSheet.absoluteFill} />
         {addressBar ? (
-          <>
-            <SidebarHeaderTools width={width} />
-            <SidebarAddressRow width={width} />
-          </>
+          <SidebarHeaderTools width={width} />
         ) : (
           <View pointerEvents="box-none" style={{ height: layout.sidebarHeader, flexDirection: "row", alignItems: "flex-start", paddingLeft: PROFILE_INDICATOR_X, paddingRight: 7, paddingTop: 27 - 17 }}>
-            <ProfileIndicator room={width - PROFILE_INDICATOR_X - 7 - (hasDownloads ? 34 + 2 : 0)} />
+            <SolaraHostedView kind="compatibilityProfileIndicator" windowId={windowId} style={{ width: Math.max(0, width - PROFILE_INDICATOR_X - 7 - (hasDownloads ? 36 : 0)), height: 35 }} />
             <View pointerEvents="none" style={{ flex: 1 }} />
             {hasDownloads ? <DownloadsButton windowId={windowId} /> : null}
           </View>

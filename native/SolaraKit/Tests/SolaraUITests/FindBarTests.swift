@@ -49,6 +49,13 @@ import Testing
     }
   }
 
+  @Test func replacementReadsThePageResultEnvelope() {
+    #expect(FindEditingScript.replacementCount(.string(#"{"field":true,"count":2}"#)) == 2)
+    #expect(FindEditingScript.replacementCount(.string(#"{"field":true,"count":0}"#)) == 0)
+    #expect(FindEditingScript.replacementCount(.string(#"{"field":false,"count":0}"#)) == nil)
+    #expect(FindEditingScript.replacementCount(.string("invalid")) == nil)
+  }
+
   @Test func matchCountsAndNoResultsUseNativeLabels() throws {
     let bar = view(try state())
     #expect(labels(bar) == ["2", "3"])

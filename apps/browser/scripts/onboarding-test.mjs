@@ -150,7 +150,7 @@ try {
   });
 
   await rep.check("another window keeps its New Tab field during onboarding", async () => {
-    const r = await run(`return rootWindow().then((first) => { const id = ac.store.getState().createWindow(); return settle(1500).then(() => C.chromeWindows()).then((ws) => { const other = ws.find((w) => w.hasRoot && w.window !== first)?.window; return Promise.all([windowsAx(), focusOf(first), other ? focusOf(other) : "", C.devWindow(first, "ax"), other ? C.devWindow(other, "ax") : ""]); }).then((out) => [...out, id]); })`);
+    const r = await run(`return rootWindow().then((first) => { const id = ac.store.getState().createWindow({ frame: [80, 100, 800, 580] }); return settle(1500).then(() => C.chromeWindows()).then((ws) => { const other = ws.find((w) => w.hasRoot && w.window !== first)?.window; return Promise.all([windowsAx(), focusOf(first), other ? focusOf(other) : "", C.devWindow(first, "ax"), other ? C.devWindow(other, "ax") : ""]); }).then((out) => [...out, id]); })`);
     const [axes, onboardingFocus, otherFocus, onboardingAx, otherAx, otherId] = r;
     try {
       assert.equal(axes.length, 2, "two windows");

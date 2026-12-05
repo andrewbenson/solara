@@ -1,5 +1,7 @@
 #include "solara/core/ac_autofill_prompt.h"
 
+#include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -7,6 +9,10 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/rand_util.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
@@ -30,8 +36,13 @@
 #include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 #include "components/autofill/core/browser/ui/payments/payments_ui_closed_reasons.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #import "solara/core/solaracore_internal.h"
 #include "solara/core/ac_browser.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -59,46 +70,84 @@ NSArray<NSString*>* Lines(const std::u16string& text) {
 }
 
 int g_last_prompt_id = 0;
+bool g_admission_open = true;
+
+const std::string& AutofillNonce() {
+  static const base::NoDestructor<std::string> nonce(
+      "a" + base::NumberToString(base::RandUint64()));
+  return *nonce;
+}
 
 class Prompt;
+
+std::map<std::string, base::WeakPtr<Prompt>>& Registry() {
+  static base::NoDestructor<std::map<std::string, base::WeakPtr<Prompt>>> registry;
+  return *registry;
+}
 
 struct PromptSlot : public base::SupportsUserData::Data {
   base::WeakPtr<Prompt> prompt;
 };
 const char kSlotKey[] = "solaracore_autofill_prompt";
 
-class Prompt : public autofill::AutofillBubbleBase {
+class Prompt : public autofill::AutofillBubbleBase, public content::WebContentsObserver {
  public:
   explicit Prompt(content::WebContents* contents)
-      : contents_(contents->GetWeakPtr()), id_(++g_last_prompt_id) {}
+      : content::WebContentsObserver(contents),
+        contents_(contents->GetWeakPtr()),
+        id_(++g_last_prompt_id),
+        receipt_(AutofillNonce() + "." + base::NumberToString(id_)),
+        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+        origin_(contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()) {
+    contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+        [this](content::RenderFrameHost* frame) { source_frames_.insert(frame->GetFrameToken()); });
+  }
   Prompt(const Prompt&) = delete;
   Prompt& operator=(const Prompt&) = delete;
-  ~Prompt() override = default;
+  ~Prompt() override {
+    auto found = Registry().find(receipt_);
+    if (found != Registry().end() && !found->second) {
+      Registry().erase(found);
+    }
+  }
 
-  int prompt_id() const { return id_; }
+  const std::string& receipt() const { return receipt_; }
   bool closed() const { return closed_; }
+  content::WebContents* source() const { return contents_.get(); }
   base::WeakPtr<Prompt> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
+
+  bool Live() const {
+    if (closed_ || claim_ || !offered_ || !contents_) {
+      return false;
+    }
+    content::RenderFrameHost* document = document_.AsRenderFrameHostIfValid();
+    return document && document->IsActive() && document == contents_->GetPrimaryMainFrame();
+  }
 
   virtual NSDictionary<NSString*, id>* Describe() const = 0;
 
   NSDictionary<NSString*, id>* Payload() const {
     NSMutableDictionary<NSString*, id>* payload = [Describe() mutableCopy];
-    payload[@"id"] = @(id_);
-    payload[@"origin"] =
-        contents_ ? base::SysUTF8ToNSString(
-                        contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize())
-                  : @"";
+    payload[@"receipt"] = base::SysUTF8ToNSString(receipt_);
+    payload[@"origin"] = base::SysUTF8ToNSString(origin_.Serialize());
     return payload;
   }
 
   autofill::AutofillBubbleBase* Show() {
+    if (!g_admission_open) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Prompt::Retire, GetWeakPtr()));
+      return this;
+    }
+    offered_ = true;
+    Registry()[receipt_] = GetWeakPtr();
     auto slot = std::make_unique<PromptSlot>();
     slot->prompt = GetWeakPtr();
     contents_->SetUserData(kSlotKey, std::move(slot));
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](base::WeakPtr<Prompt> prompt) {
-                         if (prompt && !prompt->closed()) {
+                         if (prompt && prompt->Live()) {
                            prompt->Notify(prompt->Payload());
                          }
                        },
@@ -106,22 +155,65 @@ class Prompt : public autofill::AutofillBubbleBase {
     return this;
   }
 
-  void Answer(NSString* action) {
-    if (closed_) {
-      return;
-    }
-    if ([action isEqualToString:@"accept"]) {
-      Accept();
-    } else if ([action isEqualToString:@"decline"]) {
-      Decline();
-    } else if (![action isEqualToString:@"dismiss"]) {
-      return;
-    }
-    Close(ClosedBy::kUser, action);
+  std::string Claim(const std::string& action) {
+    claim_ = base::RandUint64() | 1;
+    action_ = action;
+    Detach();
+    return receipt_ + "#" + action + "#" + base::NumberToString(claim_);
   }
 
-  void Hide() override { Close(ClosedBy::kChrome, nil); }
+  bool Claimed(const std::string& action, uint64_t claim) const {
+    return !closed_ && claim_ && claim_ == claim && action_ == action;
+  }
+
+  NSString* Apply() {
+    answering_ = true;
+    NSString* outcome = @"dismissed";
+    NSString* action = base::SysUTF8ToNSString(action_);
+    if (action_ == "accept") {
+      if (!StillCurrent()) {
+        answering_ = false;
+        Close(ClosedBy::kChrome, nil);
+        return @"retired";
+      }
+      Accept();
+      outcome = @"applied";
+    } else if (action_ == "decline") {
+      Decline();
+      outcome = @"declined";
+    }
+    answering_ = false;
+    Close(ClosedBy::kUser, action);
+    return outcome;
+  }
+
+  void Retire() { Close(ClosedBy::kChrome, nil); }
+
+  void Hide() override {
+    if (answering_) {
+      return;
+    }
+    Close(ClosedBy::kChrome, nil);
+  }
   bool IsMouseHovered() const override { return false; }
+
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (closed_ || !navigation->IsInPrimaryMainFrame() || !navigation->HasCommitted() ||
+        navigation->IsSameDocument()) {
+      return;
+    }
+    if (OwnSubmission(navigation)) {
+      edge_used_ = true;
+      document_ = navigation->GetRenderFrameHost()->GetWeakDocumentPtr();
+      return;
+    }
+    Retire();
+  }
+
+  void WebContentsDestroyed() override {
+    contents_ = nullptr;
+    Retire();
+  }
 
  protected:
   enum class ClosedBy { kUser, kChrome };
@@ -129,20 +221,42 @@ class Prompt : public autofill::AutofillBubbleBase {
   virtual void Accept() = 0;
   virtual void Decline() = 0;
   virtual void Closed(ClosedBy by, NSString* action) = 0;
+  virtual bool StillCurrent() const { return true; }
+  virtual bool ControllerShowsThis() const = 0;
 
  private:
-  void Close(ClosedBy by, NSString* action) {
-    if (closed_) {
-      return;
+  bool OwnSubmission(content::NavigationHandle* navigation) const {
+    if (edge_used_ || claim_ || !navigation->IsFormSubmission() ||
+        !navigation->IsRendererInitiated() || navigation->IsErrorPage() ||
+        navigation->IsServedFromBackForwardCache() ||
+        navigation->IsPrerenderedPageActivation()) {
+      return false;
     }
-    closed_ = true;
+    const std::optional<blink::LocalFrameToken>& initiator =
+        navigation->GetInitiatorFrameToken();
+    return initiator && source_frames_.contains(*initiator);
+  }
+
+  void Detach() {
     if (contents_) {
       auto* slot = static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey));
       if (slot && slot->prompt.get() == this) {
         contents_->RemoveUserData(kSlotKey);
       }
     }
-    Notify(@{@"id" : @(id_), @"closed" : @YES});
+  }
+
+  void Close(ClosedBy by, NSString* action) {
+    if (closed_) {
+      return;
+    }
+    closed_ = true;
+    Observe(nullptr);
+    Detach();
+    Registry().erase(receipt_);
+    if (offered_) {
+      Notify(@{@"receipt" : base::SysUTF8ToNSString(receipt_), @"closed" : @YES});
+    }
     Closed(by, action);
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
   }
@@ -165,7 +279,16 @@ class Prompt : public autofill::AutofillBubbleBase {
 
   base::WeakPtr<content::WebContents> contents_;
   const int id_;
+  const std::string receipt_;
+  content::WeakDocumentPtr document_;
+  std::set<blink::LocalFrameToken> source_frames_;
+  const url::Origin origin_;
+  bool offered_ = false;
   bool closed_ = false;
+  bool edge_used_ = false;
+  bool answering_ = false;
+  uint64_t claim_ = 0;
+  std::string action_;
   base::WeakPtrFactory<Prompt> weak_factory_{this};
 };
 
@@ -201,7 +324,16 @@ class SaveAddressPrompt : public Prompt {
   void Decline() override {
     controller_->OnUserDecision(controller_->GetCancelCallbackValue(), std::nullopt);
   }
-  void Closed(ClosedBy, NSString*) override { controller_->OnBubbleClosed(); }
+  void Closed(ClosedBy, NSString*) override {
+    if (ControllerShowsThis()) {
+      controller_->OnBubbleClosed();
+    }
+  }
+  bool ControllerShowsThis() const override {
+    auto* current =
+        source() ? autofill::AddressBubblesController::FromWebContents(source()) : nullptr;
+    return current && current->GetBubbleView() == this;
+  }
 
  private:
   std::unique_ptr<autofill::SaveAddressBubbleController> controller_;
@@ -262,7 +394,16 @@ class UpdateAddressPrompt : public Prompt {
     controller_->OnUserDecision(Decision::kAccepted, controller_->GetProfileToSave());
   }
   void Decline() override { controller_->OnUserDecision(Decision::kDeclined, std::nullopt); }
-  void Closed(ClosedBy, NSString*) override { controller_->OnBubbleClosed(); }
+  void Closed(ClosedBy, NSString*) override {
+    if (ControllerShowsThis()) {
+      controller_->OnBubbleClosed();
+    }
+  }
+  bool ControllerShowsThis() const override {
+    auto* current =
+        source() ? autofill::AddressBubblesController::FromWebContents(source()) : nullptr;
+    return current && current->GetBubbleView() == this;
+  }
 
  private:
   std::unique_ptr<autofill::UpdateAddressBubbleController> controller_;
@@ -296,6 +437,14 @@ class SaveCardPrompt : public Prompt {
  protected:
   void Accept() override { controller_->OnSaveButton({}); }
   void Decline() override {}
+  bool StillCurrent() const override { return ControllerShowsThis(); }
+  bool ControllerShowsThis() const override {
+    auto* current =
+        source() ? autofill::SaveCardBubbleControllerImpl::FromWebContents(source()) : nullptr;
+    return current &&
+           static_cast<autofill::SaveCardBubbleController*>(current) == controller_.get() &&
+           current->GetPaymentBubbleView() == this;
+  }
   void Closed(ClosedBy by, NSString* action) override {
     autofill::PaymentsUiClosedReason reason = autofill::PaymentsUiClosedReason::kNotInteracted;
     if (by == ClosedBy::kUser) {
@@ -303,7 +452,9 @@ class SaveCardPrompt : public Prompt {
                : [action isEqualToString:@"decline"] ? autofill::PaymentsUiClosedReason::kCancelled
                                                      : autofill::PaymentsUiClosedReason::kClosed;
     }
-    std::move(on_closed_).Run(reason);
+    if (ControllerShowsThis()) {
+      std::move(on_closed_).Run(reason);
+    }
   }
 
  private:
@@ -351,7 +502,19 @@ class SkippedBubble : public autofill::AutofillBubbleBase {
 Prompt* PendingPrompt(content::WebContents* contents) {
   auto* slot = contents ? static_cast<PromptSlot*>(contents->GetUserData(kSlotKey)) : nullptr;
   Prompt* prompt = slot ? slot->prompt.get() : nullptr;
-  return prompt && !prompt->closed() ? prompt : nullptr;
+  return prompt && prompt->Live() ? prompt : nullptr;
+}
+
+bool KnownAction(const std::string& action) {
+  return action == "accept" || action == "decline" || action == "dismiss";
+}
+
+std::vector<base::WeakPtr<Prompt>> RegisteredPrompts() {
+  std::vector<base::WeakPtr<Prompt>> prompts;
+  for (const auto& [receipt, prompt] : Registry()) {
+    prompts.push_back(prompt);
+  }
+  return prompts;
 }
 
 }
@@ -421,15 +584,68 @@ autofill::AutofillBubbleBase* SkipAddressSignInPromo(content::WebContents* conte
       }));
 }
 
-NSDictionary<NSString*, id>* AutofillPrompt(content::WebContents* contents) {
+NSDictionary<NSString*, id>* LiveAutofillOffer(content::WebContents* contents) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   Prompt* prompt = PendingPrompt(contents);
   return prompt ? prompt->Payload() : nil;
 }
 
-void ResolveAutofillPrompt(content::WebContents* contents, NSInteger prompt_id, NSString* action) {
-  Prompt* prompt = PendingPrompt(contents);
-  if (prompt && prompt->prompt_id() == prompt_id) {
-    prompt->Answer(action);
+std::string ClaimAutofillOperation(content::WebContents* source,
+                                   const std::string& receipt,
+                                   const std::string& action,
+                                   std::string* outcome) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  *outcome = "rejected";
+  if (!source || !KnownAction(action) || !receipt.starts_with(AutofillNonce() + ".")) {
+    return std::string();
+  }
+  auto found = Registry().find(receipt);
+  Prompt* prompt = found == Registry().end() ? nullptr : found->second.get();
+  if (prompt && prompt->source() != source) {
+    return std::string();
+  }
+  if (!g_admission_open || !prompt || !prompt->Live()) {
+    *outcome = "retired";
+    return std::string();
+  }
+  *outcome = "claimed";
+  return prompt->Claim(action);
+}
+
+NSString* ApplyAutofillOperation(const std::string& claim) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  std::vector<std::string> parts =
+      base::SplitString(claim, "#", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  uint64_t token = 0;
+  if (parts.size() != 3 || !base::StringToUint64(parts[2], &token) || !token) {
+    return @"rejected";
+  }
+  auto found = Registry().find(parts[0]);
+  Prompt* prompt = found == Registry().end() ? nullptr : found->second.get();
+  if (!prompt || !prompt->Claimed(parts[1], token)) {
+    return @"retired";
+  }
+  if (!g_admission_open) {
+    prompt->Retire();
+    return @"retired";
+  }
+  return prompt->Apply();
+}
+
+void RevokeAutofillOperations(content::WebContents* contents) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  for (const base::WeakPtr<Prompt>& prompt : RegisteredPrompts()) {
+    if (prompt && (!contents || prompt->source() == contents)) {
+      prompt->Retire();
+    }
+  }
+}
+
+void SetAutofillAdmission(bool open) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  g_admission_open = open;
+  if (!open) {
+    RevokeAutofillOperations(nullptr);
   }
 }
 

@@ -159,13 +159,13 @@ enum PanePrompts {
     observedStore = next
     SolaraCoreCredentialGate.revokeAll()
     if let next {
-      for (id, tab) in next.state.tabs.map { SolaraCoreCredentialGate.note(tab: id, profile: tab.profileId, window: tab.windowId) }
+      for (id, tab) in next.state.tabs.map { SolaraCoreCredentialGate.note(tab: id, profile: tab.profileId, window: tab.windowId, revision: 0) }
     }
     storeSubscription = next?.subscribe { commit in
       guard !commit.changes.tabs.isEmpty || !commit.changes.windows.isEmpty || !commit.changes.profiles.isEmpty else { return }
       for id in commit.changes.tabs.upserted + commit.changes.tabs.removed {
         let tab = commit.state.tabs[id]
-        SolaraCoreCredentialGate.note(tab: id, profile: tab?.profileId, window: tab?.windowId)
+        SolaraCoreCredentialGate.note(tab: id, profile: tab?.profileId, window: tab?.windowId, revision: commit.rev)
       }
       DispatchQueue.main.async { tabsMoved() }
     }
@@ -609,7 +609,7 @@ enum PanePrompts {
       }
       page.autofill = nil
       update(tabId, page)
-      sendCredentialAnswer(.autofill, windowId, tabId, prompt.id, action)
+      sendCredentialAnswer(.autofill, windowId, tabId, action, prompt.receipt, prompt.presentation)
     case .externalApp:
       guard let request = page.externalApp, shown == receipt(binding, request.key) else { return }
       if case .toggle(let on) = event {

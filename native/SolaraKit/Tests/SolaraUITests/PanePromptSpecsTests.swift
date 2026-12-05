@@ -96,14 +96,31 @@ import Testing
 
 @Suite struct PaneMorePromptsTests {
   private func take(_ page: inout PanePromptPage, _ name: String, _ payload: [String: Any]) -> Bool { page.take(name, payload) }
-  private let address: [String: Any] = ["id": 4, "kind": "saveAddress", "origin": "https://a.test", "title": "Save address?", "message": "", "accept": "Save", "decline": "No thanks", "footer": "", "lines": ["Jane Doe", "1 Meadow Lane"]]
+  private let address: [String: Any] = ["receipt": "a1.4", "presentation": "9", "kind": "saveAddress", "origin": "https://a.test", "title": "Save address?", "message": "", "accept": "Save", "decline": "No thanks", "footer": "", "lines": ["Jane Doe", "1 Meadow Lane"]]
 
-  @Test func autofillClosesOnlyForItsOwnId() {
+  @Test func autofillClosesOnlyForItsOwnReceipt() {
     var page = PanePromptPage()
     #expect(take(&page, "onAutofillPrompt", address))
-    #expect(!take(&page, "onAutofillPrompt", ["id": 3, "closed": true]))
-    #expect(take(&page, "onAutofillPrompt", ["id": 4, "closed": true]))
+    #expect(!take(&page, "onAutofillPrompt", ["receipt": "a1.3", "closed": true]))
+    #expect(!take(&page, "onAutofillPrompt", ["id": 4, "closed": true]))
+    #expect(take(&page, "onAutofillPrompt", ["receipt": "a1.4", "closed": true]))
     #expect(page.autofill == nil)
+  }
+
+  @Test func autofillNeedsAReceiptAndAPresentation() {
+    var page = PanePromptPage()
+    var bare = address
+    bare.removeValue(forKey: "presentation")
+    #expect(!take(&page, "onAutofillPrompt", bare))
+    bare = address
+    bare.removeValue(forKey: "receipt")
+    bare["id"] = 4
+    #expect(!take(&page, "onAutofillPrompt", bare))
+    #expect(take(&page, "onAutofillPrompt", address))
+    var again = address
+    again["presentation"] = "10"
+    #expect(take(&page, "onAutofillPrompt", again))
+    #expect(page.autofill?.key == "10")
   }
 
   @Test func autofillSpecs() {

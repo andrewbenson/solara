@@ -3178,14 +3178,6 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
   }
 }
 
-- (NSDictionary<NSString*, id>*)autofillPrompt {
-  return solaracore::AutofillPrompt(_contents);
-}
-
-- (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString*)action {
-  solaracore::ResolveAutofillPrompt(_contents, promptId, action);
-}
-
 @end
 
 NSDictionary<NSString*, id>* ac_password_offer_v1(SolaraCoreTab* tab) {
@@ -3220,14 +3212,44 @@ NSString* ac_password_apply_v1(NSString* claim,
       base::SysNSStringToUTF8(claim), username, password));
 }
 
+NSDictionary<NSString*, id>* ac_autofill_offer_v1(SolaraCoreTab* tab) {
+  return tab.contents ? solaracore::LiveAutofillOffer(tab.contents) : nil;
+}
+
+NSString* ac_autofill_claim_v1(SolaraCoreTab* source,
+                               NSString* receipt,
+                               NSString* action,
+                               NSString** outcome) {
+  std::string result = "rejected";
+  std::string claim;
+  if (source.contents && receipt.length && action.length) {
+    claim = solaracore::ClaimAutofillOperation(
+        source.contents, base::SysNSStringToUTF8(receipt),
+        base::SysNSStringToUTF8(action), &result);
+  }
+  if (outcome) {
+    *outcome = base::SysUTF8ToNSString(result);
+  }
+  return claim.empty() ? nil : base::SysUTF8ToNSString(claim);
+}
+
+NSString* ac_autofill_apply_v1(NSString* claim) {
+  if (!claim.length) {
+    return @"rejected";
+  }
+  return solaracore::ApplyAutofillOperation(base::SysNSStringToUTF8(claim));
+}
+
 void ac_credentials_revoke_v1(SolaraCoreTab* tab) {
   if (tab.contents) {
     solaracore::RevokePasswordOperations(tab.contents);
+    solaracore::RevokeAutofillOperations(tab.contents);
   }
 }
 
 void ac_credentials_admission_v1(BOOL open) {
   solaracore::SetCredentialAdmission(open);
+  solaracore::SetAutofillAdmission(open);
 }
 
 void ac_desktop_capture_answer_v1(SolaraCoreTab* tab, NSString* receipt,

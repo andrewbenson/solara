@@ -12,7 +12,7 @@ extern "C" {
 
 #define AC_ENGINE_EXPORT __attribute__((visibility("default")))
 
-#define AC_ENGINE_ABI_VERSION 3
+#define AC_ENGINE_ABI_VERSION 4
 #define AC_NOTIFICATIONS_PROTOCOL_VERSION 2
 #define AC_NOTIFICATIONS_NATIVE_API_VERSION 40
 

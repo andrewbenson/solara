@@ -13,6 +13,11 @@ NSString *_Nullable SolaraCredentialClaim(NSString *tab, NSString *receipt, NSSt
 NSString *SolaraCredentialApply(NSString *tab, NSString *receipt, NSString *claim, NSString *_Nullable username,
                                 NSString *_Nullable password);
 NSDictionary<NSString *, id> *_Nullable SolaraCredentialOffer(SolaraCoreTab *tab);
+NSString *_Nullable SolaraCredentialClaimAutofill(NSString *tab, NSString *receipt, NSString *presentation, SolaraCoreTab *source,
+                                                  NSString *action, NSString *_Nonnull *_Nonnull outcome);
+NSString *SolaraCredentialApplyAutofill(NSString *tab, NSString *receipt, NSString *claim, SolaraCoreTab *source);
+NSDictionary<NSString *, id> *_Nullable SolaraCredentialAutofillOffer(SolaraCoreTab *tab);
+BOOL SolaraCredentialIsAutofillReceipt(NSString *receipt);
 void SolaraCredentialRevokeSource(SolaraCoreTab *tab);
 
 #ifdef __cplusplus

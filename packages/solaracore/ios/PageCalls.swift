@@ -137,7 +137,7 @@ public enum PageCalls {
     "zoomStep", "find", "stopFinding", "print", "runPageCommand", "showDevTools", "executeJavaScript", "evaluate",
     "navigationEntries", "capturePicture", "downloadFavicon", "downloadImage", "mediaCommand",
     "requestPictureInPicture", "takeControlPress", "exitPictureInPicture", "getSecurityInfo", "pageCookies",
-    "openBlockedPopup", "clearSiteData", "answerPasswordOffer", "resolveAutofillPrompt", "executeExtensionAction",
+    "openBlockedPopup", "clearSiteData", "answerPasswordOffer", "answerAutofillOffer", "executeExtensionAction",
     "resolveDisplayMedia", "mediaCaptureSourceId", "resolveUnresponsive", "discard", "setFrozen", "reasonsNotToSleep",
     "sleepIfEligible",
   ]
@@ -193,7 +193,8 @@ public enum PageCalls {
     case "answerPasswordOffer":
       return resolve(web.answerPasswordOffer(try a.string(required: 0), presentation: try a.string(required: 1),
         action: try a.string(required: 2), username: a.string(3), password: a.string(4)))
-    case "resolveAutofillPrompt": web.resolveAutofillPrompt(try a.int(required: 0), action: try a.string(required: 1))
+    case "answerAutofillOffer":
+      return resolve(web.answerAutofillOffer(try a.string(required: 0), presentation: try a.string(required: 1), action: try a.string(required: 2)))
     case "executeExtensionAction": return resolve(web.executeExtensionAction(try a.string(required: 0)))
     case "resolveDisplayMedia": web.resolveDisplayMedia(try a.string(required: 0), sourceId: a.string(1), audio: try a.bool(required: 2))
     case "mediaCaptureSourceId": return resolve(web.mediaCaptureSourceId)

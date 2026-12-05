@@ -5,6 +5,9 @@ _ac_password_offer_v1
 _ac_password_claim_v1
 _ac_password_apply_v1
 _ac_credentials_revoke_v1
+_ac_autofill_offer_v1
+_ac_autofill_claim_v1
+_ac_autofill_apply_v1
 _ac_credentials_admission_v1
 _OBJC_CLASS_$_SolaraCore*
 _OBJC_METACLASS_$_SolaraCore*

@@ -162,12 +162,12 @@ const frameOf = (current, label) => current.frames.find((f) => f.label === label
 const click = (frame) => dev(`click:${frame.x + frame.width / 2},${frame.y + frame.height / 2}`);
 
 const PROMPT_FIELDS = {
-  password: ["passwordPrompt", { state: "save", origin: "https://example.com", username: "ada@example.com", passwordLength: 12, federation: "", usernames: ["ada@example.com"] }],
-  autofill: ["autofillPrompt", { id: 7, kind: "saveAddress", origin: "https://example.com", title: "Save address?", message: "", accept: "Save", decline: "No thanks", footer: "", lines: ["Ada Lovelace", "1 Analytical Way"] }],
+  password: ["passwordPrompt", { state: "save", receipt: "r0.1", presentation: "1", origin: "https://example.com", username: "ada@example.com", passwordLength: 12, federation: "", usernames: ["ada@example.com"] }],
+  autofill: ["autofillPrompt", { id: 7, receipt: "a0.7", presentation: "7", kind: "saveAddress", origin: "https://example.com", title: "Save address?", message: "", accept: "Save", decline: "No thanks", footer: "", lines: ["Ada Lovelace", "1 Analytical Way"] }],
   externalApp: ["externalApp", { id: "probe-ext", url: "zoommtg://x", scheme: "zoommtg", origin: "https://example.com", app: "zoom.us", appPath: null, icon: null, title: "Open zoom.us?", message: "https://example.com wants to open this application.", remember: "Always allow example.com to open links of this type" }],
 };
 const PROMPT_NAMES = ["permission", ...Object.keys(PROMPT_FIELDS), "engine", "chooser", "popups"];
-const PAGE_EVENTS = { password: ["onPasswordPrompt", { state: "saved" }], autofill: ["onAutofillPrompt", { id: 7, closed: true }], externalApp: ["onExternalApp", null] };
+const PAGE_EVENTS = { password: ["onPasswordPrompt", { state: "saved" }], autofill: ["onAutofillPrompt", { id: 7, receipt: "a0.7", closed: true }], externalApp: ["onExternalApp", null] };
 const POOL_PROMPTS = new Set(["onPasswordPrompt", "onAutofillPrompt"]);
 const PANE_KEYS = { permission: "permission", password: "password", autofill: "autofill", externalApp: "externalApp", engine: "engineOffer", chooser: "deviceChooser", popups: "popups" };
 const panePromptsHosted = async (instance) => {

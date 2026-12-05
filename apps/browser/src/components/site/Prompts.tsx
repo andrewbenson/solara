@@ -74,23 +74,27 @@ export function PasswordPrompt({ tabId, right, top }: { tabId: string; right: nu
   );
 }
 
-export function showAutofillPrompt(tabId: string, prompt: ChromeAutofillPrompt | null, id: number) {
-  if (prompt) patchPage(tabId, { autofillPrompt: prompt });
-  else if (pageOf(tabId).autofillPrompt?.id === id) patchPage(tabId, { autofillPrompt: null });
+export function showAutofillPrompt(tabId: string, prompt: ChromeAutofillPrompt | null, receipt: string) {
+  if (prompt) {
+    if (prompt.receipt && prompt.presentation) patchPage(tabId, { autofillPrompt: prompt });
+  } else if (receipt && pageOf(tabId).autofillPrompt?.receipt === receipt) {
+    patchPage(tabId, { autofillPrompt: null });
+  }
 }
 
 export function AutofillPrompt({ tabId, right, top }: { tabId: string; right: number; top: number }) {
   const prompt = usePage(tabId, (p) => p.autofillPrompt);
-  const guard = usePromptInputGuard(prompt?.id);
+  const guard = usePromptInputGuard(prompt ? `${prompt.receipt}|${prompt.presentation}` : null);
   if (!prompt) return null;
   const answer = guard((action: AutofillPromptAnswer) => {
-    void webviews.get(tabId)?.resolveAutofillPrompt(prompt.id, action);
-    patchPage(tabId, { autofillPrompt: null });
+    const { receipt, presentation } = prompt;
+    void webviews.get(tabId)?.answerAutofillOffer({ receipt, presentation }, action).catch(() => undefined);
+    if (pageOf(tabId).autofillPrompt?.receipt === receipt) patchPage(tabId, { autofillPrompt: null });
   });
   const changes = prompt.changes ?? [];
   const values = (key: "to" | "from") => changes.filter((c) => c[key]).map((c) => c[key]);
   return (
-    <PromptPopover key={prompt.id} width={350} top={top} right={right} modal={false}>
+    <PromptPopover key={`${prompt.receipt}|${prompt.presentation}`} width={350} top={top} right={right} modal={false}>
       <NativePromptBody
         spec={{
           icons: [prompt.kind === "saveCard" ? "creditcard.fill" : "mappin.and.ellipse"],

@@ -26,6 +26,12 @@ SOLARACORE_EXPORT NSString* _Nullable ac_password_claim_v1(
 SOLARACORE_EXPORT NSString* ac_password_apply_v1(NSString* claim,
                                                  NSString* _Nullable username,
                                                  NSString* _Nullable password);
+SOLARACORE_EXPORT NSDictionary<NSString*, id>* _Nullable ac_autofill_offer_v1(
+    SolaraCoreTab* tab);
+SOLARACORE_EXPORT NSString* _Nullable ac_autofill_claim_v1(
+    SolaraCoreTab* source, NSString* receipt, NSString* action,
+    NSString* _Nullable* _Nullable outcome);
+SOLARACORE_EXPORT NSString* ac_autofill_apply_v1(NSString* claim);
 SOLARACORE_EXPORT void ac_credentials_revoke_v1(SolaraCoreTab* tab);
 SOLARACORE_EXPORT void ac_credentials_admission_v1(BOOL open);
 
@@ -331,8 +337,6 @@ SOLARACORE_EXPORT
 - (void)devToolsLayoutForSize:(NSSize)size
                      devTools:(NSRect*)devToolsFrame
                          page:(NSRect*)pageFrame;
-@property(readonly, nullable) NSDictionary<NSString*, id>* autofillPrompt;
-- (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString*)action;
 
 @property(readonly, nullable) NSString* faviconURL;
 @property(readonly, nullable) NSDictionary* appBadge;

@@ -538,7 +538,7 @@ private final class ControlledPageTimeouts {
       ("openBlockedPopup", [.string("value"), .bool(true)], .openBlockedPopup("value", true)),
       ("clearSiteData", [], .clearSiteData),
       ("answerPasswordOffer", [.string("value"), .string("value"), .string("value"), .null, .null], .answerPasswordOffer("value", "value", "value", nil, nil)),
-      ("resolveAutofillPrompt", [.number(1), .string("value")], .resolveAutofillPrompt(1, "value")),
+      ("answerAutofillOffer", [.string("value"), .string("value"), .string("value")], .answerAutofillOffer("value", "value", "value")),
       ("executeExtensionAction", [.string("value")], .executeExtensionAction("value")),
       ("resolveDisplayMedia", [.string("value"), .null, .bool(true)], .resolveDisplayMedia("value", nil, true)),
       ("mediaCaptureSourceId", [], .mediaCaptureSourceId),

@@ -1,14 +1,27 @@
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data", "--password-only", "--password-lifetimes"].includes(arg))) {
-  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe | --password-only | --password-lifetimes] [--keep-data]
+if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data", "--password-only", "--password-lifetimes", "--autofill-lifetimes", "--credential-gate"].includes(arg))) {
+  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe | --password-only | --password-lifetimes | --autofill-lifetimes | --credential-gate] [--keep-data]
+
+--credential-gate checks the credential gate's own ordering through its DEBUG hooks: an assignment written off the main
+thread for an older store revision cannot land after a newer one written on main, a removed tab leaves the gate's table
+and an older write cannot bring it back, and a view with no transfer key leaves no offer routes behind when it is freed
+or given a transfer key.
+
+--autofill-lifetimes runs only the autofill answer lifetimes, on real address forms submitted over HTTPS. Each holds
+a real answer in the app's answer adapter, changes what it was for (a navigation away, a dismissed offer answered again, a revocation between claim and apply, a back/forward round trip, a profile move and back, a cancelled quit, a host move), releases it
+and checks the saved addresses: none may save, and a genuinely new offer then saves. A submission that redirects to
+another origin keeps its offer, which names the form's own origin and saves; a later navigation retires it. Every positive control is a form submission, so the submission keeps its own offer.
 
 --password-lifetimes runs only the password answer lifetimes. Each holds a real answer in the app's answer adapter,
 changes what the answer was for, releases it and checks the saved logins: a replacement decision, a navigation, a
@@ -41,15 +54,34 @@ const rep = reporter(join(scratch, "pane-prompts-test.log"), { name: "pane-promp
 
 const page = (title, body) => `<!doctype html><title>${title}</title><link rel="icon" href="data:,"><body>${body}</body>`;
 const server = createServer((req, res) => {
-  res.writeHead(200, { "content-type": "text/html" });
   const url = new URL(req.url, "http://x");
+  if (url.pathname === "/bounce") {
+    req.resume();
+    res.writeHead(303, { location: `https://${url.searchParams.get("to")}.test:${tlsServer.address().port}/saved` });
+    return res.end();
+  }
+  res.writeHead(200, { "content-type": "text/html" });
   if (url.pathname === "/login")
     return res.end(page("Login", `<form action="/done" method="${url.searchParams.has("get") ? "get" : "post"}"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
   if (url.pathname === "/done") return res.end(page("Done", "signed in"));
+  const field = (id, autocomplete, label) => `<label>${label} <input id="${id}" name="${id}" autocomplete="${autocomplete}"></label><br>`;
+  if (url.pathname === "/address")
+    return res.end(page("Address", `<form action="${url.searchParams.has("bounce") ? `/bounce?to=${url.searchParams.get("bounce")}` : "/saved"}" method="post">${field("name", "name", "Name")}${field("street", "street-address", "Street")}${field("city", "address-level2", "City")}${field("state", "address-level1", "State")}${field("zip", "postal-code", "ZIP")}${field("country", "country-name", "Country")}<button id="go">Save</button></form>`));
+  if (url.pathname === "/saved") {
+    req.resume();
+    return res.end(page("Saved", "saved"));
+  }
   res.end(page("Other", "other"));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+  "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", join(scratch, "key.pem"), "-out", join(scratch, "cert.pem")], { stdio: "ignore" });
+const tlsCert = readFileSync(join(scratch, "cert.pem"));
+const tlsServer = createHttpsServer({ key: readFileSync(join(scratch, "key.pem")), cert: tlsCert }, (req, res) => server.emit("request", req, res));
+await new Promise((r) => tlsServer.listen(0, "127.0.0.1", r));
+const secureBase = `https://127.0.0.1:${tlsServer.address().port}`;
+const tlsSpki = createHash("sha256").update(new X509Certificate(tlsCert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
   tabs: [{ id: "a", url: `${base}/login`, title: "Login" }],
@@ -115,7 +147,7 @@ const promptGone = (windowId, kind) => untilSnapshot(`${kind} gone`, (window) =>
   !window?.paneOverlays?.tabs?.a?.[kind], windowId);
 const POOL = {
   SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_SHELL_PANES: "1", SOLARA_TAB_POOL: "1",
-  SOLARA_CHROMIUM_SWITCHES: `--solara-test-bluetooth-chooser ${process.env.SOLARA_CHROMIUM_SWITCHES ?? ""}`.trim(),
+  SOLARA_CHROMIUM_SWITCHES: `--solara-test-bluetooth-chooser --ignore-certificate-errors-spki-list=${tlsSpki} --host-resolver-rules=MAP *.test 127.0.0.1 ${process.env.SOLARA_CHROMIUM_SWITCHES ?? ""}`.trim(),
 };
 const inline = args.includes("--inline") || args.includes("--safe");
 const safe = args.includes("--safe");
@@ -193,6 +225,278 @@ try {
       return served === !inline && kinds.includes("panePrompts") && state.poolAvailable === served && window?.chromeWindowNumber === number &&
         window.mediaKinds.includes("panePrompts") === kinds.includes("panePrompts");
     });
+
+    if (args.includes("--credential-gate")) {
+      await rep.check(`${tag}-gate-revision-order`, async () => {
+        const recorded = await run(`return C.devCredentialNoteRace();`);
+        if (recorded !== "current") throw new Error(`the gate kept ${recorded === "stale" ? "the older revision's" : "no"} assignment`);
+        return { recorded };
+      });
+      await rep.check(`${tag}-gate-freed-view-routes`, async () => {
+        if (await run(`return C.devCredentialRouteLeak();`)) throw new Error("a freed view's offer routes stayed in the table");
+        return { leaked: false };
+      });
+      await rep.check(`${tag}-gate-rekeyed-view-routes`, async () => {
+        if (!(await run(`return typeof C.devCredentialRouteRekey === "function" && C.devCredentialRouteRekey();`)))
+          throw new Error("routes held under the view's own key outlived its new transfer key");
+        return { moved: true };
+      });
+      await rep.check(`${tag}-gate-prunes-removed-tabs`, async () => {
+        if (!(await run(`return typeof C.devCredentialPrunesRemovedTab === "function" && C.devCredentialPrunesRemovedTab();`)))
+          throw new Error("a removed tab stayed in the gate's table");
+        return { pruned: true };
+      });
+      await app.quit();
+      app = null;
+      continue;
+    }
+
+    if (args.includes("--autofill-lifetimes")) {
+      let serial = 0;
+      let formBase = secureBase;
+      const towns = [];
+      const addressSaved = (town, profile = "") => run(`return C.listAddresses(${jsLiteral(profile)}).then((r) => (r?.addresses ?? []).some((x) => x.city === ${jsLiteral(town)}));`);
+      const addressCount = () => run(`return C.listAddresses("").then((r) => (r?.addresses ?? []).length).catch(() => null);`);
+      const current = () => run(`const p = ac.pageState.getState().pages.a?.autofillPrompt; return p && !p.closed ? { id: p.id ?? null, receipt: p.receipt ?? null, presentation: p.presentation ?? null, kind: p.kind, origin: p.origin ?? null } : null;`);
+      const same = (a, b) => !!a && !!b && (a.receipt ? a.receipt === b.receipt : a.id === b.id);
+      let lastShown = null;
+      const autofillOffer = (what = "the address offer") => until(what, async () => {
+        const p = await current();
+        return p && p.kind === "saveAddress" && !same(p, lastShown) ? p : null;
+      }, 12000).then((p) => { lastShown = p; return p; });
+      const sendAddress = async (bounce = null) => {
+        const n = ++serial;
+        const town = `Fixtureville ${process.pid % 1000} ${n}`;
+        towns.push(town);
+        formBase = `https://f${process.pid % 1000}x${n}.test:${tlsServer.address().port}`;
+        const url = `${formBase}/address?n=${n}${bounce ? `&bounce=${bounce}` : ""}`;
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
+        await until("the address form", `return ac.store.getState().tabs.a?.url === ${jsLiteral(url)} && ac.store.getState().tabs.a?.title === "Address" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
+        const target = await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 5000);
+        const cdp = await devtools(target);
+        try {
+          for (const [id, text] of [["name", `Fixture Person ${n}`], ["street", `${n} Fixture Lane`], ["city", town], ["state", "IL"], ["zip", "62701"], ["country", "United States"]]) {
+            await cdp.send("Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(id)}).value = ""; document.getElementById(${jsLiteral(id)}).focus()` });
+            await cdp.send("Input.insertText", { text });
+          }
+          const box = JSON.parse(await cdp.eval("JSON.stringify(document.getElementById('go').getBoundingClientRect())"));
+          const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
+          await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
+        } finally {
+          cdp.close();
+        }
+        await until("the form sent", `return ac.store.getState().tabs.a?.title === "Saved" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
+        return town;
+      };
+      const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
+      const answerAutofill = (shown, action) => run(`const view = ac.webviews.get("a");
+        return typeof view.answerAutofillOffer === "function"
+          ? view.answerAutofillOffer({ receipt: ${jsLiteral(shown.receipt ?? "")}, presentation: ${jsLiteral(shown.presentation ?? "")} }, ${jsLiteral(action)})
+          : Promise.resolve(view.resolveAutofillPrompt(${jsLiteral(shown.id ?? 0)}, ${jsLiteral(action)})).then(() => null);`);
+      const clickAutofill = async (windowId = "w1", action = "accept") => {
+        const shown = await until("the native autofill card", `return promptIn(${jsLiteral(windowId)}, "autofill").then((p) => p?.controls[${jsLiteral(action)}] ? p : null);`, 8000);
+        await sleep(800);
+        await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(shown.controls[action]))}).then(() => true);`);
+      };
+      const holdingAutofill = `const view = ac.webviews.get("a");
+        const name = typeof view.answerAutofillOffer === "function" ? "answerAutofillOffer" : "resolveAutofillPrompt";
+        const original = view[name];
+        view[name] = (...args) => new Promise((done, reject) => {
+          globalThis.releaseFixtureAutofillAnswer = () => {
+            delete globalThis.releaseFixtureAutofillAnswer;
+            return Promise.resolve(original.apply(view, args)).then((outcome) => { done(outcome); return outcome ?? null; }, (error) => { reject(error); return "failed"; });
+          };
+          view[name] = original;
+        });`;
+      const holdAutofill = async (shown) => {
+        if (inline) {
+          await run(`${holdingAutofill}
+            void (name === "answerAutofillOffer"
+              ? view.answerAutofillOffer({ receipt: ${jsLiteral(shown.receipt ?? "")}, presentation: ${jsLiteral(shown.presentation ?? "")} }, "accept")
+              : view.resolveAutofillPrompt(${jsLiteral(shown.id ?? 0)}, "accept")).catch(() => {}); return true;`);
+        } else {
+          await run(`${holdingAutofill}\nreturn true;`);
+          await clickAutofill();
+        }
+        await until("the autofill answer is held", "return typeof globalThis.releaseFixtureAutofillAnswer === 'function' || null;");
+      };
+      const releaseAutofill = () => run("return globalThis.releaseFixtureAutofillAnswer();").catch((error) => `failed: ${error.message}`);
+      const answerOwnAutofill = async (shown, town, windowId = "w1") => {
+        if (inline) {
+          const outcome = await answerAutofill(shown, "accept");
+          if (outcome !== null && outcome !== "applied") throw new Error(`the current autofill offer answered ${outcome}`);
+        } else {
+          await clickAutofill(windowId);
+        }
+        await until("the current offer saves through its own card", () => addressSaved(town), 8000).catch(async (error) => {
+          throw new Error(`${error.message} ${JSON.stringify({ count: await addressCount(), offer: (await current())?.kind ?? null })}`);
+        });
+      };
+      const freshAddress = async () => {
+        const town = await sendAddress();
+        await answerOwnAutofill(await autofillOffer("a genuinely new offer"), town);
+      };
+      const stale = async (town, what) => {
+        await sleep(900);
+        if (await addressSaved(town)) throw new Error(what);
+      };
+      const settleAutofill = async () => {
+        await run("return typeof globalThis.releaseFixtureAutofillAnswer === 'function' ? globalThis.releaseFixtureAutofillAnswer() : null;").catch(() => null);
+        const left = await current().catch(() => null);
+        if (left) await answerAutofill(left, "dismiss").catch(() => null);
+      };
+      const lifetime = (name, body) => rep.check(`${tag}-autofill-${name}`, async () => {
+        try {
+          return await body();
+        } finally {
+          await settleAutofill();
+        }
+      });
+
+      await lifetime("submission-saves", async () => {
+        await freshAddress();
+        return { saved: true };
+      });
+
+      await lifetime("cross-origin-redirect-saves", async () => {
+        const town = await sendAddress(`r${process.pid % 1000}x${serial + 1}`);
+        const source = formBase;
+        const shown = await autofillOffer("the offer after a cross-origin redirect");
+        const landed = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
+        if (!landed?.includes(`://r${process.pid % 1000}x`)) throw new Error("the submission did not land on the other origin");
+        if (shown.origin !== source) throw new Error("the card does not name the form's own origin");
+        await answerOwnAutofill(shown, town);
+        return { saved: true, sourceOrigin: true };
+      });
+
+      await lifetime("later-navigation-retires", async () => {
+        const town = await sendAddress();
+        const shown = await autofillOffer();
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-later`)}, { userInitiated: true }); return true;`);
+        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await until("the offer retires", async () => (await current()) ? null : true, 5000);
+        const outcome = await answerAutofill(shown, "accept");
+        await stale(town, "an offer answered after a later navigation saved");
+        return { outcome };
+      });
+
+      await lifetime("navigation-answer", async () => {
+        const town = await sendAddress();
+        await holdAutofill(await autofillOffer());
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-away`)}, { userInitiated: true }); return true;`);
+        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        const held = await releaseAutofill();
+        await stale(town, "an answer held across a navigation away saved");
+        await freshAddress();
+        return { held };
+      });
+
+      await lifetime("consumed-answer", async () => {
+        const town = await sendAddress();
+        const shown = await autofillOffer();
+        await answerAutofill(shown, "dismiss");
+        await until("the dismissed offer goes", async () => (await current()) ? null : true, 5000);
+        const again = await answerAutofill(shown, "accept");
+        await stale(town, "a dismissed offer accepted another answer");
+        await freshAddress();
+        return { again };
+      });
+
+      await lifetime("revoked-between-claim-and-apply", async () => {
+        const town = await sendAddress();
+        const shown = await autofillOffer();
+        if (!(await run(`return typeof C.devCredentialRevokeBeforeApply === "function" ? C.devCredentialRevokeBeforeApply(true).then(() => true) : false;`)))
+          throw new Error("the DEBUG revoke-before-apply hook is missing");
+        let outcome = null;
+        try {
+          if (inline) outcome = await answerAutofill(shown, "accept");
+          else await clickAutofill();
+          await sleep(900);
+        } finally {
+          await run(`return C.devCredentialRevokeBeforeApply(false).then(() => true);`);
+        }
+        await stale(town, "an answer claimed before a revocation and applied after it saved");
+        if (inline && outcome !== "retired") throw new Error(`the interleaved answer returned ${outcome}`);
+        await freshAddress();
+        return { outcome };
+      });
+
+      await lifetime("back-forward-answer", async () => {
+        const town = await sendAddress();
+        await holdAutofill(await autofillOffer());
+        const savedUrl = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
+        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-bfcache`)}, { userInitiated: true }); return true;`);
+        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await run(`return ac.webviews.get("a").goBack().then(() => true);`);
+        await until("back on the result page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(savedUrl)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        const held = await releaseAutofill();
+        await stale(town, "an answer held across leaving and returning to the page saved");
+        await freshAddress();
+        return { held };
+      });
+
+      await lifetime("profile-answer", async () => {
+        const town = await sendAddress();
+        await holdAutofill(await autofillOffer());
+        await run(`const S = () => ac.store.getState(); const before = Object.keys(S().profiles); S().createProfile({ name: "Work" });
+          globalThis.__work = Object.keys(S().profiles).find((k) => !before.includes(k)); S().moveTabToProfile("a", globalThis.__work); return true;`);
+        await until("the tab in the other profile", "return ac.store.getState().tabs.a?.profileId === globalThis.__work || null;", 8000);
+        await run(`ac.store.getState().moveTabToProfile("a", "default"); return true;`);
+        await until("the tab back home", `return ac.store.getState().tabs.a?.profileId === "default" || null;`, 8000);
+        const held = await releaseAutofill();
+        await stale(town, "an answer held across a profile move and back saved");
+        await freshAddress();
+        return { held };
+      });
+
+      await lifetime("quit-cancel-answer", async () => {
+        const town = await sendAddress();
+        await autofillOffer();
+        const savedTarget = await until("the result page's DevTools target", async () => (await app.pageTarget(`${formBase}/saved`)) ?? null, 8000);
+        const cdp = await devtools(savedTarget);
+        try {
+          await cdp.send("Page.enable");
+          const dialogs = [];
+          cdp.on("Page.javascriptDialogOpening", (dialog) => dialogs.push(dialog.type));
+          await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
+          await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
+          await holdAutofill(lastShown);
+          await run('globalThis.__quitTrace = []; globalThis.__quitSubscription = ac.shell.onAppEvent((e) => { if (e.type === "willQuit" || e.type === "quitCancelled") __quitTrace.push(e.type); }); return true;');
+          if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
+          await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
+          await cdp.send("Page.handleJavaScriptDialog", { accept: false });
+          await until("the quit is cancelled", 'return __quitTrace.includes("quitCancelled") || null;', 10000);
+        } finally {
+          await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
+          cdp.close();
+        }
+        const held = await releaseAutofill();
+        await stale(town, "an answer held across a cancelled quit saved");
+        await freshAddress();
+        return { held };
+      });
+
+      await lifetime("host-answer", async () => {
+        const town = await sendAddress();
+        await holdAutofill(await autofillOffer());
+        await run(`ac.store.getState().newTab("w1"); return true;`);
+        const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        if (!to) throw new Error("no new window");
+        await until("the tab in the destination", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(to)} || null;`, 8000);
+        await sleep(1000);
+        const held = await releaseAutofill();
+        await stale(town, "an answer held across a host move saved");
+        const competing = await sendAddress();
+        const fresh = await autofillOffer("a genuinely new offer in the destination");
+        await answerOwnAutofill(fresh, competing, to);
+        return { held };
+      });
+
+      await app.quit();
+      app = null;
+      continue;
+    }
 
     if (args.includes("--password-lifetimes")) {
       const saved = async (username, windowId = "w1") =>
@@ -596,9 +900,11 @@ try {
 
     if (!inline) await rep.check(`${tag}-autofill`, async () => {
       const marker = "solara-canary-autofill-card";
-      const card = (id) => ({ id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: marker, decline: "No thanks", footer: "", lines: ["Visa ending in 1111", marker] });
+      const card = (id) => ({ id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: marker, decline: "No thanks", footer: "", lines: ["Visa ending in 1111", marker] });
       await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(41))});`);
       await until("the prompt reaches the store", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === 41 || null;`, 4000);
+      if (await run(`return ac.pageState.getState().pages.a?.autofillPrompt?.receipt !== undefined && pageEvent("onAutofillPrompt", { id: 40, kind: "saveCard", origin: ${jsLiteral(base)}, title: "Save card?", message: "", accept: "Save", decline: "No", footer: "", lines: [] }).then(() => new Promise((r) => setTimeout(r, 300))).then(() => ac.pageState.getState().pages.a?.autofillPrompt?.id === 40);`))
+        throw new Error("an autofill offer without a receipt replaced the shown one");
       const shown = await until("the native prompt", `return promptIn("w1", "autofill").then((p) => p?.controls.decline ? p : null);`, 6000);
       const snapshot = await crossPrompt("w1", "autofill", shown);
       if ([shown, snapshot].some((record) => JSON.stringify(record).includes(marker)) || Object.hasOwn(shown, "key"))
@@ -617,7 +923,7 @@ try {
       await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(42))});`);
       const secondAutofill = await until("a second native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.autofill || null);`, 4000);
       await crossPrompt("w1", "autofill", secondAutofill);
-      await run(`return pageEvent("onAutofillPrompt", { id: 42, closed: true });`);
+      await run(`return pageEvent("onAutofillPrompt", { id: 42, receipt: "a0.42", closed: true });`);
       await until("the closed event takes it down", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null);`, 3000);
       await promptGone("w1", "autofill");
       return { card: shown.card };
@@ -900,7 +1206,7 @@ try {
       });`);
       const firstRegistration = await registration("chromium");
       const showOffer = async (id) => {
-        const offer = { id, kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Fixture card"] };
+        const offer = { id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Fixture card"] };
         if (!await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(offer)});`))
           throw new Error("the registered page rejected its offer");
         await until("the named offer reaches the compatibility adapter", `return ac.pageState.getState().pages.a?.autofillPrompt?.id === ${jsLiteral(id)} || null;`);

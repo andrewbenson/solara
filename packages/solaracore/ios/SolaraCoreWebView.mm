@@ -89,6 +89,11 @@ NSMapTable<NSWindow *, ACNeighbourWake *> *NeighbourPagesAwake() {
   return windows;
 }
 
+static NSMutableDictionary<NSString *, NSMapTable<NSString *, SolaraCoreTab *> *> *PasswordOfferRoutes() {
+  static NSMutableDictionary *routes = [NSMutableDictionary dictionary];
+  return routes;
+}
+
 NSHashTable<SolaraCoreWebView *> *LiveViews() {
   static NSHashTable *views = [NSHashTable weakObjectsHashTable];
   return views;
@@ -1150,6 +1155,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 }
 
 - (void)dealloc {
+  if (!_transferKey.length) [PasswordOfferRoutes() removeObjectForKey:self.credentialKey];
   if (_sightObserver) [NSNotificationCenter.defaultCenter removeObserver:_sightObserver];
   [self closeBrowser];
 }
@@ -2653,9 +2659,13 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   return _transferKey.length ? _transferKey : [NSString stringWithFormat:@"view:%p", self];
 }
 
-static NSMutableDictionary<NSString *, NSMapTable<NSString *, SolaraCoreTab *> *> *PasswordOfferRoutes() {
-  static NSMutableDictionary *routes = [NSMutableDictionary dictionary];
-  return routes;
+- (void)setTransferKey:(NSString *)transferKey {
+  NSString *before = self.credentialKey;
+  _transferKey = [transferKey copy];
+  if (!_transferKey.length || [before isEqualToString:_transferKey] || ![before hasPrefix:@"view:"]) return;
+  NSMapTable<NSString *, SolaraCoreTab *> *orphaned = PasswordOfferRoutes()[before];
+  [PasswordOfferRoutes() removeObjectForKey:before];
+  for (NSString *receipt in [[orphaned keyEnumerator] allObjects]) [self sendRetired:receipt];
 }
 
 - (NSMapTable<NSString *, SolaraCoreTab *> *)passwordOffers {
@@ -2709,6 +2719,12 @@ static NSMutableDictionary<NSString *, NSMapTable<NSString *, SolaraCoreTab *> *
   [self.delegate webView:self event:@"passwordPrompt" payload:payload];
 }
 
+- (void)sendRetired:(NSString *)receipt {
+  if (!SolaraCredentialIsAutofillReceipt(receipt)) return [self sendRetiredPassword:receipt];
+  if (_tab) NoteEvent(solaracore_host::BrowserId(_tab), @"autofillPrompt", @{@"closed" : @YES});
+  [self.delegate webView:self event:@"autofillPrompt" payload:@{@"receipt" : receipt, @"closed" : @YES}];
+}
+
 - (void)retirePasswordOffers {
   NSMapTable<NSString *, SolaraCoreTab *> *offers = PasswordOfferRoutes()[self.credentialKey];
   NSArray<NSString *> *receipts = [[offers keyEnumerator] allObjects] ?: @[];
@@ -2718,19 +2734,21 @@ static NSMutableDictionary<NSString *, NSMapTable<NSString *, SolaraCoreTab *> *
   }
   if (_tab) SolaraCredentialRevokeSource(_tab);
   [PasswordOfferRoutes() removeObjectForKey:self.credentialKey];
-  for (NSString *receipt in receipts) [self sendRetiredPassword:receipt];
+  for (NSString *receipt in receipts) [self sendRetired:receipt];
 }
 
 - (void)reofferPasswords {
   NSMapTable<NSString *, SolaraCoreTab *> *offers = PasswordOfferRoutes()[self.credentialKey];
   for (NSString *receipt in [[offers keyEnumerator] allObjects]) {
     SolaraCoreTab *source = [offers objectForKey:receipt];
-    NSDictionary *offer = source ? SolaraCredentialOffer(source) : nil;
+    const BOOL autofill = SolaraCredentialIsAutofillReceipt(receipt);
+    NSDictionary *offer = !source ? nil : autofill ? SolaraCredentialAutofillOffer(source) : SolaraCredentialOffer(source);
     if ([Field<NSString>(offer, @"receipt") isEqualToString:receipt]) {
-      [self emitPasswordPrompt:offer source:source];
+      if (autofill) [self emitAutofillPrompt:offer];
+      else [self emitPasswordPrompt:offer source:source];
     } else {
       [offers removeObjectForKey:receipt];
-      [self sendRetiredPassword:receipt];
+      [self sendRetired:receipt];
     }
   }
 }
@@ -2753,9 +2771,28 @@ static NSMutableDictionary<NSString *, NSMapTable<NSString *, SolaraCoreTab *> *
 
 - (void)emitAutofillPrompt:(NSDictionary *)prompt {
   if (_navigationQueued) [self emitNavigation];
+  NSString *receipt = Field<NSString>(prompt, @"receipt");
+  const BOOL closed = [Field<NSNumber>(prompt, @"closed") isEqualToNumber:@YES];
+  NSMapTable<NSString *, SolaraCoreTab *> *offers = self.passwordOffers;
+  if (!SolaraCredentialIsAutofillReceipt(receipt)) return;
+  if (closed) {
+    [offers removeObjectForKey:receipt];
+  } else {
+    NSString *presentation = _tab && !_tab.closed ? SolaraCredentialPresent(self.credentialKey, receipt) : nil;
+    if (!presentation) {
+      NSLog(@"[solaracore] an autofill offer had no current receipt and was not shown");
+      return;
+    }
+    for (NSString *old in [[offers keyEnumerator] allObjects])
+      if (SolaraCredentialIsAutofillReceipt(old) && ![old isEqualToString:receipt]) [offers removeObjectForKey:old];
+    [offers setObject:_tab forKey:receipt];
+    NSMutableDictionary *presented = [prompt mutableCopy];
+    presented[@"presentation"] = presentation;
+    prompt = presented;
+  }
   if (_tab) {
     NSDictionary *diagnostic;
-    if ([Field<NSNumber>(prompt, @"closed") isEqualToNumber:@YES]) {
+    if (closed) {
       diagnostic = @{@"closed" : @YES};
     } else {
       NSString *kind = Field<NSString>(prompt, @"kind");
@@ -2792,6 +2829,32 @@ void SolaraCoreWebViewsSetFieldTiming(BOOL on) {
   for (SolaraCoreWebView *view in LiveViews().allObjects)
     if (view->_tab) [view callFrame:@"" kind:@"fieldTiming" json:on ? @"{\"on\":true}" : @"{\"on\":false}"];
 }
+
+#if DEBUG
++ (BOOL)devCredentialRouteRekey {
+  SolaraCoreWebView *view = [[SolaraCoreWebView alloc] initWithFrame:NSZeroRect];
+  NSString *before = view.credentialKey;
+  (void)view.passwordOffers;
+  view.transferKey = @"solara-rekey-fixture";
+  const BOOL moved = PasswordOfferRoutes()[before] == nil;
+  [PasswordOfferRoutes() removeObjectForKey:before];
+  [PasswordOfferRoutes() removeObjectForKey:@"solara-rekey-fixture"];
+  return moved;
+}
+
++ (BOOL)devCredentialRouteLeak {
+  NSString *key = nil;
+  @autoreleasepool {
+    SolaraCoreWebView *view = [[SolaraCoreWebView alloc] initWithFrame:NSZeroRect];
+    key = view.credentialKey;
+    (void)view.passwordOffers;
+    view = nil;
+  }
+  const BOOL leaked = PasswordOfferRoutes()[key] != nil;
+  [PasswordOfferRoutes() removeObjectForKey:key];
+  return leaked;
+}
+#endif
 
 + (NSArray<NSDictionary<NSString *, id> *> *)devEventsForBrowser:(int)browserId {
   return RecentEvents()[@(browserId)] ?: @[];
@@ -4010,8 +4073,18 @@ static NSString *LinkKeyAction(NSString *key) {
   return SolaraCredentialApply(self.credentialKey, receipt, claim, username, password);
 }
 
-- (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString *)action {
-  [_tab resolveAutofillPrompt:promptId action:action];
+- (NSString *)answerAutofillOffer:(NSString *)receipt presentation:(NSString *)presentation action:(NSString *)action {
+  NSMapTable<NSString *, SolaraCoreTab *> *offers = PasswordOfferRoutes()[self.credentialKey];
+  SolaraCoreTab *source = SolaraCredentialIsAutofillReceipt(receipt) ? [offers objectForKey:receipt] : nil;
+  if (!source || source.closed || source != _tab) return @"rejected";
+  NSString *outcome = @"rejected";
+  NSString *claim = SolaraCredentialClaimAutofill(self.credentialKey, receipt, presentation, source, action, &outcome);
+  if (!claim) {
+    if ([outcome isEqualToString:@"retired"]) [offers removeObjectForKey:receipt];
+    return outcome;
+  }
+  [offers removeObjectForKey:receipt];
+  return SolaraCredentialApplyAutofill(self.credentialKey, receipt, claim, source);
 }
 
 - (NSString *)executeExtensionAction:(NSString *)extensionId {

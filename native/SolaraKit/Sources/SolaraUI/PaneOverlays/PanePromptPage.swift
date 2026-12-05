@@ -33,7 +33,8 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
     public var to: String
   }
 
-  public var id: Int
+  public var receipt: String
+  public var presentation: String
   public var kind: String
   public var title: String
   public var message: String
@@ -46,8 +47,10 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
   public var oldLabel: String?
 
   public init?(_ payload: [String: Any]) {
-    guard payload["closed"] as? Bool != true, let id = (payload["id"] as? NSNumber)?.intValue, let kind = payload["kind"] as? String else { return nil }
-    self.id = id
+    guard payload["closed"] as? Bool != true, let receipt = payload["receipt"] as? String, !receipt.isEmpty,
+      let presentation = payload["presentation"] as? String, !presentation.isEmpty, let kind = payload["kind"] as? String else { return nil }
+    self.receipt = receipt
+    self.presentation = presentation
     self.kind = kind
     title = payload["title"] as? String ?? ""
     message = payload["message"] as? String ?? ""
@@ -60,7 +63,7 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
     oldLabel = payload["oldLabel"] as? String
   }
 
-  public var key: String { String(id) }
+  public var key: String { presentation }
 }
 
 public struct PaneExternalApp: Equatable, Sendable {
@@ -156,7 +159,7 @@ public struct PanePromptPage: Equatable, Sendable {
     case "onAutofillPrompt":
       if let prompt = PaneAutofillPrompt(payload) {
         autofill = prompt
-      } else if let id = (payload["id"] as? NSNumber)?.intValue, autofill?.id == id {
+      } else if payload["closed"] as? Bool == true, let receipt = payload["receipt"] as? String, autofill?.receipt == receipt {
         autofill = nil
       }
     case "onPopupBlocked":

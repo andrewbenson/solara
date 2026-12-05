@@ -60,9 +60,12 @@ addNativeSettingsHandlers({
     if (shown) patchPage(tabId, { passwordPrompt: null });
     return webviews.get(tabId)?.answerPasswordOffer({ receipt, presentation }, action, action === "save" || action === "update" ? { username } : undefined);
   },
-  "pane.autofill": (_windowId: string, tabId: string, id: number, action: AutofillPromptAnswer) => {
-    if (pageOf(tabId).autofillPrompt?.id === id) patchPage(tabId, { autofillPrompt: null });
-    return webviews.get(tabId)?.resolveAutofillPrompt(id, action);
+  "pane.autofill": (_windowId: string, tabId: string, action: AutofillPromptAnswer, receipt: string, presentation: string) => {
+    if (typeof receipt !== "string" || !receipt || typeof presentation !== "string" || !presentation) return "rejected";
+    const shown = pageOf(tabId).autofillPrompt;
+    if (shown && shown.receipt !== receipt) return "rejected";
+    if (shown) patchPage(tabId, { autofillPrompt: null });
+    return webviews.get(tabId)?.answerAutofillOffer({ receipt, presentation }, action);
   },
 });
 

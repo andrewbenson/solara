@@ -125,7 +125,7 @@ public enum PageCommand: Equatable, Sendable {
   case openBlockedPopup(String, Bool)
   case clearSiteData
   case answerPasswordOffer(String, String, String, String?, String?)
-  case resolveAutofillPrompt(Int, String)
+  case answerAutofillOffer(String, String, String)
   case executeExtensionAction(String)
   case resolveDisplayMedia(String, String?, Bool)
   case mediaCaptureSourceId
@@ -170,7 +170,7 @@ public enum PageCommand: Equatable, Sendable {
     case .openBlockedPopup: "openBlockedPopup"
     case .clearSiteData: "clearSiteData"
     case .answerPasswordOffer: "answerPasswordOffer"
-    case .resolveAutofillPrompt: "resolveAutofillPrompt"
+    case .answerAutofillOffer: "answerAutofillOffer"
     case .executeExtensionAction: "executeExtensionAction"
     case .resolveDisplayMedia: "resolveDisplayMedia"
     case .mediaCaptureSourceId: "mediaCaptureSourceId"
@@ -203,7 +203,7 @@ public enum PageCommand: Equatable, Sendable {
     case .openBlockedPopup(let id, let always): [.string(id), .bool(always)]
     case .answerPasswordOffer(let receipt, let presentation, let action, let username, let password):
       [.string(receipt), .string(presentation), .string(action), username.map(PageValue.string) ?? .null, password.map(PageValue.string) ?? .null]
-    case .resolveAutofillPrompt(let id, let action): [.number(Double(id)), .string(action)]
+    case .answerAutofillOffer(let receipt, let presentation, let action): [.string(receipt), .string(presentation), .string(action)]
     case .resolveDisplayMedia(let request, let source, let audio): [.string(request), source.map(PageValue.string) ?? .null, .bool(audio)]
     case .finishPageIssue(let guardValue): [PageValue(json: guardValue.json)]
     default: []
@@ -249,7 +249,7 @@ public enum PageCommand: Equatable, Sendable {
     case .openBlockedPopup: .none
     case .clearSiteData: .object
     case .answerPasswordOffer: .string
-    case .resolveAutofillPrompt: .none
+    case .answerAutofillOffer: .string
     case .executeExtensionAction: .optionalString
     case .resolveDisplayMedia: .none
     case .mediaCaptureSourceId: .optionalString
@@ -271,7 +271,7 @@ public enum PageCommand: Equatable, Sendable {
     case .loadUrl, .goBack, .goForward, .goToOffset, .reload, .forceReload, .stopLoading, .focus, .setMuted, .zoomStep,
       .find, .stopFinding, .print, .runPageCommand, .showDevTools, .executeJavaScript, .mediaCommand,
       .requestPictureInPicture, .takeControlPress, .exitPictureInPicture, .openBlockedPopup, .clearSiteData,
-      .answerPasswordOffer, .resolveAutofillPrompt, .resolveDisplayMedia, .resolveUnresponsive,
+      .answerPasswordOffer, .answerAutofillOffer, .resolveDisplayMedia, .resolveUnresponsive,
       .discard, .setFrozen, .sleepIfEligible, .nativeTag, .finishPageIssue: false
     }
   }
@@ -279,7 +279,7 @@ public enum PageCommand: Equatable, Sendable {
   public func supports(engine: PageEngine) -> Bool {
     guard engine == .webKit else { return true }
     return switch self {
-    case .showDevTools, .pageCookies, .openBlockedPopup, .answerPasswordOffer, .resolveAutofillPrompt,
+    case .showDevTools, .pageCookies, .openBlockedPopup, .answerPasswordOffer, .answerAutofillOffer,
       .executeExtensionAction, .resolveDisplayMedia, .mediaCaptureSourceId,
       .resolveUnresponsive, .discard, .setFrozen, .downloadImage: false
     default: true
@@ -379,9 +379,9 @@ public enum PageCommand: Equatable, Sendable {
     case "answerPasswordOffer":
       try a.limit(5)
       return .answerPasswordOffer(try a.string(0), try a.string(1), try a.string(2), try a.optionalString(3), try a.optionalString(4))
-    case "resolveAutofillPrompt":
-      try a.limit(2)
-      return .resolveAutofillPrompt(try a.int(0), try a.string(1))
+    case "answerAutofillOffer":
+      try a.limit(3)
+      return .answerAutofillOffer(try a.string(0), try a.string(1), try a.string(2))
     case "executeExtensionAction":
       try a.limit(1)
       return .executeExtensionAction(try a.string(0))

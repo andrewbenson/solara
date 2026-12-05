@@ -116,7 +116,8 @@ export type PasswordPromptAnswer = "save" | "update" | "never" | "nope" | "dismi
 export type PasswordOffer = { receipt: string; presentation: string };
 export type PasswordOfferOutcome = "applied" | "declined" | "dismissed" | "retired" | "rejected";
 export type AutofillPrompt = {
-  id: number;
+  receipt: string;
+  presentation: string;
   kind: "saveAddress" | "updateAddress" | "saveCard";
   origin: string;
   title: string;
@@ -130,6 +131,8 @@ export type AutofillPrompt = {
   oldLabel?: string;
 };
 export type AutofillPromptAnswer = "accept" | "decline" | "dismiss";
+export type AutofillOffer = { receipt: string; presentation: string };
+export type AutofillOfferOutcome = PasswordOfferOutcome;
 export type ExtensionActionResult = "none" | "popup" | "sidePanel";
 
 export type PageNativeIdentity = { tabId: string; sessionGeneration: string; registrationGeneration: number };
@@ -189,7 +192,7 @@ export type WebViewProps = ViewProps & {
   onReady?: (browserId: number, chromeTabId: number) => void;
   onDiscarded?: (url: string) => void;
   onPasswordPrompt?: (prompt: PasswordPrompt) => void;
-  onAutofillPrompt?: (prompt: AutofillPrompt | null, id: number) => void;
+  onAutofillPrompt?: (prompt: AutofillPrompt | null, receipt: string) => void;
   onPreferredSize?: (size: { width: number; height: number }) => void;
 };
 
@@ -228,7 +231,7 @@ export type WebViewHandle = {
   clearSiteData(): Promise<{ cookies: number | false; storage: boolean }>;
 
   answerPasswordOffer(offer: PasswordOffer, answer: PasswordPromptAnswer, edits?: { username?: string; password?: string }): Promise<PasswordOfferOutcome>;
-  resolveAutofillPrompt(id: number, answer: AutofillPromptAnswer): Promise<void>;
+  answerAutofillOffer(offer: AutofillOffer, answer: AutofillPromptAnswer): Promise<AutofillOfferOutcome>;
   executeExtensionAction(extensionId: string): Promise<ExtensionActionResult | null>;
 
   resolveDisplayMedia(id: string, sourceId: string | null, audio?: boolean): Promise<void>;
@@ -276,7 +279,7 @@ type NativeEvents = {
   onReady: { browserId: number; tabId?: number };
   onDiscarded: { url: string };
   onPasswordPrompt: PasswordPrompt;
-  onAutofillPrompt: AutofillPrompt | { id: number; closed: true };
+  onAutofillPrompt: AutofillPrompt | { receipt: string; closed: true };
   onPreferredSize: { width: number; height: number };
 };
 type Handlers = keyof NativeEvents;
@@ -314,13 +317,13 @@ const unwrap: { [K in Handlers]: (e: NativeEvents[K]) => Parameters<NonNullable<
   onReady: (e) => [e.browserId, e.tabId ?? 0],
   onDiscarded: (e) => [toAppUrl(e.url)],
   onPasswordPrompt: (e) => [e],
-  onAutofillPrompt: (e) => ("closed" in e ? [null, e.id] : [e, e.id]),
+  onAutofillPrompt: (e) => ("closed" in e ? [null, e.receipt] : [e, e.receipt]),
   onPreferredSize: (e) => [e],
 };
 
 type NativeHandle = Omit<
   WebViewHandle,
-  "evaluate" | "loadUrl" | "downloadFavicon" | "answerPasswordOffer" | "discard" | "sleepIfEligible" | "nativeTag" | "requestPictureInPicture" | "takeControlPress"
+  "evaluate" | "loadUrl" | "downloadFavicon" | "answerPasswordOffer" | "answerAutofillOffer" | "discard" | "sleepIfEligible" | "nativeTag" | "requestPictureInPicture" | "takeControlPress"
 > & {
   requestPictureInPicture(clickAt: number, control: number): Promise<boolean>;
   takeControlPress(clickAt: number, control: number): Promise<boolean>;
@@ -328,6 +331,7 @@ type NativeHandle = Omit<
   downloadFavicon(url: string): Promise<FaviconImage | null>;
   loadUrl(url: string, userInitiated?: boolean): Promise<void>;
   answerPasswordOffer(receipt: string, presentation: string, answer: string, username: string | null, password: string | null): Promise<string>;
+  answerAutofillOffer(receipt: string, presentation: string, answer: string): Promise<string>;
   discard(unload: boolean): Promise<DiscardOutcome>;
   sleepIfEligible(waivingPinned: boolean): Promise<DiscardOutcome>;
 };
@@ -392,7 +396,10 @@ function webViewHandle(call: HandleCall, nativeTag: () => number | null): WebVie
         n.answerPasswordOffer(offer.receipt, offer.presentation, answer, edits?.username ?? null, edits?.password ?? null));
       return (passwordOutcomes.includes(outcome) ? outcome : "rejected") as PasswordOfferOutcome;
     },
-    resolveAutofillPrompt: (id, answer) => answerCredential(undefined, (n) => n.resolveAutofillPrompt(id, answer)),
+    answerAutofillOffer: async (offer, answer) => {
+      const outcome = await answerCredential<string>("rejected", (n) => n.answerAutofillOffer(offer.receipt, offer.presentation, answer));
+      return (passwordOutcomes.includes(outcome) ? outcome : "rejected") as AutofillOfferOutcome;
+    },
     executeExtensionAction: (extensionId) => call(null, (n) => n.executeExtensionAction(extensionId)),
     resolveDisplayMedia: (id, sourceId, audio = false) => call(undefined, (n) => n.resolveDisplayMedia(id, sourceId, audio)),
     mediaCaptureSourceId: () => call(null, (n) => n.mediaCaptureSourceId()),
@@ -409,7 +416,7 @@ export const PAGE_GONE = "ERR_NO_PAGE";
 export type PageInvoke = (method: string, args: unknown[]) => Promise<unknown>;
 
 const noteRefusedPageCall = (method: string, error: unknown) => {
-  if (method === "answerPasswordOffer" || method === "resolveAutofillPrompt") {
+  if (method === "answerPasswordOffer" || method === "answerAutofillOffer") {
     console.warn("[pool] credential answer refused");
     return;
   }

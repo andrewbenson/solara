@@ -53,11 +53,11 @@ check "the engine is SolaraCore (Chrome's framework, no CEF)" $ok \
 engine_binary="$fw/Chromium Framework.framework/Versions/Current/Chromium Framework"
 engine_exports="$(nm -gU "$engine_binary" 2>/dev/null | awk "{ print \$NF }")"
 missing=""
-for symbol in ac_engine_abi_version ac_password_offer_v1 ac_password_claim_v1 ac_password_apply_v1 ac_credentials_revoke_v1 ac_credentials_admission_v1; do
+for symbol in ac_engine_abi_version ac_password_offer_v1 ac_password_claim_v1 ac_password_apply_v1 ac_credentials_revoke_v1 ac_credentials_admission_v1 ac_autofill_offer_v1 ac_autofill_claim_v1 ac_autofill_apply_v1; do
   printf "%s\n" "$engine_exports" | grep -qx "_$symbol" || missing="$missing $symbol"
 done
 [ -z "$missing" ] && ok=1 || ok=0
-check "the engine exports the password and credential calls the app needs" $ok "${missing:+missing:$missing}"
+check "the engine exports the password, autofill and credential calls the app needs" $ok "${missing:+missing:$missing}"
 if [ -d "$old" ]; then
   keys="CFBundleIdentifier CFBundleExecutable SUFeedURL SUPublicEDKey" what="same bundle id, executable, feed and update key as $previous"
   same=1

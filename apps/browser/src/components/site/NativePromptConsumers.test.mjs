@@ -23,7 +23,7 @@ const sources = {
   "../../lib/productName": `export const PRODUCT = "Solara";`,
   "../../lib/webviews": `export const webviews = new Map([["a", {
     answerPasswordOffer: (...args) => { globalThis.nativePromptConsumersTest.actions.push(["password", ...args]); return Promise.resolve("applied"); },
-    resolveAutofillPrompt: (...args) => globalThis.nativePromptConsumersTest.actions.push(["autofill", ...args]),
+    answerAutofillOffer: (...args) => { globalThis.nativePromptConsumersTest.actions.push(["autofill", ...args]); return Promise.resolve("applied"); },
   }]]);`,
   "../primitives": `export const useHover = () => ({hovered:false,hoverProps:{}});`,
   "../settings/controls": `export const Checkbox = "Checkbox", useFormColors = () => ({accent:"accent",control:"control",controlBorder:"border"});`,
@@ -76,12 +76,22 @@ test("an inline password answer names its own offer and leaves a newer one in pl
   assert.equal(f.actions.length,1);
 });
 
-test("native autofill prompts forward the prompt id and answer", () => {
-  f.page.autofillPrompt = {id:41,kind:"saveCard",title:"Save card?",message:"Card",lines:["Ada","1234"],accept:"Save",decline:"No"};
+test("native autofill prompts answer with their own receipt and presentation", () => {
+  f.page.autofillPrompt = {receipt:"a1.41",presentation:"3",kind:"saveCard",title:"Save card?",message:"Card",lines:["Ada","1234"],accept:"Save",decline:"No"};
   const body = promptChild(render(prompts.AutofillPrompt));
   body.onButton("accept");
-  assert.deepEqual(f.actions[0],["autofill",41,"accept"]);
+  assert.deepEqual(f.actions[0],["autofill",{receipt:"a1.41",presentation:"3"},"accept"]);
   assert.equal(f.page.autofillPrompt,null);
+});
+
+test("an autofill answer leaves a newer offer in place", () => {
+  f.page.autofillPrompt = {receipt:"a1.41",presentation:"3",kind:"saveCard",title:"Save card?",message:"Card",lines:["Ada"],accept:"Save",decline:"No"};
+  const body = promptChild(render(prompts.AutofillPrompt));
+  const newer = {receipt:"a1.42",presentation:"4",kind:"saveCard",title:"Save card?",message:"Card",lines:["Bea"],accept:"Save",decline:"No"};
+  f.page.autofillPrompt = newer;
+  body.onButton("decline");
+  assert.deepEqual(f.actions[0],["autofill",{receipt:"a1.41",presentation:"3"},"decline"]);
+  assert.equal(f.page.autofillPrompt,newer);
 });
 
 test("prompt placement always supplies the native frame independently of other surface capabilities", () => {

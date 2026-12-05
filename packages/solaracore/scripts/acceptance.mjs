@@ -5898,16 +5898,16 @@ try {
     const email = "solara-canary-autofill@example.com";
     const markers = [email, "1 Meadow Lane", "Springfield", "The mascot", "4111111111111111", "5555555555554444"];
     const appPrompt = () => evalApp(`const p = ac.pageState.getState().pages[${jsLiteral(first.id)}]?.autofillPrompt;
-      return p ? { id: p.id, kind: p.kind, controlsPresent: !!(p.title && p.accept && p.decline),
+      return p ? { receipt: p.receipt ?? null, presentation: p.presentation ?? null, kind: p.kind, controlsPresent: !!(p.title && p.accept && p.decline),
         addressMatches: JSON.stringify(p.lines ?? []).includes("Springfield"),
         updateMatches: JSON.stringify(p.changes ?? []).includes(${jsLiteral(email)}),
         cardMatches: JSON.stringify(p.lines ?? []).includes("1111") } : null`);
     const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
-    let lastOffer = 0;
+    const seenOffers = new Set();
     let after = 0;
     const offerAfter = (kind, what) => credentialWait(what, async () => {
       const prompt = await appPrompt();
-      if (prompt?.kind !== kind || prompt.id <= lastOffer) return null;
+      if (prompt?.kind !== kind || !prompt.receipt || seenOffers.has(prompt.receipt)) return null;
       const records = await eventsOf(first.id);
       assertNoCredentialMarkers(records, markers);
       const events = records.filter((x) => x.name === "autofillPrompt");
@@ -5915,10 +5915,10 @@ try {
       if (fresh.some((event) => Object.keys(event.payload).some((key) => key !== "closed" && key !== "kind")))
         throw new CredentialFixtureFailure("autofill diagnostics exposed offer fields");
       if (!fresh.some(({ payload }) => payload.kind === kind && payload.closed !== true)) return null;
-      lastOffer = prompt.id;
+      seenOffers.add(prompt.receipt);
       return prompt;
     }, 10000);
-    const answer = (id, action) => evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).resolveAutofillPrompt(${jsLiteral(id)}, ${jsLiteral(action)})`);
+    const answer = (offer, action) => evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerAutofillOffer(${jsLiteral({ receipt: offer.receipt, presentation: offer.presentation })}, ${jsLiteral(action)})`);
     const fixtureAddresses = (profile = "") => evalApp(`return globalThis.expo.modules.SolaraCEF.listAddresses(${jsLiteral(profile)}).then((result) => {
       const addresses = result?.addresses ?? [];
       return { saved: addresses.some((x) => x.city === "Springfield"),
@@ -5952,8 +5952,11 @@ try {
       await sendForm("/address", "Address", address);
       const save = await offerAfter("saveAddress", "the save-address offer");
       if (!save.controlsPresent || !save.addressMatches) throw new CredentialFixtureFailure("unexpected save address offer");
-      await answer(save.id, "accept");
+      const applied = await answer(save, "accept");
+      if (applied !== "applied") throw new Error(`the save-address answer returned ${applied}`);
       const saved = await credentialWait("the address saved", async () => (await fixtureAddresses()).saved);
+      const again = await answer(save, "accept");
+      if (again === "applied") throw new Error("an autofill receipt was answered twice");
       await credentialWait("the offer gone from the page", async () => ((await appPrompt()) === null ? true : null), 5000);
 
       await sendForm("/address?email", "Address", [...address.slice(0, 1), ["email", email], ...address.slice(1)]);
@@ -5981,9 +5984,9 @@ try {
       await credentialWait("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
-      if (kept?.id !== update2.id) throw new Error("the pending update changed during the profile switch");
+      if (kept?.receipt !== update2.receipt) throw new Error("the pending update changed during the profile switch");
       if ((await closeCount()) !== beforeProfile) throw new Error("the profile switch closed the offer");
-      await answer(update2.id, "accept");
+      await answer(kept, "accept");
       const updated = await credentialWait("the address updated", async () => (await fixtureAddresses()).updated);
       if ((await fixtureAddresses()).count !== 1) throw new CredentialFixtureFailure("unexpected address count");
       if ((await fixtureAddresses(profileB)).count) throw new CredentialFixtureFailure("profile B got the address");
@@ -5991,17 +5994,18 @@ try {
       await sendForm("/card", "Card", card("4111111111111111", "The mascot"));
       const cardOffer = await offerAfter("saveCard", "the save-card offer");
       if (!cardOffer.cardMatches) throw new CredentialFixtureFailure("unexpected save card offer");
-      await answer(cardOffer.id, "accept");
+      await answer(cardOffer, "accept");
       const savedCard = await credentialWait("the card saved", () => hasCard("1111"));
       await sendForm("/card", "Card", card("5555555555554444", "The mascot"));
       const declined = await offerAfter("saveCard", "the second card's offer");
       const beforeDecline = await closeCount();
-      await answer(cardOffer.id, "accept");
+      const staleCard = await answer(cardOffer, "accept");
+      if (staleCard === "applied") throw new Error("a stale card answer applied");
       await sleep(500);
-      if ((await appPrompt())?.id !== declined.id || (await closeCount()) !== beforeDecline)
+      if ((await appPrompt())?.receipt !== declined.receipt || (await closeCount()) !== beforeDecline)
         throw new Error("a stale card answer displaced the competing offer");
       if (await hasCard("4444")) throw new CredentialFixtureFailure("a stale card answer saved the competing offer");
-      await answer(declined.id, "decline");
+      await answer(declined, "decline");
       await credentialWait("the declined offer closed", async () => (await closeCount()) > beforeDecline && (await appPrompt()) === null, 5000);
       await sleep(1000);
       if (await hasCard("4444")) throw new CredentialFixtureFailure("the declined card was saved");

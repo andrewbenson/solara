@@ -73,6 +73,10 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 + (void)setSplitLinkModifier:(NSString *)modifier;
 + (void)setSelectionPopoverEnabled:(BOOL)enabled NS_SWIFT_NAME(setSelectionPopoverEnabled(_:));
 + (BOOL)devPostPeekMouseUp:(NSString *)keys over:(NSString *)transferKey;
+#if DEBUG
++ (BOOL)devCredentialRouteLeak NS_SWIFT_NAME(devCredentialRouteLeak());
++ (BOOL)devCredentialRouteRekey NS_SWIFT_NAME(devCredentialRouteRekey());
+#endif
 + (void)setAutoPictureInPictureEnabled:(BOOL)enabled NS_SWIFT_NAME(setAutoPictureInPictureEnabled(_:));
 + (void)setVideoUpscalingEnabled:(BOOL)enabled NS_SWIFT_NAME(setVideoUpscalingEnabled(_:));
 + (void)setVideoUpscalingTestConditions:(NSDictionary<NSString *, NSNumber *> *)conditions
@@ -149,7 +153,9 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
     NS_SWIFT_NAME(answerPasswordOffer(_:presentation:action:username:password:));
 + (void)retireCredentialOffersForTab:(nullable NSString *)transferKey;
 + (void)reofferCredentialsForTab:(NSString *)transferKey;
-- (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString *)action NS_SWIFT_NAME(resolveAutofillPrompt(_:action:));
+- (NSString *)answerAutofillOffer:(NSString *)receipt
+                      presentation:(NSString *)presentation
+                            action:(NSString *)action NS_SWIFT_NAME(answerAutofillOffer(_:presentation:action:));
 - (nullable NSString *)executeExtensionAction:(NSString *)extensionId NS_SWIFT_NAME(executeExtensionAction(_:));
 
 - (void)resolveDisplayMedia:(NSString *)requestId sourceId:(nullable NSString *)sourceId audio:(BOOL)audio

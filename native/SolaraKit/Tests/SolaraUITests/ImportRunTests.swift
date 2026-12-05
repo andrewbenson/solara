@@ -50,12 +50,8 @@ final class FakeImportEngine: ImportEngine {
   var onFaviconAdopt: (() async -> Void)?
   var missingProfiles: Set<String> = []
   var steps: [String] = []
-  var adoptHistoryAnswer: Int? = nil
-  var adoptDeadlines: [TimeInterval] = []
+  var historyReceipt: Int? = 3
   var onHistoryWrite: (() -> Void)?
-  var adoptHistoryTimesOut = false
-  var onAdoptHistory: (() -> Void)?
-  var historyAdoptions: [(String, [ImportHistoryRow])] = []
   var historyWrites: [(String, [ImportHistoryRow])] = []
   var holdHistoryWrite = false
   var historyWriteSuspensions = 0
@@ -63,7 +59,6 @@ final class FakeImportEngine: ImportEngine {
   var faviconsAdopted = false
   var faviconsAdoptedAtBookmarks: [Bool] = []
   var historyWriteReleased = false
-  var historyWritesAtAdoption: [Int] = []
   private var heldHistoryWrite: CheckedContinuation<Void, Never>?
   var faviconAdoptions: [(String, [ImportFaviconRow])] = []
   var faviconStores: [(String, [ImportFaviconRow])] = []
@@ -177,21 +172,13 @@ final class FakeImportEngine: ImportEngine {
     return workspaceResult
   }
 
-  func adoptHistory(profile: String, rows: [ImportHistoryRow], deadline: TimeInterval) async -> Int? {
-    steps.append("adoptHistory")
-    adoptDeadlines.append(deadline)
-    historyWritesAtAdoption.append(historyWrites.count)
-    historyAdoptions.append((profile, rows))
-    onAdoptHistory?()
-    if adoptHistoryTimesOut { return nil }
-    return adoptHistoryAnswer ?? rows.count
-  }
-
-  func importHistory(engineProfile: String, rows: [ImportHistoryRow]) async {
+  func importHistory(profile: String, rows: [ImportHistoryRow]) async -> Int? {
+    steps.append("history")
     onHistoryWrite?()
     for _ in 0..<historyWriteSuspensions { await Task.yield() }
     if holdHistoryWrite && !historyWriteReleased { await withCheckedContinuation { heldHistoryWrite = $0 } }
-    historyWrites.append((engineProfile, rows))
+    historyWrites.append((engineProfile(profile), rows))
+    return historyReceipt
   }
 
   func releaseHistoryWrite() {
@@ -855,7 +842,7 @@ struct ImportRunTests {
   @Test func historyKeepsHTTPAndFileRowsCaseSensitivelyAndCountsDistinctURLs() {
     let usable = ImportHistory.usable(FakeImportEngine.historyRows)
     #expect(usable.map(\.title) == ["H1", "H1 again", "X"])
-    #expect(ImportHistory.distinctCount(usable) == 2)
+    #expect(Set(usable.map(\.url)).count == 2)
   }
 
   @Test func historyOfAnyAgeIsKeptAndOnlyTheSchemeIsFiltered() {
@@ -876,51 +863,40 @@ struct ImportRunTests {
     runs.devTrace = []
     let toolbar = FakeImportEngine.folder("", [FakeImportEngine.folder("Bar", [FakeImportEngine.link("A", "https://a.test/")], role: "toolbar")])
     let tab = ImportTabRow(url: "https://t.test/", title: "T", pinned: false, customTitle: nil)
-    engine.adoptHistoryAnswer = 1
+    engine.historyReceipt = 1
     engine.reads["Default"] = .success(FakeImportEngine.read(bookmarks: toolbar, tabs: [tab], history: FakeImportEngine.historyRows, favicons: FakeImportEngine.icons))
     let outcome = await runs.run(request([.bookmarks, .history, .passwords, .cookies, .tabs]), session: session, engine: engine)
     #expect(await settled(runs))
     #expect(runs.devTrace == ["favicons", "bookmarks", "history", "native", "workspace", "passwords"])
-    #expect(engine.steps == ["adoptFavicons", "bookmarks", "adoptHistory", "native", "workspace", "save", "save", "save"])
+    #expect(engine.steps == ["adoptFavicons", "bookmarks", "history", "native", "workspace", "save", "save", "save"])
     #expect(outcome.counts.history == 1)
-    #expect(engine.historyAdoptions.first?.1.map(\.title) == ["H1", "H1 again", "X"])
+    #expect(engine.historyWrites.first?.1.map(\.title) == ["H1", "H1 again", "X"])
     #expect(engine.historyWrites.first?.0 == "engine-default")
     #expect(engine.historyWrites.first?.1.count == 3)
     #expect(engine.faviconAdoptions.first?.1.map(\.png) == ["AAA", "BBB", "DDD"])
     #expect(engine.faviconStores.first?.0 == "engine-default")
   }
 
-  @Test func aHistoryCountFallsBackToDistinctRowsAndLogsNoURL() async {
+  @Test func aMissingHistoryReceiptFailsWithoutReplayingTheWrite() async {
     let (runs, engine, session) = setup()
-    engine.adoptHistoryTimesOut = true
+    engine.historyReceipt = nil
     engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
     let outcome = await runs.run(request([.history]), session: session, engine: engine)
     #expect(await settled(runs))
-    #expect(outcome.counts.history == 2)
+    #expect(outcome.counts.history == 0)
+    #expect(outcome.status[.history] == .failed)
     #expect(engine.historyWrites.count == 1)
-    #expect(engine.logs.contains("[import] history count fell back profile=default"))
-    let many = (0..<6000).map { ImportHistoryRow(url: "https://m\($0).test/", title: "", visits: 1, lastVisit: FakeImportEngine.recently) }
-    #expect(ImportHistory.fallbackCount(many) == ImportHistory.storeKeeps)
     #expect(!engine.logs.contains { $0.contains("h1.test") || $0.contains("tmp/x") })
   }
 
-  @Test func theEngineGetsTheHistoryEvenWhenJSNeverAnswers() async {
-    let (runs, engine, session) = setup()
-    engine.adoptHistoryTimesOut = true
-    engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
-    _ = await runs.run(request([.history]), session: session, engine: engine)
-    #expect(await settled(runs))
-    #expect(engine.historyAdoptions.count == 1)
-    #expect(engine.historyWrites.map(\.0) == ["engine-default"])
-    #expect(engine.historyWrites.first?.1 == ImportHistory.usable(FakeImportEngine.historyRows))
-  }
-
-  @Test func theEngineWriteEndsBeforeJSAdoptsTheHistoryEvenWhenTheProfileLoadsLate() async {
+  @Test func delayedHistoryWriteReceivesExactlyOneImport() async {
     let (runs, engine, session) = setup()
     engine.historyWriteSuspensions = 8
     engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
-    _ = await runs.run(request([.history]), session: session, engine: engine)
-    #expect(engine.historyWritesAtAdoption == [1])
+    let outcome = await runs.run(request([.history]), session: session, engine: engine)
+    #expect(outcome.counts.history == 3)
+    #expect(engine.historyWrites.map(\.0) == ["engine-default"])
+    #expect(engine.historyWrites.first?.1 == ImportHistory.usable(FakeImportEngine.historyRows))
   }
 
   @Test func aStuckEngineWriteHoldsTheRunOnlyUntilItsDeadline() async {
@@ -929,16 +905,16 @@ struct ImportRunTests {
     engine.holdHistoryWrite = true
     engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
     let outcome = await runs.run(request([.history]), session: session, engine: engine)
-    #expect(engine.historyAdoptions.count == 1)
-    #expect(outcome.counts.history == 3)
-    #expect(engine.logs.contains("[import] history write still running profile=default"))
+    #expect(outcome.counts.history == 0)
+    #expect(outcome.status[.history] == .failed)
+    #expect(engine.logs.contains("[import] history receipt unavailable"))
     #expect(engine.historyWrites.isEmpty)
     engine.releaseHistoryWrite()
     #expect(await settled(runs))
     #expect(engine.historyWrites.count == 1)
   }
 
-  @Test func cancellingDuringTheHistoryWaitEndsTheWaitAndSkipsTheAdopt() async {
+  @Test func cancellingDuringTheHistoryWaitEndsTheWait() async {
     let (runs, engine, session) = setup()
     runs.writeDeadline = .seconds(300)
     engine.holdHistoryWrite = true
@@ -948,17 +924,10 @@ struct ImportRunTests {
     let started = clock.now
     let outcome = await runs.run(request([.history, .cookies]), session: session, engine: engine)
     #expect(clock.now - started < .seconds(150))
-    #expect(engine.historyAdoptions.isEmpty)
+    #expect(engine.historyWrites.isEmpty)
     #expect(outcome.notes == [ImportRunner.stoppedNote])
     engine.releaseHistoryWrite()
     #expect(await settled(runs))
-  }
-
-  @Test func theAdoptGetsTheRowsDeadline() async {
-    let (runs, engine, session) = setup()
-    engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
-    _ = await runs.run(request([.history]), session: session, engine: engine)
-    #expect(engine.adoptDeadlines == [ImportHistory.adoptDeadline(rows: 3)])
   }
 
   @Test func faviconsAreAdoptedBeforeBookmarksArePlaced() async {
@@ -992,19 +961,12 @@ struct ImportRunTests {
     await draining.value
   }
 
-  @Test func theAdoptDeadlineGrowsWithTheRowsAndStaysCapped() {
-    #expect(ImportHistory.adoptDeadline(rows: 0) == 1.5)
-    #expect(ImportHistory.adoptDeadline(rows: 50_000) > 1.5)
-    #expect(ImportHistory.adoptDeadline(rows: 10_000_000) == ImportHistory.adoptDeadlineCap)
-  }
-
   @Test func aPrivateDestinationTakesNoHistoryOrFavicons() async {
     let (runs, engine, session) = setup()
     let tab = ImportTabRow(url: "https://t.test/", title: "T", pinned: false, customTitle: nil)
     engine.reads["Default"] = .success(FakeImportEngine.read(tabs: [tab], history: FakeImportEngine.historyRows, favicons: FakeImportEngine.icons))
     let outcome = await runs.run(request([.history, .tabs], target: "incognito:default"), session: session, engine: engine)
     #expect(await settled(runs))
-    #expect(engine.historyAdoptions.isEmpty)
     #expect(engine.historyWrites.isEmpty)
     #expect(engine.faviconAdoptions.isEmpty)
     #expect(engine.faviconStores.isEmpty)
@@ -1013,10 +975,10 @@ struct ImportRunTests {
 
   @Test func cancellingDuringHistoryStopsBeforeTheNativeWrite() async {
     let (runs, engine, session) = setup()
-    engine.onAdoptHistory = { runs.cancel(engine: engine) }
+    engine.onHistoryWrite = { runs.cancel(engine: engine) }
     engine.reads["Default"] = .success(FakeImportEngine.read(history: FakeImportEngine.historyRows))
     let outcome = await runs.run(request([.history, .passwords, .cookies]), session: session, engine: engine)
-    #expect(engine.steps == ["adoptHistory"])
+    #expect(engine.steps == ["history"])
     #expect(outcome.notes == [ImportRunner.stoppedNote])
     #expect(engine.discarded == ["vault-1"])
   }
@@ -1157,7 +1119,7 @@ struct ImportRunTests {
     let outcome = await safari(runs, engine, session)
     guard case let .imported(counts, failed) = outcome else { Issue.record("not imported: \(outcome)"); return }
     #expect(failed.isEmpty)
-    #expect(engine.steps == ["bookmarks", "adoptHistory", "native", "workspace", "save", "save", "save"])
+    #expect(engine.steps == ["bookmarks", "history", "native", "workspace", "save", "save", "save"])
     #expect(engine.calls.contains("readSafari:export:/fixtures/Safari Export.zip"))
     #expect(engine.written.map(\.2) == [["autofill"]])
     #expect(counts.bookmarks == 4)
@@ -1180,6 +1142,35 @@ struct ImportRunTests {
       #expect(engine.written.map(\.2) == [kinds])
       #expect(engine.logs.contains("[import] file safariDirect route=swift"))
     }
+  }
+
+  @Test func largeSafariHistoryWaitsForItsReceipt() async {
+    let (runs, engine, session) = setup()
+    runs.writeDeadline = .milliseconds(1)
+    let count = 150_000
+    let rows = (0..<count).map {
+      ImportHistoryRow(url: "https://safari-history.test/\($0)", title: "Visit", visits: 1, lastVisit: 1)
+    }
+    engine.safariRead = .success(FakeImportEngine.read(token: nil, credentials: [], history: rows))
+    engine.historyReceipt = count
+    engine.holdHistoryWrite = true
+    engine.onHistoryWrite = {
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(200))
+        engine.releaseHistoryWrite()
+      }
+    }
+    let outcome = await safari(runs, engine, session)
+    #expect(await settled(runs))
+    #expect(outcome == .imported(ImportCounts(history: count), failed: []))
+  }
+
+  @Test func historyWriteDeadlineHasABaseAndACap() {
+    let runs = ImportRuns()
+    #expect(runs.historyWriteDeadline(rowCount: 0) == .seconds(10))
+    #expect(runs.historyWriteDeadline(rowCount: 50_000) == .milliseconds(25_500))
+    #expect(runs.historyWriteDeadline(rowCount: 150_000) == .milliseconds(56_500))
+    #expect(runs.historyWriteDeadline(rowCount: 1_000_000) == .seconds(120))
   }
 
   @Test func safariReadFailuresMapToTheJSCodes() async {
@@ -1249,7 +1240,7 @@ struct ImportRunTests {
       let outcome = await safari(runs, engine, session, .direct, cookies: true)
       await draining?.value
       #expect(outcome == .cancelled, Comment(rawValue: phase))
-      #expect(engine.steps == ["bookmarks", "adoptHistory", "native", "workspace", "save", "save", "save"], Comment(rawValue: phase))
+      #expect(engine.steps == ["bookmarks", "history", "native", "workspace", "save", "save", "save"], Comment(rawValue: phase))
       #expect(engine.written.count == 1, Comment(rawValue: phase))
       #expect(engine.discarded.isEmpty, Comment(rawValue: phase))
     }
@@ -1282,7 +1273,7 @@ struct ImportRunTests {
     let outcome = await safari(runs, engine, session, .direct, target: "incognito:x", cookies: true)
     guard case let .imported(counts, _) = outcome else { Issue.record("not imported: \(outcome)"); return }
     #expect(counts.history == 0)
-    #expect(engine.historyAdoptions.isEmpty)
+    #expect(engine.historyWrites.isEmpty)
     #expect(engine.discarded == ["vault-1"])
     #expect(engine.written.isEmpty)
   }

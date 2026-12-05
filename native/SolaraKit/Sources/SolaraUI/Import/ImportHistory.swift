@@ -40,21 +40,6 @@ public enum ImportHistory {
   public static func usable(_ rows: [ImportHistoryRow]) -> [ImportHistoryRow] {
     rows.filter { pattern.firstMatch(in: $0.url, range: NSRange(location: 0, length: ($0.url as NSString).length)) != nil }
   }
-
-  public static let adoptDeadlineCap: TimeInterval = 10
-  public static let adoptSecondsPerRow: TimeInterval = 0.0001
-
-  public static func adoptDeadline(rows: Int) -> TimeInterval {
-    min(adoptDeadlineCap, 1.5 + Double(rows) * adoptSecondsPerRow)
-  }
-
-  public static let storeKeeps = 5000
-
-  public static func fallbackCount(_ rows: [ImportHistoryRow]) -> Int { min(distinctCount(rows), storeKeeps) }
-
-  public static func distinctCount(_ rows: [ImportHistoryRow]) -> Int {
-    Set(rows.map { Array($0.url.utf16) }).count
-  }
 }
 
 public enum ImportFavicons {

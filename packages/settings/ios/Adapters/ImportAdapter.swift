@@ -262,28 +262,41 @@ final class ImportRunEngine: ImportEngine {
     }
   }
 
-  static func adoptTimeout(_ deadline: TimeInterval) -> TimeInterval {
-    #if DEBUG
-    let env = ProcessInfo.processInfo.environment
-    if !(env["SOLARA_DATA_DIR"] ?? "").isEmpty, let ms = env["SOLARA_IMPORT_TEST_ADOPT_TIMEOUT_MS"].flatMap(Double.init) { return ms / 1000 }
-    #endif
-    return deadline
-  }
+  private static let historyReceipts = HistoryImportReceipts()
 
-  nonisolated static func historyPayload(_ rows: [ImportHistoryRow]) -> [[String: Any]] {
-    rows.map { ["url": $0.url, "title": $0.title, "visits": $0.visits, "lastVisit": $0.lastVisit] }
-  }
-
-  func adoptHistory(profile: String, rows: [ImportHistoryRow], deadline: TimeInterval) async -> Int? {
-    guard let reply = try? await SettingsJS.shared.invoke("replica.adoptHistory", [profile, Self.historyPayload(rows)], timeout: Self.adoptTimeout(deadline)) else { return nil }
-    return (reply as? NSNumber)?.intValue
-  }
-
-  func importHistory(engineProfile: String, rows: [ImportHistoryRow]) async {
+  func importHistory(profile: String, rows: [ImportHistoryRow]) async -> Int? {
+    guard let target = NativeLibraryTarget(profile: profile) else { return nil }
+    let engine = target.engine
+    let client = NativeHistoryCatalog.client
+    let imported = rows.compactMap { row -> HistoryImportRow? in
+      guard row.lastVisit.isFinite, row.lastVisit >= 1, let url = try? SolaraCoreEngineBridge.canonicalBookmarkURL(row.url) else { return nil }
+      return HistoryImportRow(url: url, title: row.title, visits: row.visits, lastVisit: row.lastVisit.rounded(.down))
+    }
+    guard !imported.isEmpty else { return 0 }
+    let encode = JSONEncoder()
+    encode.outputFormatting = [.sortedKeys]
+    let document = { (request: String) in "history-import-" + request + ".json" }
     do {
-      _ = try await NativeHistoryCatalog.command(kind: "importHistory", engineProfile: engineProfile, payload: ["rows": Self.historyPayload(rows)])
+      try await NativeHistoryCatalog.ensureEngine(engine)
+      return try await Self.historyReceipts.run(engine: engine, rows: imported, isCurrent: { target.current }) { request in
+        let result = DocumentStore.readResult(document(request))
+        if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
+        guard let text = result["contents"] else { return nil }
+        return try JSONDecoder().decode(HistoryImportReceipts.Receipt.self, from: Data(text.utf8))
+      } saveReceipt: { request, previous, next in
+        guard target.current, try DocumentStore.compareAndWriteHistoryImportReceipt(document(request),
+          expected: previous.map { try encode.encode($0) },
+          contents: String(decoding: try encode.encode(next), as: UTF8.self)) else {
+          throw LibraryCommandError.historyUnavailable
+        }
+      } query: { rows, phase in
+        try await client.queryImportedVisits(rows, engineProfile: engine, phase: phase)
+      } write: { missing in
+        try await NativeHistoryCatalog.catalog.importHistory(rows: missing, engineProfile: engine)
+      }
     } catch {
-      NSLog("[history] the import's history was not saved")
+      NSLog("[history] the import's history receipt was unavailable")
+      return nil
     }
   }
 

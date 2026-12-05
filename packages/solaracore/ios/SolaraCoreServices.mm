@@ -604,6 +604,10 @@ void DeliverDownload(NSDictionary *download, NSString *profile, NSInteger epoch)
   }];
 }
 
++ (void)forgetHistoryPictures:(NSString *)profile windowIds:(NSArray<NSString *> *)windowIds {
+  [SolaraCoreEarlyWindow forgetPicturesForProfile:profile windowIds:windowIds];
+}
+
 + (void)clearBrowsingData:(NSString *)profile types:(NSArray<NSString *> *)types since:(double)sinceMs completion:(void (^)(void))completion {
   if ([types containsObject:@"history"]) {
     [SolaraCoreEarlyWindow forgetPictures];

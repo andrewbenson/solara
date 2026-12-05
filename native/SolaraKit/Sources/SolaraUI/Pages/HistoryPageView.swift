@@ -20,6 +20,7 @@ public enum HistoryPageEvent: Equatable, Sendable {
   case open(String, PageOpenMode)
   case remove([String])
   case deleteSelected([String])
+  case openClearData
   case clearData(ClearDataRequest)
 }
 
@@ -84,7 +85,10 @@ public final class HistoryPageModel {
   public private(set) var engineProfile = ""
   public var profileName: String?
   public var selected: Set<String> = []
-  public var clearOpen = false
+  public var clearOpen = false {
+    didSet { if !clearOpen { clearError = nil } }
+  }
+  public var clearError: String?
   public var clearBusy = false
   public var focusRequest = 0
   public var devHover: String?
@@ -392,7 +396,7 @@ public struct HistoryPageView: View {
             PageButton(title: "Cancel") { model.selected = [] }
             PageButton(title: "Delete", kind: .primary) { model.onEvent(.deleteSelected(Array(model.selected))) }
           } else {
-            PageButton(title: "Clear Browsing Data…") { model.clearOpen = true }
+            PageButton(title: "Clear Browsing Data…") { model.onEvent(.openClearData) }
           }
         }
         if layout.rows.isEmpty && model.loadingHistory {
@@ -430,7 +434,8 @@ public struct HistoryPageView: View {
         }
       }
       if model.clearOpen {
-        ClearDataDialogView(profileName: model.profileName, busy: model.clearBusy, onClose: { model.clearOpen = false }) { request in
+        ClearDataDialogView(profileName: model.profileName, busy: model.clearBusy, error: model.clearError, onClose: { if !model.clearBusy { model.clearOpen = false } }) { request in
+          model.clearError = nil
           model.clearBusy = true
           model.onEvent(.clearData(request))
         }

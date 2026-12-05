@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(class, nonatomic, readonly) NSUInteger unclaimedLittleWindows;
 + (void)forgetPictures;
 + (void)forgetPicturesNow;
++ (void)forgetPicturesForProfile:(NSString *)profile windowIds:(NSArray<NSString *> *)windowIds;
 + (BOOL)holdsPage:(SolaraCoreTab *)tab;
 + (nullable NSWindow *)claimForAppWindow:(nullable NSString *)windowId profile:(nullable NSString *)profile;
 + (BOOL)takeDismissed:(nullable NSString *)windowId;

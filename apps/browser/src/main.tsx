@@ -13,7 +13,6 @@ import { jsErrorsSurvivable } from "./lib/jsErrors";
 import { startAppIntegrationPresentation, startScriptLoading } from "./lib/appIntegration";
 import { startNativeSync } from "./lib/native";
 import { startPersistence } from "./lib/persist";
-import { startHistoryPageActions } from "./components/pages/historyPageActions";
 import { startPooledPages } from "./components/pooledPages";
 import { perfMark, perfProbeEnabled, probeStore } from "./lib/perfProbe";
 import { startTabLifecycle } from "./lib/tabLifecycle";
@@ -36,7 +35,6 @@ if (perfProbeEnabled) afterFirstWindow(() => {
   }).catch((error) => console.warn("[launch] native chrome mark failed", error));
 });
 startPersistence();
-startHistoryPageActions();
 startNotifications();
 startTabPages();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);

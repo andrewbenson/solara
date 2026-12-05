@@ -295,9 +295,16 @@ public final class NativeHooks: HooksServices {
   private var observing = false
   var lateLoads = 0
 
-  private init() {}
+  private init() {
+    let runtime = runtime
+    historyObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraHistoryCleared"), object: nil, queue: nil) { _ in
+      runtime.clearEvents()
+      runtime.runner.clearLog()
+    }
+  }
 
   public static func start() {
+    _ = shared
     guard !SolaraCoreHost.safeMode else { return }
     guard let directory = Hooks.configDirectory() else { return }
     shared.begin(folder: HooksConfigFolder(url: directory))
@@ -313,10 +320,6 @@ public final class NativeHooks: HooksServices {
       guard OpenURLInbox.hookPending else { return }
       runtime.note("file", "", "hooks.json wasn't read within 3 s; links from other apps open without hooks until it is")
       OpenURLInbox.hooksReady(nil)
-    }
-    historyObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraHistoryCleared"), object: nil, queue: nil) { _ in
-      runtime.clearEvents()
-      runtime.runner.clearLog()
     }
     folder.observe { _ in MainActor.assumeIsolated { NativeHooks.shared.reload() } }
     reload()

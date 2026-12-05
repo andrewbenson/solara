@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -124,6 +124,7 @@ export class Run {
   constructor(ctx, data) {
     Object.assign(this, ctx);
     this.data = data;
+    this.home = mkdtempSync(join(tmpdir(), "ac-profile-delete-home-"));
     this.app = null;
     this.deadline = Date.now() + 120000;
     this.webkitPaths = new Set();
@@ -143,7 +144,7 @@ export class Run {
       startTimeout: this.time(20000), js: "live",
       switches: "--enable-features=EncryptBookmarks:stage/write_both_read_prefer_encrypted",
       ...(fresh ? { session: this.session({ windows: [{ id: "w1" }], settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) } : {}),
-      env: { SOLARA_NATIVE_BOOKMARKS: "1", SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: "1", SOLARA_TEST_PROFILE_DELETE_CRASH: crashPoint, SOLARA_TEST_PROFILE_DELETE_UNLOADED: deleteUnloaded, SOLARA_TEST_REKEY_CRASH: "", SOLARA_TEST_REKEY_FAIL_AFTER_KEY: "", SOLARA_TEST_KEYCHAIN_FAIL: "" },
+      env: { HOME: this.home, CFFIXED_USER_HOME: this.home, SOLARA_NATIVE_BOOKMARKS: "1", SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: "1", SOLARA_TEST_PROFILE_DELETE_CRASH: crashPoint, SOLARA_TEST_PROFILE_DELETE_UNLOADED: deleteUnloaded, SOLARA_TEST_REKEY_CRASH: "", SOLARA_TEST_REKEY_FAIL_AFTER_KEY: "", SOLARA_TEST_KEYCHAIN_FAIL: "" },
     });
     this.data = realpathSync(this.data);
     await this.wait("native workspace and UI harness", (timeout) => this.eval(`return typeof ac !== "undefined" && !!ac.store && !!N;`, timeout), 20000);
@@ -201,7 +202,7 @@ export class Run {
   directories(profile) {
     const engine = engineOf(profile);
     const identifier = webkitIdentifier(this.data, engine);
-    const library = join(homedir(), "Library", "WebKit");
+    const library = join(this.home, "Library", "WebKit");
     const webkit = [join(library, "WebsiteDataStore", identifier), join(library, this.bundleId, "WebsiteDataStore", identifier)];
     for (const path of webkit) this.webkitPaths.add(path);
     return { engine, chromium: join(this.data, "Chromium", engine ? `Profile ${engine}` : "Default"), webkit };
@@ -215,6 +216,11 @@ export class Run {
     await this.eval(`S().switchProfile(${jsLiteral(this.window)}, S().tabs[${jsLiteral(tab)}].profileId); S().activate(${jsLiteral(tab)}); return true;`);
     await this.wait(`page ${suffix}`, (timeout) => this.eval(`const p = ac.webviews.get(${jsLiteral(tab)}); return p ? p.evaluate(${jsLiteral(`post('result', JSON.stringify(location.href === ${jsLiteral(`${this.origin}/${suffix}`)} && document.readyState === 'complete'))`)}) : false;`, timeout));
     return this.eval(`return ac.webviews.get(${jsLiteral(tab)}).evaluate(${jsLiteral(`post('result', JSON.stringify(${expression}))`)});`);
+  }
+  receiptFiles(engine) {
+    const digest = createHash("sha256").update(engine).digest("hex");
+    return [`history-import-${digest}-${"0".repeat(64)}.json`, `history-removals-${digest}.json`]
+      .map((name) => join(this.data, name));
   }
   async seed(profile, name) {
     const record = { profile, name, dirs: this.directories(profile), pages: {} };
@@ -231,11 +237,13 @@ export class Run {
     }
     await this.wait(`${name} engine directories materialized`, async () => existsSync(record.dirs.chromium) && record.dirs.webkit.some(existsSync));
     record.presentWebKit = record.dirs.webkit.filter(existsSync);
+    for (const path of this.receiptFiles(record.dirs.engine)) writeFileSync(path, "[]");
     this.rep.log(`${name} directories`, record.dirs);
     await this.intact(record);
     return record;
   }
   async intact(record) {
+    for (const path of this.receiptFiles(record.dirs.engine)) assert.ok(existsSync(path), `live profile receipt missing: ${path}`);
     assert.ok(existsSync(record.dirs.chromium), `${record.name} Chromium directory retained`);
     for (const path of record.presentWebKit) assert.ok(existsSync(path), `${record.name} WebKit directory retained: ${path}`);
     for (const { tab, suffix, value } of Object.values(record.pages)) {
@@ -252,6 +260,7 @@ export class Run {
       const state = await this.native();
       return !state.orphanedProfileData.includes(engine) && state;
     }, 15000);
+    for (const path of this.receiptFiles(engine)) assert.ok(!existsSync(path), `deleted profile receipt remains: ${path}`);
   }
   async loaded(record) {
     await this.intact(record);

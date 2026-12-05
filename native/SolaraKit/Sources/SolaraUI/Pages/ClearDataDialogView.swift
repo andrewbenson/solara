@@ -1,28 +1,33 @@
 import SwiftUI
 
 public struct ClearDataRequest: Equatable, Sendable {
-  public var range: String
+  public var range: ClearDataRange
   public var history: Bool
   public var siteData: Bool
+
+  public init(range: ClearDataRange, history: Bool, siteData: Bool) {
+    self.range = range
+    self.history = history
+    self.siteData = siteData
+  }
+
+  public var kinds: [BrowsingDataKind] {
+    (history ? [.history] : []) + (siteData ? [.siteData, .cache] : [])
+  }
 }
 
 struct ClearDataDialogView: View {
   @Environment(\.pageTheme) private var theme
   let profileName: String?
   let busy: Bool
+  let error: String?
   let onClose: () -> Void
   let onClear: (ClearDataRequest) -> Void
-  @State private var range = "hour"
+  @State private var range = ClearDataRange.hour
   @State private var history = true
   @State private var siteData = true
 
-  static let ranges = [
-    PageOption(value: "hour", title: "Last hour"),
-    PageOption(value: "day", title: "Last 24 hours"),
-    PageOption(value: "week", title: "Last 7 days"),
-    PageOption(value: "month", title: "Last 4 weeks"),
-    PageOption(value: "all", title: "All time"),
-  ]
+  static let ranges = ClearDataRange.allCases.map { PageOption(value: $0.rawValue, title: $0.title) }
 
   var body: some View {
     ZStack {
@@ -39,14 +44,19 @@ struct ClearDataDialogView: View {
         }
         HStack(spacing: 10) {
           OnboardingText("Time range", size: 13, color: theme.textPrimary, lines: 1).fixedSize().offset(y: -0.5)
-          PagePopUp(value: range, options: Self.ranges, minWidth: 150) { range = $0 }
+          PagePopUp(value: range.rawValue, options: Self.ranges, minWidth: 150) { range = ClearDataRange(rawValue: $0) ?? .hour }
         }
         .padding(.top, 16)
+        .disabled(busy)
         VStack(alignment: .leading, spacing: 12) {
           option($history, "Browsing history", "Clears the pages you visited from History and the command bar.")
           option($siteData, "Cookies, site data and cached files", "Signs you out of most sites.")
         }
         .padding(.top, 16)
+        .disabled(busy)
+        if let error {
+          Text(error).font(.system(size: 12)).foregroundStyle(theme.textSecondary).padding(.top, 12)
+        }
         HStack(spacing: 8) {
           Spacer(minLength: 0)
           PageButton(title: "Cancel", action: onClose)

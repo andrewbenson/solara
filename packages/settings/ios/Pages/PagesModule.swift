@@ -1,5 +1,6 @@
 import AppKit
 import ExpoModulesCore
+import SolaraCore
 import SolaraEngine
 import SolaraModel
 import SolaraOmnibox
@@ -7,6 +8,7 @@ import SolaraShell
 import SolaraStore
 import SolaraUI
 import SwiftUI
+import Synchronization
 
 public class PagesModule: Module {
   public func definition() -> ModuleDefinition {
@@ -15,23 +17,6 @@ public class PagesModule: Module {
     Function("available") { () -> Bool in
       NativeSettingsHandle.active
     }
-
-    Events("onHistoryAction")
-
-    OnStartObserving("onHistoryAction") {
-      let sink = PagesEventSink(self)
-      DispatchQueue.main.async {
-        NativePageView.historyAction = { body in sink.module?.sendEvent("onHistoryAction", body) }
-      }
-    }
-
-    AsyncFunction("historyActionCurrent") { (token: String) -> Bool in
-      MainActor.assumeIsolated { NativePageView.historyView(token) != nil }
-    }.runOnQueue(.main)
-
-    AsyncFunction("finishHistoryAction") { (token: String, action: String) in
-      MainActor.assumeIsolated { NativePageView.historyView(token)?.finishHistoryAction(action) }
-    }.runOnQueue(.main)
 
     AsyncFunction("bookmarkScale") { (operation: String, value: String?) -> String in
       MainActor.assumeIsolated { NativePageView.bookmarkScale(operation, value) }
@@ -68,6 +53,13 @@ public class PagesModule: Module {
         guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
           ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return false }
         return NativePageView.devHistorySelect(tabId: tabId, url: url)
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devHistoryMutation") { (windowId: String, action: String, url: String?) -> Bool in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { return false }
+        return NativePageView.devHistoryMutation(windowId: windowId, action: action, url: url)
       }
     }.runOnQueue(.main)
 
@@ -195,29 +187,30 @@ final class NativePageView: NSView {
   override var isFlipped: Bool { true }
 
   static let live = NSHashTable<NativePageView>.weakObjects()
-  static var historyAction: ([String: Any]) -> Void = { _ in }
+  private var historyMutation: UUID?
+  private var clearAdmission: NativeLibraryWindowAdmission?
+  private var clearTarget: NativeLibraryTarget?
+  #if DEBUG
+  private static var historyConfirmations: [String: NSAlert] = [:]
+  #endif
 
-  static func historyView(_ token: String) -> NativePageView? {
-    live.allObjects.first { $0.historyToken == token && $0.currentHistoryScope != nil }
-  }
-
-  func finishHistoryAction(_ action: String) {
-    if action == "selection" { history.selected = [] }
-    if action == "clear" { history.clearOpen = false }
-    if action == "clear" || action == "clearFailed" { history.clearBusy = false }
-  }
-  private struct ClearDataRequest {
+  private struct PendingClearData {
     let store: Store
     let generation: Int
     let profileId: String
     let tabId: String
+    let admission: NativeLibraryWindowAdmission
+    let target: NativeLibraryTarget
   }
-  private static var pendingClearData: [String: ClearDataRequest] = [:]
+  private static var pendingClearData: [String: PendingClearData] = [:]
 
   static func requestClearData(windowId: String) {
     guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store,
-      let profileId = store.state.windows[windowId]?.profileId, let tabId = store.state.activeTabId(windowId) else { return }
-    pendingClearData[windowId] = ClearDataRequest(store: store, generation: NativeStoreHandle.ownershipGeneration, profileId: profileId, tabId: tabId)
+      let profileId = store.state.windows[windowId]?.profileId, let tabId = store.state.activeTabId(windowId),
+      let window = ShellDrag.window(windowId), let target = NativeLibraryTarget(profile: profileId) else { return }
+    let admission = NativeLibraryWindowAdmission(window: window, store: store, workspaceWindow: windowId)
+    pendingClearData[windowId] = PendingClearData(store: store, generation: NativeStoreHandle.ownershipGeneration,
+      profileId: profileId, tabId: tabId, admission: admission, target: target)
     for view in live.allObjects { view.consumeClearDataRequest() }
   }
 
@@ -235,14 +228,15 @@ final class NativePageView: NSView {
 
   private func consumeClearDataRequest() {
     Self.pendingClearData = Self.pendingClearData.filter { windowId, request in
-      NativeStoreHandle.ownsWorkspace && NativeStoreHandle.store === request.store
+      request.admission.current && request.target.current && NativeStoreHandle.store === request.store
         && NativeStoreHandle.ownershipGeneration == request.generation && request.store.state.windows[windowId]?.profileId == request.profileId
         && request.store.state.activeTabId(windowId) == request.tabId
         && request.store.state.tabs[request.tabId].flatMap(InternalPageDestination.init(tab:))?.page == .history
     }
-    guard let scope = currentHistoryScope, Self.pendingClearData[scope.windowId]?.tabId == scope.tabId else { return }
+    guard let scope = currentHistoryScope, let pending = Self.pendingClearData[scope.windowId],
+      pending.tabId == scope.tabId else { return }
     Self.pendingClearData.removeValue(forKey: scope.windowId)
-    history.clearOpen = true
+    openClearData(admission: pending.admission, target: pending.target)
   }
 
   override init(frame: NSRect) {
@@ -335,6 +329,39 @@ final class NativePageView: NSView {
   }
 
   #if DEBUG
+  static func devHistoryMutation(windowId: String, action: String, url: String?) -> Bool {
+    guard let window = ShellDrag.window(windowId) else { return false }
+    if ["confirm", "confirmOnQuit", "confirmationOpen"].contains(action) {
+      guard let sheet = window.attachedSheet, historyConfirmations[windowId]?.window === sheet else { return false }
+      if action == "confirmOnQuit" {
+        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { return false }
+        NSApp.terminate(nil)
+      }
+      if action != "confirmationOpen" { window.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+      return action != "confirmOnQuit" || WindowHost.workspaceActivationEpoch == nil
+    }
+    guard let view = live.allObjects.first(where: { $0.currentHistoryScope?.windowId == windowId }) else { return false }
+    switch action {
+    case "deleteSelected":
+      guard !view.history.selected.isEmpty else { return false }
+      view.send(.deleteSelected(view.history.selected.sorted()))
+    case "remove":
+      guard let url, view.history.shown.contains(url) else { return false }
+      view.send(.remove([url]))
+    case "openClear":
+      view.send(.openClearData)
+      return view.history.clearOpen
+    case "clearHistory":
+      guard view.history.clearOpen, !view.history.clearBusy else { return false }
+      view.history.clearBusy = true
+      view.send(.clearData(ClearDataRequest(range: .hour, history: true, siteData: false)))
+      return view.history.clearOpen && view.history.clearBusy && view.historyMutation != nil
+    default:
+      return false
+    }
+    return true
+  }
+
   static func devHistorySelect(tabId: String, url: String) -> Bool {
     guard let view = live.allObjects.first(where: { $0.internalTabId == tabId && $0.currentHistoryScope != nil }),
       view.history.shown.contains(url) else { return false }
@@ -447,6 +474,9 @@ final class NativePageView: NSView {
       internalTabId = nil
       scopeStore = nil
       historyToken = UUID().uuidString
+      historyMutation = nil
+      clearAdmission = nil
+      clearTarget = nil
       setKind("")
     }
   }
@@ -464,8 +494,12 @@ final class NativePageView: NSView {
       internalScope = scope
       if !samePage {
         historyToken = UUID().uuidString
+        historyMutation = nil
+        clearAdmission = nil
+        clearTarget = nil
         if kind == "history" {
           history.clearBusy = false
+          history.clearError = nil
           history.clearOpen = false
         }
       }
@@ -556,31 +590,127 @@ final class NativePageView: NSView {
     guard kind == "history", !isHiddenOrHasHiddenAncestor, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen,
       scopeOwnership == NativeStoreHandle.ownershipGeneration, let scopeStore, scopeStore === NativeStoreHandle.store,
       let window, let tabId = internalTabId,
-      let scope = InternalScope(state: scopeStore.state, tabId: tabId, window: window), scope == internalScope else { return nil }
+      let scope = InternalScope(state: scopeStore.state, tabId: tabId, window: window), scope == internalScope,
+      !scopeStore.memory.closingWindows.contains(scope.windowId), scopeStore.state.windows[scope.windowId]?.keptOnClose != true else { return nil }
     return scope
   }
 
+  private func openClearData(admission: NativeLibraryWindowAdmission, target: NativeLibraryTarget) {
+    clearAdmission = admission
+    clearTarget = target
+    history.clearOpen = true
+  }
+
   private func send(_ event: HistoryPageEvent) {
-    guard let scope = currentHistoryScope else { return }
-    var info: [String: Any] = ["token": historyToken, "profileId": scope.profileId, "windowId": scope.windowId]
-    switch event {
-    case .open(let url, let mode):
+    guard let scope = currentHistoryScope else {
+      if case .clearData = event { history.clearBusy = false }
+      return
+    }
+    if case .open(let url, let mode) = event {
       guard let data = try? JSONSerialization.data(withJSONObject: ["url": url, "mode": mode.rawValue]) else { return }
       _ = NativeWorkspaceCommands.perform("openBookmarkItems", arg: String(decoding: data, as: UTF8.self), windowId: scope.windowId)
       return
-    case .remove(let urls):
-      info["kind"] = "remove"
-      info["urls"] = urls
-    case .deleteSelected(let urls):
-      info["kind"] = "deleteSelected"
-      info["urls"] = urls
-    case .clearData(let request):
-      info["kind"] = "clearData"
-      info["range"] = request.range
-      info["history"] = request.history
-      info["siteData"] = request.siteData
     }
-    Self.historyAction(info)
+    guard historyMutation == nil else {
+      if case .clearData = event { history.clearBusy = false }
+      return
+    }
+    let target: NativeLibraryTarget?
+    if case .clearData = event { target = clearTarget }
+    else { target = NativeLibraryTarget(profile: scope.profileId) }
+    guard let window, let target, target.current, target.profile.utf16.elementsEqual(scope.profileId.utf16),
+      target.engine.utf16.elementsEqual(scope.engineProfile.utf16),
+      target.store.state.ui.focusedWindowId == scope.windowId,
+      target.store.state.activeTabId(scope.windowId) == scope.tabId else {
+      if case .clearData = event {
+        history.clearBusy = false
+        history.clearError = BrowsingDataResult.stale.message
+      }
+      return
+    }
+    let admission: NativeLibraryWindowAdmission
+    switch event {
+    case .openClearData:
+      openClearData(admission: NativeLibraryWindowAdmission(window: window, store: target.store, workspaceWindow: scope.windowId), target: target)
+      return
+    case .clearData:
+      guard let captured = clearAdmission, captured.current else {
+        history.clearBusy = false
+        history.clearError = BrowsingDataResult.stale.message
+        return
+      }
+      admission = captured
+    default:
+      admission = NativeLibraryWindowAdmission(window: window, store: target.store, workspaceWindow: scope.windowId)
+    }
+    let token = historyToken
+    let request = UUID()
+    let now = Date()
+    let retired = Mutex(false)
+    let listener = target.store.subscribe { commit in
+      let state = commit.state
+      guard let window = state.windows[scope.windowId], window.profileId == scope.profileId,
+        let tab = state.tabs[scope.tabId], tab.windowId == scope.windowId, tab.profileId == scope.profileId,
+        state.profiles[scope.profileId] != nil, state.engineProfile(scope.profileId).utf16.elementsEqual(scope.engineProfile.utf16),
+        InternalPageDestination(tab: tab)?.page == .history else {
+        retired.withLock { $0 = true }
+        return
+      }
+    }
+    historyMutation = request
+    let isCurrent = { [weak self, weak window] in
+      guard let self, let window else { return false }
+      return target.current && admission.current && !retired.withLock { $0 }
+        && self.historyToken == token && self.historyMutation == request
+        && self.currentHistoryScope?.hasSamePage(as: scope) == true && self.window === window
+    }
+    Task { @MainActor [weak self, weak window] in
+      defer {
+        target.store.unsubscribe(listener)
+        if self?.historyMutation == request {
+          self?.historyMutation = nil
+          self?.history.clearBusy = false
+        }
+      }
+      guard isCurrent(), let window else { return }
+      switch event {
+      case .open, .openClearData:
+        break
+      case .remove(let urls), .deleteSelected(let urls):
+        if case .deleteSelected = event {
+          guard window.attachedSheet == nil else { return }
+          let alert = NSAlert()
+          alert.messageText = "Remove selected items?"
+          alert.informativeText = "Are you sure you want to delete these pages from your history?"
+          alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+          alert.addButton(withTitle: "Cancel")
+          #if DEBUG
+          Self.historyConfirmations[scope.windowId] = alert
+          #endif
+          let response = await alert.beginSheetModal(for: window)
+          #if DEBUG
+          if Self.historyConfirmations[scope.windowId] === alert { Self.historyConfirmations[scope.windowId] = nil }
+          #endif
+          guard response == .alertFirstButtonReturn, isCurrent() else { return }
+        }
+        let result = await target.remove(urls: urls, isCurrent: isCurrent)
+        guard isCurrent() else { return }
+        if result == .completed {
+          self?.history.selected.subtract(urls)
+        } else if let message = result.message, window.attachedSheet == nil {
+          let alert = NSAlert()
+          alert.messageText = result == .legacyHistory ? "Safe Mode" : "Couldn't Remove History"
+          alert.informativeText = message
+          alert.addButton(withTitle: "OK")
+          alert.beginSheetModal(for: window, completionHandler: nil)
+        }
+      case .clearData(let input):
+        let result = await target.clear(kinds: input.kinds, since: input.range.since(now), isCurrent: isCurrent)
+        guard self?.historyMutation == request else { return }
+        if result == .completed { self?.history.clearOpen = false }
+        else { self?.history.clearError = result.message }
+      }
+    }
   }
 
   private func bindBookmarkScope() {
@@ -712,11 +842,6 @@ final class NativePageView: NSView {
     case .cancel: onPageEvent(["kind": "cancel"])
     }
   }
-}
-
-private final class PagesEventSink: @unchecked Sendable {
-  weak var module: PagesModule?
-  init(_ module: PagesModule) { self.module = module }
 }
 
 #if SOLARA_PROBES

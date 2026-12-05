@@ -70,6 +70,24 @@ test("the view follows Chrome: a burst of visits, a retitle, a deletion, a clear
   stop();
 });
 
+test("an engine-only import reaches the sync history view through the change stream", async () => {
+  S().hydrate({});
+  stub.docs.clear();
+  stub.historyDbs.clear();
+  const stop = startHistory();
+  try {
+    await reloadHistory();
+    const imported = "https://imported.example/";
+    const time = Date.now();
+    stub.chromeHistory("").set(imported, { title: "Imported", visits: [time] });
+    stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: imported, title: "Imported", visits: 1 }] });
+    await until(() => S().history.default?.[0]?.url === imported, "the imported row appears from the engine");
+    assert.deepEqual(S().history.default[0].visitTimes, [time]);
+  } finally {
+    stop();
+  }
+});
+
 test("a change that lands while the view is being read joins the read, in order", async () => {
   S().hydrate({});
   stub.historyDbs.clear();

@@ -104,6 +104,30 @@ public enum BrowsingDataKind: String, Hashable, Sendable {
   case cache
 }
 
+public enum BrowsingDataResult: Equatable, Sendable {
+  case completed
+  case stale
+  case legacyHistory
+  case failed
+
+  public var message: String? {
+    switch self {
+    case .completed: nil
+    case .stale: "The browsing data request expired. Reopen it to try again."
+    case .legacyHistory: "This history can't be deleted in safe mode while a legacy file is waiting to migrate. Quit and open Solara normally, then delete it."
+    case .failed: "Solara couldn't finish the browsing data request."
+    }
+  }
+}
+
+public typealias ProfileDataClearAction = @MainActor ([BrowsingDataKind], Date?, () -> Bool) async -> BrowsingDataResult
+
+struct ProfileDataClearRequest: Identifiable {
+  let id = UUID()
+  let profileId: String
+  let clear: ProfileDataClearAction
+}
+
 @MainActor
 public protocol ProfilesServices: AnyObject {
   var profiles: [ProfileSummary] { get }
@@ -114,9 +138,7 @@ public protocol ProfilesServices: AnyObject {
   func deleteProfile(_ id: String, engineProfile: String, shared: Bool) -> Bool
   func reorderProfiles(_ ids: [String])
   func setDefaultProfile(_ id: String)
-  func clearHistory(profileId: String, since: Date?)
-  func pruneProfileFavicons(profileId: String)
-  func clearBrowsingData(engineProfile: String, kinds: [BrowsingDataKind], since: Date?) async
+  func prepareClearData(profileId: String) -> ProfileDataClearAction?
   func extensionsKeptOnDelete() async -> [String]?
   func adoptProfileTheme(_ id: String)
   func holdThemedWindowsKeyLook(_ on: Bool)
@@ -160,7 +182,7 @@ public final class ProfilesPaneModel: SettingsPaneProvider {
   @ObservationIgnored let services: ProfilesServices
   @ObservationIgnored let store: SettingsStoreSource
   var creating = false
-  var clearingProfileId: String?
+  var clearRequest: ProfileDataClearRequest?
   var deletePrompt: ProfileDeletePrompt?
   @ObservationIgnored private var deleteRequest: UUID?
   var arcChoices: [ArcThemeChoice]?
@@ -293,14 +315,14 @@ public final class ProfilesPaneModel: SettingsPaneProvider {
     services.updateProfile(id, ProfilePatch(icon: .some(icon)))
   }
 
-  func clearData(profileId: String, range: ClearDataRange, history: Bool, siteData: Bool, now: Date = Date()) async {
-    let since = range.since(now)
-    if history {
-      services.clearHistory(profileId: profileId, since: since)
-      services.pruneProfileFavicons(profileId: profileId)
-    }
-    let kinds: [BrowsingDataKind] = (history ? [.history] : []) + (siteData ? [.siteData, .cache] : [])
-    if !kinds.isEmpty { await services.clearBrowsingData(engineProfile: store.engineProfile(profileId), kinds: kinds, since: since) }
+  func requestClearData(profileId: String) {
+    clearRequest = services.prepareClearData(profileId: profileId).map { ProfileDataClearRequest(profileId: profileId, clear: $0) }
+  }
+
+  func clearData(_ request: ProfileDataClearRequest, range: ClearDataRange, history: Bool, siteData: Bool, now: Date) async -> BrowsingDataResult {
+    guard clearRequest?.id == request.id else { return .stale }
+    let kinds = ClearDataRequest(range: range, history: history, siteData: siteData).kinds
+    return await request.clear(kinds, range.since(now)) { self.clearRequest?.id == request.id }
   }
 
   func editedTheme(_ id: String) -> ProfileThemeValue? {

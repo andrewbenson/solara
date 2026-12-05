@@ -135,6 +135,13 @@ enum NativeSettingsWindow {
   static var isBuilt: Bool { built != nil }
   static var window: NSWindow? { built?.view.window }
 
+  private(set) static var navigationGeneration = 0
+
+  static func showsProfile(_ profile: String) -> Bool {
+    guard let place = context?.navigation.place, place.pane == .profiles, let id = place.profileId else { return false }
+    return id.utf16.elementsEqual(profile.utf16)
+  }
+
   static func controller() -> SettingsHostingController? {
     if let built { return built }
     guard enabled, let context = makeContext() else { return nil }
@@ -153,13 +160,14 @@ enum NativeSettingsWindow {
     guard let model = NativeSettingsHandle.model else { return nil }
     let store = StoreSettingsSource(model: model)
     let made = SettingsContext(appName: Bundle.main.productName, liquidGlass: liquidGlass, store: store)
-    #if DEBUG
     let priorNavigation = made.navigation.willNavigate
     made.navigation.willNavigate = { old, next in
       priorNavigation(old, next)
+      if old != next { navigationGeneration += 1 }
+      #if DEBUG
       if old.pane == .sync && old != next { SettingsDev.destroyPairingFixture() }
+      #endif
     }
-    #endif
     made.favicons = SettingsFavicons(displayHost: SettingsAdapters.displayHost, bundled: bundledSiteIcon) { url, profile in await SettingsAdapters.favicon(url: url, profile: profile) }
     made.profileForPane = { pane, current in
       guard pane == .extensions else { return nil }

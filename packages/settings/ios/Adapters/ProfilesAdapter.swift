@@ -100,29 +100,17 @@ final class ProfilesAdapter: ProfilesServices {
 
   func setDefaultProfile(_ id: String) { store.set("defaultProfileId", id) }
 
-  func clearHistory(profileId: String, since: Date?) {
-    SettingsJS.shared.fire("profiles.clearHistory", profileId, Self.millis(since))
-  }
-
-  func pruneProfileFavicons(profileId: String) {
-    let profile = NativeStoreHandle.store?.displayState.engineProfile(profileId) ?? (profileId == "default" ? "" : profileId)
-    NativeHistoryCatalog.catalog.favicons?.invalidate(engineProfile: profile)
-  }
-
-  func clearBrowsingData(engineProfile: String, kinds: [BrowsingDataKind], since: Date?) async {
-    guard !SolaraCoreHost.safeMode else {
-      _ = await SettingsAdapters.js("profiles.clearBrowsingData", engineProfile, kinds.map(\.rawValue), Self.millis(since))
-      return
-    }
-    let types = kinds.map(\.rawValue)
-    let from = since.map { ($0.timeIntervalSince1970 * 1000).rounded() } ?? 0
-    let cleared = DispatchGroup()
-    cleared.enter()
-    cleared.enter()
-    SolaraCoreServices.clearBrowsingData(profile: engineProfile, types: types, since: from) { @Sendable in cleared.leave() }
-    SolaraCoreSettingsBridge.clearWebKitBrowsingData(profile: engineProfile, types: types, since: from) { @Sendable in cleared.leave() }
-    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-      cleared.notify(queue: .main) { done.resume() }
+  func prepareClearData(profileId: String) -> ProfileDataClearAction? {
+    guard let window = NativeSettingsWindow.window, WindowHost.window(id: NativeSettingsWindow.windowId) === window,
+      NativeSettingsWindow.showsProfile(profileId), let target = NativeLibraryTarget(profile: profileId) else { return nil }
+    let navigation = NativeSettingsWindow.navigationGeneration
+    let admission = NativeLibraryWindowAdmission(window: window, store: target.store)
+    return { [weak window] kinds, since, isCurrent in
+      await target.clear(kinds: kinds, since: since) {
+        guard let window else { return false }
+        return isCurrent() && admission.current && WindowHost.window(id: NativeSettingsWindow.windowId) === window
+          && NativeSettingsWindow.navigationGeneration == navigation && NativeSettingsWindow.showsProfile(profileId)
+      }
     }
   }
 
@@ -161,10 +149,6 @@ final class ProfilesAdapter: ProfilesServices {
       fields.append(("theme", value))
     }
     return JSONObject(fields)
-  }
-
-  static func millis(_ date: Date?) -> Any {
-    date.map { ($0.timeIntervalSince1970 * 1000).rounded() } ?? NSNull()
   }
 
   static func summary(_ profile: SolaraStore.SettingsProfile) -> ProfileSummary {
@@ -286,13 +270,10 @@ enum SettingsWritesDev {
       out["settingsPane"] = place?.pane.rawValue ?? NSNull()
       out["settingsProfile"] = place?.profileId ?? NSNull()
     case "clear":
+      guard !viaJS, let clear = adapter.prepareClearData(profileId: id) else { return #"{"cleared":false}"# }
       let kinds = args.strings("kinds").compactMap(BrowsingDataKind.init(rawValue:))
-      if viaJS {
-        _ = await SettingsAdapters.js("profiles.clearBrowsingData", args.string("engine") ?? "", kinds.map(\.rawValue), NSNull())
-      } else {
-        await adapter.clearBrowsingData(engineProfile: args.string("engine") ?? "", kinds: kinds, since: nil)
-      }
-      out["cleared"] = true
+      let since = (args["since"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+      out["cleared"] = await clear(kinds, since, { true }) == .completed
     default:
       break
     }

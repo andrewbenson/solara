@@ -22,7 +22,17 @@ final class NativeProfileDataCleanup {
         FileHandle.standardError.write(Data("[profile-delete] point after-ledger\n".utf8))
         _exit(86)
       }
-      SolaraProfileData.delete(engine, liveProfiles: { store.snapshot.state.profiles.values.map { ($0.dataId ?? $0.id) == "default" ? "" : ($0.dataId ?? $0.id) } }, completion: done) }, persistWorkspace: {
+      let receiptFailures: [String]
+      do {
+        try Self.removeHistoryReceipts(engine: engine)
+        receiptFailures = []
+      } catch {
+        receiptFailures = ["history receipts"]
+      }
+      SolaraProfileData.delete(engine, liveProfiles: {
+        store.snapshot.state.profiles.values.map { ($0.dataId ?? $0.id) == "default" ? "" : ($0.dataId ?? $0.id) }
+      }, completion: { done($0 + receiptFailures) })
+    }, persistWorkspace: {
       guard let writer else { throw CommandError("Workspace writer is unavailable.") }
       let result = await Task.detached(priority: .userInitiated) { writer.flush(timeout: 5) }.value
       guard result == .saved else { throw CommandError(result.description) }
@@ -47,6 +57,20 @@ final class NativeProfileDataCleanup {
     }
     applicationReady = NSRunningApplication.current.isFinishedLaunching
     lifecycle = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.reconcile() }
+  }
+
+  private nonisolated static func removeHistoryReceipts(engine: String) throws {
+    let data = URL(fileURLWithPath: SolaraCoreHost.dataDirectory, isDirectory: true).deletingLastPathComponent()
+    let key = HistoryImportReceipts.identity(Data(engine.utf8))
+    let removal = "history-removals-" + key + ".json"
+    let imported = "history-import-" + key + "-"
+    let files = try FileManager.default.contentsOfDirectory(at: data, includingPropertiesForKeys: nil)
+    for file in files {
+      let name = file.lastPathComponent
+      if name == removal || (name.hasPrefix(imported) && file.pathExtension == "json") {
+        try FileManager.default.removeItem(at: file)
+      }
+    }
   }
 
   private static func testHooksAllowed(_ env: [String: String]) -> Bool {

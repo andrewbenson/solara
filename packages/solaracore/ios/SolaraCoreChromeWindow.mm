@@ -3692,6 +3692,22 @@ NSDictionary *ProbeFrame(NSWindow *window, ACWindowFullScreen *state, CFTimeInte
     });
     return @"1";
   }
+#if DEBUG
+  if ([action hasPrefix:@"postClick:"]) {
+    if (!solaracore_host::TestHooksAllowed()) return @"test instances only";
+    NSString *spec = [action substringFromIndex:10];
+    NSArray<NSString *> *parts = [spec componentsSeparatedByString:@","];
+    NSPoint point = WindowPoint(window, spec);
+    NSEventModifierFlags flags = parts.count > 2 ? (NSEventModifierFlags)parts[2].longLongValue : 0;
+    for (NSNumber *type in @[ @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp) ]) {
+      NSEvent *event = [NSEvent mouseEventWithType:(NSEventType)type.unsignedIntegerValue location:point modifierFlags:flags
+                                        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+                                      eventNumber:0 clickCount:1 pressure:type.unsignedIntegerValue == NSEventTypeLeftMouseUp ? 0 : 1];
+      [NSApp postEvent:event atStart:NO];
+    }
+    return Describe([frameView hitTest:point]);
+  }
+#endif
   if ([action hasPrefix:@"click:"]) {
     NSString *spec = [action substringFromIndex:6];
     bool right = [spec hasSuffix:@",right"];

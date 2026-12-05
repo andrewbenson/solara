@@ -90,7 +90,7 @@ struct ProfileDetailsPane: View {
           title: "Clear Browsing Data",
           description: .text(sharing ? "History, cookies, site data and cached files, for every profile that shares them." : "History, cookies, site data and cached files for this profile.")
         ) {
-          Button("Clear…") { model.clearingProfileId = profileId }
+          Button("Clear…") { model.requestClearData(profileId: profileId) }
         }
         SettingRow(
           title: "Delete Selected Profile",
@@ -106,8 +106,10 @@ struct ProfileDetailsPane: View {
     .onAppear { name = profile.name }
     .onChange(of: profile.name) { _, next in if !nameFocused { name = next } }
     .onChange(of: nameFocused) { _, focused in if !focused { commitName() } }
-    .sheet(item: Binding(get: { model.clearingProfileId.map(ClearingProfile.init) }, set: { model.clearingProfileId = $0?.id })) { clearing in
-      ClearBrowsingDataSheet(model: model, profileId: clearing.id) { model.clearingProfileId = nil }
+    .sheet(item: $model.clearRequest) { request in
+      ClearBrowsingDataSheet(model: model, request: request) {
+        if model.clearRequest?.id == request.id { model.clearRequest = nil }
+      }
     }
     .profileDeleteAlert(model: model)
   }
@@ -122,8 +124,4 @@ struct ProfileDetailsPane: View {
   private func commitName() {
     if let next = model.updateName(profileId, name) { name = next }
   }
-}
-
-struct ClearingProfile: Identifiable {
-  let id: String
 }

@@ -181,6 +181,14 @@ NSDictionary *SessionAt(NSString *directory) {
   return [session isKindOfClass:NSDictionary.class] ? session : nil;
 }
 
+NSString *EngineOf(NSDictionary *session, NSString *profileId) {
+  if (![profileId isKindOfClass:NSString.class]) return nil;
+  NSDictionary *profiles = [session[@"profiles"] isKindOfClass:NSDictionary.class] ? session[@"profiles"] : nil;
+  NSDictionary *profile = [profiles[profileId] isKindOfClass:NSDictionary.class] ? profiles[profileId] : nil;
+  NSString *engine = [profile[@"dataId"] isKindOfClass:NSString.class] ? profile[@"dataId"] : profileId;
+  return [engine isEqualToString:@"default"] ? @"" : engine;
+}
+
 NSString *StateOf(NSDictionary *session, NSString *windowId) {
   NSDictionary *settings = [session[@"settings"] isKindOfClass:NSDictionary.class] ? session[@"settings"] : @{};
   NSDictionary *window = nil;
@@ -664,15 +672,35 @@ NSDictionary *WindowLayout(SolaraCoreWindowController *controller, NSDictionary 
   return layout;
 }
 
-void LoadLayouts() {
+NSString *PictureEngine(NSDictionary *layout, NSDictionary *session) {
+  NSString *state = layout[@"state"];
+  if (![state isKindOfClass:NSString.class]) return nil;
+  NSData *data = [state dataUsingEncoding:NSUTF8StringEncoding];
+  NSDictionary *facts = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  return [facts isKindOfClass:NSDictionary.class] ? EngineOf(session, facts[@"w.profileId"]) : nil;
+}
+
+void LoadLayouts(NSDictionary *session = nil) {
   if (gLayouts || !gLayoutPath) return;
   gLayouts = [NSMutableDictionary dictionary];
   NSData *data = [NSData dataWithContentsOfFile:gLayoutPath];
   NSDictionary *file = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
   if (![file isKindOfClass:NSDictionary.class] || ![file[@"version"] isEqual:@(kLayoutVersion)]) return;
-  if ([file[@"windows"] isKindOfClass:NSDictionary.class])
-    for (NSString *key in file[@"windows"])
-      if ([key isKindOfClass:NSString.class] && [file[@"windows"][key] isKindOfClass:NSDictionary.class]) gLayouts[key] = file[@"windows"][key];
+  NSDictionary *windows = [file[@"windows"] isKindOfClass:NSDictionary.class] ? file[@"windows"] : nil;
+  for (NSString *key in windows) {
+    NSDictionary *layout = windows[key];
+    if (![key isKindOfClass:NSString.class] || ![layout isKindOfClass:NSDictionary.class]) continue;
+    id picture = layout[@"pictureContent"];
+    if (!layout[@"pictureEngine"] && [picture isKindOfClass:NSString.class] && [picture isEqual:layout[@"content"]]) {
+      if (!session) session = SessionAt(gDirectory);
+      if (NSString *engine = PictureEngine(layout, session)) {
+        NSMutableDictionary *owned = [layout mutableCopy];
+        owned[@"pictureEngine"] = engine;
+        layout = owned;
+      }
+    }
+    gLayouts[key] = layout;
+  }
   gScheduled = data;
 }
 
@@ -713,7 +741,7 @@ NSString *ActiveTabOf(NSDictionary *session, NSString *windowId) {
 }
 
 void RecordLayouts(NSDictionary *session, BOOL wait) {
-  LoadLayouts();
+  LoadLayouts(session);
   NSMutableSet *saved = [NSMutableSet set];
   for (NSDictionary *w in [session[@"windows"] isKindOfClass:NSArray.class] ? session[@"windows"] : @[])
     if ([w isKindOfClass:NSDictionary.class] && [w[@"id"] isKindOfClass:NSString.class]) [saved addObject:w[@"id"]];
@@ -726,10 +754,15 @@ void RecordLayouts(NSDictionary *session, BOOL wait) {
     if (!layout) continue;
     if (wait) {
       NSString *active = ActiveTabOf(session, windowId);
-      if (active && [layout[@"tab"] isEqual:active] && CapturePicture(controller, windowId, layout)) layout[@"pictureContent"] = layout[@"content"];
-      else DropPictureFile(windowId);
+      if (active && [layout[@"tab"] isEqual:active] && CapturePicture(controller, windowId, layout)) {
+        layout[@"pictureContent"] = layout[@"content"];
+        layout[@"pictureEngine"] = PictureEngine(layout, session) ?: solaracore_host::ProfileName(controller.coreWindow.activeProfile);
+      } else {
+        DropPictureFile(windowId);
+      }
     } else if ([gLayouts[windowId][@"pictureContent"] isKindOfClass:NSString.class]) {
       layout[@"pictureContent"] = gLayouts[windowId][@"pictureContent"];
+      if (id engine = gLayouts[windowId][@"pictureEngine"]) layout[@"pictureEngine"] = engine;
       if (id glass = gLayouts[windowId][@"glass"]) layout[@"glass"] = glass;
     }
     gLayouts[windowId] = layout;
@@ -1240,7 +1273,7 @@ CGImageRef TakePrefetched(NSString *windowId) {
 
 + (BOOL)canShowWindow:(NSString *)windowId session:(NSDictionary *)session {
   if (!gLayoutPath || !windowId.length || Shown().count) return NO;
-  LoadLayouts();
+  LoadLayouts(session);
   NSDictionary *layout = gLayouts[windowId];
   NSString *state = StateOf(session, windowId);
   if (![layout isKindOfClass:NSDictionary.class] || !state || ![layout[@"state"] isEqual:state]) return NO;
@@ -1277,6 +1310,42 @@ CGImageRef TakePrefetched(NSString *windowId) {
           [name isEqualToString:@"launch-look.json"])
         [fm removeItemAtPath:[directory stringByAppendingPathComponent:name] error:nil];
   });
+}
+
++ (void)forgetPicturesForProfile:(NSString *)profile windowIds:(NSArray<NSString *> *)windowIds {
+  if (SolaraCoreHost.safeMode || !gDirectory.length) return;
+  NSDictionary *session = SessionAt(gDirectory);
+  LoadLayouts(session);
+  NSMutableSet<NSString *> *targets = [NSMutableSet setWithArray:windowIds];
+  for (NSDictionary *window in [session[@"windows"] isKindOfClass:NSArray.class] ? session[@"windows"] : @[]) {
+    if (![window isKindOfClass:NSDictionary.class] || ![window[@"id"] isKindOfClass:NSString.class]) continue;
+    if (![window[@"incognito"] isEqual:@YES] && [EngineOf(session, window[@"profileId"]) isEqualToString:profile])
+      [targets addObject:window[@"id"]];
+  }
+  for (NSString *windowId in gLayouts) {
+    NSString *engine = gLayouts[windowId][@"pictureEngine"];
+    if (![engine isKindOfClass:NSString.class]) continue;
+    if ([engine isEqualToString:profile]) [targets addObject:windowId];
+    else [targets removeObject:windowId];
+  }
+  BOOL changed = NO;
+  for (NSString *windowId in targets) {
+    DropPictureFile(windowId);
+    NSDictionary *previous = gLayouts[windowId];
+    if (!previous[@"pictureContent"]) continue;
+    NSMutableDictionary *layout = [previous mutableCopy];
+    [layout removeObjectsForKeys:@[ @"pictureContent", @"pictureEngine", @"glass" ]];
+    gLayouts[windowId] = layout;
+    changed = YES;
+  }
+  if (gPrefetchedWindow && [targets containsObject:gPrefetchedWindow]) {
+    gPictureCurrent = NO;
+    [self discardPrefetch];
+  }
+  if (changed) {
+    Write([NSJSONSerialization dataWithJSONObject:@{@"version" : @(kLayoutVersion), @"windows" : gLayouts}
+                                           options:NSJSONWritingSortedKeys error:nil]);
+  }
 }
 
 + (BOOL)showWindow:(NSString *)windowId

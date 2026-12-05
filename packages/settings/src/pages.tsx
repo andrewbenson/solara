@@ -1,4 +1,4 @@
-import { requireNativeViewManager, requireOptionalNativeModule, type EventSubscription } from "expo-modules-core";
+import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
 import { forwardRef, type ComponentType, type Ref } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
@@ -15,22 +15,7 @@ export type NativePageProps = ViewProps & {
 export type NativePageHandle = { focusSearch(): Promise<void> };
 
 
-export type NativeHistoryAction = { token: string; profileId: string; windowId: string } & (
-  | { kind: "remove" | "deleteSelected"; urls: string[] }
-  | { kind: "clearData"; range: string; history: boolean; siteData: boolean }
-);
-
-const native = requireOptionalNativeModule<{
-  available(): boolean;
-  historyActionCurrent(token: string): Promise<boolean>;
-  finishHistoryAction(token: string, action: "selection" | "clear" | "clearFailed"): Promise<void>;
-  addListener(event: "onHistoryAction", listener: (e: NativeHistoryAction) => void): EventSubscription;
-}>("SolaraPages");
-
-export const onNativeHistoryAction = (listener: (e: NativeHistoryAction) => void) => native?.addListener("onHistoryAction", listener);
-export const nativeHistoryActionCurrent = (token: string) => native?.historyActionCurrent(token) ?? Promise.resolve(false);
-export const finishNativeHistoryAction = (token: string, action: "selection" | "clear" | "clearFailed") =>
-  native?.finishHistoryAction(token, action) ?? Promise.resolve();
+const native = requireOptionalNativeModule<{ available(): boolean }>("SolaraPages");
 
 let availability: boolean | null = null;
 

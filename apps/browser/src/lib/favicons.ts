@@ -423,8 +423,6 @@ function forget(key: string) {
   update(key, () => EMPTY, true);
 }
 
-export const pruneProfileFavicons = (profileId: string) => forget(cacheKey(profileId));
-
 function removeLegacyFiles(s: Pick<BrowserState, "profiles">) {
   if (nativeSafeMode()) return;
   for (const id of Object.keys(s.profiles)) {

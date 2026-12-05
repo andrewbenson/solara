@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum ClearDataRange: String, CaseIterable, Hashable, Sendable {
+public enum ClearDataRange: String, CaseIterable, Hashable, Sendable {
   case hour
   case day
   case week
@@ -27,13 +27,14 @@ enum ClearDataRange: String, CaseIterable, Hashable, Sendable {
     }
   }
 
-  func since(_ now: Date) -> Date? { duration.map { now.addingTimeInterval(-$0) } }
+  public func since(_ now: Date) -> Date? { duration.map { now.addingTimeInterval(-$0) } }
 }
 
 struct ClearBrowsingDataSheet: View {
   let model: ProfilesPaneModel
-  let profileId: String
+  let request: ProfileDataClearRequest
   let close: () -> Void
+  @State private var error: String?
   @State private var range = ClearDataRange.hour
   @State private var history = true
   @State private var siteData = true
@@ -44,7 +45,7 @@ struct ClearBrowsingDataSheet: View {
       Text("Clear Browsing Data")
         .font(.system(size: 15, weight: .semibold))
       if model.profiles.count > 1 {
-        Text("From your \(model.profile(profileId)?.name ?? "") profile")
+        Text("From your \(model.profile(request.profileId)?.name ?? "") profile")
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
           .padding(.top, 4)
@@ -60,21 +61,30 @@ struct ClearBrowsingDataSheet: View {
         .fixedSize()
       }
       .padding(.top, 16)
+      .disabled(busy)
       VStack(alignment: .leading, spacing: 12) {
         option($history, title: "Browsing history", subtitle: "Clears the pages you visited from History and the command bar.")
         option($siteData, title: "Cookies, site data and cached files", subtitle: "Signs you out of most sites.")
       }
       .padding(.top, 16)
+      .disabled(busy)
+      if let error {
+        Text(error).font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 12)
+      }
       HStack(spacing: 8) {
         Spacer()
         Button("Cancel", action: close)
           .keyboardShortcut(.cancelAction)
+          .disabled(busy)
         Button("Clear Data") {
+          let input = (range: range, history: history, siteData: siteData, now: Date())
           busy = true
+          error = nil
           Task {
-            await model.clearData(profileId: profileId, range: range, history: history, siteData: siteData)
+            let result = await model.clearData(request, range: input.range, history: input.history, siteData: input.siteData, now: input.now)
             busy = false
-            close()
+            if result == .completed { close() }
+            else { error = result.message }
           }
         }
         .keyboardShortcut(.defaultAction)

@@ -420,11 +420,11 @@ export const nativeImportHistoryRows = (engineProfile: string, rows: { url: stri
 
 const addingHistory = new Map<string, Promise<unknown>>();
 
-export function nativeAddHistoryVisits(engineProfile: string, pages: { url: string; title: string; visitTimes: number[] }[], toleranceMs = 1000): Promise<number> {
+export function nativeAddHistoryVisits(engineProfile: string, pages: { url: string; title: string; visitTimes: number[] }[], toleranceMs = 1000, legacyMigration = false): Promise<number> {
   if (!pages.length) return Promise.resolve(0);
   const run = (addingHistory.get(engineProfile) ?? Promise.resolve())
     .catch(() => {})
-    .then(() => libraryCommand<number>("addHistoryVisits", engineProfile, { pages, toleranceMs }));
+    .then(() => libraryCommand<number>("addHistoryVisits", engineProfile, { pages, toleranceMs, legacyMigration }));
   addingHistory.set(engineProfile, run);
   return run;
 }

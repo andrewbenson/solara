@@ -48,8 +48,8 @@ Shared code: `Model.swift` (`ImportKind`, `ImportResult` and the other result ty
 5. The native Import window (`SolaraUI/Import`, hosted by `packages/settings/ios/NativeImportWindow.swift`) runs
    every source through `ImportRuns` and `ImportRunEngine`: bookmarks, history, tabs, favorites, Arc/Zen spaces,
    Dia, Safari, HTML and passwords. Discovery, targets and progress stay in Swift. No script route remains.
-   History and favicon cache adoption still use the acknowledged `replica.adoptHistory` and `replica.adoptFavicons`
-   boundaries while JS sync/cache consumers remain. These handlers cannot discover, read or apply an import.
+   The native History importer writes once to Chromium and reads back the target's history for its receipt.
+   Engine history notifications keep the remaining JS history and sync consumers current. Favicon adoption is native.
    Swift waits for `import.adoptProfileTheme` to call the JS sync engine’s existing
    `adoptProfileThemeForImport` before applying an imported theme. The sync engine retains ownership of
    `themeAdopting` and its persisted acknowledgement, exactly as in E6d.

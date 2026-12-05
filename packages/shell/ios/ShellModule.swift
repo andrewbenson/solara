@@ -335,6 +335,11 @@ public enum DocumentStore {
     return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: admitted)
   }
 
+  public static func compareAndWriteHistoryImportReceipt(_ name: String, expected: Data?, contents: String) throws -> Bool {
+    guard name.range(of: #"^history-import-[0-9a-f]{64}-[0-9a-f]{64}\.json$"#, options: .regularExpression) != nil else { return false }
+    return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })
+  }
+
   static func remove(_ name: String) throws {
     guard SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else {
       throw NSError(domain: "SolaraSafeMode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Automatic document removal is disabled in safe mode: \(name)"])

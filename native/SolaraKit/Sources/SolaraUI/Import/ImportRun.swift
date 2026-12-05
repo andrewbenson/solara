@@ -168,8 +168,7 @@ public protocol ImportEngine: AnyObject {
   func placeWorkspace(profile: String, windows: [JSONValue], theme: JSONValue?) -> ImportWorkspaceWritten?
   func importPullRequestsFolder(profile: String, source: String) async
   func adoptProfileTheme(profile: String) async throws -> Bool
-  func adoptHistory(profile: String, rows: [ImportHistoryRow], deadline: TimeInterval) async -> Int?
-  func importHistory(engineProfile: String, rows: [ImportHistoryRow]) async
+  func importHistory(profile: String, rows: [ImportHistoryRow]) async -> Int?
   func adoptFavicons(profile: String, favicons: [ImportFaviconRow]) async
   func storeFavicons(profile: String, engineProfile: String, favicons: [ImportFaviconRow]) async
   func extensions(browserId: String, profileId: String) async -> [ImportedExtension]
@@ -270,6 +269,11 @@ public final class ImportRuns {
   public var devTrace: [String] = []
   public var themeAdoptionDeadline: Duration = .seconds(10)
   #endif
+
+  func historyWriteDeadline(rowCount: Int) -> Duration {
+    let rowAllowance = Duration.microseconds(310) * rowCount
+    return min(.seconds(120), writeDeadline + rowAllowance)
+  }
 
   func traceStep(_ step: String) {
     #if DEBUG
@@ -605,9 +609,9 @@ final class ImportRunner {
         if !read.history.isEmpty {
           let added = await addHistory(read.history, to: destination, control: control, requiresAdmission: protectsSidebar)
           try revalidate()
-          guard let added else { return halted() }
-          total.history += added
           if cancelled() || control.stopped { return halted() }
+          if let added { total.history += added }
+          else { fail(.history, profile.name) }
         }
 
         runs.traceStep("native")
@@ -727,25 +731,19 @@ final class ImportRunner {
     guard !engine.isPrivateProfile(destination) else { return 0 }
     if requiresAdmission && !admitsDestination(destination, control: control) { return nil }
     let rows = ImportHistory.usable(history)
-    if !rows.isEmpty {
-      let historyEngine = engine.engineProfile(destination)
-      let write = runs.track { [self] in
-        if requiresAdmission && !admitsDestination(destination, control: control) { return }
-        await engine.importHistory(engineProfile: historyEngine, rows: rows)
-      }
-      if !(await runs.settle(write, within: runs.writeDeadline, until: control)) { engine.log("[import] history write still running profile=\(destination)") }
-      if haltsOnCancel, cancelled() || control.stopped { return nil }
+    guard !rows.isEmpty else { return 0 }
+    var receipt: Int?
+    let write = runs.track { [self] in
+      if requiresAdmission && !admitsDestination(destination, control: control) { return }
+      receipt = await engine.importHistory(profile: destination, rows: rows)
     }
+    guard await runs.settle(write, within: runs.historyWriteDeadline(rowCount: rows.count), until: control) else {
+      engine.log("[import] history receipt unavailable")
+      return nil
+    }
+    if haltsOnCancel, cancelled() || control.stopped { return nil }
     if requiresAdmission && !admitsDestination(destination, control: control) { return nil }
-    #if DEBUG
-    let adoptStarted = ContinuousClock.now
-    #endif
-    let added = await engine.adoptHistory(profile: destination, rows: rows, deadline: ImportHistory.adoptDeadline(rows: rows.count))
-    #if DEBUG
-    engine.log("[import] history adopt rows=\(rows.count) took=\(ContinuousClock.now - adoptStarted)")
-    #endif
-    if added == nil { engine.log("[import] history count fell back profile=\(destination)") }
-    return added ?? ImportHistory.fallbackCount(rows)
+    return receipt
   }
 
   func importSafari(_ source: ImportSafariSource, target: String, cookies: Bool) async -> ImportFileOutcome {
@@ -788,7 +786,11 @@ final class ImportRunner {
     if cancelled() { return .cancelled }
 
     if !read.history.isEmpty {
-      counts.history = await addHistory(read.history, to: target, control: applying, haltsOnCancel: false) ?? 0
+      if let added = await addHistory(read.history, to: target, control: applying, haltsOnCancel: false) {
+        counts.history = added
+      } else {
+        fail(.history)
+      }
     }
 
     runs.traceStep("native")

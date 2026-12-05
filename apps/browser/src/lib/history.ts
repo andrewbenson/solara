@@ -74,6 +74,14 @@ function viewPatch(s: ReturnType<typeof useBrowser.getState>, engine: string, li
   };
 }
 
+function needsHistoryRefresh(list: HistoryEntry[], change: HistoryChange): boolean {
+  if (change.kind === "deleted") return change.all;
+  if (change.kind !== "modified") return false;
+  if (change.rows.length === 0) return true;
+  const known = new Set(list.map((row) => row.url));
+  return change.rows.some((row) => shownInHistory(row.url) && !known.has(row.url));
+}
+
 const byLastVisit = (a: HistoryEntry, b: HistoryEntry) => b.lastVisit - a.lastVisit;
 
 function capFloor(list: HistoryEntry[]): number {
@@ -171,6 +179,7 @@ function load(engine: string): Promise<void> {
           const merged = withRowsAddedDuringTheRead(list, shownBefore, viewOf(engine), state.queued);
           list = merged.list;
           evictedUpTo = Math.max(evictedUpTo, merged.evictedUpTo);
+          if (state.queued.some((c) => needsHistoryRefresh(list, c))) state.again = true;
         }
         setView(engine, list, floor, evictedUpTo);
         loaded.add(engine);
@@ -210,7 +219,7 @@ function applyPending() {
       continue;
     }
     if (!loaded.has(engine)) continue;
-    if (change.kind === "deleted" && change.all) {
+    if (needsHistoryRefresh(views.get(engine) ?? viewOf(engine), change)) {
       show();
       void load(engine);
       continue;
@@ -373,7 +382,7 @@ async function moveLegacyHistory(now: number, keepMs: number): Promise<"none" | 
           .filter((p) => p.visitTimes.length);
         for (let i = 0; i < pages.length; i += CHUNK) {
           if (!admitted()) break;
-          await nativeAddHistoryVisits(engine, pages.slice(i, i + CHUNK), LEGACY_TOLERANCE_MS);
+          await nativeAddHistoryVisits(engine, pages.slice(i, i + CHUNK), LEGACY_TOLERANCE_MS, true);
         }
         if (admitted()) { legacyMigratedEngines.add(engine); legacyImportedPass.add(engine); break; }
       }

@@ -7,6 +7,7 @@ import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraUI
+import Synchronization
 
 @MainActor
 final class SolaraHistoryClient: EngineClient {
@@ -17,11 +18,17 @@ final class SolaraHistoryClient: EngineClient {
   }
 
   private var observing = false
+  private var historyHandler: (@MainActor @Sendable (HistoryChange) -> Void)?
 
   func observeHistory(_ handler: @escaping @MainActor @Sendable (HistoryChange) -> Void) {
+    historyHandler = handler
+    installHistoryObserver()
+  }
+
+  private func installHistoryObserver() {
     guard !observing else { return }
     observing = true
-    SolaraCoreEngineBridge.observe("history.changed") { payload in
+    SolaraCoreEngineBridge.observe("history.changed") { [weak self] payload in
       nonisolated(unsafe) let payload = payload
       let deliver: @MainActor @Sendable () -> Void = {
         MainActor.assumeIsolated {
@@ -33,16 +40,18 @@ final class SolaraHistoryClient: EngineClient {
             case "visit":
               guard let url = change["u"] as? String, let title = change["t"] as? String,
                 let visits = change["n"] as? Int, let at = change["at"] as? Double else { continue }
-              handler(.visit(profile: profile, url: url, title: title, visits: visits, at: at))
+              self?.historyHandler?(.visit(profile: profile, url: url, title: title, visits: visits, at: at))
             case "modified":
               let rows = (change["rows"] as? [[String: Any]] ?? []).compactMap { row -> HistoryModifiedRow? in
                 guard let url = row["u"] as? String, let title = row["t"] as? String,
                   let visits = row["n"] as? Int else { return nil }
                 return HistoryModifiedRow(url: url, title: title, visits: visits)
               }
-              handler(.modified(profile: profile, rows: rows))
+              self?.historyHandler?(.modified(profile: profile, rows: rows))
             case "deleted":
-              handler(.deleted(profile: profile, all: change["all"] as? Bool ?? false, urls: change["urls"] as? [String] ?? []))
+              let all = change["all"] as? Bool ?? false
+              let urls = change["urls"] as? [String] ?? []
+              self?.historyHandler?(.deleted(profile: profile, all: all, urls: urls))
             default:
               break
             }
@@ -67,6 +76,27 @@ final class SolaraHistoryClient: EngineClient {
 
   func deleteHistory(urls: [String], engineProfile: String) async throws {
     _ = try await call("ac_history_delete_urls", profile: engineProfile, args: ["urls": urls])
+  }
+
+  func removeLibraryHistory(urls: [String], engineProfile: String, isCurrent: () -> Bool) async throws {
+    try await HistoryRemovalReceipt.remove(isCurrent: isCurrent) {
+      try await deleteHistory(urls: urls, engineProfile: engineProfile)
+    } awaitBackend: {
+      try await historyBackendBarrier(engineProfile: engineProfile)
+    }
+  }
+
+  func historyBackendBarrier(engineProfile: String) async throws {
+    _ = try await queryHistoryPage(engineProfile: engineProfile, query: "", cursor: nil, after: nil, limit: 1)
+  }
+
+  func clearBrowsingData(engineProfile: String, types: [String], since: Double, completion: @escaping (Bool) -> Void) {
+    guard NativeProfileLoading.isLoaded(engineProfile),
+      let data = try? JSONSerialization.data(withJSONObject: ["types": types, "since": since]) else { return completion(false) }
+    SolaraCoreEngineBridge.call("ac_browsing_data_clear", profile: engineProfile, args: String(decoding: data, as: UTF8.self)) { json in
+      let receipt = try? JSONValue.parse(json)
+      completion(receipt?["ok"] == .bool(true))
+    }
   }
 
   func importHistory(rows: [HistoryImportRow], engineProfile: String) async throws {
@@ -146,6 +176,13 @@ final class SolaraHistoryClient: EngineClient {
     if let after { args["after"] = after }
     let data = try await call("ac_history_page", profile: engineProfile, args: args)
     return try JSONDecoder().decode(HistoryQueryPage.self, from: data)
+  }
+
+  func queryImportedVisits(_ rows: [HistoryImportRow], engineProfile: String,
+                           phase: HistoryImportLookup.Phase) async throws -> [HistoryQueryRow] {
+    try await HistoryImportLookup.rows(rows, phase: phase) { cursor, after in
+      try await queryHistoryPage(engineProfile: engineProfile, query: "", cursor: cursor, after: after, limit: 100)
+    }
   }
 
   func storedFavicon(page: String, engineProfile: String) async throws -> Data? {
@@ -330,6 +367,9 @@ enum NativeHistoryCatalog {
       let input = try JSONDecoder().decode(HistoryVisitsPayload.self, from: data)
       guard !input.pages.isEmpty else { return 0 }
       try await ensureEngine(engineProfile)
+      if input.legacyMigration == true {
+        return try await NativeLegacyHistory.add(input.pages, toleranceMs: input.toleranceMs, engine: engineProfile)
+      }
       return try await catalog.addHistoryVisits(pages: input.pages, toleranceMs: input.toleranceMs, engineProfile: engineProfile)
     case "applyBookmarks":
       throw BookmarkCoordinatorError.ownershipUnavailable
@@ -344,7 +384,7 @@ enum NativeHistoryCatalog {
     }
   }
 
-  private static func ensureEngine(_ engine: String) async throws {
+  static func ensureEngine(_ engine: String) async throws {
     let loaded = await withCheckedContinuation { continuation in
       SolaraCoreHost.ensureProfile(engine) { continuation.resume(returning: $0) }
     }
@@ -352,7 +392,7 @@ enum NativeHistoryCatalog {
   }
 
   private struct HistoryRowsPayload: Decodable { var rows: [HistoryImportRow] }
-  private struct HistoryVisitsPayload: Decodable { var pages: [HistoryVisitPage]; var toleranceMs: Double }
+  private struct HistoryVisitsPayload: Decodable { var pages: [HistoryVisitPage]; var toleranceMs: Double; var legacyMigration: Bool? }
   private struct BookmarkOpsPayload: Decodable { var ops: [BookmarkOperation] }
 
   static func bookmarksSnapshot(engineProfile: String) -> [String: Any] {
@@ -371,6 +411,209 @@ enum NativeHistoryCatalog {
   }
 }
 
+
+
+@MainActor
+final class NativeLibraryWindowAdmission {
+  private let store: Store
+  private let workspaceWindow: String?
+  private let focus: Int
+  private let selection: Int
+  private final class Lifetime: Sendable {
+    let retired = Mutex(false)
+  }
+
+  private let lifetime = Lifetime()
+  nonisolated(unsafe) private let observations: [any NSObjectProtocol]
+
+  init(window: NSWindow, store: Store, workspaceWindow: String? = nil) {
+    self.store = store
+    self.workspaceWindow = workspaceWindow
+    let stamp = store.workspaceActivationStamp(workspaceWindow ?? "")
+    focus = stamp.focus
+    selection = stamp.selection
+    let lifetime = self.lifetime
+    let center = NotificationCenter.default
+    observations = [
+      center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { [weak window] note in
+        nonisolated(unsafe) let notedWindow = note.object as? NSWindow
+        MainActor.assumeIsolated {
+          guard let window, var next = notedWindow else { return }
+          while let parent = next.sheetParent { next = parent }
+          if next !== window { lifetime.retired.withLock { $0 = true } }
+        }
+      },
+      center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { _ in
+        lifetime.retired.withLock { $0 = true }
+      },
+      center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) { _ in
+        lifetime.retired.withLock { $0 = true }
+      },
+    ]
+  }
+
+  deinit { observations.forEach(NotificationCenter.default.removeObserver) }
+
+  var current: Bool {
+    let stamp = store.workspaceActivationStamp(workspaceWindow ?? "")
+    return !lifetime.retired.withLock { $0 } && focus == stamp.focus && selection == stamp.selection
+  }
+}
+
+@MainActor
+private enum NativeLegacyHistory {
+  private static var active = Set<JSKey>()
+
+  private static func document(_ engine: String) -> String {
+    "history-removals-" + HistoryImportReceipts.identity(Data(engine.utf8)) + ".json"
+  }
+
+  private static func exclusions(_ engine: String) throws -> (String?, Set<String>) {
+    let result = DocumentStore.readResult(document(engine))
+    if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
+    guard let text = result["contents"] else { return (nil, []) }
+    return (text, Set(try JSONDecoder().decode([String].self, from: Data(text.utf8))))
+  }
+
+  static func fence(target: NativeLibraryTarget, urls: Set<String>?, since: Double?, isCurrent: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while active.contains(JSKey(target.engine)) {
+      guard isCurrent(), ContinuousClock.now < deadline else { throw CancellationError() }
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    guard isCurrent() else { throw CancellationError() }
+    if SolaraCoreHost.safeMode || target.store.config.safeMode { return }
+    let result = DocumentStore.readResult("history.json")
+    if result["failure"] != nil { throw LibraryCommandError.historyUnavailable }
+    guard let contents = result["contents"] else { return }
+    let canonical: (String) -> String? = { try? SolaraCoreEngineBridge.canonicalBookmarkURL($0) }
+    let state = target.store.state
+    let keys = try LegacyHistoryDeletion.replayKeys(contents, engineProfile: target.engine, engineForProfile: { id in
+      guard state.profiles[id] != nil, !Ids.isIncognitoProfile(id) else { return nil }
+      return state.engineProfile(id)
+    }, canonicalURL: canonical, urls: urls.map { Set($0.compactMap(canonical)) }, since: since)
+    guard !keys.isEmpty else { return }
+    let (old, excluded) = try exclusions(target.engine)
+    guard !keys.isSubset(of: excluded) else { return }
+    let next = try JSONEncoder().encode(keys.union(excluded).sorted())
+    guard try DocumentStore.compareAndWrite(document(target.engine), expected: old.map { Data($0.utf8) },
+      contents: String(decoding: next, as: UTF8.self), admitted: { true }) else {
+      throw LibraryCommandError.historyUnavailable
+    }
+  }
+
+  static func add(_ pages: [HistoryVisitPage], toleranceMs: Double, engine: String) async throws -> Int {
+    let key = JSKey(engine)
+    guard active.insert(key).inserted else { throw LibraryCommandError.historyUnavailable }
+    defer { active.remove(key) }
+    let (_, excluded) = try exclusions(engine)
+    let filtered = LegacyHistoryDeletion.withoutDeletedVisits(pages, excluding: excluded) {
+      try? SolaraCoreEngineBridge.canonicalBookmarkURL($0)
+    }
+    let added = try await NativeHistoryCatalog.catalog.addHistoryVisits(pages: filtered, toleranceMs: toleranceMs, engineProfile: engine)
+    if added > 0 { try await NativeHistoryCatalog.client.historyBackendBarrier(engineProfile: engine) }
+    return added
+  }
+}
+
+@MainActor
+struct NativeLibraryTarget {
+  let store: Store
+  let profile: String
+  let engine: String
+  private let owner: Int
+  private let activationEpoch: Int
+
+  init?(profile: String) {
+    guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, let store = NativeStoreHandle.store,
+      let activationEpoch = WindowHost.workspaceActivationEpoch, store.state.profiles[profile] != nil,
+      !Ids.isIncognitoProfile(profile) else { return nil }
+    self.activationEpoch = activationEpoch
+    let engine = store.state.engineProfile(profile)
+    guard !Ids.isIncognitoProfile(engine) else { return nil }
+    self.store = store
+    self.profile = profile
+    self.engine = engine
+    owner = NativeStoreHandle.ownershipGeneration
+  }
+
+  var current: Bool {
+    NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store
+      && WindowHost.workspaceActivationEpoch == activationEpoch
+      && NativeStoreHandle.ownershipGeneration == owner && store.state.profiles[profile] != nil
+      && store.state.engineProfile(profile).utf16.elementsEqual(engine.utf16)
+  }
+
+  func remove(urls: [String], isCurrent: () -> Bool) async -> BrowsingDataResult {
+    guard !urls.isEmpty, current, isCurrent() else { return .stale }
+    let selected = Set(urls)
+    if refusesLegacyHistory(urls: selected, since: nil) { return .legacyHistory }
+    do {
+      try await NativeHistoryCatalog.ensureEngine(engine)
+      guard current, isCurrent() else { return .stale }
+      try await NativeLegacyHistory.fence(target: self, urls: selected, since: nil) { current && isCurrent() }
+      guard current, isCurrent() else { return .stale }
+      if refusesLegacyHistory(urls: selected, since: nil) { return .legacyHistory }
+      try await NativeHistoryCatalog.client.removeLibraryHistory(urls: urls, engineProfile: engine) {
+        current && isCurrent()
+      }
+      NativeHistoryCatalog.catalog.favicons?.invalidate(engineProfile: engine, pages: urls)
+      return current && isCurrent() ? .completed : .stale
+    } catch {
+      return current && isCurrent() ? .failed : .stale
+    }
+  }
+
+  func clear(kinds: [BrowsingDataKind], since: Date?, isCurrent: () -> Bool) async -> BrowsingDataResult {
+    guard !kinds.isEmpty, current, isCurrent() else { return .stale }
+    let history = kinds.contains(.history)
+    if history && refusesLegacyHistory(urls: nil, since: since) { return .legacyHistory }
+    do {
+      try await NativeHistoryCatalog.ensureEngine(engine)
+      if history {
+        let cutoff = since.map { ($0.timeIntervalSince1970 * 1000).rounded() }
+        try await NativeLegacyHistory.fence(target: self, urls: nil, since: cutoff) { current && isCurrent() }
+      }
+    } catch { return current && isCurrent() ? .failed : .stale }
+    guard current, isCurrent() else { return .stale }
+    if history && refusesLegacyHistory(urls: nil, since: since) { return .legacyHistory }
+    let types = kinds.map(\.rawValue)
+    let from = since.map { ($0.timeIntervalSince1970 * 1000).rounded() } ?? 0
+    let state = store.state
+    let windowIds = history ? state.windows.values.compactMap { window in
+      !window.incognito && state.engineProfile(window.profileId).utf16.elementsEqual(engine.utf16) ? window.id : nil
+    } : []
+    let cleared = await withCheckedContinuation { (receipt: CheckedContinuation<Bool, Never>) in
+      let work = DispatchGroup()
+      let chromiumCleared = Mutex(false)
+      work.enter()
+      NativeHistoryCatalog.client.clearBrowsingData(engineProfile: engine, types: types, since: from) { ok in
+        chromiumCleared.withLock { $0 = ok }
+        work.leave()
+      }
+      if kinds.contains(.siteData) || kinds.contains(.cache) {
+        work.enter()
+        SolaraCoreSettingsBridge.clearWebKitBrowsingData(profile: engine, types: types, since: from) { work.leave() }
+      }
+      work.notify(queue: .main) { receipt.resume(returning: chromiumCleared.withLock { $0 }) }
+    }
+    if history && cleared {
+      NativeHistoryCatalog.catalog.favicons?.invalidate(engineProfile: engine)
+      SolaraCoreServices.forgetHistoryPictures(profile: engine, windowIds: windowIds)
+      NotificationCenter.default.post(name: Notification.Name("SolaraHistoryCleared"), object: nil)
+    }
+    return cleared ? .completed : .failed
+  }
+
+  private func refusesLegacyHistory(urls: Set<String>?, since: Date?) -> Bool {
+    guard SolaraCoreHost.safeMode || store.config.safeMode else { return false }
+    let result = DocumentStore.readResult("history.json")
+    if result["failure"] != nil { return true }
+    guard let contents = result["contents"] else { return false }
+    return LegacyHistoryDeletion.refuses(contents, engineProfile: engine, engineForProfile: store.state.engineProfile,
+      urls: urls, since: since.map { ($0.timeIntervalSince1970 * 1000).rounded() })
+  }
+}
 
 @MainActor
 private enum NativeLaunchFavicons {

@@ -74,11 +74,20 @@ final class FakeProfilesServices: ProfilesServices {
     calls.append("default \(id)")
   }
 
-  func clearHistory(profileId: String, since: Date?) { calls.append("clearHistory \(profileId) \(since == nil ? "all" : "since")") }
-  func pruneProfileFavicons(profileId: String) { calls.append("prune \(profileId)") }
-  func clearBrowsingData(engineProfile: String, kinds: [BrowsingDataKind], since: Date?) async {
-    calls.append("clearData [\(engineProfile)] \(kinds.map(\.rawValue).joined(separator: ","))")
+  var onClear: (() async -> Void)?
+  var clearSince: Date?
+
+  func prepareClearData(profileId: String) -> ProfileDataClearAction? {
+    let engine = store.engineProfile(profileId)
+    return { [self] kinds, since, isCurrent in
+      await onClear?()
+      guard isCurrent() else { return .stale }
+      clearSince = since
+      calls.append("clearData [\(engine)] \(kinds.map(\.rawValue).joined(separator: ","))")
+      return .completed
+    }
   }
+
   func extensionsKeptOnDelete() async -> [String]? {
     if let lookupExtensions { return await lookupExtensions() }
     return keptExtensions
@@ -299,14 +308,31 @@ struct ProfilesPaneTests {
     #expect(model.profile("work")?.name == "Work")
   }
 
-  @Test func clearDataClearsHistoryThenEngineData() async {
+  @Test func clearDataCapturesRangeAndOnlyTheSelectedKinds() async throws {
     let (model, services, _) = make()
-    await model.clearData(profileId: "work", range: .all, history: true, siteData: true)
-    #expect(services.calls == ["clearHistory work all", "prune work", "clearData [work] history,siteData,cache"])
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    model.requestClearData(profileId: "work")
+    let work = try #require(model.clearRequest)
+    #expect(await model.clearData(work, range: .all, history: true, siteData: true, now: now) == .completed)
+    #expect(services.calls == ["clearData [work] history,siteData,cache"])
+    #expect(services.clearSince == nil)
     services.calls = []
-    await model.clearData(profileId: "side", range: .hour, history: false, siteData: true)
+    model.requestClearData(profileId: "side")
+    let side = try #require(model.clearRequest)
+    #expect(await model.clearData(side, range: .hour, history: false, siteData: true, now: now) == .completed)
     #expect(services.calls == ["clearData [] siteData,cache"])
-    #expect(ClearDataRange.week.since(Date(timeIntervalSince1970: 1_000_000)) == Date(timeIntervalSince1970: 1_000_000 - 604_800))
+    #expect(services.clearSince == now.addingTimeInterval(-3600))
+    #expect(ClearDataRange.week.since(now) == now.addingTimeInterval(-604_800))
+  }
+
+  @Test func replacingTheProfileClearSheetRefusesItsPendingRequest() async throws {
+    let (model, services, _) = make()
+    model.requestClearData(profileId: "work")
+    let retired = try #require(model.clearRequest)
+    services.onClear = { model.requestClearData(profileId: "side") }
+    #expect(await model.clearData(retired, range: .hour, history: true, siteData: false, now: Date()) == .stale)
+    #expect(services.calls.isEmpty)
+    #expect(model.clearRequest?.profileId == "side")
   }
 
   @Test func presetColorClearsTheThemeAndAdopts() {
@@ -395,8 +421,10 @@ struct ProfilesPaneTests {
         size: NSSize(width: 460, height: 420), dark: dark,
         to: directory.appendingPathComponent("profiles-create-\(scheme).png")
       )
+      model.requestClearData(profileId: "work")
+      let clear = try #require(model.clearRequest)
       try await Snapshot.render(
-        ClearBrowsingDataSheet(model: model, profileId: "work") {}.environment(\.settingsContext, context),
+        ClearBrowsingDataSheet(model: model, request: clear) {}.environment(\.settingsContext, context),
         size: NSSize(width: 480, height: 300), dark: dark,
         to: directory.appendingPathComponent("profiles-clear-\(scheme).png")
       )

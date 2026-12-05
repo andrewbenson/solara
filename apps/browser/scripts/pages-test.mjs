@@ -15,6 +15,7 @@ if (!appArg || resolve(appArg).startsWith("/Applications/")) {
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
+const historyOnly = args.includes("--history-only");
 const scratch = mkdtempSync(join(tmpdir(), "ac-pages-"));
 const data = join(scratch, "data");
 const files = join(scratch, "files");
@@ -159,6 +160,7 @@ const until = async (test, ms = 3000) => {
   return last;
 };
 const frameOf = (current, label) => current.frames.find((f) => f.label === label);
+const postClick = (frame) => dev(`postClick:${frame.x + frame.width / 2},${frame.y + frame.height / 2}`);
 const click = (frame) => dev(`click:${frame.x + frame.width / 2},${frame.y + frame.height / 2}`);
 
 const PROMPT_FIELDS = {
@@ -310,63 +312,67 @@ async function promptOutcomes(instance) {
   return out;
 }
 
-try {
+pages: try {
   app = await launch(resolve(appArg), { data, onboarded: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_CALENDAR_FIXTURE: "1" } });
   await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
   await sleep(5000);
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; for (const d of ${jsLiteral(downloads)}) s.upsertDownload(d); s.setDownloadsOpen(w, false); ac.pages.openInternalPage("downloads", w); return true`);
-  await dev("fakeActiveClicks");
+  if (!historyOnly) {
+    await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; for (const d of ${jsLiteral(downloads)}) s.upsertDownload(d); s.setDownloadsOpen(w, false); ac.pages.openInternalPage("downloads", w); return true`);
+    await dev("fakeActiveClicks");
 
-  await rep.check("Downloads lists the window's downloads, newest first", async () => {
-    const shown = await until(async () => {
+    await rep.check("Downloads lists the window's downloads, newest first", async () => {
+      const shown = await until(async () => {
+        const p = await page();
+        return { ok: p?.kind === "downloads" && p.shown.length === 3, p };
+      });
+      assert.deepEqual(shown.p?.shown, ["d3", "d2", "d1"]);
+    });
+
+    await rep.check("typing in the search field filters, Escape clears it", async () => {
       const p = await page();
-      return { ok: p?.kind === "downloads" && p.shown.length === 3, p };
+      await postClick(frameOf(p, "Search downloads"));
+      await sleep(200);
+      await dev("type:photo");
+      const filtered = await until(async () => {
+        const now = await page();
+        return { ok: now.query === "photo", now };
+      });
+      assert.equal(filtered.now.query, "photo");
+      assert.deepEqual(filtered.now.shown, ["d2"]);
+      await dev("keys:0:\u001b:53");
+      const cleared = await until(async () => {
+        const now = await page();
+        return { ok: now.query === "", now };
+      });
+      assert.deepEqual(cleared.now.shown, ["d3", "d2", "d1"]);
     });
-    assert.deepEqual(shown.p?.shown, ["d3", "d2", "d1"]);
-  });
 
-  await rep.check("typing in the search field filters, Escape clears it", async () => {
-    const p = await page();
-    await click(frameOf(p, "Search downloads"));
-    await sleep(200);
-    await dev("type:photo");
-    const filtered = await until(async () => {
-      const now = await page();
-      return { ok: now.query === "photo", now };
+    await rep.check("✕ removes a download from the list", async () => {
+      const p = await page();
+      await click(frameOf(p, "remove:d2"));
+      const after = await until(async () => {
+        const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
+        return { ok: ids === "d3,d1", ids };
+      });
+      assert.equal(after.ids, "d3,d1");
+      assert.equal(await crossRead(app, "removed download ids", (snapshot) => snapshot.downloads.ids.join(","),
+        (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
     });
-    assert.equal(filtered.now.query, "photo");
-    assert.deepEqual(filtered.now.shown, ["d2"]);
-    await dev("keys:0:\u001b:53");
-    const cleared = await until(async () => {
-      const now = await page();
-      return { ok: now.query === "", now };
-    });
-    assert.deepEqual(cleared.now.shown, ["d3", "d2", "d1"]);
-  });
 
-  await rep.check("✕ removes a download from the list", async () => {
-    const p = await page();
-    await click(frameOf(p, "remove:d2"));
-    const after = await until(async () => {
-      const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
-      return { ok: ids === "d3,d1", ids };
+    await rep.check("Clear All keeps only the running download", async () => {
+      const p = await page();
+      await click(frameOf(p, "Clear All"));
+      const after = await until(async () => {
+        const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
+        return { ok: ids === "d3", ids };
+      });
+      assert.equal(after.ids, "d3");
+      assert.equal(await crossRead(app, "remaining download ids", (snapshot) => snapshot.downloads.ids.join(","),
+        (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
     });
-    assert.equal(after.ids, "d3,d1");
-    assert.equal(await crossRead(app, "removed download ids", (snapshot) => snapshot.downloads.ids.join(","),
-      (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
-  });
-
-  await rep.check("Clear All keeps only the running download", async () => {
-    const p = await page();
-    await click(frameOf(p, "Clear All"));
-    const after = await until(async () => {
-      const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
-      return { ok: ids === "d3", ids };
-    });
-    assert.equal(after.ids, "d3");
-    assert.equal(await crossRead(app, "remaining download ids", (snapshot) => snapshot.downloads.ids.join(","),
-      (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
-  });
+  } else {
+    await dev("fakeActiveClicks");
+  }
   const now = Date.now();
   const sites = ["https://news.example.com/", "https://github.com/solara", "https://en.wikipedia.org/wiki/Sun", "https://apple.example.net/mac"];
   const history = Array.from({ length: 8 }, (_, i) => ({ url: `${sites[i % 4]}?p=${i}`, title: `Page ${i}`, visits: 1, lastVisit: now - i * 5 * 3600_000 }));
@@ -378,20 +384,6 @@ try {
       return { ok: p?.kind === "history" && p.shown.length === 8, p };
     });
     assert.deepEqual(shown.p?.shown, history.map((h) => h.url));
-  });
-
-  await rep.check("typing in the search field filters the history", async () => {
-    const p = await page();
-    await click(frameOf(p, "Search history"));
-    await sleep(200);
-    await dev("type:wikipedia");
-    const filtered = await until(async () => {
-      const now = await page();
-      return { ok: now.query === "wikipedia" && now.shown.length === 2, now };
-    });
-    assert.deepEqual(filtered.now.shown, [history[2].url, history[6].url]);
-    await dev("keys:0:\u001b:53");
-    await until(async () => ({ ok: (await page()).shown.length === 8 }));
   });
 
   await rep.check("hovering shows a row's checkbox, click selects, shift-click extends, Cancel clears", async () => {
@@ -410,23 +402,27 @@ try {
     });
     assert.ok(hovered.ok, "checkbox on hover");
     const box = hovered.now.frames.find((f) => f.label === "Select" && Math.abs(f.y + f.height / 2 - (first.y + first.height / 2)) < 4);
-    await click(box);
-    await app.eval(`return globalThis.expo.modules.SolaraPages.devPageHover(null)`);
-    const one = await until(async () => {
-      const now = await page();
-      return { ok: now.selected.length === 1, now };
-    });
-    assert.deepEqual(one.now.selected, [history[1].url]);
+    let one;
+    let hit;
+    try {
+      hit = await click(box);
+      one = await until(async () => {
+        const now = await page();
+        return { ok: now.selected.length === 1 && !!frameOf(now, "Cancel"), now };
+      });
+    } finally {
+      await app.eval("return globalThis.expo.modules.SolaraPages.devPageHover(null)");
+    }
+    assert.deepEqual(one.now.selected, [history[1].url], `checkbox click hit ${hit}`);
     p = one.now;
     const third = rowFrame(p, history[3].url);
-    await dev(`mouse:down:${third.x + 200},${third.y + third.height / 2},1,${0x20000}`);
-    await dev(`mouse:up:${third.x + 200},${third.y + third.height / 2},1,${0x20000}`);
+    await dev(`postClick:${third.x + 200},${third.y + third.height / 2},${0x20000}`);
     const range = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 3, now };
     });
     assert.deepEqual(range.now.selected, [history[1].url, history[2].url, history[3].url].sort());
-    await click(frameOf(range.now, "Cancel"));
+    await postClick(frameOf(range.now, "Cancel"));
     const none = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 0, now };
@@ -435,8 +431,12 @@ try {
   });
 
   await rep.check("Clear Browsing Data… opens the dialog; Clear Data empties the history and closes it", async () => {
-    const p = await page();
-    await click(frameOf(p, "Clear Browsing Data…"));
+    const ready = await until(async () => {
+      const now = await page();
+      return { ok: !!frameOf(now, "Clear Browsing Data…"), now };
+    });
+    assert.ok(ready.ok, "clear control is visible");
+    await click(frameOf(ready.now, "Clear Browsing Data…"));
     const open = await until(async () => {
       const now = await page();
       return { ok: now.clearOpen && !!frameOf(now, "Clear Data"), now };
@@ -452,11 +452,28 @@ try {
     await click(still.now);
     const cleared = await until(async () => {
       const now = await page();
-      return { ok: !now.clearOpen, now };
+      return { ok: !now.clearOpen && same(now.shown, history.slice(1).map((row) => row.url)), now };
     }, 20000);
     assert.equal(cleared.now.clearOpen, false, "dialog closed");
     assert.deepEqual(cleared.now.shown, history.slice(1).map((h) => h.url), "the last hour's visit is gone");
   });
+
+  await rep.check("typing in the search field filters the history", async () => {
+    const p = await page();
+    await postClick(frameOf(p, "Search history"));
+    await sleep(200);
+    await dev("type:wikipedia");
+    const filtered = await until(async () => {
+      const now = await page();
+      return { ok: now.query === "wikipedia" && now.shown.length === 2, now };
+    });
+    assert.deepEqual(filtered.now.shown, [history[2].url, history[6].url]);
+    await dev("keys:0:\u001b:53");
+    const restored = await until(async () => ({ ok: (await page()).shown.length === p.shown.length }));
+    assert.ok(restored.ok, "Escape restores the pre-search History list");
+  });
+  if (historyOnly) break pages;
+
   const seeded = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; const profileId = s.windows[w].profileId; const bar = s.bookmarks.roots[profileId].bar;
     const add = (t) => ac.bookmarks.addBookmark({ profileId, url: "https://" + t + ".example.com/", title: t[0].toUpperCase() + t.slice(1), parentId: bar });
     return ac.bookmarks.addBookmarkFolder({ profileId, title: "Work", parentId: bar }).then((work) =>
@@ -488,7 +505,7 @@ try {
       return { ok: now.folder === marks.work, now };
     });
     assert.deepEqual(inWork.now.shown, [marks.inner]);
-    await click(frameOf(inWork.now, "Search bookmarks"));
+    await postClick(frameOf(inWork.now, "Search bookmarks"));
     await sleep(200);
     await dev("type:report");
     const found = await until(async () => {
@@ -622,7 +639,7 @@ try {
     };
     let shown = await openEditor();
     assert.ok(shown.ok, `editor shown ${JSON.stringify(shown.now && { valid: shown.now.valid, kind: shown.now.formKind, frames: shown.now.frames.map((frame) => frame.label) })}`);
-    await click(frameOf(shown.now, "URL field"));
+    await postClick(frameOf(shown.now, "URL field"));
     await dev("keys:1048576:a:0");
     await dev("type: ");
     await until(async () => ({ ok: (await formPage())?.valid === false }));
@@ -945,6 +962,11 @@ try {
   await app?.quit();
   if (!keep && !rep.failed.length) for (const dir of [data, files]) rmSync(dir, { recursive: true, force: true });
   else rep.say(`data: ${data}`);
+}
+
+if (historyOnly) {
+  server.close();
+  process.exit(rep.summary() ? 0 : 1);
 }
 
 const shellData = join(scratch, "shell-data");

@@ -95,6 +95,9 @@ typedef void (^SolaraCoreResult)(NSDictionary<NSString *, id> *result);
 + (void)tasks:(void (^)(NSArray *tasks))completion NS_SWIFT_NAME(tasks(_:));
 + (void)components:(void (^)(NSArray *components))completion NS_SWIFT_NAME(components(_:));
 
++ (void)forgetHistoryPictures:(NSString *)profile windowIds:(NSArray<NSString *> *)windowIds
+    NS_SWIFT_NAME(forgetHistoryPictures(profile:windowIds:));
+
 + (void)clearBrowsingData:(NSString *)profile types:(NSArray<NSString *> *)types since:(double)sinceMs completion:(void (^)(void))completion
     NS_SWIFT_NAME(clearBrowsingData(profile:types:since:completion:));
 

@@ -187,7 +187,7 @@ final class HistoryLibrary {
           return HistoryEntry(url: $0.url, title: $0.title, visits: $0.visits, lastVisit: times.last ?? 0, visitTimes: times)
         }.sorted { $0.lastVisit > $1.lastVisit }
         for change in queued {
-          if case .deleted(_, true, _) = change { again = true }
+          if Self.requiresReload(change, entries: entries) { again = true }
           else { entries = Self.applying(change, to: entries) }
         }
         update(entries: entries, floor: floor, ready: true)
@@ -208,8 +208,7 @@ final class HistoryLibrary {
     var entries = snapshot.entries
     var reload = false
     for change in changes {
-      if case .deleted(_, true, _) = change { reload = true }
-      else if case .modified(_, let rows) = change, Self.addsUnknown(rows, to: entries) { reload = true }
+      if Self.requiresReload(change, entries: entries) { reload = true }
       else { entries = Self.applying(change, to: entries) }
     }
     update(entries: entries, floor: nil, ready: snapshot.ready)
@@ -224,7 +223,10 @@ final class HistoryLibrary {
     publish(snapshot)
   }
 
-  private static func addsUnknown(_ rows: [HistoryModifiedRow], to entries: [HistoryEntry]) -> Bool {
+  private static func requiresReload(_ change: HistoryChange, entries: [HistoryEntry]) -> Bool {
+    if case .deleted(_, let all, _) = change { return all }
+    guard case .modified(_, let rows) = change else { return false }
+    if rows.isEmpty { return true }
     let known = Set(entries.map(\.url))
     return rows.contains { shown($0.url) && !known.contains($0.url) }
   }

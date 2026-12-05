@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
 
@@ -120,7 +121,9 @@ const safariCases = {
   "safari-nocookies": { action: "safariDirect", arg: "nocookies" },
   "safari-locked": { action: "safariDirect", arg: "cookies", locked: true },
 };
+const chromeHistory = { url: "https://history.chrome.fixture.test/", visits: 7 };
 const chromiumSources = {
+  chrome: "Google/Chrome",
   dia: "Dia/User Data", edge: "Microsoft Edge", edgeBeta: "Microsoft Edge Beta", edgeDev: "Microsoft Edge Dev", edgeCanary: "Microsoft Edge Canary",
   brave: "BraveSoftware/Brave-Browser", braveBeta: "BraveSoftware/Brave-Browser-Beta", braveNightly: "BraveSoftware/Brave-Browser-Nightly",
   braveDev: "BraveSoftware/Brave-Browser-Dev", braveOrigin: "BraveSoftware/Brave-Origin", braveOriginBeta: "BraveSoftware/Brave-Origin-Beta",
@@ -178,6 +181,16 @@ function prepare(spec, directory) {
       other: { type: "folder", name: "Other bookmarks", children: [] },
       synced: { type: "folder", name: "Mobile bookmarks", children: [] },
     } }));
+    if (spec.browser === "chrome") {
+      const history = new DatabaseSync(path.join(profile, "History"));
+      try {
+        history.exec("CREATE TABLE urls (url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER, typed_count INTEGER, hidden INTEGER)");
+        const chromeTime = BigInt(Date.now() - 60_000) * 1000n + 11_644_473_600_000_000n;
+        history.prepare("INSERT INTO urls VALUES (?, ?, ?, ?, 0, 0)").run(chromeHistory.url, "Chrome history", chromeHistory.visits, chromeTime);
+      } finally {
+        history.close();
+      }
+    }
   }
   for (const key of ["SOLARA_IMPORT_SOURCE_DIR", "SOLARA_IMPORT_SAFARI_HOME", "SOLARA_IMPORT_DIA_FIXTURE"]) {
     const real = fs.realpathSync(env[key]);
@@ -279,7 +292,8 @@ async function acceptance(spec) {
       const browser = spec.type === "firefox" ? "firefox" : spec.browser;
       assert.ok((await drive("state")).browsers.includes(browser), `${browser} fixture discovered`);
       state = await drive("select", browser);
-      await drive("kinds", spec.type === "firefox" ? "bookmarks,history,tabs" : "bookmarks");
+      const kinds = spec.type === "firefox" ? "bookmarks,history,tabs" : spec.browser === "chrome" ? "bookmarks,history" : "bookmarks";
+      await drive("kinds", kinds);
       if (spec.type === "firefox") {
         const profile = state.profileIds.find((id) => id.endsWith("abcd1234.default-release"));
         assert.ok(profile, "Firefox default release profile discovered");
@@ -345,8 +359,9 @@ async function acceptance(spec) {
         assert.deepEqual(state.counts, counts({ bookmarks: 4, history: 4, tabs: 3 }));
         await verifySnapshot({ profiles: ["Personal"], library: firefoxLibrary });
       } else {
-        assert.deepEqual(state.counts, counts({ bookmarks: 1 }));
-        await verifySnapshot({ profiles: ["Personal"], library: library([link(spec.browser, `https://${spec.browser.toLowerCase()}.fixture.test/`)], [], [["about:blank", false]]) });
+        const history = spec.browser === "chrome" ? [`${chromeHistory.url} ${chromeHistory.visits}`] : [];
+        assert.deepEqual(state.counts, counts({ bookmarks: 1, history: history.length }));
+        await verifySnapshot({ profiles: ["Personal"], library: library([link(spec.browser, `https://${spec.browser.toLowerCase()}.fixture.test/`)], [], [["about:blank", false]], [], history) });
       }
     }
   } finally {

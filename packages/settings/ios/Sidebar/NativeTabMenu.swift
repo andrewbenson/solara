@@ -5,6 +5,7 @@ import SolaraModel
 import SolaraOmnibox
 import SolaraShell
 import SolaraStore
+import SolaraSyncAdapter
 import SolaraUI
 import SwiftUI
 
@@ -440,7 +441,7 @@ enum NativeSidebarMenus {
   private static func countLabel(_ count: Int) -> String { "\(count) \(count == 1 ? "Tab" : "Tabs")" }
 
   private static func syncRoutes(_ profile: String) -> [[String: Any]] {
-    (SettingsJS.shared.latestValue("sidebar.syncedDevices") as? [String: [[String: Any]]])?[profile] ?? []
+    SyncModule.presentation?.dict("remoteTabs")?.list(profile) ?? []
   }
 
   #if DEBUG

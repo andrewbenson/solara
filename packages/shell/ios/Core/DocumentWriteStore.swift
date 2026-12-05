@@ -50,21 +50,44 @@ final class DocumentWriteStore: @unchecked Sendable {
   }
 
   func write(_ url: URL, contents: String, done: Done? = nil) {
-    let key = url.lastPathComponent
-    lock.lock()
-    if closed {
-      lock.unlock()
-      done?(CocoaError(.fileWriteNoPermission))
-      return
+    _ = try? stage(url, contents: contents, done: done)
+  }
+
+  func writeIfCurrent(_ url: URL, expected: String?, contents: String, done: Done? = nil) throws -> Bool {
+    try lane(url.lastPathComponent).sync {
+      try stage(url, contents: contents, done: done, expected: .some(expected))
     }
-    generation += 1
-    let mine = generation
-    let superseded = Self.requiresDurability(key) ? staged[key]?.waiters ?? [] : []
-    let retained = Self.requiresDurability(key) ? [] : staged[key]?.waiters ?? []
-    staged[key] = Staged(url: url, generation: mine, contents: contents, waiters: retained + (done.map { [$0] } ?? []))
-    lock.unlock()
-    for waiter in superseded { waiter(POSIXError(.ECANCELED)) }
+  }
+
+  private func stage(_ url: URL, contents: String, done: Done? = nil, expected: String?? = nil) throws -> Bool {
+    let key = url.lastPathComponent
+    let next: (generation: UInt64, superseded: [Done])? = try lock.withLock {
+      guard !closed else { return nil }
+      if let expected {
+        guard removing[key] == nil else { return nil }
+        let current: String?
+        if let pending = staged[key] { current = pending.contents }
+        else {
+          do { current = try String(contentsOf: url, encoding: .utf8) }
+          catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
+        }
+        guard current.map({ Data($0.utf8) }) == expected.map({ Data($0.utf8) }) else { return nil }
+      }
+      generation += 1
+      let previous = staged[key]?.waiters ?? []
+      let durable = Self.requiresDurability(key)
+      staged[key] = Staged(url: url, generation: generation, contents: contents,
+        waiters: (durable ? [] : previous) + (done.map { [$0] } ?? []))
+      return (generation, durable ? previous : [])
+    }
+    guard let next else {
+      if expected == nil { done?(CocoaError(.fileWriteNoPermission)) }
+      return false
+    }
+    for waiter in next.superseded { waiter(POSIXError(.ECANCELED)) }
+    let mine = next.generation
     lane(key).async { self.land(key, mine, attempt: 0) }
+    return true
   }
 
   func remove(_ url: URL) {

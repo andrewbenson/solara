@@ -119,6 +119,16 @@ function engineWriters(h, context = {}, extra = "", names = "writeDocument,saveD
   return load("../sync/engine.ts", names, {
     ...h.context, localName: (name) => name,
     writeStoredDocument: h.context.writeDocument, saveStoredDocument: h.context.saveDocument,
+    writeDocumentIfCurrent: (name, expected, contents) => {
+      if ((h.context.readDocument(name) ?? null) !== expected) return false;
+      h.context.writeDocument(name, contents);
+      return true;
+    },
+    saveDocumentIfCurrent: async (name, expected, contents) => {
+      if (h.context.readDocument(name) !== expected) return false;
+      await h.context.saveDocument(name, contents);
+      return true;
+    },
     removeStoredDocument: h.context.removeDocument, ...context,
   }, () => engineBoundaries + extra);
 }
@@ -153,7 +163,7 @@ for (const refused of [false, true]) test(`engine queued pairing write with refu
   const queue = new Promise((resolve) => { finishQueue = resolve; });
   const engine = engineWriters(h, {
     DOC: "sync.json", savedJson: null, pairingWrites: queue, generation: 1, newerFormat: false, doc: {}, loaded: false,
-    PAIRING_RECOVERY: "recovery", withPairingPreferences: (next) => next, readDocument: h.context.readDocument,
+    PAIRING_RECOVERY: "recovery", withPairingPreferences: (next) => next, readDocument: h.context.readDocument, preserveThemeAcknowledgements() {},
   }, engineSource.slice(engineSource.indexOf("async function writePairingDoc("), engineSource.indexOf("async function checkpointPairing(")), "writePairingDoc");
   const pending = engine.writePairingDoc({ profiles: {}, types: {} }, 1);
   if (refused) h.refuse();
@@ -186,6 +196,7 @@ for (const refused of [false, true]) test(`engine state seal pending with refusa
   const sealed = new Promise((resolve) => { finishSeal = resolve; });
   const engine = engineWriters(h, {
     metadataLoaded: true, pushBookmarkSyncLinks() {}, newerFormat: false, syncHeld: h.context.persistenceRefused,
+    preserveThemeAcknowledgements() {}, saveLegacyMetadata() {},
     nativeReplicaSelected: () => false,
     doc: { v: 1, enabled: true, scopes: {}, deviceId: "device" }, savedJson: "{\"v\":1,\"enabled\":true,\"deviceId\":\"device\",\"seqs\":{}}",
     loaded: true, sealing: null, written: null, stateGeneration: null, highestGeneration: 0,

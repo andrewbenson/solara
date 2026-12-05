@@ -2182,9 +2182,9 @@
           "outcome": {
             "cancelled": false,
             "status": {
-              "tabs": "failed",
-              "spaces": "failed",
-              "pinnedTabs": "failed"
+              "tabs": "done",
+              "spaces": "done",
+              "pinnedTabs": "done"
             },
             "counts": {
               "bookmarks": 0,
@@ -2195,20 +2195,7 @@
               "addresses": 0,
               "cards": 0
             },
-            "failures": [
-              {
-                "kind": "tabs",
-                "profiles": []
-              },
-              {
-                "kind": "spaces",
-                "profiles": []
-              },
-              {
-                "kind": "pinnedTabs",
-                "profiles": []
-              }
-            ],
+            "failures": [],
             "notes": [
               "The imported theme could not be adopted; the existing theme was kept."
             ],

@@ -350,9 +350,13 @@ final class ImportRunEngine: ImportEngine {
     return ImportWorkspaceWritten(tabs: Int(tabs), skipped: Int(skipped))
   }
 
-  func adoptProfileTheme(profile: String) async throws -> Bool {
-    guard !safeMode, profileExists(profile), !isPrivateProfile(profile) else { return false }
-    return try await SettingsJS.shared.invoke("import.adoptProfileTheme", [profile], timeout: nil) as? Bool == true
+  func prepareProfileThemeAdoption(profile: String) async throws -> (@MainActor @Sendable () -> Bool)? {
+    guard !safeMode, profileExists(profile), !isPrivateProfile(profile) else { return nil }
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    if environment["SOLARA_DATA_DIR"]?.isEmpty == false, environment["SOLARA_IMPORT_TEST_ACK"] == "rejectTheme" { return nil }
+    #endif
+    return await SyncModule.prepareImportedProfileThemeAcknowledgement(profile)
   }
 
   func importPullRequestsFolder(profile: String, source: String) async {

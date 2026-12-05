@@ -5,7 +5,7 @@ import SolaraStore
 import SolaraSync
 import SolaraSyncCore
 
-struct NativeSyncInstallationDocument {
+struct NativeSyncInstallationDocument: Sendable {
   private(set) var text: String?
   var fields: JSONObject
 

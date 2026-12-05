@@ -92,7 +92,10 @@ final class FakeProfilesServices: ProfilesServices {
     if let lookupExtensions { return await lookupExtensions() }
     return keptExtensions
   }
-  func adoptProfileTheme(_ id: String) { calls.append("adopt \(id)") }
+  func adoptProfileTheme(_ id: String) -> Bool {
+    calls.append("adopt \(id)")
+    return true
+  }
   func holdThemedWindowsKeyLook(_ on: Bool) { heldKeyLook = on }
   func arcThemeChoices() async -> [ArcThemeChoice] { arcChoices }
   func themeSwatch(_ spec: ThemeSwatchSpec) -> AnyView? { nil }

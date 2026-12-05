@@ -13,7 +13,7 @@ import SolaraSyncCore
 public class SyncModule: Module {
   public static let nativeInstallationEnabled = NativeSyncSelection.enabled
   private let state = KeyState.shared
-  private let owner = DeviceOwnerCheck()
+  private static let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
   static let work = DispatchQueue(label: "solara.sync", qos: .utility)
   private static let sealed = SealedPasswords()
@@ -31,6 +31,54 @@ public class SyncModule: Module {
   @MainActor private static var syncStoreFence: () -> (@Sendable () -> Bool)? = { nil }
   @MainActor private static var nativeSyncStore: () -> Store? = { nil }
   @MainActor private static var nativeSyncServices: NativeSyncServices?
+  @MainActor private static weak var presentationOwner: SyncModule?
+  @MainActor private static var presentationStreams: [UUID: AsyncStream<String>.Continuation] = [:]
+  @MainActor private static var presentationJSON = "{}"
+  @MainActor public private(set) static var presentation: [String: Any]?
+  @MainActor private var presentedInstallation = UUID().uuidString
+  @MainActor private var presentedDevice: String?
+  @MainActor private var presentedGeneration: Int?
+
+  @MainActor public static func settingsInstallation(_ id: String) -> (generation: Int, device: String)? {
+    guard let owner = presentationOwner, presentation?["enabled"] as? Bool == true,
+          presentation?["installation"] as? String == id, let generation = owner.presentedGeneration,
+          let device = owner.presentedDevice, id == owner.presentedInstallation else { return nil }
+    return (generation, device)
+  }
+
+  @MainActor public static func presentationUpdates() -> AsyncStream<String> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    presentationStreams[id] = continuation
+    continuation.yield(presentationJSON)
+    continuation.onTermination = { _ in
+      Task { @MainActor in presentationStreams[id] = nil }
+    }
+    return stream
+  }
+
+  @MainActor private static func publishPresentation(_ fields: [String: Any]?) {
+    guard let encoded = try? JSONSerialization.data(withJSONObject: fields ?? [:], options: [.sortedKeys]),
+          let json = String(data: encoded, encoding: .utf8), json != presentationJSON else { return }
+    presentation = fields
+    presentationJSON = json
+    for continuation in presentationStreams.values { continuation.yield(json) }
+  }
+
+  @MainActor private func publishPresentation(_ json: String) {
+    guard Self.presentationOwner === self,
+          var fields = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+          let generation = fields.removeValue(forKey: "generation") as? Int else { return }
+    let device = fields.removeValue(forKey: "deviceId") as? String
+    if device != presentedDevice || generation != presentedGeneration {
+      presentedInstallation = UUID().uuidString
+      presentedDevice = device
+      presentedGeneration = generation
+    }
+    fields["installation"] = presentedInstallation
+    Self.publishPresentation(fields)
+  }
+
   @MainActor private static var syncWorkspaceCheckpoint: () -> (@Sendable () -> Bool)? = { nil }
 
   @MainActor public static func bindSyncStore(
@@ -47,7 +95,6 @@ public class SyncModule: Module {
     engineLoaded: @escaping @MainActor @Sendable (String) -> Bool,
     refreshExtensions: @escaping @MainActor @Sendable (String) -> Void
   ) {
-    guard SyncSession.enabled else { return }
     nativeSyncStore = store
     nativeSyncServices = NativeSyncServices(history: history, engineLoaded: engineLoaded, refreshExtensions: refreshExtensions)
   }
@@ -72,9 +119,13 @@ public class SyncModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSyncAdapter")
 
-    Events("pairingInstallationReady", "nativeSyncCycle", "nativeSyncStalled")
+    Events("pairingInstallationReady", "nativeSyncCycle", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
 
     Function("nativeSyncEnabled") { SyncSession.enabled }
+
+    Function("publishPresentation") { (json: String) in
+      DispatchQueue.main.async { self.publishPresentation(json) }
+    }
 
     AsyncFunction("prepareNativeSync") { () async -> Bool in
       let prepared = await self.prepareSyncSession()
@@ -108,6 +159,14 @@ public class SyncModule: Module {
 
     AsyncFunction("resolveNativeHeldPasswords") { (profile: String, restore: Bool) async -> Bool in
       await self.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
+    }
+
+    AsyncFunction("setNativeTypeSynced") { (type: String, enabled: Bool) async -> Bool in
+      await self.setTypeFromOwner(type, enabled: enabled)
+    }
+
+    AsyncFunction("setNativeProfileSynced") { (profile: String, enabled: Bool) async -> Bool in
+      await self.setProfileFromOwner(profile, enabled: enabled)
     }
 
     AsyncFunction("refreshNativeInstallation") { () async -> String in
@@ -196,6 +255,11 @@ public class SyncModule: Module {
     OnDestroy {
       Task { @MainActor in
         self.nativeLifecyclePermit?.revoke()
+        if Self.presentationOwner === self {
+          Self.owner.revoke()
+          Self.presentationOwner = nil
+          Self.publishPresentation(nil)
+        }
         await self.syncSession?.close()
       }
     }
@@ -209,6 +273,9 @@ public class SyncModule: Module {
       pairing.moduleAttached()
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
+          if Self.presentationOwner !== self { Self.owner.revoke() }
+          Self.presentationOwner = self
+          Self.publishPresentation(nil)
           if Self.pairingAdmission == nil { Self.pairingAdmission = LaunchAdmission.observe { pairing.setPeriodicAdmitted($0) } }
         }
       }
@@ -273,33 +340,13 @@ public class SyncModule: Module {
     }.runOnQueue(Self.pairingWork)
 
     AsyncFunction("folderInfo") { (path: String?) -> [String: Any] in
-      let url = path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultFolder
-      var isDirectory: ObjCBool = false
-      let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
-      return [
-        "path": url.path,
-        "defaultPath": Self.defaultFolder.path,
-        "iCloudAvailable": Self.testFolder != nil || SyncFolder.iCloudDriveAvailable,
-        "inICloud": SyncFolder.isInICloudDrive(url),
-        "exists": exists,
-        "writable": exists && FileManager.default.isWritableFile(atPath: url.path),
-        "hasSyncData": exists && SyncFolder.hasSyncData(url),
-      ]
+      Self.folderDetails(path)
     }.runOnQueue(Self.work)
 
     AsyncFunction("chooseFolder") { (current: String?, promise: Promise) in
-      PairingServices.shared.invalidate("folder")
-      let panel = NSOpenPanel()
-      panel.canChooseFiles = false
-      panel.canChooseDirectories = true
-      panel.canCreateDirectories = true
-      panel.allowsMultipleSelection = false
-      panel.prompt = "Use Folder"
-      panel.message = "Choose a folder that syncs between your Macs, like one in iCloud Drive or Dropbox, or on a NAS or USB drive."
-      if let current { panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true) }
-      panel.begin { response in
-        if response == .OK, let path = panel.url?.path { PairingServices.shared.selectFolder(path); promise.resolve(path) }
-        else { promise.resolve(nil) }
+      Self.pickFolder(current) { path in
+        if let path { PairingServices.shared.selectFolder(path) }
+        promise.resolve(path)
       }
     }.runOnQueue(.main)
 
@@ -347,7 +394,7 @@ public class SyncModule: Module {
         guard !SolaraCoreHost.safeMode else { promise.resolve(nil); return }
         Self.keyStore.delete(account: account)
         self.state.set(nil)
-        self.owner.revoke()
+        Self.owner.revoke()
         Self.removeTemporaryKits()
         promise.resolve(nil)
       }
@@ -460,74 +507,37 @@ public class SyncModule: Module {
     }.runOnQueue(Self.work)
 
     AsyncFunction("recoveryWords") { (promise: Promise) in
-      self.disclose(promise, on: Self.work) { words in words }
+      Self.disclose(on: Self.work, complete: { Self.resolve($0, promise: promise) }) { $0 }
     }.runOnQueue(Self.work)
 
     AsyncFunction("qrCode") { (promise: Promise) in
-      self.disclose(promise, on: Self.work) { words -> String? in
-        guard let image = RecoveryKit.qrCode(words: words), let png = RecoveryKit.png(image) else { return nil }
-        return "data:image/png;base64," + png.base64EncodedString()
+      Self.disclose(on: Self.work, complete: { Self.resolve($0, promise: promise) }) { words -> String? in
+        Self.recoveryPNG(words).map { "data:image/png;base64," + $0.base64EncodedString() }
       }
     }.runOnQueue(Self.work)
 
     AsyncFunction("recoveryKitPreview") { (width: Double) throws -> String? in
-      _ = try self.words()
-      return Self.preview(width: CGFloat(width))
+      _ = try Self.words()
+      return Self.preview(width: CGFloat(width)).map { "data:image/png;base64," + $0.base64EncodedString() }
     }.runOnQueue(.main)
 
     AsyncFunction("saveRecoveryKit") { (format: String, promise: Promise) in
-      guard !SolaraCoreHost.safeMode else { return promise.reject("safe mode", "Sync is paused in safe mode.") }
-      guard (try? self.words()) != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
-      let panel = NSSavePanel()
-      let text = format == "text"
-      panel.nameFieldStringValue = text ? RecoveryKit.textName : RecoveryKit.pdfName
-      panel.allowedContentTypes = [text ? .plainText : .pdf]
-      panel.canCreateDirectories = true
-      panel.begin { response in
-        guard response == .OK, let url = panel.url else { return promise.resolve(nil) }
-        self.disclose(promise, on: .main) { words -> String? in
-          try Self.kit(words, text: text).write(to: url, options: [.atomic])
-          return url.path
-        }
-      }
+      Self.saveKit(format) { Self.resolve($0, promise: promise) }
     }.runOnQueue(.main)
 
     AsyncFunction("copyRecoveryKit") { (promise: Promise) in
-      self.disclose(promise, on: .main) { words -> Bool in
-        let url = try Self.temporaryKit(words)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([url as NSURL])
-        return true
-      }
+      Self.copyKit { Self.resolve($0, promise: promise) }
     }.runOnQueue(.main)
 
     AsyncFunction("shareRecoveryKit") { (promise: Promise) in
-      self.disclose(promise, on: .main) { words -> Bool in
-        let presenting = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }?.attachedSheet
-          ?? NSApp.windows.first { $0.isVisible && $0.title == "Settings" } ?? NSApp.windows.first(where: \.isVisible)
-        guard let window = presenting, let view = window.contentView else { return false }
-        let url = try Self.temporaryKit(words)
-        let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        NSSharingServicePicker(items: [url]).show(relativeTo: NSRect(origin: point, size: .zero), of: view, preferredEdge: .minY)
-        return true
-      }
+      Self.shareKit { Self.resolve($0, promise: promise) }
     }.runOnQueue(.main)
 
     AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in
-      self.disclose(promise, on: .main) { words -> Bool in
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
-        pasteboard.setString(words.joined(separator: " "), forType: .string)
-        pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        return true
-      }
+      Self.copyPhrase { Self.resolve($0, promise: promise) }
     }.runOnQueue(.main)
 
-    AsyncFunction("revealFolder") { (path: String) in
-      if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" { return NSLog("[sync] background instance, not revealing %@", path) }
-      NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
-    }.runOnQueue(.main)
+    AsyncFunction("revealFolder") { (path: String) in Self.revealSyncFolder(path) }.runOnQueue(.main)
 
     AsyncFunction("readPasswordsWithMark") { (engineProfile: String, promise: Promise) in
       Self.withPasswordSyncDecryptor(promise) { decryptor -> [String: Any]? in
@@ -567,18 +577,177 @@ public class SyncModule: Module {
     }.runOnQueue(Self.work)
   }
 
-  private func disclose<T>(_ promise: Promise, on queue: DispatchQueue, _ reveal: @escaping ([String]) throws -> T?) {
-    guard state.entropy != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
-    owner.disclose(reason: "show your sync recovery phrase", current: { self.state.entropy }) { entropy in
+  private static func resolve<T>(_ result: Result<T?, Error>, promise: Promise) {
+    switch result {
+    case .success(let value): promise.resolve(value)
+    case .failure(let error): promise.reject(error)
+    }
+  }
+
+  private static func disclose<T>(on queue: DispatchQueue, complete: @escaping (Result<T?, Error>) -> Void,
+                                  _ reveal: @escaping ([String]) throws -> T?) {
+    guard !SolaraCoreHost.safeMode, KeyState.shared.entropy != nil else { return complete(.success(nil)) }
+    Self.owner.disclose(reason: "show your sync recovery phrase", current: { KeyState.shared.entropy }) { entropy in
       queue.async {
-        guard let entropy, self.state.entropy == entropy else { return promise.resolve(nil) }
-        do {
-          promise.resolve(try reveal(RecoveryPhrase.words(for: entropy)))
-        } catch {
-          promise.reject(error)
+        guard let entropy, KeyState.shared.entropy == entropy else { return complete(.success(nil)) }
+        complete(Result { try reveal(RecoveryPhrase.words(for: entropy)) })
+      }
+    }
+  }
+
+  public static func folderDetails(_ path: String?) -> [String: Any] {
+    let url = path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultFolder
+    var isDirectory: ObjCBool = false
+    let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    return [
+      "path": url.path,
+      "defaultPath": Self.defaultFolder.path,
+      "iCloudAvailable": Self.testFolder != nil || SyncFolder.iCloudDriveAvailable,
+      "inICloud": SyncFolder.isInICloudDrive(url),
+      "exists": exists,
+      "writable": exists && FileManager.default.isWritableFile(atPath: url.path),
+      "hasSyncData": exists && SyncFolder.hasSyncData(url),
+    ]
+  }
+
+  public static func folderDetailsForSettings(_ path: String?) async -> [String: Any] {
+    await withCheckedContinuation { continuation in
+      work.async { continuation.resume(returning: folderDetails(path)) }
+    }
+  }
+
+  private static func pickFolder(_ current: String?, complete: @escaping (String?) -> Void) {
+    PairingServices.shared.invalidate("folder")
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Use Folder"
+    panel.message = "Choose a folder that syncs between your Macs, like one in iCloud Drive or Dropbox, or on a NAS or USB drive."
+    if let current { panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true) }
+    panel.begin { response in
+      complete(response == .OK ? panel.url?.path : nil)
+    }
+  }
+
+  @MainActor public static func chooseSyncFolder() async -> String? {
+    guard let current = settingsOwner, let admitted = current.nativeInstallationFence() else { return nil }
+    let before = try? NativeSyncInstallationDocument()
+    guard let before else { return nil }
+    let picked = await withCheckedContinuation { continuation in
+      pickFolder(before.folder) { continuation.resume(returning: $0) }
+    }
+    guard let picked, settingsOwner === current, admitted(), !Task.isCancelled else { return nil }
+    do {
+      var document = try NativeSyncInstallationDocument()
+      guard before.device == document.device, before.enabled == document.enabled, before.folder == document.folder else { return nil }
+      if !document.enabled {
+        if document.fields.isEmpty { document.fields = NativeSyncInstallationDocument.fresh(types: nil) }
+        document.fields["folder"] = .string(picked)
+        try document.save(admitted: admitted)
+        current.installationChanged()
+      }
+      PairingServices.shared.selectFolder(picked)
+      return picked
+    } catch { return nil }
+  }
+
+  public static func inspectSyncCreation(_ folder: String) async -> (id: String, folder: String, candidates: [String], completeness: String) {
+    await withCheckedContinuation { continuation in
+      work.async {
+        SyncCreationAdmission.shared.discover(folder: URL(fileURLWithPath: folder, isDirectory: true)) { result in
+          continuation.resume(returning: (result.id, result.folder, result.candidates, result.completeness))
         }
       }
     }
+  }
+
+  @MainActor public static func recoveryWordsFromSettings() async -> [String]? {
+    await withCheckedContinuation { continuation in
+      disclose(on: work, complete: { continuation.resume(returning: try? $0.get()) }) { $0 }
+    }
+  }
+
+  @MainActor public static func recoveryQRFromSettings() async -> Data? {
+    await withCheckedContinuation { continuation in
+      disclose(on: work, complete: { continuation.resume(returning: try? $0.get()) }, recoveryPNG)
+    }
+  }
+
+  private static func recoveryPNG(_ words: [String]) -> Data? {
+    RecoveryKit.qrCode(words: words).flatMap(RecoveryKit.png)
+  }
+
+  @MainActor public static func phraseUnavailableFromSettings() -> String? { DeviceOwnerCheck.unavailable()?.rawValue }
+
+  @MainActor public static func recoveryPreviewFromSettings(width: Double) -> Data? {
+    guard (try? words()) != nil else { return nil }
+    return preview(width: CGFloat(width))
+  }
+
+  @MainActor public static func saveRecoveryKitFromSettings(_ format: String) async -> String? {
+    await withCheckedContinuation { continuation in
+      saveKit(format) { continuation.resume(returning: try? $0.get()) }
+    }
+  }
+
+  @MainActor public static func copyRecoveryKitFromSettings() { copyKit { _ in } }
+  @MainActor public static func shareRecoveryKitFromSettings() { shareKit { _ in } }
+  @MainActor public static func copyRecoveryPhraseFromSettings() { copyPhrase { _ in } }
+
+  private static func saveKit(_ format: String, complete: @escaping (Result<String?, Error>) -> Void) {
+    guard !SolaraCoreHost.safeMode else { return complete(.success(nil)) }
+    guard (try? Self.words()) != nil else { return complete(.success(nil)) }
+    let panel = NSSavePanel()
+    let text = format == "text"
+    panel.nameFieldStringValue = text ? RecoveryKit.textName : RecoveryKit.pdfName
+    panel.allowedContentTypes = [text ? .plainText : .pdf]
+    panel.canCreateDirectories = true
+    panel.begin { response in
+      guard response == .OK, let url = panel.url else { return complete(.success(nil)) }
+      Self.disclose(on: .main, complete: complete) { words -> String? in
+        try Self.kit(words, text: text).write(to: url, options: [.atomic])
+        return url.path
+      }
+    }
+  }
+
+  private static func copyKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
+    Self.disclose(on: .main, complete: complete) { words -> Bool in
+      let url = try Self.temporaryKit(words)
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.writeObjects([url as NSURL])
+      return true
+    }
+  }
+
+  private static func shareKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
+    Self.disclose(on: .main, complete: complete) { words -> Bool in
+      let presenting = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }?.attachedSheet
+        ?? NSApp.windows.first { $0.isVisible && $0.title == "Settings" } ?? NSApp.windows.first(where: \.isVisible)
+      guard let window = presenting, let view = window.contentView else { return false }
+      let url = try Self.temporaryKit(words)
+      let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+      NSSharingServicePicker(items: [url]).show(relativeTo: NSRect(origin: point, size: .zero), of: view, preferredEdge: .minY)
+      return true
+    }
+  }
+
+  private static func copyPhrase(complete: @escaping (Result<Bool?, Error>) -> Void) {
+    Self.disclose(on: .main, complete: complete) { words -> Bool in
+      let pasteboard = NSPasteboard.general
+      pasteboard.clearContents()
+      pasteboard.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
+      pasteboard.setString(words.joined(separator: " "), forType: .string)
+      pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+      return true
+    }
+  }
+
+  public static func revealSyncFolder(_ path: String) {
+    if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" { return NSLog("[sync] background instance, not revealing %@", path) }
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
   }
 
   private static func refusal(_ reason: String) -> Exception {
@@ -626,8 +795,8 @@ public class SyncModule: Module {
     return SyncVault(folder: URL(fileURLWithPath: folder, isDirectory: true), keys: keys)
   }
 
-  private func words() throws -> [String] {
-    guard let entropy = state.entropy else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
+  private static func words() throws -> [String] {
+    guard let entropy = KeyState.shared.entropy else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
     return RecoveryPhrase.words(for: entropy)
   }
 
@@ -653,7 +822,8 @@ public class SyncModule: Module {
 
   private static let hiddenWords = Array(repeating: "••••••", count: 24)
 
-  private static func preview(width: CGFloat) -> String? {
+  private static func preview(width: CGFloat) -> Data? {
+    guard width.isFinite, width >= 1, width <= 2048 else { return nil }
     let pdf = kit(hiddenWords, text: false)
     guard let page = NSImage(data: pdf) else { return nil }
     let scale = (NSScreen.main?.backingScaleFactor ?? 2)
@@ -668,8 +838,7 @@ public class SyncModule: Module {
     NSRect(origin: .zero, size: size).fill()
     page.draw(in: NSRect(origin: .zero, size: size))
     NSGraphicsContext.restoreGraphicsState()
-    guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
-    return "data:image/png;base64," + png.base64EncodedString()
+    return rep.representation(using: .png, properties: [:])
   }
 
   private func createSync(folder: String, inspectionID: String?, beforeSave: (String, Data, SyncCreationAdmission.Recovery) throws -> Void = { _, _, _ in }) throws -> String? {
@@ -693,7 +862,7 @@ public class SyncModule: Module {
         Self.keyStore.delete(account: account)
         throw SyncCreationAdmission.Failure.changed
       }
-      self.owner.revoke()
+      Self.owner.revoke()
       self.state.set(entropy, account: account)
       PairingServices.shared.keyActivated()
       return account
@@ -718,7 +887,7 @@ public class SyncModule: Module {
       try beforeSave(account, entropy)
       guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
       if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
-      self.owner.revoke()
+      Self.owner.revoke()
       self.state.set(entropy, account: account)
       PairingServices.shared.keyActivated()
       return ["ok": true]
@@ -736,9 +905,197 @@ public class SyncModule: Module {
     return host
   }
 
+  @MainActor private static var settingsOwner: SyncModule? {
+    guard let owner = presentationOwner, owner.nativeInstallationFence()?() == true else { return nil }
+    return owner
+  }
+
+  @MainActor private func installationChanged() { sendEvent("nativeSyncInstallationChanged", [:]) }
+
+  @MainActor public static func createFromSettings(folder: String, inspectionID: String?) async -> String? {
+    guard let owner = settingsOwner else { return "Sync storage is unavailable." }
+    let result = await owner.createNativeInstallation(folder: folder, inspectionID: inspectionID)
+    guard settingsOwner === owner else { return "Sync changed while the folder was checked. Try again." }
+    guard result["ok"] as? Bool == true else { return result["error"] as? String ?? "Sync could not be turned on." }
+    owner.installationChanged()
+    return nil
+  }
+
+  @MainActor public static func recoverFromSettings(folder: String, phrase: String) async -> [String: Any] {
+    guard let owner = settingsOwner else { return ["error": "unavailable"] }
+    let result = await owner.recoverNativeInstallation(folder: folder, phrase: phrase)
+    guard settingsOwner === owner else { return ["error": "interrupted"] }
+    if result["ok"] as? Bool == true { owner.installationChanged() }
+    return result
+  }
+
+  @MainActor public static func removeFromSettings(_ id: String, token: String, installation: String) -> Bool {
+    guard let confirmed = settingsInstallation(installation), let owner = settingsOwner,
+          owner.removeNativeRemoteProfile(id, token: token, expectedDevice: confirmed.device) else { return false }
+    owner.installationChanged()
+    return true
+  }
+
+  @MainActor public static func stopFromSettings(deleteData: Bool, installation: String) async -> Bool {
+    guard let confirmed = settingsInstallation(installation), let owner = settingsOwner,
+          let session = owner.syncSession, session.admitsSettings, let admitted = owner.nativeInstallationFence(),
+          let before = try? NativeSyncInstallationDocument(), before.enabled, before.device == confirmed.device else { return false }
+    let epoch = session.pauseEpoch + 1
+    let pendingPairing = before.paired && owner.nativeReadyTransaction != before.fields["joinTransaction"]?.string
+    await session.pause(interrupt: pendingPairing)
+    let current = try? NativeSyncInstallationDocument()
+    let stopped: Bool
+    if settingsOwner === owner, settingsInstallation(installation) != nil, admitted(), epoch == session.pauseEpoch,
+       current?.enabled == true, current?.device == confirmed.device {
+      stopped = await owner.stopNativeInstallation(deleteData: deleteData, redesign: Self.sealed.latched, expectedDevice: confirmed.device)
+    } else {
+      stopped = false
+    }
+    if settingsOwner === owner, admitted(), epoch == session.pauseEpoch {
+      await session.resume()
+      guard settingsOwner === owner, admitted() else { return false }
+      if stopped { owner.installationChanged() }
+      return stopped
+    }
+    return false
+  }
+
+  @MainActor public static func acknowledgeProfileTheme(_ profile: String) -> Bool {
+    profileThemeAcknowledgement(profile, afterPlacement: false)?() == true
+  }
+
+  @MainActor private static func profileThemeAcknowledgement(_ profile: String, afterPlacement: Bool) -> (@MainActor @Sendable () -> Bool)? {
+    guard !SolaraCoreHost.safeMode, syncStoreAvailable(), let fence = syncStoreFence(),
+          let store = nativeSyncStore(), store.state.profiles[profile] != nil,
+          !Ids.isIncognitoProfile(profile) else { return nil }
+    guard let doc = try? NativeSyncInstallationDocument() else {
+      if afterPlacement { return nil }
+      return { fence() }
+    }
+    guard let link = doc.fields["profiles"]?[profile], link["themeAdopting"] == true else { return { fence() } }
+    let owner = presentationOwner
+    guard profileThemeInstallationReady(doc, owner: owner) else { return nil }
+    let admitted: @Sendable () -> Bool
+    if nativeInstallationEnabled {
+      guard let owner, let session = owner.syncSession, session.admitsSettings, !session.hasReplicaOperation,
+            !owner.nativeLifecycleBusy, let nativeFence = owner.nativeInstallationFence(),
+            !FileManager.default.fileExists(atPath: pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path) else { return nil }
+      admitted = nativeFence
+    } else {
+      admitted = fence
+    }
+    return {
+      guard admitted(), presentationOwner === owner else { return false }
+      var current = doc
+      if afterPlacement {
+        guard let checkpoint = syncWorkspaceCheckpoint(), checkpoint(),
+              let fresh = try? NativeSyncInstallationDocument(),
+              fresh.device == doc.device, fresh.enabled == doc.enabled,
+              fresh.fields["joinTransaction"] == doc.fields["joinTransaction"],
+              fresh.fields["stopGeneration"] == doc.fields["stopGeneration"],
+              profileThemeInstallationReady(fresh, owner: owner) else { return false }
+        current = fresh
+      }
+      let links = current.fields["profiles"]?.object
+      guard let currentLink = links?[profile], currentLink["syncId"] == link["syncId"] else { return false }
+      return ProfileThemeAdoption.acknowledge(profile, links: links, admitted: admitted) { links in
+        current.fields["profiles"] = .object(links)
+        try current.save(admitted: admitted)
+        if let id = currentLink["syncId"]?.string, let device = current.device {
+          owner?.sendEvent("nativeSyncThemeAcknowledged", ["profile": profile, "syncId": id, "deviceId": device])
+        }
+        return true
+      }
+    }
+  }
+
+  @MainActor private static func profileThemeInstallationReady(_ doc: NativeSyncInstallationDocument, owner: SyncModule?) -> Bool {
+    guard doc.paired && doc.phase != "stopped" else { return true }
+    if nativeInstallationEnabled {
+      guard let transaction = doc.fields["joinTransaction"]?.string else { return false }
+      return owner?.nativeReadyTransaction == transaction
+    }
+    return doc.phase == "ready" || doc.phase == "onboarding-completed"
+  }
+
+  @MainActor public static func prepareImportedProfileThemeAcknowledgement(_ profile: String) async -> (@MainActor @Sendable () -> Bool)? {
+    guard let fence = syncStoreFence(), fence() else { return nil }
+    let owner = presentationOwner
+    let deadline = ContinuousClock.now + .seconds(8)
+    while nativeInstallationEnabled && owner?.syncSession?.hasReplicaOperation == true {
+      guard presentationOwner === owner, fence(), ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
+      try? await Task.sleep(for: .milliseconds(25))
+    }
+    guard presentationOwner === owner, fence(), !Task.isCancelled else { return nil }
+    return profileThemeAcknowledgement(profile, afterPlacement: true)
+  }
+
+  @MainActor private func changeSettingsMetadata(_ edit: (inout NativeSyncInstallationDocument) -> Bool) async -> Bool {
+    guard let admitted = nativeInstallationFence(), let session = syncSession, session.admitsSettings,
+          !nativeLifecycleBusy, let before = try? NativeSyncInstallationDocument(), before.enabled else { return false }
+    let deadline = ContinuousClock.now + .seconds(4)
+    while session.hasReplicaOperation {
+      guard ContinuousClock.now < deadline, session.admitsSettings, admitted(), !Task.isCancelled else { return false }
+      try? await Task.sleep(for: .milliseconds(25))
+    }
+    do {
+      var doc = try NativeSyncInstallationDocument()
+      guard session.admitsSettings, !nativeLifecycleBusy, admitted(), !Task.isCancelled,
+            !FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path),
+            doc.enabled, doc.device == before.device, doc.folder == before.folder,
+            !doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string,
+            let device = doc.device, let key = state.admittedKey(for: device), edit(&doc) else { return false }
+      try doc.save { admitted() && key.admitted() }
+      installationChanged()
+      return true
+    } catch { return false }
+  }
+
+  @MainActor private func setTypeFromOwner(_ rawType: String, enabled: Bool) async -> Bool {
+    guard let type = SyncDataType(rawValue: rawType) else { return false }
+    return await changeSettingsMetadata { doc in
+      var types = doc.fields["types"]?.object ?? [:]
+      types[type.rawValue] = .bool(enabled)
+      doc.fields["types"] = .object(types)
+      return true
+    }
+  }
+
+  @MainActor private func setProfileFromOwner(_ id: String, enabled: Bool) async -> Bool {
+    guard !Ids.isIncognitoProfile(id) else { return false }
+    return await changeSettingsMetadata { doc in
+      guard Self.nativeSyncStore()?.state.profiles[id] != nil,
+            var links = doc.fields["profiles"]?.object, var link = links[id]?.object else { return false }
+      link["enabled"] = .bool(enabled)
+      link["retire"] = enabled ? nil : true
+      links[id] = .object(link)
+      doc.fields["profiles"] = .object(links)
+      return true
+    }
+  }
+
+  @MainActor public static func setTypeFromSettings(_ type: String, enabled: Bool) async -> Bool {
+    await settingsOwner?.setTypeFromOwner(type, enabled: enabled) ?? false
+  }
+
+  @MainActor public static func setProfileFromSettings(_ id: String, enabled: Bool) async -> Bool {
+    await settingsOwner?.setProfileFromOwner(id, enabled: enabled) ?? false
+  }
+
+  @MainActor public static func syncNowFromSettings() async {
+    guard let owner = settingsOwner else { return }
+    await owner.syncSession?.syncNow()
+  }
+
+  @MainActor public static func resolveHeldFromSettings(_ profile: String, restore: Bool) async {
+    guard let owner = settingsOwner else { return }
+    _ = await owner.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm)
+  }
+
   @MainActor private func nativeInstallationFence() -> (@Sendable () -> Bool)? {
     guard NativeSyncSelection.enabled, !SolaraCoreHost.safeMode, Self.syncStoreAvailable(),
-      let session = syncSession, session.ownsSync, let fence = Self.syncStoreFence() else { return nil }
+      let session = syncSession, Self.activeSyncSession === session, session.ownsSync,
+      let fence = Self.syncStoreFence() else { return nil }
     let ownership = session.ownershipPermit
     return { ownership.admitted && fence() }
   }
@@ -906,12 +1263,13 @@ public class SyncModule: Module {
     Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationIntent")
   }
 
-  @MainActor private func removeNativeRemoteProfile(_ id: String, token: String?) -> Bool {
+  @MainActor private func removeNativeRemoteProfile(_ id: String, token: String?, expectedDevice: String? = nil) -> Bool {
     guard !nativeLifecycleBusy, let admitted = nativeInstallationFence(), let session = syncSession, !session.hasReplicaOperation,
       let scope = session.replica.removalScope else { return false }
     do {
       var doc = try NativeSyncInstallationDocument()
-      guard doc.enabled, doc.fields["joining"] == false, doc.device.flatMap({ state.admittedKey(for: $0) }) != nil,
+      guard doc.enabled, expectedDevice == nil || doc.device == expectedDevice,
+        doc.fields["joining"] == false, doc.device.flatMap({ state.admittedKey(for: $0) }) != nil,
         let links = doc.fields["profiles"]?.object,
         let removal = SyncProfileRemoval.offer(root: id, app: ScopeState(json: scope), links: links),
         token == nil || removal.token.jsEquals(token!) else { return false }
@@ -929,12 +1287,13 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
-  @MainActor private func stopNativeInstallation(deleteData: Bool, redesign: Bool) async -> Bool {
+  @MainActor private func stopNativeInstallation(deleteData: Bool, redesign: Bool, expectedDevice: String? = nil) async -> Bool {
     guard let admitted = beginNativeLifecycle() else { return false }
     defer { nativeLifecyclePermit = nil }
     do {
       try await recoverNativeLifecycle(admitted: admitted)
       var doc = try NativeSyncInstallationDocument()
+      guard expectedDevice == nil || (doc.enabled && doc.device == expectedDevice) else { return false }
       if doc.enabled, state.admittedKey(for: doc.device ?? "") != nil,
         !doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string {
         _ = await retireNativeSync(redesign: redesign)
@@ -944,6 +1303,7 @@ public class SyncModule: Module {
         doc = try NativeSyncInstallationDocument()
       }
       try requireNativeSync(admitted)
+      guard expectedDevice == nil || (doc.enabled && doc.device == expectedDevice) else { return false }
       let mayDeleteChain = deleteData && (!doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string)
       try stageNativeStop(doc, deleteData: mayDeleteChain, admitted: admitted)
       try await recoverNativeLifecycle(admitted: admitted)

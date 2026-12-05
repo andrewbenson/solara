@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { attach, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
@@ -132,11 +133,43 @@ async function checkArcThemePicker(ac) {
     { id: "a", name: "Review", emoji: null },
     { id: "b", name: "Studio", emoji: null },
   ]);
-  const { theme: applied } = await probe("z");
-  assert.equal(applied.mode, "auto");
-  assert.equal(applied.translucency, 0);
-  assert.deepEqual(applied.stops[0].color, { r: 0.86, g: 0.9, b: 0.97, a: 1 });
-  assert.deepEqual(applied.dark.stops[0].color, { r: 0.08, g: 0.1, b: 0.16, a: 1 });
+  const installation = {
+    account: "paired-mac", deviceId: "paired-mac", cid: "b".repeat(32),
+    transaction: "a".repeat(64), generation: 1, stopGeneration: 0,
+    folder: join(scratch, "sync-fixture"), folderIdentity: "fixture:folder",
+    phase: "key-saved", route: "settings", priorState: "fixture",
+  };
+  const waiting = {
+    v: 2, enabled: true, joining: true, profiles: { default: { syncId: "profile-link", enabled: true } },
+    folder: installation.folder, deviceId: installation.deviceId, joinTransaction: installation.transaction, stopGeneration: 0,
+    installation, bootstrap: { phase: "awaiting-profile", transaction: installation.transaction, generation: 1 },
+  };
+  const previousSync = await ac('return ac.shell.readDocument("sync.json");');
+  const waitingText = JSON.stringify(waiting);
+  await ac(`return ac.shell.saveDocument("sync.json", ${jsLiteral(waitingText)}).then(() => true);`);
+  try {
+    const { theme: applied } = await probe("z");
+    assert.equal(applied?.mode, "auto", "the paired Mac saves a Profiles theme before Sync is ready");
+    assert.equal(applied.translucency, 0);
+    assert.deepEqual(applied.stops[0].color, { r: 0.86, g: 0.9, b: 0.97, a: 1 });
+    assert.deepEqual(applied.dark.stops[0].color, { r: 0.08, g: 0.1, b: 0.16, a: 1 });
+    await ac(`return globalThis.expo.modules.SolaraSettings.navigate("general", null, null)
+      .then(() => globalThis.expo.modules.SolaraSettings.navigate("profiles", "default", null))
+      .then(() => true);`);
+    assert.deepEqual((await probe()).theme, applied, "the saved theme survives reopening Profiles");
+    assert.equal(await ac('return globalThis.expo.modules.SolaraStoreAdapter.flush(2);'), "saved");
+    const persisted = new DatabaseSync(join(data, "solara.sqlite"), { readOnly: true });
+    try {
+      const row = persisted.prepare("SELECT payload FROM profile WHERE id = ?").get("default");
+      assert.deepEqual(JSON.parse(row.payload).theme, applied, "the paired Mac's local theme survives in the workspace database");
+    } finally {
+      persisted.close();
+    }
+    assert.equal(await ac('return ac.shell.readDocument("sync.json");'), waitingText, "the pairing phase and profile link stay as seeded");
+  } finally {
+    await ac(`return Promise.resolve(${previousSync == null ? 'ac.shell.removeDocument("sync.json")'
+      : `ac.shell.saveDocument("sync.json", ${jsLiteral(previousSync)})`}).then(() => true);`);
+  }
   assert.deepEqual(readFileSync(sidebar), original, "Arc sidebar file is unchanged");
 }
 
@@ -234,7 +267,7 @@ try {
     });
   }
   if (importSources && PANES.includes("profiles")) {
-    await rep.check("Profiles theme picker loads and applies Arc choices", () => checkArcThemePicker(ac));
+    await rep.check("Profiles theme picker saves an Arc theme on a paired Mac before Sync is ready", () => checkArcThemePicker(ac));
     await rep.check("Profile deletion requires confirmation and preserves the last profile", () => checkProfileDeletion(ac));
   }
 } catch (error) {

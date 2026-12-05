@@ -8,6 +8,7 @@ import Observation
 import SolaraModel
 import SolaraOmnibox
 import SolaraStore
+import SolaraSyncAdapter
 import SolaraUI
 import SwiftUI
 
@@ -120,7 +121,7 @@ final class ProfilesAdapter: ProfilesServices {
     }
   }
 
-  func adoptProfileTheme(_ id: String) { SettingsJS.shared.fire("profiles.adoptTheme", id) }
+  func adoptProfileTheme(_ id: String) -> Bool { SyncModule.acknowledgeProfileTheme(id) }
 
   func holdThemedWindowsKeyLook(_ on: Bool) { ThemedWindows.holdKeyLook(on) }
 

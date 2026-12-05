@@ -1,12 +1,9 @@
 import { nativeSettingsAvailable, publishSettingsTopic, serveNativeSettings, type SettingsHandler } from "@solara/settings";
-import { useCli } from "../../lib/cliControl";
 import { compactMemory } from "../../lib/memoryTrim";
 import { autofillHandlers } from "./native/autofill";
-import { replicaHandlers } from "./native/replica";
 import { passwordsHandlers, publishPasswords } from "./native/passwords";
 import { privacyHandlers, publishPrivacy } from "./native/privacy";
-import { profilesHandlers } from "./native/profiles";
-import { publishSync, syncHandlers } from "./native/sync";
+import { syncHandlers } from "./native/sync";
 
 const handlers: Record<string, SettingsHandler> = {};
 const publishers: (() => void)[] = [];
@@ -24,18 +21,6 @@ const coreHandlers: Record<string, SettingsHandler> = {
   "memory.compact": () => compactMemory(),
 };
 
-function cliTopic() {
-  const cli = useCli.getState();
-  return {
-    server: cli.server ? { state: cli.server.state, reason: cli.server.reason ?? null, connections: cli.server.connections ?? null } : null,
-    installing: !!cli.installing,
-    step: cli.step ?? null,
-    installedVersion: cli.installedVersion ?? null,
-    binPath: cli.binPath ?? null,
-    error: cli.error ?? null,
-  };
-}
-
 function updateChecksNote() {
   return null;
 }
@@ -49,18 +34,14 @@ export function startNativeSettings(): boolean {
       privacyHandlers,
       passwordsHandlers,
       autofillHandlers,
-      profilesHandlers,
       syncHandlers,
-      replicaHandlers,
     );
     serveNativeSettings(handlers);
   }
   if (started) return true;
   if (!nativeSettingsAvailable()) return false;
   started = true;
-  publishSettingsTopic("advanced.cli", cliTopic());
   publishSettingsTopic("about.updateChecksNote", updateChecksNote());
-  useCli.subscribe(() => publishSettingsTopic("advanced.cli", cliTopic()));
-  for (const publish of [publishPrivacy, publishPasswords, publishSync, ...publishers]) publish();
+  for (const publish of [publishPrivacy, publishPasswords, ...publishers]) publish();
   return true;
 }

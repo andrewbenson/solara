@@ -140,7 +140,7 @@ public protocol ProfilesServices: AnyObject {
   func setDefaultProfile(_ id: String)
   func prepareClearData(profileId: String) -> ProfileDataClearAction?
   func extensionsKeptOnDelete() async -> [String]?
-  func adoptProfileTheme(_ id: String)
+  func adoptProfileTheme(_ id: String) -> Bool
   func holdThemedWindowsKeyLook(_ on: Bool)
   func arcThemeChoices() async -> [ArcThemeChoice]
   func themeSwatch(_ spec: ThemeSwatchSpec) -> AnyView?
@@ -353,7 +353,7 @@ public final class ProfilesPaneModel: SettingsPaneProvider {
     let pending = pendingThemes
     pendingThemes = [:]
     for (id, theme) in pending {
-      services.adoptProfileTheme(id)
+      guard services.adoptProfileTheme(id) else { continue }
       services.updateProfile(id, ProfilePatch(theme: .some(theme)))
     }
   }
@@ -362,7 +362,7 @@ public final class ProfilesPaneModel: SettingsPaneProvider {
     guard !refuseProfileEdit(id) else { return }
     pendingThemes[id] = nil
     themeDrafts[id] = nil
-    services.adoptProfileTheme(id)
+    guard services.adoptProfileTheme(id) else { return }
     services.updateProfile(id, ProfilePatch(color: color, theme: .some(nil)))
   }
 
@@ -370,7 +370,7 @@ public final class ProfilesPaneModel: SettingsPaneProvider {
     guard !refuseProfileEdit(id) else { return }
     pendingThemes[id] = nil
     themeDrafts[id] = nil
-    services.adoptProfileTheme(id)
+    guard services.adoptProfileTheme(id) else { return }
     services.updateProfile(id, ProfilePatch(theme: .some(choice.theme)))
   }
 

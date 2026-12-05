@@ -60,12 +60,18 @@ final class FakeSyncServices: SyncServices {
     return phraseResult
   }
 
-  func stopSync(deleteData: Bool) async { calls.append("stopSync deleteData=\(deleteData)") }
+  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+    calls.append("stopSync deleteData=\(deleteData) installation=\(installation)")
+    return true
+  }
   func syncNow() async { calls.append("syncNow") }
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) { calls.append("setTypeSynced \(type.rawValue) \(on)") }
   func setProfileSynced(_ profileId: String, _ on: Bool) { calls.append("setProfileSynced \(profileId) \(on)") }
   func addRemoteProfile(_ syncId: String) { calls.append("addRemoteProfile \(syncId)") }
-  func removeRemoteProfile(_ syncId: String, token: String) { calls.append("removeRemoteProfile \(syncId) \(token)") }
+  func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool {
+    calls.append("removeRemoteProfile \(syncId) \(token)")
+    return true
+  }
 
   func folderInfo(path: String?) async -> SyncFolderInfo? {
     folderInfoRequests.append(path)
@@ -159,7 +165,8 @@ enum SyncFixture {
         SyncRemoteProfile(syncId: "r1", badge: SyncProfileBadge(name: "School", accentHex: "#D37B8B", icon: "symbol:graduationcap.fill"), removal: .init(ids: ["r1", "r2"], names: ["School", "Lab"], token: "t1")),
         SyncRemoteProfile(syncId: "r2", badge: SyncProfileBadge(name: "Lab", accentHex: "#5E9E6E", icon: nil), sharesWith: .init(name: "School", added: false), removal: .init(ids: ["r2"], names: ["Lab"], token: "t2")),
         SyncRemoteProfile(syncId: "r3", badge: SyncProfileBadge(name: "Archive", accentHex: "#8E8E93", icon: nil), waiting: true),
-      ]
+      ],
+      installation: "fixture"
     )
   }
 
@@ -289,34 +296,61 @@ struct SyncPaneModelTests {
     #expect(model.state?.enabled == true)
   }
 
-  @Test func togglesCallTheEngineAndUpdateAtOnce() async {
+  @Test func togglesWaitForOwnerState() async {
     let (model, services) = await SyncFixture.model(SyncFixture.onState())
     model.setType(.history, true)
-    #expect(model.state?.types[.history] == true)
+    #expect(model.state?.types[.history] == false)
     model.setProfile("work", true)
-    #expect(model.state?.localProfiles.first { $0.id == "work" }?.synced == true)
+    #expect(model.state?.localProfiles.first { $0.id == "work" }?.synced == false)
     model.setProfile("side", true)
     #expect(model.state?.localProfiles.first { $0.id == "side" }?.synced == nil)
     #expect(services.calls == ["setTypeSynced history true", "setProfileSynced work true", "setProfileSynced side true"])
   }
 
-  @Test func removingFromSyncSendsTheConfirmedSetAndHidesItsRows() async throws {
+  @Test func removingFromSyncWaitsForOwnerState() async throws {
     let (model, services) = await SyncFixture.model(SyncFixture.onState())
     let school = try #require(model.state?.remoteProfiles.first { $0.syncId == "r1" })
-    model.removeRemoteProfile(school)
+    model.sheet = .removeRemoteProfile(school)
+    await model.removeRemoteProfile(school, confirmation: model.destructiveConfirmation)
     #expect(services.calls == ["removeRemoteProfile r1 t1"])
-    #expect(model.state?.remoteProfiles.map(\.syncId) == ["r3"])
-    let archive = try #require(model.state?.remoteProfiles.first)
-    model.removeRemoteProfile(archive)
-    #expect(services.calls == ["removeRemoteProfile r1 t1"], "a row without a removal offer can't be removed")
+    #expect(model.state?.remoteProfiles.map(\.syncId) == ["r1", "r2", "r3"])
+    #expect(model.sheet == nil)
+    let archive = try #require(model.state?.remoteProfiles.last)
+    model.sheet = .removeRemoteProfile(archive)
+    await model.removeRemoteProfile(archive, confirmation: model.destructiveConfirmation)
+    #expect(services.calls == ["removeRemoteProfile r1 t1"])
+  }
+
+  @Test func staleStopConfirmationCannotMutateReplacementInstallation() async {
+    for sheet in [SyncSheet.stop, .deleteData] {
+      var original = SyncFixture.onState()
+      original.installation = "A"
+      let (model, services) = await SyncFixture.model(original)
+      model.sheet = sheet
+      let presented = model.presentedSheet
+      let confirmed = presented?.confirmation
+      var replacement = original
+      replacement.installation = "B"
+      model.apply(replacement)
+      #expect(model.sheet == nil)
+      model.sheet = sheet
+      #expect(model.presentedSheet?.id != presented?.id)
+      if sheet == .stop {
+        model.confirmStop(confirmed)
+        #expect(model.sheet == .stop)
+      } else {
+        await model.stop(deleteData: true, confirmation: confirmed)
+      }
+      #expect(services.calls.isEmpty)
+    }
   }
 
   @Test func stoppingPassesTheDeleteChoiceAndClosesTheSheet() async {
     let (model, services) = await SyncFixture.model(SyncFixture.onState())
     model.sheet = .deleteData
-    await model.stop(deleteData: true)
+    await model.stop(deleteData: true, confirmation: model.destructiveConfirmation)
     #expect(model.sheet == nil)
-    #expect(services.calls == ["stopSync deleteData=true"])
+    #expect(services.calls == ["stopSync deleteData=true installation=fixture"])
   }
 }
 
@@ -431,7 +465,7 @@ struct SyncSnapshotTests {
     ]
     for (name, sheet) in sheets {
       for dark in [false, true] {
-        let view = SyncSheetView(model: model, sheet: sheet)
+        let view = SyncSheetView(model: model, presentation: SyncSheetPresentation(sheet: sheet, confirmation: nil))
           .environment(\.settingsContext, context)
           .fixedSize()
         try await Snapshot.render(view, size: NSSize(width: 500, height: 420), dark: dark, to: directory.appendingPathComponent("sync-sheet-\(name)-\(dark ? "dark" : "light").png"))

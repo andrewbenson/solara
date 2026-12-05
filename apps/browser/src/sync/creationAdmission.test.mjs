@@ -91,12 +91,3 @@ test("C06 API 36 without createSync refuses creation without calling legacy APIs
     native.createSync = createSync;
   }
 });
-
-test("C07 API 36 without inspection capability returns no inspection", async () => {
-  await launch();
-  const { syncHandlers } = await import("../components/settings/native/sync.ts");
-  let result;
-  try { result = await syncHandlers["sync.inspectCreation"]("/sync"); } catch (error) { result = error.message; }
-  assert.equal(result, null);
-  assert.deepEqual(calls, []);
-});

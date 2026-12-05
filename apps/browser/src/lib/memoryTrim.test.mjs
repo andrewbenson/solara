@@ -9,14 +9,13 @@ const registrationURL = new URL("../components/settings/nativeSettings.ts", impo
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const store = `export const useBrowser = { getState: () => ({ tabs: {}, ui: { focusedWindowId: null }, windows: {}, profileOrder: [] }), subscribe: (listener) => { globalThis.memoryTrimTest.listeners.push(listener); return () => {}; } };`;
 const unrelated = {
-  "../../lib/actions": ["openUrls"], "../../lib/cliControl": ["installCliInBackground", "useCli"],
   "../../store/model": ["engineProfile"],
   "../pages/urls": ["openInternalPage"], "./windows": ["openImport", "openSettings"],
   "./native/autofill": ["autofillHandlers"],
-  "./native/replica": ["replicaHandlers"], "./native/live": ["liveHandlers"],
+  "./native/live": ["liveHandlers"],
   "./native/onboarding": ["onboardingHandlers", "publishOnboarding"], "./native/passwords": ["passwordsHandlers", "publishPasswords"],
-  "./native/privacy": ["privacyHandlers", "publishPrivacy"], "./native/profiles": ["profilesHandlers"],
-  "./native/sync": ["syncHandlers", "publishSync"],
+  "./native/privacy": ["privacyHandlers", "publishPrivacy"],
+  "./native/sync": ["syncHandlers"],
 };
 registerHooks({
   resolve(specifier, context, next) {

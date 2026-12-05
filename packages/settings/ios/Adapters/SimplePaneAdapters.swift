@@ -214,14 +214,7 @@ final class EnginesAdapter: EnginesServices {
 @Observable
 final class AdvancedAdapter: AdvancedServices {
   @ObservationIgnored private let model: SettingsModel
-  private var jsCli: [String: Any]
-  @ObservationIgnored private var observers: [UUID] = []
-
-  init(model: SettingsModel) {
-    self.model = model
-    jsCli = SettingsJS.shared.latestValue("advanced.cli") as? [String: Any] ?? [:]
-    observers.append(SettingsJS.shared.observe("advanced.cli") { [weak self] in self?.jsCli = $0 as? [String: Any] ?? [:] })
-  }
+  init(model: SettingsModel) { self.model = model }
 
   func chromiumVersion() async -> String? {
     if let version = AboutInfo.read().chromiumVersion { return version }
@@ -239,7 +232,7 @@ final class AdvancedAdapter: AdvancedServices {
     list.compactMap { $0 as? [String: Any] }.first { $0.string("id") == "oimompecagnajdejgnnjijobebaeigek" }?.string("version")
   }
 
-  private var cli: [String: Any] { NativeCliControl.active ? NativeCliControl.shared.topic : jsCli }
+  private var cli: [String: Any] { NativeCliControl.shared.topic }
 
   var cliServer: CliServerStatus? {
     cli.dict("server").map { CliServerStatus(state: $0.string("state") ?? "off", reason: $0.string("reason"), connections: $0.int("connections")) }

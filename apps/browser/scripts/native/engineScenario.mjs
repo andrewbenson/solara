@@ -285,6 +285,11 @@ async function environment(prefix, sharedFolderOps) {
   const shellModule = shell.shellNativeModules.SolaraShell;
   shellModule.readDocument = (name) => staged.get(name)?.contents ?? disk.get(name) ?? null;
   shellModule.writeDocument = (name, contents) => stage(name, contents, null);
+  shellModule.writeDocumentIfCurrent = (name, expected, contents) => {
+    if (shellModule.readDocument(name) !== expected) return false;
+    stage(name, contents, null);
+    return true;
+  };
   shellModule.saveDocument = (name, contents) => new Promise((resolve, reject) => stage(name, contents, (error) => (error ? reject(error) : resolve())));
   shellModule.removeDocument = (name) => {
     staged.delete(name);

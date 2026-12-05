@@ -14,7 +14,12 @@ let marker;
 let saved = false;
 const native = {
   invalidatePairing: () => {},
-  addListener: (name, listener) => { assert.equal(name, "pairingInstallationReady"); listeners.push(listener); return { remove() {} }; },
+  addListener: (name, listener) => {
+    if (name === "nativeSyncThemeAcknowledged") return { remove() {} };
+    assert.equal(name, "pairingInstallationReady");
+    listeners.push(listener);
+    return { remove() {} };
+  },
   consumePairingInstallation: async (_handle, priorState) => {
     calls.consume++;
     marker = { transaction: "a".repeat(64), folder: request.folder, folderIdentity: request.folderIdentity, cid: request.cid, deviceId: "baaaaaaaaaaaaaaaaaaaaaaaaa", account: "baaaaaaaaaaaaaaaaaaaaaaaaa", generation: 1, stopGeneration: 0, phase: "prepared", route: "onboarding", priorState };
@@ -42,11 +47,13 @@ globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 const shell = await import("../test-native/index.ts");
 const { useBrowser } = await import("../store/browser.ts");
 const adapter = await import("./pairingNative.ts");
+const engine = await import("./engine.ts");
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
 test("startup subscribes once before querying the native admitted installation and uses joinFromPairing", async () => {
   useBrowser.getState().hydrate({});
   shell.docs.clear();
+  shell.docs.set("sync.json", JSON.stringify({ v: 1, profiles: { default: { syncId: "linked-profile", enabled: true, themeAdopting: true } } }));
   adapter.startPairingSync();
   adapter.startPairingSync();
   assert.equal(listeners.length, 1, "one JS subscriber per runtime");
@@ -70,6 +77,33 @@ test("startup subscribes once before querying the native admitted installation a
   assert.equal(calls.consume, 1);
 });
 
+test("a Swift theme receipt between a paired metadata read and staging stays consumed", async () => {
+  const key = "sync.json";
+  const get = shell.docs.get.bind(shell.docs);
+  const saved = get(key);
+  const receipt = JSON.parse(saved);
+  assert.equal(receipt.bootstrap.phase, "awaiting-profile");
+  assert.equal(receipt.profiles.default.themeAdopting, true);
+  delete receipt.profiles.default.themeAdopting;
+  shell.docs.get = (name) => {
+    const value = get(name);
+    if (name === key && value === saved) {
+      shell.docs.set(key, JSON.stringify(receipt));
+      delete shell.docs.get;
+    }
+    return value;
+  };
+  try {
+    engine.setTypeSynced("history", false);
+    await settle();
+    const landed = JSON.parse(get(key));
+    assert.equal(landed.types.history, false);
+    assert.equal(landed.profiles.default.themeAdopting, undefined);
+  } finally {
+    delete shell.docs.get;
+  }
+});
+
 const requiredMethods = ["addListener", "invalidatePairing", "consumePairingInstallation", "savePairingInstallation", "readPairingInstallation", "recoverPairingInstallation", "stopPairingInstallation", "reconcilePairingApplied", "checkpointPairingApplied", "acknowledgePairingInitialization", "acknowledgePairingReady", "pairingInstallationRequest"];
 const startupProbe = `
 import assert from "node:assert/strict";
@@ -78,7 +112,10 @@ globalThis.setTimeout = () => 0;
 globalThis.clearTimeout = () => {};
 const calls = { listen: 0, query: 0, consume: 0, recover: 0, unlock: 0 };
 const native = {
-  addListener: () => { calls.listen++; return { remove() {} }; },
+  addListener: (name) => {
+    if (name === "pairingInstallationReady") calls.listen++;
+    return { remove() {} };
+  },
   invalidatePairing: () => {},
   consumePairingInstallation: async () => { calls.consume++; return null; },
   savePairingInstallation: async () => {},

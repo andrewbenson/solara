@@ -1,4 +1,5 @@
-import { listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, writeDocument as writeStoredDocument } from "@solara/shell";
+import { profileAccent } from "../lib/theme";
+import { listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, saveDocumentIfCurrent, writeDocument as writeStoredDocument, writeDocumentIfCurrent } from "@solara/shell";
 import {
   canonical,
   adapterLogPrefix,
@@ -573,11 +574,68 @@ function saveNativePreferences() {
   }
   savingNativePreferences = false;
   nativePreferencesBase = undefined;
+  const committed = readDocument(DOC);
+  if (committed && savedJson && committed !== savedJson) {
+    try {
+      const base = JSON.parse(savedJson) as SyncDoc;
+      const latest = JSON.parse(committed) as SyncDoc;
+      if (latest.deviceId !== doc.deviceId || latest.joinTransaction !== doc.joinTransaction || latest.enabled !== doc.enabled) return;
+      doc = mergeNativePreferences(base, doc, { ...latest, scopes: doc.scopes });
+      savedJson = committed;
+    } catch { return; }
+  }
   const { scopes: _scopes, ...meta } = doc;
   const text = JSON.stringify(meta);
   if (text === savedJson) return;
   savedJson = text;
   writeDocument(DOC, text);
+}
+
+function receiptMetadata(value: SyncDoc) {
+  const metadata = { ...emptyDoc(), ...value, types: { ...defaultTypes(), ...value.types }, scopes: {} };
+  if (metadata.removing?.length === 0) delete metadata.removing;
+  return metadata;
+}
+
+function preserveThemeAcknowledgements(next: SyncDoc, current = readDocument(DOC)): boolean {
+  if ((current ?? "") === savedJson) return true;
+  if (!current || !savedJson) return false;
+  try {
+    const previous = JSON.parse(savedJson) as SyncDoc;
+    const durable = JSON.parse(current) as SyncDoc;
+    const receipts: [string, string][] = [];
+    for (const [id, before] of Object.entries(previous.profiles ?? {})) {
+      const saved = durable.profiles?.[id];
+      if (before.themeAdopting && saved?.syncId === before.syncId && !saved.themeAdopting) {
+        delete before.themeAdopting;
+        receipts.push([id, before.syncId]);
+      }
+    }
+    const receiptsOnly = canonical(receiptMetadata(previous)) === canonical(receiptMetadata(durable));
+    if ((next.v !== 1 || receiptsOnly) && durable.deviceId === next.deviceId && durable.joinTransaction === next.joinTransaction) {
+      for (const [id, syncId] of receipts) {
+        const link = next.profiles[id];
+        if (link?.syncId === syncId) delete link.themeAdopting;
+      }
+    }
+    return receiptsOnly;
+  } catch {
+    return false;
+  }
+}
+
+function saveLegacyMetadata() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = readDocument(DOC);
+    if (!preserveThemeAcknowledgements(doc, current)) return;
+    const { scopes, ...meta } = doc;
+    const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
+    if (json === savedJson) return;
+    if (json === current || writeDocumentIfCurrent(DOC, current, json)) {
+      savedJson = json;
+      return;
+    }
+  }
 }
 
 function save() {
@@ -594,17 +652,16 @@ function save() {
     void writePairingDoc({ ...doc }, generation, false).catch(publishStalled);
     return;
   }
-  if (doc.v === 2 && !pairingAdmitted) return;
-  const { scopes, ...meta } = doc;
-  const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
-  if (json !== savedJson) {
-    if (doc.v === 2) {
-      void writePairingDoc({ ...doc }, generation, false).catch(publishStalled);
-    } else {
-      savedJson = json;
-      writeDocument(DOC, json);
-    }
+  if (doc.v === 2) {
+    if (!pairingAdmitted) return;
+    preserveThemeAcknowledgements(doc);
+    const { scopes, ...meta } = doc;
+    const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
+    if (json !== savedJson) void writePairingDoc({ ...doc }, generation, false).catch(publishStalled);
+  } else {
+    saveLegacyMetadata();
   }
+  const { scopes } = doc;
   if (!loaded || sealing) return;
   if (!doc.enabled) {
     if (!stateCleared) clearState();
@@ -658,9 +715,45 @@ function save() {
   })();
 }
 
+let latestPresentation: SyncUi | undefined;
+
+function publishPresentation(state: SyncUi) {
+  if (!SyncNative?.publishPresentation) return;
+  const { profiles, profileOrder } = useBrowser.getState();
+  const { status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError, remoteTabs } = state;
+  SyncNative.publishPresentation(JSON.stringify({
+    generation,
+    deviceId: doc.deviceId,
+    status, enabled, folder, types, lastSyncedAt, error, pending, devices, passwordsError, remoteTabs,
+    localProfiles: profileOrder.flatMap((id) => {
+      const profile = profiles[id];
+      if (!profile) return [];
+      const owner = profile.dataId ? profiles[profile.dataId] : undefined;
+      return [{
+        id,
+        name: profile.name,
+        accentHex: profileAccent(profile),
+        icon: profile.icon,
+        sharesDataWith: owner?.name,
+        synced: state.profiles[id]?.enabled,
+      }];
+    }),
+    heldPasswords: Object.entries(state.heldPasswords ?? {}).map(([profileId, count]) => ({
+      profileId,
+      profileName: profileOrder.length > 1 ? profiles[profileId]?.name : undefined,
+      count,
+    })),
+    remoteProfiles: state.remoteProfiles.map((profile) => ({
+      ...profile,
+      accentHex: profileAccent({ color: profile.color }),
+    })),
+  }));
+}
+
 function publishUi(patch: Partial<SyncUi> = {}) {
   void pushBookmarkSyncLinks();
-  useSync.setState({
+  useSync.setState((previous) => (latestPresentation = {
+    ...previous,
     enabled: doc.enabled,
     folder: doc.folder,
     types: { ...doc.types },
@@ -670,7 +763,8 @@ function publishUi(patch: Partial<SyncUi> = {}) {
     heldPasswords: heldPasswordsByProfile(),
     passwordsError: passwordsPause(),
     ...patch,
-  });
+  }));
+  if (latestPresentation) publishPresentation(latestPresentation);
 }
 
 const STORE_BACKED = ["set:", "prof:", "pth:", "share:", "devmode:", "pin", "pord:", "pgc:", "pgh:", "tilefold:"];
@@ -994,6 +1088,9 @@ function claimNativeSync(native: NonNullable<typeof SyncNative>) {
     nativeHandoverRefused();
     return;
   }
+  native.addListener("nativeSyncInstallationChanged", () => {
+    void refreshNativePresentation().catch(() => publishStalled("Sync status could not be refreshed."));
+  });
   let activeTicket: string | undefined;
   native.addListener("nativeSyncStalled", (request) => {
     if (request?.ticket && request.ticket === activeTicket) nativeCycleEpoch++;
@@ -1656,16 +1753,6 @@ function themeAdopted(profileId: string) {
   if (link?.themeAdopting) delete link.themeAdopting;
 }
 
-export function adoptProfileTheme(profileId: string) {
-  if (persistenceRefused()) return;
-  if (!metadataLoaded) load();
-  const link = doc.profiles[profileId];
-  if (!link?.themeAdopting) return;
-  delete link.themeAdopting;
-  save();
-  if (doc.enabled) scheduleSync(AFTER_EDIT_MS);
-}
-
 let importThemeAdoptions: Promise<unknown> = Promise.resolve();
 
 export function adoptProfileThemeForImport(profileId: string): Promise<boolean> {
@@ -1836,11 +1923,20 @@ async function writePairingDoc(next: SyncDoc, expected: number, phaseChange = tr
   const write = pairingWrites.catch(() => {}).then(async () => {
     if (expected !== generation || newerFormat) throw new Error(PAIRING_RECOVERY);
     let candidate = phaseChange ? next : { ...doc, ...(loaded ? { seqs: Object.fromEntries(Object.entries(doc.scopes).map(([key, state]) => [key, writtenSeq(state)])) } : {}) };
+    let conflicts = 0;
     for (;;) {
+      if (expected !== generation || persistenceRefused()) throw new Error(PAIRING_RECOVERY);
       candidate = withPairingPreferences(candidate);
+      const current = readDocument(DOC);
+      const receiptsOnly = preserveThemeAcknowledgements(candidate, current);
+      if (conflicts > 0 && !receiptsOnly) throw new Error(PAIRING_RECOVERY);
       const { scopes, ...meta } = candidate;
       const json = JSON.stringify(meta);
-      if (await saveDocument(DOC, json) === false) throw new Error(PAIRING_RECOVERY);
+      if (!(await saveDocumentIfCurrent(DOC, current, json))) {
+        if (++conflicts === 3) throw new Error(PAIRING_RECOVERY);
+        continue;
+      }
+      conflicts = 0;
       if (readDocument(DOC) !== json || expected !== generation) throw new Error(PAIRING_RECOVERY);
       const latest = withPairingPreferences(candidate);
       const { scopes: _scopes, ...latestMeta } = latest;
@@ -2312,7 +2408,7 @@ async function runBootstrapCycle(interrupted?: () => boolean) {
   }
 }
 
-async function stopPairing(interrupted?: () => boolean) {
+async function stopPairing() {
   if (stopping) return;
   stopping = true;
   const admission = pairingAdmission;
@@ -2328,7 +2424,7 @@ async function stopPairing(interrupted?: () => boolean) {
   const next: SyncDoc = { ...kept, v: 2, enabled: false, joining: false, stopGeneration, ...(installed ? { installation: installed, joinTransaction: installed.transaction, folder: installed.folder, deviceId: installed.deviceId } : {}), bootstrap: { phase: "stopped", transaction: transaction ?? null, generation: installed?.generation ?? request?.generation ?? doc.bootstrap?.generation ?? 0 } };
   try {
     if (host) await deadline(host.stopInstallation(installed ?? null, stopGeneration));
-    if (interrupted?.()) return;
+    if (generation !== expected) return;
     await writePairingDoc(next, expected);
     locked = false;
     loaded = true;
@@ -2496,8 +2592,23 @@ function showLocked(error?: unknown) {
   publishUi({ status: "locked", error: LOCKED_MESSAGE });
 }
 
+type SettingsStopResult = "stopped" | "remoteDeletionFailed" | "refused";
+
+export async function stopSyncForSettings(deleteData: boolean, expected: number, device: string): Promise<SettingsStopResult> {
+  const interrupted = () => generation !== expected || doc.deviceId !== device;
+  if (nativeReplicaSelected() || interrupted() || !doc.enabled) return "refused";
+  const paired = doc.v === 2;
+  const result = await stopSyncInstallation(deleteData, interrupted);
+  if (generation !== expected + 1 || doc.enabled) return "refused";
+  if (paired) return deleteData ? "remoteDeletionFailed" : "stopped";
+  return result ?? "refused";
+}
+
 export async function stopSync({ deleteData = false } = {}) {
-  if (!nativeReplicaSelected()) return await stopSyncInstallation(deleteData);
+  if (!nativeReplicaSelected()) {
+    await stopSyncInstallation(deleteData);
+    return;
+  }
   const held = syncHeld();
   if (held) return publishUi({ status: "unavailable", error: held });
   if (stoppingWithNative) return await stoppingWithNative;
@@ -2535,12 +2646,18 @@ async function stopNativeSyncInstallation(deleteData: boolean) {
   }
 }
 
-async function stopSyncInstallation(deleteData: boolean, interrupted?: () => boolean) {
-  if (persistenceRefused()) return publishUi({ status: "unavailable", error: SESSION_UNREADABLE });
+async function stopSyncInstallation(deleteData: boolean, interrupted?: () => boolean): Promise<SettingsStopResult | undefined> {
+  if (persistenceRefused()) {
+    publishUi({ status: "unavailable", error: SESSION_UNREADABLE });
+    return;
+  }
   SyncNative?.invalidatePairing?.("stop");
   if (!metadataLoaded) load();
-  if (newerFormat) return;
-  if (doc.v === 2 || pairingAdmission || pairingRecovery) return await stopPairing(interrupted);
+  if (newerFormat || interrupted?.()) return;
+  if (doc.v === 2 || pairingAdmission || pairingRecovery) {
+    await stopPairing();
+    return;
+  }
   const native = SyncNative;
   if (!native || stopping) return;
   stopping = true;
@@ -2549,7 +2666,7 @@ async function stopSyncInstallation(deleteData: boolean, interrupted?: () => boo
       try { await deadline(pairingNative.stopInstallation(null, (doc.stopGeneration ?? 0) + 1)); }
       catch { publishUi({ status: "stalled", error: PAIRING_RECOVERY }); return; }
     }
-    if (doc.enabled && !interrupted?.()) await turnOff(native, deleteData, interrupted);
+    if (doc.enabled && !interrupted?.()) return await turnOff(native, deleteData, interrupted);
   } finally {
     stopping = false;
   }
@@ -2574,13 +2691,16 @@ async function turnOff(native: NonNullable<typeof SyncNative>, deleteData: boole
   if (interrupted?.()) return;
   clearTimeout(timer);
   const folder = doc.folder;
+  let deletionFailed = deleteData && !folder;
   if (deleteData && folder) {
     try {
       await native.deleteChain(folder);
     } catch (error) {
+      deletionFailed = true;
       console.warn("[sync] deleting sync data failed", error);
     }
   }
+  if (interrupted?.()) return;
   const device = doc.deviceId;
   if (!interrupted && device) await native.forget(device);
   const next = { ...emptyDoc(), folder, types: doc.types };
@@ -2589,7 +2709,9 @@ async function turnOff(native: NonNullable<typeof SyncNative>, deleteData: boole
     const { scopes: _scopes, ...meta } = next;
     const text = JSON.stringify({ ...meta, seqs: {} });
     try {
-      if (await saveDocument(DOC, text) === false || readDocument(DOC) !== text) throw new Error("Sync metadata write refused");
+      const saved = await saveDocument(DOC, text);
+      if (interrupted()) return;
+      if (saved === false || readDocument(DOC) !== text) throw new Error("Sync metadata write refused");
       savedJson = text;
     } catch {
       publishStalled("Solara couldn't save the stopped sync installation.");
@@ -2608,9 +2730,14 @@ async function turnOff(native: NonNullable<typeof SyncNative>, deleteData: boole
   save();
   publishUi({ status: "off", error: null });
   if (interrupted && device) await native.forget(device);
+  return deletionFailed ? "remoteDeletionFailed" as const : "stopped" as const;
 }
 
 export function setTypeSynced(type: DataType, enabled: boolean) {
+  if (nativeReplicaSelected() && SyncNative?.setNativeTypeSynced) {
+    SyncNative.setNativeTypeSynced(type, enabled);
+    return;
+  }
   if (persistenceRefused()) return;
   if (!metadataLoaded) load();
   if (newerFormat) return;
@@ -2622,6 +2749,10 @@ export function setTypeSynced(type: DataType, enabled: boolean) {
 }
 
 export function setProfileSynced(profileId: string, enabled: boolean) {
+  if (nativeReplicaSelected() && SyncNative?.setNativeProfileSynced) {
+    SyncNative.setNativeProfileSynced(profileId, enabled);
+    return;
+  }
   if (persistenceRefused()) return;
   if (!metadataLoaded) load();
   if (newerFormat) return;
@@ -2762,6 +2893,10 @@ function removalOffer(syncId: string): Pick<RemoteProfile, "removal"> {
 
 const removalsHeld = () => !doc.enabled || doc.joining || newerFormat || !!syncHeld() || pairingPending() || pairingCompleting;
 
+export function removeRemoteProfileForSettings(syncId: string, token: string, expected: number, device: string): boolean {
+  return generation === expected && doc.deviceId === device && removeRemoteProfile(syncId, token);
+}
+
 export function removeRemoteProfile(syncId: string, token?: string): boolean {
   if (!metadataLoaded) load();
   if (removalsHeld()) return false;
@@ -2839,6 +2974,7 @@ function watchBrowserChanges() {
   onBookmarkWriterState(bookmarksChanged);
   useBrowser.subscribe((s, prev) => {
     if (s.bookmarksReady !== prev.bookmarksReady && bookmarkWriterState().state === "legacy") bookmarksChanged();
+    if (latestPresentation && (s.profiles !== prev.profiles || s.profileOrder !== prev.profileOrder)) publishPresentation(latestPresentation);
     if (doc.enabled && !pairingPending() && s.historyReady !== prev.historyReady) void noteWhatThisMacHas("h:");
     if (!doc.enabled || running) return;
     if (s.settings !== prev.settings || s.profiles !== prev.profiles || s.groups !== prev.groups || (s.bookmarks !== prev.bookmarks && bookmarkWriterState().state === "legacy")) scheduleSync();
@@ -2848,6 +2984,13 @@ function watchBrowserChanges() {
 export function startSync(host?: PairingNative) {
   if (!SyncNative || started) return;
   started = true;
+  SyncNative.addListener?.("nativeSyncThemeAcknowledged", ({ profile, syncId, deviceId }) => {
+    if (doc.deviceId !== deviceId) return;
+    const link = doc.profiles[profile];
+    if (link?.syncId !== syncId) return;
+    delete link.themeAdopting;
+    if (doc.enabled) scheduleSync(AFTER_EDIT_MS);
+  });
   const held = syncHeld();
   if (held) return publishUi({ status: "unavailable", error: held });
   if (nativeReplicaSelected()) {
@@ -2897,9 +3040,11 @@ async function refreshNativePresentation() {
     publishUi({ status: "unavailable", error: PAIRING_RECOVERY });
     return;
   }
+  let edited = false;
   if (readDocument(DOC) !== savedJson && !nativeOrdinaryInFlight) {
     const previous = doc;
     load();
+    edited = true;
     if (previous.deviceId !== doc.deviceId || previous.setupAt !== doc.setupAt || previous.enabled !== doc.enabled) {
       generation++;
       resetRuntime();
@@ -2914,6 +3059,7 @@ async function refreshNativePresentation() {
   locked = false;
   loaded = true;
   if (!doc.enabled || useSync.getState().status !== "updated") publishUi({ status: doc.enabled ? "starting" : "off", error: null });
+  else if (edited) publishUi();
   scheduleSync(0);
 }
 

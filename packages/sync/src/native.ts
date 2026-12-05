@@ -33,6 +33,9 @@ type NativeSyncRequest = { ticket: string; forcePasswords: boolean };
 
 type SyncNative = {
   nativeSyncEnabled?(): boolean;
+  setNativeTypeSynced?(type: string, enabled: boolean): Promise<boolean>;
+  setNativeProfileSynced?(profile: string, enabled: boolean): Promise<boolean>;
+  publishPresentation?(json: string): void;
   refreshNativeInstallation?(): Promise<"off" | "ready" | "pairing" | "locked" | "busy" | "unavailable">;
   createNativeInstallation?(folder: string, inspectionID: string | null): Promise<{ ok: true } | { error: string }>;
   recoverNativeInstallation?(folder: string, phrase: string): Promise<PhraseResult | { error: "unavailable" }>;
@@ -59,6 +62,8 @@ type SyncNative = {
   addListener?: {
     (event: "pairingInstallationReady", listener: () => void): { remove(): void };
     (event: "nativeSyncStalled", listener: (request?: { ticket?: string }) => void): { remove(): void };
+    (event: "nativeSyncThemeAcknowledged", listener: (result: { profile: string; syncId: string; deviceId: string }) => void): { remove(): void };
+    (event: "nativeSyncInstallationChanged", listener: () => void): { remove(): void };
     (event: "nativeSyncCycle", listener: (request: NativeSyncRequest) => void): { remove(): void };
   };
   invalidatePairing?(reason: "stop" | "folder" | "forget" | "rekey"): void;

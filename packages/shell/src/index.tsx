@@ -226,7 +226,9 @@ export type ShellNative = {
   readDocument(name: string): string | null;
   readDocumentResult?(name: string): { contents?: string; failure?: string; path?: string };
   writeDocument(name: string, contents: string): void;
+  writeDocumentIfCurrent(name: string, expected: string | null, contents: string): boolean;
   saveDocument(name: string, contents: string): Promise<void>;
+  saveDocumentIfCurrent(name: string, expected: string | null, contents: string): Promise<boolean>;
   removeDocument(name: string): void;
   listDocuments?(prefix: string): string[];
   fetchBangList?(etag: string | null): Promise<BangListReply>;
@@ -270,7 +272,9 @@ export function readDocumentResult(name: string): DocumentRead {
   return { missing: true };
 }
 export const writeDocument = (name: string, contents: string) => Shell.writeDocument(name, contents);
+export const writeDocumentIfCurrent = (name: string, expected: string | null, contents: string) => Shell.writeDocumentIfCurrent(name, expected, contents);
 export const saveDocument = (name: string, contents: string) => Shell.saveDocument(name, contents);
+export const saveDocumentIfCurrent = (name: string, expected: string | null, contents: string) => Shell.saveDocumentIfCurrent(name, expected, contents);
 export const removeDocument = (name: string) => Shell.removeDocument(name);
 export const listDocuments = (prefix: string): string[] | null => Shell.listDocuments?.(prefix) ?? null;
 

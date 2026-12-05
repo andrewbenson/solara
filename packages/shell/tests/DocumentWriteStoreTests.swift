@@ -20,6 +20,22 @@ final class DocumentWriteStoreTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: file), Data("current".utf8))
   }
 
+  func testLegacyWriteCannotOverwriteAReceiptThatLandedAfterItsRead() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("sync.json")
+    let writes = DocumentWriteStore()
+    XCTAssertTrue(try writes.writeIfCurrent(file, expected: nil, contents: "adopting"))
+    XCTAssertTrue(writes.flush())
+    let before = try String(contentsOf: file, encoding: .utf8)
+    XCTAssertTrue(try writes.compareAndWrite(file, expected: Data(before.utf8), contents: "acknowledged", admitted: { true }))
+    XCTAssertFalse(try writes.writeIfCurrent(file, expected: before, contents: "stale preference write"))
+    XCTAssertTrue(try writes.writeIfCurrent(file, expected: "acknowledged", contents: "updated preferences"))
+    XCTAssertTrue(writes.flush())
+    XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "updated preferences")
+  }
+
   func testPairingDocumentsRequireDurableBarriers() {
     for name in ["sync.json", "sync-bootstrap-abc-1.nns", "sync-pairing-marker.json"] {
       XCTAssertTrue(DocumentWriteStore.requiresDurability(name))

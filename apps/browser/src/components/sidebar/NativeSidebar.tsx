@@ -2,7 +2,6 @@ import { nativeOmniboxAvailable, publishSettingsTopic, sidebarAddressBarAvailabl
 import { memo, useEffect, useMemo } from "react";
 import { StyleSheet } from "react-native";
 import { useNativeWindowPreferences } from "../layout/windowLayout";
-import { useSync } from "../../sync/engine";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import { applyHoverProbe } from "./hover";
 import { applyNativeRenameState, resetNativeRenames } from "./renameMirror";
@@ -13,18 +12,6 @@ import { SidebarAddressBarState } from "./AddressBar";
 import { installNativeDragProbe } from "./nativeDrag";
 
 if (__DEV__) addNativeSettingsHandlers({ "sidebar.hoverProbe": applyHoverProbe });
-
-let publishedDevices = false;
-
-function publishSyncedDevices() {
-  if (publishedDevices) return;
-  publishedDevices = true;
-  const publish = (devices: ReturnType<typeof useSync.getState>["remoteTabs"]) => publishSettingsTopic("sidebar.syncedDevices", devices);
-  publish(useSync.getState().remoteTabs);
-  useSync.subscribe((next, previous) => {
-    if (next.remoteTabs !== previous.remoteTabs) publish(next.remoteTabs);
-  });
-}
 
 const SHELL_TOPIC = "sidebar.shell";
 const shellColumns: Record<string, object> = {};
@@ -87,7 +74,6 @@ addNativeSettingsHandlers({
 });
 
 export const NativeSidebar = memo(function NativeSidebar({ windowId, addressBar, width, headless = false }: { windowId: string; addressBar: boolean; width?: number; headless?: boolean }) {
-  useEffect(publishSyncedDevices, []);
   useEffect(() => installNativeDragProbe(windowId), [windowId]);
   const dropOver = useTabDrag((d) => d.overWindow === windowId);
   const state = useMemo(() => JSON.stringify({ addressBar }), [addressBar]);

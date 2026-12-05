@@ -26,6 +26,7 @@ final class SyncSession {
   private var observers: [NSObjectProtocol] = []
   private var sleeping = false
   private var pausing = false
+  private(set) var pauseEpoch = 0
   private var closed = false
   private var retirement: NativeSyncPermit?
   private var closing: Task<Void, Never>?
@@ -94,6 +95,7 @@ final class SyncSession {
   }
 
   func pause(interrupt: Bool) async {
+    pauseEpoch += 1
     pausing = true
     if interrupt {
       request?.expired = true
@@ -200,6 +202,7 @@ final class SyncSession {
   #endif
 
   var ownsSync: Bool { claims == 1 && !closed }
+  var admitsSettings: Bool { ownsSync && !pausing && !sleeping && eligible() }
   var hasReplicaOperation: Bool { activeOperations > 0 }
 
   func checkpointSaved() { checkpoints += 1 }

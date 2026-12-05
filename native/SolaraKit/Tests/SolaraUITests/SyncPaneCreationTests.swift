@@ -33,4 +33,23 @@ struct SyncPaneCreationTests {
     await pane.confirmSeparateSync(inspectionID: newID)
     #expect(creation.creations == [newID])
   }
+  @Test func staleRemovalConfirmationCannotMutateReplacementInstallation() async {
+    let original = SyncFixture.onState()
+    let services = FakeSyncServices(state: original)
+    let pane = SyncPaneModel(services: services)
+    await pane.prepare(SettingsPlace(pane: .sync))
+    let captured = original.remoteProfiles[0]
+    pane.sheet = .removeRemoteProfile(captured)
+    let confirmation = pane.destructiveConfirmation
+
+    var replacement = original
+    replacement.folder = "/replacement"
+    pane.apply(replacement)
+    await pane.removeRemoteProfile(captured, confirmation: confirmation)
+
+    #expect(services.calls.isEmpty)
+    #expect(pane.state == replacement)
+    #expect(pane.sheet == nil)
+    services.finishUpdates()
+  }
 }

@@ -50,6 +50,11 @@ const shell: Modules["SolaraShell"] = {
     return unreadableDocs.has(name) ? { path: `/data/${name}`, failure: unreadableDocs.get(name)! } : docs.has(name) ? { contents: docs.get(name)! } : {};
   },
   writeDocument: (name, contents) => { documentWrites.push(name); documentChanges.push(`write ${name}`); docs.set(name, contents); },
+  writeDocumentIfCurrent: (name, expected, contents) => {
+    if ((docs.get(name) ?? null) !== expected) return false;
+    shell.writeDocument(name, contents);
+    return true;
+  },
   saveDocument: (name, contents) =>
     new Promise((resolve, reject) => {
       documentChanges.push(`save ${name}`);
@@ -58,6 +63,11 @@ const shell: Modules["SolaraShell"] = {
       if (heldSaves.on && (!heldSaves.only || name.startsWith(heldSaves.only))) heldSaves.queue.push(land);
       else land();
     }),
+  saveDocumentIfCurrent: async (name, expected, contents) => {
+    if (shell.readDocument(name) !== expected) return false;
+    await shell.saveDocument(name, contents);
+    return true;
+  },
   removeDocument: (name) => (documentChanges.push(`remove ${name}`), void docs.delete(name)),
   listDocuments: (prefix) => [...docs.keys()].filter((name) => name.startsWith(prefix)).sort(),
   get fetchBangList() {
@@ -99,7 +109,7 @@ const shell: Modules["SolaraShell"] = {
 
 const appEvents = nativeEvents();
 const app: Modules["SolaraApp"] & { apiVersion: number } = {
-  apiVersion: 147,
+  apiVersion: 148,
   waitForLaunchIdle: () => Promise.resolve(false),
   cancelLaunchIdle: () => Promise.resolve(),
   launchChromeCommittedAt: () => Promise.resolve(null),

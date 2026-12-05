@@ -117,13 +117,28 @@ import Testing
 
 @MainActor
 @Suite struct ImportThemeAdoptionTests {
-  @Test func successRequiresAcknowledgementBeforeThemePlacement() async {
+  @Test func refusedWorkspacePlacementLeavesThemeAdoptionForRetry() async {
+    let (_, engine, runner, control) = ImportSidebarRunTests().setup()
+    let space = ImportSidebarRunTests.space(theme: ImportArcThemeTests.red)
+    var consumed = false
+    engine.onThemeCommit = { consumed = true }
+    engine.workspaceResult = nil
+    #expect(await runner.placeSidebarSpace(space, profile: "default", favicons: [], control: control) == nil)
+    #expect(!consumed)
+    engine.workspaceResult = 2
+    #expect(await runner.placeSidebarSpace(space, profile: "default", favicons: [], control: control)?.tabs == 2)
+    #expect(consumed)
+    #expect(engine.themeAdoptions == ["default"])
+  }
+
+  @Test func themePlacementCommitsBeforeAcknowledgement() async {
     let (runs, engine, runner, control) = ImportSidebarRunTests().setup()
+    engine.onThemeCommit = { #expect(engine.workspaces.count == 1) }
     let written = await runner.placeSidebarSpace(ImportSidebarRunTests.space(theme: ImportArcThemeTests.red), profile: "default", favicons: [], control: control)
     #expect(written?.tabs == 2)
     #expect(engine.themeAdoptions == ["default"])
     #expect(engine.workspaceThemes.first! == ImportArcTheme.parse(ImportArcThemeTests.red))
-    #expect(!runner.themeAdoptionFailed)
+    #expect(runner.themeAdoptionFailure == nil)
     #expect(runs.pendingWrites == 0)
   }
 
@@ -136,7 +151,7 @@ import Testing
       #expect(written?.tabs == 2)
       #expect(engine.workspaceThemes.count == 1)
       #expect(engine.workspaceThemes[0] == nil)
-      #expect(runner.themeAdoptionFailed)
+      #expect(runner.themeAdoptionFailure != nil)
     }
   }
 
@@ -147,7 +162,7 @@ import Testing
     engine.onThemeAdopt = { await withCheckedContinuation { release = $0 } }
     let written = await runner.placeSidebarSpace(ImportSidebarRunTests.space(theme: ImportArcThemeTests.red), profile: "default", favicons: [], control: control)
     #expect(written?.tabs == 2)
-    #expect(runner.themeAdoptionFailed)
+    #expect(runner.themeAdoptionFailure != nil)
     #expect(runs.pendingWrites == 1)
     #expect(engine.workspaceThemes[0] == nil)
     release?.resume()
@@ -168,7 +183,7 @@ import Testing
     }
   }
 
-  @Test func failedThemeReportsExactNoteAndAppearanceKindsWhileKeepingCounts() async {
+  @Test func refusedThemePreparationReportsNoteAndKeepsCompletedKinds() async {
     let suite = ImportSidebarRunTests()
     let (runs, engine, runner, _) = suite.setup()
     runs.browsers = [suite.source()]
@@ -177,8 +192,8 @@ import Testing
     let result = await runner.run(suite.request())
     #expect(result.counts.tabs == 2)
     #expect(result.notes == ["The imported theme could not be adopted; the existing theme was kept."])
-    #expect(result.status == [.tabs: .failed, .spaces: .failed, .pinnedTabs: .failed])
-    #expect(result.failures.map(\.kind) == [.tabs, .spaces, .pinnedTabs])
+    #expect(result.status == [.tabs: .done, .spaces: .done, .pinnedTabs: .done])
+    #expect(result.failures.isEmpty)
   }
 
   @Test func absentAndInvalidThemesNeverRequestAdoption() async {

@@ -472,3 +472,14 @@ public final class DeveloperModeAdapter: SyncAdapter {
     return nil
   }
 }
+
+public enum ProfileThemeAdoption {
+  public static func acknowledge(_ profile: String, links: JSONObject?, admitted: () -> Bool,
+                                 persist: (JSONObject) throws -> Bool) -> Bool {
+    guard admitted() else { return false }
+    guard var links, var link = links[profile]?.object, link["themeAdopting"] == true else { return true }
+    link.removeValue(forKey: "themeAdopting")
+    links[profile] = .object(link)
+    return (try? persist(links)) == true && admitted()
+  }
+}

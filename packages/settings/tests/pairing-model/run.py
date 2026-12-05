@@ -26,7 +26,7 @@ mutations = {
     'sheet': ('        if case .trustedPairing = oldValue { services.invalidatePairing("reload") }\n', ''),
     'dispatch-helper': ('  func invalidatePairing(_ reason: String) { services.invalidatePairing(reason) }', '  func invalidatePairing(_ reason: String) {}'),
     'confirm': ('    services.invalidatePairing("rekey")\n    turningOn = true\n    await creation.confirmSeparateSync()', '    turningOn = true\n    await creation.confirmSeparateSync()'),
-    'stop': ('  func stop(deleteData: Bool) async {\n    services.invalidatePairing("stop")', '  func stop(deleteData: Bool) async {'),
+    'stop': ('    services.invalidatePairing("stop")\n    pairing?.surfaceChanged(.removed)', '    pairing?.surfaceChanged(.removed)'),
     'folder': ('  func chooseFolder() async {\n    services.invalidatePairing("folder")', '  func chooseFolder() async {'),
     'phrase-folder': ('  func changeFolderForPhrase() async {\n    services.invalidatePairing("folder")', '  func changeFolderForPhrase() async {'),
     'phrase': ('  func submitPhrase(_ text: String) async -> String? {\n    services.invalidatePairing("rekey")', '  func submitPhrase(_ text: String) async -> String? {'),

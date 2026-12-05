@@ -3,21 +3,21 @@ import SwiftUI
 
 struct SyncSheetView: View {
   let model: SyncPaneModel
-  let sheet: SyncSheet
+  let presentation: SyncSheetPresentation
 
   var body: some View {
-    switch sheet {
+    switch presentation.sheet {
     case .recoveryKit: SyncRecoveryKitSheet(model: model)
     case .phrase(let canChange): SyncPhraseSheet(model: model, canChangeFolder: canChange)
     case .connectDevice: SyncConnectDeviceSheet(model: model)
-    case .stop: SyncStopSheet(model: model)
-    case .deleteData: SyncDeleteDataSheet(model: model)
+    case .stop: SyncStopSheet(model: model, confirmation: presentation.confirmation)
+    case .deleteData: SyncDeleteDataSheet(model: model, confirmation: presentation.confirmation)
     case .trustedPairing(let expectedID):
       if let pairing = model.pairing, pairing.arm?.id == expectedID {
         SyncTrustedPairingSheet(model: pairing, useRecovery: { model.sheet = .connectDevice })
       }
     case .separateSync(let id): SyncSeparateChainSheet(model: model, inspectionID: id)
-    case .removeRemoteProfile(let profile): SyncRemoveProfileSheet(model: model, profile: profile)
+    case .removeRemoteProfile(let profile): SyncRemoveProfileSheet(model: model, profile: profile, confirmation: presentation.confirmation)
     }
   }
 }
@@ -413,6 +413,7 @@ struct SyncWordGrid: View {
 struct SyncStopSheet: View {
   @Environment(\.dismiss) private var dismiss
   let model: SyncPaneModel
+  let confirmation: SyncDestructiveConfirmation?
 
   var body: some View {
     SyncSheetFrame(width: 420) {
@@ -423,7 +424,7 @@ struct SyncStopSheet: View {
     } buttons: {
       Button("Cancel") { dismiss() }
         .keyboardShortcut(.cancelAction)
-      Button("Stop Syncing", role: .destructive) { model.sheet = .deleteData }
+      Button("Stop Syncing", role: .destructive) { model.confirmStop(confirmation) }
         .buttonStyle(.borderedProminent)
         .tint(.red)
     }
@@ -434,6 +435,7 @@ struct SyncRemoveProfileSheet: View {
   @Environment(\.dismiss) private var dismiss
   let model: SyncPaneModel
   let profile: SyncRemoteProfile
+  let confirmation: SyncDestructiveConfirmation?
 
   var body: some View {
     SyncSheetFrame(width: 420) {
@@ -443,8 +445,7 @@ struct SyncRemoveProfileSheet: View {
       Button("Cancel") { dismiss() }
         .keyboardShortcut(.cancelAction)
       Button("Remove from Sync", role: .destructive) {
-        model.removeRemoteProfile(profile)
-        model.sheet = nil
+        Task { await model.removeRemoteProfile(profile, confirmation: confirmation) }
       }
       .buttonStyle(.borderedProminent)
       .tint(.red)
@@ -454,6 +455,7 @@ struct SyncRemoveProfileSheet: View {
 
 struct SyncDeleteDataSheet: View {
   let model: SyncPaneModel
+  let confirmation: SyncDestructiveConfirmation?
   @State private var understood = false
   @State private var busy = false
 
@@ -465,10 +467,10 @@ struct SyncDeleteDataSheet: View {
         .toggleStyle(.checkbox)
         .padding(.top, 12)
     } buttons: {
-      Button("Keep Sync Data") { model.invalidatePairing("stop"); Task { await finish(deleteData: false) } }
+      Button("Keep Sync Data") { Task { await finish(deleteData: false) } }
         .keyboardShortcut(.cancelAction)
         .disabled(busy)
-      Button("Delete My Sync Data", role: .destructive) { model.invalidatePairing("stop"); Task { await finish(deleteData: true) } }
+      Button("Delete My Sync Data", role: .destructive) { Task { await finish(deleteData: true) } }
         .buttonStyle(.borderedProminent)
         .tint(.red)
         .disabled(!understood || busy)
@@ -478,7 +480,7 @@ struct SyncDeleteDataSheet: View {
 
   func finish(deleteData: Bool) async {
     busy = true
-    await model.stop(deleteData: deleteData)
+    await model.stop(deleteData: deleteData, confirmation: confirmation)
   }
 }
 

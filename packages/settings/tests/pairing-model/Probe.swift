@@ -57,7 +57,10 @@ final class Evidence: @unchecked Sendable {
   func chooseSyncFolder() async -> String? { evidence.record("service-entry"); return nil }
   func turnOnSync(folder: String) async -> String? { evidence.record("service-entry"); return nil }
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult { evidence.record("service-entry"); return .unavailable }
-  func stopSync(deleteData: Bool) async { evidence.record("service-entry") }
+  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+    evidence.record("service-entry")
+    return true
+  }
   func syncNow() async {}
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) {}
   func setProfileSynced(_ profileId: String, _ on: Bool) {}
@@ -122,7 +125,10 @@ final class Evidence: @unchecked Sendable {
       let model = SyncPaneModel(services: service, pairingService: creationOnly ? nil : Pairing(evidence), creationService: creationOnly ? Creation(evidence) : nil)
       model.info = SyncFolderInfo(path: "/fixture", defaultPath: "/fixture", iCloudAvailable: false, inICloud: false, exists: true, writable: true, hasSyncData: false)
       if action == "stateChanged" { model.state = SyncState(status: .updated, enabled: true, folder: "/fixture") }
-      if action == "stop-v1" { model.state = SyncState(status: .updated, enabled: true, folder: "/fixture") }
+      if action.hasPrefix("stop") {
+        model.state = SyncState(status: .updated, enabled: true, folder: "/fixture", installation: action)
+        model.sheet = .deleteData
+      }
       if creationOnly {
         await model.creation?.start(folder: "/fixture")
         model.sheet = .separateSync(inspectionID: "inspection")
@@ -137,7 +143,7 @@ final class Evidence: @unchecked Sendable {
         evidence.release.signal()
       }
       switch action {
-      case "stop", "stop-v1", "stop-null": await model.stop(deleteData: false)
+      case "stop", "stop-v1", "stop-null": await model.stop(deleteData: false, confirmation: model.destructiveConfirmation)
       case "chooseFolder": await model.chooseFolder()
       case "changeFolderForPhrase": await model.changeFolderForPhrase()
       case "submitPhrase": _ = await model.submitPhrase("fixture")

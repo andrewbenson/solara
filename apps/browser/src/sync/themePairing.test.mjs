@@ -10,8 +10,14 @@ const folder = new Map();
 const downloading = new Set();
 const damaged = new Set();
 let ids = 0;
+let activeMac;
 globalThis.acTestNativeModules = {
   SolaraSyncAdapter: {
+    addListener(event, listener) {
+      const listeners = activeMac?.listeners;
+      listeners?.set(event, listener);
+      return { remove: () => listeners?.delete(event) };
+    },
     async createSync(folder) {
       const account = this.newDeviceId();
       if (!(await this.createPhrase(account))) return null;
@@ -56,8 +62,11 @@ class Mac {
     useBrowser.setState({ bookmarksReady: { default: true } });
     this.browser = S();
     this.docs = new Map();
+    this.listeners = new Map();
   }
   async with(fn) {
+    const previous = activeMac;
+    activeMac = this;
     useBrowser.setState(this.browser, true);
     shell.docs.clear();
     for (const [k, v] of this.docs) shell.docs.set(k, v);
@@ -66,8 +75,20 @@ class Mac {
     } finally {
       this.browser = S();
       this.docs = new Map(shell.docs);
+      activeMac = previous;
     }
   }
+}
+
+function acknowledgeTheme(profile) {
+  const saved = JSON.parse(shell.docs.get("sync.json"));
+  const link = saved.profiles[profile];
+  assert.equal(link.themeAdopting, true);
+  delete link.themeAdopting;
+  shell.docs.set("sync.json", JSON.stringify(saved));
+  const settled = activeMac.listeners.get("nativeSyncThemeAcknowledged");
+  assert.equal(typeof settled, "function");
+  settled({ profile, syncId: link.syncId, deviceId: saved.deviceId });
 }
 
 const published = (prefix) =>
@@ -171,7 +192,7 @@ test("a joining Mac never publishes its theme while the synced one is still down
     assert.ok(!themesFrom().includes(JSON.stringify({ t: THEME_A })), "its own theme was never published while adopting");
     const edited = { ...THEME_A, intensity: 0.66 };
     await c.with(async () => {
-      engineC.adoptProfileTheme("default");
+      acknowledgeTheme("default");
       S().updateProfile("default", { theme: edited });
       await engineC.syncNow();
     });
@@ -265,7 +286,7 @@ test("a theme file given up as damaged after a day doesn't end adoption", async 
     assert.ok(neverPublished(THEME_A), "giving up on the file never authorises publication");
     const edited = { ...THEME_A, intensity: 0.71 };
     await c.with(async () => {
-      engineC.adoptProfileTheme("default");
+      acknowledgeTheme("default");
       S().updateProfile("default", { theme: edited });
       await engineC.syncNow();
     });
@@ -279,7 +300,7 @@ test("picking a preset while adopting keeps the preset when the late theme arriv
   const { a, c, engineA, engineC } = await joinWhileThemeDownloads("5");
   await c.with(async () => {
     S().updateProfile("default", { theme: undefined });
-    engineC.adoptProfileTheme("default");
+    acknowledgeTheme("default");
     S().updateProfile("default", { color: "blue", theme: null });
     await engineC.syncNow();
   });
@@ -468,4 +489,88 @@ test("an import cannot adopt theme metadata for a missing or private destination
   assert.equal(await engine.adoptProfileThemeForImport("missing"), false);
   assert.equal(await engine.adoptProfileThemeForImport("incognito:default"), false);
   assert.equal(shell.docs.get("sync.json"), before);
+});
+
+
+test("a Swift receipt between a legacy read and staging remains consumed", async () => {
+  const { c, engineC } = await joinWhileThemeDownloads("receipt-race");
+  await c.with(async () => {
+    const key = "sync.json";
+    const get = shell.docs.get.bind(shell.docs);
+    const saved = get(key);
+    const receipt = JSON.parse(saved);
+    assert.equal(receipt.profiles.default.themeAdopting, true);
+    delete receipt.profiles.default.themeAdopting;
+    shell.docs.get = (name) => {
+      const value = get(name);
+      if (name === key && value === saved) {
+        shell.docs.set(key, JSON.stringify(receipt));
+        delete shell.docs.get;
+      }
+      return value;
+    };
+    try {
+      engineC.setTypeSynced("history", false);
+      const landed = JSON.parse(get(key));
+      assert.equal(landed.types.history, false);
+      assert.equal(landed.profiles.default.themeAdopting, undefined);
+    } finally {
+      delete shell.docs.get;
+    }
+  });
+});
+
+test("a normalized native receipt preserves preferences for older v1 metadata", async () => {
+  const { c } = await joinWhileThemeDownloads("receipt-normalization");
+  await c.with(async () => {
+    const key = "sync.json";
+    const saved = JSON.parse(shell.docs.get(key));
+    assert.equal(saved.profiles.default.themeAdopting, true);
+    delete saved.types.history;
+    delete saved.lastSyncedAt;
+    shell.docs.set(key, JSON.stringify(saved));
+    const writer = await import("./engine.ts?receipt-normalization");
+    writer.startSync();
+    const normalized = JSON.parse(shell.docs.get(key));
+    normalized.types.history = true;
+    normalized.lastSyncedAt = null;
+    delete normalized.profiles.default.themeAdopting;
+    shell.docs.set(key, JSON.stringify(normalized));
+    writer.setTypeSynced("history", false);
+    const landed = JSON.parse(shell.docs.get(key));
+    assert.equal(landed.types.history, false);
+    assert.equal(landed.profiles.default.themeAdopting, undefined);
+  });
+});
+
+test("Settings distinguishes a failed chain deletion from a failed local stop", async () => {
+  folder.clear();
+  const mac = new Mac("stop");
+  const engine = await import("./engine.ts?delete-failure");
+  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+  const publish = native.publishPresentation;
+  const remove = native.deleteChain;
+  let generation;
+  let deviceId;
+  let attempted = false;
+  native.publishPresentation = (text) => { ({ generation, deviceId } = JSON.parse(text)); };
+  native.deleteChain = async () => { attempted = true; throw new Error("remote chain unavailable"); };
+  try {
+    await mac.with(async () => {
+      engine.startSync();
+      assert.ok("ok" in (await engine.turnOnSync("/sync")));
+      await engine.syncNow();
+      assert.ok(folder.size > 0);
+      assert.equal(await engine.stopSyncForSettings(true, generation - 1, deviceId), "refused");
+      assert.equal(await engine.stopSyncForSettings(true, generation, "other-device"), "refused");
+      assert.equal(attempted, false);
+      assert.equal(await engine.stopSyncForSettings(true, generation, deviceId), "remoteDeletionFailed");
+      assert.equal(attempted, true);
+      assert.ok(folder.size > 0);
+      assert.equal(engine.useSync.getState().enabled, false);
+    });
+  } finally {
+    native.deleteChain = remove;
+    native.publishPresentation = publish;
+  }
 });

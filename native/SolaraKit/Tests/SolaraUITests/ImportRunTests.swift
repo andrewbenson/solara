@@ -41,9 +41,11 @@ final class FakeImportEngine: ImportEngine {
   var workspaceResult: Int? = 2
   var workspaceSkipped = 0
   var themeAnswer = true
+  var themeCommitAnswer = true
   var themeThrows = false
   var themeAdoptions: [String] = []
   var onThemeAdopt: (() async -> Void)?
+  var onThemeCommit: (() -> Void)?
   var workspaceThemes: [JSONValue?] = []
   var liveImports: [(String, String)] = []
   var onLive: (() async -> Void)?
@@ -199,11 +201,15 @@ final class FakeImportEngine: ImportEngine {
     faviconStores.append((engineProfile, favicons))
   }
 
-  func adoptProfileTheme(profile: String) async throws -> Bool {
-    themeAdoptions.append(profile)
+  func prepareProfileThemeAdoption(profile: String) async throws -> (@MainActor @Sendable () -> Bool)? {
     await onThemeAdopt?()
     if themeThrows { throw ImportReadFailure.failed }
-    return themeAnswer
+    guard themeAnswer else { return nil }
+    return {
+      self.themeAdoptions.append(profile)
+      self.onThemeCommit?()
+      return self.themeCommitAnswer
+    }
   }
 
   func placeWorkspace(profile: String, windows: [JSONValue], theme: JSONValue?) -> ImportWorkspaceWritten? {
@@ -737,6 +743,20 @@ struct ImportRunTests {
     #expect(outcome.cancelled)
     #expect(engine.steps == ["bookmarks"])
     #expect(engine.discarded == ["vault-1"])
+  }
+
+  @Test func refusedThemeReceiptKeepsCompletedSidebarStepsDone() async {
+    let (runs, engine, session) = setup([ImportFixtures.arc])
+    engine.themeCommitAnswer = false
+    let space = ImportSidebarRunTests.space("s1", theme: ImportArcThemeTests.red)
+    engine.reads["Default"] = .success(FakeImportEngine.read(spaces: [space]))
+    let kinds: [ImportKind] = [.tabs, .spaces, .pinnedTabs]
+    let request = ImportRunRequest(runId: "r1", browserId: "arc", profileIds: ["Default"], spaceIds: ["s1"], kinds: kinds, target: "default", withoutKey: false)
+    let outcome = await runs.run(request, session: session, engine: engine)
+    #expect(outcome.counts.tabs == 2)
+    #expect(engine.themeAdoptions == ["default"])
+    for kind in kinds { #expect(outcome.status[kind] == .done) }
+    #expect(outcome.notes == ["The theme was applied, but its Sync acknowledgement could not be saved."])
   }
 
   @Test func tabsTheWorkspaceRefusesAreFailed() async {

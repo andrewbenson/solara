@@ -148,7 +148,9 @@ final class SyncAdapter: SyncServices {
   func syncStateUpdates() -> AsyncStream<SyncState> { AsyncStream { $0.finish() } }
   func turnOnSync(folder: String) async -> String? { nil }
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult { fatalError() }
-  func stopSync(deleteData: Bool) async {}
+  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+    return true
+  }
   func syncNow() async {}
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) {}
   func setProfileSynced(_ profileId: String, _ on: Bool) {}

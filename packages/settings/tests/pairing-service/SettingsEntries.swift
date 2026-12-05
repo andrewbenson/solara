@@ -71,7 +71,7 @@ struct SettingsEntries {
       case "outer":
         adapter.invalidatePairing("stop")
         _ = await SettingsAdapters.js("fixture")
-      case "stop": await adapter.stopSync(deleteData: false)
+      case "stop": _ = await adapter.stopSync(deleteData: false, installation: "fixture")
       case "folder": _ = await adapter.chooseSyncFolder()
       case "rekey": _ = await adapter.enterRecoveryPhrase(folder: folder.path, text: "fixture")
       case "create": _ = await adapter.turnOnSync(folder: folder.path)

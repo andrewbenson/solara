@@ -86,7 +86,7 @@ extension ImportRunner {
   }
 
   func placeSidebarSpace(_ space: ImportSpaceRow, profile: String, favicons: [ImportFaviconRow], control: ImportRunControl) async -> ImportWorkspaceWritten? {
-    themeAdoptionFailed = false
+    themeAdoptionFailure = nil
     guard admitsDestination(profile, control: control) else { return nil }
     runs.traceStep("favicons")
     let chosen = ImportFavicons.chosen(favicons, pages: ImportFavicons.links(space.pinned) + space.tabs.map(\.url))
@@ -101,12 +101,12 @@ extension ImportRunner {
     }
     guard admitsDestination(profile, control: control) else { return nil }
     var theme = space.theme.flatMap(ImportArcTheme.parse)
+    var commitAdoption: (@MainActor @Sendable () -> Bool)?
     if theme != nil {
       let acknowledgement = ImportThemeAcknowledgement()
       let adoption = runs.track { [self] in
         guard admitsDestination(profile, control: control) else { return }
-        do { acknowledgement.accepted = try await engine.adoptProfileTheme(profile: profile) }
-        catch { acknowledgement.accepted = false }
+        acknowledgement.commit = try? await engine.prepareProfileThemeAdoption(profile: profile)
       }
       let deadline: Duration
       #if DEBUG
@@ -116,14 +116,19 @@ extension ImportRunner {
       #endif
       let completed = await runs.settle(adoption, within: deadline, until: control)
       guard admitsDestination(profile, control: control) else { return nil }
-      if !completed || !acknowledgement.accepted {
+      if completed { commitAdoption = acknowledgement.commit }
+      if commitAdoption == nil {
         theme = nil
-        themeAdoptionFailed = true
+        themeAdoptionFailure = "The imported theme could not be adopted; the existing theme was kept."
       }
     }
     guard admitsDestination(profile, control: control) else { return nil }
     runs.traceStep("workspace")
-    return engine.placeWorkspace(profile: profile, windows: ImportSidebarPlacement.windows(space), theme: theme)
+    guard let written = engine.placeWorkspace(profile: profile, windows: ImportSidebarPlacement.windows(space), theme: theme) else { return nil }
+    if commitAdoption?() == false {
+      themeAdoptionFailure = "The theme was applied, but its Sync acknowledgement could not be saved."
+    }
+    return written
   }
 }
 

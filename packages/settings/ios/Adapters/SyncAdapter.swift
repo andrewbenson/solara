@@ -6,26 +6,37 @@ import SolaraSyncAdapter
 @MainActor
 final class SyncAdapter: SyncServices, SyncCreationServices {
   static var nativeInstallationEnabled: Bool { SyncModule.nativeInstallationEnabled }
-  static let topic = "sync.state"
+  private static let unavailable = SyncState(status: .unavailable, enabled: false, folder: nil)
 
   func invalidatePairing(_ reason: String) { PairingServices.shared.invalidate(reason) }
 
   func currentSyncState() async -> SyncState {
-    if let latest = Self.state(SettingsJS.shared.latestValue(Self.topic)) { return latest }
-    return Self.state(await SettingsAdapters.js("sync.state")) ?? SyncState(status: .unavailable, enabled: false, folder: nil)
+    Self.state(SyncModule.presentation) ?? Self.unavailable
   }
 
   func syncStateUpdates() -> AsyncStream<SyncState> {
-    SettingsJS.shared.stream(Self.topic) { Self.state($0) }
+    let updates = SyncModule.presentationUpdates()
+    let (stream, continuation) = AsyncStream<SyncState>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let task = Task {
+      for await json in updates {
+        let value = try? JSONSerialization.jsonObject(with: Data(json.utf8))
+        continuation.yield(Self.state(value) ?? Self.unavailable)
+      }
+      continuation.finish()
+    }
+    continuation.onTermination = { _ in task.cancel() }
+    return stream
   }
 
   func chooseSyncFolder() async -> String? {
     PairingServices.shared.invalidate("folder")
+    if Self.nativeInstallationEnabled { return await SyncModule.chooseSyncFolder() }
     return await SettingsAdapters.js("sync.chooseFolder") as? String
   }
 
   func turnOnSync(folder: String) async -> String? {
     PairingServices.shared.invalidate("rekey")
+    if Self.nativeInstallationEnabled { return await SyncModule.createFromSettings(folder: folder, inspectionID: nil) }
     do {
       return try await SettingsAdapters.jsThrowing("sync.turnOn", folder) as? String
     } catch {
@@ -34,12 +45,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   }
 
   func inspectSyncCreation(folder: String) async -> SyncCreationInspection {
-    guard let value = await SettingsAdapters.js("sync.inspectCreation", folder) as? [String: Any],
-          let id = value.string("id"), let path = value.string("folder"),
-          let candidates = value["candidates"] as? [String], let completeness = value.string("completeness") else {
-      return SyncCreationInspection(id: "", folder: folder, candidates: [], completeness: "unknown")
-    }
-    return SyncCreationInspection(id: id, folder: path, candidates: candidates, completeness: completeness)
+    let result = await SyncModule.inspectSyncCreation(folder)
+    return SyncCreationInspection(id: result.id, folder: result.folder, candidates: result.candidates, completeness: result.completeness)
   }
 
   func invalidateSyncCreation(inspectionID: String) {
@@ -51,6 +58,7 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     guard SyncCreationAdmission.shared.consent(inspectionID: inspectionID) else {
       return "The sync folder changed or couldn't be checked. Check it again before starting a separate sync."
     }
+    if Self.nativeInstallationEnabled { return await SyncModule.createFromSettings(folder: folder, inspectionID: inspectionID) }
     do {
       return try await SettingsAdapters.jsThrowing("sync.turnOn", folder, inspectionID) as? String
     } catch {
@@ -60,27 +68,48 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
 
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult {
     PairingServices.shared.invalidate("rekey")
+    if Self.nativeInstallationEnabled { return Self.phraseResult(await SyncModule.recoverFromSettings(folder: folder, phrase: text)) }
     return Self.phraseResult(await SettingsAdapters.js("sync.enterRecoveryPhrase", folder, text) as? [String: Any])
   }
 
-  func stopSync(deleteData: Bool) async {
+  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+    guard let confirmed = SyncModule.settingsInstallation(installation) else { return false }
     PairingServices.shared.invalidate("stop")
-    await SettingsAdapters.js("sync.stop", deleteData)
+    if Self.nativeInstallationEnabled { return await SyncModule.stopFromSettings(deleteData: deleteData, installation: installation) }
+    let result = await SettingsAdapters.js("sync.stop", deleteData, confirmed.generation, confirmed.device) as? String
+    return result == "stopped" || result == "remoteDeletionFailed"
   }
 
-  func syncNow() async { await SettingsAdapters.js("sync.syncNow") }
+  func syncNow() async {
+    if Self.nativeInstallationEnabled { await SyncModule.syncNowFromSettings() }
+    else { await SettingsAdapters.js("sync.syncNow") }
+  }
 
-  func setTypeSynced(_ type: SyncDataType, _ on: Bool) { SettingsJS.shared.fire("sync.setTypeSynced", type.rawValue, on) }
+  func setTypeSynced(_ type: SyncDataType, _ on: Bool) {
+    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.setTypeFromSettings(type.rawValue, enabled: on) } }
+    else { SettingsJS.shared.fire("sync.setTypeSynced", type.rawValue, on) }
+  }
 
-  func setProfileSynced(_ profileId: String, _ on: Bool) { SettingsJS.shared.fire("sync.setProfileSynced", profileId, on) }
+  func setProfileSynced(_ profileId: String, _ on: Bool) {
+    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.setProfileFromSettings(profileId, enabled: on) } }
+    else { SettingsJS.shared.fire("sync.setProfileSynced", profileId, on) }
+  }
 
   func addRemoteProfile(_ syncId: String) { SettingsJS.shared.fire("sync.addRemoteProfile", syncId) }
-  func removeRemoteProfile(_ syncId: String, token: String) { SettingsJS.shared.fire("sync.removeRemoteProfile", syncId, token) }
+  func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool {
+    guard let installation, let confirmed = SyncModule.settingsInstallation(installation) else { return false }
+    if Self.nativeInstallationEnabled { return SyncModule.removeFromSettings(syncId, token: token, installation: installation) }
+    return await SettingsAdapters.js("sync.removeRemoteProfile", syncId, token, confirmed.generation, confirmed.device) as? Bool == true
+  }
 
-  func resolveHeldPasswords(_ profileId: String, restore: Bool) { SettingsJS.shared.fire("sync.resolveHeldPasswords", profileId, restore) }
+  func resolveHeldPasswords(_ profileId: String, restore: Bool) {
+    if Self.nativeInstallationEnabled { Task { await SyncModule.resolveHeldFromSettings(profileId, restore: restore) } }
+    else { SettingsJS.shared.fire("sync.resolveHeldPasswords", profileId, restore) }
+  }
 
   func folderInfo(path: String?) async -> SyncFolderInfo? {
-    guard let info = await SettingsAdapters.js("sync.folderInfo", jsonArg(path)) as? [String: Any], let path = info.string("path") else { return nil }
+    let info = await SyncModule.folderDetailsForSettings(path)
+    guard let path = info.string("path") else { return nil }
     return SyncFolderInfo(
       path: path,
       defaultPath: info.string("defaultPath") ?? path,
@@ -92,37 +121,28 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     )
   }
 
-  func recoveryWords() async -> [String]? { await SettingsAdapters.js("sync.recoveryWords") as? [String] }
+  func recoveryWords() async -> [String]? { await SyncModule.recoveryWordsFromSettings() }
 
-  func phraseUnavailable() async -> String? { await SettingsAdapters.js("sync.phraseUnavailable") as? String }
+  func phraseUnavailable() async -> String? { SyncModule.phraseUnavailableFromSettings() }
 
-  func recoveryQRCode() async -> Data? { Self.dataURL(await SettingsAdapters.js("sync.qrCode") as? String) }
+  func recoveryQRCode() async -> Data? { await SyncModule.recoveryQRFromSettings() }
 
-  func recoveryKitPreview(width: Double) async -> Data? {
-    Self.dataURL(await SettingsAdapters.js("sync.recoveryKitPreview", width) as? String)
-  }
+  func recoveryKitPreview(width: Double) async -> Data? { SyncModule.recoveryPreviewFromSettings(width: width) }
 
-  func saveRecoveryKit(_ format: SyncKitFormat) async -> String? {
-    await SettingsAdapters.js("sync.saveRecoveryKit", format.rawValue) as? String
-  }
+  func saveRecoveryKit(_ format: SyncKitFormat) async -> String? { await SyncModule.saveRecoveryKitFromSettings(format.rawValue) }
 
-  func copyRecoveryKit() async { await SettingsAdapters.js("sync.copyRecoveryKit") }
+  func copyRecoveryKit() async { SyncModule.copyRecoveryKitFromSettings() }
 
-  func shareRecoveryKit() async { await SettingsAdapters.js("sync.shareRecoveryKit") }
+  func shareRecoveryKit() async { SyncModule.shareRecoveryKitFromSettings() }
 
-  func copyRecoveryPhrase() async { await SettingsAdapters.js("sync.copyRecoveryPhrase") }
+  func copyRecoveryPhrase() async { SyncModule.copyRecoveryPhraseFromSettings() }
 
-  func revealFolder(_ path: String) async { await SettingsAdapters.js("sync.revealFolder", path) }
+  func revealFolder(_ path: String) async { SyncModule.revealSyncFolder(path) }
 
   func openICloudSettings() {
     guard let url = URL(string: "x-apple.systempreferences:com.apple.preferences.AppleIDPrefPane") else { return }
     if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" { return NSLog("[settings] background instance, not opening %@", url.absoluteString) }
     NSWorkspace.shared.open(url)
-  }
-
-  static func dataURL(_ uri: String?) -> Data? {
-    guard let uri, uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ",") else { return nil }
-    return Data(base64Encoded: String(uri[uri.index(after: comma)...]))
   }
 
   static func phraseResult(_ result: [String: Any]?) -> SyncPhraseResult {
@@ -157,7 +177,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
       localProfiles: dict.list("localProfiles").compactMap(localProfile),
       remoteProfiles: dict.list("remoteProfiles").compactMap(remoteProfile),
       heldPasswords: dict.list("heldPasswords").compactMap(heldPasswords),
-      passwordsError: dict.string("passwordsError")
+      passwordsError: dict.string("passwordsError"),
+      installation: dict.string("installation")
     )
   }
 

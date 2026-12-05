@@ -330,6 +330,12 @@ public enum DocumentStore {
     writes.write(url, contents: contents, done: done)
   }
 
+  static func writeIfCurrent(_ name: String, expected: String?, contents: String, done: Done? = nil) throws -> Bool {
+    guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode) else { return false }
+    _ = flushOnQuit
+    return try writes.writeIfCurrent(ShellModule.documentURL(name), expected: expected, contents: contents, done: done)
+  }
+
   public static func compareAndWrite(_ name: String, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
     guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode) else { return false }
     return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: admitted)
@@ -639,6 +645,13 @@ public class ShellModule: Module {
       try DocumentStore.write(name, contents)
     }
 
+    Function("writeDocumentIfCurrent") { (name: String, expected: String?, contents: String) in
+      #if DEBUG
+      DocumentStore.logAttemptFromJS("write", name)
+      #endif
+      return try DocumentStore.writeIfCurrent(name, expected: expected, contents: contents)
+    }
+
     Function("removeDocument") { (name: String) in
       #if DEBUG
       DocumentStore.logAttemptFromJS("remove", name)
@@ -664,6 +677,16 @@ public class ShellModule: Module {
       try DocumentStore.write(name, contents) { error in
         if let error { promise.reject("ERR_SAVE_DOCUMENT", error.localizedDescription) } else { promise.resolve(nil) }
       }
+    }
+
+    AsyncFunction("saveDocumentIfCurrent") { (name: String, expected: String?, contents: String, promise: Promise) in
+      #if DEBUG
+      DocumentStore.logAttemptFromJS("write", name)
+      #endif
+      let staged = try DocumentStore.writeIfCurrent(name, expected: expected, contents: contents) { error in
+        if let error { promise.reject("ERR_SAVE_DOCUMENT", error.localizedDescription) } else { promise.resolve(true) }
+      }
+      if !staged { promise.resolve(false) }
     }
 
     AsyncFunction("cancelFocusMove") { (generation: Int, restoringSource: Bool) in

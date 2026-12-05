@@ -164,6 +164,7 @@ public struct SyncHeldPasswords: Sendable, Equatable, Identifiable {
 }
 
 public struct SyncState: Sendable, Equatable {
+  public var installation: String?
   public var status: SyncStatus
   public var enabled: Bool
   public var folder: String?
@@ -189,8 +190,10 @@ public struct SyncState: Sendable, Equatable {
     localProfiles: [SyncLocalProfile] = [],
     remoteProfiles: [SyncRemoteProfile] = [],
     heldPasswords: [SyncHeldPasswords] = [],
-    passwordsError: String? = nil
+    passwordsError: String? = nil,
+    installation: String? = nil
   ) {
+    self.installation = installation
     self.status = status
     self.enabled = enabled
     self.folder = folder
@@ -245,12 +248,12 @@ public protocol SyncServices: AnyObject {
   func chooseSyncFolder() async -> String?
   func turnOnSync(folder: String) async -> String?
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult
-  func stopSync(deleteData: Bool) async
+  func stopSync(deleteData: Bool, installation: String) async -> Bool
   func syncNow() async
   func setTypeSynced(_ type: SyncDataType, _ on: Bool)
   func setProfileSynced(_ profileId: String, _ on: Bool)
   func addRemoteProfile(_ syncId: String)
-  func removeRemoteProfile(_ syncId: String, token: String)
+  func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool
   func resolveHeldPasswords(_ profileId: String, restore: Bool)
 
   func folderInfo(path: String?) async -> SyncFolderInfo?
@@ -268,7 +271,7 @@ public protocol SyncServices: AnyObject {
 
 public extension SyncServices {
   func resolveHeldPasswords(_ profileId: String, restore: Bool) {}
-  func removeRemoteProfile(_ syncId: String, token: String) {}
+  func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool { false }
 }
 
 public enum SyncSheet: Identifiable, Equatable {
@@ -280,6 +283,13 @@ public enum SyncSheet: Identifiable, Equatable {
   case trustedPairing(surfaceID: UUID)
   case separateSync(inspectionID: String)
   case removeRemoteProfile(SyncRemoteProfile)
+
+  var isDestructive: Bool {
+    switch self {
+    case .stop, .deleteData, .removeRemoteProfile: true
+    default: false
+    }
+  }
 
   public var id: String {
     switch self {
@@ -295,6 +305,19 @@ public enum SyncSheet: Identifiable, Equatable {
   }
 }
 
+struct SyncDestructiveConfirmation: Equatable {
+  let id = UUID()
+  let installation: String
+  let presentation: UInt64
+}
+
+struct SyncSheetPresentation: Identifiable {
+  let sheet: SyncSheet
+  let confirmation: SyncDestructiveConfirmation?
+
+  var id: String { confirmation?.id.uuidString ?? sheet.id }
+}
+
 @MainActor
 @Observable
 public final class SyncPaneModel: SettingsPaneProvider {
@@ -306,9 +329,14 @@ public final class SyncPaneModel: SettingsPaneProvider {
   var prepared = false
   var turningOn = false
   var failure: String?
+  private(set) var destructiveConfirmation: SyncDestructiveConfirmation?
   var sheet: SyncSheet? {
     didSet {
       if oldValue != sheet {
+        destructiveConfirmation = nil
+        if sheet?.isDestructive == true, let installation = state?.installation {
+          destructiveConfirmation = SyncDestructiveConfirmation(installation: installation, presentation: presentation)
+        }
         if case .trustedPairing = oldValue {
           let presentsCurrentArm: Bool
           if case .trustedPairing(let id) = sheet { presentsCurrentArm = pairing?.arm?.id == id }
@@ -325,6 +353,7 @@ public final class SyncPaneModel: SettingsPaneProvider {
   }
   @ObservationIgnored private var listener: Task<Void, Never>?
   @ObservationIgnored private var infoRequest = 0
+  @ObservationIgnored private var presentation: UInt64 = 0
 
   public init(services: SyncServices, pairingService: (any TrustedPairingService)? = nil, creationService: (any SyncCreationServices)? = nil) {
     self.services = services
@@ -332,9 +361,12 @@ public final class SyncPaneModel: SettingsPaneProvider {
     creation = (creationService ?? (services as? any SyncCreationServices)).map { SyncCreationModel(services: $0) }
   }
 
+  isolated deinit { listener?.cancel() }
+
   public func pairingSurfaceAvailable(to window: NSWindow) { pairing?.attach(to: window) }
 
   public func pairingSurfaceRemoved() {
+    presentation &+= 1
     services.invalidatePairing("reload")
     pairing?.teardown()
     creation?.cancel()
@@ -367,11 +399,13 @@ public final class SyncPaneModel: SettingsPaneProvider {
 
   func apply(_ next: SyncState) {
     let previous = state
-    if let previous, (previous.enabled && !next.enabled) ||
+    if let previous, previous.installation != next.installation || (previous.enabled && !next.enabled) ||
         (next.status == .locked && previous.status != .locked) || previous.folder != next.folder {
+      presentation &+= 1
       services.invalidatePairing("reload")
       pairing?.surfaceChanged(.removed)
-      creation?.cancel()
+      if sheet?.isDestructive == true { sheet = nil }
+      if !(previous.enabled == false && next.enabled) { creation?.cancel() }
     }
     state = next
     guard let previous else { return }
@@ -416,8 +450,10 @@ public final class SyncPaneModel: SettingsPaneProvider {
       applyCreationState()
       return
     }
+    let view = presentation
     let error = await services.turnOnSync(folder: info.path)
     turningOn = false
+    guard view == presentation || (state?.enabled == true && state?.folder == info.path && error == nil) else { return }
     if let error {
       failure = error
     } else {
@@ -478,37 +514,60 @@ public final class SyncPaneModel: SettingsPaneProvider {
     pairing?.end(.cancel)
     creation?.cancel()
     guard let info else { return nil }
+    let presented = sheet
+    let view = presentation
     let result = await services.enterRecoveryPhrase(folder: info.path, text: text)
+    guard sheet == presented, view == presentation || (result == .ok && state?.enabled == true && state?.folder == info.path) else {
+      return SyncPhraseResult.interrupted.message
+    }
     if let message = result.message { return message }
     sheet = nil
     return nil
   }
 
-  func stop(deleteData: Bool) async {
+  var presentedSheet: SyncSheetPresentation? {
+    get { sheet.map { SyncSheetPresentation(sheet: $0, confirmation: destructiveConfirmation) } }
+    set { sheet = newValue?.sheet }
+  }
+
+  private func confirms(_ confirmation: SyncDestructiveConfirmation?, sheet: SyncSheet) -> Bool {
+    guard let confirmation else { return false }
+    return self.sheet == sheet && destructiveConfirmation == confirmation &&
+      presentation == confirmation.presentation && state?.installation == confirmation.installation && state?.enabled == true
+  }
+
+  func confirmStop(_ confirmation: SyncDestructiveConfirmation?) {
+    guard confirms(confirmation, sheet: .stop) else { return }
+    sheet = .deleteData
+  }
+
+  func stop(deleteData: Bool, confirmation: SyncDestructiveConfirmation?) async {
+    guard let confirmation, confirms(confirmation, sheet: .deleteData) else { return }
     services.invalidatePairing("stop")
     pairing?.surfaceChanged(.removed)
     creation?.cancel()
-    await services.stopSync(deleteData: deleteData)
+    let stopped = await services.stopSync(deleteData: deleteData, installation: confirmation.installation)
+    guard confirms(confirmation, sheet: .deleteData) else { return }
     sheet = nil
+    failure = stopped ? nil : "Sync could not be stopped. Try again."
   }
 
   func setType(_ type: SyncDataType, _ on: Bool) {
-    state?.types[type] = on
     services.setTypeSynced(type, on)
   }
 
   func setProfile(_ profileId: String, _ on: Bool) {
-    if let index = state?.localProfiles.firstIndex(where: { $0.id == profileId }), state?.localProfiles[index].synced != nil {
-      state?.localProfiles[index].synced = on
-    }
     services.setProfileSynced(profileId, on)
   }
 
-  func removeRemoteProfile(_ profile: SyncRemoteProfile) {
-    guard let removal = profile.removal else { return }
-    let removed = Set([profile.syncId] + removal.ids)
-    state?.remoteProfiles.removeAll { removed.contains($0.syncId) }
-    services.removeRemoteProfile(profile.syncId, token: removal.token)
+  func removeRemoteProfile(_ profile: SyncRemoteProfile, confirmation: SyncDestructiveConfirmation?) async {
+    let sheet = SyncSheet.removeRemoteProfile(profile)
+    guard let confirmation, confirms(confirmation, sheet: sheet), state?.remoteProfiles.contains(profile) == true,
+          let removal = profile.removal else { return }
+    let removed = await services.removeRemoteProfile(profile.syncId, token: removal.token, installation: confirmation.installation)
+    guard confirms(confirmation, sheet: sheet) else { return }
+    self.sheet = nil
+    failure = removed ? nil : "Sync changed before this profile could be removed. Try again."
   }
 }
 
@@ -614,6 +673,7 @@ struct SyncPane: View {
             Text(state.error ?? SyncText.unavailable).foregroundStyle(.secondary)
           }
         } else if state.enabled {
+          if let failure = model.failure { Text(failure).foregroundStyle(.red) }
           SyncOnSections(model: model, state: state)
           if let pairing = model.pairing {
             Section {
@@ -645,8 +705,8 @@ struct SyncPane: View {
       if presented == true { model.showPairingIfAdmitted() }
       else if case .trustedPairing = model.sheet { model.sheet = nil }
     }
-    .sheet(item: $model.sheet) { sheet in
-      SyncSheetView(model: model, sheet: sheet)
+    .sheet(item: $model.presentedSheet) { presentation in
+      SyncSheetView(model: model, presentation: presentation)
     }
   }
 }

@@ -22,6 +22,7 @@ struct SyncPairingControlTests {
   }
 
   @Test func T09_nativeAllowConsumesReturnAndKeypadEnterButSpaceIsExplicit() {
+    _ = NSApplication.shared
     let button = SyncAllowNativeButton(frame: .zero)
     var allowed = 0
     var denied = 0

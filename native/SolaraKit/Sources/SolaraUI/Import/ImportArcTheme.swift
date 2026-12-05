@@ -91,5 +91,5 @@ public enum ImportArcTheme {
 
 @MainActor
 final class ImportThemeAcknowledgement {
-  var accepted = false
+  var commit: (@MainActor @Sendable () -> Bool)?
 }

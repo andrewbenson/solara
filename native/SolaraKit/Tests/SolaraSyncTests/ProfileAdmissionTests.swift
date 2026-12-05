@@ -64,6 +64,33 @@ struct ProfileAdmissionTests {
     #expect(adopted == [valid.id])
   }
 
+  @Test func interruptedThemeAcknowledgementRetriesWithOneDurableWrite() {
+    var links: JSONObject = [
+      "default": ["syncId": "received", "enabled": true, "themeAdopting": true],
+      "other": ["syncId": "other", "enabled": true, "themeAdopting": true],
+    ]
+    let initial = links
+    var acceptsWrite = false
+    var writes = 0
+    let settle = {
+      ProfileThemeAdoption.acknowledge("default", links: links, admitted: { true }) { next in
+        guard acceptsWrite else { return false }
+        links = next
+        writes += 1
+        return true
+      }
+    }
+    #expect(!settle())
+    #expect(links == initial)
+    #expect(writes == 0)
+    acceptsWrite = true
+    #expect(settle())
+    #expect(links["default"]?["themeAdopting"] == nil)
+    #expect(links["other"] == initial["other"])
+    #expect(settle())
+    #expect(writes == 1)
+  }
+
   @Test func runtimeRefusalOfOneProfileStillAppliesTheNext() async throws {
     let store = ProfileAdmissionStore()
     store.refusing = "p-launch-1"

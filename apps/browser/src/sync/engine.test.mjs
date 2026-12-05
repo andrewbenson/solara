@@ -167,10 +167,10 @@ test("with only passwords and tabs synced, sync still never touches an unloaded 
   folder.clear();
   onWrite = null;
   const cold = S().createProfile({ name: "Cold passwords", color: "green" });
-  const { startProfileLoading } = await import("../lib/lazyProfiles.ts");
+  const { startProfileInventory } = await import("../lib/lazyProfiles.ts");
   const { profileLoadRequests, loadedEngineProfiles, loadEngineProfile } = await import("../test-native/solaracore.ts");
   loadedEngineProfiles.delete(cold);
-  const stopProfiles = startProfileLoading();
+  const stopProfiles = startProfileInventory();
   const calls = [];
   const previous = globalThis.acTestEngineCall;
   globalThis.acTestEngineCall = (name, profile, args) => { calls.push({ name, profile }); return previous?.(name, profile, args); };
@@ -200,10 +200,10 @@ test("sync leaves an unloaded profile pending and syncs it once it loads", async
   folder.clear();
   onWrite = null;
   const cold = S().createProfile({ name: "Cold sync", color: "blue" });
-  const { startProfileLoading } = await import("../lib/lazyProfiles.ts");
+  const { startProfileInventory } = await import("../lib/lazyProfiles.ts");
   const { profileLoadRequests, loadedEngineProfiles, loadEngineProfile } = await import("../test-native/solaracore.ts");
   loadedEngineProfiles.delete(cold);
-  const stopProfiles = startProfileLoading();
+  const stopProfiles = startProfileInventory();
   const engine = await import("./engine.ts?lazy-pending");
   engine.startSync();
   try {

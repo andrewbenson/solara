@@ -151,7 +151,10 @@ public class SettingsModule: Module {
     }
 
     AsyncFunction("startWorkspaceWindows") { (focusedFirst: Bool) in
-      MainActor.assumeIsolated { NativeWorkspaceWindows.start(focusedFirst: focusedFirst) }
+      MainActor.assumeIsolated {
+        NativeLaunchScheduler.acceptWorkspaceLaunch()
+        NativeWorkspaceWindows.start(focusedFirst: focusedFirst)
+      }
     }.runOnQueue(.main)
 
     AsyncFunction("closeWorkspaceTab") { (tabId: String, successor: String?) -> Bool in
@@ -229,8 +232,8 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("completeAppStartup") {
-      MainActor.assumeIsolated { NativeAppStartup.shared.complete() }
+    AsyncFunction("completeAppStartup") { (onboardingActive: Bool) in
+      MainActor.assumeIsolated { NativeAppStartup.shared.complete(onboardingActive: onboardingActive) }
     }.runOnQueue(.main)
 
     AsyncFunction("closeNewTabReleaseNotes") {
@@ -239,20 +242,6 @@ public class SettingsModule: Module {
 
     AsyncFunction("cancelOnboardingReplay") { (requestId: String) in
       MainActor.assumeIsolated { NativeAppStartup.shared.cancelOnboardingReplay(requestId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("appIntegrationFirstWindow") { (onboardingActive: Bool, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      MainActor.assumeIsolated {
-        Task { @MainActor in
-          do {
-            try await NativeAppStartup.shared.firstWindow(onboardingActive: onboardingActive)
-            reply.resolve(nil)
-          } catch {
-            reply.reject("ERR_DEFAULT_BROWSER_OFFER", String(describing: error))
-          }
-        }
-      }
     }.runOnQueue(.main)
 
     AsyncFunction("appIntegrationNotification") { (action: String, tabId: String?, windowId: String?) in

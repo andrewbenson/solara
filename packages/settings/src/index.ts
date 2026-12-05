@@ -23,10 +23,9 @@ type NativeSettingsModule = {
   openLinkInSplit?(sourceTabId: string, url: string, adoptId: string | null): void;
   presentStoreUnavailable?(detail: string): boolean;
   startAppStartup(optionsJSON: string): Promise<string>;
-  completeAppStartup(): Promise<void>;
+  completeAppStartup(onboardingActive: boolean): Promise<void>;
   closeNewTabReleaseNotes(): Promise<void>;
   cancelOnboardingReplay(requestId: string): Promise<void>;
-  appIntegrationFirstWindow(onboardingActive: boolean): Promise<void>;
   appIntegrationNotification(action: string, tabId: string | null, windowId: string | null): Promise<void>;
   installCli?(reason: string): Promise<Record<string, unknown>>;
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
@@ -133,17 +132,14 @@ export async function startNativeAppStartup(options: AppStartupOptions): Promise
   return JSON.parse(await native.startAppStartup(JSON.stringify(options))) as AppStartupResult;
 }
 
-export const completeNativeAppStartup = (): Promise<void> =>
-  native?.completeAppStartup() ?? Promise.reject(new Error("native app startup unavailable"));
+export const completeNativeAppStartup = (onboardingActive: boolean): Promise<void> =>
+  native?.completeAppStartup(onboardingActive) ?? Promise.reject(new Error("native app startup unavailable"));
 
 export const closeNewTabReleaseNotes = (): Promise<void> =>
   native?.closeNewTabReleaseNotes() ?? Promise.resolve();
 
 export const cancelNativeOnboardingReplay = (requestId: string): Promise<void> =>
   native?.cancelOnboardingReplay(requestId) ?? Promise.reject(new Error("native app startup unavailable"));
-
-export const nativeAppIntegrationFirstWindow = (onboardingActive: boolean): Promise<void> =>
-  native?.appIntegrationFirstWindow(onboardingActive) ?? Promise.reject(new Error("native app startup unavailable"));
 
 export const nativeAppIntegrationNotification = (response: { action: string; tabId?: string | null; windowId?: string | null }): Promise<void> =>
   native?.appIntegrationNotification(response.action, response.tabId ?? null, response.windowId ?? null) ?? Promise.reject(new Error("native notification routing unavailable"));

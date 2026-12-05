@@ -9,14 +9,16 @@ import SolaraUI
 @MainActor
 final class NativeAppIntegration {
   static let shared = NativeAppIntegration()
-  static var active: Bool { shared.started }
+  static var active: Bool { shared.isCurrent?() == true }
   static let handoffDelay: TimeInterval = 0.25
   static let firstHandoffDelay: TimeInterval = 1
 
   private var handoff = HandoffTracker()
+  private var handoffWindows = Set<String>()
   private var handoffQueued = false
-  private var started = false
-  private var retryInFlight = false
+  private var store: Store?
+  private var observer: Int?
+  private var isCurrent: OwnedStoreStartup.IsCurrent?
   private var scriptRev = -1
   private var scriptLoading: Set<String> = []
 
@@ -72,36 +74,14 @@ final class NativeAppIntegration {
     return page === owner || page.isDescendant(of: owner)
   }
 
-  func startWhenReady(tries: Int = 40) {
-    guard !started, !retryInFlight else { return }
-    retryInFlight = true
-    continueStartup(tries: tries)
-  }
-
-  private func continueStartup(tries: Int) {
-    let readiness = AppIntegrationPolicy.readiness(storeStatus: Self.storeStatus)
-    switch readiness {
-    case .waiting:
-      guard tries > 0 else {
-        retryInFlight = false
-        return NSLog("[services] the native store never became ready for app integration")
-      }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.continueStartup(tries: tries - 1) }
-      return
-    case .unavailable:
-      retryInFlight = false
-      return
-    case .ready:
-      break
-    }
-    retryInFlight = false
-    guard let store = NativeStoreHandle.store else { return }
-    started = true
+  func start(store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    self.store = store
+    self.isCurrent = isCurrent
     NativeBugReport.shared.checkAtLaunch()
     let writer = StoreWorkspaceWriter(store: store, showWindow: ShellScripting.showWindow)
     let pages = PoolScriptPages(
       page: { tabId -> PageIdentity? in
-        guard let issuer = PageIssuer.shared else { return nil }
+        guard isCurrent(), let issuer = PageIssuer.shared, issuer.store === store else { return nil }
         return issuer.store.sequence {
           guard let binding = issuer.binding(tabId: tabId), binding.host == .pooled,
             issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else { return nil }
@@ -109,7 +89,7 @@ final class NativeAppIntegration {
         }
       },
       invoke: { identity, method, args, done in
-        guard let issuer = PageIssuer.shared else { return done(nil, ScriptCommandRunner.notLoaded) }
+        guard isCurrent(), let issuer = PageIssuer.shared, issuer.store === store else { return done(nil, ScriptCommandRunner.notLoaded) }
         do {
           let command = try PageCommand.decode(method: method, args: args.map { try PageValue(any: $0) })
           issuer.issue(tabId: identity.tabId, identity: identity, command: command) { result in
@@ -124,7 +104,11 @@ final class NativeAppIntegration {
       })
     ShellScripting.nativeCommand = { body, done in
       MainActor.assumeIsolated {
-        ScriptCommandRunner(writer: writer, pages: pages).run(body) { reply in
+        guard isCurrent() else {
+          done(nil, ScriptCommandRunner.notLoaded)
+          return true
+        }
+        return ScriptCommandRunner(writer: writer, pages: pages).run(body) { reply in
           switch reply {
           case .result(let result): done(result, nil)
           case .failure(let message): done(nil, message)
@@ -133,11 +117,32 @@ final class NativeAppIntegration {
       }
     }
     ShellScripting.refresh = { MainActor.assumeIsolated { NativeAppIntegration.shared.refreshScriptState() } }
-    store.subscribe { commit in
+    observer = store.subscribe { [weak self] commit in
       guard AppIntegrationPolicy.handoffNeedsUpdate(commit.changes) else { return }
-      DispatchQueue.main.async { MainActor.assumeIsolated { NativeAppIntegration.shared.queueHandoff() } }
+      DispatchQueue.main.async {
+        if isCurrent() { self?.queueHandoff() }
+      }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstHandoffDelay) { self.syncHandoff() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstHandoffDelay) { [weak self] in
+      if isCurrent() { self?.syncHandoff() }
+    }
+  }
+
+  func stop() {
+    if let observer { store?.unsubscribe(observer) }
+    observer = nil
+    store = nil
+    isCurrent = nil
+    ShellScripting.nativeCommand = nil
+    ShellScripting.refresh = nil
+    for id in handoffWindows {
+      Handoff.setActivity(windowId: id, url: nil, title: nil)
+    }
+    handoffWindows.removeAll()
+    handoff = HandoffTracker()
+    handoffQueued = false
+    scriptRev = -1
+    scriptLoading = []
   }
 
   func perform(_ command: String, windowId: String?) -> Bool {
@@ -153,21 +158,26 @@ final class NativeAppIntegration {
   }
 
   private func queueHandoff() {
-    guard !handoffQueued else { return }
+    guard let isCurrent, isCurrent(), !handoffQueued else { return }
     handoffQueued = true
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.handoffDelay) {
+      guard isCurrent() else { return }
       self.handoffQueued = false
       self.syncHandoff()
     }
   }
 
   private func syncHandoff() {
-    guard let state = NativeStoreHandle.store?.displayState else { return }
-    for change in handoff.changes(state) { Handoff.setActivity(windowId: change.windowId, url: change.url, title: change.title) }
+    guard isCurrent?() == true, let state = store?.displayState else { return }
+    for change in handoff.changes(state) {
+      if change.url == nil { handoffWindows.remove(change.windowId) }
+      else { handoffWindows.insert(change.windowId) }
+      Handoff.setActivity(windowId: change.windowId, url: change.url, title: change.title)
+    }
   }
 
   private func refreshScriptState() {
-    guard let store = NativeStoreHandle.store else { return }
+    guard isCurrent?() == true, let store else { return }
     let (rev, state) = store.snapshot
     let loading = ShellScripting.loadingTabs
     guard rev != scriptRev || loading != scriptLoading else { return }

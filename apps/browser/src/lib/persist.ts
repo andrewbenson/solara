@@ -1,9 +1,9 @@
-import { prepareWebKitContentBlocker, removeLeftDownloadStaging, type Download } from "@solara/solaracore";
+import { removeLeftDownloadStaging, type Download } from "@solara/solaracore";
 import { showToast } from "../components/layout/toasts";
 import { persistenceRefused, refusePersistence } from "./persistLatch";
 import { useBrowser, type BrowserState } from "../store/browser";
 import { restoreLaunchLook, saveLaunchLook } from "./launchLook";
-import { tabEngine } from "../store/engines";
+import { startProfileInventory } from "./lazyProfiles";
 import { startFavicons } from "./favicons";
 import { startHistory } from "./history";
 import { flushNativeStore, flushProblem } from "@solara/store";
@@ -48,11 +48,6 @@ export function resumePersistence() {
   frozen = false;
 }
 
-function prepareWebKitBlocker() {
-  const s = useBrowser.getState();
-  if (Object.keys(s.tabs).some((id) => tabEngine(s, id) === "webkit")) void prepareWebKitContentBlocker().catch(() => {});
-}
-
 export function startPersistence() {
   const store = startNativeStore();
   if (dataFolderHandedOff()) {
@@ -71,10 +66,7 @@ export function startPersistence() {
     }
     if (!hydrated) return savesNothing("it returned no workspace");
     attachReplica(useBrowser);
-    if (!nativeSafeMode()) {
-      restoreLaunchLook();
-      prepareWebKitBlocker();
-    }
+    if (!nativeSafeMode()) restoreLaunchLook();
     cleanStaging(useBrowser.getState().downloads);
     tellSafeModeAfterFailedLaunches();
     return startDerivedServices();
@@ -118,10 +110,12 @@ function savesNothing(reason: string) {
 }
 
 function startDerivedServices() {
+  const stopProfiles = startProfileInventory();
   const stopFavicons = startFavicons();
   const stopHistory = startHistory();
   return () => {
     stopFavicons();
     stopHistory();
+    stopProfiles();
   };
 }

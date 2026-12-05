@@ -477,12 +477,15 @@ public class ProfilePagerModule: Module {
       #endif
     }.runOnQueue(.main)
 
+    #if DEBUG
     AsyncFunction("devTrace") { (windowId: String, on: Bool) -> String in
       MainActor.assumeIsolated { PagerTrace.toggle(windowId, on) }
     }.runOnQueue(.main)
+    #endif
   }
 }
 
+#if DEBUG
 @MainActor
 enum PagerTrace {
   private static var observer: NSObjectProtocol?
@@ -507,6 +510,7 @@ enum PagerTrace {
     return String(decoding: data, as: UTF8.self)
   }
 }
+#endif
 
 #if SOLARA_PROBES
 @MainActor

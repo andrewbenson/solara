@@ -12,6 +12,10 @@ final class NativeAppStartup {
   private var result: String?
   private var completed = false
   private var offered = false
+  private var refused = true
+  typealias FirstWindowWork = @MainActor (@escaping OwnedStoreStartup.IsCurrent) -> Void
+  private var firstWindowCleanup: (@MainActor () -> Void)?
+  var scheduleFirstWindow: (@MainActor (@escaping FirstWindowWork) -> (@MainActor () -> Void))?
   private var updated = false
   private var development = false
   private var presentation: (([String: Any]) -> Void)?
@@ -46,6 +50,7 @@ final class NativeAppStartup {
     self.presentation = presentation
     development = options["development"] as? Bool ?? false
     let refused = options["persistenceRefused"] as? Bool ?? true
+    self.refused = refused
     let safeMode = options["safeMode"] as? Bool ?? true
     let version = AppModule.systemInfo["appVersion"] as? String ?? ""
     let hasSession = !refused && OnboardingAdapter.hadSessionAtLaunch
@@ -94,17 +99,33 @@ final class NativeAppStartup {
     return result
   }
 
-  func complete() {
+  func complete(onboardingActive: Bool = false) {
     guard result != nil else { return NSLog("[appIntegration] presentation completed before startup") }
     let first = !completed
     completed = true
     let waiting = pending
     pending = []
     for event in waiting { emit(event) }
+    if !offered, !refused, !Self.isolated, firstWindowCleanup == nil, workspace != nil {
+      firstWindowCleanup = scheduleFirstWindow? { [weak self] isCurrent in
+        self?.firstWindowCleanup = nil
+        Task { @MainActor in
+          do { try await self?.firstWindow(onboardingActive: onboardingActive, isCurrent: isCurrent) }
+          catch { NSLog("[defaultBrowserOffer] %@", String(describing: error)) }
+        }
+      }
+    }
     guard first, AppStartupPolicy.opensReleaseNotes(
       updated: updated, development: development, isolated: Self.isolated, force: AppModule.systemInfo["forceReleaseNotes"] as? Bool ?? false)
     else { return }
     _ = perform("releaseNotes", windowId: nil)
+  }
+
+  func cancelFirstWindow() {
+    firstWindowCleanup?()
+    firstWindowCleanup = nil
+    scheduleFirstWindow = nil
+    offered = false
   }
 
   func disconnect() {
@@ -150,16 +171,16 @@ final class NativeAppStartup {
     return true
   }
 
-  func firstWindow(onboardingActive: Bool) async throws {
-    guard !offered else { return }
+  private func firstWindow(onboardingActive: Bool, isCurrent: OwnedStoreStartup.IsCurrent) async throws {
+    guard isCurrent(), !offered, !refused else { return }
     offered = true
     let saved = read("default-browser-offer.json")
     guard AppStartupPolicy.defaultOffer(saved: saved, testInstance: Self.isolated) == .eligible, let saved else { return }
-    let onboarding = !(read("onboarding.json")?["completedAt"]?.truthy ?? false) || onboardingActive
+    let onboarding = !(read("onboarding.json")?["completedAt"]?.truthy ?? false) || onboardingActive || NativeOnboarding.isActive
     let isDefault = onboarding ? false : SystemServices.isDefaultBrowser()
     let offer = AppStartupPolicy.completeDefaultOffer(saved: saved, onboarding: onboarding, isDefault: isDefault, now: Self.now)
     try await saveDurably("default-browser-offer.json", offer.document)
-    if offer.requestDefault { _ = await SettingsAdapters.setAsDefaultBrowser() }
+    if offer.requestDefault, isCurrent() { _ = await SettingsAdapters.setAsDefaultBrowser() }
   }
 
   func notification(action: String, tabId: String?, windowId: String?) {

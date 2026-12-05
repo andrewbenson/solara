@@ -1,4 +1,5 @@
 import AppKit
+import SolaraCore
 import SolaraShell
 import SolaraStore
 import SolaraUI
@@ -30,9 +31,15 @@ struct NativeLaunchWorkOptions: Sendable {
 
 @MainActor
 public enum NativeLaunchScheduler {
+  private static let startup = OwnedStoreStartup()
+  private static var profileLoading: WorkspaceProfileLoading?
   private static var installed = false
   private static var generation: UInt64 = 1 << 63
   private static var legacy: [String: NativeLaunchReadiness] = [:]
+
+  static func acceptWorkspaceLaunch() {
+    profileLoading?.acceptLaunch()
+  }
 
   public static func install() {
     guard !installed else { return }
@@ -49,6 +56,37 @@ public enum NativeLaunchScheduler {
         }, focusWindow: ShellScripting.showWindow)
     }
     NativeLaunchWork.install()
+    let integration = NativeAppIntegration.shared
+    startup.install { store, isCurrent in
+      let profiles = WorkspaceProfileLoading(store: store, isCurrent: isCurrent)
+      profileLoading = profiles
+      profiles.start()
+      let warmup = NativeProfileWarmup.shared
+      warmup.start(store: store, isCurrent: isCurrent)
+      integration.start(store: store, isCurrent: isCurrent)
+      NativeAppStartup.shared.scheduleFirstWindow = { run in
+        let token = NativeLaunchWork.afterFirstWindow("native.defaultBrowserOffer") {
+          if isCurrent() { run(isCurrent) }
+        }
+        return { NativeLaunchWork.cancel(token) }
+      }
+      if !SolaraCoreHost.safeMode {
+        DispatchQueue.main.async {
+          guard isCurrent() else { return }
+          let state = store.state
+          if state.tabs.keys.contains(where: { store.pageEngine($0, in: state) == "webkit" }) {
+            WebKitStartup.prepareContentBlocker()
+          }
+        }
+      }
+      return {
+        profileLoading = nil
+        profiles.stop()
+        warmup.stop()
+        integration.stop()
+        NativeAppStartup.shared.cancelFirstWindow()
+      }
+    }
     WindowHost.prepareContent = { id, root, committed in
       generation += 1
       legacy[id]?.stop()
@@ -188,6 +226,20 @@ enum NativeLaunchWork {
       ownedWorkspace = owned
       readinessChanged()
     }
+  }
+
+  static func afterFirstWindow(_ id: String, run: @escaping @MainActor () -> Void) -> UUID {
+    let token = scheduler.enqueue(id: id) { _ in
+      run()
+      return true
+    }
+    wakeIfNeeded()
+    return token
+  }
+
+  static func cancel(_ token: UUID) {
+    scheduler.cancel(token)
+    wakeIfNeeded()
   }
 
   static func readinessChanged() {

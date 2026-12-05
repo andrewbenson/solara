@@ -21,7 +21,7 @@ registerHooks({
 const { adoptFaviconCache, adoptIconPage, shouldDropFavicon, faviconOutlived, noteIconPage, resolveFavicon, useFavicon } = await import("./favicons.ts");
 const { useBrowser } = await import("../store/browser.ts");
 const { engineProfile } = await import("../store/model.ts");
-const { refreshLoadedProfiles, startProfileLoading } = await import("./lazyProfiles.ts");
+const { refreshLoadedProfiles, startProfileInventory } = await import("./lazyProfiles.ts");
 const { startFavicons } = await import("./favicons.ts");
 const { loadedEngineProfiles, loadEngineProfile } = await import("../test-native/solaracore.ts");
 await refreshLoadedProfiles();
@@ -108,7 +108,7 @@ test("passive icons for an unopened profile query only after its load event", as
     lookups.push({ profile, pages });
     return Promise.resolve({ pages: new Map(), icons: new Map() });
   };
-  const stopProfiles = startProfileLoading();
+  const stopProfiles = startProfileInventory();
   const stopFavicons = startFavicons();
   const row = mount(() => useFavicon(page, null, id));
   try {

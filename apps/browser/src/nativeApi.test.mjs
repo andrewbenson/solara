@@ -94,10 +94,11 @@ test("derived services start and stop the shared services", () => {
   const events = [];
   const service = (name) => () => { events.push(name); return () => events.push(`stop ${name}`); };
   const stop = runInNewContext(compile(derived + "\nstartDerivedServices();"), {
+    startProfileInventory: service("profile inventory"),
     startFavicons: service("favicons"),
     startHistory: service("history"),
   });
-  assert.deepEqual(events, ["favicons", "history"]);
+  assert.deepEqual(events, ["profile inventory", "favicons", "history"]);
   stop();
-  assert.deepEqual(events.slice(2), ["stop favicons", "stop history"]);
+  assert.deepEqual(events.slice(3), ["stop favicons", "stop history", "stop profile inventory"]);
 });

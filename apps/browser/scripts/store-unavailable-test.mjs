@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { binaryOf, binaryPids, commandIsBinary, isAlive, launch, listenerPids, processInfo, realPath, reporter, session, sleep, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["refused", "openFailed", "earlyWindow", "noFolder", "safeMode", "report", "autoSafeMode", "quit", "savesNothingReload", "savesNothingRefused", "visibleRepeat", "snapshotNull", "snapshotInvalid"];
+const LEGS = ["refused", "openFailed", "earlyWindow", "noFolder", "safeMode", "report", "autoSafeMode", "quit", "savesNothingReload", "savesNothingRefused", "visibleRepeat", "snapshotNull", "snapshotInvalid", "snapshotNullEager"];
 const HELP = `usage: node apps/browser/scripts/store-unavailable-test.mjs <Debug Solara.app> [leg…] [--list] [--keep-data] [--naive-control]
 
 A store that never opens shows the native store-unavailable window, and nothing else, in hidden instances with no JS
@@ -44,6 +45,10 @@ SOLARA_TEST_STORE_OPEN_FAIL=openFailed|noFolder|safeOpenFailed.
                 an active native store returns nil / malformed JSON through SOLARA_TEST_STORE_SNAPSHOT_FAIL; JS freezes
                 it, latches refusal and shows the inert window; mutations, cancelled-quit resume and final quit
                 attempt no protected document writes and preserve the settled documents and SQLite state
+
+  snapshotNullEager
+                hold the JS bundle while the native store opens with eager profile loading enabled; refuse the
+                null snapshot and verify the unopened profile never gets a Chromium directory
 
   visibleRepeat the refused launch STORE_UNAVAILABLE_REPEAT times (12 by default), each fresh: the window is visible
                 within 20 s every time, whichever way the app delegate arrived ("set before AppKit finished launching" or
@@ -276,6 +281,57 @@ const snapshotFailure = async (name, failure) => {
 try {
   await leg("snapshotNull", () => snapshotFailure("snapshotNull", "null"));
   await leg("snapshotInvalid", () => snapshotFailure("snapshotInvalid", "invalid"));
+  await leg("snapshotNullEager", async () => {
+    const data = join(scratch, "snapshotNullEager");
+    const cold = join(data, "Chromium", "Profile cold");
+    const workspace = session({
+      profiles: ["Personal", "Cold"],
+      settings: { loadAllProfilesAtLaunch: true, cliControl: false },
+    });
+    let heldBundle = false;
+    const proxy = createServer(async (req, res) => {
+      if (!heldBundle && req.url?.split("?")[0].endsWith(".bundle")) {
+        heldBundle = true;
+        await sleep(6500);
+      }
+      if (res.destroyed) return;
+      const upstream = request({
+        host: "127.0.0.1", port: Number(process.env.METRO_PORT ?? 8081), path: req.url, method: req.method,
+      }, (reply) => {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      });
+      upstream.on("error", () => res.destroy());
+      req.pipe(upstream);
+    });
+    await new Promise((resolve, reject) => {
+      proxy.once("error", reject);
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const app = await start(data, {
+        fresh: true, suite: suiteFor("snapshotNullEager"), files: { "session.json": workspace },
+        js: `localhost:${proxy.address().port}`, ready: { timeout: 90000, test: "return !!globalThis.ac?.native" },
+        env: { SOLARA_TEST_STORE_SNAPSHOT_FAIL: "null", SOLARA_PROFILE_WARMUP: "0" },
+      });
+      assert.ok(heldBundle, "the JS bundle request was held");
+      await awaitSavesNothing(app, 0);
+      const state = await settled(app, 20000);
+      assert.equal(state.shown, true);
+      assert.equal(state.context, "inert");
+      assert.equal(await app.eval("return ac.persistence.ownsWorkspace()"), false);
+      assert.ok(existsSync(join(data, "Chromium", "Default")), "Chromium started in the fixture");
+      const coldBeforeQuit = existsSync(cold);
+      const how = await stop(app);
+      assert.equal(how.how, "quit", q(how));
+      const coldAfterQuit = existsSync(cold);
+      rep.log(`cold profile exists before quit: ${coldBeforeQuit}; after quit: ${coldAfterQuit}`);
+      assert.ok(!coldBeforeQuit && !coldAfterQuit, "refused launch left the cold Chromium profile directory absent through quit");
+    } finally {
+      proxy.closeAllConnections();
+      proxy.close();
+    }
+  });
   await leg("refused", async () => {
     const data = join(scratch, "refused");
     const before = '{"version":99}';

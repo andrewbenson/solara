@@ -35,7 +35,10 @@ final class NativeProfileWarmup {
     }
   }
 
-  private var started = false
+  private var isCurrent: OwnedStoreStartup.IsCurrent?
+  private var store: Store?
+  private var storeObserver: Int?
+  private var started: Bool { isCurrent?() == true }
   private var quitting = false
   private var history = ProfileWarmHistory()
   private var historyURL: URL?
@@ -54,14 +57,10 @@ final class NativeProfileWarmup {
     !["0", "off", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_PROFILE_WARMUP"] ?? "")
   }
 
-  func startWhenReady(tries: Int = 40) {
-    guard !started, Self.enabled else { return }
-    guard let store = NativeStoreHandle.store else {
-      guard tries > 0 else { return NSLog("[profiles] the native store never opened, so profile warm-up stays off") }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.startWhenReady(tries: tries - 1) }
-      return
-    }
-    started = true
+  func start(store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    guard Self.enabled else { return }
+    self.store = store
+    self.isCurrent = isCurrent
     schedule = IdleWarmSchedule(startedAt: ProcessInfo.processInfo.systemUptime)
     historyURL = ProfileWarmup.historyURL(
       environment: ProcessInfo.processInfo.environment,
@@ -70,20 +69,35 @@ final class NativeProfileWarmup {
     history = loadHistory()
     let feed = ShownFeed()
     if let shown = feed.changed(store.state) { observe(shown) }
-    store.subscribe { commit in
+    storeObserver = store.subscribe { commit in
       guard let shown = feed.changed(commit.state) else { return }
-      if Thread.isMainThread {
-        MainActor.assumeIsolated { NativeProfileWarmup.shared.observe(shown) }
-      } else {
-        DispatchQueue.main.async { MainActor.assumeIsolated { NativeProfileWarmup.shared.observe(shown) } }
+      DispatchQueue.main.async { [weak self] in
+        if isCurrent() { self?.observe(shown) }
       }
     }
     for (name, quitting) in [("SolaraWillQuit", true), ("SolaraCoreQuitCancelled", false)] {
       observers.append(NotificationCenter.default.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in
-        MainActor.assumeIsolated { NativeProfileWarmup.shared.quitting = quitting }
+        MainActor.assumeIsolated { if isCurrent() { NativeProfileWarmup.shared.quitting = quitting } }
       })
     }
     checkIdle()
+  }
+
+  func stop() {
+    if let storeObserver { store?.unsubscribe(storeObserver) }
+    storeObserver = nil
+    store = nil
+    isCurrent = nil
+    quitting = false
+    windows = nil
+    debounce = ProfileIntentDebounce()
+    pendingHover?.cancel()
+    pendingHover = nil
+    idleCheck?.cancel()
+    idleCheck = nil
+    loading.removeAll()
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    observers.removeAll()
   }
 
   private func observe(_ shown: Shown) {
@@ -99,6 +113,7 @@ final class NativeProfileWarmup {
   }
 
   func hover(_ profileId: String?, source: String) {
+    guard let isCurrent, isCurrent() else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let change = debounce.hover(profileId, now: now)
     if change == .keep { return }
@@ -107,6 +122,7 @@ final class NativeProfileWarmup {
     guard case .schedule(let due) = change else { return }
     let work = DispatchWorkItem {
       MainActor.assumeIsolated {
+        guard isCurrent() else { return }
         let warmup = NativeProfileWarmup.shared
         warmup.pendingHover = nil
         if let id = warmup.debounce.fire(now: ProcessInfo.processInfo.systemUptime) { warmup.warm(id, source: source) }
@@ -123,13 +139,14 @@ final class NativeProfileWarmup {
   }
 
   private func warmEngine(_ engine: String, source: String) {
-    guard !loading.contains(engine), !SolaraCoreHost.isProfileLoaded(engine) else { return }
+    guard let isCurrent, isCurrent(), !loading.contains(engine), !SolaraCoreHost.isProfileLoaded(engine) else { return }
     loading.insert(engine)
     let startedAt = ProcessInfo.processInfo.systemUptime
     warmed.append(["engine": engine, "source": source, "at": startedAt])
     if warmed.count > 32 { warmed.removeFirst(warmed.count - 32) }
     SolaraCoreHost.ensureProfile(engine) { ok in
       MainActor.assumeIsolated {
+        guard isCurrent() else { return }
         let warmup = NativeProfileWarmup.shared
         warmup.loading.remove(engine)
         if !ok { NSLog("[profiles] warm-up of %@ (%@) did not load", engine, source) }
@@ -140,14 +157,16 @@ final class NativeProfileWarmup {
   private func checkIdle() {
     idleCheck?.cancel()
     idleCheck = nil
-    guard let store = NativeStoreHandle.store, !quitting else { return }
+    guard let store, let isCurrent, isCurrent(), !quitting else { return }
     let state = store.state
     let shownEngines = Set(state.windows.values.map { state.engineProfile($0.incognito ? $0.originalProfileId ?? Ids.incognitoOriginal($0.profileId) : $0.profileId) })
     let settled = SolaraCoreHost.isStarted && shownEngines.allSatisfy { SolaraCoreHost.isProfileLoaded($0) }
     switch schedule.check(now: ProcessInfo.processInfo.systemUptime, inputIdleSeconds: Self.inputIdleSeconds, launchSettled: settled) {
     case nil: return
     case .wait(let seconds):
-      let work = DispatchWorkItem { MainActor.assumeIsolated { NativeProfileWarmup.shared.checkIdle() } }
+      let work = DispatchWorkItem {
+        MainActor.assumeIsolated { if isCurrent() { NativeProfileWarmup.shared.checkIdle() } }
+      }
       idleCheck = work
       DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     case .warm:
@@ -185,4 +204,97 @@ final class NativeProfileWarmup {
     return String(decoding: data, as: UTF8.self)
   }
   #endif
+}
+
+@MainActor
+final class WorkspaceProfileLoading {
+  private let store: Store
+  private let isCurrent: OwnedStoreStartup.IsCurrent
+  private var observer: Int?
+  private var previous: BrowserState?
+  private var pending = Set<String>()
+  private var failed = Set<String>()
+  private var scheduled = false
+  private var launchAccepted = false
+  private var live = Set<String>()
+  private var loaded = Set<String>()
+  private var profileObserver: NSObjectProtocol?
+
+  init(store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    self.store = store
+    self.isCurrent = isCurrent
+  }
+
+  func start() {
+    profileObserver = NotificationCenter.default.addObserver(forName: SolaraCoreHost.profileDidLoad, object: nil, queue: .main) { [weak self] note in
+      let engine = note.userInfo?["profile"] as? String
+      MainActor.assumeIsolated {
+        guard let self, self.isCurrent(), let engine, self.live.contains(engine) else { return }
+        self.loaded.insert(engine)
+      }
+    }
+    observer = store.subscribe { [weak self] commit in
+      let changes = commit.changes
+      guard !changes.tabs.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty ||
+        changes.settingsChanged.contains("loadAllProfilesAtLaunch") ||
+        changes.settingsRemoved.contains("loadAllProfilesAtLaunch") else { return }
+      DispatchQueue.main.async { self?.schedule() }
+    }
+    schedule()
+  }
+
+  func acceptLaunch() {
+    guard isCurrent(), !launchAccepted else { return }
+    launchAccepted = true
+    schedule()
+  }
+
+  func stop() {
+    if let observer { store.unsubscribe(observer) }
+    observer = nil
+    if let profileObserver { NotificationCenter.default.removeObserver(profileObserver) }
+    profileObserver = nil
+  }
+
+  private func schedule() {
+    guard !scheduled, isCurrent() else { return }
+    scheduled = true
+    DispatchQueue.main.async { [weak self] in self?.request() }
+  }
+
+  private func request() {
+    scheduled = false
+    guard isCurrent() else { return }
+    let state = store.state
+    let before = previous
+    previous = state
+    if state.profiles.version != before?.profiles.version {
+      live = Set(state.profiles.keys.filter { !Ids.isIncognitoProfile($0) }.map(state.engineProfile))
+      loaded = live.intersection(SolaraCoreHost.loadedProfileNames)
+    }
+    guard !live.isSubset(of: loaded.union(pending)) else { return }
+    if state.windows.version != before?.windows.version || state.profiles.version != before?.profiles.version {
+      failed.removeAll()
+    }
+    let pages = store.profilePageTargets(state, previous: before)
+    for engine in state.profileLaunchTargets(allowEager: launchAccepted) + pages.sorted() {
+      guard !loaded.contains(engine), !pending.contains(engine), !failed.contains(engine) || pages.contains(engine) else { continue }
+      if SolaraCoreHost.isProfileLoaded(engine) {
+        loaded.insert(engine)
+        continue
+      }
+      pending.insert(engine)
+      SolaraCoreHost.ensureProfile(engine) { [weak self] loaded in
+        MainActor.assumeIsolated {
+          guard let self, self.isCurrent() else { return }
+          self.pending.remove(engine)
+          if loaded {
+            if self.live.contains(engine) { self.loaded.insert(engine) }
+          } else {
+            self.failed.insert(engine)
+          }
+        }
+      }
+    }
+  }
 }

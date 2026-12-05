@@ -3,6 +3,10 @@ import ExpoModulesCore
 import React
 import WebKit
 
+public enum WebKitStartup {
+  @MainActor public static func prepareContentBlocker() { WebKitHub.shared.contentBlocker.start() }
+}
+
 public class WebKitModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraWebKit")
@@ -12,7 +16,7 @@ public class WebKitModule: Module {
       WebKitHub.shared.events = { [weak self] name, payload in self?.sendEvent(name, payload) }
     }
 
-    AsyncFunction("prepareContentBlocker") { MainActor.assumeIsolated { WebKitHub.shared.contentBlocker.start() } }.runOnQueue(.main)
+    AsyncFunction("prepareContentBlocker") { MainActor.assumeIsolated { WebKitStartup.prepareContentBlocker() } }.runOnQueue(.main)
     Function("prepareTransfer") { (key: String) in WebKitHub.shared.prepareTransfer(key) }
     Function("releaseTransfer") { (key: String) in WebKitHub.shared.releaseTransfer(key) }
     AsyncFunction("resolvePermission") { (id: String, result: String, remember: Bool?) in

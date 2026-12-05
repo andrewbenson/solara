@@ -2,7 +2,6 @@ import {
   cancelNativeOnboardingReplay,
   completeNativeAppStartup,
   hostedKinds,
-  nativeAppIntegrationFirstWindow,
   nativeAppIntegrationNotification,
   onAppIntegrationPresentation,
   startNativeAppStartup,
@@ -16,7 +15,6 @@ import { resolveWindowId } from "../store/model";
 import { openUrls } from "./actions";
 import { persistenceRefused } from "./persistLatch";
 
-let startup: Promise<void> = Promise.resolve();
 let presentationStarted = false;
 
 export function startAppIntegrationPresentation() {
@@ -54,7 +52,7 @@ export function startAppIntegrationPresentation() {
   onNotificationResponse((response) => {
     void nativeAppIntegrationNotification(response).catch((error) => console.warn("[appIntegration] notification failed", error));
   });
-  startup = startNativeAppStartup({
+  return startNativeAppStartup({
     development: __DEV__,
     persistenceRefused: persistenceRefused(),
     safeMode: nativeSafeMode(),
@@ -66,14 +64,8 @@ export function startAppIntegrationPresentation() {
       if (onboarding === "start") startOnboarding();
       if (onboarding === "resume" && savedJSON) resumeOnboarding(JSON.parse(savedJSON));
     }
-    await completeNativeAppStartup();
+    await completeNativeAppStartup(useOnboarding.getState().windowId !== null);
   }).catch((error) => console.warn("[appIntegration] startup failed", error));
-}
-
-export async function offerNativeDefaultBrowserAfterFirstWindow() {
-  await startup;
-  if (persistenceRefused()) return;
-  await nativeAppIntegrationFirstWindow(useOnboarding.getState().windowId !== null);
 }
 
 export function startScriptLoading() {

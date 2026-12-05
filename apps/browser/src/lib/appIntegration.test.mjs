@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 
 const appURL = new URL("./appIntegration.ts", import.meta.url).href;
 const f = globalThis.appIntegrationTest = {
-  state: { live: {} }, subscriptions: [], loading: [], startup: [], help: [], notifications: [], offers: [], cancelled: [],
+  state: { live: {} }, subscriptions: [], loading: [], startup: [], help: [], notifications: [], cancelled: [],
 };
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const sources = {
@@ -17,8 +17,7 @@ const sources = {
       f.options = options;
       return await new Promise((resolve) => { f.resolveStartup = resolve; });
     };
-    export const completeNativeAppStartup = async () => { f.startup.push("complete"); };
-    export const nativeAppIntegrationFirstWindow = async (active) => { f.offers.push(active); };
+    export const completeNativeAppStartup = async (active) => { f.startup.push(["complete", active]); };
     export const nativeAppIntegrationNotification = async (response) => { f.notifications.push(response); };
   `,
   "@solara/shell": `
@@ -49,21 +48,19 @@ globalThis.__DEV__ = true;
 const integration = await import("./appIntegration.ts");
 after(() => { hooks.deregister(); delete globalThis.appIntegrationTest; delete globalThis.__DEV__; });
 
-test("native launch guards and presentation finish before the first-window offer", async () => {
+test("native launch guards and presentation report completion after onboarding", async () => {
   integration.startScriptLoading();
-  integration.startAppIntegrationPresentation();
+  const startup = integration.startAppIntegrationPresentation();
   integration.startAppIntegrationPresentation();
   assert.equal("startAppIntegration" in integration, false);
   assert.deepEqual(f.options, { development: true, persistenceRefused: false, safeMode: true, hostedOnboarding: true });
   assert.deepEqual(f.loading, [[]]);
   assert.equal(f.subscriptions.length, 1);
-  const offered = integration.offerNativeDefaultBrowserAfterFirstWindow();
   await Promise.resolve();
-  assert.deepEqual(f.offers, []);
+  assert.deepEqual(f.startup, []);
   f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}' });
-  await offered;
-  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }], "complete"]);
-  assert.deepEqual(f.offers, [true]);
+  await startup;
+  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }], ["complete", true]]);
 });
 
 test("native presentation retains onboarding, tour and unowned URL effects", () => {

@@ -3,13 +3,14 @@ set -euo pipefail
 
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
   echo 'usage: scripts/agent/probe-scan <Solara.app>'
-  echo 'Fails if any Mach-O anywhere in the bundle carries the native probe host (its marker symbol or command strings) or the Debug notification override.'
+  echo 'Fails if any Mach-O anywhere in the bundle carries native probes, Debug trace hooks, or the Debug notification override.'
   exit 0
 fi
 app="${1:?usage: scripts/agent/probe-scan <Solara.app>}"
 [ -d "$app/Contents" ] || { echo "error: no app at $app" >&2; exit 1; }
 found=0
 checked=0
+dev_trace='dev([A-Z][[:alnum:]_]*)?Trac(e|ing)[[:alnum:]_]*'
 while IFS= read -r -d '' binary; do
   kind=$(file -b "$binary") || { echo "error: can't inspect $binary" >&2; exit 1; }
   case "$kind" in *Mach-O*) ;; *) continue ;; esac
@@ -19,7 +20,16 @@ while IFS= read -r -d '' binary; do
     echo "error: probe or pane inspection symbol in $binary" >&2
     found=1
   fi
+  if grep -qE 'PagerTrace.*toggle|PageFrameProbe.*trace|KeyEquivalents.*trace|\$s.*[0-9]'"$dev_trace" <<<"$symbols"; then
+    echo "error: Debug trace implementation symbol in $binary" >&2
+    found=1
+  fi
   text=$(strings -a "$binary") || { echo "error: can't read strings from $binary" >&2; exit 1; }
+  trace_bridges=$(grep -xE "$dev_trace" <<<"$text" | grep -vxE 'dev(PageFrame|KeyEquivalent|FocusHandoff)Trace' || true)
+  if [ -n "$trace_bridges" ]; then
+    echo "error: Debug trace bridge registration in $binary: $trace_bridges" >&2
+    found=1
+  fi
   if grep -qE 'traceDock|dockTrace|SOLARA_TEST_STORE_SNAPSHOT_FAIL|debugSnapshotFailure|devCaptionIsland|devCaptionIslandSnapshot|devPersonalize|devCheckInBanner|devPostcard|describePaneOverlays|probe\.hello|state\.snapshot|\[solara-probe\]|\.solara-probe-scratch|SolaraProbeHostMarker|SolaraMainThreadStallWatchdog|SolaraBenchMainThreadStallWatchdog|main-thread-stalls|solara.main-stall-watchdog|SOLARA_STALL_WATCHDOG|devMainThreadStall|SOLARA_NOTIFICATIONS_SYSTEM|pairing\.trusted\.|PairingProbe|probeSyncRoute|probeSyncCandidates|probeSyncCode|onboarding\.sync|devTabMemory|devBookmarksBarDrop|devBookmarksBarLayout|devBookmarksBarInput|devBookmarksBarMenu|devBookmarksBarChoose|devBookmarksBarKey|devBookmarksBarAccessibility|BookmarksBarDevHost|sendKey:' <<<"$text"; then
     echo "error: probe or Debug notification string in $binary" >&2
     found=1

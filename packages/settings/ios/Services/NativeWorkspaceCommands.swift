@@ -589,7 +589,6 @@ enum NativeWorkspaceCommands {
     }
     if NativeAppStartup.shared.perform(command, windowId: windowId) { return true }
     if AppIntegrationMenuAction(rawValue: command) != nil {
-      NativeAppIntegration.shared.startWhenReady()
       return NativeAppIntegration.shared.perform(command, windowId: windowId)
     }
     if command == "addBookmarkToFolder" {

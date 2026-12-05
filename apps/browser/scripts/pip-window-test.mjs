@@ -17,7 +17,7 @@ const output = resolve(positionals[1]);
 mkdirSync(output, { recursive: true });
 const data = mkdtempSync(join(output, "data-"));
 const rep = reporter(join(output, "pip-window-test.log"), { name: "pip-window-test" });
-const evidence = { mode: before ? "baseline" : "fixed", spaceChange: "in-process notification simulation", accessibility: "AppKit geometry permissions and external AXUIElement setter outcomes are observed when already trusted; the probe never requests permission", frontBefore: frontApp(), snapshots: [], placements: [], zoom: [], externalAX: [] };
+const evidence = { mode: before ? "baseline" : "fixed", spaceChange: "in-process notification simulation", accessibility: "AppKit geometry permissions and external AXUIElement setter outcomes are observed when already trusted; the probe never requests permission", frontBefore: frontApp(), snapshots: [], placements: [], zoom: [], swipes: [], externalAX: [] };
 const axProbe = join(output, "pip-ax-probe");
 const fixture = `<!doctype html><title>PiP window fixture</title><body><canvas id="c" width="640" height="360"></canvas><video id="v" muted playsinline></video><script>
 const canvas = document.getElementById("c");
@@ -116,6 +116,73 @@ async function zoom(kind) {
   result.settled = settled;
   return result;
 }
+function rect(value) {
+  const parts = /^\{\{([^,]+), ([^}]+)\}, \{([^,]+), ([^}]+)\}\}$/.exec(value);
+  assert.ok(parts, `invalid AppKit frame: ${value}`);
+  const [x, y, width, height] = parts.slice(1).map(Number);
+  return { x, y, width, height };
+}
+async function swipe() {
+  const original = await current("video");
+  const windows = await app.eval("return expo.modules.SolaraCEF.chromeWindows()", { timeout: 5000 });
+  const browser = windows.find((window) => window.visible && window.hasRoot && window.canBecomeKey);
+  assert.ok(browser, "the browser has no window that can become key");
+  const focus = (number) => action(`swipeFocus${number === undefined ? "" : `:${number}`}`).then(JSON.parse);
+  const initialFocus = await focus();
+  const { width, height } = rect(original.frame);
+  const area = rect(original.visibleFrame);
+  const startX = Math.round(area.x + (area.width - width) / 2);
+  const startY = Math.round(area.y + (area.height - height) / 2);
+  const scenarios = [
+    ["simulated inactive application", 0],
+    ["simulated active application with the browser window key", browser.window],
+    ["simulated active application with PiP key", original.window],
+  ];
+  for (const [index, [label, key]] of scenarios.entries()) {
+    const check = `video PiP moves on locally delivered phased precise scroll with ${label}`;
+    if (key === original.window && !initialFocus.canBecomeKey) {
+      rep.record(check, { skip: "the video PiP window cannot become key" });
+      continue;
+    }
+    await rep.check(check, async () => {
+      const result = { label, inputPath: "CGEvent-backed precise scroll posted to the hidden application's AppKit queue" };
+      evidence.swipes.push(result);
+      try {
+        result.focus = await focus(key);
+        assert.equal(result.focus.systemActive, false, "the test app took system focus");
+        assert.equal(result.focus.throwEnabled, true, "the PiP move preference is disabled");
+        assert.equal(result.focus.appActive, key !== 0);
+        assert.equal(result.focus.keyWindow, key);
+        assert.equal(result.focus.pipKey, key === original.window);
+        assert.equal(await action(`frame:{{${startX + index * 10}, ${startY}}, {${width}, ${height}}}`), "started");
+        result.start = await current("video");
+        checkHidden("video-swipe-start", result.start);
+        result.input = JSON.parse(await action("swipe:48,24,24,window"));
+        assert.deepEqual(result.input.phases, [1, 4, 8]);
+        assert.equal(result.input.precise, true);
+        assert.equal(result.input.cgBacked, true);
+        assert.equal(result.input.target, original.window);
+        assert.equal(Math.abs(result.input.dx), 2);
+        assert.equal(Math.abs(result.input.dy), 1);
+        result.throw = await deadline("local monitor completed the swipe", async () => {
+          const receipt = JSON.parse(await action("throw"));
+          return receipt.lastSwipe.start === result.start.frame && !receipt.swiping ? receipt : null;
+        });
+        result.end = await current("video");
+        checkHidden("video-swipe-end", result.end);
+        assert.equal(result.throw.lastSwipe.cancelled, false);
+        const start = rect(result.start.frame);
+        const end = rect(result.end.frame);
+        assert.ok(Math.abs(end.x - start.x) > 10 && Math.abs(end.y - start.y) > 10, `PiP did not move on both axes: ${result.start.frame} → ${result.end.frame}`);
+        assert.deepEqual([end.width, end.height], [start.width, start.height], "scroll resized the window");
+        return result;
+      } finally {
+        assert.equal(await action(`frame:${original.frame}`), "started");
+        await focus(initialFocus.keyWindow);
+      }
+    });
+  }
+}
 async function placement(kind) {
   if (before) return { baseline: true, note: "placement hook absent from baseline" };
   const result = JSON.parse(await action(`placement:${kind}`));
@@ -197,6 +264,7 @@ try {
   if (!before) await rep.check("video PiP pinch and command scroll resize while inactive", () => zoom("video"));
   if (before) rep.record("video PiP lifecycle placement", { skip: "the baseline has no placement hook" });
   else await rep.check("video PiP keeps its chosen display through simulated lifecycle notifications", () => placement("video"));
+  await swipe();
   await page.eval("document.pictureInPictureElement ? document.exitPictureInPicture() : true");
   await deadline("video PiP closed", async () => !(await snapshots()).some((window) => window.visible && window.video));
   await rep.check("document PiP window settings and hidden focus guard", async () => {

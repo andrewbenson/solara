@@ -29,6 +29,9 @@ constexpr CGFloat kReturnMargin = 16;
 constexpr CGFloat kButtonMargin = 12, kButtonSize = 28, kButtonGap = 6, kCloseButtonWidth = 29;
 constexpr CGFloat kCornerRadius = 6;
 constexpr CGFloat kRimAlpha = 0.17;
+#if DEBUG
+constexpr CGEventField kTestCGWindowID = (CGEventField)51;
+#endif
 
 NSString *const kZoomDefault = @"ACPictureInPictureZoom";
 NSString *const kThrowDefault = @"ACPictureInPictureThrow";
@@ -267,7 +270,7 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
 + (BOOL)handleSwipe:(NSEvent *)event;
 + (void)abandonSwipeOn:(NSWindow *)window;
 - (NSDictionary *)throwInfo;
-- (void)devSwipe:(NSArray<NSString *> *)args;
+- (NSString *)devSwipe:(NSArray<NSString *> *)args;
 - (void)devDrag:(NSArray<NSString *> *)args;
 @end
 
@@ -765,18 +768,25 @@ static __weak NSWindow *gSwipeMomentum;
   return YES;
 }
 
-- (void)devSwipe:(NSArray<NSString *> *)args {
+- (NSString *)devSwipe:(NSArray<NSString *> *)args {
   const double fx = args.count > 0 ? args[0].doubleValue : 0, fy = args.count > 1 ? args[1].doubleValue : 0;
   const int steps = MAX(1, args.count > 2 ? args[2].intValue : 10);
   NSString *mode = args.count > 3 ? args[3] : @"trackpad";
   const BOOL wheel = [mode isEqual:@"wheel"], command = [mode isEqual:@"command"];
-  const double pause = [mode isEqual:@"pause"] ? 0.3 : 0;
+  BOOL targeted = NO;
+#if DEBUG
+  targeted = solaracore_host::Background() && [mode isEqual:@"window"];
+#endif
+  const double pause = targeted || [mode isEqual:@"pause"] ? 0.3 : 0;
   NSWindow *window = _window;
   NSEvent * (^make)(CGScrollPhase, CGMomentumScrollPhase, double, double) =
       ^NSEvent *(CGScrollPhase phase, CGMomentumScrollPhase momentum, double fdx, double fdy) {
         CGEventRef cg = CGEventCreateScrollWheelEvent2(nullptr, kCGScrollEventUnitPixel, 2, 0, 0, 0);
         const NSRect f = window.frame;
         CGEventSetLocation(cg, CGPointMake(NSMidX(f), NSMaxY(NSScreen.screens.firstObject.frame) - NSMidY(f)));
+#if DEBUG
+        if (targeted) CGEventSetIntegerValueField(cg, kTestCGWindowID, window.windowNumber);
+#endif
         CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, wheel ? 0 : 1);
         CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, wheel ? 0 : phase);
         CGEventSetIntegerValueField(cg, kCGScrollWheelEventMomentumPhase, momentum);
@@ -811,6 +821,24 @@ static __weak NSWindow *gSwipeMomentum;
     for (int i = 2; i <= 6; i++) post(end + i * interval, (CGScrollPhase)0, kCGMomentumScrollPhaseContinue, fx / steps / i, fy / steps / i);
     post(end + 7 * interval, (CGScrollPhase)0, kCGMomentumScrollPhaseEnd, 0, 0);
   }
+#if DEBUG
+  if (targeted) {
+    NSEvent *began = make(kCGScrollPhaseBegan, kCGMomentumScrollPhaseNone, 0, 0);
+    NSEvent *changed = make(kCGScrollPhaseChanged, kCGMomentumScrollPhaseNone, fx / steps, fy / steps);
+    NSEvent *ended = make(kCGScrollPhaseEnded, kCGMomentumScrollPhaseNone, 0, 0);
+    NSDictionary *input = @{
+      @"phases" : @[@(began.phase), @(changed.phase), @(ended.phase)],
+      @"precise" : @(began.hasPreciseScrollingDeltas && changed.hasPreciseScrollingDeltas && ended.hasPreciseScrollingDeltas),
+      @"cgBacked" : @(began.CGEvent && changed.CGEvent && ended.CGEvent),
+      @"target" : @(began.windowNumber),
+      @"dx" : @(changed.scrollingDeltaX),
+      @"dy" : @(changed.scrollingDeltaY),
+    };
+    NSData *json = [NSJSONSerialization dataWithJSONObject:input options:0 error:nil];
+    return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
+  }
+#endif
+  return @"started";
 }
 
 - (void)devDrag:(NSArray<NSString *> *)args {
@@ -1033,7 +1061,6 @@ static __weak NSWindow *gSwipeMomentum;
 #if DEBUG
 static const void *kZoomTestHitKey = &kZoomTestHitKey;
 constexpr CGEventType kZoomTestGestureEvent = (CGEventType)29;
-constexpr CGEventField kZoomTestWindowID = (CGEventField)51;
 constexpr CGEventField kZoomTestHIDType = (CGEventField)110;
 constexpr CGEventField kZoomTestMagnification = (CGEventField)113;
 constexpr CGEventField kZoomTestPhase = (CGEventField)132;
@@ -1370,7 +1397,7 @@ static NSView *ZoomEventRoot(NSWindow *window) {
     CGEventSetIntegerValueField(cg, kZoomTestHIDType, kZoomTestHIDZoom);
     CGEventSetIntegerValueField(cg, kZoomTestPhase, cgPhase);
     CGEventSetDoubleValueField(cg, kZoomTestMagnification, magnification);
-    CGEventSetIntegerValueField(cg, kZoomTestWindowID, window.windowNumber);
+    CGEventSetIntegerValueField(cg, kTestCGWindowID, window.windowNumber);
     CGEventSetTimestamp(cg, (CGEventTimestamp)(NSProcessInfo.processInfo.systemUptime * NSEC_PER_SEC));
     CGEventSetLocation(cg, CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y));
     static auto setWindowLocation = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
@@ -1944,12 +1971,33 @@ NSString *ClickDocumentBackToTab() {
   for (NSWindow *window in NSApp.windows)
     if ([ACPiPController forWindow:window] && window.visible) controller = [ACPiPController forWindow:window];
   if (!controller) return @"";
+#if DEBUG
+  if ([action hasPrefix:@"swipeFocus"] && solaracore_host::Background()) {
+    if ([action hasPrefix:@"swipeFocus:"]) {
+      const NSInteger number = [action substringFromIndex:11].integerValue;
+      NSWindow *requested = number ? [NSApp windowWithWindowNumber:number] : nil;
+      if (number && !requested) return @"";
+      solaracore_host::SetAppActive(requested != nil);
+      [requested makeKeyWindow];
+    }
+    NSDictionary *state = @{
+      @"appActive" : @(NSApp.isActive),
+      @"systemActive" : @(NSRunningApplication.currentApplication.active),
+      @"pipKey" : @(controller.window.isKeyWindow),
+      @"keyWindow" : @(NSApp.keyWindow.windowNumber),
+      @"canBecomeKey" : @(controller.window.canBecomeKeyWindow),
+      @"throwEnabled" : @(ThrowEnabled()),
+    };
+    NSData *json = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+    return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
+  }
+#endif
   if ([action isEqual:@"selftest"]) [controller runSelfTest];
   else if ([@[ @"close", @"minimize", @"backToTab", @"skipBack", @"skipForward", @"nudge" ] containsObject:action]) [controller runButtonSelfTest:action];
   else if ([action isEqual:@"menu"]) return [[controller.menu.itemArray valueForKey:@"title"] componentsJoinedByString:@"|"];
   else if ([action hasPrefix:@"snapshot:"]) return [controller snapshot:[action substringFromIndex:9]];
   else if ([action hasPrefix:@"frame:"]) [controller.window setFrame:NSRectFromString([action substringFromIndex:6]) display:YES];
-  else if ([action hasPrefix:@"swipe:"]) [controller devSwipe:[[action substringFromIndex:6] componentsSeparatedByString:@","]];
+  else if ([action hasPrefix:@"swipe:"]) return [controller devSwipe:[[action substringFromIndex:6] componentsSeparatedByString:@","]];
   else if ([action hasPrefix:@"drag:"]) [controller devDrag:[[action substringFromIndex:5] componentsSeparatedByString:@","]];
   else if ([action isEqual:@"throw"]) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:[controller throwInfo] options:0 error:nil];

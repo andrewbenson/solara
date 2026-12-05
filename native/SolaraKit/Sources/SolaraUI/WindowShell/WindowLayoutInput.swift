@@ -123,6 +123,38 @@ public struct CommandPanelProjection: Equatable, Sendable {
   }
 }
 
+public struct WindowProfileChrome: Equatable, Sendable {
+  public struct Dot: Equatable, Sendable {
+    public let id: String
+    public let name: String
+  }
+
+  public let title: String
+  public let privateWindow: Bool
+  public let color: String
+  public let theme: JSONValue?
+  public let count: Int
+  public let dots: [Dot]
+
+  init(window: BrowserWindow, state: BrowserState) {
+    let profile = state.profiles[window.profileId] ?? BrowserState.defaultProfile
+    privateWindow = window.incognito
+    title = privateWindow ? "Incognito" : profile.name
+    color = privateWindow ? BrowserState.defaultProfile.color : profile.color
+    theme = privateWindow ? nil : profile.theme
+    count = state.profileOrder.count
+    dots = privateWindow || count < 2 ? [] : state.profileOrder.compactMap { id in
+      state.profiles[id].map { Dot(id: id, name: $0.name) }
+    }
+  }
+
+  public var json: JSONObject {
+    ["title": .string(title), "privateWindow": .bool(privateWindow), "color": .string(color),
+      "theme": theme ?? .null, "count": .number(Double(count)),
+      "dots": .array(dots.map { .object(["id": .string($0.id), "name": .string($0.name)]) })]
+  }
+}
+
 public struct WindowGuestProjection: Equatable, Sendable {
   public let preferences: WindowLayoutPreferences
   public let commandPanel: CommandPanelProjection
@@ -132,10 +164,12 @@ public struct WindowGuestProjection: Equatable, Sendable {
   public let peekTabId: String?
   public let pageMounts: PageMountProjection?
   public let profileId: String
+  public let profileChrome: WindowProfileChrome
   public let engineProfile: String
   public let neighbouringEngineProfiles: [String]
   public let hasDownloads: Bool
   public let downloadsOpen: Bool
+  public let findByTab: [String: FindState]
 
   public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool, includePageMounts: Bool = false) {
     guard let window = state.windows[windowId] else { return nil }
@@ -143,6 +177,7 @@ public struct WindowGuestProjection: Equatable, Sendable {
     let selected = state.activeTabId(windowId)
     activeTabId = selected
     profileId = window.profileId
+    profileChrome = WindowProfileChrome(window: window, state: state)
     engineProfile = state.engineProfile(window.profileId)
     if !window.incognito, let index = state.profileOrder.firstIndex(of: window.profileId) {
       neighbouringEngineProfiles = [index - 1, index + 1].compactMap { offset in
@@ -158,8 +193,17 @@ public struct WindowGuestProjection: Equatable, Sendable {
       settings: state.settings, ui: state.windowUi[windowId])
     split = Splits.splitOf(state, selected).flatMap { $0.windowId == windowId ? $0 : nil }
     pageMounts = includePageMounts ? PageMountProjection(state: state, windowId: windowId) : nil
-    paneTabIds = pageMounts?.visibleTabIds ?? Splits.visiblePaneIds(state, windowId: windowId)
-    peekTabId = state.peeks[windowId].flatMap { state.tabs[$0.tabId]?.windowId == windowId ? $0.tabId : nil }
+    let panes = pageMounts?.visibleTabIds ?? Splits.visiblePaneIds(state, windowId: windowId)
+    let peek = state.peeks[windowId].flatMap { state.tabs[$0.tabId]?.windowId == windowId ? $0.tabId : nil }
+    paneTabIds = panes
+    peekTabId = peek
+    var visibleFind: [String: FindState] = [:]
+    if includePageMounts {
+      for id in panes + (peek.map { [$0] } ?? []) where state.tabs[id]?.windowId == windowId {
+        if let find = state.find[id], find.json["open"]?.bool == true { visibleFind[id] = find }
+      }
+    }
+    findByTab = visibleFind
   }
 
   public func toolbarTabIds(windowToolbar: Bool) -> [String] {

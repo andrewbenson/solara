@@ -74,7 +74,7 @@ enum SettingsDev {
     var frames: [[Any]] = []
     var texts: [[Any]] = []
     func rounded(_ rect: NSRect) -> [Double] {
-      let top = root.bounds.height - rect.maxY
+      let top = root.isFlipped ? rect.minY : root.bounds.height - rect.maxY
       return [Double(rect.minX), Double(top), Double(rect.width), Double(rect.height)].map { ($0 * 2).rounded() / 2 }
     }
     func walk(_ view: NSView, _ path: String) {

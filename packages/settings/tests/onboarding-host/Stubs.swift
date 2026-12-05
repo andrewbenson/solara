@@ -259,3 +259,14 @@ final class NativeAppIntegration {
   static let shared = NativeAppIntegration()
   func sendFeedback(_ windowId: String?) {}
 }
+
+@MainActor
+enum NativeLaunchWork {
+  static func afterFirstWindow(_ id: String, run: @escaping @MainActor () -> Void) -> UUID {
+    preconditionFailure("The isolated onboarding host must not schedule first-window work")
+  }
+
+  static func cancel(_ token: UUID) {
+    preconditionFailure("The isolated onboarding host must not cancel first-window work")
+  }
+}

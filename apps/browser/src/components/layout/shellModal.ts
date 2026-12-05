@@ -1,14 +1,11 @@
 import { setWindowShellModal, windowShellActive } from "@solara/settings";
 import { useEffect, useState } from "react";
 import { useOnboarding } from "../onboarding/state";
-import { useCreateProfileOpen } from "../profiles/CreateProfile";
 
 const MAIN_ROOT = "mainRoot";
 
 export function useMainRootModal(windowId: string): boolean {
-  const profile = useCreateProfileOpen(windowId);
-  const onboarding = useOnboarding((o) => o.windowId === windowId);
-  return profile || onboarding;
+  return useOnboarding((o) => o.windowId === windowId);
 }
 
 export function useShellModal(windowId: string) {

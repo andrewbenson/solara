@@ -7,7 +7,6 @@ import { ContentCard } from "./components/ContentCard";
 import { DownloadsSurface } from "./components/Downloads";
 import { requireNativeViewManager } from "expo-modules-core";
 import { OnboardingOverlay } from "./components/onboarding";
-import { CreateProfileHost } from "./components/profiles/CreateProfile";
 import { useFullscreenTab } from "./components/layout/pageState";
 import { TOP_CARD_INSET, TOP_STRIP_HEIGHT, TopStripPeek, TopTabStrip } from "./components/layout/TopTabStrip";
 import { useWindowLayoutPreferences } from "./components/layout/windowLayout";
@@ -47,7 +46,6 @@ export function LegacyWindow() {
         <SidePanelSpacer windowId={windowId} pointerEvents="none" />
       </DockedLayout>}
       <CommandPanel windowWidth={width} />
-      <CreateProfileHost />
       {!shell && <DownloadsSurface windowId={windowId} />}
       <OnboardingOverlay />
     </View>

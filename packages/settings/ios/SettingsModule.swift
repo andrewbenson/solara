@@ -173,6 +173,17 @@ public class SettingsModule: Module {
       MainActor.assumeIsolated { NativeWorkspaceCommands.closeWorkspaceTab(tabId, successor: successor) }
     }.runOnQueue(.main)
 
+    AsyncFunction("requestProfileCreation") { (windowId: String?, name: String?, shareWith: String?, promise: Promise) in
+      nonisolated(unsafe) let reply = promise
+      MainActor.assumeIsolated {
+        guard let store = WorkspaceWrites.store, let target = windowId ?? store.state.resolveWindowId(nil, excluding: store.memory.closingWindows)
+        else { return reply.resolve(NSNull()) }
+        NativeSidebarMenus.requestProfileCreation(windowId: target, store: store, presetName: name, presetShareWith: shareWith) { id in
+          reply.resolve(id as Any? ?? NSNull())
+        }
+      }
+    }.runOnQueue(.main)
+
     Function("openSplitPane") { (windowId: String, json: String) -> String? in
       guard let options = (try? JSONValue.parse(json))?.object else { return nil }
       if Thread.isMainThread { return MainActor.assumeIsolated { NativeSplitChrome.openPane(windowId: windowId, options: options) } }
@@ -333,11 +344,11 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
+    #if DEBUG
     AsyncFunction("devOnboarding") { (action: String, argument: String?) -> String in
       MainActor.assumeIsolated { NativeOnboarding.drive(action, argument) }
     }.runOnQueue(.main)
 
-    #if DEBUG
     AsyncFunction("devSettings") { (action: String, argument: String?) -> String in
       MainActor.assumeIsolated { SettingsDev.drive(action, argument) }
     }.runOnQueue(.main)

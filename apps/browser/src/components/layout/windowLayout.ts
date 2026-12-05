@@ -1,7 +1,7 @@
 import { dropNativeMeasuredWidth, setNativeMeasuredWidths } from "./measuredWidths";
 import { WindowLayoutAnchorFeed, windowLayoutPreferences, type WindowLayoutAnchors, type WindowLayoutPreferences, type WindowPageMounts } from "@solara/settings";
 import { nativeSidebarShell } from "../sidebar/sidebarShell";
-import { useState } from "react";
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { create } from "zustand";
 import { switchOn } from "../../lib/killSwitches";
@@ -82,7 +82,7 @@ export function watchWindowPreferences(windowId: string, changed: () => void) {
 }
 
 export function useNativeWindowPreferences<T>(windowId: string, select: (value: WindowLayoutPreferences | null) => T): T {
-  const [initial] = useState(() => windowLayoutPreferences(windowId));
+  const initial = useMemo(() => windowLayoutPreferences(windowId), [windowId]);
   return useNativePreferences(useShallow((state) => select(latestWindowPreferences(state[windowId], initial))));
 }
 

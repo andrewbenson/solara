@@ -60,6 +60,7 @@ final class NativeAppStartup {
         committedJoinToken: OnboardingPairingServices.committedJoinToken?())
       return JSONValue.object([
         "onboarding": .string(decision == .resume ? "resume" : "none"),
+        "windowId": JSONValue(presentationWindow(nil)),
         "savedJSON": saved.map { .string($0.text()) } ?? .null,
       ]).text()
     }
@@ -88,6 +89,7 @@ final class NativeAppStartup {
     }
     let payload: JSONObject = [
       "onboarding": .string(action), "savedJSON": saved.map { .string($0.text()) } ?? .null,
+      "windowId": JSONValue(presentationWindow(nil)),
     ]
     let result = JSONValue.object(payload).text()
     self.result = result
@@ -234,7 +236,20 @@ final class NativeAppStartup {
       NSLog("[appIntegration] waiting for JS presentation: %@", event["action"] as? String ?? "unknown")
       return
     }
-    presentation(event)
+    if let action = event["action"] as? String, action == "showOnboarding" || action == "toolTour" {
+      var resolved = event
+      resolved["windowId"] = presentationWindow(event["windowId"] as? String) as Any? ?? NSNull()
+      presentation(resolved)
+    } else {
+      presentation(event)
+    }
+  }
+
+  private func presentationWindow(_ requested: String?) -> String? {
+    guard let store = workspace else { return nil }
+    return store.sequence {
+      store.state.resolveWindowId(requested, excluding: store.memory.closingWindows)
+    }
   }
 
   private func read(_ name: String) -> JSONValue? {

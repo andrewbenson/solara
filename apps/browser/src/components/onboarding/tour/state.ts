@@ -72,6 +72,10 @@ export const useTour = create<TourState>(() => ({ windowId: null, stops: [], ind
 export async function startToolTour(windowId?: string | null) {
   const id = resolveWindowId(useBrowser.getState(), windowId);
   if (!id) return;
+  return startToolTourInWindow(id);
+}
+
+export async function startToolTourInWindow(id: string) {
   const session = useTour.getState().session + 1;
   useTour.setState({ windowId: null, stops: [], index: 0, session });
   await closeNewTabReleaseNotes();
@@ -100,5 +104,3 @@ export function openVideoTour(windowId?: string | null) {
   const url = videoTourUrl();
   if (url) openUrls([url], windowId);
 }
-
-if (__DEV__) (globalThis as { acTour?: unknown }).acTour = { store: useTour, start: startToolTour, step: stepToolTour, end: endToolTour };

@@ -21,12 +21,12 @@ const sources = {
   `,
   "../components/onboarding/state": `
     const f = globalThis.appIntegrationTest;
-    export const startOnboarding = (id, step, requestId) => { if (f.startError) throw new Error("failed mount"); f.help.push(["onboarding", id, step, requestId]); };
-    export const resumeOnboarding = (saved) => { f.startup.push(["resume", saved]); };
+    export const startOnboarding = () => { throw new Error("legacy onboarding mount"); };
+    export const startOnboardingInWindow = (id, requestId) => { if (f.startError) throw new Error("failed mount"); f.help.push(["onboarding", id, "intro", requestId]); };
+    export const resumeOnboarding = (saved, id) => { f.startup.push(["resume", saved, id]); };
   `,
-  "../components/onboarding/tour/state": `export const endToolTour = () => {}; export const startToolTour = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
-  "../store/browser": `export const useBrowser = { getState: () => globalThis.appIntegrationTest.state };`,
-  "../store/model": `export const resolveWindowId = () => globalThis.appIntegrationTest.noWindow ? null : "w";`,
+  "../components/onboarding/tour/state": `export const endToolTour = () => {}; export const startToolTour = async () => { throw new Error("legacy tour mount"); }; export const startToolTourInWindow = async (id) => { globalThis.appIntegrationTest.help.push(["tool", id]); };`,
+  "../store/browser": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
   "../store/nativeStore": `export const nativeSafeMode = () => true;`,
   "./persistLatch": `export const persistenceRefused = () => false;`,
   "./actions": `export const openUrls = (urls, id) => { globalThis.appIntegrationTest.help.push(["urls", urls, id]); };`,
@@ -48,14 +48,24 @@ test("native launch guards and presentation report completion after onboarding",
   assert.deepEqual(f.options, { development: true, persistenceRefused: false, safeMode: true, hostedOnboarding: true });
   await Promise.resolve();
   assert.deepEqual(f.startup, []);
-  f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}' });
-  await startup;
-  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }], ["complete"]]);
+  f.mirrorUnavailable = true;
+  try {
+    f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}', windowId: "native-window" });
+    await startup;
+  } finally {
+    f.mirrorUnavailable = false;
+  }
+  assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }, "native-window"], ["complete"]]);
 });
 
 test("native presentation retains onboarding, tour and unowned URL effects", () => {
-  f.presentation({ action: "showOnboarding", windowId: "w", requestId: "replay-1" });
-  f.presentation({ action: "toolTour", windowId: "w" });
+  f.mirrorUnavailable = true;
+  try {
+    f.presentation({ action: "showOnboarding", windowId: "w", requestId: "replay-1" });
+    f.presentation({ action: "toolTour", windowId: "w" });
+  } finally {
+    f.mirrorUnavailable = false;
+  }
   f.presentation({ action: "openURL", windowId: "w", url: "https://example.com" });
   assert.deepEqual(f.help, [["onboarding", "w", "intro", "replay-1"], ["tool", "w"], ["urls", ["https://example.com"], "w"]]);
 });
@@ -66,7 +76,7 @@ for (const failure of ["hostOff", "noWindow", "startError"]) {
     console.warn = () => {};
     f[failure] = true;
     try {
-      f.presentation({ action: "showOnboarding", windowId: "w", requestId: failure });
+      f.presentation({ action: "showOnboarding", windowId: failure === "noWindow" ? null : "w", requestId: failure });
       assert.equal(f.cancelled.at(-1), failure);
     } finally {
       f[failure] = false;

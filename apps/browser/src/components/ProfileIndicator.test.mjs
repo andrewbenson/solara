@@ -18,11 +18,12 @@ function component(nativeLayout, anchorsAvailable) {
     "react/jsx-runtime": require("react/jsx-runtime"),
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "./primitives": { useHover: () => ({ hovered: false, hoverProps: {} }) },
-    "../store/hooks": {
-      useWindowId: () => "w",
-      useIsIncognito: () => false,
-      useProfiles: () => [{ name: "Personal" }, { name: "Work" }],
-      useWindowProfile: () => ({ name: "Work" }),
+    "../store/hooks": { useWindowId: () => "w" },
+    "./layout/windowLayout": {
+      useNativeWindowPreferences: (windowId, select) => {
+        assert.equal(windowId, "w");
+        return select({ profileChrome: { title: "Work", privateWindow: false, color: "plum", theme: null, count: 2 } });
+      },
     },
     "../lib/theme": { useTheme: () => ({ dark: false }), profileNameColor: () => "#000000" },
     "./layout/measuredWidths": { setMeasuredWidth, useMeasuredWidth: (key) => useWidths.getState()[key] },

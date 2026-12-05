@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
 function preferencesFixture(native = {}) {
+  let initialValue, memoKey, memoValue;
   function create(initial) {
     if (!initial) return create;
     let state = initial();
@@ -16,10 +17,16 @@ function preferencesFixture(native = {}) {
     });
   }
   const modules = {
-    react: { useState: (initial) => [initial()] },
+    react: {
+      useState: (initial) => [initialValue ??= initial()],
+      useMemo: (factory, [key]) => {
+        if (memoKey !== key) { memoKey = key; memoValue = factory(); }
+        return memoValue;
+      },
+    },
     zustand: { create },
     "zustand/react/shallow": { useShallow: (select) => select },
-    "@solara/settings": { WindowLayoutAnchorFeed: class {}, windowLayoutPreferences: () => native.cached ?? null },
+    "@solara/settings": { WindowLayoutAnchorFeed: class {}, windowLayoutPreferences: (id) => native.read ? native.read(id) : native.cached ?? null },
     "../../lib/theme": { layout: { rowHeight: 30 } },
     "../../store/browser": { batchStoreUpdates: (update) => update() },
     "../../store/nativeStore": { nativeOwnsWorkspace: () => true, nativeStoreRev: () => native.revision },
@@ -60,6 +67,14 @@ test("unrelated window projections keep page mount inputs stable", () => {
   apply({ ...payload, revision: 11, pageMounts: { ...payload.pageMounts, entries: { a: { ...mount, retained: false } } } });
   assert.notEqual(mounts(), previous);
   assert.equal(mounts().entries.a.retained, false);
+});
+
+test("a reused guest reads only the new window's initial preferences", () => {
+  const native = { read: (id) => id === "w" ? { profileId: "work" } : null };
+  const { useNativeWindowPreferences } = preferencesFixture(native);
+  const profile = (id) => useNativeWindowPreferences(id, (value) => value?.profileId);
+  assert.equal(profile("w"), "work");
+  assert.equal(profile("waiting"), undefined);
 });
 
 test("window preferences ignore older deliveries and ended generations", () => {

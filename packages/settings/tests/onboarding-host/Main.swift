@@ -340,10 +340,16 @@ struct HostRegressionTests {
       _ = NativeAppStartup.shared.perform("showOnboarding", windowId: test == "nilWindowReplayRequiresPresentation" ? nil : "A")
       expect(events.isEmpty, "disconnected presentation must remain queued")
       let presentedWindow = test == "automaticMountCannotTakeShowOnboarding" ? "A" : "B"
+      var current = NativeStoreHandle.store!.state
+      if test == "showOnboardingReroutesClosedWindow" { current.windows["A"] = nil }
+      current.windowOrder = [presentedWindow]
+      let replacement = Store(state: current)
+      NativeStoreHandle.resolve = { replacement }
       var presented: HostedContent?
       _ = NativeAppStartup.shared.start(options) { event in
         guard event["action"] as? String == "showOnboarding" else { return }
         events.append(event)
+        expect(event["windowId"] as? String == presentedWindow, "native delivery must target the current window")
         if test != "showOnboardingReroutesClosedWindow" {
           let automatic = HostedViews.make("onboarding", windowId: presentedWindow)
           let state = try! JSONValue.parse(NativeOnboarding.drive("state", nil))

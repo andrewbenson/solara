@@ -282,7 +282,7 @@ enum NativeSidebarMenus {
     WindowHost.openAuxiliary(id: NativeSettingsWindow.windowId, kind: "settings", title: "Settings")
   }
 
-  private static var dismissProfileForm: (() -> Void)?
+  private static var dismissProfileForm: ((String?) -> Void)?
 
   static func performProfile(_ command: String, arg: String?, windowId: String, store: Store) {
     guard let window = store.state.windows[windowId], command == "newProfile" || !window.incognito,
@@ -310,39 +310,76 @@ enum NativeSidebarMenus {
   }
 
   static func createProfile(windowId: String, store: Store, created: @escaping (String) -> Void) {
+    requestProfileCreation(windowId: windowId, store: store, presetName: nil, presetShareWith: nil) { profile in
+      if let profile, !profile.isEmpty { created(profile) }
+    }
+  }
+
+  static func requestProfileCreation(windowId: String, store: Store, presetName: String?, presetShareWith: String?,
+    finished: @escaping (String?) -> Void) {
     guard let window = store.state.windows[windowId], let content = WindowHost.contentView(windowId),
-      let hostWindow = content.window, !store.memory.closingWindows.contains(windowId) else { return }
-    dismissProfileForm?()
+      let hostWindow = content.window, !store.memory.closingWindows.contains(windowId) else { return finished(nil) }
+    dismissProfileForm?(nil)
     let shell = NativeWindowShell.host(windowId)?.shell
     let parent = shell?.overlay ?? content
     let model = CreateProfileFormModel()
     model.key = UUID().uuidString
-    model.profiles = store.state.profileOrder.compactMap { id in
-      guard let profile = store.state.profiles[id] else { return nil }
-      return ProfileSummary(id: id, name: profile.name, color: ProfileColorValue(rawValue: profile.color) ?? .plum, dataId: profile.dataId)
+    model.presetName = presetName ?? ""
+    model.presetShareWith = presetShareWith
+    let subscription = store.sequence {
+      let token = store.subscribe { [weak model, weak store] commit in
+        guard !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") else { return }
+        Task { @MainActor [weak model, weak store] in
+          guard let model, let store, WorkspaceWrites.store === store else { return }
+          let current = SettingsModel.profiles(store.state).map(ProfilesAdapter.summary)
+          if model.profiles != current { model.profiles = current }
+        }
+      }
+      model.profiles = SettingsModel.profiles(store.state).map(ProfilesAdapter.summary)
+      return token
     }
-    model.current = window.incognito ? store.state.settings.string("defaultProfileId") ?? "default" : window.profileId
+    model.current = window.incognito ? store.state.settings.defaultProfileId : window.profileId
     model.dark = parent.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let view = NSHostingView(rootView: CreateProfileFormView(model: model))
     view.frame = parent.bounds
     view.autoresizingMask = [.width, .height]
     let key = model.key
     let closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: hostWindow, queue: .main) { _ in
-      MainActor.assumeIsolated { dismissProfileForm?() }
+      MainActor.assumeIsolated { dismissProfileForm?(nil) }
     }
-    dismissProfileForm = { [weak view, weak shell] in
+    dismissProfileForm = { [weak view, weak shell, weak store] result in
+      store?.unsubscribe(subscription)
       NotificationCenter.default.removeObserver(closing)
       dismissProfileForm = nil
       view?.removeFromSuperview()
       shell?.setModal(key, shown: false)
+      finished(result)
     }
     model.onEvent = { [weak view, weak store] event in
       guard view?.superview != nil else { return }
-      dismissProfileForm?()
-      guard case .create(let name, let color, let shareWith) = event, let store, WorkspaceWrites.store === store,
-        store.state.windows[windowId]?.profileId == window.profileId, !store.memory.closingWindows.contains(windowId) else { return }
-      let options: JSONObject = ["name": .string(name), "color": .string(color), "shareWith": JSONValue(shareWith)]
-      if let id = (try? store.dispatch(Command("createProfile", [.object(options)]), origin: .native))?.result?.string { created(id) }
+      guard case .create(let name, let color, let requestedShare) = event, let store, WorkspaceWrites.store === store,
+        store.state.windows[windowId]?.profileId == window.profileId, !store.memory.closingWindows.contains(windowId)
+      else {
+        dismissProfileForm?(nil)
+        return
+      }
+      if store.config.safeMode, let settings = NativeSettingsHandle.model {
+        dismissProfileForm?("")
+        _ = ProfilesAdapter(store: StoreSettingsSource(model: settings))
+          .createProfile(name: name, color: ProfileColorValue(rawValue: color) ?? .plum, shareWith: requestedShare)
+        return
+      }
+      let id: String? = store.sequence {
+        let state = store.state
+        guard state.windows[windowId]?.profileId == window.profileId, !store.memory.closingWindows.contains(windowId) else { return nil }
+        let shareWith = requestedShare.flatMap { requested in
+          state.profiles[requested] != nil ? requested : state.profileOrder.first { state.profiles[$0] != nil }
+        }
+        guard requestedShare == nil || shareWith != nil else { return nil }
+        let command = SettingsWrites.createProfile(name: name, color: color, shareWith: shareWith)
+        return (try? store.dispatch(command, origin: .native))?.result?.string
+      }
+      dismissProfileForm?(id)
     }
     parent.addSubview(view, positioned: .above, relativeTo: nil)
     shell?.setModal(key, shown: true)

@@ -6,7 +6,7 @@ import { pagesDrivers } from "../components/pages/devDrivers";
 import { usePages } from "../components/layout/pageState";
 import { openSettings } from "../components/settings/windows";
 import { useSidebarUi } from "../components/sidebar/state";
-import { useBrowser } from "../store/browser";
+import { useBrowser, type BrowserState } from "../store/browser";
 import * as actions from "./actions";
 import { bookmarkCatalog } from "../store/bookmarkProjection";
 import { commandHandlers, runCommand } from "./commands";
@@ -42,6 +42,19 @@ export function startDevHarness() {
   };
   const ac = {
     store, actions, runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
+    pauseProfileWindowMirror: () => {
+      if (!__DEV__ || shell.launchEnvironment("SOLARA_BACKGROUND") !== "1" ||
+        shell.launchEnvironment("SOLARA_B3_MIRROR_TEST") !== "1") return false;
+      const apply = useBrowser.setState;
+      useBrowser.setState = ((update: Partial<BrowserState> | ((state: BrowserState) => Partial<BrowserState>), replace?: boolean) => {
+        const state = useBrowser.getState();
+        const next = typeof update === "function" ? update(state) : update;
+        const { profiles, profileOrder, windows, windowOrder } = state;
+        if (replace) apply({ ...state, ...next, profiles, profileOrder, windows, windowOrder }, true);
+        else apply({ ...next, profiles, profileOrder, windows, windowOrder });
+      }) as typeof useBrowser.setState;
+      return true;
+    },
     pageState: usePages,
     reload: () => setTimeout(() => require("react-native").DevSettings.reload(), 100),
     panelFrameMarks: () => require("./perfMarks").panelFrameMarks() as [string, number][],

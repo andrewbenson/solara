@@ -3,8 +3,10 @@ import { useState } from "react";
 import { Symbol } from "@solara/shell";
 import { Pressable, Text, View } from "react-native";
 import { profileNameColor, useTheme } from "../lib/theme";
-import { useIsIncognito, useProfiles, useWindowId, useWindowProfile } from "../store/hooks";
+import { useWindowId } from "../store/hooks";
+import type { Profile } from "../store/types";
 import { setMeasuredWidth, useMeasuredWidth } from "./layout/measuredWidths";
+import { useNativeWindowPreferences } from "./layout/windowLayout";
 import { useHover } from "./primitives";
 
 const PAD = 9;
@@ -15,26 +17,23 @@ export const PROFILE_INDICATOR_X = 84;
 
 function useIndicator(room: number) {
   const theme = useTheme();
-  const incognito = useIsIncognito();
-  const profiles = useProfiles();
-  const profile = useWindowProfile();
-  const title = incognito ? "Incognito" : profile.name;
+  const windowId = useWindowId();
+  const profile = useNativeWindowPreferences(windowId, (value) => value?.profileChrome);
+  const incognito = profile?.privateWindow ?? false;
+  const title = profile?.title ?? "";
   const textWidth = useMeasuredWidth(`profile-name|${title}`);
-  const shown = (incognito || profiles.length >= 2) && room >= ICON_WIDTH;
+  const shown = (incognito || (profile?.count ?? 0) >= 2) && room >= ICON_WIDTH;
   const nameRoom = room - 2 * PAD;
   const showName = !!textWidth && (textWidth <= nameRoom || nameRoom >= MIN_CUT_NAME);
   const width = !shown ? 0 : showName ? Math.min(room, textWidth + 2 * PAD) : ICON_WIDTH;
-  const color = incognito ? theme.textPrimary : profileNameColor(profile, theme.dark);
+  const color = incognito || !profile ? theme.textPrimary : profileNameColor({
+    color: profile.color as Profile["color"],
+    theme: (profile.theme ?? undefined) as Profile["theme"],
+  }, theme.dark);
   return { incognito, title, textWidth, shown, showName, width, color };
 }
 
 export const useProfileIndicatorWidth = (room: number) => useIndicator(room).width;
-
-export function useProfileTitle() {
-  const incognito = useIsIncognito();
-  const profile = useWindowProfile();
-  return incognito ? "Incognito" : profile.name;
-}
 
 export function ProfileNameMeasure({ title }: { title: string }) {
   const windowId = useWindowId();

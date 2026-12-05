@@ -213,6 +213,7 @@ struct OnboardingTextRepresentable: NSViewRepresentable {
   }
 }
 
+#if DEBUG
 @MainActor
 public enum OnboardingProbe {
   public struct Row: Sendable {
@@ -223,6 +224,12 @@ public enum OnboardingProbe {
 
   public static var enabled = false
   public static var rows: [String: Row] = [:]
+
+  public static func control(_ name: String, in host: NSView) -> NSView? {
+    guard !host.isHidden else { return nil }
+    if let label = host as? OnboardingTextNSView, label.text == name, !label.bounds.isEmpty { return label }
+    return host.subviews.reversed().lazy.compactMap { control(name, in: $0) }.first
+  }
 }
 
 struct OnboardingProbeModifier: ViewModifier {
@@ -244,3 +251,4 @@ struct OnboardingProbeModifier: ViewModifier {
     }
   }
 }
+#endif

@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
   echo 'usage: scripts/agent/probe-scan <Solara.app>'
-  echo 'Fails if any Mach-O anywhere in the bundle carries native probes, Debug trace hooks, the Settings dispatcher, or the Debug notification override.'
+  echo 'Fails if any Mach-O anywhere in the bundle carries native probes, Debug trace hooks, the Settings or onboarding dispatcher, or the Debug notification override.'
   exit 0
 fi
 app="${1:?usage: scripts/agent/probe-scan <Solara.app>}"
@@ -28,6 +28,10 @@ while IFS= read -r -d '' binary; do
     echo "error: Debug Settings dispatcher implementation in $binary" >&2
     found=1
   fi
+  if grep -qE 'NativeOnboardingO5drive|OnboardingProbe' <<<"$symbols"; then
+    echo "error: Debug onboarding implementation in $binary" >&2
+    found=1
+  fi
   text=$(strings -a "$binary") || { echo "error: can't read strings from $binary" >&2; exit 1; }
   probe_selectors=$(grep -xE 'dev[[:alnum:]_]*Probe(:([[:alnum:]_]+:)*)?' <<<"$text" || true)
   if [ -n "$probe_selectors" ]; then
@@ -36,6 +40,10 @@ while IFS= read -r -d '' binary; do
   fi
   if grep -qxE 'devSettings(Switch|Writes)' <<<"$text"; then
     echo "error: Debug Settings dispatcher registration in $binary" >&2
+    found=1
+  fi
+  if grep -qxE 'devOnboarding|OnboardingProbe(Modifier)?' <<<"$text"; then
+    echo "error: Debug onboarding probe or dispatcher string in $binary" >&2
     found=1
   fi
   trace_bridges=$(grep -xE "$dev_trace" <<<"$text" | grep -vxE 'dev(PageFrame|KeyEquivalent|FocusHandoff)Trace' || true)

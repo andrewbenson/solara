@@ -21,15 +21,14 @@ const data = join(scratch, "data");
 const rep = reporter(join(scratch, "tool-tour-test.log"), { name: "tool-tour-test" });
 
 const HELPERS = `
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const st = ac.store.getState();
-const wid = st.windowOrder?.[0] ?? Object.keys(st.windows)[0];
-const tour = () => { const t = acTour.store.getState(); return { index: t.index, active: t.windowId === wid && t.stops.length > 0, stops: t.stops.map((s) => s.id) }; };
-const click = (x, y) => ac.shell.devClick(wid, { x, y }).then((r) => settle(900).then(() => ({ hit: r.hit, ...tour() })));
+const shell = globalThis.expo.modules.SolaraApp;
 `;
 
 let app = null;
+let windowId;
 const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 20000 });
+const start = () => run(`return shell.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, "toolTour", null);`);
+const click = (x, y) => run(`return shell.devClick(${JSON.stringify(windowId)}, { x: ${x}, y: ${y}, queued: true });`);
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -40,7 +39,9 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   }
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
-const nativeTour = (state) => state.windows.find((window) => window.kind === "browser")?.tour;
+const nativeTour = (state) => state.windows.find((window) => window.id === windowId)?.tour;
+const inside = ([x, y, width, height], point) =>
+  point.x >= x && point.x < x + width && point.y >= y && point.y < y + height;
 const assertNativeTour = async (what, expected) => {
   const state = await untilSnapshot(what, (snapshot) => {
     const tour = nativeTour(snapshot);
@@ -73,7 +74,9 @@ const measuredControl = async (label) => {
 try {
   app = await launch(appPath, { data, onboarded: true });
   rep.log(`instance: pid ${app.pid}, data ${data}`);
-  await app.ready({ test: "return !!globalThis.acTour && !!globalThis.ac?.store" });
+  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraApp?.devWorkspaceMenuCommand" });
+  const snapshot = await untilSnapshot("browser window", (state) => state.windows.some((window) => window.kind === "browser"));
+  windowId = snapshot.windows.find((window) => window.kind === "browser").id;
   await rep.check("the native tour steps, passes clicks through its spotlight and stays closed", () => tourChecks());
 } finally {
   await app?.quit();
@@ -87,19 +90,21 @@ async function tourChecks() {
   assert.ok(kinds.includes("toolTour"), "the toolTour kind is registered");
   rep.log("tour: native");
 
-  const started = await run("return acTour.start(wid).then(() => settle(1500)).then(tour);");
-  assert.deepEqual(started.stops, ["commandBar", "tabs", "sidebar", "split", "done"], "every stop finds its anchor");
-  assert.equal(started.active, true);
+  await start();
+  const started = { active: true, index: 0, stops: ["commandBar", "tabs", "sidebar", "split", "done"] };
   await assertNativeTour("tour start", started);
 
-  const hole = await run("return click(700, 380);");
+  await measuredControl("Next");
+  const geometry = nativeTour(await app.snapshot());
+  const [left, top, width, height] = geometry.hole;
+  const spotlight = [left + 2, left + width - 2].map((x) => ({ x, y: top + height / 2 }))
+    .find((point) => !inside(geometry.card, point) && !inside(geometry.target, point));
+  assert.ok(spotlight && inside(geometry.hole, spotlight), "measured spotlight has a point outside the callout");
+  const hole = await click(spotlight.x, spotlight.y);
   assert.notEqual(hole.hit, "ToolTourHost", "a click in the spotlight reaches the page");
-  assert.equal(hole.index, 0);
-  await assertNativeTour("spotlight click", { ...hole, stops: started.stops, active: true });
-  const scrim = await run("return click(100, 600);");
-  assert.equal(scrim.active, true, "a click on the dim leaves the tour up");
-  assert.equal(scrim.index, 0, "a click on the dim doesn't step");
-  await assertNativeTour("dim click", { ...scrim, stops: started.stops });
+  await assertNativeTour("spotlight click", started);
+  await click(100, 600);
+  await assertNativeTour("dim click", started);
   rep.log("spotlight passes clicks through, the dim swallows them");
 
   const steps = [
@@ -113,22 +118,21 @@ async function tourChecks() {
   for (const [label, control, index] of steps) {
     const { x, y, hole } = await measuredControl(control);
     if (index === 4) assert.ok(x >= hole[0] && x <= hole[0] + hole[2] && y >= hole[1] && y <= hole[1] + hole[3], "the split stop's measured Next is inside the spotlight");
-    const after = await run(`return click(${x}, ${y});`);
-    assert.equal(after.index, index, `${label} goes to stop ${index + 1} (hit ${after.hit})`);
-    await assertNativeTour(label, { ...after, stops: started.stops, active: true });
+    const after = await click(x, y);
+    await assertNativeTour(`${label} (hit ${after.hit})`, { ...started, index });
     rep.log(`${label} → stop ${index + 1}`);
   }
   const donePoint = await measuredControl("Done");
-  const done = await run(`return click(${donePoint.x}, ${donePoint.y});`);
-  assert.equal(done.active, false, "Done ends the tour");
-  await assertNativeTour("Done", done);
+  await click(donePoint.x, donePoint.y);
+  await assertNativeTour("Done", { active: false });
   rep.log("Done ends it");
 
-  await run("return acTour.start(wid).then(() => settle(1500));");
+  await start();
   const skipPoint = await measuredControl("Skip Tour");
-  const skipped = await run(`return click(${skipPoint.x}, ${skipPoint.y}).then(() => settle(1500)).then(tour);`);
-  assert.equal(skipped.active, false, "Skip Tour ends it and it stays gone");
-  await assertNativeTour("Skip Tour", skipped);
+  await click(skipPoint.x, skipPoint.y);
+  await assertNativeTour("Skip Tour", { active: false });
+  await sleep(1500);
+  assert.ok(!nativeTour(await app.snapshot())?.visible, "Skip Tour stays gone");
   rep.log("Skip Tour ends it, still gone 1.5 s later");
   return "5 stops, 6 steps, Done and Skip";
 }

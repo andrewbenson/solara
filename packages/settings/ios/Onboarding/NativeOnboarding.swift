@@ -23,7 +23,9 @@ enum NativeOnboarding {
 
   static func register() {
     guard enabled else { return }
+    #if DEBUG
     OnboardingProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
+    #endif
     HostedViews.register(kind) { windowId, state in
       let presentation = (try? JSONValue.parse(state))?.object
       let requestId = presentation?["requestId"]?.string ?? ""
@@ -62,6 +64,7 @@ enum NativeOnboarding {
     adapter.dispose()
   }
 
+  #if DEBUG
   static func drive(_ action: String, _ argument: String?) -> String {
     guard enabled else { return #"{"error":"native onboarding is off"}"# }
     guard let model = sessions.last?.model else { return #"{"active":false}"# }
@@ -75,6 +78,12 @@ enum NativeOnboarding {
     case "skip": model.skip()
     case "finish": model.finish()
     case "state": break
+    case "control":
+      guard let host = sessions.last?.view, let content = host.window?.contentView,
+        let control = OnboardingProbe.control(argument ?? "", in: host) else { return #"{"found":false}"# }
+      let frame = content.convert(control.bounds, from: control)
+      let top = content.isFlipped ? frame.minY : content.bounds.height - frame.maxY
+      return json(["found": true, "frame": [frame.minX, top, frame.width, frame.height]])
     case "find":
       guard let view = sessions.last?.view, let window = view.window, let content = window.contentView else { return #"{"error":"no window"}"# }
       guard let row = OnboardingProbe.rows[argument ?? ""] else { return #"{"found":false}"# }
@@ -86,6 +95,8 @@ enum NativeOnboarding {
     }
     return json(["active": model.isActive, "step": model.step.rawValue, "sub": model.sub, "windowId": sessions.last?.windowId ?? ""])
   }
+
+  #endif
 
   #if SOLARA_PROBES
   static var probeSync: [String: Any] {
@@ -161,11 +172,12 @@ enum NativeOnboarding {
   }
   #endif
 
+  #if DEBUG
   private static func json(_ object: [String: Any]) -> String {
     guard let data = try? JSONSerialization.data(withJSONObject: object), let text = String(data: data, encoding: .utf8) else { return "{}" }
     return text
   }
-
+  #endif
 }
 
 @MainActor

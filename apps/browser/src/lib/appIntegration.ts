@@ -5,11 +5,9 @@ import {
   onAppIntegrationPresentation,
   startNativeAppStartup,
 } from "@solara/settings";
-import { startOnboarding, resumeOnboarding } from "../components/onboarding/state";
-import { endToolTour, startToolTour } from "../components/onboarding/tour/state";
-import { useBrowser } from "../store/browser";
+import { startOnboardingInWindow, resumeOnboarding } from "../components/onboarding/state";
+import { endToolTour, startToolTourInWindow } from "../components/onboarding/tour/state";
 import { nativeSafeMode } from "../store/nativeStore";
-import { resolveWindowId } from "../store/model";
 import { openUrls } from "./actions";
 import { persistenceRefused } from "./persistLatch";
 
@@ -29,16 +27,16 @@ export function startAppIntegrationPresentation() {
             cancelReplay();
             return void console.warn("[appIntegration] native onboarding host is off");
           }
-          if (!resolveWindowId(useBrowser.getState(), windowId)) {
+          if (!windowId) {
             cancelReplay();
             return void console.warn("[appIntegration] no window for onboarding");
           }
-          return startOnboarding(windowId, "intro", requestId);
+          return startOnboardingInWindow(windowId, requestId);
         case "endToolTour":
           return endToolTour();
         case "toolTour":
-          if (!resolveWindowId(useBrowser.getState(), windowId)) return void console.warn("[appIntegration] no window for tool tour");
-          return void startToolTour(windowId).catch((error) => console.warn("[appIntegration] tool tour failed", error));
+          if (!windowId) return void console.warn("[appIntegration] no window for tool tour");
+          return void startToolTourInWindow(windowId).catch((error) => console.warn("[appIntegration] tool tour failed", error));
         case "openURL":
           if (url) openUrls([url], windowId);
       }
@@ -52,12 +50,12 @@ export function startAppIntegrationPresentation() {
     persistenceRefused: persistenceRefused(),
     safeMode: nativeSafeMode(),
     hostedOnboarding: hostedKinds().includes("onboarding"),
-  }).then(async ({ onboarding, savedJSON }) => {
-    if (onboarding !== "none" && !resolveWindowId(useBrowser.getState(), null)) {
+  }).then(async ({ onboarding, savedJSON, windowId }) => {
+    if (onboarding !== "none" && !windowId) {
       console.warn("[appIntegration] no window for automatic onboarding");
     } else {
-      if (onboarding === "start") startOnboarding();
-      if (onboarding === "resume" && savedJSON) resumeOnboarding(JSON.parse(savedJSON));
+      if (onboarding === "start" && windowId) startOnboardingInWindow(windowId);
+      if (onboarding === "resume" && savedJSON && windowId) resumeOnboarding(JSON.parse(savedJSON), windowId);
     }
     await completeNativeAppStartup();
   }).catch((error) => console.warn("[appIntegration] startup failed", error));

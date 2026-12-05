@@ -36,7 +36,7 @@ function SidebarFallback({ width, addressBar }: { width: number; addressBar: boo
   useLayoutEffect(() => dismissHoverIn(windowId), [windowId, current]);
   const header = addressBar ? SIDEBAR_HEADER_WITH_FIELD : layout.sidebarHeader;
   const hasDownloads = useNativeWindowPreferences(windowId, (value) => value?.hasDownloads === true);
-  const dots = useProfileDotsShown();
+  const dots = useProfileDotsShown(windowId);
   const footerDownloads = addressBar && hasDownloads;
   const pending = usePendingUpdate();
   const footerRow = dots || footerDownloads ? PROFILE_DOTS_HEIGHT : 0;

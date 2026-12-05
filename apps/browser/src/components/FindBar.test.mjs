@@ -28,9 +28,11 @@ function fixture() {
     "../lib/focusClaims": { findFocus: (id) => `find:${id}`, claimFocusTag: (windowId, destination, claim) => effects.push(["claim", windowId, destination, claim()]) },
     "../lib/theme": { useTheme: () => theme, hex: (value) => value },
     "../lib/webviews": { webviews: new Map([["a", page]]) },
-    "./layout/windowLayout": { useNativeWindowPreferences: (_id, select) => select({ pageMounts: { entries: { a: { blank: f.blank } } } }) },
+    "./layout/windowLayout": { useNativeWindowPreferences: (id, select) => {
+      assert.equal(id, "w");
+      return select({ pageMounts: { entries: { a: { blank: f.blank } } }, findByTab: f.retired ? {} : { a: f.find } });
+    } },
     "../store/nativeStore": { nativeWrite: ({ name, args }) => { effects.push([name, ...args]); Object.assign(f.find, args[1]); } },
-    "../store/hooks": { useFind: () => f.find },
     "./primitives": { IconButton: "IconButton", useHover: () => ({ hovered: false, hoverProps: {} }) },
   };
   const exports = {};
@@ -75,6 +77,9 @@ test("closed find and tabs without pages mount no controls", () => {
   assert.equal(f.render(), null);
   f.find.open = true;
   f.blank = true;
+  assert.equal(f.render(), null);
+  f.blank = false;
+  f.retired = true;
   assert.equal(f.render(), null);
 });
 

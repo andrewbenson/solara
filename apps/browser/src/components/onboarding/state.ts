@@ -321,17 +321,25 @@ export const saveIntroMusicMuted = (muted: boolean) => save({ introMusicMuted: m
 const FRESH = { preset: "dia", source: null, draft: {}, extras: {}, baseline: {}, picked: {} } satisfies Partial<OnboardingState>;
 
 export function startOnboarding(windowId?: string | null, step: OnboardingStep = "intro", requestId: string | null = null) {
-  if (persistenceRefused()) return;
   const id = resolveWindowId(useBrowser.getState(), windowId);
   if (!id) return;
+  mountOnboarding(id, step, requestId);
+}
+
+export function startOnboardingInWindow(windowId: string, requestId?: string) {
+  mountOnboarding(windowId, "intro", requestId ?? null);
+}
+
+function mountOnboarding(id: string, step: OnboardingStep, requestId: string | null) {
+  if (persistenceRefused()) return;
   endToolTour();
   useOnboarding.setState((s) => ({ ...FRESH, windowId: id, requestId: requestId || null, step, sub: 0, leaving: false, tourAfter: false, session: s.session + 1 }));
   if (!hostedKinds().includes("onboarding")) save({ step, sub: 0, source: null, preset: "dia", picked: {} });
 }
 
-export function resumeOnboarding(saved: Saved) {
+export function resumeOnboarding(saved: Saved, windowId?: string) {
   if (persistenceRefused()) return;
-  const id = resolveWindowId(useBrowser.getState(), null);
+  const id = windowId ?? resolveWindowId(useBrowser.getState(), null);
   if (!id) return;
   const step = saved.step && STEPS.includes(saved.step) && saved.step !== "intro" ? saved.step : "source";
   const source = saved.source ?? null;
@@ -348,7 +356,7 @@ export function resumeOnboarding(saved: Saved) {
     tourAfter: false,
     session: s.session + 1,
   }));
-  const sub = Math.min(saved.sub ?? 0, questionsFor(step).length - 1);
+  const sub = windowId ? (saved.sub ?? 0) : Math.min(saved.sub ?? 0, questionsFor(step).length - 1);
   if (sub > 0) useOnboarding.setState({ sub });
 }
 

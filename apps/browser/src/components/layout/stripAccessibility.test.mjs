@@ -31,11 +31,11 @@ function load(path, modules, suffix = "") {
 for (const incognito of [false, true]) {
   test(`profile control announces its button name with incognito=${incognito}`, () => {
     const { ProfileIndicator } = load("../ProfileIndicator.tsx", {
-      "../store/hooks": {
-        useWindowId: () => "w1",
-        useIsIncognito: () => incognito,
-        useProfiles: () => [{}, {}],
-        useWindowProfile: () => ({ name: "Personal" }),
+      "../store/hooks": { useWindowId: () => "w1" },
+      "./layout/windowLayout": {
+        useNativeWindowPreferences: (_, select) => select({
+          profileChrome: { privateWindow: incognito, title: incognito ? "Incognito" : "Personal", count: 2 },
+        }),
       },
       "../lib/theme": { useTheme: () => ({}), profileNameColor: () => "#000000" },
       "./layout/measuredWidths": { useMeasuredWidth: () => 50 },

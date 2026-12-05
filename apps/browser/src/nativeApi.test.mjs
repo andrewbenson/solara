@@ -58,6 +58,12 @@ test("legacy bundles and native builds are refused before main can start JS clea
   }
 });
 
+test("the Swift profile form and window projection require a build after API 151", () => {
+  const result = boot(jsVersion(), 151);
+  assert.match(result.skew, /Native API skew/);
+  assert.deepEqual(result.events, ["registered:main", "native-api-skew"]);
+});
+
 test("the native bookmark projection feed requires the upgraded native bridge", () => {
   assert.ok(jsVersion() >= 40);
   assert.ok(nativeVersion() >= 40);

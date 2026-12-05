@@ -16,6 +16,7 @@ type NativeSettingsModule = {
   startWorkspaceWindows?(focusedFirst: boolean): Promise<void>;
   closeWorkspaceTab?(tabId: string, successor: string | null): Promise<boolean>;
   workspaceCommand?(command: string, arg: string | null, windowId: string | null): boolean;
+  requestProfileCreation?(windowId: string | null, name: string | null, shareWith: string | null): Promise<string | null>;
   pageCommandReceipt?(tabId: string): string | null;
   pageNavigationEntries?(tabId: string): Promise<string>;
   openSplitPane?(windowId: string, options: string): string | null;
@@ -122,7 +123,7 @@ export const nativeInstallCli = (reason: string) =>
 
 export type AppIntegrationPresentation = { action: "showOnboarding" | "toolTour" | "endToolTour" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
 export type AppStartupOptions = { development: boolean; persistenceRefused: boolean; safeMode: boolean; hostedOnboarding: boolean };
-export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null };
+export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null };
 
 export const onAppIntegrationPresentation = (listener: (event: AppIntegrationPresentation) => void): EventSubscription | null =>
   native?.addListener("onAppIntegrationPresentation", listener) ?? null;
@@ -489,6 +490,10 @@ export function startNativeWorkspaceWindows(focusedFirst: boolean): Promise<void
 
 export function closeNativeWorkspaceTab(tabId: string, successor?: string): Promise<boolean> {
   return native?.closeWorkspaceTab?.(tabId, successor ?? null) ?? Promise.resolve(false);
+}
+
+export function requestNativeProfileCreation(windowId?: string, name?: string, shareWith?: string): Promise<string | null> {
+  return native?.requestProfileCreation?.(windowId ?? null, name ?? null, shareWith ?? null) ?? Promise.resolve(null);
 }
 
 export async function pageNavigationEntries(tabId: string): Promise<{ url: string; title: string; current: boolean }[]> {

@@ -345,7 +345,9 @@ extension View {
         .toggleStyle(.checkbox)
         .disabled(disabled)
     }
+    #if DEBUG
     .modifier(OnboardingProbeModifier(title: title, on: on, disabled: disabled))
+    #endif
   }
 }
 

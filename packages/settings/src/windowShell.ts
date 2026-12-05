@@ -71,6 +71,15 @@ export type WindowCommandPanel = {
 };
 
 export type WindowLayoutPreferences = {
+  findByTab: Record<string, { open: boolean; query: string; count: number | null; active: number; focusRequest?: number; replace?: boolean }>;
+  profileChrome: {
+    title: string;
+    privateWindow: boolean;
+    color: string;
+    theme: unknown;
+    count: number;
+    dots: { id: string; name: string }[];
+  };
   generation: number;
   revision: number;
   topTabs: boolean;

@@ -671,8 +671,8 @@ pages: try {
       const pending = app.eval(`const s = ac.store.getState(); globalThis.__created = undefined; ac.actions.createProfile(Object.keys(s.windows)[0], ${jsLiteral(preset ?? {})}).then((id) => { globalThis.__created = id; }); return true`);
       await pending;
       return until(async () => {
-        const all = (await readPages(app));
-        return { ok: all.some((p) => p.kind === "createProfile") };
+        const responder = await dev("type:");
+        return { ok: /NSTextView|NSTextField|FieldEditor|TextField/.test(responder) };
       });
     };
     const created = () => until(async () => ({ ok: (await app.eval(`return globalThis.__created !== undefined`)) }));

@@ -69,11 +69,11 @@ const click = ([x, y]) => act("mouse:down:" + x + "," + y).then(() => settle(70)
 const S = globalThis.expo.modules.SolaraSettings;
 const nativeOverlay = () => (S.devOnboarding ? S.devOnboarding("state").then((t) => JSON.parse(t).active === true) : Promise.resolve(false));
 const findNative = (label) => S.devOnboarding("find", label).then((t) => JSON.parse(t));
-const goStep = (step) => nativeOverlay().then((n) => (n ? S.devOnboarding("go", step + ":0") : acOnboarding.store.getState().go(step)));
+const goStep = (step) => S.devOnboarding("go", step + ":0");
 const isChecked = (label) => nativeOverlay().then((n) => (n ? findNative(label).then((e) => e.value === "1") : checked(label)));
 const isDisabled = (label) => nativeOverlay().then((n) => (n ? findNative(label).then((e) => e.enabled === false) : !!checkRow(label)?.memoizedProps.accessibilityState?.disabled));
 const toggleAt = (label) => nativeOverlay().then((n) => (n ? findNative(label).then((e) => [Math.round(e.frame[0] + e.frame[2] - 24), Math.round(e.frame[1] + e.frame[3] / 2)]) : checkMarkCenter(label)));
-const finish = () => nativeOverlay().then((n) => (n ? S.devOnboarding("finish") : acOnboarding.finish()));
+const finish = () => S.devOnboarding("finish");
 const nativeNewTab = () => !!globalThis.expo.modules.SolaraNewTab?.available?.();
 const focusOf = (number) => C.devWindow(number, "type:");
 const rootWindow = () => C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window);
@@ -113,6 +113,7 @@ try {
   rep.log(`overlay: ${(await run("return nativeOverlay();")) ? "native" : "RN"}`);
 
   const native = await run("return nativeOverlay();");
+  const onboardingWindowId = (await app.snapshot()).onboarding.state.windowId;
   const newTab = await run("return nativeNewTab();");
   rep.log(`New Tab page: ${newTab ? "native" : "RN"}`);
   await untilSnapshot("New Tab availability", (snapshot) => snapshot.newTabAvailable === newTab);
@@ -193,27 +194,30 @@ try {
     return `${r.focus}, bar ${r.during} -> ${r.after}`;
   });
 
-  await rep.check("Continue through every step ends onboarding, saved at the outro", async () => {
-    const r = await run(`
-      const state = () => nativeOverlay().then((n) => (n ? S.devOnboarding("state").then(JSON.parse) : { active: !!acOnboarding.store.getState().windowId, step: acOnboarding.store.getState().step, sub: acOnboarding.store.getState().sub }));
-      acOnboarding.start(null, "source");
-      let continues = 0;
-      const pages = [];
-      const loop = () => state().then((s) => {
-        if (!s.active || acOnboarding.store.getState().leaving) return { continues, pages };
-        if (continues > 40) throw new Error("still on " + s.step + ":" + s.sub + " after 40 clicks");
-        pages.push(s.step + ":" + s.sub);
-        continues += 1;
-        return click([363, 663]).then(() => settle(700)).then(loop);
-      });
-      return settle(1500).then(() => act("fakeActiveClicks")).then(() => click([311, 389])).then(() => settle(500)).then(loop);
-    `);
-    await sleep(1500);
-    const saved = JSON.parse(readFileSync(join(data, "onboarding.json"), "utf8"));
+  await rep.check("native onboarding advances through every step and saves the outro", async () => {
+    await run(`return globalThis.expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(onboardingWindowId)}, "showOnboarding", null);`);
+    await untilSnapshot("native onboarding replay", (snapshot) =>
+      snapshot.onboarding.state.active && snapshot.onboarding.state.windowId === onboardingWindowId &&
+      snapshot.onboarding.state.step === "intro");
+    const pages = [];
+    let state = await run('return S.devOnboarding("state").then(JSON.parse);');
+    for (let index = 0; index < 40; index++) {
+      if (!state.active) break;
+      pages.push(state.step + ":" + state.sub);
+      state = await run('return S.devOnboarding("next").then(JSON.parse);');
+      await sleep(300);
+    }
+    await untilSnapshot(`onboarding ended after ${pages.join(" ")}`, (snapshot) => snapshot.onboarding.state.active === false);
+    const deadline = Date.now() + 8000;
+    let saved;
+    do {
+      saved = JSON.parse(readFileSync(join(data, "onboarding.json"), "utf8"));
+      if (saved.completedAt && saved.step === "outro") break;
+      await sleep(200);
+    } while (Date.now() < deadline);
     assert.ok(saved.completedAt, "completedAt");
     assert.equal(saved.step, "outro", "the saved step");
-    if (native) await untilSnapshot("onboarding ended", (snapshot) => snapshot.onboarding.state.active === false);
-    return `${r.continues} clicks: ${r.pages.join(" ")}; picked ${Object.keys(saved.picked ?? {}).length}`;
+    return `${pages.length} advances: ${pages.join(" ")}`;
   });
 } finally {
   await app?.quit();

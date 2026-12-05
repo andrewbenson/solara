@@ -192,9 +192,11 @@ enum NativeWindowShell {
       "savedSidebarWidth": preferences.savedSidebarWidth, "sidebarPosition": preferences.sidebarPosition,
       "addressBar": preferences.addressBarInSidebar, "activeTabId": projection.activeTabId as Any? ?? NSNull(),
       "newTabOpensCommandBar": preferences.newTabOpensCommandBar, "commandPanel": commandPanel,
-      "profileId": projection.profileId, "engineProfile": projection.engineProfile,
+      "profileId": projection.profileId, "profileChrome": JSONValue.object(projection.profileChrome.json).foundation,
+      "engineProfile": projection.engineProfile,
       "neighbouringEngineProfiles": projection.neighbouringEngineProfiles, "hasDownloads": projection.hasDownloads,
       "downloadsOpen": projection.downloadsOpen,
+      "findByTab": projection.findByTab.mapValues { JSONValue.object($0.json).foundation },
       "paneTabIds": projection.paneTabIds, "split": projection.split.map { JSONValue.object($0.json).foundation } ?? NSNull(),
       "peekTabId": projection.peekTabId as Any? ?? NSNull(),
       "pageMounts": projection.pageMounts.map { JSONValue.object($0.json).foundation } ?? NSNull()]

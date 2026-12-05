@@ -51,6 +51,40 @@ struct WindowLayoutContractTests {
     #expect(guest.activeTabId == "a")
   }
 
+  @Test func guestProfileChromeFollowsRenamesAndHidesDotsInPrivateWindows() throws {
+    var state = try projectionState()
+    state.profiles["work"] = Profile(id: "work", name: "Work", color: "blue", icon: nil, createdAt: 1)
+    state.profileOrder.insert("work", at: 0)
+    state.windows["w"]?.profileId = "work"
+    func chrome() throws -> WindowProfileChrome {
+      try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true)).profileChrome
+    }
+
+    #expect(try chrome().dots.map(\.id) == ["work", "default"])
+    #expect(try chrome().title == "Work")
+    state.profiles["work"]?.name = "Renamed"
+    #expect(try chrome().dots.first?.name == "Renamed")
+    #expect(try chrome().title == "Renamed")
+    state.windows["w"]?.incognito = true
+    #expect(try chrome().dots.isEmpty)
+    #expect(try chrome().title == "Incognito")
+  }
+
+  @Test func guestFindOnlyProjectsTheVisibleTabInItsWindow() throws {
+    var state = try projectionState()
+    state.find["a"] = FindState(json: ["open": true, "query": "visible", "count": 2, "active": 1])
+    state.find["b"] = FindState(json: ["open": true, "query": "hidden", "count": 4, "active": 1])
+    func find() throws -> [String: FindState] {
+      try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true, includePageMounts: true)).findByTab
+    }
+
+    #expect(try find()["a"]?.json["query"] == "visible")
+    #expect(try find()["b"] == nil)
+    state.windows["w"]?.activeTabIds["default"] = "b"
+    #expect(try find()["a"] == nil)
+    #expect(try find()["b"]?.json["query"] == "hidden")
+  }
+
   @Test(arguments: [false, true])
   func littleSolaraReceivesItsSelectedPaneWithEitherBrowserShellSetting(shellEnabled: Bool) throws {
     var state = try projectionState()

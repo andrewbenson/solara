@@ -7,15 +7,15 @@ import { hex, useTheme } from "../lib/theme";
 import { webviews } from "../lib/webviews";
 import { nativeWrite } from "../store/nativeStore";
 import { useNativeWindowPreferences } from "./layout/windowLayout";
-import { useFind } from "../store/hooks";
 import type { FindState } from "../store/types";
 import { NativeFindBarView, pageCommandReceipt, replacePageField, type NativeFindEvent } from "@solara/settings";
 
 export const FindBar = memo(function FindBar({ tabId, windowId }: { tabId: string; windowId: string }) {
-  const hasPage = useNativeWindowPreferences(windowId, (value) =>
-    value?.peekTabId === tabId || value?.pageMounts?.entries[tabId]?.blank === false);
-  const find = useFind(tabId);
-  if (!find.open || !hasPage) return null;
+  const find = useNativeWindowPreferences(windowId, (value) => {
+    const hasPage = value?.peekTabId === tabId || value?.pageMounts?.entries[tabId]?.blank === false;
+    return hasPage ? value?.findByTab?.[tabId] : undefined;
+  });
+  if (!find?.open) return null;
   return <FindBarPanel key={tabId} windowId={windowId} tabId={tabId} find={find} />;
 });
 

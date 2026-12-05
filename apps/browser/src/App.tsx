@@ -6,7 +6,6 @@ import { CommandPanel } from "./components/CommandPanel";
 import { ContentCard } from "./components/ContentCard";
 import { isUtilityWindowId } from "./components/settings/windows";
 import { OnboardingOverlay } from "./components/onboarding";
-import { CreateProfileHost } from "./components/profiles/CreateProfile";
 import { NativeTopStripFeed } from "./components/layout/NativeTopStrip";
 import { NativeSidebar } from "./components/sidebar/NativeSidebar";
 import { useShellModal } from "./components/layout/shellModal";
@@ -48,7 +47,6 @@ function NativeBrowserWindow() {
       <ShellBackdrop shell />
       <NativeLayoutGuests />
       <CommandPanel windowWidth={width} />
-      <CreateProfileHost />
       <OnboardingOverlay />
     </View>
   );

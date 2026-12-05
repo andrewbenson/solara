@@ -1,11 +1,8 @@
 import { readWindowLayoutAnchors, windowNativeLayout } from "@solara/settings";
 import type { View } from "react-native";
 import { layout } from "../../../lib/theme";
-import { useBrowser } from "../../../store/browser";
-import { activeTabId } from "../../../store/model";
-import { splitOf } from "../../../store/splits";
 import { toolbarGeometry, type Rect } from "../../layout/geometry";
-import { nativeWindowAnchorFeed, useUrlAnchors } from "../../layout/windowLayout";
+import { currentWindowPreferences, nativeWindowAnchorFeed, useUrlAnchors } from "../../layout/windowLayout";
 import { measureRow } from "../../sidebar/state";
 
 export type TourAnchor = "commandBar" | "page" | "tabs" | "sidebarButton";
@@ -33,21 +30,19 @@ export async function locateAnchor(windowId: string, id: TourAnchor): Promise<Re
     const rect = (batch ?? nativeWindowAnchorFeed.current(windowId))?.anchors[`tour:${id}`];
     return rect ? { x: rect[0], y: rect[1], width: rect[2], height: rect[3] } : null;
   }
-  const s = useBrowser.getState();
-  const w = s.windows[windowId];
-  if (!w) return null;
-  const tabLayout = w.tabLayout ?? s.settings.tabLayout;
+  const preferences = currentWindowPreferences(windowId);
+  if (!preferences) return null;
   switch (id) {
     case "commandBar":
     case "page":
       return measure(registered.get(key(windowId, id)));
     case "tabs": {
-      const tabId = activeTabId(s, windowId);
-      return w.sidebarOpen && tabLayout === "sidebar" && tabId ? measureRow(windowId, tabId) : null;
+      const tabId = preferences.activeTabId;
+      return preferences.sidebarOpen && !preferences.topTabs && tabId ? measureRow(windowId, tabId) : null;
     }
     case "sidebarButton": {
       const url = useUrlAnchors.getState()[windowId];
-      if (!url || url.sidebar || tabLayout !== "sidebar" || splitOf(s, activeTabId(s, windowId))) return null;
+      if (!url || url.sidebar || preferences.topTabs || preferences.split) return null;
       const g = toolbarGeometry({ sidebarButton: true });
       if (g.sidebarButton === null) return null;
       const size = layout.toolbarButton;

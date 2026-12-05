@@ -1,3 +1,4 @@
+import Foundation
 import SolaraModel
 
 extension Session {
@@ -17,7 +18,12 @@ extension Session {
     data.deletedGroups = data.deletedGroups ?? []
     data.cleanedTabs = data.cleanedTabs ?? []
     let saved = (downloads?["downloads"]?.array ?? []).compactMap { $0.object.map(Download.init) }.filter { !$0.isPrivate }
-    data.downloads = saved.enumerated().map { $0.element.loaded(at: $0.offset) }
+    var engineIDs: Set<String> = []
+    data.downloads = saved.enumerated().compactMap { index, row in
+      let download = row.loaded(at: index)
+      guard !download.isChromiumDownload || engineIDs.insert(download.id).inserted else { return nil }
+      return download
+    }
     let closesOrdinaryWindows = session["settings"]?["restoreSession"] == .bool(false)
     if closesOrdinaryWindows {
       var tabsById = JSMap<Tab>()
@@ -67,6 +73,11 @@ extension Session {
 
   public func loadSession(_ session: JSONValue?, downloads: JSONValue?, importingLegacy: Bool = false) -> BrowserState {
     hydrate(loadSessionData(session, downloads: downloads, importingLegacy: importingLegacy) ?? HydrateData())
+    let removed = Set((downloads?["removedDownloadIDs"]?.array ?? []).compactMap(\.string).filter { UUID(uuidString: $0) != nil })
+    update {
+      $0.removedDownloadIDs = removed
+      $0.downloads.removeAll { removed.contains($0.id) }
+    }
     return state
   }
 }

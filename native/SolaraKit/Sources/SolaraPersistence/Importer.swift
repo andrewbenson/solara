@@ -225,7 +225,7 @@ public enum Importer {
 
   static func read(
     _ folder: DataFolder, carrying carried: PersistedState?, settings owned: JSONObject? = nil, downloads ownedDownloads: [Download]? = nil,
-    context: LoadContext, originalsFallback: Bool = true, files: LaunchFiles?
+    context: LoadContext, originalsFallback: Bool = true, files: LaunchFiles?, ownedDownloadRemovals: Set<String> = []
   ) -> ImportResult {
     var notes: [String] = []
     var refusal: String? = nil
@@ -303,7 +303,7 @@ public enum Importer {
     }
     var downloads: JSONValue? = nil
     if let ownedDownloads {
-      downloads = ["version": 2, "downloads": .array(ownedDownloads.map { .object($0.json) })]
+      downloads = PersistedState.downloadsDocument(ownedDownloads, removed: ownedDownloadRemovals)
     } else if let downloadsData {
       meta["source_downloads_sha256"] = Launcher.sha256(downloadsData)
       meta["source_downloads_size"] = String(downloadsData.count)
@@ -316,6 +316,11 @@ public enum Importer {
     }
     if downloads == nil, let carried {
       downloads = carried.downloadsJSON
+    }
+    if let carried, !carried.removedDownloadIDs.isEmpty, var document = downloads?.object {
+      let removed = Set(document["removedDownloadIDs"]?.array?.compactMap(\.string) ?? [])
+      document["removedDownloadIDs"] = JSONValue(removed.union(carried.removedDownloadIDs).sorted())
+      downloads = .object(document)
     }
     let loader = context.session()
     let loaded = DecodeLog.collecting {
@@ -354,7 +359,7 @@ public enum Importer {
     meta["count_downloads"] = String(state.downloads.count)
     var persisted = PersistedState(
       settings: state.settings.values, downloads: state.downloads.filter { !$0.isPrivate }.map { $0.persisted() }, workspace: WorkspaceRows(doc),
-      documents: carried?.documents ?? JSMap(), syncAnchor: carried?.syncAnchor)
+      documents: carried?.documents ?? JSMap(), syncAnchor: carried?.syncAnchor, removedDownloadIDs: state.removedDownloadIDs)
     persisted.keepsDownloadsFile = files.downloads.downloadsFailure != nil
     return ImportResult(state: state, memory: loader.memory, persisted: persisted, meta: meta, notes: notes, refusal: refusal)
   }
@@ -362,6 +367,7 @@ public enum Importer {
   @discardableResult
   public static func settingsAndDownloads(of state: BrowserState) -> BrowserState {
     var only = BrowserState(settings: state.settings, downloads: state.downloads)
+    only.removedDownloadIDs = state.removedDownloadIDs
     only.caches = state.caches
     return only
   }

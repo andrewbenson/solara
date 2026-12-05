@@ -191,7 +191,8 @@ extension Session {
     s.windows.values.contains { $0.incognito && s.privateSession($0.profileId) == session }
   }
 
-  public func upsertDownload(_ d: Download) {
+  public func upsertDownload(_ d: Download, present: Bool? = nil) {
+    guard !downloadWasRemoved(d.id) else { return }
     var next = state
     let exists = next.downloads.contains { $0.id == d.id }
     let session = next.downloadSession(d)
@@ -203,9 +204,27 @@ extension Session {
     if exists {
       next.downloads = next.downloads.map { $0.id == d.id ? d : $0 }
     } else {
-      next.downloads = [d] + next.downloads
-      if let focused = next.ui.focusedWindowId, next.downloadVisible(d, in: next.windows[focused]) { next.openDownloads(focused) }
+      insertDownload(d, into: &next.downloads)
     }
+    trimDownloads(&next)
+    if present ?? !exists, next.downloads.contains(where: { $0.id == d.id }),
+      let focused = next.ui.focusedWindowId, next.downloadVisible(d, in: next.windows[focused]) {
+      next.openDownloads(focused)
+      emit(.presentDownload(id: d.id))
+    }
+    set(next)
+  }
+
+  func insertDownload(_ download: Download, into downloads: inout [Download]) {
+    guard download.isChromiumDownload, let start = download.startTime else {
+      downloads.insert(download, at: 0)
+      return
+    }
+    let index = downloads.firstIndex { ($0.startTime ?? -.infinity) < start } ?? downloads.endIndex
+    downloads.insert(download, at: index)
+  }
+
+  func trimDownloads(_ next: inout BrowserState) {
     if !config.safeMode && next.downloads.count > Download.maxKept {
       var remaining = max(0, Download.maxKept - next.downloads.count(where: \.isDownloading))
       next.downloads = next.downloads.filter { download in
@@ -215,12 +234,17 @@ extension Session {
         return true
       }
     }
-    set(next)
   }
 
   public func removeDownload(_ id: String) {
     var next = state
-    next.downloads = next.downloads.filter { $0.id != id }
+    if UUID(uuidString: id) != nil {
+      memory.removedDownloads.insert(id)
+      if let download = next.downloads.first(where: { $0.id == id }), !download.isPrivate {
+        next.removedDownloadIDs.insert(id)
+      }
+    }
+    next.downloads.removeAll { $0.id == id }
     set(next)
   }
 
@@ -229,7 +253,15 @@ extension Session {
     if windowId != nil && window == nil { return }
     let current = state
     var next = current
-    next.downloads = current.downloads.filter { $0.isDownloading || (windowId != nil && !current.downloadVisible($0, in: window)) }
+    next.downloads = current.downloads.filter { download in
+      let keep = download.isDownloading || (windowId != nil && !current.downloadVisible(download, in: window))
+      return keep
+    }
+    let kept = Set(next.downloads.map(\.id))
+    for download in current.downloads where download.isChromiumDownload && !kept.contains(download.id) {
+      memory.removedDownloads.insert(download.id)
+      if !download.isPrivate { next.removedDownloadIDs.insert(download.id) }
+    }
     set(next)
   }
 
@@ -237,7 +269,10 @@ extension Session {
     let s = state
     let session = s.privateSession(profile)
     func gone(_ d: Download) -> Bool { session != nil ? s.downloadSession(d) == session : d.profile == profile }
-    if session != nil { for d in s.downloads where gone(d) { memory.endedPrivateDownloads.insert(d.id) } }
+    for download in s.downloads where gone(download) {
+      if session != nil { memory.endedPrivateDownloads.insert(download.id) }
+      if download.isChromiumDownload { memory.removedDownloads.insert(download.id) }
+    }
     var next = s
     if s.downloads.contains(where: gone) { next.downloads = s.downloads.filter { !gone($0) } }
     set(next)

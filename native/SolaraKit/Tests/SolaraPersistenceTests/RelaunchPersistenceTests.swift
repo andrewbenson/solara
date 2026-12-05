@@ -533,6 +533,115 @@ private func pinnedURLs(_ state: BrowserState, _ window: String) -> [String] {
     #expect(next.state.parkedPins[privateProfile] == nil)
   }
 
+  @Test func removedDownloadStaysHiddenAfterClockRollback() throws {
+    let h = try RelaunchWorkspace()
+    let removed = replayDownload("A", start: 130)
+    try h.call("upsertDownload", [.object(removed.json)])
+    try h.call("removeDownload", [.string(removed.id)])
+    try h.store.transact { _ = $0.reconcileEngineDownloads([removed], profile: "", launchTime: 100) }
+    #expect(h.store.state.downloads.isEmpty)
+    _ = try h.save()
+    let next = try h.reopen(at: 100)
+    defer { try? next.database.close() }
+    let reopened = Store(state: next.state, memory: next.memory)
+    try reopened.transact { _ = $0.reconcileEngineDownloads([removed], profile: "", launchTime: 100) }
+    #expect(reopened.state.downloads.isEmpty)
+  }
+
+  @Test func snapshotDoesNotConsumeFirstLivePresentation() throws {
+    let h = try RelaunchWorkspace()
+    let window = try h.window()
+    try h.call("setFocusedWindow", [.string(window)])
+    let download = replayDownload("A", start: 120)
+    let silent = try h.store.transact { _ = $0.reconcileEngineDownloads([download], profile: "", launchTime: 100) }
+    #expect(silent.effects.isEmpty)
+    #expect(h.store.state.windowUi[window]?.downloadsOpen != true)
+    let live = try h.store.transact { $0.receiveDownload(download, replay: false) }
+    #expect(!live.changes.downloads)
+    #expect(live.state.windowUi[window]?.downloadsOpen == true)
+    #expect(live.effects.map { $0.json["id"]?.string } == [download.id])
+    let duplicate = try h.store.transact { $0.receiveDownload(download, replay: false) }
+    #expect(duplicate.effects.isEmpty)
+  }
+
+  @Test func delayedFirstLiveDownloadKeepsStartOrder() throws {
+    let h = try RelaunchWorkspace()
+    let earlier = replayDownload("A", start: 120)
+    let later = replayDownload("B", start: 130)
+    try h.store.transact { _ = $0.reconcileEngineDownloads([later], profile: "", launchTime: 100) }
+    try h.store.transact { $0.receiveDownload(earlier, replay: false) }
+    #expect(h.store.state.downloads == [later, earlier])
+    try h.store.transact { _ = $0.reconcileEngineDownloads([later, earlier], profile: "", launchTime: 100) }
+    #expect(h.store.state.downloads == [later, earlier])
+  }
+
+  @Test func removedEngineDownloadDropsLegacyAliasFromOlderSnapshot() throws {
+    let h = try RelaunchWorkspace()
+    let removed = replayDownload("A", start: 120)
+    var alias = removed
+    alias.id = "saved-0"
+    try h.call("upsertDownload", [.object(alias.json)])
+    try h.call("removeDownload", [.string(removed.id)])
+    try h.store.transact { _ = $0.reconcileEngineDownloads([removed], profile: "", launchTime: 130) }
+    #expect(h.store.state.downloads.isEmpty)
+    try h.store.transact { _ = $0.reconcileEngineDownloads([], profile: "", launchTime: 130) }
+    #expect(h.store.state.downloads.isEmpty)
+  }
+
+  private func replayDownload(_ suffix: String, start: Double) -> Download {
+    Download(json: [
+      "id": .string("E582FA12-502F-4F59-A225-7730B36234E\(suffix)"),
+      "url": .string("https://files.example/\(suffix)"), "startTime": .number(start), "state": "finished", "profile": "",
+    ])
+  }
+
+  @Test func engineReplayPreservesOrderAndNewerEventsAcrossRelaunch() throws {
+    let h = try RelaunchWorkspace()
+    let window = try h.window()
+    let finished = Download(json: ["id": "E582FA12-502F-4F59-A225-7730B36234EB", "startTime": 10, "url": "https://files.example/finished", "state": "finished", "profile": ""])
+    let interrupted = Download(json: ["id": "E582FA12-502F-4F59-A225-7730B36234EC", "startTime": 20, "url": "https://files.example/interrupted", "state": "failed", "profile": ""])
+    let removed = Download(json: ["id": "E582FA12-502F-4F59-A225-7730B36234ED", "startTime": 30, "url": "https://files.example/removed", "state": "finished", "profile": ""])
+    var legacy = finished
+    legacy.id = "saved-7"
+    var duplicatedLegacyRow = legacy
+    duplicatedLegacyRow.id = "saved-8"
+    for row in [legacy, duplicatedLegacyRow, interrupted, removed] { try h.call("upsertDownload", [.object(row.json)]) }
+    try h.call("removeDownload", [.string(removed.id)])
+    _ = try h.save()
+    let next = try h.reopen()
+    defer { try? next.database.close() }
+    let store = Store(state: next.state, memory: next.memory)
+    #expect(store.state.downloads.map(\.id) == [interrupted.id, "saved-1", "saved-2"])
+    let earlyList = try store.transact { session in
+      #expect(session.reconcileEngineDownloads([], profile: "", launchTime: 40))
+    }
+    #expect(!earlyList.changes.downloads)
+
+    var live = interrupted
+    live.json["state"] = "downloading"
+    try store.transact { $0.receiveDownload(live, replay: true) }
+    live.json["paused"] = true
+    try store.transact { $0.receiveDownload(live, replay: true) }
+
+    var privateRow = removed
+    privateRow.id = "E582FA12-502F-4F59-A225-7730B36234EE"
+    privateRow.json["offTheRecord"] = true
+    let commit = try store.transact { session in
+      #expect(!session.reconcileEngineDownloads([privateRow, removed, interrupted, finished, finished], profile: "", launchTime: 40))
+    }
+    #expect(commit.commands.isEmpty)
+    #expect(commit.changes.windowUi.isEmpty)
+    #expect(store.state.downloads == [live, finished])
+    #expect(store.state.windowUi[window]?.downloadsOpen != true)
+
+    try store.transact { $0.removeDownload(finished.id) }
+    try store.transact { session in
+      _ = session.reconcileEngineDownloads([finished], profile: "", launchTime: 0)
+      session.receiveDownload(finished, replay: false)
+    }
+    #expect(store.state.downloads == [live])
+  }
+
   private func downloads(_ h: RelaunchWorkspace, privateCount: Int) throws {
     _ = try h.window()
     try h.call("upsertDownload", [["id": "regular2", "url": "https://files.example/regular2", "state": "finished", "profile": ""]])

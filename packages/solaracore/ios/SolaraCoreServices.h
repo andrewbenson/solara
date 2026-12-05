@@ -71,7 +71,10 @@ typedef void (^SolaraCoreResult)(NSDictionary<NSString *, id> *result);
 + (void)searchEngineList:(NSString *)profile completion:(SolaraCoreResult)completion NS_SWIFT_NAME(searchEngineList(profile:completion:));
 
 @property(class, nonatomic, copy, nullable) void (^downloadsHandler)(NSDictionary<NSString *, id> *download);
+@property(class, nonatomic, copy, nullable) void (^workspaceDownloadsHandler)(NSDictionary<NSString *, id> *download);
 + (void)watchDownloads:(NSString *)profile NS_SWIFT_NAME(watchDownloads(profile:));
++ (void)listDownloads:(NSString *)profile completion:(void (^)(NSArray<NSDictionary<NSString *, id> *> *))completion
+    NS_SWIFT_NAME(listDownloads(profile:completion:));
 @property(class, nonatomic, copy, nullable) void (^downloadObserver)(NSDictionary<NSString *, id> *download, NSString *profile);
 + (void)endPrivateSession:(NSString *)engineProfile NS_SWIFT_NAME(endPrivateSession(_:));
 + (void)setPrivateSessionGeneration:(NSString *)engineProfile generation:(NSString *)generation NS_SWIFT_NAME(setPrivateSessionGeneration(_:generation:));

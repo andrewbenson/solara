@@ -59,6 +59,7 @@ public enum Effect: Sendable, Hashable {
   case profileCreated(profileId: String, sharedWith: String?)
   case profileDeleted(profileId: String, shared: Bool, engineProfile: String)
   case cancelDownload(id: String)
+  case presentDownload(id: String)
   case endPrivateSession(session: String)
   case pinHandoff(tabId: String)
   case stripCommand(strip: Int, id: Int, command: JSONValue)
@@ -71,6 +72,7 @@ public enum Effect: Sendable, Hashable {
     case .profileCreated(let profileId, let sharedWith): ["type": "profileCreated", "profileId": .string(profileId), "sharedWith": JSONValue(sharedWith)]
     case .profileDeleted(let profileId, let shared, _): ["type": "profileDeleted", "profileId": .string(profileId), "shared": .bool(shared)]
     case .cancelDownload(let id): ["type": "cancelDownload", "id": .string(id)]
+    case .presentDownload(let id): ["type": "presentDownload", "id": .string(id)]
     case .endPrivateSession(let session): ["type": "endPrivateSession", "session": .string(session)]
     case .pinHandoff(let tabId): ["type": "pinHandoff", "tabId": .string(tabId)]
     case .stripCommand(let strip, let id, let command): ["type": "stripCommand", "strip": JSONValue(strip), "id": JSONValue(id), "command": command]

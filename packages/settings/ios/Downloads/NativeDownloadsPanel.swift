@@ -67,15 +67,21 @@ enum NativeDownloadsPanel {
       observed = store
       listener = store?.subscribe { [weak store] commit in
         let changes = commit.changes
-        guard changes.downloads || !changes.windowUi.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty
+        let presenting = commit.effects.compactMap { effect -> String? in
+          if case .presentDownload(let id) = effect { return id }
+          return nil
+        }
+        guard !presenting.isEmpty || changes.downloads || !changes.windowUi.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty
           || changes.settings || changes.lists.contains("ui") else { return }
-        let fresh = changes.downloads && commit.commands.contains { $0.name == "upsertDownload" }
+        let live = commit.commands.contains { $0.name == "upsertDownload" }
         DispatchQueue.main.async {
           guard let store, store === observed else { return }
           if changes.downloads {
-            NativeDownloadActions.downloadsChanged(store.state)
-            if fresh && !changes.windowUi.isEmpty { NativeDownloadMagnet.attach(store.state) }
-            NativeDownloadMagnet.downloadsChanged(commit.state, fly: fresh)
+            NativeDownloadActions.downloadsChanged(commit.state, current: store.state, allowOpen: live)
+          }
+          if !presenting.isEmpty {
+            NativeDownloadMagnet.attach(store.state)
+            for id in presenting { NativeDownloadMagnet.present(id, in: commit.state) }
           }
           if !changes.windowUi.isEmpty || !changes.windows.isEmpty || !changes.profiles.isEmpty || changes.settings || changes.lists.contains("ui") {
             queueRefresh()
@@ -84,7 +90,6 @@ enum NativeDownloadsPanel {
           }
         }
       }
-      NativeDownloadMagnet.seed(store?.state.downloads ?? [])
       queueRefresh()
     }
   }

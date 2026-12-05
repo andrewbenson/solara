@@ -1,11 +1,18 @@
 import SolaraModel
 
+enum EngineDownloadEvent: Sendable, Equatable {
+  case replay
+  case live
+}
+
 public struct StoreMemory: Sendable, Equatable {
   public var ids: IdSource
   public var navSeq: Int = 0
   public var lastPinChoice: Double = 0
   public var remotePinDeletions: JSMap<Double> = JSMap()
   public var endedPrivateDownloads: Set<String> = []
+  var engineDownloadEvents: [String: EngineDownloadEvent] = [:]
+  var removedDownloads: Set<String> = []
   var privateSessionGenerations: [JSKey: String] = [:]
   public var closingWindows: Set<String> = []
   var closingWindowUndos: [String: ClosingWindowUndo] = [:]

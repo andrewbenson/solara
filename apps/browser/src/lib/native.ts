@@ -1,4 +1,3 @@
-import { onDownload } from "@solara/solaracore";
 import {
   cancelFocusMove,
   claimFocus,
@@ -33,7 +32,6 @@ export function startNativeSync() {
   setFocusSenders(claimFocus, cancelFocusMove);
   cancelAbandonedFocusMoves();
   if (__DEV__) onCommand(noteUnhandledCommand);
-  onDownload((d) => store.getState().upsertDownload(d));
 
   if (!nativeOwnsWorkspace()) store.getState().setAppDark(Appearance.getColorScheme() === "dark");
   void setAppearance(store.getState().settings.appearance);

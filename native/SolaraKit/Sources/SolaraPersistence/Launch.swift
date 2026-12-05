@@ -252,18 +252,19 @@ public enum Launcher {
     let settings = reader.flatMap { reader in
       try? reader.read { db in try Rows.loadSettings(db, notes: &notes) ?? JSONObject() }
     } ?? files.session.document?["settings"]?.object
-    let downloads = reader.flatMap { reader in
-      try? reader.read { db in try Rows.loadDownloads(db, notes: &notes) }
-    }
+    let downloadsJSON = reader.flatMap { reader in
+      try? reader.read { db in
+        let downloads = try Rows.loadDownloads(db, notes: &notes)
+        return PersistedState.downloadsDocument(downloads, removed: (try? Rows.loadDownloadRemovals(db)) ?? [])
+      }
+    } ?? (files.downloads.downloadsFailure == nil ? files.downloads.document : nil)
     let session: JSONValue = ["version": 2, "settings": settings.map(JSONValue.object) ?? .null]
-    let downloadsJSON: JSONValue? = downloads.map { ["version": 2, "downloads": .array($0.map { .object($0.json) })] }
-      ?? (files.downloads.downloadsFailure == nil ? files.downloads.document : nil)
     let loader = context.session()
     let loaded = DecodeLog.collecting { loader.loadSession(session, downloads: downloadsJSON) }
     let state = Importer.settingsAndDownloads(of: loaded.0)
     return SafeLaunch(
       database: nil, state: state, memory: loader.memory,
-      persisted: PersistedState(settings: settings, downloads: state.downloads),
+      persisted: PersistedState(settings: settings, downloads: state.downloads, removedDownloadIDs: state.removedDownloadIDs),
       report: LaunchReport(source: .imported(reason: "settings-only safe launch without persistence"), notes: notes + loaded.1))
   }
 
@@ -399,7 +400,9 @@ public enum Launcher {
     let staleWorkspace = persisted.workspace != nil && files.session.markerScope.map { $0 != PersistenceScope.everything.markerName } == true
       && sessionHash != importedFrom
     guard let stored = persisted.workspace, !staleWorkspace else {
-      var result = Importer.read(folder, carrying: nil, settings: persisted.settings, downloads: persisted.downloads, context: context, files: files)
+      var result = Importer.read(
+        folder, carrying: nil, settings: persisted.settings, downloads: persisted.downloads, context: context, files: files,
+        ownedDownloadRemovals: persisted.removedDownloadIDs)
       if let refusal = result.refusal {
         Importer.log(result.notes + ["refused the workspace import: \(refusal)"], to: folder, now: now)
         throw ImportRefused(reason: refusal)

@@ -11,6 +11,7 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
 
   var permissionEvents: ((String, [String: Any]) -> Void)?
   var events: ((String, [String: Any]) -> Void)?
+  var downloadReceiver: (([String: Any]) -> Void)?
   lazy var downloads = WebKitDownloads(hub: self)
   let contentBlocker = WebKitContentBlocker()
   private let externalApplication: (URL) -> URL?
@@ -815,6 +816,7 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
       "profile": item.profile, "offTheRecord": false, "staging": item.staging?.path ?? NSNull(),
       "destination": item.final?.path ?? NSNull(),
     ]
+    hub.downloadReceiver?(payload)
     hub.events?("onWebKitDownload", payload)
   }
 

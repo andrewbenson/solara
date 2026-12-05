@@ -32,9 +32,10 @@ for (const mode of ["option", "failedLaunches", null]) {
 
 test("native download replay preserves saved list entries while safe user removal still works", () => {
   const text = source("native/SolaraKit/Sources/SolaraStore/ProfileActions.swift");
-  const production = ["public func upsertDownload(", "public func removeDownload("]
+  const reconcile = source("native/SolaraKit/Sources/SolaraStore/DownloadReconciliation.swift");
+  const production = ["public func upsertDownload(", "func trimDownloads(", "func insertDownload(", "public func removeDownload("]
     .map((signature) => declaration(text, signature)).join("\n");
-  const [safe, normal] = runNative("DownloadRetention.swift", production, [], true);
+  const [safe, normal] = runNative("DownloadRetention.swift", production + "\n" + declaration(reconcile, "func downloadWasRemoved("), [], true);
   const ids = saved.map((d) => d.id);
   assert.deepEqual(safe, { safe: true, replayed: ["engine-42", ...ids], removed: ["engine-42", ...ids.slice(1)] });
   assert.deepEqual(normal, { safe: false, replayed: ["engine-42", ...ids.slice(0, 99)], removed: ["engine-42", ...ids.slice(1, 99)] });

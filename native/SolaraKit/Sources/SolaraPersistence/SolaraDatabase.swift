@@ -179,6 +179,7 @@ public final class SolaraDatabase: Sendable {
       for (key, value) in meta.sorted(by: { $0.key < $1.key }) { try Rows.setMeta(db, key, value) }
       try Rows.writeSettings(db, persisted.settings)
       try Rows.writeDownloads(db, persisted.downloads)
+      if !persisted.removedDownloadIDs.isEmpty { try Rows.writeDownloadRemovals(db, persisted.removedDownloadIDs) }
       try Rows.writeDocuments(db, persisted.documents)
       if let rows = persisted.workspace { try Rows.writeWorkspace(db, rows, previous: nil) }
     }
@@ -189,6 +190,7 @@ public final class SolaraDatabase: Sendable {
 public struct PersistedState: Sendable, Equatable {
   public var settings: JSONObject?
   public var downloads: [Download]
+  public var removedDownloadIDs: Set<String>
   public var workspace: WorkspaceRows?
   public var documents: JSMap<String>
   public var notes: [String]
@@ -198,10 +200,11 @@ public struct PersistedState: Sendable, Equatable {
 
   public init(
     settings: JSONObject?, downloads: [Download], workspace: WorkspaceRows? = nil, documents: JSMap<String> = JSMap(), notes: [String] = [],
-    syncAnchor: String? = nil
+    syncAnchor: String? = nil, removedDownloadIDs: Set<String> = []
   ) {
     self.settings = settings
     self.downloads = downloads
+    self.removedDownloadIDs = removedDownloadIDs
     self.workspace = workspace
     self.documents = documents
     self.notes = notes
@@ -216,7 +219,13 @@ public struct PersistedState: Sendable, Equatable {
   }
 
   public var downloadsJSON: JSONValue {
-    ["version": 2, "downloads": .array(downloads.map { .object($0.json) })]
+    Self.downloadsDocument(downloads, removed: removedDownloadIDs)
+  }
+
+  static func downloadsDocument(_ downloads: [Download], removed: Set<String>) -> JSONValue {
+    var document: JSONObject = ["version": 2, "downloads": .array(downloads.map { .object($0.json) })]
+    if !removed.isEmpty { document["removedDownloadIDs"] = JSONValue(removed.sorted()) }
+    return .object(document)
   }
 }
 
@@ -382,6 +391,15 @@ enum Rows {
     }
   }
 
+  static func writeDownloadRemovals(_ db: Database, _ ids: Set<String>) throws {
+    try setMeta(db, "removed_download_ids", JSONValue(ids.sorted()).text())
+  }
+
+  static func loadDownloadRemovals(_ db: Database) throws -> Set<String> {
+    guard let value = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'removed_download_ids'") else { return [] }
+    return Set(try JSONValue.parse(value).array?.compactMap(\.string) ?? [])
+  }
+
   static func tableSQL(_ name: String) -> (table: String, key: String, kind: String?) {
     if name.hasPrefix("pin:") { return ("pin_table", "profile_id", String(name.dropFirst(4))) }
     return (name == "window" ? "\"window\"" : name, "id", nil)
@@ -513,6 +531,7 @@ enum Rows {
     }
     let syncAnchor = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'sync_anchor'")
     return PersistedState(
-      settings: settings, downloads: downloads, workspace: workspace, documents: documents, notes: notes, syncAnchor: syncAnchor)
+      settings: settings, downloads: downloads, workspace: workspace, documents: documents, notes: notes, syncAnchor: syncAnchor,
+      removedDownloadIDs: try loadDownloadRemovals(db))
   }
 }

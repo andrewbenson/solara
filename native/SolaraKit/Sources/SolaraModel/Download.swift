@@ -18,6 +18,8 @@ public struct Download: Sendable, Hashable {
 
   public var profile: String? { json["profile"]?.string }
   public var offTheRecord: Bool { json["offTheRecord"]?.truthy ?? false }
+  public var startTime: Double? { json["startTime"]?.number }
+  public var isChromiumDownload: Bool { startTime != nil && UUID(uuidString: id) != nil }
   public var state: String? { json["state"]?.string }
   public var isDownloading: Bool { state == "downloading" }
   public var isPrivate: Bool { offTheRecord || (profile.map(Ids.isIncognitoProfile) ?? false) }
@@ -71,7 +73,7 @@ public struct Download: Sendable, Hashable {
   }
 
   public func loaded(at index: Int) -> Download {
-    let id = "saved-\(index)"
+    let id = isChromiumDownload ? self.id : "saved-\(index)"
     guard let left = leftStaging else {
       var kept = withoutStaging()
       kept.id = id

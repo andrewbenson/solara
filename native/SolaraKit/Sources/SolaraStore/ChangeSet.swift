@@ -40,6 +40,7 @@ public struct ChangeSet: Sendable, Equatable {
   public var settingsChanged: [String] = []
   public var settingsRemoved: [String] = []
   public var fileOwnChanged = false
+  public var downloadRemovalsChanged = false
 
   public init() {}
 
@@ -70,6 +71,7 @@ public struct ChangeSet: Sendable, Equatable {
     if after.privateCleanedTabs != before.privateCleanedTabs { lists.insert("privateCleanedTabs") }
     if after.privateSiteMutes != before.privateSiteMutes { lists.insert("privateSiteMutes") }
     if after.downloads != before.downloads { lists.insert("downloads") }
+    downloadRemovalsChanged = after.removedDownloadIDs != before.removedDownloadIDs
     if after.find != before.find { find = TableChange(Table(after.find), Table(before.find)) }
     if after.selection != before.selection { selection = TableChange(Table(after.selection), Table(before.selection)) }
     if after.selectionAnchors != before.selectionAnchors { selectionAnchors = TableChange(Table(after.selectionAnchors), Table(before.selectionAnchors)) }
@@ -96,7 +98,7 @@ public struct ChangeSet: Sendable, Equatable {
   public var isEmpty: Bool {
     profiles.isEmpty && windows.isEmpty && tabs.isEmpty && live.isEmpty && groups.isEmpty && splits.isEmpty && peeks.isEmpty && parkedPins.isEmpty
       && pinChoices.isEmpty && pinSync.isEmpty && find.isEmpty && selection.isEmpty && selectionAnchors.isEmpty && windowUi.isEmpty
-      && lists.isEmpty && settingsChanged.isEmpty && settingsRemoved.isEmpty && !fileOwnChanged
+      && lists.isEmpty && settingsChanged.isEmpty && settingsRemoved.isEmpty && !fileOwnChanged && !downloadRemovalsChanged
   }
 
   public var downloads: Bool { lists.contains("downloads") }

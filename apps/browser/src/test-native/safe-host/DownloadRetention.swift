@@ -4,6 +4,9 @@ struct Download {
   static let maxKept = 100
   var id: String
   var isDownloading = false
+  var isChromiumDownload = false
+  var isPrivate = false
+  var startTime: Double?
 }
 struct Window {}
 struct UI { var focusedWindowId: String? }
@@ -12,13 +15,19 @@ struct State {
   func downloadVisible(_ download: Download, in window: Window?) -> Bool { false }
 
   var downloads: [Download]
+  var removedDownloadIDs: Set<String> = []
   var windows: [String: Window] = [:]
   var ui = UI()
   mutating func openDownloads(_ windowId: String) {}
 }
+typealias BrowserState = State
+
 struct Config { var safeMode: Bool }
-struct Memory { var endedPrivateDownloads: Set<String> = [] }
-enum Effect { case openDownloads(windowId: String) }
+struct Memory {
+  var endedPrivateDownloads: Set<String> = []
+  var removedDownloads: Set<String> = []
+}
+enum Effect { case presentDownload(id: String) }
 final class Session {
   var state: State
   var memory = Memory()

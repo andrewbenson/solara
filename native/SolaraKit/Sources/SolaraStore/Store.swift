@@ -476,7 +476,8 @@ public final class Store: Sendable {
       if let reason = config.persistenceRefusal, let checkpoint {
         let before = checkpoint.state.downloads.filter { !$0.isPrivate }.map { $0.persisted() }
         let after = session.state.downloads.filter { !$0.isPrivate }.map { $0.persisted() }
-        if session.state.settings != checkpoint.state.settings || after != before {
+        if session.state.settings != checkpoint.state.settings || after != before
+          || session.state.removedDownloadIDs != checkpoint.state.removedDownloadIDs {
           session.resume(state: checkpoint.state, memory: checkpoint.memory, now: now)
           session.depth = checkpoint.depth
           session.heard = checkpoint.heard

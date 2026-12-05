@@ -241,6 +241,11 @@ final class WebKitTabView: ExpoView, WebKitTabDelegate, @preconcurrency RCTInval
 
 @MainActor
 public enum NativeDownloadEngine {
+  public static func setStoreReceiver(_ receiver: @escaping ([String: Any]) -> Void) {
+    SolaraCoreServices.workspaceDownloadsHandler = receiver
+    WebKitHub.shared.downloadReceiver = receiver
+  }
+
   public static func command(_ action: String, id: String) {
     if id.hasPrefix("wk-download-") {
       if action != "keep" { WebKitHub.shared.downloads.command(action, id: id) }

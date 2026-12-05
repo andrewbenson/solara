@@ -7,14 +7,9 @@ import SolaraUI
 @MainActor
 enum NativeDownloadMagnet {
   private static var views: [String: DownloadMagnetView] = [:]
-  private static var seen: Set<String> = []
-
-  static func seed(_ downloads: [Download]) { seen = Set(downloads.map(\.id)) }
-
   static func reset() {
     for view in views.values { view.removeFromSuperview() }
     views.removeAll()
-    seen.removeAll()
   }
 
   static func attach(_ state: BrowserState) {
@@ -34,10 +29,9 @@ enum NativeDownloadMagnet {
     }
   }
 
-  static func downloadsChanged(_ state: BrowserState, fly: Bool) {
-    let fresh = state.downloads.first { !seen.contains($0.id) }
-    seed(state.downloads)
-    guard fly, let download = fresh, let id = state.ui.focusedWindowId, let window = state.windows[id],
+  static func present(_ downloadID: String, in state: BrowserState) {
+    guard let download = state.downloads.first(where: { $0.id == downloadID }),
+      let id = state.ui.focusedWindowId, let window = state.windows[id],
       state.downloadVisible(download, in: window), let view = views[id], !view.bounds.isEmpty else { return }
     let top = (window.tabLayout ?? state.settings.string("tabLayout")) == "top"
     let footer = !top && state.settings.string("addressBar") == "sidebar"

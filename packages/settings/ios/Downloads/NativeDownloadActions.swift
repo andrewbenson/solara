@@ -40,12 +40,12 @@ enum NativeDownloadActions {
 
   static func reset() { openWhenDone.removeAll() }
 
-  static func downloadsChanged(_ state: BrowserState) {
+  static func downloadsChanged(_ state: BrowserState, current: BrowserState, allowOpen: Bool) {
     guard !openWhenDone.isEmpty else { return }
     var active: Set<String> = []
     for download in state.downloads where openWhenDone.contains(download.id) {
       if download.isDownloading { active.insert(download.id) }
-      else if (!download.isPrivate || state.windows.values.contains { state.downloadVisible(download, in: $0) }),
+      else if allowOpen, (!download.isPrivate || current.windows.values.contains { current.downloadVisible(download, in: $0) }),
         download.allows(.open, fileExists: fileExists(download)) { open(download.path) }
     }
     openWhenDone = active

@@ -54,6 +54,7 @@ public final class PersistenceWriter: Sendable {
     var written: WorkspaceRows
     var settings: JSONObject?
     var downloads: [Download]
+    var removedDownloadIDs: Set<String>
     var exportedSession: JSONValue?
     var exportedDownloads: JSONValue?
     var failedInARow = 0
@@ -105,6 +106,7 @@ public final class PersistenceWriter: Sendable {
         rows: true, rowsScheduled: true, written: store.config.safeMode ? WorkspaceRows() : persisted.workspace ?? WorkspaceRows(),
         settings: store.config.safeMode ? store.state.settings.ownValues : persisted.settings,
         downloads: store.config.safeMode ? store.state.downloads.filter { !$0.isPrivate }.map { $0.persisted() } : persisted.downloads,
+        removedDownloadIDs: persisted.removedDownloadIDs,
         exportedDownloads: store.config.safeMode ? ShadowExport.downloadsDocument(store.state) : nil,
         syncAnchor: persisted.syncAnchor, writtenSyncAnchor: persisted.syncAnchor))
     let id = store.subscribe { [weak self] commit in self?.note(commit) }
@@ -193,14 +195,16 @@ public final class PersistenceWriter: Sendable {
           $0.written = scope == .everything ? persisted.workspace ?? WorkspaceRows() : WorkspaceRows()
           $0.settings = persisted.settings
           $0.downloads = persisted.downloads
+          $0.removedDownloadIDs = persisted.removedDownloadIDs
           $0.writtenSyncAnchor = persisted.syncAnchor
           $0.requiresBaselineReload = false
         }
       }
-      let (previous, previousSettings, previousDownloads, previousAnchor) = pending.withLock {
-        ($0.written, $0.settings, $0.downloads, $0.writtenSyncAnchor)
+      let (previous, previousSettings, previousDownloads, previousRemovals, previousAnchor) = pending.withLock {
+        ($0.written, $0.settings, $0.downloads, $0.removedDownloadIDs, $0.writtenSyncAnchor)
       }
-      let changed = rows != previous || settings != previousSettings || downloads != previousDownloads || anchor != previousAnchor
+      let changed = rows != previous || settings != previousSettings || downloads != previousDownloads
+        || state.removedDownloadIDs != previousRemovals || anchor != previousAnchor
       if !changed && !durable { return nil }
       let token = try database.write(durable: durable, onCommit: {
         committed = true
@@ -208,6 +212,7 @@ public final class PersistenceWriter: Sendable {
           $0.written = rows
           $0.settings = settings
           $0.downloads = downloads
+          $0.removedDownloadIDs = state.removedDownloadIDs
           $0.writtenSyncAnchor = anchor
           if changed { $0.flushes += 1 }
         }
@@ -216,6 +221,7 @@ public final class PersistenceWriter: Sendable {
         if scope == .everything { try Rows.writeWorkspace(db, rows, previous: previous) }
         if settings != previousSettings { try Rows.writeSettings(db, settings) }
         if downloads != previousDownloads { try Rows.writeDownloads(db, downloads) }
+        if state.removedDownloadIDs != previousRemovals { try Rows.writeDownloadRemovals(db, state.removedDownloadIDs) }
         if let anchor, anchor != previousAnchor { try Rows.setMeta(db, "sync_anchor", anchor) }
         if !store.config.safeMode { try Rows.setMeta(db, "rev", String(rev)) }
       }
@@ -379,8 +385,7 @@ public final class PersistenceWriter: Sendable {
 
 public enum ShadowExport {
   public static func downloadsDocument(_ state: BrowserState) -> JSONValue {
-    let downloads = state.downloads.filter { !$0.isPrivate }.map { JSONValue.object($0.persisted().json) }
-    return ["version": 2, "downloads": .array(downloads)]
+    PersistedState.downloadsDocument(state.downloads.filter { !$0.isPrivate }.map { $0.persisted() }, removed: state.removedDownloadIDs)
   }
 
   public static func downloadsJSON(_ state: BrowserState, marker: JSONValue) -> Data {

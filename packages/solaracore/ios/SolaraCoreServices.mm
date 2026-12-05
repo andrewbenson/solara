@@ -472,12 +472,31 @@ void solaracore_host::ApplyKeepAwakeSites(SolaraCoreProfile *profile) {
 }
 
 void (^gDownloadsHandler)(NSDictionary *);
+void (^gWorkspaceDownloadsHandler)(NSDictionary *);
 void (^gDownloadObserver)(NSDictionary *, NSString *);
 void DeliverDownload(NSDictionary *download, NSString *profile, NSInteger epoch) {
   if (gDownloadObserver) gDownloadObserver(download, profile ?: @"");
   NSDictionary *forwarded = [NativePrivateDownloadRoutes.shared forwardedDownload:download profile:profile ?: @"" epoch:epoch
                                                        privateDownloadsSupported:SolaraPrivateDownloadSourceFenceAvailable()];
-  if (forwarded && gDownloadsHandler) gDownloadsHandler(forwarded);
+  if (!forwarded) return;
+  if (gWorkspaceDownloadsHandler) gWorkspaceDownloadsHandler(forwarded);
+  if (gDownloadsHandler) gDownloadsHandler(forwarded);
+}
+
+void ObserveDownloads() {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ ObserveDownloads(); });
+    return;
+  }
+  static bool observing = false;
+  if (observing) return;
+  observing = true;
+  [SolaraCoreEngineBridge observe:@"downloads.changed" handler:^(NSDictionary *payload) {
+    NSDictionary *download = [payload[@"download"] isKindOfClass:NSDictionary.class] ? payload[@"download"] : nil;
+    if (!download) return;
+    NSString *profile = [payload[@"profile"] isKindOfClass:NSString.class] ? payload[@"profile"] : @"";
+    DeliverDownload(download, profile, [NativePrivateDownloadRoutes.shared epoch:profile]);
+  }];
 }
 
 + (void)setPrivateSessionGeneration:(NSString *)engineProfile generation:(NSString *)generation {
@@ -511,26 +530,33 @@ void DeliverDownload(NSDictionary *download, NSString *profile, NSInteger epoch)
 
 + (void)setDownloadsHandler:(void (^)(NSDictionary *))handler {
   gDownloadsHandler = [handler copy];
-  static bool observing = false;
-  if (observing) return;
-  observing = true;
-  [SolaraCoreEngineBridge observe:@"downloads.changed"
-                      handler:^(NSDictionary *payload) {
-                        NSDictionary *download = [payload[@"download"] isKindOfClass:NSDictionary.class] ? payload[@"download"] : nil;
-                        if (!download) return;
-                        NSString *profile = [payload[@"profile"] isKindOfClass:NSString.class] ? payload[@"profile"] : @"";
-                        DeliverDownload(download, profile, [NativePrivateDownloadRoutes.shared epoch:profile]);
-                      }];
+  ObserveDownloads();
+}
+
++ (void (^)(NSDictionary *))workspaceDownloadsHandler {
+  return gWorkspaceDownloadsHandler;
+}
+
++ (void)setWorkspaceDownloadsHandler:(void (^)(NSDictionary *))handler {
+  gWorkspaceDownloadsHandler = [handler copy];
+  ObserveDownloads();
 }
 
 + (void)watchDownloads:(NSString *)profile {
-  profile = profile ?: @"";
-  const NSInteger epoch = [NativePrivateDownloadRoutes.shared epoch:profile];
+  ObserveDownloads();
+  [self call:@"ac_downloads_list" profile:profile ?: @"" args:nil completion:^(NSDictionary *) {}];
+}
+
++ (void)listDownloads:(NSString *)profile completion:(void (^)(NSArray<NSDictionary *> *))completion {
   [self call:@"ac_downloads_list" profile:profile args:nil completion:^(NSDictionary *result) {
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     for (NSDictionary *download in [result[@"downloads"] isKindOfClass:NSArray.class] ? result[@"downloads"] : @[]) {
-      if (![download isKindOfClass:NSDictionary.class]) continue;
-      DeliverDownload(download, profile, epoch);
+      if (![download isKindOfClass:NSDictionary.class] || [download[@"offTheRecord"] boolValue]) continue;
+      NSDictionary *row = [NativePrivateDownloadRoutes.shared forwardedDownload:download profile:profile epoch:0
+                                                       privateDownloadsSupported:SolaraPrivateDownloadSourceFenceAvailable()];
+      if (row) [rows addObject:row];
     }
+    completion(rows);
   }];
 }
 

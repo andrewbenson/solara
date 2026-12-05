@@ -56,6 +56,7 @@ public struct BrowserState: Sendable, Equatable {
   public var pinChoices: Table<JSMap<Double>>
   public var pinSync: Table<JSMap<JSONValue>>
   public var downloads: [Download]
+  public var removedDownloadIDs: Set<String> = []
   public var settings: Settings
   public var find: JSMap<FindState>
   public var selection: JSMap<TabSelection>

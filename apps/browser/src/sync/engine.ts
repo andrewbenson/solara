@@ -284,10 +284,10 @@ let forceRequests = 0;
 const passwordAdapters = new Map<string, Adapter>();
 const extensionAdapters = new Map<string, ExtensionsAdapter>();
 
-let recoveringNativeCheckpoint = false;
+let recoveringNativeState = false;
 
 function load() {
-  if (recoveringNativeCheckpoint) return;
+  if (recoveringNativeState) return;
   try {
     const json = readDocument(DOC);
     if (json) {
@@ -576,18 +576,18 @@ function saveNativePreferences() {
   const { scopes: _scopes, ...meta } = doc;
   const text = JSON.stringify(meta);
   if (text === savedJson) return;
-  if (doc.v === 2) {
-    void writePairingDoc({ ...doc }, generation, true).catch(() => publishStalled("Sync preferences could not be saved."));
-  } else {
-    savedJson = text;
-    writeDocument(DOC, text);
-  }
+  savedJson = text;
+  writeDocument(DOC, text);
 }
 
 function save() {
   if (!metadataLoaded) load();
   void pushBookmarkSyncLinks();
   if (newerFormat || syncHeld()) return;
+  if (nativeReplicaSelected()) {
+    if (!stoppingWithNative && (!doc.enabled || !pairingPending() || pairingAdmitted)) saveNativePreferences();
+    return;
+  }
   if (doc.v === 2 && (pairingAdmission || pairingRecovery)) return;
   if (doc.v === 2 && pairingPending()) {
     if (!pairingAdmitted && doc.bootstrap?.phase !== "stopped") return;
@@ -595,10 +595,6 @@ function save() {
     return;
   }
   if (doc.v === 2 && !pairingAdmitted) return;
-  if (nativeReplicaSelected() && doc.enabled) {
-    saveNativePreferences();
-    return;
-  }
   const { scopes, ...meta } = doc;
   const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
   if (json !== savedJson) {
@@ -884,7 +880,7 @@ const nativeReplicaSelected = () => SyncNative?.nativeSyncEnabled?.() === true;
 
 type NativeCycleProjection =
   | { status: "updated"; document: SyncDoc; pending: number; waiting: string[]; heldPasswords: Record<string, number>; ledgerPause: LedgerPause | null; wireRefused?: boolean }
-  | { status: "unavailable" | "missing" };
+  | { status: "unavailable" | "missing" | "reset" };
 
 function mergeNativePreferences(before: SyncDoc, current: SyncDoc, projected: SyncDoc): SyncDoc {
   const merge = <T>(prior: Record<string, T>, local: Record<string, T>, remote: Record<string, T>) => {
@@ -918,13 +914,37 @@ async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: (
       publishStalled("Solara couldn't complete the Swift sync cycle.");
       return "retry";
     }
-    const result = JSON.parse(text) as NativeCycleProjection;
+    const result = JSON.parse(text) as NativeCycleProjection | { status: "pairing-ready" | "pairing-offline" | "pairing-stalled" };
+    if (result.status === "pairing-ready" || result.status === "pairing-offline" || result.status === "pairing-stalled") {
+      if (readDocument(DOC) !== savedJson) {
+        const pending = doc;
+        load();
+        if (savingNativePreferences) doc = mergeNativePreferences(before, pending, doc);
+      }
+      pairingAdmitted = true;
+      pairingReadyAcknowledged = result.status === "pairing-ready";
+      if (result.status === "pairing-ready") {
+        publishUi({ status: "starting", error: null });
+        scheduleSync(0);
+        return "ok";
+      }
+      if (result.status === "pairing-offline") publishUi({ status: "offline", error: "Waiting for the synced default profile and its required data." });
+      else publishStalled(PAIRING_RECOVERY);
+      return "retry";
+    }
     if (result.status === "unavailable") {
       publishUi({ status: "offline", error: null });
       return "idle";
     }
     if (result.status === "missing") {
-      await resetFromElsewhere(interrupted);
+      publishUi({ status: "stalled", error: PAIRING_RECOVERY });
+      return "idle";
+    }
+    if (result.status === "reset") {
+      load();
+      generation++;
+      resetRuntime();
+      publishUi({ status: "reset", error: "This device is out of sync. Sync may have been reset from another device." });
       return "idle";
     }
     if (result.status !== "updated") return "retry";
@@ -991,11 +1011,6 @@ function claimNativeSync(native: NonNullable<typeof SyncNative>) {
         activeTicket = ticket;
         await drainSyncWrites();
         if (interrupted() || nativeOwner !== "native" || !nativeCycleEligible() || running) return;
-        if (pairingPending()) {
-          await runBootstrapCycle(interrupted);
-          outcome = interrupted() ? "interrupted" : "idle";
-          return;
-        }
         outcome = await runNativeOrdinary(ticket, force, interrupted);
       } catch {
         outcome = "interrupted";
@@ -1657,7 +1672,7 @@ export function adoptProfileThemeForImport(profileId: string): Promise<boolean> 
     if (link) delete link.themeAdopting;
     let accepted = false;
     try {
-      if (doc.v === 2) {
+      if (doc.v === 2 && !nativeReplicaSelected()) {
         await writePairingDoc({ ...doc }, expected, false);
       } else {
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -1890,6 +1905,7 @@ async function initializePairing(installation: PairingInstallation, host: Pairin
 }
 
 export async function joinFromPairing(request: PairingRequest, host: PairingNative): Promise<{ ok: true } | { error: string }> {
+  if (nativeReplicaSelected()) return { error: PAIRING_RECOVERY };
   if (persistenceRefused()) return { error: SESSION_UNREADABLE };
   if (!metadataLoaded) load();
   if (pairingRecovery) await pairingRecovery;
@@ -1925,6 +1941,7 @@ export async function joinFromPairing(request: PairingRequest, host: PairingNati
 }
 
 export async function resumePairingInitialization(host: PairingNative): Promise<boolean> {
+  if (nativeReplicaSelected()) return false;
   if (persistenceRefused()) return false;
   if (pairingRecovery) await pairingRecovery;
   if (newerFormat || stopping || pairingAdmission || turningOn || doc.v !== 2 || !doc.enabled || !doc.installation) return false;
@@ -2313,6 +2330,18 @@ async function stopPairing(interrupted?: () => boolean) {
 }
 
 export async function completePairingOnboarding(transaction: string): Promise<boolean> {
+  if (nativeReplicaSelected()) {
+    await nativeClaim;
+    if (nativeQuitPaused || syncHeld()) return false;
+    nativeSyncPauses++;
+    try {
+      await SyncNative?.pauseNativeSync?.(false);
+      if (nativeQuitPaused) return false;
+      const complete = await SyncNative?.completeNativePairing?.(transaction) ?? false;
+      if (complete) await refreshNativePresentation();
+      return complete;
+    } finally { releaseNativePause(); }
+  }
   if (newerFormat || pairingCompleting || !pairingReadyAcknowledged || !doc.enabled || doc.joinTransaction !== transaction || doc.installation?.route !== "onboarding" || (doc.bootstrap?.phase !== "ready" && doc.bootstrap?.phase !== "onboarding-completed") || !pairingReplica) return false;
   if (doc.bootstrap.phase === "onboarding-completed") return true;
   pairingCompleting = true;
@@ -2349,6 +2378,13 @@ function begin(folder: string, deviceId: string, joining: boolean) {
 }
 
 export async function turnOnSync(folder: string, inspectionID?: string): Promise<{ ok: true } | { error: string }> {
+  if (nativeReplicaSelected()) {
+    await nativeClaim;
+    if (nativeQuitPaused || syncHeld()) return { error: syncHeld() ?? SESSION_UNREADABLE };
+    const result = await SyncNative?.createNativeInstallation?.(folder, inspectionID ?? null) ?? { error: SESSION_UNREADABLE };
+    if ("ok" in result) await refreshNativePresentation();
+    return result;
+  }
   SyncNative?.invalidatePairing?.("rekey");
   const native = SyncNative;
   if (!native) return { error: "Sync isn’t available in this build." };
@@ -2386,6 +2422,13 @@ async function turnOn(native: NonNullable<typeof SyncNative>, folder: string, in
 }
 
 export async function enterRecoveryPhrase(folder: string, text: string): Promise<PhraseResult | { error: "unavailable" }> {
+  if (nativeReplicaSelected()) {
+    await nativeClaim;
+    if (nativeQuitPaused || syncHeld()) return { error: "unavailable" };
+    const result = await SyncNative?.recoverNativeInstallation?.(folder, text) ?? { error: "unavailable" };
+    if ("ok" in result) await refreshNativePresentation();
+    return result;
+  }
   SyncNative?.invalidatePairing?.("rekey");
   const native = SyncNative;
   if (!native) return { error: "unavailable" };
@@ -2443,7 +2486,9 @@ function showLocked(error?: unknown) {
 }
 
 export async function stopSync({ deleteData = false } = {}) {
-  if (nativeOwner === "legacy") return await stopSyncInstallation(deleteData);
+  if (!nativeReplicaSelected()) return await stopSyncInstallation(deleteData);
+  const held = syncHeld();
+  if (held) return publishUi({ status: "unavailable", error: held });
   if (stoppingWithNative) return await stoppingWithNative;
   if (nativeQuitPaused) {
     publishStalled("Sync is paused while Solara is quitting. Try again if you cancel quit.");
@@ -2461,7 +2506,7 @@ async function stopNativeSyncInstallation(deleteData: boolean) {
   try {
     await nativeClaim;
     if (interrupted()) return;
-    await SyncNative?.pauseNativeSync?.(false);
+    await SyncNative?.pauseNativeSync?.(pairingPending());
     await drainSyncWrites();
     if (interrupted()) return;
     if (SyncNative?.nativeCheckpointPending?.() && !await SyncNative.recoverNativeCheckpoint?.()) {
@@ -2469,8 +2514,11 @@ async function stopNativeSyncInstallation(deleteData: boolean) {
       return;
     }
     if (interrupted()) return;
-    await stopSyncInstallation(deleteData, interrupted);
-    await drainSyncWrites();
+    if (!await SyncNative?.stopNativeInstallation?.(deleteData, syncRedesign.on)) {
+      if (!interrupted()) publishStalled("Solara couldn't save the stopped sync installation.");
+      return;
+    }
+    if (!interrupted()) await refreshNativePresentation();
   } finally {
     releaseNativePause();
   }
@@ -2706,6 +2754,15 @@ const removalsHeld = () => !doc.enabled || doc.joining || newerFormat || !!syncH
 export function removeRemoteProfile(syncId: string, token?: string): boolean {
   if (!metadataLoaded) load();
   if (removalsHeld()) return false;
+  if (nativeReplicaSelected()) {
+    if (!SyncNative?.removeNativeRemoteProfile?.(syncId, token ?? null)) return false;
+    const text = readDocument(DOC);
+    doc.removing = text ? (JSON.parse(text) as SyncDoc).removing : doc.removing;
+    savedJson = text ?? "";
+    publishUi();
+    scheduleSync(0);
+    return true;
+  }
   const removal = removalOf(syncId);
   if (!removal || (token !== undefined && removalToken(removal) !== token) || doc.removing?.some((r) => r.ids.some((id) => removal.ids.includes(id)))) {
     publishUi();
@@ -2797,25 +2854,56 @@ export function startSync(host?: PairingNative) {
 
 function startPreparedSync(host?: PairingNative) {
   if (!SyncNative) return;
-  if (SyncNative.nativeCheckpointPending?.()) {
-    recoveringNativeCheckpoint = true;
-    newerFormat = true;
-    const recovery = SyncNative.recoverNativeCheckpoint?.();
-    if (!recovery) return refuseSyncRecovery();
-    return recovery.then((recovered) => {
-      recoveringNativeCheckpoint = false;
-      if (recovered) return startAdmittedSync(host);
-      else refuseSyncRecovery();
-    }).catch(refuseSyncRecovery);
-  }
-  return startAdmittedSync(host);
+  const checkpoint = SyncNative.nativeCheckpointPending?.();
+  const lifecycle = !nativeReplicaSelected() && SyncNative.nativeLifecyclePending?.();
+  if (!checkpoint && !lifecycle) return startAdmittedSync(host);
+
+  recoveringNativeState = true;
+  newerFormat = true;
+  const native = SyncNative;
+  const lifecycleError = "Solara couldn't finish a pending change to this Mac's sync setup.";
+  return (async () => {
+    if (checkpoint && !await native.recoverNativeCheckpoint?.()) return refuseSyncRecovery();
+    if (lifecycle && !await native.recoverNativeLifecycleForLegacy?.()) return refuseSyncRecovery(lifecycleError);
+    recoveringNativeState = false;
+    newerFormat = false;
+    return startAdmittedSync(host);
+  })().catch(() => refuseSyncRecovery(lifecycle ? lifecycleError : undefined));
 }
 
-function refuseSyncRecovery() {
-  recoveringNativeCheckpoint = false;
+function refuseSyncRecovery(error = "Solara couldn't recover the saved sync checkpoint.") {
+  recoveringNativeState = false;
   newerFormat = true;
   metadataLoaded = true;
-  publishUi({ status: "unavailable", error: "Solara couldn't recover the saved sync checkpoint." });
+  publishUi({ status: "unavailable", error });
+}
+
+async function refreshNativePresentation() {
+  if (nativeOwner !== "native" || nativeQuitPaused || syncHeld()) return;
+  const status = await SyncNative?.refreshNativeInstallation?.();
+  if (!status || status === "busy" || nativeQuitPaused) return;
+  if (status === "unavailable") {
+    publishUi({ status: "unavailable", error: PAIRING_RECOVERY });
+    return;
+  }
+  if (readDocument(DOC) !== savedJson && !nativeOrdinaryInFlight) {
+    const previous = doc;
+    load();
+    if (previous.deviceId !== doc.deviceId || previous.setupAt !== doc.setupAt || previous.enabled !== doc.enabled) {
+      generation++;
+      resetRuntime();
+    } else {
+      doc.scopes = previous.scopes;
+    }
+  }
+  if (newerFormat) return;
+  pairingAdmitted = doc.v === 2 && doc.enabled;
+  pairingReadyAcknowledged = status === "ready";
+  if (status === "locked") return showLocked();
+  locked = false;
+  loaded = true;
+  if (!doc.enabled || useSync.getState().status !== "updated") publishUi({ status: doc.enabled ? "starting" : "off", error: null });
+  scheduleSync(0);
 }
 
 function startAdmittedSync(host?: PairingNative) {
@@ -2827,7 +2915,7 @@ function startAdmittedSync(host?: PairingNative) {
   if (__DEV__) {
     (globalThis as { acSync?: object }).acSync = {
       useSync, syncNow, turnOnSync, enterRecoveryPhrase, stopSync, setTypeSynced, setProfileSynced, addRemoteProfile, removeRemoteProfile, setSyncFolder, folderInfo,
-      resolveHeldPasswords,
+      resolveHeldPasswords, completePairingOnboarding,
       doc: () => doc,
       native: SyncNative,
       nativeReplicaSelected,
@@ -2837,9 +2925,14 @@ function startAdmittedSync(host?: PairingNative) {
     };
   }
   const claim = claimNativeSync(SyncNative);
-  pairingNative = host ?? pairingNative;
   watchBrowserChanges();
   watchProfileLoads();
+  if (nativeReplicaSelected()) {
+    if (sealingPasswords()) SyncNative.useSealedPasswords!();
+    SyncNative.addListener?.("pairingInstallationReady", () => { void refreshNativePresentation().catch(publishStalled); });
+    return claim?.then(refreshNativePresentation);
+  }
+  pairingNative = host ?? pairingNative;
   if (doc.v === 2 || host) {
     const recovery = recoverPairing(host ?? null);
     const recovering = generation;

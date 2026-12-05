@@ -25,6 +25,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   private let keys: PairingInstallationKeyStoring
   private let accounting: PairingAccountingStoring
   private let route: String
+  private let legacyAcknowledgements: Bool
   private let io: PairingDurableIO
   private let lock = NSRecursiveLock()
   private var initializedCallbacks: [(Bool) -> Void] = []
@@ -35,7 +36,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   var revision: (() -> Int?)?
   var projection: (([String: Any], [String: Any]) throws -> Any)?
 
-  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", io: PairingDurableIO = PairingPOSIXDurableIO()) {
+  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", legacyAcknowledgements: Bool = true, io: PairingDurableIO = PairingPOSIXDurableIO()) {
     let canonical = try? Self.canonicalDataDirectory(dataDirectory)
     let root = canonical ?? dataDirectory
     self.dataDirectory = root
@@ -46,6 +47,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     self.keys = keys
     self.accounting = accounting
     self.route = route
+    self.legacyAcknowledgements = legacyAcknowledgements
     self.io = io
   }
 
@@ -368,7 +370,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
         guard value.initialized, let doc = try document().1 else { return .approved }
         return (try? validateDocument(doc, record: value, ready: true)) != nil ? .installed : .approved
       }
-      if let doc = try document().1, doc["enabled"] as? Bool == true {
+      if legacyAcknowledgements, let doc = try document().1, doc["enabled"] as? Bool == true {
         do {
           try acknowledgeInitialization(transaction: PairingMailbox.hex(value.installation.transaction), generation: value.installation.generation)
           if let bootstrap = doc["bootstrap"] as? [String: Any], let phase = bootstrap["phase"] as? String, phase == "ready" || phase == "onboarding-completed" {
@@ -398,6 +400,15 @@ final class PairingInstallationHost: PairingInstallationHosting {
     initializedCallbacks.removeAll()
     readyCallbacks.removeAll()
   }
+  static func durableStopGeneration(dataDirectory: URL, io: PairingDurableIO = PairingPOSIXDurableIO()) throws -> UInt64 {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    let directory = try canonicalDataDirectory(dataDirectory).appendingPathComponent("Application Support/sync-pairing")
+    let value = try read(UInt64.self, name: "host-stop.json", directory: directory, io: io) ?? 0
+    guard value <= maximum else { throw Failure.invalid }
+    return value
+  }
+
   static func stopInstallation(dataDirectory: URL, _ dto: [String: Any]?, stopGeneration: UInt64?, io: PairingDurableIO = PairingPOSIXDurableIO()) throws {
     let root = try canonicalDataDirectory(dataDirectory)
     try stopInstallation(directory: root.appendingPathComponent("Application Support/sync-pairing"), dto, stopGeneration: stopGeneration, io: io)
@@ -438,20 +449,23 @@ final class PairingInstallationHost: PairingInstallationHosting {
     try Self.matching(installation, record)
     guard installation["phase"] as? String == "key-saved" else { throw Failure.invalid }
   }
-  func acknowledgeInitialization(transaction: String, generation: UInt64) throws {
+  func acknowledgeInitialization(transaction: String, generation: UInt64, skipRepeat: Bool = false, admitted: () -> Bool = { true }) throws {
     lock.lock()
     defer { lock.unlock() }
     guard var value = try record(), value.keySaved, transaction == PairingMailbox.hex(value.installation.transaction), generation == value.installation.generation,
       let doc = try document().1 else { throw Failure.invalid }
     _ = try root(value)
     try validateDocument(doc, record: value, ready: false)
-    value.initialized = true
-    try write(value, name: "host-installation.json")
+    guard admitted() else { throw Failure.stopped }
+    if !skipRepeat || !value.initialized {
+      value.initialized = true
+      try write(value, name: "host-installation.json")
+    }
     let callbacks = initializedCallbacks
     initializedCallbacks.removeAll()
     callbacks.forEach { $0(true) }
   }
-  func acknowledgeReady(transaction: String, generation: UInt64) throws {
+  func acknowledgeReady(transaction: String, generation: UInt64, admitted: () -> Bool = { true }) throws {
     lock.lock()
     defer { lock.unlock() }
     guard var value = try record(), value.initialized, transaction == PairingMailbox.hex(value.installation.transaction), generation == value.installation.generation,
@@ -467,6 +481,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
       guard let receipt = try reconcileApplied(operation), let key = operation["key"] as? String,
         let outcome = outcomes[key], Self.equal(outcome, receipt) else { throw Failure.unavailable }
     }
+    guard admitted() else { throw Failure.stopped }
     guard revision?() == observedRevision else { throw Failure.unavailable }
     let changed = !value.ready
     value.ready = true
@@ -547,7 +562,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     _ = try operationState(operation)
     return receipt(operation, value: value)
   }
-  func checkpointApplied(_ operation: [String: Any]) throws -> [String: Any] {
+  func checkpointApplied(_ operation: [String: Any], admitted: () -> Bool = { true }) throws -> [String: Any] {
     lock.lock()
     defer { lock.unlock() }
     let (_, root, links) = try operationState(operation)
@@ -565,6 +580,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
       guard Self.equal(try projection(operation, links), value) else { throw Failure.unavailable }
       return result
     }
+    guard admitted() else { throw Failure.stopped }
     let plain = try Self.json(["operation": operation, "receipt": result])
     let sealed = try SyncKeys(entropy: root).seal(plain, scopeTag: "local", fileId: name)
     try io.replace(sealed, at: url(name))

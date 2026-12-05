@@ -25,6 +25,37 @@ public struct SyncProfileRemoval: Sendable {
     self.ids = ids
     self.stamps = stamps
   }
+
+  public var token: String {
+    ([root] + ids.jsSortedStrings().map { "\($0)@\(stamps[$0] ?? "")" }).joined(separator: ",")
+  }
+
+  public static func offer(root: String, app: ScopeState, links: JSONObject) -> SyncProfileRemoval? {
+    var descendants = OrderedSet([root])
+    var children = JSMap<[String]>()
+    for (key, record) in app.records where key.jsStartsWith("share:") {
+      if let id = NativeWireKeys.decode(key.jsSlice(6)), let parent = record.v["o"]?.string.flatMap(NativeWireKeys.decode),
+        !parent.jsEquals(id), app.records[BookmarkString.encode("prof:\(id)")]?.v.isNull == false
+      {
+        children[parent] = (children[parent] ?? []) + [id]
+      }
+    }
+    var index = 0
+    while index < descendants.count {
+      for child in children[descendants.elements[index]] ?? [] { descendants.insert(child) }
+      index += 1
+    }
+    let linked = Set<JSKey>(links.values.map { JSKey(syncIdOf($0)) })
+    let ids = [root] + descendants.elements.filter { !$0.jsEquals(root) }.jsSortedStrings()
+    var stamps = JSMap<HLC>()
+    for id in ids {
+      guard let record = app.records[BookmarkString.encode("prof:\(id)")], !record.v.isNull,
+        record.v["d"]?.truthy != true, !linked.contains(JSKey(id)) else { return nil }
+      stamps[id] = record.h
+    }
+    return SyncProfileRemoval(root: root, ids: ids, stamps: stamps)
+  }
+
 }
 
 let nativePinPrefixes = Set<JSKey>(["pin", "pinrow:", "pord:g:", "pgc:", "pgh:", "tilefold:"].map(JSKey.init))
@@ -604,27 +635,9 @@ private final class NativeCycle {
   }
 
   private func stillMatches(_ removal: SyncProfileRemoval, _ app: ScopeState) -> Bool {
-    var descendants = OrderedSet([removal.root])
-    var children = JSMap<[String]>()
-    for (key, record) in app.records where key.jsStartsWith("share:") {
-      if let id = NativeWireKeys.decode(key.jsSlice(6)), let parent = record.v["o"]?.string.flatMap(NativeWireKeys.decode),
-        !parent.jsEquals(id), app.records[BookmarkString.encode("prof:\(id)")]?.v.isNull == false
-      {
-        children[parent] = (children[parent] ?? []) + [id]
-      }
-    }
-    var index = 0
-    while index < descendants.count {
-      for child in children[descendants.elements[index]] ?? [] { descendants.insert(child) }
-      index += 1
-    }
-    guard descendants.count == removal.ids.count,
-      Set<JSKey>(descendants.elements.map(JSKey.init)) == Set<JSKey>(removal.ids.map(JSKey.init)) else { return false }
-    let linked = Set<JSKey>(links.values.map { JSKey(syncIdOf($0)) })
-    return removal.ids.allSatisfy { id in
-      guard let record = app.records[BookmarkString.encode("prof:\(id)")], !record.v.isNull, record.v["d"]?.truthy != true, !linked.contains(JSKey(id)) else { return false }
-      return removal.stamps[id]?.jsEquals(record.h) == true
-    }
+    guard let current = SyncProfileRemoval.offer(root: removal.root, app: app, links: links),
+      current.ids.count == removal.ids.count, Set<JSKey>(current.ids.map(JSKey.init)) == Set<JSKey>(removal.ids.map(JSKey.init)) else { return false }
+    return removal.ids.allSatisfy { current.stamps[$0]?.jsEquals(removal.stamps[$0] ?? "") == true }
   }
 
   private func adoptTheme(_ id: String) {

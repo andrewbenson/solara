@@ -141,6 +141,7 @@ enum NativeToolTour {
 
 @MainActor
 final class SyncAdapter: SyncServices {
+  static var nativeInstallationEnabled = false
   func invalidatePairing(_ reason: String) {}
   static var folderChoice: CheckedContinuation<String?, Never>?
   func currentSyncState() async -> SyncState { fatalError() }

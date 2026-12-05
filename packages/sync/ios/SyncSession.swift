@@ -18,6 +18,7 @@ final class SyncSession {
 
   nonisolated static let enabled = NativeSyncSelection.enabled
 
+  let ownershipPermit = NativeSyncPermit()
   private let send: (String, [String: Any]) -> Void
   private let eligible: () -> Bool
   private var request: Request?
@@ -113,6 +114,7 @@ final class SyncSession {
   func close() async {
     if let closing { return await closing.value }
     closed = true
+    ownershipPermit.revoke()
     observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
     observers.removeAll()
     retirement?.revoke()
@@ -198,6 +200,7 @@ final class SyncSession {
   #endif
 
   var ownsSync: Bool { claims == 1 && !closed }
+  var hasReplicaOperation: Bool { activeOperations > 0 }
 
   func checkpointSaved() { checkpoints += 1 }
 

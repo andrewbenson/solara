@@ -16,7 +16,7 @@ public enum PairingProjection {
     "shortcutPrecedence",
   ]
 
-  static func value(key: String, desired: JSONValue, settings: JSONObject, profiles: JSONObject, links: JSONValue) throws -> JSONValue {
+  public static func value(key: String, desired: JSONValue, settings: JSONObject, profiles: JSONObject, links: JSONValue) throws -> JSONValue {
     if key.hasPrefix("set:") {
       let name = String(key.dropFirst(4))
       guard Self.settings.contains(name), let value = settings[name] else { throw PairingCheckpointFailure.unavailable }

@@ -11,7 +11,8 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout: 1000 }, async () => {
   const chain = Promise.withResolvers();
   const stop = Promise.withResolvers();
-  let stopInterrupted;
+  let stopInterrupted = false;
+  let refreshes = 0;
   const events = {};
   const outcomes = [];
   const stalled = [];
@@ -31,6 +32,12 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
     finishNativeSyncCycle: async (_ticket, outcome) => { outcomes.push(outcome); },
     pauseNativeSync: async (interrupt) => {
       paused = interrupt ? "quit" : "stop";
+      if (interrupt && stops > 0) stopInterrupted = true;
+    },
+    stopNativeInstallation: async () => {
+      stops++;
+      await stop.promise;
+      return !stopInterrupted;
     },
     resumeNativeSync: async () => { paused = false; },
   };
@@ -48,11 +55,8 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
     pairingPending: () => false, again: false, watchExtensions: async () => {},
     publishStalled: (message) => { stalled.push(message); },
     save: () => { saves++; },
-    stopSyncInstallation: async (_deleteData, interrupted) => {
-      stops++;
-      stopInterrupted = interrupted;
-      await stop.promise;
-    },
+    refreshNativePresentation: async () => { refreshes++; },
+    stopSyncInstallation: () => assert.fail("JS stop was reached with the Swift owner"),
   });
 
   await api.start();
@@ -84,10 +88,11 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   assert.equal(await api.pauseSyncForQuit(), true);
   assert.equal(paused, "quit");
   assert.equal(completed, 0);
-  assert.equal(stopInterrupted?.(), true);
+  assert.equal(stopInterrupted, true);
   stop.resolve();
   await Promise.all([first, second]);
   assert.equal(completed, 2);
+  assert.equal(refreshes, 0);
 });
 
 test("a Swift projection preserves preferences and local profile changes made during the cycle", async () => {

@@ -5,6 +5,7 @@ import SolaraSyncAdapter
 
 @MainActor
 final class SyncAdapter: SyncServices, SyncCreationServices {
+  static var nativeInstallationEnabled: Bool { SyncModule.nativeInstallationEnabled }
   static let topic = "sync.state"
 
   func invalidatePairing(_ reason: String) { PairingServices.shared.invalidate(reason) }

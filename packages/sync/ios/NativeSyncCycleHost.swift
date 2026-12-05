@@ -320,6 +320,7 @@ final class NativeSyncReplica {
   private(set) var scopeRuntime = JSMap<SyncScopeRuntime>()
   private(set) var tileFolders = JSMap<[String]>()
   private(set) var bookmarkLinks: BookmarkLinkCheckpoint?
+  private(set) var removalScope: JSONValue?
 
   func bind(_ identity: String) {
     guard self.identity?.jsEquals(identity) != true else { return }
@@ -330,6 +331,7 @@ final class NativeSyncReplica {
     scopeRuntime = [:]
     tileFolders = [:]
     bookmarkLinks = nil
+    removalScope = nil
   }
 
   func update(_ result: SyncCycleReplay) {
@@ -337,6 +339,7 @@ final class NativeSyncReplica {
     scopeRuntime = result.scopeRuntime
     tileFolders = result.tileFolders
     bookmarkLinks = result.bookmarkLinkCheckpoint
+    removalScope = result.scopes["app"]
   }
 
   static func readRemoval(_ value: JSONValue) throws -> SyncProfileRemoval {

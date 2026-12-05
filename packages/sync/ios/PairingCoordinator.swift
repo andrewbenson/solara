@@ -488,10 +488,10 @@ final class PairingCoordinator: PairingJoining {
   @discardableResult private func cancel(_ value: Control) -> PairingCancelResult {
     owned {
       guard control === value, value.owner === self else { return .cancelled }
-      guard joining?.committed != true else { return .alreadyCommitted }
-      if joining?.admissionPending == true { return .unavailable }
-      let slot = joining
-      if let slot, let installation = slot.installation {
+      guard let slot = joining else { return .cancelled }
+      guard !slot.committed else { return .alreadyCommitted }
+      if slot.admissionPending { return .unavailable }
+      if let installation = slot.installation {
         slot.cancelRequested = true
         value.remember(.unavailable)
         do {
@@ -502,13 +502,13 @@ final class PairingCoordinator: PairingJoining {
           return .unavailable
         }
       }
-      let deadline = slot?.session.deadline
-      let output = try? slot?.session.end(reason: .cancel)
-      if let slot { cleanup(slot.session) }
+      let deadline = slot.session.deadline
+      let output = try? slot.session.end(reason: .cancel)
+      cleanup(slot.session)
       joining = nil
       if generation < UInt64.max { generation += 1 }
       value.generation = generation
-      if let slot, let output {
+      if let output {
         for entry in output.writes { publishTerminal(entry, session: slot.session, deadline: deadline, binding: slot.binding) }
       }
       value.remember(.cancelled)

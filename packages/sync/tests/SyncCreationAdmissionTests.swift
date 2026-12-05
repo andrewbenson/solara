@@ -131,6 +131,29 @@ final class SyncCreationAdmissionTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: preserved), bytes)
   }
 
+  func testRecoveredCreationRecognizesNewDirectoriesUnderTheAdmittedAncestor() throws {
+    let base = SyncTestDirectory.url.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let ancestor = base.appendingPathComponent("ancestor", isDirectory: true)
+    let folder = ancestor.appendingPathComponent("new", isDirectory: true).appendingPathComponent("remote", isDirectory: true)
+    try FileManager.default.createDirectory(at: ancestor, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let gate = SyncCreationAdmission(fileSystem: Files())
+    let reservation = try gate.admit(folder: folder, inspectionID: nil)
+    defer { reservation() }
+    XCTAssertTrue(reservation.recovery.matches(folder))
+    XCTAssertFalse(reservation.recovery.matchesCreatedFolder(folder))
+
+    let vault = SyncVault(folder: folder, keys: SyncKeys(entropy: Data(repeating: 4, count: 32)))
+    try gate.commit(folder: folder, reservation: reservation) { try vault.createChain() }
+    XCTAssertTrue(vault.chainExists())
+    XCTAssertTrue(reservation.recovery.matchesCreatedFolder(folder), "Expected \(reservation.recovery.identity) at \(folder.path)")
+
+    let moved = base.appendingPathComponent("moved", isDirectory: true)
+    try FileManager.default.moveItem(at: ancestor, to: moved)
+    try vault.createChain()
+    XCTAssertFalse(reservation.recovery.matchesCreatedFolder(folder))
+  }
+
   func testC04AsyncDiscoveryUsesTheBoundedDiscoveryResult() {
     let files = Files()
     let gate = SyncCreationAdmission(fileSystem: files)

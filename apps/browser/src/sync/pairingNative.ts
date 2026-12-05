@@ -7,6 +7,10 @@ let started = false;
 export function startPairingSync() {
   if (started) return;
   started = true;
+  if (SyncNative?.nativeSyncEnabled?.()) {
+    startSync();
+    return;
+  }
   const host = persistenceRefused() ? null : pairingNativeTransport();
   if (!host || typeof SyncNative?.invalidatePairing !== "function" || typeof SyncNative?.addListener !== "function") {
     startSync();

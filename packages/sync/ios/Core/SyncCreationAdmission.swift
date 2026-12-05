@@ -12,8 +12,34 @@ public final class SyncCreationAdmission: @unchecked Sendable {
 
   enum Failure: Error { case unavailable, changed, invalidPermit }
 
+  struct Recovery: Codable {
+    let folder: String
+    let identity: String
+    let candidates: [String]
+
+    func matches(_ url: URL) -> Bool {
+      folder == url.path && identity == SyncCreationAdmission.identity(url)
+    }
+
+    func matchesCreatedFolder(_ url: URL) -> Bool {
+      guard folder == url.path else { return false }
+      var path = url.path as NSString
+      var prior = identity
+      while prior.hasPrefix("missing:") {
+        let prefix = "missing:\(path.lastPathComponent):"
+        var info = stat()
+        guard prior.hasPrefix(prefix), lstat(path as String, &info) == 0,
+          info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { return false }
+        prior.removeFirst(prefix.count)
+        path = path.deletingLastPathComponent as NSString
+      }
+      return prior != "unavailable" && prior == SyncCreationAdmission.identity(URL(fileURLWithPath: path as String))
+    }
+  }
+
   struct Reservation {
     let id: String
+    let recovery: Recovery
     let finish: () -> Void
     func callAsFunction() { finish() }
   }
@@ -90,7 +116,8 @@ public final class SyncCreationAdmission: @unchecked Sendable {
       }
       try validate(expected, folder: folder)
       active = expected
-      return Reservation(id: expected.inspection.id) { [weak self] in
+      let recovery = Recovery(folder: folder.path, identity: expected.identity, candidates: expected.inspection.candidates)
+      return Reservation(id: expected.inspection.id, recovery: recovery) { [weak self] in
         self?.lock.withLock {
           if self?.active?.inspection.id == expected.inspection.id { self?.active = nil }
         }
@@ -119,6 +146,17 @@ public final class SyncCreationAdmission: @unchecked Sendable {
     try lock.withLock {
       guard let active, active.inspection.id == reservation.id else { throw Failure.invalidPermit }
       try validate(active, folder: folder)
+      try action()
+    }
+  }
+
+  func commitRecovered(folder: URL, recovery: Recovery, _ action: () throws -> Void) throws {
+    try lock.withLock {
+      guard active == nil, recovery.matches(folder) else { throw Failure.changed }
+      let current = inspectLocked(folder: folder)
+      pending.removeValue(forKey: current.inspection.id)
+      guard current.inspection.completeness == "complete", current.identity == recovery.identity,
+        current.inspection.candidates == recovery.candidates else { throw Failure.changed }
       try action()
     }
   }

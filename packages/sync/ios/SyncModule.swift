@@ -11,6 +11,7 @@ import SolaraSync
 import SolaraSyncCore
 
 public class SyncModule: Module {
+  public static let nativeInstallationEnabled = NativeSyncSelection.enabled
   private let state = KeyState.shared
   private let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
@@ -20,8 +21,12 @@ public class SyncModule: Module {
   private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
 
   @MainActor private var syncSession: SyncSession?
+  @MainActor private var nativeLifecyclePermit: NativeSyncPermit?
+  @MainActor private var nativeLifecycleBusy: Bool { nativeLifecyclePermit != nil }
+  @MainActor private var nativeReadyTransaction: String?
   @MainActor private static weak var syncSessionRuntime: ExpoRuntime?
   @MainActor private static var activeSyncSession: SyncSession?
+  @MainActor private static var legacyLifecycleRecovery: Task<Bool, Never>?
   @MainActor private static var syncStoreAvailable: () -> Bool = { false }
   @MainActor private static var syncStoreFence: () -> (@Sendable () -> Bool)? = { nil }
   @MainActor private static var nativeSyncStore: () -> Store? = { nil }
@@ -105,6 +110,31 @@ public class SyncModule: Module {
       await self.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
     }
 
+    AsyncFunction("refreshNativeInstallation") { () async -> String in
+      await self.refreshNativeInstallation()
+    }
+
+    AsyncFunction("createNativeInstallation") { (folder: String, inspectionID: String?) async -> [String: Any] in
+      await self.createNativeInstallation(folder: folder, inspectionID: inspectionID)
+    }
+
+    AsyncFunction("recoverNativeInstallation") { (folder: String, phrase: String) async -> [String: Any] in
+      await self.recoverNativeInstallation(folder: folder, phrase: phrase)
+    }
+
+    Function("removeNativeRemoteProfile") { (id: String, token: String?) -> Bool in
+      if Thread.isMainThread { return MainActor.assumeIsolated { self.removeNativeRemoteProfile(id, token: token) } }
+      return DispatchQueue.main.sync { self.removeNativeRemoteProfile(id, token: token) }
+    }
+
+    AsyncFunction("stopNativeInstallation") { (deleteData: Bool, redesign: Bool) async -> Bool in
+      await self.stopNativeInstallation(deleteData: deleteData, redesign: redesign)
+    }
+
+    AsyncFunction("completeNativePairing") { (transaction: String) async -> Bool in
+      await self.completeNativePairing(transaction)
+    }
+
     AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
       await self.retireNativeSync(redesign: redesign)
     }
@@ -122,6 +152,15 @@ public class SyncModule: Module {
       let admitted = read["contents"].map { LegacySyncMetadata(.contents($0)) != .refused } ?? (read["failure"] == nil)
       if !admitted { NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error) }
       return admitted
+    }
+
+    Function("nativeLifecyclePending") {
+      let read = DocumentStore.readResult("sync-lifecycle.json")
+      return read["failure"] != nil || read["contents"]?.isEmpty == false
+    }
+
+    AsyncFunction("recoverNativeLifecycleForLegacy") { () async -> Bool in
+      await self.recoverNativeLifecycleForLegacy()
     }
 
     Function("nativeCheckpointPending") {
@@ -155,14 +194,18 @@ public class SyncModule: Module {
     #endif
 
     OnDestroy {
-      Task { @MainActor in await self.syncSession?.close() }
+      Task { @MainActor in
+        self.nativeLifecyclePermit?.revoke()
+        await self.syncSession?.close()
+      }
     }
 
     OnCreate {
       let pairing = PairingServices.shared
       pairing.onRequest = { [weak self] in self?.sendEvent("pairingInstallationReady", [:]) }
       pairing.onKeyAvailable = { account, entropy in KeyState.shared.set(entropy, account: account) }
-      pairing.bootstrap(dataDirectory: Self.pairingDataDirectory, defaultFolder: Self.defaultFolder, keys: Self.pairingKeyStore, safeMode: { SolaraCoreHost.safeMode })
+      pairing.bootstrap(dataDirectory: Self.pairingDataDirectory, defaultFolder: Self.defaultFolder, keys: Self.pairingKeyStore,
+                        safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: !NativeSyncSelection.enabled)
       pairing.moduleAttached()
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
@@ -621,19 +664,22 @@ public class SyncModule: Module {
     return "data:image/png;base64," + png.base64EncodedString()
   }
 
-  private func createSync(folder: String, inspectionID: String?) throws -> String? {
+  private func createSync(folder: String, inspectionID: String?, beforeSave: (String, Data, SyncCreationAdmission.Recovery) throws -> Void = { _, _, _ in }) throws -> String? {
       guard !SolaraCoreHost.safeMode else { return nil }
       let url = URL(fileURLWithPath: folder, isDirectory: true)
       let finish = try self.creation.admit(folder: url, inspectionID: inspectionID)
       defer { finish() }
       let account = SyncKeys.newFileId()
       let entropy = RecoveryPhrase.generateEntropy()
+      try beforeSave(account, entropy, finish.recovery)
       guard Self.keyStore.save(entropy, account: account) else { return nil }
+      if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       do {
         try self.creation.commit(folder: url, reservation: finish) {
           let vault = SyncVault(folder: url, keys: SyncKeys(entropy: entropy))
           guard !vault.chainExists() else { throw SyncCreationAdmission.Failure.changed }
           try vault.createChain()
+          if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationChain") }
         }
       } catch {
         Self.keyStore.delete(account: account)
@@ -645,7 +691,7 @@ public class SyncModule: Module {
       return account
   }
 
-  private func enterPhrase(account: String, text: String, folder: String) throws -> [String: Any] {
+  private func enterPhrase(account: String, text: String, folder: String, beforeSave: (String, Data) throws -> Void = { _, _ in }) throws -> [String: Any] {
       guard !SolaraCoreHost.safeMode else { return ["error": "safe mode"] }
       let entropy: Data
       do {
@@ -661,7 +707,9 @@ public class SyncModule: Module {
       if !SyncVault(folder: folderURL, keys: SyncKeys(entropy: entropy)).chainExists() {
         return ["error": SyncFolder.hasSyncData(folderURL) ? "mismatch" : "noData"]
       }
+      try beforeSave(account, entropy)
       guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
+      if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       self.owner.revoke()
       self.state.set(entropy, account: account)
       PairingServices.shared.keyActivated()
@@ -671,6 +719,356 @@ public class SyncModule: Module {
   private static func pairingHost() throws -> PairingInstallationHost {
     guard let host = PairingServices.shared.installationHost else { throw PairingInstallationHost.Failure.unavailable }
     return host
+  }
+
+  @MainActor private func nativeInstallationFence() -> (@Sendable () -> Bool)? {
+    guard NativeSyncSelection.enabled, !SolaraCoreHost.safeMode, Self.syncStoreAvailable(),
+      let session = syncSession, session.ownsSync, let fence = Self.syncStoreFence() else { return nil }
+    let ownership = session.ownershipPermit
+    return { ownership.admitted && fence() }
+  }
+
+  @MainActor private func beginNativeLifecycle() -> (@Sendable () -> Bool)? {
+    guard !nativeLifecycleBusy, let fence = nativeInstallationFence() else { return nil }
+    let permit = NativeSyncPermit()
+    nativeLifecyclePermit = permit
+    return { fence() && permit.admitted }
+  }
+
+  @MainActor private func refreshNativeInstallation() async -> String {
+    guard let admitted = beginNativeLifecycle() else { return "busy" }
+    defer { nativeLifecyclePermit = nil }
+    do {
+      try await recoverNativeLifecycle(admitted: admitted)
+      var doc = try NativeSyncInstallationDocument()
+      if !doc.enabled, let host = PairingServices.shared.installationHost,
+        let installed = try await NativeSyncPairing.onWorker({
+          try requireNativeSync(admitted)
+          return try host.recoverInstallation().map(NativeSyncPairing.value)
+        })
+      {
+        guard installed["priorState"] == .string(PairingInstallationHost.priorState(doc.text ?? "")),
+          (installed["stopGeneration"]?.number ?? -1) >= (doc.fields["stopGeneration"]?.number ?? 0)
+        else { return "unavailable" }
+        doc.fields = doc.joining(installed, now: Self.installationTime)
+        try doc.save(admitted: admitted)
+        Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("pairingInitialized")
+      }
+      guard doc.enabled, let device = doc.device else { return "off" }
+      if doc.paired { return nativeReadyTransaction == doc.fields["joinTransaction"]?.string ? "ready" : "pairing" }
+      if state.admittedKey(for: device) == nil {
+        guard let key = try await NativeSyncPairing.onWorker({ Self.keyStore.load(account: device) }),
+          key.count == 32 else { return "locked" }
+        try requireNativeSync(admitted)
+        guard doc.current else { return "busy" }
+        state.set(key, account: device)
+      }
+      return "ready"
+    } catch {
+      return "unavailable"
+    }
+  }
+
+  private static var installationTime: Double {
+    (Date().timeIntervalSince1970 * 1000).rounded(.down)
+  }
+
+  @MainActor private func nativePairing(_ doc: NativeSyncInstallationDocument, permit: NativeSyncPermit? = nil) async throws -> NativeSyncPairing {
+    guard let fence = nativeInstallationFence(), let store = Self.nativeSyncStore(), let device = doc.device,
+      let host = PairingServices.shared.installationHost
+    else { throw PairingInstallationHost.Failure.unavailable }
+    if state.admittedKey(for: device) == nil, let descriptor = doc.fields["installation"] {
+      try await NativeSyncPairing.onWorker {
+        try requireNativeSync { fence() && (permit?.admitted ?? true) }
+        _ = try host.readInstallation(NativeSyncPairing.dto(descriptor))
+      }
+    }
+    guard let key = state.admittedKey(for: device) else { throw PairingInstallationHost.Failure.unavailable }
+    return NativeSyncPairing(host: host, store: store, entropy: key.entropy, sealed: Self.sealed.latched,
+      admitted: { fence() && key.admitted() && (permit?.admitted ?? true) },
+      boundary: Self.nativeSyncBoundary(directory: Self.pairingDataDirectory))
+  }
+
+  @MainActor private func completeNativePairing(_ transaction: String) async -> Bool {
+    guard nativeReadyTransaction == transaction, let admitted = beginNativeLifecycle() else { return false }
+    defer { nativeLifecyclePermit = nil }
+    do {
+      try requireNativeSync(admitted)
+      let doc = try NativeSyncInstallationDocument()
+      guard doc.fields["joinTransaction"] == .string(transaction), doc.fields["installation"]?["route"] == "onboarding",
+        let generation = doc.fields["bootstrap"]?["generation"]?.number, doc.phase == "ready" || doc.phase == "onboarding-completed"
+      else { return false }
+      let pairing = try await nativePairing(doc)
+      try requireNativeSync(admitted)
+      try pairing.complete(doc, transaction: transaction, generation: generation)
+      return true
+    } catch { return false }
+  }
+
+  @MainActor private func createNativeInstallation(folder: String, inspectionID: String?) async -> [String: Any] {
+    guard let admitted = beginNativeLifecycle() else { return ["error": "Sync storage is unavailable."] }
+    defer { nativeLifecyclePermit = nil }
+    do {
+      try await recoverNativeLifecycle(admitted: admitted)
+      let doc = try NativeSyncInstallationDocument()
+      guard !doc.enabled, !doc.paired else { return ["error": "Sync is already on or requires recovery."] }
+      PairingServices.shared.invalidate("rekey")
+      let account = try await NativeSyncPairing.onWorker {
+        try self.createSync(folder: folder, inspectionID: inspectionID) { account, entropy, recovery in
+          try self.stageNativeInstall(doc: doc, account: account, folder: folder, joining: false, entropy: entropy,
+                                      recovery: recovery, admitted: admitted)
+        }
+      }
+      guard account != nil else {
+        try await recoverNativeLifecycle(admitted: admitted)
+        return ["error": "Couldn’t save the sync key in your Keychain."]
+      }
+      try await recoverNativeLifecycle(admitted: admitted)
+      guard try NativeSyncInstallationDocument().device == account else { return ["error": "Sync installation was interrupted."] }
+      return ["ok": true]
+    } catch {
+      return ["error": "The sync folder changed or couldn't be checked. Check it again before starting a separate sync."]
+    }
+  }
+
+  @MainActor private func recoverNativeInstallation(folder: String, phrase: String) async -> [String: Any] {
+    guard let admitted = beginNativeLifecycle() else { return ["error": "unavailable"] }
+    defer { nativeLifecyclePermit = nil }
+    do {
+      try await recoverNativeLifecycle(admitted: admitted)
+      let doc = try NativeSyncInstallationDocument()
+      guard !doc.paired || (doc.enabled && nativeReadyTransaction == doc.fields["joinTransaction"]?.string) else { return ["error": "unavailable"] }
+      let account: String
+      if doc.enabled {
+        guard let device = doc.device, state.admittedKey(for: device) == nil else { return ["error": "unavailable"] }
+        account = device
+      } else {
+        account = SyncKeys.newFileId()
+      }
+      PairingServices.shared.invalidate("rekey")
+      let target = doc.enabled ? doc.folder ?? folder : folder
+      let result = try await NativeSyncPairing.onWorker {
+        try self.enterPhrase(account: account, text: phrase, folder: target) { _, entropy in
+          try requireNativeSync(admitted)
+          if !doc.enabled {
+            try self.stageNativeInstall(doc: doc, account: account, folder: target, joining: true, entropy: entropy, admitted: admitted)
+          }
+        }
+      }
+      if result["ok"] as? Bool == true && !doc.enabled {
+        try await recoverNativeLifecycle(admitted: admitted)
+        guard try NativeSyncInstallationDocument().device == account else { return ["error": "interrupted"] }
+      }
+      return result
+    } catch { return ["error": "unavailable"] }
+  }
+
+  private func stageNativeInstall(doc: NativeSyncInstallationDocument, account: String, folder: String, joining: Bool, entropy: Data,
+                                  recovery: SyncCreationAdmission.Recovery? = nil, admitted: @Sendable () -> Bool) throws {
+    var next = NativeSyncInstallationDocument.fresh(types: doc.fields["types"])
+    next["enabled"] = true
+    next["deviceId"] = .string(account)
+    next["folder"] = .string(folder)
+    next["joining"] = .bool(joining)
+    next["setupAt"] = .number(Self.installationTime)
+    var intent: JSONObject = ["kind": "install", "prior": .string(Self.nativeLifecyclePrior(doc.text)),
+      "cid": .string(SyncKeys(entropy: entropy).chainTag), "after": .object(next)]
+    if let recovery { intent["creation"] = try JSONValue.parse(JSONEncoder().encode(recovery)) }
+    try writeNativeLifecycle(.object(intent), admitted: admitted)
+  }
+
+  private static func nativeLifecyclePrior(_ text: String?) -> String {
+    let bytes = Data(text?.utf8 ?? "".utf8)
+    return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private func writeNativeLifecycle(_ intent: JSONValue, admitted: @Sendable () -> Bool) throws {
+    let read = DocumentStore.readResult("sync-lifecycle.json")
+    guard read["failure"] == nil, (read["contents"] ?? "").isEmpty,
+      try DocumentStore.compareAndWrite("sync-lifecycle.json", expected: read["contents"].map { Data($0.utf8) },
+        contents: intent.text(), admitted: admitted)
+    else { throw PairingInstallationHost.Failure.unavailable }
+    Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationIntent")
+  }
+
+  @MainActor private func removeNativeRemoteProfile(_ id: String, token: String?) -> Bool {
+    guard !nativeLifecycleBusy, let admitted = nativeInstallationFence(), let session = syncSession, !session.hasReplicaOperation,
+      let scope = session.replica.removalScope else { return false }
+    do {
+      var doc = try NativeSyncInstallationDocument()
+      guard doc.enabled, doc.fields["joining"] == false, doc.device.flatMap({ state.admittedKey(for: $0) }) != nil,
+        let links = doc.fields["profiles"]?.object,
+        let removal = SyncProfileRemoval.offer(root: id, app: ScopeState(json: scope), links: links),
+        token == nil || removal.token.jsEquals(token!) else { return false }
+      let removals = doc.fields["removing"]?.array ?? []
+      let ids = Set(removal.ids.map(JSKey.init))
+      guard !removals.contains(where: { entry in
+        (entry["ids"]?.array ?? []).compactMap(\.string).contains { ids.contains(JSKey($0)) }
+      }) else { return false }
+      let encoded = NativeSyncReplica.writeRemoval(removal)
+      guard let request = NativeWireKeys.decodeValue(encoded) else { return false }
+      doc.fields["removing"] = .array(removals + [request])
+      try doc.save(admitted: admitted)
+      Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationRemoval")
+      return true
+    } catch { return false }
+  }
+
+  @MainActor private func stopNativeInstallation(deleteData: Bool, redesign: Bool) async -> Bool {
+    guard let admitted = beginNativeLifecycle() else { return false }
+    defer { nativeLifecyclePermit = nil }
+    do {
+      try await recoverNativeLifecycle(admitted: admitted)
+      var doc = try NativeSyncInstallationDocument()
+      if doc.enabled, state.admittedKey(for: doc.device ?? "") != nil,
+        !doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string {
+        _ = await retireNativeSync(redesign: redesign)
+        if FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path) {
+          guard await recoverSyncCheckpoint() else { return false }
+        }
+        doc = try NativeSyncInstallationDocument()
+      }
+      try requireNativeSync(admitted)
+      let mayDeleteChain = deleteData && (!doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string)
+      try stageNativeStop(doc, deleteData: mayDeleteChain, admitted: admitted)
+      try await recoverNativeLifecycle(admitted: admitted)
+      nativeReadyTransaction = nil
+      return true
+    } catch { return false }
+  }
+
+  private func stageNativeStop(_ doc: NativeSyncInstallationDocument, deleteData: Bool, admitted: @Sendable () -> Bool) throws {
+    var after = NativeSyncInstallationDocument.fresh(types: doc.fields["types"])
+    after["folder"] = doc.fields["folder"] ?? .null
+    let stop = max(doc.fields["stopGeneration"]?.number ?? 0, doc.fields["installation"]?["stopGeneration"]?.number ?? 0) + 1
+    after["stopGeneration"] = .number(stop)
+    if doc.paired {
+      after = doc.fields
+      after["enabled"] = false
+      after["joining"] = false
+      after["removing"] = nil
+      after["stopGeneration"] = .number(stop)
+      after["bootstrap"] = ["phase": "stopped", "transaction": after["joinTransaction"] ?? .null,
+                            "generation": doc.fields["bootstrap"]?["generation"] ?? 0]
+    }
+    after["scopes"] = nil
+    try writeNativeLifecycle(["kind": "stop", "prior": .string(Self.nativeLifecyclePrior(doc.text)),
+      "deleteData": .bool(deleteData && doc.enabled && doc.device.flatMap({ state.admittedKey(for: $0) }) != nil && (!doc.paired || doc.fields["joining"] == false)),
+      "device": doc.fields["deviceId"] ?? .null, "stopGeneration": .number(stop), "after": .object(after)], admitted: admitted)
+  }
+
+  @MainActor private func recoverNativeLifecycleForLegacy() async -> Bool {
+    guard !NativeSyncSelection.enabled, !SolaraCoreHost.safeMode,
+      Self.syncStoreAvailable(), let fence = Self.syncStoreFence() else { return false }
+    if let recovery = Self.legacyLifecycleRecovery { return await recovery.value }
+    let recovery = Task {
+      do {
+        try await recoverNativeLifecycle(admitted: fence)
+        return fence()
+      } catch { return false }
+    }
+    Self.legacyLifecycleRecovery = recovery
+    defer { Self.legacyLifecycleRecovery = nil }
+    return await recovery.value
+  }
+
+  @MainActor private func recoverNativeLifecycle(admitted: @escaping @Sendable () -> Bool) async throws {
+    let read = DocumentStore.readResult("sync-lifecycle.json")
+    guard read["failure"] == nil else { throw PairingInstallationHost.Failure.unavailable }
+    guard let text = read["contents"], !text.isEmpty else { return }
+    let intent = try JSONValue.parse(Data(text.utf8), strictSyntax: true)
+    guard let after = intent["after"]?.object else { throw PairingInstallationHost.Failure.invalid }
+    var doc = try NativeSyncInstallationDocument()
+    let existing = doc.fields
+    let sameDevice = existing["enabled"] == after["enabled"] && existing["deviceId"] == after["deviceId"]
+      && existing["folder"] == after["folder"] && existing["v"] == after["v"]
+    let same = sameDevice && (intent["kind"] == "install" ? existing["setupAt"] == after["setupAt"]
+      : (existing["stopGeneration"]?.number ?? 0) >= (after["stopGeneration"]?.number ?? .infinity))
+    guard same || intent["prior"] == .string(Self.nativeLifecyclePrior(doc.text)) else {
+      throw PairingInstallationHost.Failure.invalid
+    }
+    if intent["kind"] == "install" {
+      guard let device = after["deviceId"]?.string, let folder = after["folder"]?.string else { throw PairingInstallationHost.Failure.invalid }
+      switch Self.pairingKeyStore.pairingLookup(account: device) {
+      case .found(let entropy):
+        let keys = SyncKeys(entropy: entropy)
+        guard keys.chainTag == intent["cid"]?.string else { throw PairingInstallationHost.Failure.invalid }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        let recovery = try intent["creation"].map {
+          try JSONDecoder().decode(SyncCreationAdmission.Recovery.self, from: Data($0.text().utf8))
+        }
+        if !same {
+          try await NativeSyncPairing.onWorker {
+            try requireNativeSync(admitted)
+            let vault = SyncVault(folder: url, keys: keys)
+            if vault.chainExists() {
+              if let recovery, !recovery.matchesCreatedFolder(url) { throw SyncCreationAdmission.Failure.changed }
+            } else {
+              guard let recovery else { throw PairingInstallationHost.Failure.unavailable }
+              try self.creation.commitRecovered(folder: url, recovery: recovery) {
+                try requireNativeSync(admitted)
+                try vault.createChain()
+              }
+            }
+          }
+          try clearNativeInstallationState(admitted: admitted)
+          doc.fields = after
+          try doc.save(admitted: admitted)
+          Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationDocument")
+        }
+        state.set(entropy, account: device)
+      case .absent:
+        guard !same else { throw PairingInstallationHost.Failure.unavailable }
+      case .failure:
+        throw PairingInstallationHost.Failure.unavailable
+      }
+    } else if intent["kind"] == "stop" {
+      try requireNativeSync(admitted)
+      if !same {
+        PairingServices.shared.invalidateForNativeStop()
+        let stop = try Self.pairingGeneration(intent["stopGeneration"]?.number ?? 0)
+        let descriptor = try doc.fields["installation"].map(NativeSyncPairing.dto)
+        let durableStop = try await NativeSyncPairing.onWorker {
+          try PairingServices.shared.stopInstallation(descriptor, stopGeneration: stop)
+          return try PairingInstallationHost.durableStopGeneration(dataDirectory: Self.pairingDataDirectory)
+        }
+        try requireNativeSync(admitted)
+        Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationStopGeneration")
+        if intent["deleteData"] == true, let folder = doc.folder, let device = intent["device"]?.string,
+          let entropy = Self.keyStore.load(account: device)
+        {
+          try? await NativeSyncPairing.onWorker {
+            try requireNativeSync(admitted)
+            try SyncVault(folder: URL(fileURLWithPath: folder), keys: SyncKeys(entropy: entropy)).deleteChain()
+          }
+        }
+        try requireNativeSync(admitted)
+        if !doc.paired { try clearNativeInstallationState(admitted: admitted) }
+        doc.fields = after
+        doc.fields["stopGeneration"] = .number(Double(durableStop))
+        try doc.save(admitted: admitted)
+        Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationDocument")
+      }
+      if let device = intent["device"]?.string {
+        Self.keyStore.delete(account: device)
+        if state.admittedKey(for: device) != nil { state.set(nil) }
+        Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKeyForgotten")
+      }
+    } else { throw PairingInstallationHost.Failure.invalid }
+    guard try DocumentStore.compareAndWrite("sync-lifecycle.json", expected: Data(text.utf8), contents: "", admitted: admitted)
+    else { throw PairingInstallationHost.Failure.unavailable }
+    PairingServices.shared.refresh()
+  }
+
+  private func clearNativeInstallationState(admitted: @Sendable () -> Bool) throws {
+    let names = ["sync-state.nns", "sync-journal.nns"]
+      + DocumentStore.list(LegacySyncRecovery.deltaPrefix) + DocumentStore.list(LegacySyncRecovery.batchPrefix)
+    let directory = try DocumentStore.directoryURL()
+    let io = PairingPOSIXDurableIO()
+    for name in names {
+      try requireNativeSync(admitted)
+      try io.removeDurably(directory.appendingPathComponent(name))
+    }
   }
 
   #if DEBUG
@@ -693,11 +1091,37 @@ public class SyncModule: Module {
   }
 
   @MainActor private func computeNativeSyncCycle(ticket: String, forced: Bool, redesign: Bool) async -> String? {
-    guard let session = syncSession, let permit = session.beginReplica(ticket) else {
+    guard !nativeLifecycleBusy, let session = syncSession, let permit = session.beginReplica(ticket) else {
       NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error)
       return nil
     }
-    return await runNativeReplica(session: session, permit: permit, ticket: ticket, forced: forced, redesign: redesign, retiring: false)
+    if let doc = try? NativeSyncInstallationDocument(), doc.enabled, doc.paired,
+      nativeReadyTransaction != doc.fields["joinTransaction"]?.string
+    {
+      do {
+        let status = try await session.withOperation(ticket: ticket) {
+          let pairing = try await self.nativePairing(doc, permit: permit)
+          return try await pairing.run(doc)
+        }
+        if status == "ready" { nativeReadyTransaction = doc.fields["joinTransaction"]?.string }
+        return JSONValue.object(["status": .string("pairing-\(status)")]).text()
+      } catch {
+        NativeSyncDiagnostic.replicaFailed.log(type: .error)
+        return JSONValue.object(["status": "pairing-stalled"]).text()
+      }
+    }
+    let result = await runNativeReplica(session: session, permit: permit, ticket: ticket, forced: forced, redesign: redesign, retiring: false)
+    guard result.flatMap({ try? JSONValue.parse(Data($0.utf8))["status"] }) == "missing",
+      !nativeLifecycleBusy, let doc = try? NativeSyncInstallationDocument(), !doc.paired,
+      let storeFence = beginNativeLifecycle()
+    else { return result }
+    defer { nativeLifecyclePermit = nil }
+    let admitted: @Sendable () -> Bool = { storeFence() && permit.admitted }
+    do {
+      try stageNativeStop(doc, deleteData: false, admitted: admitted)
+      try await recoverNativeLifecycle(admitted: admitted)
+      return JSONValue.object(["status": "reset"]).text()
+    } catch { return nil }
   }
 
   @MainActor private func runNativeReplica(
@@ -876,6 +1300,7 @@ public class SyncModule: Module {
   }
 
   @MainActor private func pauseSyncSession(interrupt: Bool) async {
+    if interrupt { nativeLifecyclePermit?.revoke() }
     if let session = syncSession {
       await session.pause(interrupt: interrupt)
     } else if interrupt {

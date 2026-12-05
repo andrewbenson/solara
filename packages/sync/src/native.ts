@@ -33,7 +33,15 @@ type NativeSyncRequest = { ticket: string; forcePasswords: boolean };
 
 type SyncNative = {
   nativeSyncEnabled?(): boolean;
+  refreshNativeInstallation?(): Promise<"off" | "ready" | "pairing" | "locked" | "busy" | "unavailable">;
+  createNativeInstallation?(folder: string, inspectionID: string | null): Promise<{ ok: true } | { error: string }>;
+  recoverNativeInstallation?(folder: string, phrase: string): Promise<PhraseResult | { error: "unavailable" }>;
+  removeNativeRemoteProfile?(id: string, token: string | null): boolean;
+  stopNativeInstallation?(deleteData: boolean, redesign: boolean): Promise<boolean>;
+  completeNativePairing?(transaction: string): Promise<boolean>;
   nativeSyncMetadataAdmitted?(): boolean;
+  nativeLifecyclePending?(): boolean;
+  recoverNativeLifecycleForLegacy?(): Promise<boolean>;
   nativeCheckpointPending?(): boolean;
   recoverNativeCheckpoint?(): Promise<boolean>;
   retireNativeSync?(redesign: boolean): Promise<boolean>;

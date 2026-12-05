@@ -1685,12 +1685,20 @@ final class PairingCoordinatorTests: XCTestCase {
     XCTAssertFalse(rig.coordinator.snapshot.trusted)
   }
 
-  func testNativeCancelDeliversAuthenticatedTerminalWithoutGrant() throws {
+  func testRepeatedCancelDeliversOneAuthenticatedTerminalWithoutGrant() throws {
     let rig = Rig(), pair = try comparing(rig)
+    let held = expectation(description: "joining terminal is staged")
+    rig.mailbox.hold = .joiningTerminal
+    rig.mailbox.reached = { held.fulfill() }
     XCTAssertEqual(pair.0.cancel(), .cancelled)
+    wait(for: [held], timeout: 1)
+    XCTAssertEqual(pair.0.cancel(), .cancelled)
+    rig.mailbox.hold = nil
+    rig.mailbox.release.signal()
     try wait { rig.mailbox.everVisible.contains { $0.kind == .joiningTerminal } }
     rig.coordinator.poll()
     try wait { !rig.coordinator.snapshot.trusted }
+    XCTAssertEqual(rig.mailbox.everVisible.filter { $0.kind == .joiningTerminal }.count, 1)
     XCTAssertFalse(rig.mailbox.everVisible.contains { $0.kind == .approval })
   }
 

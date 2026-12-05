@@ -44,6 +44,11 @@ final class PairingCommittedRecoveryTests: XCTestCase {
     let receipt = try host.checkpointApplied(operation)
     plan["outcomes"] = ["prof:remote": receipt]
     try save("ready")
+    let native = PairingInstallationHost(dataDirectory: data, folder: folder, folderIdentity: identity,
+      keys: keyStore, accounting: store, legacyAcknowledgements: false)
+    native.projection = host.projection
+    native.revision = host.revision
+    XCTAssertEqual(native.committedState(), .approved)
     let restored = PairingInstallationHost(dataDirectory: data, folder: folder, folderIdentity: identity, keys: keyStore, accounting: store)
     XCTAssertEqual(restored.committedState(), .approved)
     XCTAssertNotNil(try restored.recoverInstallation())

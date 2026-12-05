@@ -73,12 +73,17 @@ final class OnboardingAdapter: OnboardingServices {
   func writeJoinedOnboardingDocument(_ json: String) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       do {
-        try DocumentStore.write(Self.document, json) { error in
+        let complete: @Sendable (Error?) -> Void = { error in
           if let error {
             continuation.resume(throwing: error)
           } else {
             continuation.resume()
           }
+        }
+        if SyncAdapter.nativeInstallationEnabled {
+          try DocumentStore.write(Self.document, json, done: complete)
+        } else {
+          try DocumentStore.write(Self.document, json) { error in complete(error) }
         }
       } catch {
         continuation.resume(throwing: error)

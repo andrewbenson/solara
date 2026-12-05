@@ -1,5 +1,5 @@
 import { onPanePopoversChanged, panePopovers, setPanePopover } from "@solara/settings";
-import type { AutofillPrompt, CrashInfo, MediaAccess, NavigationState, PasswordPrompt, SecurityInfo } from "@solara/solaracore";
+import type { CrashInfo, MediaAccess, NavigationState, SecurityInfo } from "@solara/solaracore";
 import { create } from "zustand";
 import { useBrowser } from "../../store/browser";
 import { shallowEqual } from "../../store/tabWatch";
@@ -14,8 +14,6 @@ export type PageState = {
   blocked: number;
   themeColorSource: NavigationState["themeColorSource"];
   mediaAccess: MediaAccess | null;
-  passwordPrompt: PasswordPrompt | null;
-  autofillPrompt: AutofillPrompt | null;
   wasNewTab: boolean;
   backToNewTab: boolean;
   newTabShown: { url: string; title: string; favicon: string | null } | null;
@@ -32,8 +30,6 @@ const IDLE_PAGE: PageState = {
   blocked: 0,
   themeColorSource: null,
   mediaAccess: null,
-  passwordPrompt: null,
-  autofillPrompt: null,
   wasNewTab: false,
   backToNewTab: false,
   newTabShown: null,

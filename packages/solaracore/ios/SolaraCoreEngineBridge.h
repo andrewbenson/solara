@@ -49,6 +49,11 @@ typedef NS_ERROR_ENUM(SolaraCoreBookmarkURLErrorDomain, SolaraCoreBookmarkURLErr
          window:(nullable NSString *)windowId
        revision:(NSInteger)revision NS_SWIFT_NAME(note(tab:profile:window:revision:));
 + (void)revokeAll;
++ (BOOL)rotateTab:(NSString *)tabId
+          receipt:(NSString *)receipt
+     presentation:(NSString *)presentation NS_SWIFT_NAME(rotate(tab:receipt:presentation:));
++ (void)reofferTab:(NSString *)tabId NS_SWIFT_NAME(reoffer(tab:));
++ (void)rotateAll;
 + (void)setAdmissionOpen:(BOOL)open NS_SWIFT_NAME(setAdmission(open:));
 #if DEBUG
 + (void)devNoteRace:(NSString *)tabId

@@ -11,7 +11,7 @@ const ts = require("typescript");
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const source = read("./pageEvents.ts");
 const webViewSource = read("../../../../packages/solaracore/src/WebView.tsx");
-const promptsSource = read("./site/Prompts.tsx");
+const pageStateSource = read("./layout/pageState.ts");
 const answersSource = read("./layout/nativePaneOverlays.ts");
 const holdSource = read("../lib/nativeEvents.ts");
 const pooledSource = read("./pooledPages.ts");
@@ -19,7 +19,7 @@ const historySource = read("./layout/history.ts");
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const navigation = (url = "https://a.test/", more = {}) => ({ url, title: url, isLoading: false, canGoBack: true, canGoForward: false, themeColor: null, ...more });
 
-const candidate = { handlers: source, webView: webViewSource, pool: pooledSource, history: historySource, prompts: promptsSource, answers: answersSource };
+const candidate = { handlers: source, webView: webViewSource, pool: pooledSource, history: historySource, prompts: null, answers: answersSource };
 const credentialTest = process.env.SOLARA_PAGE_EVENTS_BASELINE;
 const usesPasswordReceipts = ({ answers }) => answers.includes("answerPasswordOffer");
 const usesAutofillReceipts = ({ answers }) => answers.includes("answerAutofillOffer");
@@ -131,8 +131,10 @@ function harness({ owned = true, pooled = false, quitting = false, sources = can
   mocks["@solara/solaracore"] = { ...webView, releaseProfile: spy("releaseProfile") };
   let prompts;
   if (paired) {
-    prompts = load("Prompts", sources.prompts ?? promptsSource);
-    mocks["./site/Prompts"] = prompts;
+    if (sources.prompts) {
+      prompts = load("Prompts", sources.prompts);
+      mocks["./site/Prompts"] = prompts;
+    }
     load("nativePaneOverlays", sources.answers ?? answersSource);
     if (!pooled) webviews.set("t", {
       ...webView.pooledWebViewHandle(async (method, args) => route(registration, method, args)),
@@ -187,21 +189,27 @@ test("RN reservation leaves navigation and favicons with the native page", () =>
   h.emit("onReady", { browserId: 12, tabId: 34 });
   h.emit("onFavicon", { url: "icon", urls: [] });
   h.emit("onStatus", { text: "status" });
-  h.emit("onPasswordPrompt", { origin: "https://a.test/" });
   assert.deepEqual(semantics(h.calls), []);
   for (const name of ["setMuted", "browserId"]) assert.ok(h.calls.some((call) => call.name === name), name);
   assert.equal(h.calls.filter(({ name }) => name === "faviconChanged").length, 0);
   assert.equal(h.page.status, "status");
 });
 
-test("credential offers use the same JS adapter for owned and fallback pages", () => {
+test("credential offers have no JS handler, page state or answer route on any host", () => {
   for (const owned of [false, true]) {
     const h = harness({ owned });
-    h.emit("onPasswordPrompt", { origin: "https://login.test/", state: "save" });
-    h.emit("onAutofillPrompt", { id: 1, receipt: "A1", presentation: "1", kind: "saveAddress" });
-    const offers = h.calls.filter(({ name }) => name === "showPasswordPrompt" || name === "showAutofillPrompt");
-    assert.equal(offers.length, 2);
+    assert.equal("onPasswordPrompt" in h.handlers, false);
+    assert.equal("onAutofillPrompt" in h.handlers, false);
+    h.emit("onPasswordPrompt", { origin: "https://login.test/", state: "save", receipt: "R1", presentation: "1" });
+    h.emit("onAutofillPrompt", { receipt: "A1", presentation: "1", kind: "saveAddress" });
+    assert.deepEqual(h.calls.filter(({ name }) => name === "patchPage"), []);
   }
+  const credential = /onPasswordPrompt|onAutofillPrompt|answerPasswordOffer|answerAutofillOffer|pane\.password|pane\.autofill|passwordPrompt|autofillPrompt|PasswordPrompt|AutofillPrompt/;
+  for (const [name, text] of Object.entries({ pageEvents: source, webView: webViewSource, pooledPages: pooledSource, answers: answersSource, pageState: pageStateSource }))
+    assert.doesNotMatch(text, credential, `${name} still carries a credential path`);
+  const handle = harness({ pooled: true }).webView.pooledWebViewHandle(async () => "applied");
+  assert.equal(handle.answerPasswordOffer, undefined);
+  assert.equal(handle.answerAutofillOffer, undefined);
 });
 
 test("RN navigation leaves loads to the native host", async () => {
@@ -250,7 +258,6 @@ test("old generation event cannot affect replacement UI", () => {
     ["onFavicon", { url: "old-icon", urls: [] }],
     ["onMedia", { playing: true, muted: false }],
     ["onReady", { browserId: 99 }],
-    ["onPasswordPrompt", { origin: "https://old.test/" }],
     ["onStatus", { text: "old" }],
     ["onDiscarded", { url: "https://old.test/" }],
   ];
@@ -268,13 +275,11 @@ test("old generation event cannot affect replacement UI", () => {
   h.emit("onStatus", { text: "new" }, freshReport);
   h.emit("onReady", { browserId: 12 }, freshReport);
   h.emit("onFavicon", { url: "fresh-icon", urls: [] }, freshReport);
-  h.emit("onPasswordPrompt", { origin: "https://new.test/" }, freshReport);
   h.emit("onMedia", { playing: true, muted: false }, freshReport);
   h.emit("onDiscarded", { url: "https://new.test/" }, freshReport);
   assert.equal(h.page.status, "");
   assert.equal(h.calls.filter(({ name }) => name === "browserId").length, 1);
   assert.equal(h.calls.filter(({ name }) => name === "faviconChanged").length, 0);
-  assert.equal(h.calls.filter(({ name }) => name === "showPasswordPrompt").length, 1);
   assert.equal(h.calls.filter(({ name }) => name === "setMuted").length, 2);
   assert.deepEqual(semantics(h.calls), []);
 });
@@ -462,30 +467,6 @@ test("ordinary pooled page call refusals retain the command and code", async () 
     console.warn = warn;
   }
 });
-test("credential answer errors expose only a fixed diagnostic", async () => {
-  const { webView } = harness({ pooled: true });
-  const marker = "solara-canary-answer";
-  const warning = [];
-  const warn = console.warn;
-  console.warn = (...args) => warning.push(args);
-  try {
-    const handle = webView.pooledWebViewHandle(async () => {
-      throw Object.assign(new Error(marker), { code: marker, nested: { edit: marker } });
-    });
-    const error = await handle.answerPasswordOffer({ receipt: marker, presentation: marker }, "save", { username: marker, password: marker }).catch((error) => error);
-    const autofillError = await handle.answerAutofillOffer({ receipt: marker, presentation: marker }, "accept").catch((error) => error);
-    for (const refused of [error, autofillError]) {
-      assert.equal([refused?.message, refused?.stack, JSON.stringify(refused)].some((part) => part?.includes(marker)), false,
-        "credential marker escaped into the rejected promise");
-      assert.equal(refused?.message, "Credential answer failed");
-    }
-    assert.equal(JSON.stringify(warning).includes(marker), false, "credential marker escaped into the console");
-    assert.equal(warning.length, 2);
-  } finally {
-    console.warn = warn;
-  }
-});
-
 test("sleep eligibility forwards the optional pin waiver as its first boolean argument", async () => {
   const h = harness();
   const calls = [];
@@ -577,48 +558,6 @@ test("fallback discard clears the compatibility Forward overlay", () => {
 });
 
 
-test("named pooled credential delivery reaches the adapter and rejects a retired registration", () => {
-  const h = harness({ pooled: true });
-  const pool = h.startPool();
-  const create = (identity) => pool.emit("onPageCreated", { ...identity, payload: { engine: "chromium", seq: 1 } });
-  const emit = (identity, id) => {
-    pool.emit("onPasswordPrompt", { ...identity, payload: { origin: "https://login.test/", state: "save" } });
-    pool.emit("onAutofillPrompt", { ...identity, payload: { id, receipt: `A${id}`, presentation: String(id), kind: "saveAddress" } });
-  };
-  const seen = () => h.calls.filter(({ name }) => name === "showPasswordPrompt" || name === "showAutofillPrompt");
-  create(h.identity);
-  emit(h.identity, 1);
-  h.hold.flush();
-  assert.equal(seen().length, 2);
-  pool.emit("onPageGone", { ...h.identity, payload: {} });
-  const replacement = { ...h.identity, sessionGeneration: "replacement", registrationGeneration: 2 };
-  h.setAuthority(replacement);
-  create(replacement);
-  pool.emit("onPageGone", { ...h.identity, payload: {} });
-  emit(h.identity, 2);
-  emit(replacement, 3);
-  h.hold.flush();
-  assert.equal(seen().length, 4);
-  assert.equal(seen().at(-1).args[1].id, 3);
-  pool.stop();
-});
-
-test("named pooled load errors settle pending credential context before the next report", () => {
-  const h = harness({ pooled: true });
-  const pool = h.startPool();
-  const emit = (name, payload) => pool.emit(name, { ...h.identity, payload });
-  emit("onPageCreated", { engine: "chromium", seq: 1 });
-  emit("onNavigationChange", navigation("https://b.test/"));
-  h.hold.flush();
-  h.page.passwordPrompt = { state: "save", origin: "https://b.test/" };
-  emit("onDiscarded", { url: "https://b.test/" });
-  emit("onLoadError", { url: "https://b.test/", code: -1004, text: "fixture" });
-  emit("onNavigationChange", navigation("", { committedInitial: true }));
-  h.hold.flush();
-  assert.equal(h.page.passwordPrompt, null);
-  pool.stop();
-});
-
 function baselinePageSources(revision) {
   const root = new URL("../../../../", import.meta.url);
   const fromGit = (file) => execFileSync("git", ["show", `${revision}:${file}`], { cwd: root, encoding: "utf8" });
@@ -631,16 +570,6 @@ function baselinePageSources(revision) {
     answers: fromGit("apps/browser/src/components/layout/nativePaneOverlays.ts"),
   };
 }
-
-const passwordRoute = ({ registration, method, args }) => {
-  if (method === "resolvePasswordPrompt")
-    return { registration, password: args[0], username: (typeof args[1] === "object" ? args[1]?.username : args[1]) ?? null };
-  if (method === "answerPasswordOffer")
-    return typeof args[0] === "object" ? { registration, password: args[1], username: args[2]?.username ?? null } : { registration, password: args[2], username: args[3] ?? null };
-  if (method === "resolveAutofillPrompt") return { registration, autofill: args[1] };
-  if (method === "answerAutofillOffer") return { registration, autofill: typeof args[0] === "object" ? args[1] : args[2] };
-  return { registration, method, args };
-};
 
 async function credentialTrace(sources, pooled, script, replay = false, engine = "chromium") {
   const h = harness({ sources, pooled, paired: true, engine });
@@ -664,15 +593,14 @@ async function credentialTrace(sources, pooled, script, replay = false, engine =
   if (pool && !replay) emit("onPageCreated", created);
   else if (pool) await settle();
   const inspect = (step) => {
-    const { passwordPrompt, autofillPrompt } = h.page;
     return structuredClone({
       step, kept: h.page.newTabShown, backToNewTab: h.page.backToNewTab, historyKnown: h.page.historyKnown ?? false,
       url: h.state.tabs.t.url, progress: h.progress(), historyCalls: h.historyCalls,
-      password: passwordPrompt ?? null, autofill: autofillPrompt ?? null,
-      key: (pooled ? h.events.testPageKey() : inline.lastPage) ?? null, routes: h.nativeAnswers.map(passwordRoute),
+      key: (pooled ? h.events.testPageKey() : inline.lastPage) ?? null,
     });
   };
   const answers = () => {
+    if (!h.prompts) return { password: () => {}, mismatchedPassword: () => {}, autofill: () => {} };
     const password = h.prompts.PasswordPrompt({ tabId: "t" });
     const autofill = h.prompts.AutofillPrompt({ tabId: "t" });
     return {
@@ -927,84 +855,15 @@ const pageSequences = {
 };
 
 for (const [label, script] of Object.entries(pageSequences)) {
-  test(`page presentation and credential parity with main: ${label}`, { skip: !credentialTest }, async () => {
+  test(`page presentation parity with main, credentials aside: ${label}`, { skip: !credentialTest }, async () => {
     const main = baselinePageSources(credentialTest);
     const engine = label === "WebKit error-page retry" ? "webkit" : "chromium";
     for (const pooled of [true, false]) {
       const replay = pooled && label === "live-page replay and current answers";
       const before = await credentialTrace(main, pooled, script, replay, engine);
       const after = await credentialTrace(candidate, pooled, script, replay, engine);
-      assert.equal(before[0].password?.username, "fixture");
-      assert.equal(before[0].autofill?.id, 7);
       assert.equal(before[0].key, "https://b.test/");
-      if (label === "live-page replay and current answers") assert.equal(before.at(-1).routes.length, 2);
-      if (label === "later renderer report already committed") assert.equal(before[2].routes.length, 0);
       assert.deepEqual(after, before, pooled ? "pooled event and answer route" : "inline event and answer route");
     }
   });
 }
-
-test("an autofill close clears only its own offer and a mismatched receipt never reaches the engine", async () => {
-  for (const pooled of [true, false]) {
-    const h = harness({ pooled, paired: true });
-    const pool = pooled ? h.startPool() : null;
-    const emit = (name, payload) => pool ? pool.emit(name, { ...h.identity, contextRevision: 0, payload }) : h.emit(name, payload, { ...h.identity, kind: "reserved" });
-    if (pool) emit("onPageCreated", { engine: "chromium", seq: 1 });
-    emit("onNavigationChange", navigation("https://b.test/"));
-    emit("onAutofillPrompt", { receipt: "A1", presentation: "1", kind: "saveAddress", lines: [] });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.autofillPrompt?.receipt, "A1");
-    emit("onAutofillPrompt", { receipt: "A0", closed: true });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.autofillPrompt?.receipt, "A1", "another offer's close cleared the current one");
-    assert.equal(await h.answers["pane.autofill"]("w", "t", "accept", "A0", "9"), "rejected");
-    assert.equal(await h.answers["pane.autofill"]("w", "t", "accept", "", ""), "rejected");
-    await settle();
-    assert.deepEqual(h.nativeAnswers, [], "a mismatched receipt reached the engine");
-    assert.equal(h.page.autofillPrompt?.receipt, "A1");
-    emit("onAutofillPrompt", { id: 2, kind: "saveAddress", lines: [] });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.autofillPrompt?.receipt, "A1", "an offer without a receipt replaced the current one");
-    emit("onAutofillPrompt", { receipt: "A1", closed: true });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.autofillPrompt, null);
-    pool?.stop();
-  }
-});
-
-test("a password retirement clears only its own offer and a mismatched receipt never reaches the engine", async () => {
-  for (const pooled of [true, false]) {
-    const h = harness({ pooled, paired: true });
-    const pool = pooled ? h.startPool() : null;
-    const emit = (name, payload) => pool ? pool.emit(name, { ...h.identity, contextRevision: 0, payload }) : h.emit(name, payload, { ...h.identity, kind: "reserved" });
-    if (pool) emit("onPageCreated", { engine: "chromium", seq: 1 });
-    emit("onNavigationChange", navigation("https://b.test/"));
-    emit("onPasswordPrompt", { state: "save", origin: "https://b.test/", username: "fixture", receipt: "R1", presentation: "1" });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.passwordPrompt?.receipt, "R1");
-    emit("onPasswordPrompt", { state: "retired", receipt: "R0" });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.passwordPrompt?.receipt, "R1", "another offer's retirement cleared the current one");
-    assert.equal(await h.answers["pane.password"]("w", "t", "save", "fixture", "R0", "9"), "rejected");
-    assert.equal(await h.answers["pane.password"]("w", "t", "save", "fixture", "", ""), "rejected");
-    await settle();
-    assert.deepEqual(h.nativeAnswers, [], "a mismatched receipt reached the engine");
-    assert.equal(h.page.passwordPrompt?.receipt, "R1");
-    emit("onPasswordPrompt", { state: "save", origin: "https://b.test/", username: "fixture" });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.passwordPrompt, null, "an offer without a receipt was shown");
-    emit("onPasswordPrompt", { state: "save", origin: "https://b.test/", username: "fixture", receipt: "R2", presentation: "2" });
-    emit("onPasswordPrompt", { state: "retired", receipt: "R2" });
-    h.hold.flush();
-    await settle();
-    assert.equal(h.page.passwordPrompt, null);
-    pool?.stop();
-  }
-});

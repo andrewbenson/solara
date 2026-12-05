@@ -190,6 +190,11 @@ enum RNPageReports {
   private static func call(_ handle: RNPageAttachment?, _ page: NSView, _ transferKey: String?, _ propsReady: Bool,
     _ method: String, _ args: [Any], resolve: @escaping @MainActor @Sendable (Any?) -> Void,
     reject: @escaping @MainActor @Sendable (String, String) -> Void) {
+    guard !PageCalls.nativeOnlyMethods.contains(method) else {
+      if let issuer { issuer.afterSequence { @MainActor in reject("ERR_PAGE_METHOD", "no page method \(method)") } }
+      else { reject("ERR_PAGE_METHOD", "no page method \(method)") }
+      return
+    }
     guard let handle else {
       guard RNPageCallPolicy.allowsUnattachedFallback(ownsWorkspace: NativeStore.ownsWorkspace,
         transferKey: transferKey, propsReady: propsReady) else {

@@ -45,7 +45,9 @@ public enum PageEvents {
     "preferredSize": "onPreferredSize",
   ]
 
-  public static let names: [String] = props.values.filter { $0 != "onExternalApp" && $0 != "onPagePhysical" && $0 != "onPageExecution" && $0 != "onPageRequestAccepted" && $0 != "onPageConstructorCaptured" }.sorted()
+  public static let nativeOnly: Set<String> = ["onExternalApp", "onPasswordPrompt", "onAutofillPrompt"]
+
+  public static let names: [String] = props.values.filter { !nativeOnly.contains($0) && $0 != "onPagePhysical" && $0 != "onPageExecution" && $0 != "onPageRequestAccepted" && $0 != "onPageConstructorCaptured" }.sorted()
 
   static func dispatchers<Dispatcher>(of view: Any, as _: Dispatcher.Type) -> [String: Dispatcher] {
     var out: [String: Dispatcher] = [:]
@@ -141,6 +143,7 @@ public enum PageCalls {
     "resolveDisplayMedia", "mediaCaptureSourceId", "resolveUnresponsive", "discard", "setFrozen", "reasonsNotToSleep",
     "sleepIfEligible",
   ]
+  public static let nativeOnlyMethods: Set<String> = ["answerPasswordOffer", "answerAutofillOffer"]
 
   public static func run(_ page: NSView, _ method: String, _ args: [Any], resolve: @escaping Resolve, reject: @escaping Reject) {
     let a = PageArgs(method: method, values: args)

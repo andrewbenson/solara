@@ -152,6 +152,8 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
     NS_SWIFT_NAME(answerPasswordOffer(_:presentation:action:username:password:));
 + (void)retireCredentialOffersForTab:(nullable NSString *)transferKey;
 + (void)reofferCredentialsForTab:(NSString *)transferKey;
++ (void)reofferAllCredentialOffers;
++ (BOOL)rotateCredentialOffer:(NSString *)receipt presentation:(NSString *)presentation forTab:(NSString *)transferKey;
 - (NSString *)answerAutofillOffer:(NSString *)receipt
                       presentation:(NSString *)presentation
                             action:(NSString *)action NS_SWIFT_NAME(answerAutofillOffer(_:presentation:action:));

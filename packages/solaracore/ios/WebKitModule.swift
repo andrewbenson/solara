@@ -113,8 +113,6 @@ public class WebKitModule: Module {
       AsyncFunction("pageCookies") { (view: WebKitTabView, urls: [String], promise: Promise) in view.call("pageCookies", [urls], promise) }.runOnQueue(.main)
       AsyncFunction("openBlockedPopup") { (view: WebKitTabView, id: String, always: Bool?, promise: Promise) in view.call("openBlockedPopup", [id, always ?? false], promise) }.runOnQueue(.main)
       AsyncFunction("clearSiteData") { (view: WebKitTabView, promise: Promise) in view.call("clearSiteData", [], promise) }.runOnQueue(.main)
-      AsyncFunction("answerPasswordOffer") { (_: WebKitTabView, _: String, _: String, _: String, _: String?, _: String?) -> String in "rejected" }.runOnQueue(.main)
-      AsyncFunction("answerAutofillOffer") { (_: WebKitTabView, _: String, _: String, _: String) -> String in "rejected" }.runOnQueue(.main)
       AsyncFunction("executeExtensionAction") { (view: WebKitTabView, extensionId: String, promise: Promise) in view.call("executeExtensionAction", [extensionId], promise) }.runOnQueue(.main)
       AsyncFunction("resolveDisplayMedia") { (view: WebKitTabView, id: String, sourceId: String?, audio: Bool, promise: Promise) in view.call("resolveDisplayMedia", [id, sourceId as Any? ?? NSNull(), audio], promise) }.runOnQueue(.main)
       AsyncFunction("mediaCaptureSourceId") { (view: WebKitTabView, promise: Promise) in view.call("mediaCaptureSourceId", [], promise) }.runOnQueue(.main)
@@ -162,8 +160,6 @@ final class WebKitTabView: ExpoView, WebKitTabDelegate, @preconcurrency RCTInval
   let onPageMessage = EventDispatcher()
   let onReady = EventDispatcher()
   let onDiscarded = EventDispatcher()
-  let onPasswordPrompt = EventDispatcher()
-  let onAutofillPrompt = EventDispatcher()
   let onTabStrip = EventDispatcher()
   let onPreferredSize = EventDispatcher()
 

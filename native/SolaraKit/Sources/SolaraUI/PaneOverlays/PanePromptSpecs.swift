@@ -61,6 +61,8 @@ public struct PromptInputGuard {
 public enum PanePromptKind: String, CaseIterable, Sendable {
   case password, autofill, externalApp, popups, permission, engineOffer
 
+  public var isCredential: Bool { self == .password || self == .autofill }
+
   public var leftWidth: Double? {
     switch self {
     case .externalApp: PanePromptSpecs.externalAppWidth

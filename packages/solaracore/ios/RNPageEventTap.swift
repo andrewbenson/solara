@@ -103,6 +103,7 @@ public enum RNPageEventTap {
     if ["onActivateRequest", "onCommand"].contains(name),
       case .rejected = disposition { return }
     if name == "onCommand", case .reserved = disposition { return }
+    if name == "onPasswordPrompt" || name == "onAutofillPrompt" { return }
     if name == "onExternalApp" {
       if case .fallback = disposition, payload["closed"] as? Bool != true, let id = payload["id"] as? String {
         SolaraCorePromptAnswers.externalApp(id, open: false, remember: false)

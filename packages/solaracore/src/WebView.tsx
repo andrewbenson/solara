@@ -102,37 +102,6 @@ export type DisplayMediaAudio = { tab: boolean; screen: boolean; window: "applic
 export type ZoomState = { zoom: number; host: string; isDefault: boolean; pinchScale: number };
 export type ContentBlockedState = { count: number; url: string };
 
-export type PasswordPrompt = {
-  state: "save" | "update" | "saved" | "retired";
-  origin: string;
-  username: string;
-  passwordLength: number;
-  federation: string;
-  usernames: string[];
-  receipt?: string;
-  presentation?: string;
-};
-export type PasswordPromptAnswer = "save" | "update" | "never" | "nope" | "dismiss";
-export type PasswordOffer = { receipt: string; presentation: string };
-export type PasswordOfferOutcome = "applied" | "declined" | "dismissed" | "retired" | "rejected";
-export type AutofillPrompt = {
-  receipt: string;
-  presentation: string;
-  kind: "saveAddress" | "updateAddress" | "saveCard";
-  origin: string;
-  title: string;
-  message: string;
-  accept: string;
-  decline: string;
-  footer: string;
-  lines: string[];
-  changes?: { field: "name" | "address" | "email" | "phone" | "other"; from: string; to: string }[];
-  newLabel?: string;
-  oldLabel?: string;
-};
-export type AutofillPromptAnswer = "accept" | "decline" | "dismiss";
-export type AutofillOffer = { receipt: string; presentation: string };
-export type AutofillOfferOutcome = PasswordOfferOutcome;
 export type ExtensionActionResult = "none" | "popup" | "sidePanel";
 
 export type PageNativeIdentity = { tabId: string; sessionGeneration: string; registrationGeneration: number };
@@ -191,8 +160,6 @@ export type WebViewProps = ViewProps & {
   onPageMessage?: (kind: string, data: unknown) => void;
   onReady?: (browserId: number, chromeTabId: number) => void;
   onDiscarded?: (url: string) => void;
-  onPasswordPrompt?: (prompt: PasswordPrompt) => void;
-  onAutofillPrompt?: (prompt: AutofillPrompt | null, receipt: string) => void;
   onPreferredSize?: (size: { width: number; height: number }) => void;
 };
 
@@ -230,8 +197,6 @@ export type WebViewHandle = {
   openBlockedPopup(id: string, always?: boolean): Promise<void>;
   clearSiteData(): Promise<{ cookies: number | false; storage: boolean }>;
 
-  answerPasswordOffer(offer: PasswordOffer, answer: PasswordPromptAnswer, edits?: { username?: string; password?: string }): Promise<PasswordOfferOutcome>;
-  answerAutofillOffer(offer: AutofillOffer, answer: AutofillPromptAnswer): Promise<AutofillOfferOutcome>;
   executeExtensionAction(extensionId: string): Promise<ExtensionActionResult | null>;
 
   resolveDisplayMedia(id: string, sourceId: string | null, audio?: boolean): Promise<void>;
@@ -278,8 +243,6 @@ type NativeEvents = {
   onPageMessage: { kind: string; data: unknown };
   onReady: { browserId: number; tabId?: number };
   onDiscarded: { url: string };
-  onPasswordPrompt: PasswordPrompt;
-  onAutofillPrompt: AutofillPrompt | { receipt: string; closed: true };
   onPreferredSize: { width: number; height: number };
 };
 type Handlers = keyof NativeEvents;
@@ -316,22 +279,18 @@ const unwrap: { [K in Handlers]: (e: NativeEvents[K]) => Parameters<NonNullable<
   onPageMessage: (e) => [e.kind, e.data],
   onReady: (e) => [e.browserId, e.tabId ?? 0],
   onDiscarded: (e) => [toAppUrl(e.url)],
-  onPasswordPrompt: (e) => [e],
-  onAutofillPrompt: (e) => ("closed" in e ? [null, e.receipt] : [e, e.receipt]),
   onPreferredSize: (e) => [e],
 };
 
 type NativeHandle = Omit<
   WebViewHandle,
-  "evaluate" | "loadUrl" | "downloadFavicon" | "answerPasswordOffer" | "answerAutofillOffer" | "discard" | "sleepIfEligible" | "nativeTag" | "requestPictureInPicture" | "takeControlPress"
+  "evaluate" | "loadUrl" | "downloadFavicon" | "discard" | "sleepIfEligible" | "nativeTag" | "requestPictureInPicture" | "takeControlPress"
 > & {
   requestPictureInPicture(clickAt: number, control: number): Promise<boolean>;
   takeControlPress(clickAt: number, control: number): Promise<boolean>;
   evaluate(code: string): Promise<string | null>;
   downloadFavicon(url: string): Promise<FaviconImage | null>;
   loadUrl(url: string, userInitiated?: boolean): Promise<void>;
-  answerPasswordOffer(receipt: string, presentation: string, answer: string, username: string | null, password: string | null): Promise<string>;
-  answerAutofillOffer(receipt: string, presentation: string, answer: string): Promise<string>;
   discard(unload: boolean): Promise<DiscardOutcome>;
   sleepIfEligible(waivingPinned: boolean): Promise<DiscardOutcome>;
 };
@@ -348,9 +307,6 @@ const isViewMissing = (error: unknown) =>
 type HandleCall = <T>(fallback: T, fn: (view: NativeHandle) => Promise<T>) => Promise<T>;
 
 function webViewHandle(call: HandleCall, nativeTag: () => number | null): WebViewHandle {
-  const answerCredential = <T,>(fallback: T, answer: (view: NativeHandle) => Promise<T>) =>
-    call(fallback, answer).catch(() => { throw new Error("Credential answer failed"); });
-  const passwordOutcomes: readonly string[] = ["applied", "declined", "dismissed", "retired", "rejected"];
   return {
     nativeTag,
     loadUrl: (url, options) =>
@@ -391,15 +347,6 @@ function webViewHandle(call: HandleCall, nativeTag: () => number | null): WebVie
     pageCookies: (urls) => call<PageCookie[]>([], (n) => n.pageCookies(urls)),
     openBlockedPopup: (id, always) => call(undefined, (n) => n.openBlockedPopup(id, always)),
     clearSiteData: () => call({ cookies: false, storage: false }, (n) => n.clearSiteData()),
-    answerPasswordOffer: async (offer, answer, edits) => {
-      const outcome = await answerCredential<string>("rejected", (n) =>
-        n.answerPasswordOffer(offer.receipt, offer.presentation, answer, edits?.username ?? null, edits?.password ?? null));
-      return (passwordOutcomes.includes(outcome) ? outcome : "rejected") as PasswordOfferOutcome;
-    },
-    answerAutofillOffer: async (offer, answer) => {
-      const outcome = await answerCredential<string>("rejected", (n) => n.answerAutofillOffer(offer.receipt, offer.presentation, answer));
-      return (passwordOutcomes.includes(outcome) ? outcome : "rejected") as AutofillOfferOutcome;
-    },
     executeExtensionAction: (extensionId) => call(null, (n) => n.executeExtensionAction(extensionId)),
     resolveDisplayMedia: (id, sourceId, audio = false) => call(undefined, (n) => n.resolveDisplayMedia(id, sourceId, audio)),
     mediaCaptureSourceId: () => call(null, (n) => n.mediaCaptureSourceId()),
@@ -416,10 +363,6 @@ export const PAGE_GONE = "ERR_NO_PAGE";
 export type PageInvoke = (method: string, args: unknown[]) => Promise<unknown>;
 
 const noteRefusedPageCall = (method: string, error: unknown) => {
-  if (method === "answerPasswordOffer" || method === "answerAutofillOffer") {
-    console.warn("[pool] credential answer refused");
-    return;
-  }
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   console.warn(`[pool] ${method} refused: ${typeof code === "string" ? code : "no code"}${typeof message === "string" && message ? ` (${message})` : ""}`);
 };

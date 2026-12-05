@@ -17,7 +17,6 @@ import { splitOf } from "../store/splits";
 import type { Tab } from "../store/types";
 import { patchPage, pageOf, setBrowserId, setPopover, usePages } from "./layout/pageState";
 import { closeFolderPanelIn } from "./sidebar/tileFolderUi";
-import { showAutofillPrompt, showPasswordPrompt } from "./site/Prompts";
 
 export type PageSession = {
   tabId: string;
@@ -44,8 +43,6 @@ export type PageEventName =
   | "onFindResult"
   | "onFavicon"
   | "onMedia"
-  | "onPasswordPrompt"
-  | "onAutofillPrompt"
   | "onStatus"
   | "onCrashed"
   | "onUnresponsive"
@@ -227,7 +224,7 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       const lastPage = session.lastPage;
       if (lastPage !== null && pageKey(url) !== lastPage) {
         setPopover(tabId, null);
-        patchPage(tabId, { passwordPrompt: null, crashed: null, status: "" });
+        patchPage(tabId, { crashed: null, status: "" });
       }
       session.lastPage = pageKey(url);
       patchPage(tabId, { themeColorSource: themeColorSource ?? null });
@@ -272,8 +269,6 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       if (session.factsOwner === "js") store().updateLive(tabId, { playingAudio: playing });
       if (tab()?.muted && !muted) void webviews.get(tabId)?.setMuted(true);
     },
-    onPasswordPrompt: (prompt) => showPasswordPrompt(tabId, prompt),
-    onAutofillPrompt: (prompt, id) => showAutofillPrompt(tabId, prompt, id),
     onStatus: (status) => patchPage(tabId, { status }),
     onCrashed: (crashed) => {
       if (!isQuitting()) patchPage(tabId, { crashed, unresponsive: false, fullscreen: false, status: "" });

@@ -15,7 +15,6 @@ import { useNativePanePromptsPane } from "./layout/nativePaneOverlays";
 import { markPaneRootDrawn, usePaneStatusStyle, usePopoversOverCard } from "./layout/paneFeed";
 import { nativeAddressBarInSidebar, useNativeWindowPreferences } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
-import { AutofillPrompt, PasswordPrompt } from "./site/Prompts";
 import { SiteControls } from "./site/SitePanelHost";
 import { ZOOM_POPOVER_WIDTH, ZoomPopover } from "./site/ZoomHost";
 import { SelectionHost } from "./site/SelectionHost";
@@ -76,8 +75,6 @@ export function PageOverlays({
       {cliPill && !nativeCli && <CliControlPill tabId={tabId} style={statusStyle} nativeAllowed={!peek} />}
       {popovers && <SiteControls tabId={tabId} open={popover === "siteControls"} {...popoverSide} top={POPOVER_MARGIN} />}
       {popovers && popover === "zoom" && <ZoomPopover tabId={tabId} {...popoverSide} top={POPOVER_MARGIN} nativeAllowed={!peek} />}
-      {!nativePrompts && <PasswordPrompt tabId={tabId} right={POPOVER_MARGIN} top={POPOVER_MARGIN} />}
-      {!nativePrompts && <AutofillPrompt tabId={tabId} right={POPOVER_MARGIN} top={POPOVER_MARGIN} />}
       {promptAnchor && <SolaraHostedView kind="panePrompts" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       {shareAnchor && <SolaraHostedView kind="media.sharePicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       {(peek || !windowShellActive(windowId)) && <SolaraHostedView kind="media.castPicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}

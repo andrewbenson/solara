@@ -88,8 +88,6 @@ export function startPooledPages(pool: TabPool) {
     listen("onLoadError", (handlers, payload) => handlers.onLoadError(...unwrapPageEvent("onLoadError", payload))),
     listen("onProgress", (handlers, payload) => handlers.onProgress(...unwrapPageEvent("onProgress", payload))),
     listen("onMedia", (handlers, payload) => handlers.onMedia(...unwrapPageEvent("onMedia", payload))),
-    listen("onPasswordPrompt", (handlers, payload) => handlers.onPasswordPrompt(...unwrapPageEvent("onPasswordPrompt", payload))),
-    listen("onAutofillPrompt", (handlers, payload) => handlers.onAutofillPrompt(...unwrapPageEvent("onAutofillPrompt", payload))),
     listen("onStatus", (handlers, payload) => handlers.onStatus(...unwrapPageEvent("onStatus", payload))),
     listen("onCrashed", (handlers, payload) => handlers.onCrashed(...unwrapPageEvent("onCrashed", payload))),
     listen("onUnresponsive", (handlers, payload) => handlers.onUnresponsive(...unwrapPageEvent("onUnresponsive", payload))),

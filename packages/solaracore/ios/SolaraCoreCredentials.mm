@@ -106,6 +106,36 @@ NSString *SolaraCredentialPresent(NSString *tab, NSString *receipt) {
   return presentation;
 }
 
+NSString *SolaraCredentialCurrent(NSString *tab, NSString *receipt) {
+  if (!SolaraCredentialReceiptsAvailable() || !receipt.length) return nil;
+  const std::string tabKey = Key(tab), receiptKey = Key(receipt);
+  os_unfair_lock_lock(&gLock);
+  auto found = gPresentations.find(receiptKey);
+  NSString *presentation = gOpen && found != gPresentations.end() && !found->second.dead && !found->second.claimed &&
+                                   found->second.tab == tabKey
+                               ? found->second.latest
+                               : nil;
+  os_unfair_lock_unlock(&gLock);
+  return presentation;
+}
+
+void SolaraCredentialWithdrawIfLatest(NSString *tab, NSString *receipt, NSString *presentation) {
+  const std::string tabKey = Key(tab), receiptKey = Key(receipt);
+  os_unfair_lock_lock(&gLock);
+  auto found = gPresentations.find(receiptKey);
+  if (found != gPresentations.end() && found->second.tab == tabKey && [found->second.latest isEqualToString:presentation])
+    found->second.latest = nil;
+  os_unfair_lock_unlock(&gLock);
+}
+
+void SolaraCredentialWithdraw(NSString *tab, NSString *receipt) {
+  const std::string tabKey = Key(tab), receiptKey = Key(receipt);
+  os_unfair_lock_lock(&gLock);
+  auto found = gPresentations.find(receiptKey);
+  if (found != gPresentations.end() && found->second.tab == tabKey) found->second.latest = nil;
+  os_unfair_lock_unlock(&gLock);
+}
+
 static NSString *ClaimUnderGate(NSString *tab, NSString *receipt, NSString *presentation, NSString **outcome,
                                 NSString * (^claim)(NSString **result)) {
   const std::string tabKey = Key(tab), receiptKey = Key(receipt);
@@ -257,6 +287,21 @@ void SolaraCredentialRevokeSource(SolaraCoreTab *tab) {
     if (revoke) [SolaraCoreWebView retireCredentialOffersForTab:key];
     else [SolaraCoreWebView reofferCredentialsForTab:key];
   });
+}
+
++ (BOOL)rotateTab:(NSString *)tabId receipt:(NSString *)receipt presentation:(NSString *)presentation {
+  NSAssert(NSThread.isMainThread, @"credential rotation off main");
+  return [SolaraCoreWebView rotateCredentialOffer:receipt presentation:presentation forTab:tabId];
+}
+
++ (void)reofferTab:(NSString *)tabId {
+  NSAssert(NSThread.isMainThread, @"credential reoffer off main");
+  [SolaraCoreWebView reofferCredentialsForTab:tabId];
+}
+
++ (void)rotateAll {
+  NSAssert(NSThread.isMainThread, @"credential rotation off main");
+  [SolaraCoreWebView reofferAllCredentialOffers];
 }
 
 + (void)revokeAll {

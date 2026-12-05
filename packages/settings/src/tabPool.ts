@@ -20,8 +20,6 @@ export type PooledPresentationName =
   | "onLoadError"
   | "onProgress"
   | "onMedia"
-  | "onPasswordPrompt"
-  | "onAutofillPrompt"
   | "onStatus"
   | "onCrashed"
   | "onUnresponsive"

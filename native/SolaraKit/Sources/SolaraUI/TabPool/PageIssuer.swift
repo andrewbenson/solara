@@ -135,6 +135,8 @@ public final class PageIssuer {
   public static var consumePromptEvent: (@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Bool)?
   public static var lifecycleEvent: (@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Void)?
   public static var lifecycleObservers: [@MainActor (PageIssuer, PageHostBinding, String, JSONValue) -> Void] = []
+  public static var runtimeReplaced: [@MainActor () -> Void] = []
+  public static var pageEstablished: [@MainActor (PageIssuer, PageHostBinding) -> Void] = []
   private struct RuntimeOwner {
     weak var owner: AnyObject?
     let id: UUID
@@ -283,13 +285,16 @@ public final class PageIssuer {
   }
 
   public func beginRuntime(_ id: UUID) {
-    store.sequence {
-      guard protectionRuntimeID != id else { return }
+    let replaced = store.sequence { () -> Bool in
+      guard protectionRuntimeID != id else { return false }
       if let old = protectionRuntimeID { endRuntime(old) }
+      let replaced = hasBegunRuntime
       protectionRuntimeID = id
       hasBegunRuntime = true
       publishProtectionInScope()
+      return replaced
     }
+    if replaced { afterSequence { for observer in Self.runtimeReplaced { observer() } } }
   }
 
   public func endRuntime(_ id: UUID) {
@@ -558,6 +563,7 @@ public final class PageIssuer {
     afterSequence { [weak self, weak binding] in
       guard let self, let binding, self.isCurrent(binding) else { return }
       binding.onCreated(binding, reestablished)
+      for observer in Self.pageEstablished where self.isCurrent(binding) { observer(self, binding) }
     }
     return true
   }
@@ -604,7 +610,7 @@ public final class PageIssuer {
   public nonisolated static let pooledPresentationEvents = [
     "onPageCreated", "onPageGone", "onPageIssue", "onReady", "onNavigationChange", "onDownloadNavigation", "onLoadError", "onProgress",
     "onMedia", "onStatus", "onCrashed", "onUnresponsive", "onResponsive", "onFullscreen", "onMediaAccess",
-    "onSecurity", "onContentBlocked", "onDiscarded", "onPageMessage", "onPasswordPrompt", "onAutofillPrompt",
+    "onSecurity", "onContentBlocked", "onDiscarded", "onPageMessage",
   ]
 
   public nonisolated static func pooledGuestNeedsEvent(_ name: String) -> Bool {

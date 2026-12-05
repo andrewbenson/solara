@@ -1,11 +1,10 @@
-import type { AutofillPromptAnswer, PasswordPromptAnswer } from "@solara/solaracore";
 import { pageCommandReceipt, publishSettingsTopic } from "@solara/settings";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { View } from "react-native";
 import { webviews } from "../../lib/webviews";
 import type { Theme } from "../../lib/theme";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
-import { pageOf, patchPage } from "./pageState";
+import { patchPage } from "./pageState";
 import { cliCommand, cliProduct, useCliIndicator } from "../../lib/cliControl";
 import { mediaTheme } from "../media/nativeMedia";
 
@@ -52,20 +51,6 @@ addNativeSettingsHandlers({
     if (!menu || event.instance !== menu.instance || event.document !== menu.document ||
         pageCommandReceipt(menu.pageId) !== menu.document) return;
     claim?.onHistoryEvent?.(event);
-  },
-  "pane.password": (_windowId: string, tabId: string, action: PasswordPromptAnswer, username: string, receipt: string, presentation: string) => {
-    if (typeof receipt !== "string" || !receipt || typeof presentation !== "string" || !presentation) return "rejected";
-    const shown = pageOf(tabId).passwordPrompt;
-    if (shown && shown.receipt !== receipt) return "rejected";
-    if (shown) patchPage(tabId, { passwordPrompt: null });
-    return webviews.get(tabId)?.answerPasswordOffer({ receipt, presentation }, action, action === "save" || action === "update" ? { username } : undefined);
-  },
-  "pane.autofill": (_windowId: string, tabId: string, action: AutofillPromptAnswer, receipt: string, presentation: string) => {
-    if (typeof receipt !== "string" || !receipt || typeof presentation !== "string" || !presentation) return "rejected";
-    const shown = pageOf(tabId).autofillPrompt;
-    if (shown && shown.receipt !== receipt) return "rejected";
-    if (shown) patchPage(tabId, { autofillPrompt: null });
-    return webviews.get(tabId)?.answerAutofillOffer({ receipt, presentation }, action);
   },
 });
 

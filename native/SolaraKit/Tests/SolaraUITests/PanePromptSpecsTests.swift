@@ -7,6 +7,24 @@ import Testing
   private let save: [String: Any] = ["state": "save", "origin": "https://www.example.com", "username": "ada", "passwordLength": 20, "federation": "",
     "usernames": ["ada"], "receipt": "9.1", "presentation": "4"]
 
+  @Test func aFreshPresentationRedrawsTheSameOfferUnderANewKey() {
+    var page = PanePromptPage()
+    #expect(take(&page, "onPasswordPrompt", save))
+    var rotated = save
+    rotated["presentation"] = "5"
+    #expect(take(&page, "onPasswordPrompt", rotated))
+    #expect(page.password?.receipt == "9.1")
+    #expect(page.password?.key == "5")
+    let address: [String: Any] = ["receipt": "a1.2", "presentation": "6", "kind": "saveAddress", "origin": "https://form.test", "lines": ["Ada"]]
+    #expect(take(&page, "onAutofillPrompt", address))
+    #expect(page.autofill?.origin == "https://form.test")
+    var redrawn = address
+    redrawn["presentation"] = "7"
+    #expect(take(&page, "onAutofillPrompt", redrawn))
+    #expect(page.autofill?.key == "7")
+    #expect(!PanePromptKind.permission.isCredential && PanePromptKind.password.isCredential && PanePromptKind.autofill.isCredential)
+  }
+
   @Test func savedPromptsAreNotShown() {
     #expect(PanePasswordPrompt(["state": "saved", "origin": "https://a.test"]) == nil)
     #expect(PanePasswordPrompt(save)?.update == false)

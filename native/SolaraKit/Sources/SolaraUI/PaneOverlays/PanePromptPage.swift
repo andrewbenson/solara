@@ -36,6 +36,7 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
   public var receipt: String
   public var presentation: String
   public var kind: String
+  public var origin: String
   public var title: String
   public var message: String
   public var accept: String
@@ -52,6 +53,7 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
     self.receipt = receipt
     self.presentation = presentation
     self.kind = kind
+    origin = payload["origin"] as? String ?? ""
     title = payload["title"] as? String ?? ""
     message = payload["message"] as? String ?? ""
     accept = payload["accept"] as? String ?? ""

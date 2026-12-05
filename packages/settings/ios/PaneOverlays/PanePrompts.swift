@@ -39,6 +39,7 @@ enum PanePrompts {
   private static var windows: [String: [String: Any]] = [:]
   private static var browsers = PaneBrowsers()
   private static var windowOfTab: [String: String] = [:]
+  private static var dismissedCredentials: [String: Set<String>] = [:]
   private struct EngineOffer {
     let id = UUID().uuidString
     let scope: PageActionScope
@@ -70,9 +71,10 @@ enum PanePrompts {
     }
     TabSleepPermissionFeed.workspaceEpoch = { WindowHost.workspaceActivationEpoch }
     TabSleepPermissionFeed.coveredHosts = [.pooled, .reactNative]
-    TabPoolHost.shared.pageEventObservers.append { tabId, name, payload in
-      guard ["onPasswordPrompt", "onAutofillPrompt"].contains(name), let binding = current(tabId), owns(tabId) else { return }
-      pageEvent(binding, name, payload)
+    PageIssuer.runtimeReplaced.append { SolaraCoreCredentialGate.rotateAll() }
+    PageIssuer.pageEstablished.append { issuer, binding in
+      guard issuer.store === observedStore, current(binding.tabId) === binding else { return }
+      SolaraCoreCredentialGate.reoffer(tab: binding.tabId)
     }
     PageIssuer.consumePromptEvent = receive
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
@@ -173,6 +175,13 @@ enum PanePrompts {
 
   private static func receive(_ issuer: PageIssuer, _ binding: PageHostBinding, _ name: String, _ payload: JSONValue) -> Bool {
     switch name {
+    case "onPasswordPrompt", "onAutofillPrompt":
+      let value = PageValue(json: payload).foundation as? [String: Any] ?? [:]
+      issuer.afterIngress {
+        guard issuer.store === observedStore, current(binding.tabId) === binding else { return }
+        pageEvent(binding, name, value)
+      }
+      return true
     case "onPopupBlocked", "onDocumentCommitted", "onExternalApp":
       if name == "onDocumentCommitted" { DispatchQueue.main.async { NativeSiteControls.shared.refresh() } }
       if issuer.store === observedStore, current(binding.tabId) === binding {
@@ -209,6 +218,7 @@ enum PanePrompts {
       clearEngineOffer(id)
     }
     for id in automaticMoves.keys where observedStore?.state.tabs[id] == nil { automaticMoves[id] = nil }
+    for id in dismissedCredentials.keys where observedStore?.state.tabs[id] == nil { dismissedCredentials[id] = nil }
     for (id, toast) in movedToasts {
       guard let tab = observedStore?.state.tabs[id], tab.windowId == toast.window, tab.profileId == toast.profile, profileIsShown(id, toast.window),
         EngineCommand.site(tab.url) == toast.site else { hideMoveToast(id); continue }
@@ -258,7 +268,13 @@ enum PanePrompts {
       bindings[tabId]?.browserId = browserId
       for found in browsers.ready(tabId, browserId: browserId) { enqueue(found.tabId, found.request) }
     }
+    if name == "onPasswordPrompt" || name == "onAutofillPrompt", let receipt = payload["receipt"] as? String,
+      dismissedCredentials[tabId]?.contains(receipt) == true {
+      guard payload["state"] as? String == "retired" || payload["closed"] as? Bool == true else { return }
+      dismissedCredentials[tabId]?.remove(receipt)
+    }
     if ["onDocumentCommitted", "onDiscarded", "onCrashed"].contains(name) {
+      if name != "onCrashed" { dismissedCredentials[tabId] = nil }
       documentRevisions[tabId] = UUID()
       clearEngineOffer(tabId)
     } else if let offer = engineOffers[tabId], NativeEngineCommands.pageScope(tabId) != offer.scope {
@@ -595,10 +611,13 @@ enum PanePrompts {
       default: return
       }
       let username = page.chosenUsername ?? prompt.username
+      if action == "dismiss" || action == "never" { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
       page.password = nil
       page.chosenUsername = nil
       update(tabId, page)
-      sendCredentialAnswer(.password, windowId, tabId, action, username, prompt.receipt, prompt.presentation)
+      issueCredential(CredentialAnswer(tabId: tabId, identity: binding.identity, receipt: prompt.receipt, presentation: prompt.presentation,
+        kind: .password, action: action, username: action == "save" || action == "update" ? username : nil,
+        windowId: windowId, slot: NativePaneOverlays.promptSlot(windowId, tabId)))
     case .autofill:
       guard let prompt = page.autofill, shown == receipt(binding, prompt.key) else { return }
       let action: String
@@ -607,9 +626,11 @@ enum PanePrompts {
       case .close: action = "dismiss"
       default: return
       }
+      if action == "dismiss" || action == "decline" { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
       page.autofill = nil
       update(tabId, page)
-      sendCredentialAnswer(.autofill, windowId, tabId, action, prompt.receipt, prompt.presentation)
+      issueCredential(CredentialAnswer(tabId: tabId, identity: binding.identity, receipt: prompt.receipt, presentation: prompt.presentation,
+        kind: .autofill, action: action, username: nil, windowId: windowId, slot: NativePaneOverlays.promptSlot(windowId, tabId)))
     case .externalApp:
       guard let request = page.externalApp, shown == receipt(binding, request.key) else { return }
       if case .toggle(let on) = event {
@@ -692,6 +713,76 @@ enum PanePrompts {
   }
 
   #if DEBUG
+  private static var devHolding: String?
+  private static var devHeld: CredentialAnswer?
+  private static var devIssued: CredentialAnswer?
+  private static var devOutcome = "none"
+  private static var devOutcomeCount = 0
+  private static var devDraws = 0
+  private static var devRefused = 0
+  private static var devPasswordEdit: String?
+
+  static func devCredentialOutcomes() -> (count: Int, last: String, draws: Int, refused: Int) {
+    (devOutcomeCount, devOutcome, devDraws, devRefused)
+  }
+
+  static func devNoteDraw() { devDraws += 1 }
+
+  static func devNoteRefused() { devRefused += 1 }
+
+  static func devCredentialEdit(_ password: String) { devPasswordEdit = password.isEmpty ? nil : password }
+
+  static func devPromptMatches(_ tabId: String, kind: String, needle: String) -> Bool {
+    guard !needle.isEmpty, active(tabId) != nil, let page = pages[tabId] else { return false }
+    switch kind {
+    case PanePromptKind.password.rawValue:
+      guard let prompt = page.password else { return false }
+      return ([prompt.origin, prompt.username, prompt.federation] + prompt.usernames).contains { $0.contains(needle) }
+    case PanePromptKind.autofill.rawValue:
+      guard let prompt = page.autofill else { return false }
+      let texts = [prompt.origin, prompt.title, prompt.message, prompt.accept, prompt.decline, prompt.footer] + prompt.lines + prompt.changes.flatMap { [$0.from, $0.to] }
+      return texts.contains { $0.contains(needle) }
+    default: return false
+    }
+  }
+
+  static func devCredentialHold(_ tabId: String, kind: String) -> Bool {
+    guard kind == PanePromptKind.password.rawValue || kind == PanePromptKind.autofill.rawValue else { return false }
+    devHolding = tabId + "\u{1}" + kind
+    devHeld = nil
+    return true
+  }
+
+  static func devCredentialHeld() -> Bool { devHeld != nil }
+
+  static func devCredentialCapture(_ tabId: String, kind: String, action: String) -> Bool {
+    guard let binding = active(tabId), let page = pages[tabId], let windowId = TabPoolHost.shared.windowOf(tabId) else { return false }
+    let slot = NativePaneOverlays.promptSlot(windowId, tabId)
+    switch kind {
+    case PanePromptKind.password.rawValue:
+      guard let prompt = page.password else { return false }
+      devHeld = CredentialAnswer(tabId: tabId, identity: binding.identity, receipt: prompt.receipt, presentation: prompt.presentation,
+        kind: .password, action: action, username: page.chosenUsername ?? prompt.username, windowId: windowId, slot: slot)
+    case PanePromptKind.autofill.rawValue:
+      guard let prompt = page.autofill else { return false }
+      devHeld = CredentialAnswer(tabId: tabId, identity: binding.identity, receipt: prompt.receipt, presentation: prompt.presentation,
+        kind: .autofill, action: action, username: nil, windowId: windowId, slot: slot)
+    default: return false
+    }
+    return true
+  }
+
+  static func devCredentialRelease(_ completion: @escaping (String) -> Void) {
+    guard let held = devHeld else { return completion("none") }
+    devHeld = nil
+    issueCredential(held, completion: completion)
+  }
+
+  static func devCredentialReplay(_ action: String, _ completion: @escaping (String) -> Void) {
+    guard let issued = devIssued else { return completion("none") }
+    issueCredential(issued, action: action, completion: completion)
+  }
+
   static func devFixture(_ tabId: String, name: String, payload: [String: Any]) -> Bool {
     guard let binding = current(tabId) else { return false }
     if name == "onPageMessage", payload["kind"] as? String == "drm", let issuer = PageIssuer.shared,
@@ -709,6 +800,8 @@ enum PanePrompts {
     guard page != nil || offer != nil else { return "{}" }
     let pageState = page ?? PanePromptPage()
     var data: [String: Any] = ["popups": pageState.popups.map(\.payload)]
+    if let prompt = pageState.password { data["password"] = ["state": prompt.update ? "update" : "save"] }
+    if let prompt = pageState.autofill { data["autofill"] = ["kind": ["saveAddress", "updateAddress", "saveCard"].contains(prompt.kind) ? prompt.kind : "other"] }
     if let offer {
       data["engineOffer"] = ["id": offer.id, "canRemember": offer.canRemember]
     }
@@ -751,6 +844,9 @@ enum PanePrompts {
       return chooserAction(windowId, tabId, chooser.id, event)
     }
     guard let kind = PanePromptKind(rawValue: kind) else { return false }
+    if kind == .password || kind == .autofill {
+      return NativePaneOverlays.host(windowId)?.devFire(tabId, kind, action: action, option: option) == true
+    }
     let key: String?
     switch kind {
     case .password, .autofill: return false
@@ -767,19 +863,74 @@ enum PanePrompts {
   }
   #endif
 
-  private enum CredentialAnswer: String {
-    case password = "pane.password"
-    case autofill = "pane.autofill"
+  private struct CredentialAnswer {
+    let tabId: String
+    let identity: PageIdentity
+    let receipt: String
+    let presentation: String
+    let kind: PanePromptKind
+    let action: String
+    let username: String?
+    let windowId: String
+    weak var slot: NSView?
+    var password: String?
+
+    func command(_ action: String) -> PageCommand {
+      let edits = action == "save" || action == "update"
+      return kind == .password ? .answerPasswordOffer(receipt, presentation, action, edits ? username : nil, edits ? password : nil)
+        : .answerAutofillOffer(receipt, presentation, action)
+    }
   }
 
-  private static func sendCredentialAnswer(_ command: CredentialAnswer, _ args: Any...) {
-    Task { @MainActor in
-      do {
-        _ = try await SettingsJS.shared.invoke(command.rawValue, args)
-      } catch {
-        NSLog("[pane prompts] credential answer failed")
-      }
+  private static func issueCredential(_ given: CredentialAnswer, action: String? = nil, completion: ((String) -> Void)? = nil) {
+    var answer = given
+    #if DEBUG
+    if answer.kind == .password, let edit = devPasswordEdit {
+      devPasswordEdit = nil
+      answer.password = edit
     }
+    if devHolding == answer.tabId + "\u{1}" + answer.kind.rawValue {
+      devHolding = nil
+      devHeld = answer
+      return
+    }
+    devIssued = answer
+    #endif
+    let finish: (String) -> Void = { outcome in
+      #if DEBUG
+      devOutcome = ["applied", "declined", "dismissed", "retired", "rejected"].contains(outcome) ? outcome : "rejected"
+      devOutcomeCount += 1
+      #endif
+      completion?(outcome)
+    }
+    guard let slot = answer.slot, slot.window != nil, !slot.isHiddenOrHasHiddenAncestor,
+      NativePaneOverlays.promptSlot(answer.windowId, answer.tabId) === slot, TabPoolHost.shared.windowOf(answer.tabId) == answer.windowId else {
+      SolaraCoreCredentialGate.reoffer(tab: answer.tabId)
+      return finish("rejected")
+    }
+    guard let issuer = PageIssuer.shared else { return finish("rejected") }
+    issuer.issue(tabId: answer.tabId, identity: answer.identity, command: answer.command(action ?? answer.action)) { result in
+      var outcome = "rejected"
+      if case .success(.string(let value)) = result { outcome = value }
+      finish(outcome)
+    }
+  }
+
+  static func placementLost(_ tabId: String, _ kind: PanePromptKind, _ key: String) {
+    guard active(tabId) != nil, var page = pages[tabId] else { return }
+    switch kind {
+    case .password:
+      guard let prompt = page.password, prompt.key == key else { return }
+      if SolaraCoreCredentialGate.rotate(tab: tabId, receipt: prompt.receipt, presentation: prompt.presentation) { return }
+      page.password = nil
+      page.chosenUsername = nil
+    case .autofill:
+      guard let prompt = page.autofill, prompt.key == key else { return }
+      if SolaraCoreCredentialGate.rotate(tab: tabId, receipt: prompt.receipt, presentation: prompt.presentation) { return }
+      page.autofill = nil
+    default: return
+    }
+    update(tabId, page)
   }
 
   private static func js(_ name: String, _ args: Any...) {

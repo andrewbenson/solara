@@ -307,6 +307,10 @@ final class PanePromptEntry {
   private var input = PromptInputGuard()
   private var fitWidth: CGFloat = -1
   private weak var container: NSView?
+  private weak var boundSlot: NSView?
+  private var bound = false
+  private(set) var revoked = false
+  var onPlacementLost: (() -> Void)?
 
   static func id(_ tabId: String, _ kind: PanePromptKind) -> String { tabId + "\u{1}" + kind.rawValue }
 
@@ -319,12 +323,23 @@ final class PanePromptEntry {
     input.shown(at: ProcessInfo.processInfo.systemUptime)
   }
 
-  func allowInput() -> Bool { input.allow(at: ProcessInfo.processInfo.systemUptime, activatedAt: PanePrompts.activatedAt) }
+  func allowInput() -> Bool { !revoked && input.allow(at: ProcessInfo.processInfo.systemUptime, activatedAt: PanePrompts.activatedAt) }
+
+  func revoke() {
+    guard kind.isCredential, !revoked else { return }
+    revoked = true
+    onPlacementLost?()
+  }
 
   func place(in container: NSView?) {
+    if kind.isCredential, bound, container !== boundSlot { revoke() }
     if self.container !== container {
       self.container = container
       if container != nil { input.shown(at: ProcessInfo.processInfo.systemUptime) }
+    }
+    if kind.isCredential, !bound, !revoked, let container {
+      bound = true
+      boundSlot = container
     }
     popover.place(in: container)
     refit()
@@ -482,7 +497,13 @@ final class PaneOverlayHost {
       asking.insert(id)
       if prompts[id]?.receipt != found.receipt {
         prompts[id]?.popover.wrap.removeFromSuperview()
-        prompts[id] = PanePromptEntry(key: found.key, receipt: found.receipt, tabId: found.tabId, kind: found.kind, popover: makePrompt(found, id))
+        let made = PanePromptEntry(key: found.key, receipt: found.receipt, tabId: found.tabId, kind: found.kind, popover: makePrompt(found, id))
+        let (tabId, kind, key) = (found.tabId, found.kind, found.key)
+        made.onPlacementLost = { PanePrompts.placementLost(tabId, kind, key) }
+        #if DEBUG
+        if kind.isCredential { PanePrompts.devNoteDraw() }
+        #endif
+        prompts[id] = made
       }
       let entry = prompts[id]!
       entry.placement = placement
@@ -555,10 +576,26 @@ final class PaneOverlayHost {
     let kind = found.kind
     let receipt = found.receipt
     prompt.body.onHeight = { [weak prompt] h in prompt?.setHeight(h) }
+    if kind.isCredential {
+      prompt.wrap.onLeave = { [weak self] in
+        guard let entry = self?.prompts[id], entry.receipt == receipt else { return }
+        entry.revoke()
+      }
+    }
     prompt.body.onEvent = { [weak self] event in
-      guard let entry = self?.prompts[id], entry.receipt == receipt,
-        entry.popover.wrap.window != nil, !entry.popover.wrap.isHiddenOrHasHiddenAncestor else { return }
-      if case .choice = event {} else if !entry.allowInput() { return }
+      guard let entry = self?.prompts[id], entry.receipt == receipt, !entry.revoked,
+        entry.popover.wrap.window != nil, !entry.popover.wrap.isHiddenOrHasHiddenAncestor else {
+        #if DEBUG
+        if kind.isCredential { PanePrompts.devNoteRefused() }
+        #endif
+        return
+      }
+      if case .choice = event {} else if !entry.allowInput() {
+        #if DEBUG
+        if kind.isCredential { PanePrompts.devNoteRefused() }
+        #endif
+        return
+      }
       PanePrompts.promptEvent(windowId, tabId, kind, receipt, event)
     }
     if kind == .popups {
@@ -802,6 +839,20 @@ final class PaneOverlayHost {
   }
 
   #if DEBUG
+    private func mountedHost(_ entry: PanePromptEntry) -> String {
+      guard let mount = entry.popover.wrap.superview else { return "none" }
+      if entry.revoked { return "revoked" }
+      return mount === NativePaneOverlays.nativePromptSlot(windowId, entry.tabId) ? "native" : "inline"
+    }
+
+    func devFire(_ tabId: String, _ kind: PanePromptKind, action: String, option: String) -> Bool {
+      guard let entry = prompts[PanePromptEntry.id(tabId, kind)], !entry.revoked, entry.popover.wrap.window != nil,
+        !entry.popover.wrap.isHiddenOrHasHiddenAncestor else { return false }
+      if kind == .password, !option.isEmpty { PanePrompts.promptEvent(windowId, tabId, kind, entry.receipt, .choice(option)) }
+      PanePrompts.promptEvent(windowId, tabId, kind, entry.receipt, action == "close" ? .close : .button(action))
+      return true
+    }
+
     func describe() -> [String: Any] {
       var tabs: [String: [String: Any]] = [:]
       func inWindow(_ view: NSView, _ r: CGRect) -> [Double] {
@@ -817,9 +868,9 @@ final class PaneOverlayHost {
         let info: [String: Any]
         switch entry.kind {
         case .password:
-          info = entry.popover.describe(inWindow, controls: ["save", "update", "never", "nope", "dismiss", "close"])
+          info = entry.popover.describe(inWindow, controls: ["save", "update", "never", "nope", "dismiss", "close"]).merging(["host": mountedHost(entry)]) { _, host in host }
         case .autofill:
-          info = entry.popover.describe(inWindow, controls: ["accept", "decline", "close"])
+          info = entry.popover.describe(inWindow, controls: ["accept", "decline", "close"]).merging(["host": mountedHost(entry)]) { _, host in host }
         default:
           info = entry.popover.describe(inWindow).merging(["key": entry.key]) { _, key in key }
         }

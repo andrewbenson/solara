@@ -232,7 +232,6 @@ async function promptOutcomes(instance) {
     instance.eval(
       name === "engine" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data).engineOffer)`
       : name === "popups" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => ac.pageState.getState().popover[${tab}] === "popups" ? JSON.parse(data).popups.map((p) => p.id).join(",") : false)`
-      : POOL_PROMPTS.has(PAGE_EVENTS[name]?.[0]) ? `return !!ac.pageState.getState().pages[${tab}]?.[${jsLiteral(PROMPT_FIELDS[name][0])}]`
       : `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data)[${jsLiteral(PANE_KEYS[name])}])`,
       { timeout },
     );

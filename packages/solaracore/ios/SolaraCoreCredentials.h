@@ -19,6 +19,9 @@ NSString *SolaraCredentialApplyAutofill(NSString *tab, NSString *receipt, NSStri
 NSDictionary<NSString *, id> *_Nullable SolaraCredentialAutofillOffer(SolaraCoreTab *tab);
 BOOL SolaraCredentialIsAutofillReceipt(NSString *receipt);
 void SolaraCredentialRevokeSource(SolaraCoreTab *tab);
+void SolaraCredentialWithdraw(NSString *tab, NSString *receipt);
+void SolaraCredentialWithdrawIfLatest(NSString *tab, NSString *receipt, NSString *presentation);
+NSString *_Nullable SolaraCredentialCurrent(NSString *tab, NSString *receipt);
 
 #ifdef __cplusplus
 }

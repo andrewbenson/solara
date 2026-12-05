@@ -385,8 +385,6 @@ public class CefModule: Module {
       AsyncFunction("pageCookies") { (view: CefWebView, urls: [String], promise: Promise) in view.call("pageCookies", [urls], promise) }.runOnQueue(.main)
       AsyncFunction("openBlockedPopup") { (view: CefWebView, id: String, always: Bool?, promise: Promise) in view.call("openBlockedPopup", [id, always ?? false], promise) }.runOnQueue(.main)
       AsyncFunction("clearSiteData") { (view: CefWebView, promise: Promise) in view.call("clearSiteData", [], promise) }.runOnQueue(.main)
-      AsyncFunction("answerPasswordOffer") { (view: CefWebView, receipt: String, presentation: String, action: String, username: String?, password: String?, promise: Promise) in view.call("answerPasswordOffer", [receipt, presentation, action, username as Any? ?? NSNull(), password as Any? ?? NSNull()], promise) }.runOnQueue(.main)
-      AsyncFunction("answerAutofillOffer") { (view: CefWebView, receipt: String, presentation: String, action: String, promise: Promise) in view.call("answerAutofillOffer", [receipt, presentation, action], promise) }.runOnQueue(.main)
       AsyncFunction("executeExtensionAction") { (view: CefWebView, extensionId: String, promise: Promise) in view.call("executeExtensionAction", [extensionId], promise) }.runOnQueue(.main)
       AsyncFunction("resolveDisplayMedia") { (view: CefWebView, id: String, sourceId: String?, audio: Bool, promise: Promise) in view.call("resolveDisplayMedia", [id, sourceId as Any? ?? NSNull(), audio], promise) }.runOnQueue(.main)
       AsyncFunction("mediaCaptureSourceId") { (view: CefWebView, promise: Promise) in view.call("mediaCaptureSourceId", [], promise) }.runOnQueue(.main)
@@ -440,8 +438,6 @@ final class CefWebView: ExpoView, SolaraCoreWebViewDelegate, @preconcurrency RCT
   let onPageMessage = EventDispatcher()
   let onReady = EventDispatcher()
   let onDiscarded = EventDispatcher()
-  let onPasswordPrompt = EventDispatcher()
-  let onAutofillPrompt = EventDispatcher()
   let onTabStrip = EventDispatcher()
   let onPreferredSize = EventDispatcher()
 

@@ -376,12 +376,6 @@ public enum PageCommand: Equatable, Sendable {
     case "clearSiteData":
       try a.limit(0)
       return .clearSiteData
-    case "answerPasswordOffer":
-      try a.limit(5)
-      return .answerPasswordOffer(try a.string(0), try a.string(1), try a.string(2), try a.optionalString(3), try a.optionalString(4))
-    case "answerAutofillOffer":
-      try a.limit(3)
-      return .answerAutofillOffer(try a.string(0), try a.string(1), try a.string(2))
     case "executeExtensionAction":
       try a.limit(1)
       return .executeExtensionAction(try a.string(0))

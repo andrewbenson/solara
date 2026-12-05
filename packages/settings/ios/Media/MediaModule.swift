@@ -128,6 +128,49 @@ public class MediaModule: Module {
       }
     }.runOnQueue(.main)
 
+    AsyncFunction("devCredentialHold") { (tabId: String, kind: String) -> Bool in
+      MainActor.assumeIsolated { SolaraCoreTestHooksAllowed() && PanePrompts.devCredentialHold(tabId, kind: kind) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialCapture") { (tabId: String, kind: String, action: String) -> Bool in
+      MainActor.assumeIsolated { SolaraCoreTestHooksAllowed() && PanePrompts.devCredentialCapture(tabId, kind: kind, action: action) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialHeld") { () -> Bool in
+      MainActor.assumeIsolated { SolaraCoreTestHooksAllowed() && PanePrompts.devCredentialHeld() }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialRelease") { (promise: Promise) in
+      nonisolated(unsafe) let reply = promise
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed() else { return reply.resolve("none") }
+        PanePrompts.devCredentialRelease { reply.resolve($0) }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialOutcomes") { () -> [String: Any] in
+      let seen = MainActor.assumeIsolated {
+        SolaraCoreTestHooksAllowed() ? PanePrompts.devCredentialOutcomes() : (count: 0, last: "none", draws: 0, refused: 0)
+      }
+      return ["count": seen.count, "last": seen.last, "draws": seen.draws, "refused": seen.refused]
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialEdit") { (password: String) in
+      MainActor.assumeIsolated { if SolaraCoreTestHooksAllowed() { PanePrompts.devCredentialEdit(password) } }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devPromptMatches") { (tabId: String, kind: String, needle: String) -> Bool in
+      MainActor.assumeIsolated { SolaraCoreTestHooksAllowed() && PanePrompts.devPromptMatches(tabId, kind: kind, needle: needle) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devCredentialReplay") { (action: String, promise: Promise) in
+      nonisolated(unsafe) let reply = promise
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed() else { return reply.resolve("none") }
+        PanePrompts.devCredentialReplay(action) { reply.resolve($0) }
+      }
+    }.runOnQueue(.main)
+
     AsyncFunction("describePaneOverlays") { (windowId: String) -> String in
         FrameUpdates.readOnMain { NativePaneOverlays.describe(windowId) }
       }.runOnQueue(.main)

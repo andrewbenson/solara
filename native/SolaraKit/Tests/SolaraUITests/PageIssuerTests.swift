@@ -1337,3 +1337,42 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
   }
 
 }
+
+@MainActor
+@Suite(.serialized) struct PageIssuerRuntimeReplacementTests {
+  @Test func onlyAReplacedRuntimeNotifiesAndOnlyAfterTheSequence() throws {
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(deliver: { held.work.append($0) })
+    var replaced = 0
+    let observers = PageIssuer.runtimeReplaced
+    PageIssuer.runtimeReplaced = [{ replaced += 1 }]
+    defer { PageIssuer.runtimeReplaced = observers }
+    let first = UUID()
+    fixture.issuer.beginRuntime(first)
+    held.runOnce()
+    #expect(replaced == 0)
+    fixture.issuer.beginRuntime(first)
+    held.runOnce()
+    #expect(replaced == 0)
+    fixture.issuer.beginRuntime(UUID())
+    #expect(replaced == 0)
+    held.runOnce()
+    #expect(replaced == 1)
+  }
+}
+
+@MainActor
+@Suite(.serialized) struct PageIssuerEstablishmentTests {
+  @Test func establishingAPageNotifiesAfterTheSequenceForTheCurrentBinding() throws {
+    let held = HeldDeliveries()
+    var seen: [String] = []
+    let observers = PageIssuer.pageEstablished
+    PageIssuer.pageEstablished = [{ _, binding in seen.append(binding.tabId) }]
+    defer { PageIssuer.pageEstablished = observers }
+    let fixture = try IssuerFixture(deliver: { held.work.append($0) })
+    #expect(fixture.issuer.ensurePageEstablished(fixture.binding))
+    #expect(seen.isEmpty)
+    held.runOnce()
+    #expect(seen == [fixture.id])
+  }
+}

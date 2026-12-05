@@ -2380,13 +2380,20 @@ try {
       if (Object.keys(entry.payload).length !== 1) throw new Error("password diagnostics exposed offer fields");
       return entry.t;
     }, 10000);
-    const currentOffer = (phase) => credentialWait(`the ${phase} offer's receipt`, () => evalApp(`const p = ac.pageState.getState().pages[${jsLiteral(first.id)}]?.passwordPrompt;
-      return p?.state === ${jsLiteral(phase)} && p.receipt && p.presentation ? { receipt: p.receipt, presentation: p.presentation } : null`), 10000);
+    const media = "globalThis.expo.modules.SolaraMedia";
+    const currentOffer = (phase) => credentialWait(`the ${phase} offer's native card`, () => evalApp(`return ${media}.devPromptState(${jsLiteral(first.id)})
+      .then((s) => JSON.parse(s).password?.state === ${jsLiteral(phase)} || null)`), 10000);
     const answerCurrent = async (phase, action, edits) => {
-      const offer = await currentOffer(phase);
-      const outcome = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerPasswordOffer(${JSON.stringify(offer)}, ${jsLiteral(action)}${edits ? `, ${JSON.stringify(edits)}` : ""})`);
-      if (outcome !== "applied") throw new CredentialFixtureFailure(`the ${phase} answer was ${typeof outcome === "string" && outcome.length < 12 ? outcome : "not applied"}`);
-      const again = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerPasswordOffer(${JSON.stringify(offer)}, ${jsLiteral(action)})`);
+      await currentOffer(phase);
+      const before = (await evalApp(`return ${media}.devCredentialOutcomes()`)).count;
+      if (edits?.password) await evalApp(`return ${media}.devCredentialEdit(${jsLiteral(edits.password)}).then(() => true)`);
+      await credentialWait(`the ${phase} card takes the answer`, () => evalApp(`return ${media}.devPromptAnswer(${jsLiteral(first.id)}, "password", "", ${jsLiteral(action)}, "").then((fired) => fired || null)`), 5000);
+      const outcome = await credentialWait(`the ${phase} answer's outcome`, async () => {
+        const seen = await evalApp(`return ${media}.devCredentialOutcomes()`);
+        return seen.count > before ? seen.last : null;
+      }, 10000);
+      if (outcome !== "applied") throw new CredentialFixtureFailure(`the ${phase} answer was ${outcome}`);
+      const again = await evalApp(`return ${media}.devCredentialReplay(${jsLiteral(action)})`);
       if (again === "applied") throw new CredentialFixtureFailure(`the ${phase} receipt answered twice`);
     };
     await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true`);
@@ -5882,17 +5889,19 @@ try {
     const prompts = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillPrompt");
     const email = "solara-canary-autofill@example.com";
     const markers = [email, "1 Meadow Lane", "Springfield", "The mascot", "4111111111111111", "5555555555554444"];
-    const appPrompt = () => evalApp(`const p = ac.pageState.getState().pages[${jsLiteral(first.id)}]?.autofillPrompt;
-      return p ? { receipt: p.receipt ?? null, presentation: p.presentation ?? null, kind: p.kind, controlsPresent: !!(p.title && p.accept && p.decline),
-        addressMatches: JSON.stringify(p.lines ?? []).includes("Springfield"),
-        updateMatches: JSON.stringify(p.changes ?? []).includes(${jsLiteral(email)}),
-        cardMatches: JSON.stringify(p.lines ?? []).includes("1111") } : null`);
+    const media = "globalThis.expo.modules.SolaraMedia";
+    const tab = jsLiteral(first.id);
+    const appPrompt = () => evalApp(`const M = ${media};
+      return M.devPromptState(${tab}).then((s) => JSON.parse(s).autofill ?? null).then((p) => p && Promise.all([
+        M.devPromptMatches(${tab}, "autofill", "Springfield"), M.devPromptMatches(${tab}, "autofill", ${jsLiteral(email)}),
+        M.devPromptMatches(${tab}, "autofill", "1111"), M.devPromptMatches(${tab}, "autofill", "4444"),
+      ]).then(([addressMatches, updateMatches, cardMatches, secondCardMatches]) => ({ kind: p.kind, controlsPresent: true,
+        addressMatches, updateMatches, cardMatches, secondCardMatches })))`);
     const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
-    const seenOffers = new Set();
     let after = 0;
     const offerAfter = (kind, what) => credentialWait(what, async () => {
       const prompt = await appPrompt();
-      if (prompt?.kind !== kind || !prompt.receipt || seenOffers.has(prompt.receipt)) return null;
+      if (prompt?.kind !== kind) return null;
       const records = await eventsOf(first.id);
       assertNoCredentialMarkers(records, markers);
       const events = records.filter((x) => x.name === "autofillPrompt");
@@ -5900,10 +5909,17 @@ try {
       if (fresh.some((event) => Object.keys(event.payload).some((key) => key !== "closed" && key !== "kind")))
         throw new CredentialFixtureFailure("autofill diagnostics exposed offer fields");
       if (!fresh.some(({ payload }) => payload.kind === kind && payload.closed !== true)) return null;
-      seenOffers.add(prompt.receipt);
       return prompt;
     }, 10000);
-    const answer = (offer, action) => evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).answerAutofillOffer(${jsLiteral({ receipt: offer.receipt, presentation: offer.presentation })}, ${jsLiteral(action)})`);
+    const answer = async (action) => {
+      const before = (await evalApp(`return ${media}.devCredentialOutcomes()`)).count;
+      await credentialWait("the autofill card takes the answer", () => evalApp(`return ${media}.devPromptAnswer(${tab}, "autofill", "", ${jsLiteral(action)}, "").then((fired) => fired || null)`), 5000);
+      return credentialWait("the autofill answer's outcome", async () => {
+        const seen = await evalApp(`return ${media}.devCredentialOutcomes()`);
+        return seen.count > before ? seen.last : null;
+      }, 10000);
+    };
+    const replay = (action) => evalApp(`return ${media}.devCredentialReplay(${jsLiteral(action)})`);
     const fixtureAddresses = (profile = "") => evalApp(`return globalThis.expo.modules.SolaraCEF.listAddresses(${jsLiteral(profile)}).then((result) => {
       const addresses = result?.addresses ?? [];
       return { saved: addresses.some((x) => x.city === "Springfield"),
@@ -5937,10 +5953,10 @@ try {
       await sendForm("/address", "Address", address);
       const save = await offerAfter("saveAddress", "the save-address offer");
       if (!save.controlsPresent || !save.addressMatches) throw new CredentialFixtureFailure("unexpected save address offer");
-      const applied = await answer(save, "accept");
+      const applied = await answer("accept");
       if (applied !== "applied") throw new Error(`the save-address answer returned ${applied}`);
       const saved = await credentialWait("the address saved", async () => (await fixtureAddresses()).saved);
-      const again = await answer(save, "accept");
+      const again = await replay("accept");
       if (again === "applied") throw new Error("an autofill receipt was answered twice");
       await credentialWait("the offer gone from the page", async () => ((await appPrompt()) === null ? true : null), 5000);
 
@@ -5969,9 +5985,9 @@ try {
       await credentialWait("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
-      if (kept?.receipt !== update2.receipt) throw new Error("the pending update changed during the profile switch");
+      if (kept?.kind !== "updateAddress" || !kept.updateMatches) throw new Error("the pending update changed during the profile switch");
       if ((await closeCount()) !== beforeProfile) throw new Error("the profile switch closed the offer");
-      await answer(kept, "accept");
+      await answer("accept");
       const updated = await credentialWait("the address updated", async () => (await fixtureAddresses()).updated);
       if ((await fixtureAddresses()).count !== 1) throw new CredentialFixtureFailure("unexpected address count");
       if ((await fixtureAddresses(profileB)).count) throw new CredentialFixtureFailure("profile B got the address");
@@ -5979,18 +5995,20 @@ try {
       await sendForm("/card", "Card", card("4111111111111111", "The mascot"));
       const cardOffer = await offerAfter("saveCard", "the save-card offer");
       if (!cardOffer.cardMatches) throw new CredentialFixtureFailure("unexpected save card offer");
-      await answer(cardOffer, "accept");
+      await answer("accept");
       const savedCard = await credentialWait("the card saved", () => hasCard("1111"));
       await sendForm("/card", "Card", card("5555555555554444", "The mascot"));
       const declined = await offerAfter("saveCard", "the second card's offer");
+      if (!declined.secondCardMatches) throw new CredentialFixtureFailure("unexpected second card offer");
       const beforeDecline = await closeCount();
-      const staleCard = await answer(cardOffer, "accept");
+      const staleCard = await replay("accept");
       if (staleCard === "applied") throw new Error("a stale card answer applied");
       await sleep(500);
-      if ((await appPrompt())?.receipt !== declined.receipt || (await closeCount()) !== beforeDecline)
+      const competing = await appPrompt();
+      if (competing?.kind !== "saveCard" || !competing.secondCardMatches || (await closeCount()) !== beforeDecline)
         throw new Error("a stale card answer displaced the competing offer");
       if (await hasCard("4444")) throw new CredentialFixtureFailure("a stale card answer saved the competing offer");
-      await answer(declined, "decline");
+      await answer("decline");
       await credentialWait("the declined offer closed", async () => (await closeCount()) > beforeDecline && (await appPrompt()) === null, 5000);
       await sleep(1000);
       if (await hasCard("4444")) throw new CredentialFixtureFailure("the declined card was saved");

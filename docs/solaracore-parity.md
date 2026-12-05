@@ -252,7 +252,7 @@ and sent only when changed, progress at most 10 times a second, a held report fl
 | `onActivateRequest` | partial | `tab:requestsActivation:` ("page", "pictureInPicture"); Chrome ignores a hidden window's `window.focus()` |
 | `onPageFocus` | partial | Needs a key window |
 | `onUnresponsive`, `onResponsive` | partial | Chrome's hang monitor ignores hidden windows |
-| `onPasswordPrompt` | partial | "save" only; no update/never/federation details |
+| `onPasswordPrompt`, `onAutofillPrompt` | native only | Never reach JS: Swift (`PanePrompts`) consumes them and draws the card on every host |
 
 ### Methods (`WebViewHandle`)
 
@@ -268,7 +268,7 @@ and sent only when changed, progress at most 10 times a second, a held report fl
 | `print`, `runPageCommand` | partial | Chrome's commands (print preview, save page, system print, caret browsing): dialogs in a hidden run |
 | `requestPictureInPicture`, `exitPictureInPicture` | partial | Through the page script with a user gesture; a PiP window shows on screen |
 | `resolveDisplayMedia`, `mediaCaptureSourceId` | partial | `mediaCaptureSourceId` is Chrome's (engine-proven); an app-picked source needs the engine to grant it to `getUserMedia` (CEF's `site::AllowDesktopCapture`), so pages keep Chrome's own picker for now |
-| `resolvePasswordPrompt` | partial | save and dismiss |
+| `answerPasswordOffer`, `answerAutofillOffer` | native only | Issued by the Swift card through `PageIssuer`; not callable from JS |
 | `executeExtensionAction` | partial | Runs the action on the tab (activeTab granted); the app shows the popup (`extensionHost="popup"`); needs a visible window |
 | `resolveUnresponsive` | partial | See `onUnresponsive` |
 

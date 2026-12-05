@@ -149,6 +149,8 @@ type PairingModule = Required<Pick<SyncNative, "addListener" | "invalidatePairin
   stopPairingInstallation(installation: PairingInstallationDTO | null, generation: number): Promise<void>;
   reconcilePairingApplied(operation: PairingOperationDTO): Promise<unknown>;
   checkpointPairingApplied(operation: PairingOperationDTO): Promise<unknown>;
+  reconcilePairingAppliedJSON?(operation: string): Promise<unknown>;
+  checkpointPairingAppliedJSON?(operation: string): Promise<unknown>;
   acknowledgePairingInitialization(transaction: string, generation: number): Promise<void>;
   acknowledgePairingReady(transaction: string, generation: number): Promise<void>;
   pairingInstallationRequest(): Promise<unknown>;
@@ -215,8 +217,20 @@ export function pairingNativeTransport(value: unknown = SyncNative): PairingTran
     readInstallation: (installation) => guarded(async () => pairingInstallation(await native.readPairingInstallation(pairingInstallation(installation)))),
     recoverInstallation: () => guarded(async () => { const result = await native.recoverPairingInstallation(); return result === null ? null : pairingInstallation(result); }),
     stopInstallation: (installation, generation) => guarded(async () => { pairingCheck(pairingInteger(generation)); await native.stopPairingInstallation(installation === null ? null : pairingInstallation(installation), generation); }),
-    reconcileApplied: (operation) => guarded(async () => { const result = await native.reconcilePairingApplied(pairingOperation(operation)); return result === null ? null : pairingReceipt(result); }),
-    checkpointApplied: (operation) => guarded(async () => pairingReceipt(await native.checkpointPairingApplied(pairingOperation(operation)))),
+    reconcileApplied: (operation) => guarded(async () => {
+      const dto = pairingOperation(operation);
+      const result = typeof native.reconcilePairingAppliedJSON === "function"
+        ? await native.reconcilePairingAppliedJSON(JSON.stringify(dto))
+        : await native.reconcilePairingApplied(dto);
+      return result == null ? null : pairingReceipt(result);
+    }),
+    checkpointApplied: (operation) => guarded(async () => {
+      const dto = pairingOperation(operation);
+      const result = typeof native.checkpointPairingAppliedJSON === "function"
+        ? await native.checkpointPairingAppliedJSON(JSON.stringify(dto))
+        : await native.checkpointPairingApplied(dto);
+      return pairingReceipt(result);
+    }),
     acknowledgePairingInitialization: (transaction, generation) => acknowledge("acknowledgePairingInitialization", transaction, generation),
     acknowledgePairingReady: (transaction, generation) => acknowledge("acknowledgePairingReady", transaction, generation),
     installationRequest: () => guarded(async () => { const result = await native.pairingInstallationRequest(); return result === null ? null : pairingRequest(result); }),

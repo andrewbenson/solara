@@ -16,6 +16,18 @@ final class DurableDocumentTests: XCTestCase {
     XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["history.json"])
   }
 
+  func testAtomicReplacementSupportsLongSyncJournalNames() throws {
+    let temporary = ProcessInfo.processInfo.environment["TMPDIR"] ?? FileManager.default.temporaryDirectory.path
+    let folder = URL(fileURLWithPath: temporary).appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let name = "sync-pairing-\(String(repeating: "a", count: 64))-sync-journal-b-\(String(repeating: "0", count: 136))-1.nns"
+    let destination = folder.appendingPathComponent(name)
+    try DurableDocument.write("journal", to: destination)
+    XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "journal")
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [name])
+  }
+
   func testFailedReplacementPreservesSourceAndCleansTemporaryFile() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let destination = folder.appendingPathComponent("history.json")

@@ -1090,7 +1090,16 @@ async function runCycle({ retiring = false, interrupted }: { retiring?: boolean;
   if (nativeOwner !== "legacy" || nativeReplicaSelected()) return "idle";
   const native = SyncNative;
   if (pairingCompleting) { again = true; return; }
-  if (doc.v === 2 && (!pairingAdmitted || !bootstrapValid(doc))) return "idle";
+  if (doc.v === 2) {
+    if (!bootstrapValid(doc)) return "idle";
+    if (!pairingAdmitted) {
+      if (pairingNative && !pairingRecovery && !syncHeld() && !stopping && doc.enabled) {
+        await resumePairingInitialization(pairingNative);
+        scheduleSync(pairingAdmitted ? 0 : CYCLE_MS);
+      }
+      return "idle";
+    }
+  }
   if (pairingPending()) return await runBootstrapCycle(interrupted);
   if (!native || newerFormat || syncHeld() || !doc.enabled || !doc.folder || !doc.deviceId || locked || !loaded || (stopping && !retiring)) return "idle";
   if (running) {
@@ -2256,7 +2265,9 @@ async function runBootstrapCycle(interrupted?: () => boolean) {
         if (!bootstrapActive()) return;
       }
       if (prior && receiptMatches(operation, prior) && canonical(current) === canonical(operation.localValue)) continue;
-      const durable = await deadline(host.reconcileApplied(operation));
+      const durable = canonical(current) === canonical(operation.localValue)
+        ? await deadline(host.reconcileApplied(operation))
+        : null;
       if (!bootstrapActive()) return;
       if (receiptMatches(operation, durable) && canonical(current) === canonical(operation.localValue)) {
         plan.outcomes[operation.key] = durable;
@@ -2938,7 +2949,7 @@ function startAdmittedSync(host?: PairingNative) {
     const recovering = generation;
     pairingRecovery = recovery.catch((error) => { if (recovering === generation) publishUi({ status: "unavailable", error: errorText(error) }); }).finally(() => {
       pairingRecovery = null;
-      if (nativeOwner !== "legacy" && doc.v === 2 && pairingAdmitted && doc.enabled) scheduleSync(500);
+      if (doc.v === 2 && doc.enabled) scheduleSync(500);
     });
     if (doc.v === 2) return claim;
   }

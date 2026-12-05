@@ -2,15 +2,20 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { listSyncFiles } from "./e2e-files.mjs";
 
 const [app, scratch, ...options] = process.argv.slice(2);
-if (!app || !scratch) throw new Error("Usage: native-installation-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<Debug app>] [boundary ...]");
+if (!app || !scratch) throw new Error("Usage: native-installation-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<Debug app>] [--pairing-stable] [--bundled] [boundary ...]");
 const stableApp = options.find((option) => option.startsWith("--stable-app="))?.slice("--stable-app=".length);
-const selected = options.filter((option) => !option.startsWith("--stable-app="));
+const pairingStable = options.includes("--pairing-stable");
+const js = options.includes("--bundled") ? "none" : undefined;
+const selected = options.filter((option) => !option.startsWith("--stable-app=") && !["--pairing-stable", "--bundled"].includes(option));
 const pairingSteps = [
   "pairingInitialized", "pairingInitializationAcknowledged", "pairingCheckpointSealed",
+  ...(pairingStable ? ["pairing-awaiting-profile"] : []),
   "pairing-binding-persisted", "pairing-applying", "pairingApplied", "pairingReceipt",
   "pairingReplicaSeed", "pairing-ready", "pairingReadyAcknowledged", "pairing-onboarding-completed",
 ];
@@ -25,6 +30,15 @@ const rollbackSteps = new Map([
 const all = [...pairingSteps, ...createSteps, ...stopSteps, "installationRemoval", "stopDuringBootstrap",
   ...(stableApp ? rollbackSteps.keys() : [])];
 assert.ok(selected.every((step) => all.includes(step)), "known recovery boundaries");
+if (pairingStable) {
+  assert.ok(stableApp, "--pairing-stable needs --stable-app");
+  assert.equal(process.env.SOLARA_NATIVE_SYNC, undefined);
+  const channel = (bundle) => execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :ACUpdateChannel",
+    resolve(bundle, "Contents", "Info.plist")], { encoding: "utf8", timeout: 5000 }).trim();
+  assert.equal(channel(app), "nightly");
+  assert.equal(channel(stableApp), "stable");
+  assert.ok(selected.every((step) => pairingSteps.includes(step)));
+}
 const fixtureName = "Native recovery profile";
 const extraProfile = "Native removal fixture";
 const running = new Set();
@@ -64,9 +78,9 @@ async function until(label, predicate, instance, timeout = 35000) {
   throw new Error(`${label}: deadline`);
 }
 
-async function start(data, folder, boundary = null, ready = acReady, binary = app, nativeOverride = "1") {
+async function start(data, folder, boundary = null, ready = acReady, binary = app, nativeOverride = pairingStable ? null : "1") {
   const instance = await launch(resolve(binary), {
-    data, keepData: true, onboarded: true, ready,
+    data, keepData: true, onboarded: !existsSync(file(data, "onboarding.json")), ready, js,
     env: { SOLARA_NATIVE_SYNC: nativeOverride, SOLARA_SYNC_DEFAULT_FOLDER: folder,
       SOLARA_SYNC_TEST_BOUNDARY: boundary, SOLARA_TEST_REAUTH: "granted" },
   });
@@ -94,7 +108,8 @@ async function assertMarkedPublication(instance, device, key, tombstone = false)
 }
 
 async function crash(instance, data, boundary) {
-  await until(boundary, () => existsSync(marker(data)) && readFileSync(marker(data), "utf8") === boundary, instance);
+  await until(boundary, () => existsSync(marker(data)) && readFileSync(marker(data), "utf8") === boundary,
+    instance, pairingStable ? 90000 : 35000);
   instance.kill("SIGKILL");
   await until("killed instance exits", () => !instance.alive, null, 8000);
   await quit(instance);
@@ -111,6 +126,36 @@ async function prepareTrusted(data, folder) {
   const installation = doc(data);
   await assertMarkedPublication(trusted, installation.deviceId, `prof:${installation.profiles.default.syncId}`);
   return trusted;
+}
+
+async function publishWithoutDefault(trusted, folder) {
+  return evaluate(trusted, `
+    const folder = ${JSON.stringify(folder)};
+    return acSync.native.pauseNativeSync(false).then(() => acSync.native.read(folder, "app", [])).then(({ files }) => {
+      const batches = files.map(({ payload }) => JSON.parse(payload));
+      const entry = batches.find(({ ops }) => ops?.some(({ k, v }) => k.startsWith("prof:") && v?.n === ${JSON.stringify(extraProfile)}));
+      if (!entry) throw new Error("The trusted app has no secondary profile batch");
+      const ops = entry.ops.filter(({ k, v }) => k.startsWith("prof:") && v?.n === ${JSON.stringify(extraProfile)});
+      const synthetic = { ...entry, device: ${JSON.stringify(base32(randomBytes(16)))}, seq: 1, ops };
+      return acSync.native.write(folder, "app", JSON.stringify(synthetic))
+        .then((id) => ({ original: files.map(({ id }) => id), partial: id }));
+    });`);
+}
+
+function withholdDefault(folder, root, publications) {
+  const original = new Set(publications.original.map((id) => `${id}.nns`));
+  const files = listSyncFiles(folder);
+  const hidden = files.filter((path) => original.has(basename(path)));
+  assert.equal(hidden.length, original.size);
+  const partial = files.find((path) => basename(path) === `${publications.partial}.nns`);
+  assert.ok(partial, "the partial app batch exists");
+  const saved = file(root, "initial-app-files");
+  mkdirSync(saved);
+  for (const path of hidden) renameSync(path, file(saved, basename(path)));
+  return () => {
+    rmSync(partial);
+    for (const path of hidden) renameSync(file(saved, basename(path)), path);
+  };
 }
 
 function seedCommitted(data, folder, trusted) {
@@ -156,6 +201,49 @@ async function paired(instance, data, device) {
   const receipts = readdirSync(receiptDir).filter((name) => name.startsWith("host-receipt-")).sort();
   assert.ok(receipts.length > 0, "required writes have durable receipts");
   return receipts;
+}
+
+async function stablePairing(data, folder, step, installed, trusted) {
+  const pairingDirectory = file(data, "Application Support/sync-pairing");
+  const receiptFiles = () => readdirSync(pairingDirectory).filter((name) => name.startsWith("host-receipt-")).sort();
+  const previousReceipts = receiptFiles();
+  const stable = await start(data, folder, null, {
+    timeout: 45000, test: 'return globalThis.acSync?.ownership().owner === "legacy"',
+  }, stableApp, null);
+  assert.equal(await evaluate(stable, "return acSync.nativeReplicaSelected()"), false);
+  let status = "starting";
+  try {
+    await until("stable JS resumes the committed join and syncs", async () => {
+      await sync(stable);
+      const settled = await evaluate(stable, `return { status: acSync.useSync.getState().status,
+        profileApplied: ac.store.getState().profiles.default.name === ${JSON.stringify(fixtureName)} }`);
+      status = settled.status;
+      return status === "updated" && settled.profileApplied;
+    }, stable, 45000);
+  } catch (error) {
+    throw new Error(`${error.message} (status: ${status}; phase: ${doc(data).bootstrap?.phase ?? "none"})`);
+  }
+  const recovered = doc(data);
+  assert.equal(recovered.enabled, true);
+  assert.ok(recovered.deviceId === installed.deviceId && recovered.joinTransaction === installed.joinTransaction,
+    "stable preserves the admitted device and transaction");
+  assert.equal(recovered.bootstrap.phase, step === "pairing-onboarding-completed" ? "onboarding-completed" : "ready");
+  assert.deepEqual(readdirSync(data).filter((name) => name.startsWith("sync-key-")), [`sync-key-${recovered.deviceId}`]);
+  assert.equal(readdirSync(folder).filter((name) => /^[a-z2-7]{26}$/.test(name)).length, 1);
+  assert.equal(Object.keys(recovered.profiles).length, 1, "stable has one local profile binding");
+  assert.ok(recovered.profiles.default.syncId === trusted.profiles.default.syncId, "stable links the trusted default profile");
+  const devices = await evaluate(stable, "return acSync.useSync.getState().devices.map(({ id }) => id)");
+  assert.ok(devices.length === 2 && devices.includes(trusted.deviceId) && devices.includes(installed.deviceId),
+    "the original trusted Mac and admitted joiner are the only devices");
+  const installations = readdirSync(pairingDirectory);
+  assert.equal(installations.filter((name) => name.startsWith("installation-")).length, 1);
+  const receipts = receiptFiles();
+  assert.ok(receipts.length > 0, "stable has durable applied receipts");
+  if (["ready", "onboarding-completed"].includes(installed.bootstrap.phase)) {
+    assert.ok(receipts.length === previousReceipts.length && receipts.every((name, index) => name === previousReceipts[index]),
+      "stable retains the completed bootstrap receipts without replaying them");
+  }
+  await quit(stable);
 }
 
 async function rollback(step, data, folder) {
@@ -218,7 +306,7 @@ async function rollback(step, data, folder) {
 }
 
 try {
-  for (const step of selected.length ? selected : all) {
+  for (const step of selected.length ? selected : pairingStable ? pairingSteps : all) {
     const root = resolve(scratch, step);
     const data = file(root, "data");
     const folder = file(root, "remote");
@@ -227,7 +315,9 @@ try {
       await rollback(step, data, folder);
     } else if (pairingSteps.includes(step) || step === "stopDuringBootstrap" || step === "installationRemoval") {
       const trusted = await prepareTrusted(trustedData, folder);
+      const partial = step === "pairing-awaiting-profile" ? await publishWithoutDefault(trusted, folder) : null;
       await quit(trusted);
+      const restore = partial ? withholdDefault(folder, root, partial) : null;
       const device = seedCommitted(data, folder, trustedData);
       if (step === "stopDuringBootstrap") {
         const boundary = "pairing-binding-persisted";
@@ -270,7 +360,16 @@ try {
           await paired(joining, data, device);
           void evaluate(joining, "return acSync.completePairingOnboarding(acSync.doc().joinTransaction)", 30000).catch(() => {});
         }
-        await crash(joining, data, step);
+        try {
+          await crash(joining, data, step);
+        } finally {
+          restore?.();
+        }
+        if (pairingStable) {
+          await stablePairing(data, folder, step, doc(data), doc(trustedData));
+          console.log(`PASS ${step}: SIGKILL then stable JS finished one installation`);
+          continue;
+        }
         const restarted = await start(data, folder);
         const receipts = await paired(restarted, data, device);
         if (removed) {

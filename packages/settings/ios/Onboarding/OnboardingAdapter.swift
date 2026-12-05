@@ -80,11 +80,7 @@ final class OnboardingAdapter: OnboardingServices {
             continuation.resume()
           }
         }
-        if SyncAdapter.nativeInstallationEnabled {
-          try DocumentStore.write(Self.document, json, done: complete)
-        } else {
-          try DocumentStore.write(Self.document, json) { error in complete(error) }
-        }
+        try DocumentStore.write(Self.document, json, done: complete)
       } catch {
         continuation.resume(throwing: error)
       }

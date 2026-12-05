@@ -264,6 +264,14 @@ public class SyncModule: Module {
       try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(operation) }
     }.runOnQueue(Self.pairingWork)
 
+    AsyncFunction("reconcilePairingAppliedJSON") { (operation: String) throws -> [String: Any]? in
+      try PairingBridgeFailure.perform { try Self.pairingHost().reconcileApplied(Self.decodePairingOperation(operation)) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("checkpointPairingAppliedJSON") { (operation: String) throws -> [String: Any] in
+      try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(Self.decodePairingOperation(operation)) }
+    }.runOnQueue(Self.pairingWork)
+
     AsyncFunction("folderInfo") { (path: String?) -> [String: Any] in
       let url = path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultFolder
       var isDirectory: ObjCBool = false
@@ -714,6 +722,13 @@ public class SyncModule: Module {
       self.state.set(entropy, account: account)
       PairingServices.shared.keyActivated()
       return ["ok": true]
+  }
+
+  private static func decodePairingOperation(_ text: String) throws -> [String: Any] {
+    guard text.utf8.count <= 65536,
+      let operation = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    else { throw PairingInstallationHost.Failure.invalid }
+    return operation
   }
 
   private static func pairingHost() throws -> PairingInstallationHost {

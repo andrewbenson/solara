@@ -61,10 +61,12 @@ public enum PairingProbe {
       Self.arm = nil
       comparison = nil
     case "allow":
-      guard let arm, comparison != nil, (try? PairingServices.shared.comparison(arm)) != nil else {
+      guard let arm, comparison != nil, let current = try? PairingServices.shared.comparison(arm) else {
         return ["accepted": false]
       }
-      throw Refusal.unsupported
+      guard PairingServices.probeApprovalEnabled else { throw Refusal.unsupported }
+      try PairingServices.shared.acknowledge(current)
+      try PairingServices.shared.allow(arm)
     default:
       throw Refusal.invalid
     }

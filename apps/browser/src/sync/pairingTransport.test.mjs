@@ -70,6 +70,28 @@ test("pairing transport copies DTOs and refuses nonallowlisted request fields", 
 
 const operation = () => ({ operationId: `${"a".repeat(64)}:1:prof:r:1`, transaction: "a".repeat(64), generation: 1, key: "prof:r", desired: { n: "Profile", c: "blue", i: null }, before: null, localValue: { n: "Profile", c: "blue", i: null }, disposition: "applied" });
 
+test("pairing operations preserve nulls across the native bridge", async () => {
+  const op = operation();
+  const { desired, before, localValue, ...identity } = op;
+  const receipt = { ...identity, value: localValue };
+  const dropsNulls = async () => { throw new Error("native object conversion drops null fields"); };
+  const host = exported.pairingNativeTransport({
+    ...native,
+    reconcilePairingApplied: dropsNulls,
+    checkpointPairingApplied: dropsNulls,
+    reconcilePairingAppliedJSON: async (json) => {
+      assert.deepEqual(JSON.parse(json), op);
+      return null;
+    },
+    checkpointPairingAppliedJSON: async (json) => {
+      assert.deepEqual(JSON.parse(json), op);
+      return receipt;
+    },
+  });
+  assert.equal(await host.reconcileApplied(op), null);
+  assert.deepEqual(await host.checkpointApplied(op), receipt);
+});
+
 test("pairing receipt returns only the durable outcome fields and copies nested values", async () => {
   const host = transport();
   assert.ok(host);

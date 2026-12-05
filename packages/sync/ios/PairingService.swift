@@ -45,6 +45,16 @@ public struct PairingNativeTrustedSnapshot: CustomReflectable {
 }
 
 public final class PairingServices: PairingJoining, CustomReflectable {
+  #if DEBUG && !SWIFT_PACKAGE
+  public nonisolated static var probeApprovalEnabled: Bool {
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["SOLARA_PAIRING_E2E_APPROVAL"] == "1", environment["SOLARA_BACKGROUND"] == "1",
+      Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true, !DeviceOwnerCheck.signedForDistribution,
+      let data = environment["SOLARA_DATA_DIR"]
+    else { return false }
+    return FileManager.default.fileExists(atPath: URL(fileURLWithPath: data).appendingPathComponent(".solara-probe-scratch").path)
+  }
+  #endif
   public var customMirror: Mirror { Mirror(self, children: [:]) }
   public static let shared = PairingServices()
   private let lock = NSRecursiveLock()

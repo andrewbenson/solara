@@ -1957,8 +1957,10 @@ final class PairingCoordinatorTests: XCTestCase {
     try wait { rig.states.last == .installed && rig.mailbox.externallyVisible.contains { $0.kind == .receipt } }
     XCTAssertTrue(replacement.externallyVisible.isEmpty)
     rig.time.now += 60000
-    rig.coordinator.tick()
-    try wait { !rig.mailbox.externallyVisible.contains { $0.kind == .receipt } }
+    try wait {
+      rig.coordinator.tick()
+      return !rig.mailbox.externallyVisible.contains { $0.kind == .receipt }
+    }
     XCTAssertTrue(replacement.removals.isEmpty)
   }
 
@@ -1982,8 +1984,10 @@ final class PairingCoordinatorTests: XCTestCase {
     owner.poll()
     try wait { ((try? owner.requests(arm)) ?? []).count == 1 }
     try owner.pin(XCTUnwrap(owner.requests(arm).first), handle: arm)
-    for _ in 0..<12 { owner.poll(); RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
-    try wait { owner.snapshot.trustedPhase == .comparing }
+    try wait {
+      owner.poll()
+      return owner.snapshot.trustedPhase == .comparing
+    }
     try owner.acknowledgeComparison(owner.comparison(arm))
     try owner.allow(arm)
     try wait { rig.contexts.last?.reply != nil }
@@ -2027,6 +2031,7 @@ final class PairingCoordinatorTests: XCTestCase {
     try wait { !rig.store.admitted.isEmpty }
     XCTAssertFalse(rig.coordinator.committedJoin { _ in })
     XCTAssertEqual(pair.0.cancel(), .unavailable)
+    try wait { rig.states.last == .failed(.folderUnavailable) }
     XCTAssertFalse(rig.states.contains(.approved))
     let installation = try XCTUnwrap(rig.host.prepared.first)
     rig.store.badDecisionReadback = false

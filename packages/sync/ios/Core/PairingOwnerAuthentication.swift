@@ -114,6 +114,9 @@ final class FreshPairingOwnerAuthenticator: PairingOwnerAuthenticating {
     #if SWIFT_PACKAGE && DEBUG && SOLARA_PAIRING_TESTING
     if let testMakeContext { return testMakeContext() }
     #endif
+    #if DEBUG && !SWIFT_PACKAGE
+    if PairingServices.probeApprovalEnabled { return PairingProbeAuthenticationContext() }
+    #endif
     return LAContext()
   }
 
@@ -166,6 +169,18 @@ final class FreshPairingOwnerAuthenticator: PairingOwnerAuthenticating {
     return attempt
   }
 }
+
+#if DEBUG && !SWIFT_PACKAGE
+private final class PairingProbeAuthenticationContext: LAContext {
+  override func canEvaluatePolicy(_ policy: LAPolicy, error: NSErrorPointer) -> Bool { true }
+
+  override func evaluatePolicy(_ policy: LAPolicy, localizedReason: String, reply: @escaping (Bool, Error?) -> Void) {
+    reply(true, nil)
+  }
+
+  override func invalidate() {}
+}
+#endif
 
 #if SWIFT_PACKAGE && DEBUG && SOLARA_PAIRING_TESTING
 protocol SyntheticPairingAuthenticationContext: AnyObject {

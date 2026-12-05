@@ -19,7 +19,7 @@ enum DurableDocument {
 
   static func write(_ contents: String, to destination: URL, operations: Operations = .standard) throws {
     let folder = destination.deletingLastPathComponent()
-    let temporary = folder.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+    let temporary = folder.appendingPathComponent(".solara-document-\(UUID().uuidString).tmp")
     let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
     guard descriptor >= 0 else { throw failure() }
     defer {

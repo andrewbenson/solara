@@ -134,6 +134,57 @@ async function admit() {
 }
 const pendingDoc = (phase) => ({ ...base(), v: 2, enabled: phase !== "stopped", deviceId: "joining-device", joining: phase !== "ready" && phase !== "stopped", joinTransaction: "a".repeat(64), installation: identity(), stopGeneration: phase === "stopped" ? 1 : 0, bootstrap: { phase, transaction: "a".repeat(64), generation: 1 } });
 
+test("cold pairing recovery applies a pending default profile before asking for a durable receipt", async () => {
+  reset();
+  const { host, state } = hostFor();
+  state.key = true;
+  state.marker = { ...identity(), phase: "key-saved" };
+  const doc = pendingDoc("awaiting-profile");
+  doc.installation = state.marker;
+  shell.docs.set("sync.json", JSON.stringify(doc));
+  host.reconcileApplied = async (op) => {
+    if (op.key.startsWith("prof:") && S().profiles.default.name !== op.localValue.n) {
+      throw new Error("profile has not been durably applied");
+    }
+    return state.receipts.get(op.operationId) ?? null;
+  };
+  addLog([["prof:remote", remoteDefault]]);
+  const engine = await launch();
+  engine.startSync(host);
+  await settle();
+  await engine.syncNow();
+  assert.equal(saved().bootstrap.phase, "ready");
+  assert.equal(S().profiles.default.name, remoteDefault.n);
+  assert.equal(state.receipts.size, 1);
+});
+
+test("cold pairing recovery retries when the native host is late to attach", async () => {
+  reset();
+  const { host, state } = hostFor();
+  state.key = true;
+  state.marker = { ...identity(), phase: "key-saved" };
+  shell.docs.set("sync.json", JSON.stringify({ ...pendingDoc("awaiting-profile"), installation: state.marker }));
+  addLog([["prof:remote", remoteDefault]]);
+  const read = host.readInstallation;
+  let attached = false;
+  host.readInstallation = async (installed) => {
+    if (!attached) throw new Error("Pairing is unavailable.");
+    return read(installed);
+  };
+  const engine = await launch();
+  engine.startSync(host);
+  await settle();
+  assert.equal(engine.useSync.getState().status, "unavailable");
+  const retry = timers.find(({ ms }) => ms === 500);
+  assert.ok(retry, "a pending installation stays scheduled after the host refuses the first read");
+  attached = true;
+  retry.fn();
+  await settle();
+  await engine.syncNow();
+  assert.equal(saved().bootstrap.phase, "ready");
+  assert.equal(S().profiles.default.name, remoteDefault.n);
+});
+
 test("pairing initializes v2 and awaiting-profile together in one acknowledged write, keeping opt-outs and journals", async () => {
   reset({ ...base(), types: { ...base().types, history: false, settings: false }, profiles: { local: { syncId: "old", enabled: false } } });
   shell.docs.set("sync-journal.nns", "prior-batch");

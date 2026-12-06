@@ -220,8 +220,10 @@ class Rig {
         const w = s.windows[s.ui.focusedWindowId];
         return w ? [s.ui.focusedWindowId, w.profileId, w.activeTabIds[w.profileId], w.tabIds.length, w.tabIds.filter((id) => s.tabs[id]?.pinned).length, w.tabIds.join(",")].join("|") : "";
       };
+      globalThis.__tb?.stop?.();
       const tb = globalThis.__tb = { changes: [], last: state(S()), offset: Date.now() - performance.now() };
-      ac.store.subscribe((s) => {
+      const watch = ac.detached ? (listener) => ac.watchWorkspace(["windows", "tabs", "ui"], listener) : ac.store.subscribe;
+      tb.stop = watch((s) => {
         const key = state(s);
         tb.changes.push({ t: performance.now() + tb.offset, changed: key !== tb.last });
         tb.last = key;

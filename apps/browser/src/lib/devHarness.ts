@@ -1,3 +1,5 @@
+import { replicaDetached, requireWorkspaceReplica } from "../store/replicaMode";
+import { readWorkspace } from "../store/workspaceReads";
 import { windowPeekAction } from "@solara/settings";
 import * as shell from "@solara/shell";
 import { readDocument, writeDocument } from "@solara/shell";
@@ -29,7 +31,8 @@ export function startDevHarness() {
     };
   }
 
-  const store = {
+  const detached = __DEV__ && replicaDetached ? require("./devWorkspace").detachedWorkspaceProbe as typeof import("./devWorkspace").detachedWorkspaceProbe : null;
+  const store = detached ?? {
     ...useBrowser,
     getState: () => {
       let catalog: ReturnType<typeof bookmarkCatalog> | undefined;
@@ -41,10 +44,12 @@ export function startDevHarness() {
     },
   };
   const ac = {
-    store, actions, runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
+    store, detached, actions,
+    runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
     pauseProfileWindowMirror: () => {
       if (!__DEV__ || shell.launchEnvironment("SOLARA_BACKGROUND") !== "1" ||
         shell.launchEnvironment("SOLARA_B3_MIRROR_TEST") !== "1") return false;
+      requireWorkspaceReplica("pauseProfileWindowMirror");
       const apply = useBrowser.setState;
       useBrowser.setState = ((update: Partial<BrowserState> | ((state: BrowserState) => Partial<BrowserState>), replace?: boolean) => {
         const state = useBrowser.getState();
@@ -71,7 +76,7 @@ export function startDevHarness() {
     favicons,
     get peek() {
       const action = (windowId: string, name: "dismiss" | "expand" | "split") => {
-        const tabId = useBrowser.getState().peeks[windowId]?.tabId;
+        const tabId = readWorkspace("peeks").peeks[windowId]?.tabId;
         return tabId ? windowPeekAction(windowId, tabId, name) : Promise.resolve(false);
       };
       return {
@@ -111,7 +116,10 @@ export function startDevHarness() {
       return { ownsLive: require("../store/nativeStore").nativeOwnsWorkspace, facts: native.nativePageFacts, report: native.pageReport };
     },
   };
-  if (__DEV__) require("./devNative").installDevNative(ac);
+  if (__DEV__) {
+    require("./devNative").installDevNative(ac);
+    Object.defineProperty(ac, "watchWorkspace", { value: require("./devWorkspace").watchWorkspace });
+  }
   if (__DEV__) Object.defineProperty(ac, "persistence", {
     get() {
       return { ...require("./persist") as typeof import("./persist"), ...require("./persistLatch") as typeof import("./persistLatch"),
@@ -135,7 +143,9 @@ export function startDevHarness() {
     if (evalLog.length > 12) evalLog.shift();
     const done = (body: object) => {
       evalLog.push(`${id} settled +${Date.now() - took} ms`);
-      writeDocument("dev-eval-result.json", JSON.stringify({ id, ...body }));
+      const violations = detached?.violations();
+      const outcome = violations?.length ? { error: `Workspace replica accessed: ${violations.join(", ")}` } : body;
+      writeDocument("dev-eval-result.json", JSON.stringify({ id, ...outcome }));
     };
     try {
       const fn = new Function("ac", source) as (n: typeof ac) => unknown;

@@ -1,3 +1,4 @@
+import { replicaDetached } from "./replicaMode";
 import { useBrowser, type BrowserState } from "./browser";
 import { isIncognitoProfile } from "./model";
 import { nextPinChoice, orderChoiceKey } from "./organize";
@@ -58,4 +59,4 @@ export function noteOrderChoices(s: BrowserState, prev: BrowserState) {
   if (pinChoices !== s.pinChoices) useBrowser.setState({ pinChoices });
 }
 
-useBrowser.subscribe(noteOrderChoices);
+if (!replicaDetached) useBrowser.subscribe(noteOrderChoices);

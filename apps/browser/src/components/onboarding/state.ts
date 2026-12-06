@@ -1,3 +1,6 @@
+import { replicaDetached } from "../../store/replicaMode";
+import { readWorkspace } from "../../store/workspaceReads";
+import { runWorkspaceCommand } from "../../store/workspaceCommands";
 import { hostedKinds, nativeWorkspaceCommand } from "@solara/settings";
 import { launchEnvironment, readDocument, stopIntroMusic, writeDocument } from "@solara/shell";
 import { persistenceRefused } from "../../lib/persistLatch";
@@ -107,7 +110,7 @@ export function questionsFor(step: OnboardingStep): Question[] {
   const list = QUESTIONS[step];
   if (step !== "layout") return list;
   const { windowId, draft, preset } = useOnboarding.getState();
-  const b = useBrowser.getState();
+  const b = readWorkspace("settings", "windows", "windowOrder", "ui", "profiles");
   const { tabLayout } = resolveDraft(["tabLayout"], draft, preset, { ...b.settings, tabLayout: tabLayoutOf(b, windowId) });
   return tabLayout === "top" ? list.filter((q) => q.id !== "address") : list;
 }
@@ -155,7 +158,7 @@ type OnboardingState = {
 const stepAfter = (step: OnboardingStep, delta: number) => STEPS[STEPS.indexOf(step) + delta];
 
 export const setWindowLayout = (windowId: string, tabLayout: Settings["tabLayout"]) => {
-  if (nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowLayout", [windowId, tabLayout]));
+  if (replicaDetached || nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowLayout", [windowId, tabLayout]));
   return writeState(useBrowser, (s) => {
     const w = s.windows[windowId];
     return w && w.tabLayout !== tabLayout ? { windows: { ...s.windows, [windowId]: { ...w, tabLayout } } } : {};
@@ -206,7 +209,7 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
   },
   previewLive(patch) {
     const { windowId, baseline } = get();
-    const b = useBrowser.getState();
+    const b = readWorkspace("settings", "windows", "windowOrder", "ui", "profiles");
     const recorded: LiveBaseline = { ...baseline };
     for (const key of Object.keys(patch) as (keyof Settings)[]) {
       if (key in recorded) continue;
@@ -215,20 +218,20 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
     set({ baseline: recorded });
     const { tabLayout, ...rest } = patch;
     if (tabLayout && windowId) setWindowLayout(windowId, tabLayout);
-    if (Object.keys(rest).length) b.updateSettings(rest, { fromSync: true });
+    if (Object.keys(rest).length) runWorkspaceCommand("updateSettings", rest, { fromSync: true });
   },
   previewColor(color) {
     const { windowId, baseline } = get();
-    const b = useBrowser.getState();
+    const b = readWorkspace("settings", "windows", "windowOrder", "ui", "profiles");
     const profileId = windowId ? b.windows[windowId]?.profileId : undefined;
     if (!profileId) return;
     if (!("color" in baseline)) set({ baseline: { ...baseline, color: b.profiles[profileId]?.color } });
-    b.updateProfile(profileId, { color });
+    runWorkspaceCommand("updateProfile", profileId, { color });
   },
   confirm(question, patch, picked) {
     const { windowId, baseline } = get();
     if (patch.tabLayout && windowId) setWindowLayout(windowId, patch.tabLayout);
-    if (Object.keys(patch).length) useBrowser.getState().updateSettings(patch);
+    if (Object.keys(patch).length) runWorkspaceCommand("updateSettings", patch);
     const kept: LiveBaseline = { ...baseline };
     for (const key of Object.keys(patch)) delete kept[key as keyof LiveBaseline];
     if (question === "color") delete kept.color;
@@ -258,11 +261,11 @@ function revertLive(keys: readonly (keyof LiveBaseline)[]) {
   const restore = Object.fromEntries(keys.filter((k) => k in baseline).map((k) => [k, baseline[k]])) as LiveBaseline;
   if (!Object.keys(restore).length) return;
   const { color, tabLayout, ...rest } = restore;
-  const b = useBrowser.getState();
+  const b = readWorkspace("settings", "windows", "windowOrder", "ui", "profiles");
   const window = windowId ? b.windows[windowId] : undefined;
   if (tabLayout && windowId) setWindowLayout(windowId, tabLayout);
-  if (Object.keys(rest).length) b.updateSettings(rest, { fromSync: true });
-  if (color && window) b.updateProfile(window.profileId, { color });
+  if (Object.keys(rest).length) runWorkspaceCommand("updateSettings", rest, { fromSync: true });
+  if (color && window) runWorkspaceCommand("updateProfile", window.profileId, { color });
   const kept = { ...baseline };
   for (const key of keys) delete kept[key];
   useOnboarding.setState({ baseline: kept });
@@ -320,7 +323,7 @@ export const saveIntroMusicMuted = (muted: boolean) => save({ introMusicMuted: m
 const FRESH = { preset: "dia", source: null, draft: {}, extras: {}, baseline: {}, picked: {} } satisfies Partial<OnboardingState>;
 
 export function startOnboarding(windowId?: string | null, step: OnboardingStep = "intro", requestId: string | null = null) {
-  const id = resolveWindowId(useBrowser.getState(), windowId);
+  const id = resolveWindowId(readWorkspace("windows", "windowOrder", "ui"), windowId);
   if (!id) return;
   mountOnboarding(id, step, requestId);
 }
@@ -338,7 +341,7 @@ function mountOnboarding(id: string, step: OnboardingStep, requestId: string | n
 
 export function resumeOnboarding(saved: Saved, windowId?: string) {
   if (persistenceRefused()) return;
-  const id = windowId ?? resolveWindowId(useBrowser.getState(), null);
+  const id = windowId ?? resolveWindowId(readWorkspace("windows", "windowOrder", "ui"), null);
   if (!id) return;
   const step = saved.step && STEPS.includes(saved.step) && saved.step !== "intro" ? saved.step : "source";
   const source = saved.source ?? null;

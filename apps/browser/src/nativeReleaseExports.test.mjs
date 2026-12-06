@@ -174,6 +174,7 @@ function productionAccesses(sources) {
     const calls = [];
     for (let i = 0; i < input.length; i++) {
       if (!factories.has(input[i].value)) continue;
+      if (input[i - 2]?.value === "__DEV__" && input[i - 1]?.value === "&&") continue;
       let end = i + 1;
       if (input[end]?.value === "<") {
         let depth = 1;

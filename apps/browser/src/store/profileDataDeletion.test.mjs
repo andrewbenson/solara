@@ -32,6 +32,7 @@ const scope = load("../../../../packages/sync/src/scope.ts", { "./canon.ts": can
 function bridge(dispatch, redesign) {
   const origins = load("./syncOrigin.ts");
   const native = load("./nativeStore.ts", {
+    "./replicaMode": { replicaDetached: false, requireWorkspaceReplica() {} },
     "./bookmarkProjection": bookmarkProjection,
     "@solara/store": {
       nativeStoreStatus: () => ({ active: true, syncRedesign: redesign }),

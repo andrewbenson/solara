@@ -1,3 +1,5 @@
+import { replicaDetached } from "./replicaMode";
+import { useNativeTabProjection } from "./workspaceReads";
 import { useMemo, useSyncExternalStore } from "react";
 import { useBrowser, type BrowserState } from "./browser";
 import type { Tab } from "./types";
@@ -7,7 +9,7 @@ type Readable<S> = { getState(): S; subscribe(listener: (s: S, prev: S) => void)
 const subscribeOf = <S,>(store: Readable<S>): Readable<S>["subscribe"] => (store.subscribe as { unprobed?: Readable<S>["subscribe"] }).unprobed ?? store.subscribe;
 
 const watchers = new Map<string, Set<() => void>>();
-let listening = false;
+let stopWatching: (() => void) | undefined;
 
 function wake(s: BrowserState, prev: BrowserState) {
   if (s.tabs === prev.tabs) return;
@@ -18,16 +20,17 @@ function wake(s: BrowserState, prev: BrowserState) {
 }
 
 export function watchTab(tabId: string, listener: () => void): () => void {
-  if (!listening) {
-    listening = true;
-    subscribeOf(useBrowser)(wake);
-  }
+  stopWatching ??= subscribeOf(useBrowser)(wake);
   let listeners = watchers.get(tabId);
   if (!listeners) watchers.set(tabId, (listeners = new Set()));
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (!listeners.size && watchers.get(tabId) === listeners) watchers.delete(tabId);
+    if (!watchers.size) {
+      stopWatching?.();
+      stopWatching = undefined;
+    }
   };
 }
 
@@ -45,6 +48,7 @@ export function tabSnapshot<T>(tabId: string, select: (tab: Tab | undefined) => 
 }
 
 export function useTabValue<T>(tabId: string, select: (tab: Tab | undefined) => T, equal?: (a: T, b: T) => boolean): T {
+  if (replicaDetached) return useNativeTabProjection(tabId, select, equal);
   const [subscribe, get] = useMemo(() => [(listener: () => void) => watchTab(tabId, listener), tabSnapshot(tabId, select, equal)] as const, [tabId]);
   return useSyncExternalStore(subscribe, get);
 }

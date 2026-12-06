@@ -15,7 +15,7 @@ function fixture(nativeProbe = false, drainDelay = 0) {
     drain() { at += drainDelay; return marks.splice(0); },
   };
   const context = vm.createContext({
-    __DEV__: true, NativeModules: { ACFieldTiming: native }, readDocument: () => "1", perfProbeEnabled: true,
+    __DEV__: true, replicaDetached: false, NativeModules: { ACFieldTiming: native }, readDocument: () => "1", perfProbeEnabled: true,
     useBrowser: { subscribe: (callback) => { watcher = callback; } }, activeTabId: (s) => s.active,
     findLast: (list, test) => { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; },
     Date: class extends Date { static now() { return at; } },

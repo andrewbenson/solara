@@ -1,3 +1,5 @@
+import { replicaDetached } from "../store/replicaMode";
+import { nativeOwnsWorkspace, nativeTransaction } from "../store/nativeStore";
 export type Bridge = {
   __callFunction(module: string, method: string, args: unknown[]): void;
   __invokeCallback(id: number, args: unknown[]): void;
@@ -125,7 +127,10 @@ const bridge = g.__fbBatchedBridge;
 const emitter = g.expo?.EventEmitter?.prototype;
 if (!g.__acApplyHeldReports && bridge && emitter && typeof bridge.__callFunction === "function" && typeof bridge.__invokeCallback === "function") {
   const batch = (update: () => void) => (require("react-native") as typeof import("react-native")).unstable_batchedUpdates(update);
-  const transaction = (run: () => void) => (require("../store/browser") as typeof import("../store/browser")).storeTransaction(run);
+  const transaction = (run: () => void) => {
+    if (replicaDetached) return nativeOwnsWorkspace() ? nativeTransaction(run) : run();
+    return (require("../store/browser") as typeof import("../store/browser")).storeTransaction(run);
+  };
   const held = createHold({ batch, transaction, schedule: (callback) => setTimeout(callback, 0), report: (error) => g.ErrorUtils?.reportFatalError(error) });
   holdPageReports(bridge, held);
   afterHeldReports(emitter, held);

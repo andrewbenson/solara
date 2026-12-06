@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 
 let frozen = false;
 let invalid = false;
@@ -78,4 +81,21 @@ test("named refusal checks exercise real fallback mutations only without native 
   active = true;
   startNativeStore();
   assert.throws(() => refusalChecks.exerciseWorkspace(), /development workspace/);
+});
+
+test("Release performance instrumentation cannot load the detached workspace harness", () => {
+  const source = readFileSync(new URL("./devHarness.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports = {};
+  const result = runInNewContext(code + "\nexports.startDevHarness(); ac;", {
+    exports,
+    __DEV__: false,
+    require: (name) => {
+      if (name === "./devWorkspace") assert.fail("Release loaded the detached workspace harness");
+      return { replicaDetached: false, probeStore() {}, readDocument() { return null; } };
+    },
+    console: { error() {}, warn() {} },
+    setInterval() {},
+  });
+  assert.equal(Object.hasOwn(result, "watchWorkspace"), false);
 });

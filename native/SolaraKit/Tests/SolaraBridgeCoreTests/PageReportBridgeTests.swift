@@ -228,6 +228,18 @@ import Testing
     }
   }
 
+  @Test func standaloneCommandDoesNotReturnReplicaState() throws {
+    let (bridge, _) = try fixture()
+    let command = #"{"name":"createWindow","args":[{}]}"#
+    let standalone = bridge.dispatch(json: command, sinceRev: 0, includeUpdates: false)
+    #expect(standalone["result"]?.string != nil)
+    #expect(standalone["rev"] == JSONValue(bridge.store.rev))
+    #expect(standalone["snapshot"] == nil)
+    #expect(standalone["patches"] == nil)
+    let replica = bridge.dispatch(json: command, sinceRev: -1)
+    #expect(replica["snapshot"] == .object(bridge.store.state.stateJSON))
+  }
+
   @Test func emptyCatchUpReturnsCapturedCurrentCursor() throws {
     let (bridge, id) = try fixture()
     try traffic(bridge.store, id, 0..<3)

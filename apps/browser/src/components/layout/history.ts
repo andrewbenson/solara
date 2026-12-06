@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { replicaDetached } from "../../store/replicaMode";
+import { readWorkspace, readWorkspaceTab, useNativeWorkspaceProjection } from "../../store/workspaceReads";
+import { useCallback, useSyncExternalStore } from "react";
 import { pageCommandReceipt, pageNavigationEntries, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
 import { nativeForwardOverlay } from "@solara/store";
 import { create } from "zustand";
@@ -11,17 +13,26 @@ import { backAction, knownHistoryFor, type BackAction } from "./backAction";
 import { internalPageOf, tabDestination } from "../pages/urls";
 import { pageOf, patchPage, usePage } from "./pageState";
 
-const store = () => useBrowser.getState();
 
-const livePageId = (tabId: string) => store().tabs[tabId]?.pageIn ?? tabId;
+const livePageId = (tabId: string) => readWorkspaceTab(tabId)?.pageIn ?? tabId;
 
 const subscribeEngineBack = (notify: () => void) => {
   const subscription = onEngineBackChanged(notify);
   return () => subscription?.remove();
 };
 
+const backProjectionChanged = () => true;
+const equalBackProjection = (a: ReturnType<typeof backSelection>, b: ReturnType<typeof backSelection>) =>
+  a.pageId === b.pageId && a.opener === b.opener && a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && a.hasLive === b.hasLive;
+
+function useBackProjection(tabId: string) {
+  if (!replicaDetached) return useBrowser(useShallow((s) => backSelection(s, tabId)));
+  const read = useCallback(() => backSelection(readWorkspace("tabs", "live", "groups", "splits", "peeks"), tabId), [tabId]);
+  return useNativeWorkspaceProjection(read, backProjectionChanged, equalBackProjection);
+}
+
 export function useBackState(tabId: string): { pageId: string; action: BackAction; canGoForward: boolean; engineBack: boolean } {
-  const { pageId, opener, canGoBack, canGoForward, hasLive } = useBrowser(useShallow((s) => backSelection(s, tabId)));
+  const { pageId, opener, canGoBack, canGoForward, hasLive } = useBackProjection(tabId);
   const newTabShown = useTabValue(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
   const engineBack = useSyncExternalStore(subscribeEngineBack, () => nativeEngineBackAvailable(pageId));
   const backToNewTab = usePage(pageId, (p) => p.backToNewTab);
@@ -43,7 +54,7 @@ export function goForward(tabId: string): void {
   nativeWorkspaceCommand("forward", JSON.stringify({ tabId }), null);
 }
 
-useBrowser.subscribe((s, prev) => {
+if (!replicaDetached) useBrowser.subscribe((s, prev) => {
   for (const id of changedIds(s.tabs, prev.tabs)) {
     const tab = s.tabs[id];
     const before = prev.tabs[id];
@@ -110,7 +121,7 @@ type HistoryMenu = {
 export const useHistoryMenu = create<{ menu: HistoryMenu | null }>(() => ({ menu: null }));
 
 export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
-  const windowId = store().tabs[tabId]?.windowId;
+  const windowId = readWorkspaceTab(tabId)?.windowId;
   const generation = windowId ? windowNativeLayoutGeneration(windowId) : 0;
   if (generation > 0) {
     publishSettingsTopic("pane.navigationMenu", { windowId, tabId, generation, direction, request: ++nativeMenuRequest });
@@ -119,11 +130,14 @@ export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
   const instance = ++compatibilityMenuRequest;
   const pageId = livePageId(tabId);
   const document = pageCommandReceipt(pageId);
-  const tab = store().tabs[pageId];
+  const tab = readWorkspaceTab(pageId);
   const current = () => instance === compatibilityMenuRequest && livePageId(tabId) === pageId &&
-    store().tabs[tabId]?.windowId === windowId && store().tabs[pageId]?.windowId === tab?.windowId &&
-    store().tabs[pageId]?.navigation?.seq === tab?.navigation?.seq && store().tabs[pageId]?.url === tab?.url &&
-    pageCommandReceipt(pageId) === document;
+    readWorkspaceTab(tabId)?.windowId === windowId && currentPage();
+  function currentPage() {
+    const now = readWorkspaceTab(pageId);
+    return now?.windowId === tab?.windowId && now?.navigation?.seq === tab?.navigation?.seq && now?.url === tab?.url &&
+      pageCommandReceipt(pageId) === document;
+  }
   const items = await historyItems(tabId, direction);
   if (!items.length || !current()) return;
   useHistoryMenu.setState({ menu: { tabId, direction, items, instance, pageId, document, current } });

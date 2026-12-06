@@ -1,6 +1,7 @@
 import { Clock, editHLC, emptyScope, syncScope, type Adapter, type ScopeState, type Transport } from "@solara/sync";
 import { ackBookmarkFacts, bookmarkWriterErrorCode, bookmarkWriterSnapshot, bookmarkWriterState, setBookmarkSyncLinks } from "@solara/settings";
-import { useBrowser } from "../store/browser";
+import { readWorkspace } from "../store/workspaceReads";
+import { runWorkspaceCommand } from "../store/workspaceCommands";
 import { bookmarkUuidFor } from "../store/bookmarks";
 import { bookmarkWriter } from "../lib/bookmarkWriter";
 import { bookmarksAdapter } from "../sync/adapters";
@@ -47,20 +48,19 @@ class Folder {
 
 async function fixture(name: string) {
   expect(bookmarkWriterState().state === "owned", "Production native owner is required");
-  const stateBefore = useBrowser.getState();
+  const stateBefore = readWorkspace("windows", "windowOrder");
   const window = stateBefore.windows[stateBefore.windowOrder[0] ?? ""];
   if (!window || window.incognito || window.kind === "small") throw new Error("A regular window is required for bookmark sync acceptance");
-  const profile = stateBefore.createProfile({ name: `Bookmark sync ${name}` });
+  const profile = runWorkspaceCommand("createProfile", { name: `Bookmark sync ${name}` });
   const cleanup = async () => {
     try { await setBookmarkSyncLinks({}); }
     finally {
-      const current = useBrowser.getState();
-      current.switchProfile(window.id, window.profileId);
-      current.deleteProfile(profile);
+      runWorkspaceCommand("switchProfile", window.id, window.profileId);
+      runWorkspaceCommand("deleteProfile", profile);
     }
   };
   try {
-    useBrowser.getState().switchProfile(window.id, profile);
+    runWorkspaceCommand("switchProfile", window.id, profile);
     await ready(profile);
     let link = `acceptance-${profile}`;
     const links = async () => expect(await setBookmarkSyncLinks({ [profile]: link }), "Native sync link checkpoint refused");

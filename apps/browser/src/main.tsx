@@ -1,8 +1,9 @@
+import { watchPageStateLifetime } from "./components/layout/pageState";
 import "./lib/jsErrors";
 import "./lib/productName";
 import "./lib/nativeEvents";
 import { tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
-import { launchChromeCommittedAt, launchEnvironment, scheduleAfterChrome } from "@solara/shell";
+import { launchChromeCommittedAt, scheduleAfterChrome } from "@solara/shell";
 import { useEffect, useState } from "react";
 import { AppRegistry, unstable_batchedUpdates } from "react-native";
 import { WindowRoot } from "./App";
@@ -15,13 +16,13 @@ import { startGuestFocus } from "./lib/native";
 import { startPersistence } from "./lib/persist";
 import { startPooledPages } from "./components/pooledPages";
 import { perfMark, perfProbeEnabled, probeStore } from "./lib/perfProbe";
-import { startNativeStore } from "./store/nativeStore";
+import { replicaDetached } from "./store/replicaMode";
 import { startPairingSync } from "./sync/pairingNative";
 import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
 import { startNativeSettings } from "./components/settings/nativeSettings";
 
-probeStore("browser", useBrowser);
+if (!replicaDetached) probeStore("browser", useBrowser);
 setStoreBatching(unstable_batchedUpdates);
 installAfterFirstWindowScheduler(scheduleAfterChrome);
 if (perfProbeEnabled) afterFirstWindow(() => {
@@ -29,15 +30,12 @@ if (perfProbeEnabled) afterFirstWindow(() => {
     if (at !== null) perfMark("firstWindow", at);
   }).catch((error) => console.warn("[launch] native chrome mark failed", error));
 });
-const skipReplica = __DEV__ && launchEnvironment("SOLARA_BACKGROUND") === "1" &&
-  !!launchEnvironment("SOLARA_DATA_DIR") && launchEnvironment("SOLARA_TEST_SKIP_REPLICA") === "1";
-
-if (skipReplica) startNativeStore();
-else startPersistence();
+startPersistence();
+if (replicaDetached) watchPageStateLifetime();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);
 startGuestFocus();
 attachAppPresentation();
-if (!skipReplica) startPairingSync();
+startPairingSync();
 startPerfMarks();
 afterFirstWindow(startNativeSettings);
 if (__DEV__ || perfProbeEnabled) require("./lib/devHarness").startDevHarness();

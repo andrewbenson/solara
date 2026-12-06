@@ -75,10 +75,21 @@ const postDrag = (id, path, releaseDelay = 0) => {
     .then(() => act(id, "mouse:" + type + ":" + Math.round(x * 100) / 100 + "," + Math.round(y * 100) / 100)), Promise.resolve());
   return Promise.resolve(steps.length + " events posted");
 };
-const items = (id) => win(id).then((n) => { const xs = []; for (let x = 70; x < st().windows[id].frame[2] - 100; x += 1) xs.push(x);
+const stripHit = /ContextMenuArea|ImageView|Symbol|FadeLabel|Strip(TabChip|PinnedCell|GroupHeader|FolderChip|SplitChip)/;
+const hitItems = (id) => win(id).then((n) => { const xs = []; for (let x = 70; x < st().windows[id].frame[2] - 100; x += 1) xs.push(x);
   return Promise.all(xs.map((x) => C.devWindow(n, "hit:" + x + ",21"))).then((hits) => { const runs = []; let cur = null;
-    hits.forEach((h, i) => { const on = /ContextMenuArea|ImageView|Symbol|FadeLabel|Strip(TabChip|PinnedCell|GroupHeader|FolderChip|SplitChip)/.test(h); if (on && !cur) cur = [xs[i], xs[i]]; else if (on) cur[1] = xs[i]; else if (cur) { runs.push(cur); cur = null; } });
+    hits.forEach((h, i) => { const on = stripHit.test(h); if (on && !cur) cur = [xs[i], xs[i]]; else if (on) cur[1] = xs[i]; else if (cur) { runs.push(cur); cur = null; } });
     if (cur) runs.push(cur); return runs; }); });
+const items = (id) => globalThis.expo.modules.SolaraTopStrip.items(id).then(JSON.parse).then((strip) => {
+  if (!strip) return hitItems(id);
+  const frames = strip.items
+    .filter(({ kind, windowY, height, width, alpha }) => ["pinned", "tab", "groupChip", "folderChip", "split"].includes(kind)
+      && alpha > 0 && width > 0 && windowY <= 21 && windowY + height > 21)
+    .map(({ windowX, width }) => [Math.ceil(windowX), Math.ceil(windowX + width) - 1]);
+  return win(id).then((n) => Promise.all(frames.map(([left, right]) =>
+    C.devWindow(n, "hit:" + Math.round((left + right) / 2) + ",21"))))
+    .then((hits) => frames.filter((_, index) => stripHit.test(hits[index])));
+});
 const sidebar = (id) => globalThis.expo.modules.SolaraSidebarDrag.startProbe(id).then(JSON.parse);
 const visibleItems = (probe) => probe.items.filter((item) => item.w > 0 && item.h > 0);
 const measuredRows = (probe) => visibleItems(probe).filter((i) => i.kind === "row" && !i.parentGroup)
@@ -462,7 +473,7 @@ try {
         const log = { commands: [], windows: [] };
         const probe = () => native ? adapter.devStripCommandProbe().then(JSON.parse) : Promise.resolve({ sent: log.commands.length, held: 0 });
         cef.tabStripCommand = (...a) => { log.commands.push(performance.now() - t0); return send.apply(cef, a); };
-        const unsubscribe = ac.store.subscribe((s, p) => { if (s.windows !== p.windows) log.windows.push(performance.now() - t0); });
+        const unsubscribe = ac.watchWorkspace(["windows"], (s, p) => { if (s.windows !== p.windows) log.windows.push(performance.now() - t0); });
         let initial, held;
         return Promise.resolve().then(probe).then((n) => {
           initial = n;

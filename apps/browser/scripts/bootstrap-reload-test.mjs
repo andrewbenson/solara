@@ -26,7 +26,8 @@ const mounts = `
   return { browser: count("NativeBrowserWindow") + count("LegacyWindow"),
     small: count("LittleSolaraWindow"), panes: globalThis.acPaneRoots?.count ?? 0,
     tabCount: Object.keys(ac.store.getState().tabs).length,
-    owned: ac.native.status().active && !ac.native.status().frozen };
+    owned: ac.native.status().active && !ac.native.status().frozen,
+    detached: !!ac.detached, violations: ac.detached?.violations() ?? [] };
 `;
 const observers = `return expo.modules.SolaraStoreAdapter.devReplicaObservers?.() ?? -1;`;
 const rendererURLs = [`${base}/left`, `${base}/right`];
@@ -61,7 +62,7 @@ const lanes = [
 try {
   for (const { name, layout, shell, pool, panes, expectedRoots } of lanes) {
     if (legs.length && !legs.includes(name)) continue;
-    const replica = baseline || name === "replica";
+    const replica = baseline || (process.env.SOLARA_TEST_SKIP_REPLICA ?? (name === "replica" ? "0" : "1")) !== "1";
     const app = await launch(binary, {
       data: join(mkdtempSync(join(tmpdir(), `ac-bootstrap-${name}-`)), "data"),
       onboarded: true, probe: true, files: { "session.json": fixture },
@@ -76,7 +77,9 @@ try {
       assert.equal(await app.eval('return expo.modules.SolaraWindowShell.nativeLayout("w1");'), layout === "1");
       assert.deepEqual((await app.snapshot({ windowId: "w1" })).tabs.map(({ id }) => id).sort(), ["a", "b", "c"]);
       assert.equal(boot.owned, true, "Swift still owns the workspace");
-      assert.equal(boot.tabCount, replica ? 3 : 0, "guest launched with the expected hydration state");
+      assert.equal(boot.tabCount, 3, "probe reads the restored workspace");
+      assert.equal(boot.detached, !replica, "the requested replica route is active");
+      assert.deepEqual(boot.violations, []);
       assert.equal(boot.browser, 1, "one browser guest");
       await app.eval(`
         return ac.shell.openWindow("settings", { kind: "settings", title: "Settings", focus: false })
@@ -127,7 +130,8 @@ try {
         await app.ready({ test: 'return acPerf.findFibers("PaneFallbackSlot").length === 1;' });
         assert.equal((await app.eval(mounts)).tabCount, mountedBefore.tabCount);
       }
-      console.log(`PASS ${name}: browser, Little Solara and utility windows survived bridge reload with ${baseline ? "the main-branch replica" : replica ? "one replica observer" : "zero hydration and replica observers"}`);
+      assert.deepEqual((await app.eval(mounts)).violations, [], "no replica access through reload and fallback");
+      console.log(`PASS ${name}: browser, Little Solara and utility windows survived bridge reload with ${baseline ? "the main-branch replica" : replica ? "one replica observer" : "zero replica access and observers"}`);
       if (!baseline && replica) {
         assert.equal(await app.eval("return expo.modules.SolaraStoreAdapter.freeze();"), true);
         await app.ready({ timeout: 5000, test: "return !ac.nativePages.ownsLive();" });

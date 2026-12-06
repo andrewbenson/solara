@@ -1,3 +1,4 @@
+import { replicaDetached, requireWorkspaceReplica } from "./replicaMode";
 import { nativeBookmarksSelected } from "./bookmarkProjection";
 import { create, type StateCreator } from "zustand";
 import { createBookmarksSlice, ensureRoots, type BookmarksSlice } from "./bookmarks";
@@ -89,7 +90,7 @@ const pageMoved = (s: BrowserState, prev: BrowserState) => {
 const transactions = transactional<BrowserState>(pageMoved);
 export const storeTransaction = (run: () => void) => (nativeOwnsWorkspace() ? nativeTransaction(run) : transactions.transaction(run));
 
-export const useBrowser = create<BrowserState>()(transactions.middleware(batched((...a) => ({
+const replicaStore = replicaDetached ? null : create<BrowserState>()(transactions.middleware(batched((...a) => ({
   ...createProfilesSlice(...a),
   ...createWindowsSlice(...a),
   ...createTabsSlice(...a),
@@ -200,20 +201,30 @@ export const useBrowser = create<BrowserState>()(transactions.middleware(batched
   },
 }))));
 
-useBrowser.subscribe((s, prev) => {
+export const useBrowser = replicaStore ?? new Proxy((() => requireWorkspaceReplica("hook")) as NonNullable<typeof replicaStore>, {
+  get(_target, key) {
+    if (typeof key === "string") requireWorkspaceReplica(key);
+  },
+  set(_target, key) {
+    requireWorkspaceReplica(`replace ${String(key)}`);
+    return false;
+  },
+});
+
+replicaStore?.subscribe((s, prev) => {
   if (nativeOwnsWorkspace()) return;
   const patch = s.windows !== prev.windows && forgetClosedPrivateWindows(s);
   if (patch) useBrowser.setState(patch);
 });
 
-useBrowser.subscribe((s, prev) => {
+replicaStore?.subscribe((s, prev) => {
   if (nativeOwnsWorkspace()) return;
   if (s.groups === prev.groups && Object.values(s.windows).every((w) => w.tabIds === prev.windows[w.id]?.tabIds)) return;
   const settled = settleNesting(s);
   if (settled) useBrowser.setState(settled);
 });
 
-useBrowser.subscribe((s, prev) => {
+replicaStore?.subscribe((s, prev) => {
   if (nativeOwnsWorkspace()) return;
   if (s.pinChoices === prev.pinChoices && s.pinSync === prev.pinSync && s.tabs === prev.tabs && s.groups === prev.groups && s.parkedPins === prev.parkedPins && s.profiles === prev.profiles) return;
   const pinChoices = livePinTable(s.pinChoices, s);
@@ -221,14 +232,14 @@ useBrowser.subscribe((s, prev) => {
   if (pinChoices !== s.pinChoices || pinSync !== s.pinSync) useBrowser.setState({ pinChoices, pinSync });
 });
 
-useBrowser.subscribe((s, prev) => {
+replicaStore?.subscribe((s, prev) => {
   if (nativeOwnsWorkspace()) return;
   const next = settlePeeks(s, prev);
   if (next) useBrowser.setState(next);
 });
 
 let mirroring = 0;
-useBrowser.subscribe((s, prev) => {
+replicaStore?.subscribe((s, prev) => {
   if (nativeOwnsWorkspace() || mirroring > 3) return;
   const homes = settlePinHomes(s, prev);
   const start = homes ? { ...s, ...homes } : s;

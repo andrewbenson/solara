@@ -1,4 +1,6 @@
 import { appUrlOrigin, displayHost } from "@solara/core";
+import { nativeEngineProfile } from "@solara/store";
+import { replicaDetached } from "./replicaMode";
 import type { BrowserState } from "./browser";
 import { DEFAULT_PROFILE_ID } from "./settings";
 import type { BrowserWindow, ClosedWindow, Profile, Tab, TabGroup, TabLive, TabSnapshot } from "./types";
@@ -27,6 +29,7 @@ export const setSharedDataIds = (map: Record<string, string>) => {
 };
 
 export const engineProfile = (profileId: string): string => {
+  if (replicaDetached) return nativeEngineProfile(profileId) ?? (profileId === DEFAULT_PROFILE_ID ? "" : profileId);
   if (isIncognitoProfile(profileId)) {
     const at = profileId.indexOf("@");
     return `${at < 0 ? profileId : profileId.slice(0, at)}@${engineProfile(incognitoOriginal(profileId))}`;
@@ -159,7 +162,7 @@ export function activeTabIdsWithoutPlaceholders(
   return out;
 }
 
-export function activeTabId(s: BrowserState, windowId: string, profileId?: string): string | undefined {
+export function activeTabId(s: Pick<BrowserState, "windows" | "tabs">, windowId: string, profileId?: string): string | undefined {
   const w = s.windows[windowId];
   if (!w) return undefined;
   const id = w.activeTabIds[profileId ?? w.profileId];
@@ -175,18 +178,18 @@ export function profileFor(s: BrowserState, profileId: string): Profile {
   return isIncognitoProfile(profileId) ? INCOGNITO_PROFILE : (s.profiles[profileId] ?? s.profiles[s.settings.defaultProfileId] ?? INCOGNITO_PROFILE);
 }
 
-export function bookmarkProfileId(s: BrowserState, window: BrowserWindow | undefined): string {
+export function bookmarkProfileId(s: Pick<BrowserState, "profiles" | "settings">, window: BrowserWindow | undefined): string {
   const id = window?.incognito ? window.originalProfileId : window?.profileId;
   return id && s.profiles[id] ? id : s.settings.defaultProfileId;
 }
 
-export function resolveWindowId(s: BrowserState, id?: string | null): string | undefined {
+export function resolveWindowId(s: Pick<BrowserState, "windows" | "windowOrder" | "ui">, id?: string | null): string | undefined {
   if (id && s.windows[id]) return id;
   const main = (w: string) => !!s.windows[w] && s.windows[w]!.kind !== "small";
   return s.ui.focusOrder.find(main) ?? s.windowOrder.find(main);
 }
 
-export function tabLayoutOf(s: BrowserState, windowId?: string | null): "sidebar" | "top" {
+export function tabLayoutOf(s: Pick<BrowserState, "windows" | "windowOrder" | "ui" | "settings">, windowId?: string | null): "sidebar" | "top" {
   const id = resolveWindowId(s, windowId);
   return (id && s.windows[id]!.tabLayout) || s.settings.tabLayout;
 }

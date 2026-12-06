@@ -27,7 +27,10 @@ const extra = {
       return ids;
     };
     let backgroundWakeAt = 0;
-    const stopWatching = ac.store.subscribe.unprobed((s, prev) => {
+    const watch = ac.detached
+      ? (listener) => ac.watchWorkspace(["windows", "tabs", "splits"], listener)
+      : ac.store.subscribe.unprobed;
+    const stopWatching = watch((s, prev) => {
       if (backgroundWakeAt || s.tabs === prev.tabs) return;
       const shown = shownTabs(s);
       for (const [id, t] of Object.entries(s.tabs)) {

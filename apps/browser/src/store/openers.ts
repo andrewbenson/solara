@@ -122,7 +122,7 @@ export function openerSuccessor(s: BrowserState, closed: string, order: string[]
   );
 }
 
-export function backClosesToOpener(s: BrowserState, tabId: string): string | undefined {
+export function backClosesToOpener(s: Pick<BrowserState, "tabs" | "groups" | "splits" | "peeks">, tabId: string): string | undefined {
   const tab = s.tabs[tabId];
   const opener = tab?.openerId ? s.tabs[tab.openerId] : undefined;
   if (!tab || !opener || opener.windowId !== tab.windowId || opener.profileId !== tab.profileId) return undefined;
@@ -132,7 +132,7 @@ export function backClosesToOpener(s: BrowserState, tabId: string): string | und
 
 export type BackSelection = { pageId: string; opener: string | undefined; canGoBack: boolean; canGoForward: boolean; hasLive: boolean };
 
-export function backSelection(s: BrowserState, tabId: string): BackSelection {
+export function backSelection(s: Pick<BrowserState, "tabs" | "groups" | "splits" | "peeks" | "live">, tabId: string): BackSelection {
   const pageId = s.tabs[tabId]?.pageIn ?? tabId;
   const opener = backClosesToOpener(s, tabId);
   const live = s.live[pageId];

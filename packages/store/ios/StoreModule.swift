@@ -8,6 +8,7 @@ internal import SolaraUI
 internal import SolaraSyncAdapter
 
 public class StoreModule: Module {
+  @MainActor private var projectionObservation: OwnedStoreStartup?
   @MainActor private var replicaObservation: OwnedStoreStartup?
   #if DEBUG
   @MainActor private static var replicaObservers = 0
@@ -17,7 +18,7 @@ public class StoreModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraStoreAdapter")
 
-    Events("onStoreCommit")
+    Events("onStoreCommit", "onWorkspaceProjection")
 
     OnCreate {
       PairingServices.shared.registerStore(healthy: {
@@ -39,6 +40,7 @@ public class StoreModule: Module {
       pageMain {
         guard let module = sink.module else { return }
         module.stopReplicaObservation()
+        module.stopProjectionObservation()
         PageRuntimeLease.shared.end(module, module.pageRuntimeID) { RNPageReports.endRuntime($0) }
       }
     }
@@ -151,6 +153,9 @@ public class StoreModule: Module {
         status = ["active": false, "reason": NativeStore.unavailableReason ?? "not launched", "handedOff": NativeStore.handedOff, "syncRedesign": syncRedesign]
         if let refusedSession = NativeStore.refusedSession { status["refusedSession"] = refusedSession }
       }
+      #if DEBUG
+      status["debugStartupRefusal"] = debugSnapshotFailure()
+      #endif
       status["nativeTabSleep"] = NativeStore.shared?.tabSleep.runningNow == true
       if NativeStore.safeMode { status["safeMode"] = NativeStore.safeModeAfterFailedLaunches ? "failedLaunches" : "option" }
       return status
@@ -165,6 +170,27 @@ public class StoreModule: Module {
     }.runOnQueue(.main)
     #endif
 
+    Function("engineProfile") { (id: String) -> String? in
+      guard !NativeStoreHandle.frozen, let store = NativeStore.shared?.bridge.store else { return nil }
+      return store.state.engineProfile(id)
+    }
+
+    Function("readTabProjection") { (id: String) -> String? in
+      guard !NativeStoreHandle.frozen, let store = NativeStore.shared?.bridge.store else { return nil }
+      let state = store.state
+      guard let tab = state.tabs[id] else { return nil }
+      return JSONValue.object([
+        "tab": tab.jsonValue,
+        "live": state.live[id]?.jsonValue ?? .null,
+        "engine": .string(store.pageEngine(id, in: state)),
+      ]).text()
+    }
+
+    Function("readWorkspaceProjection") { (fields: [String]) -> String? in
+      guard !NativeStoreHandle.frozen, let store = NativeStore.shared?.bridge.store else { return nil }
+      return JSONValue.object(store.state.workspaceProjection(fields)).text()
+    }
+
     Function("snapshot") { () -> String? in
       #if DEBUG
       if let failure = debugSnapshotFailure() { return failure == "null" ? nil : "{invalid" }
@@ -174,6 +200,10 @@ public class StoreModule: Module {
 
     Function("dispatch") { (commandJSON: String, sinceRev: Int) -> String? in
       NativeStore.shared?.bridge.dispatch(commandJSON, sinceRev: sinceRev)
+    }
+
+    Function("dispatchCommand") { (commandJSON: String) -> String? in
+      NativeStore.shared?.bridge.dispatch(json: commandJSON, sinceRev: 0, includeUpdates: false).text()
     }
 
     Function("catchUp") { (sinceRev: Int) -> String? in
@@ -215,7 +245,7 @@ public class StoreModule: Module {
     }.runOnQueue(.main)
     #endif
 
-    OnStartObserving {
+    OnStartObserving("onStoreCommit") {
       let sink = EventSink(module: self)
       pageMain {
         guard let module = sink.module, module.replicaObservation == nil else { return }
@@ -247,10 +277,54 @@ public class StoreModule: Module {
       }
     }
 
-    OnStopObserving {
+    OnStartObserving("onWorkspaceProjection") {
+      let sink = EventSink(module: self)
+      pageMain {
+        guard let module = sink.module, module.projectionObservation == nil else { return }
+        let observation = OwnedStoreStartup()
+        module.projectionObservation = observation
+        observation.install { [weak observation] store, isCurrent in
+          let id = store.subscribe { commit in
+            let changes = commit.changes
+            let tabs = changes.tabs.upserted + changes.tabs.removed
+            let live = changes.live.upserted + changes.live.removed
+            let layout = !changes.windows.isEmpty || !changes.windowUi.isEmpty || !changes.find.isEmpty
+              || !changes.groups.isEmpty || !changes.splits.isEmpty || !changes.peeks.isEmpty || changes.lists.contains("ui")
+            guard !tabs.isEmpty || !live.isEmpty || layout || changes.settings else { return }
+            let removed = changes.tabs.removed
+            let settings = changes.settings
+            DispatchQueue.main.async {
+              guard isCurrent() else { return }
+              sink.module?.sendEvent("onWorkspaceProjection", [
+                "tabs": tabs, "live": live, "removed": removed, "layout": layout, "settings": settings,
+              ])
+            }
+          }
+          return {
+            store.unsubscribe(id)
+            DispatchQueue.main.async { [weak observation] in
+              guard let observation, let module = sink.module, module.projectionObservation === observation else { return }
+              module.sendEvent("onWorkspaceProjection", ["reset": true, "tabs": [], "live": [], "removed": [], "layout": true, "settings": true])
+            }
+          }
+        }
+      }
+    }
+
+    OnStopObserving("onWorkspaceProjection") {
+      let sink = StoreModuleSink(self)
+      pageMain { sink.module?.stopProjectionObservation() }
+    }
+
+    OnStopObserving("onStoreCommit") {
       let sink = StoreModuleSink(self)
       pageMain { sink.module?.stopReplicaObservation() }
     }
+  }
+
+  @MainActor private func stopProjectionObservation() {
+    projectionObservation?.stop()
+    projectionObservation = nil
   }
 
   @MainActor private func stopReplicaObservation() {

@@ -1,3 +1,5 @@
+import { readWorkspace } from "./workspaceReads";
+import { replicaDetached } from "./replicaMode";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { encodeCommand } from "@solara/store";
 import { windowNativeLayout } from "@solara/settings";
@@ -32,7 +34,7 @@ export function sidePanelWidthOf(window: SidebarWindow, settings: Pick<Settings,
 }
 
 export function setWindowSidebar(windowId: string, patch: WindowSidebarPatch) {
-  if (nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowSidebar", [windowId, patch]));
+  if (replicaDetached || nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowSidebar", [windowId, patch]));
   return writeState(useBrowser, (s) => {
     const window = s.windows[windowId];
     if (!window || window.kind === "small") return {};
@@ -58,7 +60,7 @@ export function setSidebarIconsOnly(windowId: string, on: boolean) {
 }
 
 export function toggleSidebarIconsOnly(windowId: string) {
-  const s = useBrowser.getState();
+  const s = readWorkspace("windows", "settings");
   return setSidebarIconsOnly(windowId, !sidebarIconsOnlyOf(s.windows[windowId], s.settings));
 }
 
@@ -68,7 +70,7 @@ export function commitSidebarWidth(windowId: string, width: number, nativeShell 
 
 export function sidebarPositionSupported(windowId?: string): boolean {
   const app = requireOptionalNativeModule<{ apiVersion?: number; sidebarPosition?: boolean }>("SolaraApp");
-  return app?.apiVersion === 156 && app.sidebarPosition === true && nativeOwnsWorkspace() && (windowId === undefined || windowNativeLayout(windowId));
+  return app?.apiVersion === 157 && app.sidebarPosition === true && nativeOwnsWorkspace() && (windowId === undefined || windowNativeLayout(windowId));
 }
 
 export function sidebarPositionOf(window: Pick<BrowserWindow, "sidebarPosition"> | undefined, settings: Pick<Settings, "sidebarPosition" | "fileOwn">): "left" | "right" {

@@ -290,7 +290,7 @@ async function promptOutcomes(instance) {
     const afterEsc = await crossPresent(name);
     if (name === "popups") await show(name);
     await sleep(400);
-    await run("click:700,560");
+    await run("postClick:700,560");
     await sleep(400);
     const afterOutside = await crossPresent(name);
     let afterRow = null;
@@ -300,7 +300,7 @@ async function promptOutcomes(instance) {
       await sleep(600);
       const rowControl = Object.entries((await paneEntry(instance, ids.tab, "popups"))?.controls ?? {}).find(([label]) => label.endsWith("/pop3"))?.[1];
       const [rx, ry] = rowControl ? [rowControl[0] + rowControl[2] / 2, rowControl[1] + rowControl[3] / 2] : [card.x + card.width / 2, card.y + card.height - 6 - 16];
-      await run(`click:${rx},${ry}`);
+      await run(`postClick:${rx},${ry}`);
       await sleep(400);
       afterRow = await crossPresent(name);
     }
@@ -375,7 +375,7 @@ pages: try {
   const now = Date.now();
   const sites = ["https://news.example.com/", "https://github.com/solara", "https://en.wikipedia.org/wiki/Sun", "https://apple.example.net/mac"];
   const history = Array.from({ length: 8 }, (_, i) => ({ url: `${sites[i % 4]}?p=${i}`, title: `Page ${i}`, visits: 1, lastVisit: now - i * 5 * 3600_000 }));
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.importHistory(s.windows[w].profileId, ${jsLiteral(history)}); ac.pages.openInternalPage("history", w); return true`);
+  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return Promise.resolve(s.importHistory(s.windows[w].profileId, ${jsLiteral(history)})).then(() => { ac.pages.openInternalPage("history", w); return true; })`);
 
   await rep.check("History lists every visit, newest first", async () => {
     const shown = await until(async () => {
@@ -404,7 +404,7 @@ pages: try {
     let one;
     let hit;
     try {
-      hit = await click(box);
+      hit = await postClick(box);
       one = await until(async () => {
         const now = await page();
         return { ok: now.selected.length === 1 && !!frameOf(now, "Cancel"), now };
@@ -435,7 +435,7 @@ pages: try {
       return { ok: !!frameOf(now, "Clear Browsing Data…"), now };
     });
     assert.ok(ready.ok, "clear control is visible");
-    await click(frameOf(ready.now, "Clear Browsing Data…"));
+    await postClick(frameOf(ready.now, "Clear Browsing Data…"));
     const open = await until(async () => {
       const now = await page();
       return { ok: now.clearOpen && !!frameOf(now, "Clear Data"), now };
@@ -448,7 +448,7 @@ pages: try {
       last = now;
       return { ok, now };
     });
-    await click(still.now);
+    await postClick(still.now);
     const cleared = await until(async () => {
       const now = await page();
       return { ok: !now.clearOpen && same(now.shown, history.slice(1).map((row) => row.url)), now };
@@ -524,31 +524,29 @@ pages: try {
       return { ok: marks.ids.every((id) => frameOf(now, `bookmark:${id}`)), now };
     });
     const at = (id) => { const f = frameOf(p.now, `bookmark:${id}`); return `${f.x + 120},${f.y + f.height / 2}`; };
-    await dev(`click:${at(marks.ids[0])}`);
+    await dev(`postClick:${at(marks.ids[0])}`);
     const one = await until(async () => {
       const now = await page();
       return { ok: now?.selected.length === 1, now };
     });
     assert.deepEqual(one.now?.selected, [marks.ids[0]], `tabs: ${await app.eval("return JSON.stringify(Object.values(ac.store.getState().tabs).map((t) => t.url))")}`);
     await sleep(600);
-    await dev(`mouse:down:${at(marks.ids[2])},1,${0x100000}`);
-    await dev(`mouse:up:${at(marks.ids[2])},1,${0x100000}`);
+    await dev(`postClick:${at(marks.ids[2])},${0x100000}`);
     const two = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 2, now };
     });
     assert.deepEqual(two.now.selected, [marks.ids[0], marks.ids[2]]);
     await sleep(600);
-    await dev(`click:${at(marks.ids[0])}`);
+    await dev(`postClick:${at(marks.ids[0])}`);
     await sleep(600);
-    await dev(`mouse:down:${at(marks.ids[3])},1,${0x20000}`);
-    await dev(`mouse:up:${at(marks.ids[3])},1,${0x20000}`);
+    await dev(`postClick:${at(marks.ids[3])},${0x20000}`);
     const range = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 4, now };
     });
     assert.deepEqual(range.now.selected, marks.ids);
-    await click(frameOf(range.now, "Delete"));
+    await postClick(frameOf(range.now, "Delete"));
     const gone = await until(async () => {
       const now = await page();
       return { ok: now.undo === 4 && now.shown.length === 1, now };
@@ -559,7 +557,7 @@ pages: try {
       const now = await page();
       return { ok: !!frameOf(now, "Undo"), now };
     });
-    await click(frameOf(toast.now, "Undo"));
+    await postClick(frameOf(toast.now, "Undo"));
     const back = await until(async () => ({ ok: (await barIds()) === [marks.work, ...marks.ids].join(","), now: await page() }));
     assert.ok(back.ok, `bar after undo: ${await barIds()}`);
   });
@@ -601,9 +599,9 @@ pages: try {
     assert.ok((await closed()).ok, "closed after Return");
     assert.equal(await bookmarkTitle(id), "Beta Renamed");
     shown = await openPopover(id);
-    await click(frameOf(shown.now, `pick:${marks.work}`));
+    await postClick(frameOf(shown.now, `pick:${marks.work}`));
     await until(async () => ({ ok: (await formPage())?.folder === marks.work }));
-    await click(frameOf((await formPage()), "Done"));
+    await postClick(frameOf((await formPage()), "Done"));
     assert.ok((await closed()).ok, "closed after Done");
     assert.equal(await bookmarkParent(id), marks.work);
   });
@@ -617,11 +615,11 @@ pages: try {
     assert.equal(await bookmarkTitle(id), "Gamma Esc");
     await openPopover(id);
     await dev("type:Gamma Outside");
-    await dev("click:40,700");
+    await dev("postClick:40,700");
     assert.ok((await closed()).ok, "closed after a click outside");
     assert.equal(await bookmarkTitle(id), "Gamma Outside");
     const shown = await openPopover(id);
-    await click(frameOf(shown.now, "Remove"));
+    await postClick(frameOf(shown.now, "Remove"));
     assert.ok((await closed()).ok, "closed after Remove");
     assert.equal(await bookmarkTitle(id), null);
   });
@@ -661,7 +659,7 @@ pages: try {
     assert.notEqual(await bookmarkTitle(id), "Delta Esc");
     shown = await openEditor();
     await dev("type:Delta Outside");
-    await dev("click:40,700");
+    await dev("postClick:40,700");
     assert.ok((await closed()).ok, "closed after a click outside");
     assert.notEqual(await bookmarkTitle(id), "Delta Outside");
   });
@@ -697,7 +695,7 @@ pages: try {
     assert.equal(await app.eval(`return globalThis.__created`), null);
     await open();
     await sleep(300);
-    await dev("click:40,700");
+    await dev("postClick:40,700");
     assert.ok((await created()).ok, "resolved after a click outside");
     assert.equal(await app.eval(`return globalThis.__created`), null);
     assert.equal(await count(), before + 1, "nothing made by Esc or the outside click");
@@ -778,7 +776,7 @@ pages: try {
     await sleep(800);
     const beforeJoin = await crossRead(app, "meeting tabs before Join", (snapshot) => snapshot.tabs.map((tab) => tab.id).sort(),
       async (timeout) => (await app.eval(`return Object.keys(ac.store.getState().tabs)`, { timeout })).sort(), { fields: ["tabs.url"] });
-    await click(shown.now.join);
+    await postClick(shown.now.join);
     const opened = await until(async () => ({ ok: (await app.eval(`return Object.values(ac.store.getState().tabs).some((t) => (t.url || "").includes("zoom.us"))`)) }), 4000);
     assert.ok(opened.ok, `a zoom tab (tabs ${tabsBefore} → ${await app.eval("return Object.keys(ac.store.getState().tabs).length")})`);
     await untilSnapshot(app, "fresh meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, await app.eval(`return Object.values(ac.store.getState().tabs).map(({ id, url }) => ({ id, url }))`, { timeout: remaining() })), 3000, { fields: ["tabs.url"] });
@@ -788,7 +786,7 @@ pages: try {
       return { ok: !!now?.ignore, now };
     });
     await sleep(800);
-    await click(shown.now.ignore);
+    await postClick(shown.now.ignore);
     await untilSnapshot(app, "meeting alert dismissed", (snapshot) => snapshot.calendar.alertPresented === false,
       3000, { fields: ["root.calendar"] });
     assert.equal(await alertButtons(), null, "the native frame went away");
@@ -830,7 +828,7 @@ pages: try {
       (snapshot) => choices(shownPermission(snapshot)).length >= 2, 2000, { fields: ["windows.paneOverlays"] })));
     assert.ok(shown.length >= 2, `the prompt's buttons: ${JSON.stringify(shown)}`);
     const allow = shown[shown.length - 1];
-    await click(allow);
+    await postClick(allow);
     await sleep(300);
     assert.equal(await asked(), true, "the early click is ignored");
     await untilSnapshot(app, "early permission remains visible", async (snapshot, remaining) => !!shownPermission(snapshot) && await asked(remaining()), 2000, { fields: ["windows.paneOverlays"] });
@@ -839,7 +837,7 @@ pages: try {
       (snapshot) => choices(shownPermission(snapshot)).length >= 2, 2000, { fields: ["windows.paneOverlays"] })));
     const later = current[current.length - 1];
     assert.equal(later.key, allow.key, "the later click meets the prompt the early click met, not a rebuilt one whose guard restarted");
-    await click(later);
+    await postClick(later);
     const answered = await until(async () => ({ ok: !(await asked()) }), 2000);
     assert.ok(answered.ok, `the later click answers it (early Allow ${JSON.stringify(allow)}, later Allow ${JSON.stringify(later)})`);
     assert.equal(await crossRead(app, "permission pane dismissed", (snapshot) => !!shownPermission(snapshot), asked, { fields: ["windows.paneOverlays"] }), false);
@@ -867,7 +865,7 @@ pages: try {
     assert.ok((await until(async () => ({ ok: !!(await formPage())?.frames.find((frame) => frame.label === "Save") }))).ok);
     assert.equal(after.calls, result.calls);
     assert.equal(after.blocked, result.blocked);
-    await click(frameOf(await formPage(), "Cancel"));
+    await postClick(frameOf(await formPage(), "Cancel"));
     assert.ok((await closed()).ok);
   });
   await rep.check("Library menu commands open and reuse tabs with JS command handlers disabled", async () => {

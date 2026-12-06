@@ -118,6 +118,32 @@ extension BrowserState {
     }
   }
 
+  public func workspaceProjection(_ fields: [String]) -> JSONObject {
+    func table<V: JSONConvertible>(_ t: Table<V>) -> JSONValue { .object(t.map.mapValues(\.jsonValue)) }
+    var result = JSONObject()
+    for field in fields {
+      switch field {
+      case "profiles": result[field] = table(profiles)
+      case "profileOrder": result[field] = JSONValue(profileOrder)
+      case "windows": result[field] = table(windows)
+      case "windowOrder": result[field] = JSONValue(windowOrder)
+      case "tabs": result[field] = table(tabs)
+      case "groups": result[field] = table(groups)
+      case "splits": result[field] = table(splits)
+      case "peeks": result[field] = table(peeks)
+      case "parkedPins": result[field] = table(parkedPins)
+      case "live": result[field] = .object(JSONObject(live.keys.sorted().map { ($0, live[$0]!.jsonValue) }))
+      case "find": result[field] = .object(find.mapValues(\.jsonValue))
+      case "windowUi": result[field] = .object(windowUi.mapValues(\.jsonValue))
+      case "settings": result[field] = settings.replicaJSON
+      case "ui": result[field] = ["appDark": .bool(ui.appDark), "focusedWindowId": JSONValue(ui.focusedWindowId),
+        "focusOrder": JSONValue(ui.focusOrder), "lastProfileId": JSONValue(ui.lastProfileId)]
+      default: continue
+      }
+    }
+    return result
+  }
+
   public var stateJSON: JSONObject {
     func table<V: JSONConvertible>(_ t: Table<V>) -> JSONValue { .object(t.map.mapValues(\.jsonValue)) }
     return [

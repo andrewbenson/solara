@@ -2,11 +2,15 @@ import { requireOptionalNativeModule, type EventSubscription } from "expo-module
 
 export { encodeArgs, encodeCommand, PATCH_COMMANDS } from "./encode";
 
-type StoreStatus = ({ active: true; frozen?: boolean } | { active: false; reason: string; handedOff?: boolean }) & { syncRedesign?: boolean; nativeTabSleep?: boolean; safeMode?: "option" | "failedLaunches" };
+type StoreStatus = ({ active: true; frozen?: boolean } | { active: false; reason: string; handedOff?: boolean }) & { syncRedesign?: boolean; nativeTabSleep?: boolean; safeMode?: "option" | "failedLaunches"; debugStartupRefusal?: "null" | "invalid" };
 
 type NativeStoreModule = {
   status(): StoreStatus;
+  readTabProjection?(tabId: string): string | null;
+  engineProfile?(profileId: string): string | null;
+  readWorkspaceProjection?(fields: string[]): string | null;
   snapshot(): string | null;
+  dispatchCommand?(commandJSON: string): string | null;
   dispatch(commandJSON: string, sinceRev: number): string | null;
   catchUp(sinceRev: number): string | null;
   flush(timeout: number): string | boolean;
@@ -19,8 +23,37 @@ type NativeStoreModule = {
   isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number, navigationEventSeq?: number): boolean;
   syncAnchor?(): string | null;
   setSyncAnchor?(anchor: string): boolean;
+  addListener(event: "onWorkspaceProjection", listener: (payload: WorkspaceProjectionChange) => void): EventSubscription;
   addListener(event: "onStoreCommit", listener: (payload: { event: string }) => void): EventSubscription;
 };
+
+export type WorkspaceProjectionChange = { tabs: string[]; live: string[]; removed: string[]; layout: boolean; settings: boolean; reset?: true };
+
+export function nativeEngineProfile(profileId: string): string | null {
+  return native?.engineProfile?.(profileId) ?? null;
+}
+
+export function readTabProjection(tabId: string) {
+  const json = native?.readTabProjection?.(tabId);
+  return json ? JSON.parse(json) as { tab: Record<string, unknown>; live: Record<string, unknown> | null; engine: "chromium" | "webkit" } : null;
+}
+
+export function readWorkspaceProjection(fields: string[]): Record<string, unknown> | null {
+  const json = native?.readWorkspaceProjection?.(fields);
+  return json ? JSON.parse(json) : null;
+}
+
+export function watchWorkspaceProjection(listener: (change: WorkspaceProjectionChange) => void): () => void {
+  let listening = true;
+  const subscription = native?.addListener("onWorkspaceProjection", (change) => {
+    if (listening) listener(change);
+  });
+  return () => {
+    if (!listening) return;
+    listening = false;
+    subscription?.remove();
+  };
+}
 
 export type StoreCommand = { name: string; args: unknown[] };
 
@@ -67,8 +100,9 @@ export function nativeSnapshot(): { rev: number; data: Record<string, unknown> }
   return text ? JSON.parse(text) : null;
 }
 
-export function nativeDispatch(commands: StoreCommand | StoreCommand[], sinceRev: number, { fromSync = false }: { fromSync?: boolean } = {}): DispatchResponse {
-  const text = native?.dispatch(JSON.stringify(fromSync ? { fromSync: true, commands } : commands), sinceRev);
+export function nativeDispatch(commands: StoreCommand | StoreCommand[], sinceRev: number, { fromSync = false, includeUpdates = true }: { fromSync?: boolean; includeUpdates?: boolean } = {}): DispatchResponse {
+  const commandJSON = JSON.stringify(fromSync ? { fromSync: true, commands } : commands);
+  const text = includeUpdates ? native?.dispatch(commandJSON, sinceRev) : native?.dispatchCommand?.(commandJSON);
   if (!text) throw new Error("the native store isn't running");
   return JSON.parse(text);
 }

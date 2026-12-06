@@ -26,7 +26,12 @@ function load(path, imports) {
 
 function fixture() {
   const browser = { windows: { B: { kind: "main" } }, ui: { focusOrder: ["B"] }, windowOrder: ["B"], settings: {} };
-  const model = load("../../store/model.ts", { "@solara/core": {}, "./settings": { DEFAULT_PROFILE_ID: "default" } });
+  const model = load("../../store/model.ts", {
+    "@solara/core": {},
+    "@solara/store": {},
+    "./replicaMode": { replicaDetached: false },
+    "./settings": { DEFAULT_PROFILE_ID: "default" },
+  });
   let event;
   const settings = {
     hostedKinds: () => ["onboarding"],
@@ -44,6 +49,9 @@ function fixture() {
     } },
     "../../store/browser": { useBrowser: { getState: () => browser } },
     "../../store/model": model,
+    "../../store/replicaMode": { replicaDetached: false },
+    "../../store/workspaceReads": { readWorkspace: () => browser },
+    "../../store/workspaceCommands": {},
     "./sites": {},
     "../../store/nativeStore": {},
     "@solara/store": {},

@@ -1,3 +1,4 @@
+import { replicaDetached } from "../store/replicaMode";
 import { deletePassword, savePassword } from "@solara/solaracore";
 import { ackBookmarkFacts, bookmarkWriterErrorCode, bookmarkWriterSnapshot, bookmarkWriterState, clearBookmarkFacts, observeBookmarkRecords, replaceBookmarkDocumentWithRecords, type BookmarkFactClear } from "@solara/settings";
 import { nativeAddHistoryVisits, nativeDeleteHistoryUrls } from "@solara/settings";
@@ -534,7 +535,7 @@ export const historyExpired = (key: string, value: unknown, now: number) =>
 
 const historyLifetimes = new Map(Object.keys(store().profiles).map((id) => [id, Symbol()]));
 
-useBrowser.subscribe((s, previous) => {
+if (!replicaDetached) useBrowser.subscribe((s, previous) => {
   if (s.profiles === previous.profiles && s.orphanedProfileData === previous.orphanedProfileData) return;
   for (const id of historyLifetimes.keys()) if (!s.profiles[id]) historyLifetimes.delete(id);
   for (const [id, profile] of Object.entries(s.profiles)) {

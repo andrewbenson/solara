@@ -1,3 +1,5 @@
+import { replicaDetached } from "../store/replicaMode";
+import { useNativeTabProjection } from "../store/workspaceReads";
 import { WebView, type PageEngine } from "@solara/solaracore";
 import { opaqueCard } from "../lib/opaqueCard";
 import { persistEngine } from "../lib/engines";
@@ -14,19 +16,20 @@ import { engineProfile } from "../store/model";
 import type { Tab } from "../store/types";
 import { usePagePresentationColor } from "./layout/windowLayout";
 
+const pageEngine = (_tab: Tab | undefined, _live: unknown, engine: PageEngine) => engine;
+
 const webViewTab = (t: Tab | undefined) => ({ navigation: t?.navigation, adoptId: t?.adoptId, profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
 
 
 type TabWebViewProps = { windowId: string; tabId: string; visible: boolean; warm: boolean; neighbour: boolean; peekOf?: string };
 
 export const TabWebView = memo(function TabWebView(props: TabWebViewProps) {
-  const engine = useBrowser((s) => tabEngine(s, props.tabId));
+  const engine = replicaDetached ? useNativeTabProjection(props.tabId, pageEngine) : useBrowser((s) => tabEngine(s, props.tabId));
   return <EngineWebView key={engine} engine={engine} {...props} />;
 });
 
 function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engine }: TabWebViewProps & { engine: PageEngine }) {
   const { navigation, adoptId, profileId, shownUrl } = useTabValue(tabId, webViewTab, shallowEqual);
-  const tab = () => useBrowser.getState().tabs[tabId];
   const ref = useMemo(() => webviewRef(tabId, peekOf !== undefined), [tabId, peekOf]);
   const pageColor = usePagePresentationColor(windowId, tabId);
   const theme = useTheme();
@@ -52,7 +55,7 @@ function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engi
       ref={ref}
       engine={engine}
       style={StyleSheet.absoluteFill}
-      url={(shownUrl ? undefined : nativeForwardOverlay(tabId)?.url) ?? navigation?.url ?? (adoptId ? tab()?.url : undefined)}
+      url={(shownUrl ? undefined : nativeForwardOverlay(tabId)?.url) ?? navigation?.url ?? (adoptId ? shownUrl : undefined)}
       profile={engineProfile(profileId)}
       adoptId={adoptId}
       transferKey={tabId}

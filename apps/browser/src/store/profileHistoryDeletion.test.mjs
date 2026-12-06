@@ -93,6 +93,7 @@ test("fallback ledger refusal leaves every slice and the cleanup queue unchanged
 
 function nativeBridge({ present = true, active = true, dispatch = () => ({ rev: 1, effects: [{ type: "profileDeleted", profileId: "p-work-1" }] }) } = {}) {
   const native = load("./nativeStore.ts", {
+    "./replicaMode": { replicaDetached: false, requireWorkspaceReplica() {} },
     "./bookmarkProjection": bookmarkProjection,
     "@solara/store": {
       nativeStoreModulePresent: () => present,

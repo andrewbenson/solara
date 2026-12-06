@@ -79,10 +79,20 @@ async function ev(name, body, timeout = 90_000) {
   }
 }
 
+const HISTORY = `
+  const nativeHistory = !!ac.detached || acSync.nativeReplicaSelected();
+  const historyRows = () => {
+    if (ac.detached) return ac.detached.history("default");
+    if (!nativeHistory) return Promise.resolve(ac.store.getState().history.default || []);
+    return expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
+      .then(({ entries }) => (entries ?? []).map((row) => ({ url: row.u })));
+  };
+`;
 async function inHistory(name, url) {
   const end = Date.now() + 30_000;
   while (Date.now() < end) {
-    if (await ev(name, `return (ac.store.getState().history.default || []).some((h) => h.url === ${jsLiteral(url)})`)) return;
+    if (await ev(name, `${HISTORY}
+      return historyRows().then((visits) => visits.some((visit) => visit.url === ${jsLiteral(url)}));`)) return;
     await sleep(300);
   }
   throw new Error(`${name}: ${url} never reached Chrome's history`);
@@ -154,10 +164,11 @@ async function state(name) {
     const walk = (id) => { const n = b.nodes[id]; return n.kind === "url" ? n.title + " " + n.url : { [n.title]: n.children.map(walk) }; };
     const u = acSync.useSync.getState();
     const c = globalThis.expo.modules.SolaraCEF;
-    return c.listPasswords("").then((list) => Promise.all(((list && list.passwords) || []).map((p) => c.getPassword("", p.origin, p.username).then((r) => ({ ...p, password: r && !r.error ? r.password : "unreadable: " + (r && r.error) })))).then((pw) => [pw, list])).then(([pw, list]) => ({
+    ${HISTORY}
+    return historyRows().then((visits) => c.listPasswords("").then((list) => Promise.all(((list && list.passwords) || []).map((p) => c.getPassword("", p.origin, p.username).then((r) => ({ ...p, password: r && !r.error ? r.password : "unreadable: " + (r && r.error) })))).then((pw) => [pw, list])).then(([pw, list]) => ({
       status: u.status, error: u.error, enabled: u.enabled, pending: u.pending,
       bookmarks: [walk(roots.bar), walk(roots.other)],
-      history: (s.history.default || []).map((h) => h.url).sort(),
+      history: visits.map((h) => h.url).sort(),
       settings: { appearance: s.settings.appearance, searchEngine: s.settings.searchEngine, showFullUrl: s.settings.showFullUrl, cleanUp: s.settings.cleanUpInactiveTabsAfterHours },
       pinned: Object.values(s.tabs).filter((t) => t.pinned).map((t) => t.pinnedUrl || t.url).sort(),
       rows: Object.values(s.tabs).filter((t) => t.pinned && t.pinnedAsRow).map((t) => t.pinnedUrl || t.url).sort(),
@@ -168,7 +179,7 @@ async function state(name) {
       devices: u.devices.map((d) => d.id),
       remoteTabs: (u.remoteTabs.default || []).map((d) => ({ id: d.deviceId, urls: d.tabs.map((t) => t.url) })),
       deviceId: acSync.doc().deviceId,
-    }));
+    })));
   `,
   );
 }
@@ -289,8 +300,8 @@ try {
     return ac.bookmarks.updateBookmark("default", nodes.find((n) => n.title === "ACE2E Bookmark Beta").id, { title: "ACE2E Beta Renamed on B" })
       .then(() => ac.bookmarks.removeBookmark("default", nodes.find((n) => n.title === "ACE2E Bookmark Gamma from B").id))
       .then(() => ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/delta.html?nne2e=bmD", title: "ACE2E Bookmark Delta from B" }))
+      .then(() => s.removeHistory("default", ["${W}/visited.html?nne2e=hist1"]))
       .then(() => {
-        s.removeHistory("default", ["${W}/visited.html?nne2e=hist1"]);
         s.updateSettings({ showFullUrl: true, cleanUpInactiveTabsAfterHours: 24 });
         return globalThis.expo.modules.SolaraCEF.deletePassword("", "https://nne2e-shop.example", "nne2e-bob");
       });`,
@@ -392,7 +403,9 @@ try {
   await until("B restores the blank tab and loads history", () => ev("B", `
     const s = ac.store.getState();
     const w = s.windows[s.windowOrder[0]];
-    return !!s.historyReady.default && w?.activeTabIds[w.profileId] === ${JSON.stringify(quietTab)} && s.tabs[${JSON.stringify(quietTab)}]?.url === "";
+    const found = w?.activeTabIds[w.profileId] === ${JSON.stringify(quietTab)} && s.tabs[${JSON.stringify(quietTab)}]?.url === "";
+    ${HISTORY}
+    return nativeHistory ? historyRows().then((visits) => found && visits.length > 0) : !!s.historyReady.default && found;
   `), [], 30_000);
   const secondB = await until("B installs the second extension after a restart mid-install", () => secondExtension("B"), ["B"]);
   check("B quit while an install was pending installs it after relaunching", !!secondB, text({ pendingOnB, secondB }));

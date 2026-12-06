@@ -1,16 +1,20 @@
+import { watchWorkspaceProjection } from "@solara/store";
+import { readWorkspace } from "../store/workspaceReads";
+import { replicaDetached } from "../store/replicaMode";
 import { useBrowser } from "../store/browser";
 import { peekTabId } from "../store/peek";
 import { cancelAbandonedFocus, commandBarFocus, findFocus, heroBarFocus, pageFocus, urlEditFocus } from "./focusClaims";
 import { useUrlEdit } from "../components/site/developerMode";
 
 const activeTab = (windowId: string) => {
-  const w = useBrowser.getState().windows[windowId];
+  const w = readWorkspace("windows").windows[windowId];
   return w ? w.activeTabIds[w.profileId] : undefined;
 };
 
 function stillPossible(windowId: string, destination: string): boolean {
-  const s = useBrowser.getState();
-  const active = activeTab(windowId);
+  const s = readWorkspace("windows", "windowUi", "peeks", "find");
+  const window = s.windows[windowId];
+  const active = window?.activeTabIds[window.profileId];
   if (!active) return false;
   if (destination === commandBarFocus) return !!s.windowUi[windowId]?.panel.open;
   const peek = peekTabId(s, windowId);
@@ -23,5 +27,7 @@ function stillPossible(windowId: string, destination: string): boolean {
 }
 
 export function cancelAbandonedFocusMoves() {
-  return useBrowser.subscribe(() => cancelAbandonedFocus(stillPossible, activeTab));
+  const cancel = () => cancelAbandonedFocus(stillPossible, activeTab);
+  if (replicaDetached) return watchWorkspaceProjection(({ layout, removed }) => { if (layout || removed.length) cancel(); });
+  return useBrowser.subscribe(cancel);
 }

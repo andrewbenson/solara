@@ -1,6 +1,7 @@
+import { replicaDetached } from "../store/replicaMode";
 import { refusePersistence } from "./persistLatch";
 import { useBrowser } from "../store/browser";
-import { flushNativeStore } from "@solara/store";
+import { flushNativeStore, nativeStoreStatus } from "@solara/store";
 import * as nativeSettings from "@solara/settings";
 import { Alert } from "react-native";
 import {
@@ -24,6 +25,11 @@ export function startPersistence() {
     return () => {};
   }
   if (!nativeOwnsWorkspace()) return savesNothing(store.modulePresent ? (store.reason ?? "the native store is frozen") : "the native store module is missing");
+  if (replicaDetached) {
+    const failure = nativeStoreStatus().debugStartupRefusal;
+    if (failure) return savesNothing(failure === "null" ? "it returned no workspace" : "its snapshot couldn't be read");
+    return () => {};
+  }
   if (nativeOwnsWorkspace()) {
     let hydrated = false;
     try {

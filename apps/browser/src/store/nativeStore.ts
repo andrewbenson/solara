@@ -1,3 +1,4 @@
+import { requireWorkspaceReplica, replicaDetached } from "./replicaMode";
 import { guardBookmarkWrite, protectBookmarkReplica } from "./bookmarkProjection";
 import {
   encodeCommand,
@@ -79,7 +80,11 @@ export function whileReplicaAttached(start: () => () => void) {
 }
 
 export const nativeStoreActive = () => active;
-export const nativeOwnsWorkspace = () => active;
+export function nativeOwnsWorkspace() {
+  if (!active || !replicaDetached) return active;
+  const status = nativeStoreStatus();
+  return status.active && !status.frozen;
+}
 export const dataFolderHandedOff = () => handedOff;
 export const nativeSafeMode = () => safeMode !== null;
 export const nativeSafeModeAfterFailedLaunches = () => safeMode === "failedLaunches";
@@ -106,6 +111,7 @@ export function standDown() {
 }
 
 export function hydrateFromNative(store: Replica): boolean {
+  requireWorkspaceReplica("hydrate");
   if (!nativeOwnsWorkspace()) return false;
   const snapshot = nativeSnapshot();
   if (!snapshot) return false;
@@ -181,10 +187,10 @@ export class NativeStoreBusy extends Error {
 }
 
 function dispatchCommands(commands: StoreCommand | StoreCommand[], acceptedOnly = false): DispatchResponse | null {
-  if (!active) return null;
+  if (!nativeOwnsWorkspace()) return null;
   if (syncRedesign.on !== syncOriginsAtStart) throw new Error("syncRedesign changed after startNativeStore; set it before the native store starts");
   const fromSync = applyingFromSync();
-  const response = nativeDispatch(commands, appliedRev, { fromSync: taggingSyncOrigins && fromSync });
+  const response = nativeDispatch(commands, appliedRev, { fromSync: taggingSyncOrigins && fromSync, includeUpdates: !replicaDetached });
   if (!acceptedOnly || (!response.busy && !response.error)) applyResponse(response, fromSync);
   if (response.busy) {
     busyWrites++;
@@ -271,6 +277,7 @@ function ownedChanges(s: BrowserState, prev: BrowserState): Record<string, unkno
 }
 
 export function attachReplica(store: Replica, caches: (s: BrowserState) => StoreCommand[] = () => []) {
+  requireWorkspaceReplica("attach");
   if (!active) return;
   detachReplica();
   const generation = replicaGeneration;
@@ -334,6 +341,7 @@ export function attachReplica(store: Replica, caches: (s: BrowserState) => Store
 const OWNED_KEYS: ReadonlySet<string> = new Set([...WORKSPACE_SLICES, "settings", "downloads"]);
 
 export function writeState(store: Replica, update: Partial<BrowserState> | ((s: BrowserState) => Partial<BrowserState>)) {
+  requireWorkspaceReplica("writeState");
   const s = store.getState();
   protectBookmarkReplica(s);
   const partial = typeof update === "function" ? update(s) : update;
@@ -404,6 +412,7 @@ export function guardNativeSet(
   get: () => BrowserState,
   set: (update: Partial<BrowserState>, replace?: boolean) => void,
 ) {
+  requireWorkspaceReplica("setState");
   const s = get();
   protectBookmarkReplica(s);
   const partial = typeof update === "function" ? update(s) : update;

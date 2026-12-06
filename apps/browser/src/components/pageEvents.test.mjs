@@ -76,6 +76,8 @@ function harness({ owned = true, pooled = false, quitting = false, engine = "chr
     "./promptGuard": { usePromptInputGuard: () => (answer) => answer },
     "../store/nativeStore": { nativeOwnsWorkspace: () => owned },
     "../store/browser": { useBrowser },
+    "../store/replicaMode": { replicaDetached: false },
+    "../store/workspaceReads": { readWorkspaceTab: (id) => state.tabs[id] },
     "../store/model": { activeTabId: () => "t", engineProfile: (id) => id, isIncognitoProfile: () => false, navigationTo: (url) => ({ seq: 2, url }) },
     "../store/peek": { peekTabId: () => null },
     zustand: { create: () => (initializer) => {
@@ -94,6 +96,9 @@ function harness({ owned = true, pooled = false, quitting = false, engine = "chr
     "./webviews": { webviews },
     "./layout/pageState": pageState,
     "../../store/browser": { useBrowser },
+    "../../store/replicaMode": { replicaDetached: false },
+    "../../store/workspaceReads": { readWorkspaceTab: (id) => state.tabs[id] },
+    "../../store/workspaceCommands": { runWorkspaceCommand: (name, ...args) => state[name](...args) },
     "../../store/openers": { backClosesToOpener: () => undefined },
     "../../store/changes": { changedIds: (next, before) => next.t === before.t ? [] : ["t"] },
   };

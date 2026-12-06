@@ -1,3 +1,4 @@
+import { replicaDetached } from "../store/replicaMode";
 import { NativeModules } from "react-native";
 import { readDocument } from "@solara/shell";
 import { useBrowser, type BrowserState } from "../store/browser";
@@ -170,7 +171,7 @@ export function startPerfMarks() {
   started = true;
   native?.setEnabled(true);
   nativeNewTabs = __DEV__ && native?.devNativeNewTabProbe?.() === true;
-  if (!nativeNewTabs) useBrowser.subscribe(watchStore);
+  if (!nativeNewTabs && !replicaDetached) useBrowser.subscribe(watchStore);
 }
 
 function newTabFor(tabId: string) { return pending.find((p) => p.journey === "j2" && p.key === tabId); }

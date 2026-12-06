@@ -1,3 +1,4 @@
+import { replicaDetached } from "../store/replicaMode";
 import { pairingNativeTransport, SyncNative } from "@solara/sync";
 import { startHistory } from "../lib/history";
 import { startProfileInventory } from "../lib/lazyProfiles";
@@ -12,6 +13,10 @@ export function startPairingSync() {
   started = true;
   if (SyncNative?.nativeSyncEnabled?.()) {
     startSync();
+    return;
+  }
+  if (replicaDetached) {
+    if (persistenceRefused()) startSync();
     return;
   }
   whileReplicaAttached(startProfileInventory);

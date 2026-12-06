@@ -1,3 +1,5 @@
+import { readWorkspaceTab } from "../store/workspaceReads";
+import { replicaDetached } from "../store/replicaMode";
 import { nativeWorkspaceCommand } from "@solara/settings";
 import { type PageEngine, type PageCreated, type StoreReportDisposition, type WebViewProps } from "@solara/solaracore";
 import { reportsKnownHistory } from "./layout/backAction";
@@ -62,12 +64,12 @@ const isBlank = (url: string) => !url || url === "about:blank";
 const pageKey = (url: string) => url.replace(/#.*$/, "");
 
 export function newPageSession(tabId: string, engine: PageEngine, handoff: { seq?: number } | null): PageSession {
-  const t = useBrowser.getState().tabs[tabId];
+  const t = readWorkspaceTab(tabId);
   const navigation = t?.navigation;
   const adoptId = t?.adoptId;
   return {
     tabId,
-    factsOwner: nativeOwnsWorkspace() ? "native" : "js",
+    factsOwner: nativeOwnsWorkspace() || replicaDetached ? "native" : "js",
     identity: null,
     engine,
     pending: navigation?.url ?? (adoptId ? (t?.url ?? null) : null),
@@ -132,7 +134,7 @@ export function followNavigation(session: PageSession, navigation: Tab["navigati
 
 export function pageEventHandlers(session: PageSession): PageEventHandlers {
   const { tabId, engine } = session;
-  const tab = () => useBrowser.getState().tabs[tabId];
+  const tab = () => readWorkspaceTab(tabId);
   const store = () => useBrowser.getState();
   const prewarmOnly = () => !tab()?.navigation && !tab()?.adoptId;
   const activateSplitPane = () => {
@@ -187,15 +189,15 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
         store().closePeek(t.windowId);
         return;
       }
-      const s = store();
       if (session.factsOwner === "js") store().updateLive(tabId, { isLoading: false });
       if (committedUrl) {
         if (session.factsOwner === "js" && t.url !== committedUrl) store().updateTab(tabId, { url: committedUrl });
         return;
       }
-      const others = s.windows[t.windowId]?.tabIds.some((id) => id !== tabId && s.tabs[id]?.profileId === t.profileId);
-      const opened = !!(t.openerId || t.adoptId) && !pageOf(tabId).wasNewTab;
-      if (session.factsOwner === "js" && !skipped && opened && !s.live[tabId]?.canGoBack && others) return store().closeTab(tabId);
+      if (session.factsOwner === "js" && !skipped && (t.openerId || t.adoptId) && !pageOf(tabId).wasNewTab) {
+        const s = store();
+        if (!s.live[tabId]?.canGoBack && s.windows[t.windowId]?.tabIds.some((id) => id !== tabId && s.tabs[id]?.profileId === t.profileId)) return s.closeTab(tabId);
+      }
       patchPage(tabId, { backToNewTab: false });
       if (session.factsOwner === "js") store().updateTab(tabId, { url: "", title: "", favicon: null });
     },
@@ -244,8 +246,9 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       if (session.factsOwner === "js") store().updateLive(tabId, { isLoading: false, canGoBack: false, canGoForward: false, playingAudio: false });
     },
     onActivateRequest: ({ reason }) => {
+      if (session.factsOwner !== "js" || isQuitting()) return;
       const t = tab();
-      if (session.factsOwner !== "js" || !t || isQuitting()) return;
+      if (!t) return;
       if (store().windows[t.windowId]?.keptOnClose && reason !== "pictureInPicture") return;
       switchToTab(tabId);
       focus(t.windowId);

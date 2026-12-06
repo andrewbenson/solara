@@ -1,3 +1,5 @@
+import { watchWorkspaceProjection } from "@solara/store";
+import { replicaDetached } from "../../store/replicaMode";
 import { onPanePopoversChanged, panePopovers, setPanePopover } from "@solara/settings";
 import type { CrashInfo, MediaAccess, NavigationState, SecurityInfo } from "@solara/solaracore";
 import { create } from "zustand";
@@ -99,28 +101,27 @@ export function useFullscreenTab(windowId: string): string | undefined {
   return native;
 }
 
-useBrowser.subscribe((s, prev) => {
-  if (s.tabs === prev.tabs) return;
-  const { pages, browsers, popover } = usePages.getState();
-  const stale = (ids: string[], tabOf: (id: string) => string) => {
-    for (let i = 0; i < ids.length; i++) if (!s.tabs[tabOf(ids[i]!)]) return true;
-    return false;
-  };
-  const pageIds = Object.keys(pages);
-  const browserIds = Object.keys(browsers);
-  if (!stale(pageIds, (id) => id) && !stale(browserIds, (id) => browsers[Number(id)]!)) return;
-  const gone = pageIds.filter((id) => !s.tabs[id]);
-  const goneBrowsers = Object.entries(browsers).filter(([, id]) => !s.tabs[id]);
-  const nextPages = { ...pages };
-  const nextPopover = { ...popover };
-  for (const id of gone) {
-    delete nextPages[id];
-    delete nextPopover[id];
-  }
-  const nextBrowsers = { ...browsers };
-  for (const [id] of goneBrowsers) delete nextBrowsers[Number(id)];
-  usePages.setState({ pages: nextPages, browsers: nextBrowsers, popover: nextPopover });
+function dropPageState(gone: Set<string>) {
+  if (!gone.size) return;
+  usePages.setState(({ pages, browsers, popover }) => ({
+    pages: Object.fromEntries(Object.entries(pages).filter(([id]) => !gone.has(id))),
+    browsers: Object.fromEntries(Object.entries(browsers).filter(([, id]) => !gone.has(id))),
+    popover: Object.fromEntries(Object.entries(popover).filter(([id]) => !gone.has(id))),
+  }));
+}
+
+if (!replicaDetached) useBrowser.subscribe((state, previous) => {
+  if (state.tabs === previous.tabs) return;
+  const { pages, browsers } = usePages.getState();
+  dropPageState(new Set([...Object.keys(pages), ...Object.values(browsers)].filter((id) => !state.tabs[id])));
 });
+
+export function watchPageStateLifetime() {
+  return watchWorkspaceProjection(({ removed, reset }) => {
+    const { pages, browsers, popover } = usePages.getState();
+    dropPageState(new Set(reset ? [...Object.keys(pages), ...Object.values(browsers), ...Object.keys(popover)] : removed));
+  });
+}
 
 export function browserIdOf(tabId: string | undefined): number {
   if (!tabId) return 0;

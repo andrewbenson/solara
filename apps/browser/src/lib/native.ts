@@ -1,3 +1,4 @@
+import { replicaDetached } from "../store/replicaMode";
 import { cancelFocusMove, claimFocus, onCommand, quitGeneration } from "@solara/shell";
 import { whileReplicaAttached } from "../store/nativeStore";
 import { noteUnhandledCommand } from "./commands";
@@ -8,6 +9,7 @@ export const isQuitting = () => quitGeneration() > 0;
 
 export function startGuestFocus() {
   setFocusSenders(claimFocus, cancelFocusMove);
-  whileReplicaAttached(cancelAbandonedFocusMoves);
+  if (replicaDetached) cancelAbandonedFocusMoves();
+  else whileReplicaAttached(cancelAbandonedFocusMoves);
   if (__DEV__) onCommand(noteUnhandledCommand);
 }

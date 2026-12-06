@@ -1,3 +1,4 @@
+import { replicaDetached } from "../store/replicaMode";
 import { profileAccent } from "../lib/theme";
 import { quitGeneration, listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, saveDocumentIfCurrent, writeDocument as writeStoredDocument, writeDocumentIfCurrent } from "@solara/shell";
 import {
@@ -2928,7 +2929,7 @@ function withProfileRemovals(adapter: Adapter): Adapter {
 
 let watchingBrowser = false;
 function watchBrowserChanges() {
-  if (watchingBrowser) return;
+  if (watchingBrowser || replicaDetached) return;
   watchingBrowser = true;
   const bookmarksChanged = () => {
     if (!doc.enabled) return;

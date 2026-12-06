@@ -170,7 +170,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   const windowNumber = nativeWindows.find((value) => value.hasRoot)?.window;
   assert.ok(windowNumber, JSON.stringify(nativeWindows));
   for (const page of pages.values()) await page.eval('carryEvents=[];carryImageReceipt=null;document.querySelector("#received")?.remove();document.querySelector("#field").value="";true');
-  await run('globalThis.__carrySwitches=[];globalThis.__carryStop?.();globalThis.__carryStop=ac.store.subscribe((s)=>{const w=s.windows.w1;__carrySwitches.push({time:Date.now(),profile:w.profileId,active:w.activeTabIds[w.profileId]});});return true;');
+  await run('globalThis.__carrySwitches=[];globalThis.__carryStop?.();globalThis.__carryStop=ac.watchWorkspace(["windows"], (s)=>{const w=s.windows.w1;__carrySwitches.push({time:Date.now(),profile:w.profileId,active:w.activeTabIds[w.profileId]});});return true;');
   const traceStart = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:start");`);
   const from = [source.x + 124, source.y + (link ? 222 : 130)];
   const to = link ? [destination.x + 500, destination.y + 310] : [destination.x + destination.width * 0.65, destination.y + destination.height * 0.6];

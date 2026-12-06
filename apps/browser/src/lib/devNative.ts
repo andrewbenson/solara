@@ -1,6 +1,5 @@
-import { encodeCommand, nativeSnapshot, nativeStoreStatus } from "@solara/store";
-import { nativeWrite } from "../store/nativeStore";
-import { COMMAND_PRELUDES, WORKSPACE_COMMANDS } from "../store/nativeWorkspace";
+import { nativeSnapshot, nativeStoreStatus } from "@solara/store";
+import { runNativeProbeCommand } from "./devWorkspace";
 
 export function installDevNative(ac: object) {
   if (!__DEV__) return;
@@ -17,13 +16,7 @@ export function installDevNative(ac: object) {
         }
       },
       status: nativeStoreStatus,
-      command(name: string, ...args: unknown[]) {
-        if (!WORKSPACE_COMMANDS.has(name)) throw new Error(`Not a workspace command: ${name}`);
-        COMMAND_PRELUDES.get(name)?.(...args);
-        const response = nativeWrite(encodeCommand(name, args));
-        if (!response || response.error) throw new Error(response?.error ?? "The native workspace is unavailable");
-        return response.result;
-      },
+      command: runNativeProbeCommand,
     },
   });
 }

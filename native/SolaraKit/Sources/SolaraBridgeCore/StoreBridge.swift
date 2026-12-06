@@ -29,7 +29,7 @@ public final class StoreBridge: Sendable {
     dispatch(json: commandJSON, sinceRev: sinceRev).text()
   }
 
-  public func dispatch(json commandJSON: String, sinceRev: Int, prepare: ([Command]) throws -> [Command] = { $0 }) -> JSONValue {
+  public func dispatch(json commandJSON: String, sinceRev: Int, includeUpdates: Bool = true, prepare: ([Command]) throws -> [Command] = { $0 }) -> JSONValue {
     var response = JSONObject()
     do {
       let parsed = try JSONValue.parse(commandJSON)
@@ -49,6 +49,10 @@ public final class StoreBridge: Sendable {
       response["busy"] = true
     } catch {
       response["error"] = .string("\(error)")
+    }
+    if !includeUpdates {
+      response["rev"] = JSONValue(store.rev)
+      return .object(response)
     }
     return .object(catchUp(sinceRev: sinceRev, into: response))
   }

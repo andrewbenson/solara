@@ -1,29 +1,29 @@
+import { readWorkspace, readWorkspaceTab } from "../store/workspaceReads";
+import { runWorkspaceCommand } from "../store/workspaceCommands";
 import { listExtensions } from "@solara/solaracore";
 import { confirm, focusWindow } from "@solara/shell";
 import { closeNativeWorkspaceTab, stepProfilePager, switchProfilePager } from "@solara/settings";
 import "../components/layout/profilePager";
 import { profileNames, requestCreateProfile, type CreateProfilePreset } from "../components/profiles/CreateProfile";
-import { useBrowser, type CreateWindowOptions } from "../store/browser";
+import { type CreateWindowOptions } from "../store/browser";
 import { engineProfile, isIncognitoProfile, resolveWindowId } from "../store/model";
 import { engineIdOf, sharingProfiles } from "../store/profiles";
 import { webviews } from "./webviews";
 
-const store = () => useBrowser.getState();
-
 export function focus(windowId: string) {
-  store().setFocusedWindow(windowId);
+  runWorkspaceCommand("setFocusedWindow", windowId);
   void focusWindow(windowId);
 }
 
 export function openWindow(options?: CreateWindowOptions): string {
-  return store().createWindow(options);
+  return runWorkspaceCommand("createWindow", options);
 }
 
 export function switchToTab(tabId: string) {
-  const tab = store().tabs[tabId];
+  const tab = readWorkspaceTab(tabId);
   if (!tab) return;
-  store().activate(tabId);
-  if (tab.windowId !== store().ui.focusedWindowId) focus(tab.windowId);
+  runWorkspaceCommand("activate", tabId);
+  if (tab.windowId !== readWorkspace("ui").ui.focusedWindowId) focus(tab.windowId);
 }
 
 export async function closeTab(tabId: string, successor?: string) {
@@ -31,9 +31,9 @@ export async function closeTab(tabId: string, successor?: string) {
 }
 
 export function toggleMute(tabId: string) {
-  const tab = store().tabs[tabId];
+  const tab = readWorkspaceTab(tabId);
   if (!tab) return;
-  store().setSiteMuted(tabId, !tab.muted);
+  runWorkspaceCommand("setSiteMuted", tabId, !tab.muted);
   void webviews.get(tabId)?.setMuted(!tab.muted);
 }
 
@@ -42,7 +42,7 @@ export function createProfile(windowId?: string, preset?: CreateProfilePreset): 
 }
 
 export async function deleteProfile(profileId: string, windowId?: string) {
-  const s = store();
+  const s = readWorkspace("profiles", "profileOrder");
   const profile = s.profiles[profileId];
   if (!profile || s.profileOrder.length <= 1) return;
   const sharing = sharingProfiles(s, profileId).map((id) => s.profiles[id]!.name);
@@ -56,7 +56,7 @@ export async function deleteProfile(profileId: string, windowId?: string) {
     windowId,
   });
   if (!confirmed) return;
-  store().deleteProfile(profileId);
+  runWorkspaceCommand("deleteProfile", profileId);
 }
 
 async function keptExtensionsNote(): Promise<string> {
@@ -69,12 +69,12 @@ async function keptExtensionsNote(): Promise<string> {
 }
 
 export async function moveTabToProfile(tabId: string, target: string) {
-  const tab = store().tabs[tabId];
+  const tab = readWorkspaceTab(tabId);
   if (!tab || isIncognitoProfile(tab.profileId)) return;
   const profileId = target === "new" ? await createProfile(tab.windowId) : target;
   if (!profileId || profileId === tab.profileId) return;
   const shared = engineProfile(profileId) === engineProfile(tab.profileId);
-  if (store().settings.warnBeforeMovingTabsToProfile && !shared) {
+  if (readWorkspace("settings").settings.warnBeforeMovingTabsToProfile && !shared) {
     const { confirmed, suppressed } = await confirm({
       title: "Move Tab to Profile?",
       message: "Moving tabs between profiles could result in some data being lost.",
@@ -82,15 +82,15 @@ export async function moveTabToProfile(tabId: string, target: string) {
       suppression: "Don't warn me again",
       windowId: tab.windowId,
     });
-    if (suppressed) store().updateSettings({ warnBeforeMovingTabsToProfile: false });
+    if (suppressed) runWorkspaceCommand("updateSettings", { warnBeforeMovingTabsToProfile: false });
     if (!confirmed) return;
   }
-  store().moveTabToProfile(tabId, profileId);
+  runWorkspaceCommand("moveTabToProfile", tabId, profileId);
 }
 
 export function switchProfile(windowId: string, profileId: string, animated = false) {
   if (animated) void switchProfilePager(windowId, profileId);
-  else store().switchProfile(windowId, profileId);
+  else runWorkspaceCommand("switchProfile", windowId, profileId);
 }
 
 export function cycleProfile(windowId: string, delta: 1 | -1) {
@@ -98,9 +98,9 @@ export function cycleProfile(windowId: string, delta: 1 | -1) {
 }
 
 export function openUrls(urls: string[], windowId?: string | null) {
-  let target = resolveWindowId(store(), windowId);
+  let target = resolveWindowId(readWorkspace("windows", "windowOrder", "ui"), windowId);
   for (const url of urls) {
-    if (!target || store().windows[target]?.incognito) target = openWindow({ url });
-    else store().newTab(target, { url });
+    if (!target || readWorkspace("windows").windows[target]?.incognito) target = openWindow({ url });
+    else runWorkspaceCommand("newTab", target, { url });
   }
 }

@@ -1,4 +1,5 @@
-import { useBrowser } from "../../store/browser";
+import { readWorkspace } from "../../store/workspaceReads";
+import { runWorkspaceCommand } from "../../store/workspaceCommands";
 import { activeTabId } from "../../store/model";
 import type { HistoryEntry } from "../../store/types";
 
@@ -28,7 +29,7 @@ const hostOf = (url: string) => {
 };
 
 export function pinnedHosts(windowId: string): Set<string> {
-  const s = useBrowser.getState();
+  const s = readWorkspace("windows", "tabs", "groups", "parkedPins");
   const w = s.windows[windowId];
   if (!w) return new Set();
   const inPinnedGroup = new Set(Object.values(s.groups).filter((g) => g.pinned && g.profileId === w.profileId).flatMap((g) => g.tabIds));
@@ -52,15 +53,15 @@ export function preselectedSites(history: HistoryEntry[], alreadyPinned: Set<str
 }
 
 export function pinSites(windowId: string, ids: string[]) {
-  const s = useBrowser.getState();
+  const s = readWorkspace("windows", "tabs", "groups", "parkedPins");
   const w = s.windows[windowId];
   if (!w) return;
   const pinned = pinnedHosts(windowId);
   const selectedTab = activeTabId(s, w.id);
   for (const site of PINNABLE_SITES) {
     if (ids.includes(site.id) && !pinned.has(hostOf(site.url))) {
-      useBrowser.getState().newTab(w.id, { url: site.url, pinned: true, background: true, snapshot: { title: site.title } });
+      runWorkspaceCommand("newTab", w.id, { url: site.url, pinned: true, background: true, snapshot: { title: site.title } });
     }
   }
-  if (selectedTab) useBrowser.getState().activate(selectedTab);
+  if (selectedTab) runWorkspaceCommand("activate", selectedTab);
 }

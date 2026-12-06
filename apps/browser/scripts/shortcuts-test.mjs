@@ -435,7 +435,7 @@ const check = (name, ok, detail) => {
   if (!ok) failures++;
   since = Date.now();
 };
-await ac(`globalThis.selections = []; ac.store.subscribe((s, p) => { const w = s.windows.w1, a = w?.activeTabIds[w.profileId];
+await ac(`globalThis.selections = []; ac.watchWorkspace(["windows"], (s, p) => { const w = s.windows.w1, a = w?.activeTabIds[w.profileId];
   if (a !== p.windows.w1?.activeTabIds[p.windows.w1.profileId]) globalThis.selections.push(a); }); return 1;`);
 const real = async (label, key, focus, expectUrl) => {
   await ac(`globalThis.selections.length = 0; return 1;`);
@@ -610,7 +610,7 @@ const clipboard = {
   set: (text) => ac(`globalThis.nativeModuleProxy.Clipboard.setString(${JSON.stringify(text)}); return 1;`),
   get: () => ac(`return globalThis.nativeModuleProxy.Clipboard.getString();`),
 };
-const busyJsOnce = (ms) => ac(`const off = ac.store.subscribe(() => { off(); const t = Date.now(); while (Date.now() - t < ${ms}); }); return 1;`);
+const busyJsOnce = (ms) => ac(`const off = ac.watchWorkspace(["windows", "tabs", "windowUi"], () => { off(); const t = Date.now(); while (Date.now() - t < ${ms}); }); return 1;`);
 const fieldInAx = async (text) => {
   const value = (await devWindow("ax")).split("\n").some((l) => /AXTextField|AXTextArea/.test(l) && l.includes(text));
   const native = await untilSnapshot("native shortcut destination text field", (s) => nativeWindow(s)?.shortcutFields.some((f) => `${f.role}: ${f.label} | ${f.value}`.includes(text)) === value);

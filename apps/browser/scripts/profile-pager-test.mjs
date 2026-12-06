@@ -283,21 +283,17 @@ try {
       const show = () => nativeLayout ? nativeStrip.peekShow("w2") : peek().show();
       const hide = () => nativeLayout ? nativeStrip.peekHide("w2") : peek().hide();
       const live = () => nativeLayout ? nativeStrip.peekState("w2").then(JSON.parse).then(p => p.live) : Promise.resolve(peek().live);
-      const original = st().switchProfile;
-      const calls = [];
       const profiles = [];
       let hit;
-      ac.store.setState({ switchProfile: (...a) => { calls.push(a[1]); return original(...a); } });
-      const stop = ac.store.subscribe((s, prev) => { if (s.windows.w2?.profileId !== prev.windows.w2?.profileId) profiles.push(s.windows.w2.profileId); });
+      const stop = ac.watchWorkspace(["windows"], (s, prev) => { if (s.windows.w2?.profileId !== prev.windows.w2?.profileId) profiles.push(s.windows.w2.profileId); });
       st().toggleSidebar("w2");
       return settle(600).then(show).then(() => settle(400))
         .then(() => win("w2").then(w => C.devWindow(w.window,"hit:700,22"))).then(value => { hit = value; })
         .then(() => swipe("w2", 700, 22, ${JSON.stringify(flick(-1))}))
         .then(() => settle(900)).then(() => S.devPagerState("w2"))
-        .then((p) => { stop(); ac.store.setState({ switchProfile: original }); return live().then(live => { const out = { calls, profiles, hit, live, phase: p.phase, position: p.position, profile: st().windows.w2.profileId }; return Promise.resolve(hide()).then(() => settle(600)).then(() => { st().toggleSidebar("w2"); return settle(600); }).then(() => out); }); });`);
+        .then((p) => live().then(live => { const out = { profiles, hit, live, phase: p.phase, position: p.position, profile: st().windows.w2.profileId }; return Promise.resolve(hide()).then(() => settle(600)).then(() => { st().toggleSidebar("w2"); return settle(600); }).then(() => out); })).finally(stop);`);
     mine.peek = seen;
     if (!seen.live || seen.profile !== "work" || seen.phase !== "idle" || seen.position !== 1 || !isDeepStrictEqual(seen.profiles, ["work"])) throw new Error(JSON.stringify(seen));
-    if (seen.calls.length !== 0) throw new Error(`JS switched too: ${JSON.stringify(seen)}`);
     await nativeProfile("w2", seen.profile);
     return seen;
   });

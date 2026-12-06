@@ -356,6 +356,87 @@ The 401-file appendix is not the full deletion boundary.
 Outside it are `apps/browser/index.js`, macOS AppDelegate/Podfile/Xcode configuration, `packages/{settings,shell,solaracore}/src` wrappers, Expo module adapters, dependency manifests/locks, RN dependency patches, and build/test tooling.
 These need a separate dependency closure check before 1.0.0. No package deletion safety claim is made here.
 
+## Launching without React Native (0.4.11 N0)
+
+`SOLARA_REACT_NATIVE=0` (`docs/kill-switches.md`) launches Solara with no React Native factory and no host. Audited
+2026-12-06 on `dfae1ab1d` plus N0, with `apps/browser/scripts/rn-off-test.mjs` (Debug, hidden, native probes only) in both
+layouts, and by reading the code. "Ran" means the driver exercised it; "read" means the row comes from the code.
+
+What works: the native store opens and owns the workspace, the window opens (an empty native content view), the app
+never asks Metro or any bundle location for anything, and Quit saves (`[quit-test] save=saved`) and ends the process in
+about 0.3 s with no crash report.
+
+The root causes, in the order the work list should take them:
+
+1. **Expo modules never exist.** Native setup that runs in an Expo module's `OnCreate` never runs: there is no
+   `AppContext` without the host. That covers the main menu, the tab pool, the updater and the engine event handlers.
+2. **No main menu.** `NSApp.mainMenu = MainMenu.build()` runs only in `ShellModule`'s `OnCreate`, so no shortcut
+   reaches a command. The native command handlers themselves are installed (`NativeLaunchScheduler.install()` →
+   `NativeSettingsWindow.install()` → `NativeWorkspaceCommands.install()`).
+3. **No page host.** In the legacy layout, a page's view is mounted by the React Native card (`LegacyContentCard`). The
+   native pool (`TabPoolHost.start()`) is started only by `TabPoolModule`'s `OnCreate` (`poolAvailable: false`). So no
+   tab is ever created in Chrome: no DevTools target, and no request reaches the page's server.
+4. **The native layout falls back to legacy.** With `SOLARA_NATIVE_WINDOW_LAYOUT=1` the window logs `uses the complete
+   legacy path: pane guest factory unavailable`. `NativePaneRoots.available` needs `WindowHost.makeRootView`, which only
+   the React Native factory provides. So both layouts behave the same with React Native off.
+
+| Feature | Legacy layout | Native layout | What fails | Native cause | JS it still depends on | Slice |
+| --- | --- | --- | --- | --- | --- | --- |
+| Launch, store, quit | ran: works | ran: works | — | — | — | N0 |
+| Metro / bundle | ran: no request | ran: no request | — | — | — | N0 |
+| Windows | ran: opens, empty | ran: opens, empty (falls back to legacy) | No content: no sidebar, card or toolbar | `makeContentView` returns a plain `NSView`; `makeRootView` unset | `main.tsx`, `App.tsx`, `LegacyWindow.tsx`, `components/layout/windowLayout.ts`, `components/layout/ShellBackdrop.tsx`, `components/WindowToolbar.tsx` | N4a, N4b, N8 |
+| Tabs, pages | ran: fails | ran: fails | No tab is created in Chrome | Tab pool starts only from `TabPoolModule.OnCreate` | `LegacyContentCard.tsx`, `ContentCard.tsx`, `PaneContent.tsx`, `InlinePage.tsx`, `PooledPageProps.tsx`, `pooledPages.ts`, `lib/pagesPool.ts`, `packages/solaracore/src/WebView.tsx` | N4b, N8 |
+| Main menu, every shortcut | ran: none | ran: none | ⌘, ⌘T ⌘L ⌘F ⌘= ⌘Y ⌥⌘L ⌘1–9 match nothing | `ShellModule.OnCreate` builds the menu; it also installs FocusHandoff, the tab-number hint monitor and the window-event and appearance observers | none for the menu itself (`lib/commands.ts` only on Debug `onCommand`) | N8 |
+| Sidebar | ran: none | ran: none | `sidebarShell` null | A guest of the React Native window root; `HostedModule.OnCreate` declares the hosted kinds | `Sidebar.tsx`, `components/sidebar/{NativeSidebar.tsx,sidebarShell.ts,state.ts,actions.ts,AddressBar.tsx,nativeDrag.ts}` | N4a, N4b |
+| Omnibox, command panel | ran: fails | ran: fails | ⌘L opens nothing | No menu; panel placement is in JS | `CommandPanel.tsx`, `components/omnibox/{NativeOmniboxBar.tsx,nativeBar.tsx,nativeActions.ts}` | N5 |
+| New Tab page | ran: fails | ran: fails | ⌘T adds no tab | No menu; New Tab is a React Native pane | `NewTabPage.tsx`, `components/ntp/*` | N6b |
+| Find | ran: fails | ran: fails | ⌘F opens nothing | No menu, no page | `FindBar.tsx`, `components/layout/PaneOverlays.tsx` | N6a |
+| Zoom | ran: fails | ran: fails | ⌘= does nothing | No menu, no page | `components/site/ZoomHost.tsx`, `PaneOverlays.tsx` | N6a |
+| Site info | read | read | No popover | `NativeSiteControls` refreshes from `ToolbarModule.OnCreate`'s catalog emitter | `components/site/SitePanelHost.tsx` | N6a |
+| Selection search | read | read | No bar | `SettingsModule.OnCreate` starts `NativeSelectionTools` | `components/site/SelectionHost.tsx` | N6a |
+| Sad tab | ran: fails | ran: fails | No page to crash | No page host | `components/layout/sadTabState.ts`, `PaneOverlays.tsx` | N6b |
+| Status bubble, pane overlays | read | read | No overlays | `NativePaneOverlays.start()` runs only in `MediaModule.OnCreate` | `PaneContent.tsx`, `PaneOverlays.tsx`, `components/layout/nativePaneOverlays.ts` | N6b |
+| Swipe | read | read | No pages to swipe between | No page host | `components/layout/{SwipeOverlay.tsx,swipeMotion.ts}` | N6b |
+| History | ran: fails | ran: fails | ⌘Y opens nothing | No menu | `components/layout/{HistoryPopover.tsx,history.ts}`, `lib/history.ts` | N6b |
+| Downloads | ran: fails | ran: fails | ⌥⌘L opens nothing; download events have no listener | No menu; `SolaraCoreServices.downloadsHandler` is set only in `CefModule.OnCreate` | `Downloads.tsx` | N6b |
+| Settings window | ran: fails | ran: fails | ⌘, opens nothing (other routes untried) | No menu | — | N8 |
+| Settings actions | read | read | Privacy, passwords and CSV, autofill, sync and memory actions call JS | `SettingsJS.swift` | `components/settings/native/{privacy,passwords,autofill,sync,resources}.ts` | N1 |
+| Onboarding | ran: fails | ran: fails | A first launch shows no onboarding (`onboarding.state.active` false) | The start or resume decision is JS | `components/onboarding/{state.ts,OnboardingOverlay.tsx,sites.ts}` | N2 |
+| Little Solara | read | read | Never installed | `NativeLittleSolara.install()` runs only in `MediaModule.OnCreate`; it is hosted in `LegacyContentCard` | `components/littleSolara/{LittleSolaraWindow.tsx,SmallChrome.tsx}`, `SmallWindowCard.tsx` | N7 |
+| PiP, media | read | read | No media rows, cast or PiP preferences | `MediaModule.OnCreate` (`NativeMedia.register`, `NativeCast.start`, `NativeDisplayCapture.start`); `SettingsModule.OnCreate` (`PictureInPictureAdapter.install`, `NativeMediaPreferences.start`) | `components/media/nativeMedia.tsx` | N4b, N8 |
+| Sync, pairing | read | read | No sync on stable; pairing never bootstraps | `SyncModule.OnCreate` (`PairingServices.bootstrap`); `StoreModule.OnCreate` registers the store with pairing | `sync/{engine.ts,adapters.ts,pinned.ts,pairingNative.ts}` | N2, N3 |
+| Bookmarks | read | read | The bookmark owner never starts | `NativeBookmarkLaunch.start()` runs only in `SettingsModule.OnCreate` (`select()` also runs from the launch scheduler) | `store/bookmarks.ts`, `lib/bookmarkWriter.ts` | N8 |
+| Extensions | read | read | No toolbar actions, commands or popups | `ToolbarModule.OnCreate`, `SettingsModule.OnCreate` (catalog, search engines, tabs, sheets), `ExtensionsModule`, `ChromeUIModule` | none beyond the event listeners | N8 |
+| Updates | read | read | No update checks | `AppUpdater.shared.start()` (with `AppIcons.restore`, `DockTile.relabel`) runs only in `AppModule.OnCreate` | `lib/pendingUpdate.ts` | N8 |
+| Engine events, system state | read | read | Engine, tab-strip, permission and content-blocker events have no handler | `CefModule.OnCreate` sets them, and starts `SystemState`; `WebKitModule.OnCreate` sets WebKit's | `components/pageEvents.ts`, `packages/solaracore/src/{engine,module,native}.ts` | N8 |
+
+Slice N8 is where everything an Expo module's `OnCreate` installs moves to native launch, before the factory becomes
+optional. Moving the main menu and the tab pool first would turn most rows above from failing to testable.
+
+### JS store-mirror readers, recounted
+
+49 non-test files under `apps/browser/src` at `dfae1ab1d`; N0 adds none (it changes no JS). The same pattern gives the
+plan's 49. It counts the projection readers the mirror became, plus the roadmap's three words:
+
+```
+cd apps/browser/src && git grep -l -E 'readWorkspace|useNativeWorkspaceProjection|useNativeTabProjection|readTabProjection|watchWorkspaceProjection|useBrowser|getState|subscribe' -- '*.ts' '*.tsx' ':!*.test.*' ':!test-native/*'
+```
+
+It over-counts: `subscribe` also matches event subscriptions. `sync/fixtures/pinned-v0.2.{38,40}.ts` are fixtures, and
+the dev-only files (`lib/dev*.ts`, `lib/perfProbe.ts`) are test harness. Hits per file:
+
+| Area | Files (hits) |
+| --- | --- |
+| Window and pane layout | `components/layout/{windowLayout.ts (9), pageState.ts (8), nativeSplitChrome.ts (6), dockMotion.ts (4), paneFeed.ts (4), peekHold.ts (2), tabDrag.ts (2), nativeToolbarPresentation.ts (2), measuredWidths.ts (1), NativePaneFallback.tsx (1), nativePaneFallbackFeed.ts (1)}` |
+| Cards and pages | `components/{LegacyContentCard.tsx (5), NativeToolbar.tsx (5), pageEvents.ts (4), InlinePage.tsx (3), PaneContent.tsx (3), PooledPageProps.tsx (2), CommandPanel.tsx (1)}` |
+| History | `components/layout/{history.ts (15), HistoryPopover.tsx (2)}`, `lib/history.ts (4)` |
+| Sidebar | `components/sidebar/{actions.ts (3), AddressBar.tsx (1), nativeDrag.ts (1), state.ts (1)}`, `store/sidebarRail.ts (2)` |
+| Onboarding | `components/onboarding/{state.ts (12), sites.ts (3), OnboardingOverlay.tsx (1)}` |
+| Sync | `sync/{adapters.ts (23), engine.ts (19), pinned.ts (3)}`, fixtures `sync/fixtures/pinned-v0.2.40.ts (5), pinned-v0.2.38.ts (3)` |
+| Services | `lib/{actions.ts (9), focusHandoff.ts (6), engineSignIn.ts (5), favicons.ts (5), lazyProfiles.ts (4), slowTimers.ts (3), commandShortcuts.ts (2), theme.ts (2), pendingUpdate.ts (1)}`, `components/site/developerMode.ts (1)` |
+| Store facade | `store/workspaceReads.ts (12)` (the readers' own definitions) |
+| Dev and test harness | `lib/{perfProbe.ts (14), devWorkspace.ts (5), devHarness.ts (3), devBookmarkSync.ts (2)}` |
+
 ## Appendix: full file inventory
 
 Paths are repository-relative. a = RN pixels; b = behavior; c = data; d = glue.

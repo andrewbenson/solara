@@ -46,6 +46,16 @@ Read once at launch from the environment, for a bench or a bisect; each falls ba
 | `SOLARA_SYSTEM_FONTS=on` | expo-constants lists every font family at launch (`patches/expo-constants@18.0.14.patch`) |
 | `SOLARA_EARLY_NAVIGATE=off` | a navigation is sent to the engine by its view's effect after React re-renders, not by the store action (`lib/earlyNavigate.ts`) |
 
+## React Native (0.4.11)
+
+`SOLARA_REACT_NATIVE=0` launches Solara without React Native, in Debug and Release builds alike: a supported fallback
+control, not a test seam. The app delegate reads it once at launch (`ReactNativeLaunch` in SolaraModel) and then never
+creates the React Native factory or its host, so no JS bundle is loaded and nothing asks Metro for one; a window's
+content view is then a plain native view and `WindowHost.makeRootView` stays unset. It logs `[launch] React Native is
+off: SOLARA_REACT_NATIVE=0`. Anything else, or the variable unset, starts React Native as before. What still needs React
+Native is the work list `apps/browser/scripts/rn-off-test.mjs` keeps (its expected failures) and
+`docs/native/rn-inventory.md` › "Launching without React Native".
+
 ## Developer flags (off by default, debug builds only)
 
 Read through `launchEnvironment`, so a release build never sees them. A prototype lives here until the owner decides.

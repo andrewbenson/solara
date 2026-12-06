@@ -84,13 +84,34 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
         case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
+        case "input.key":
+          let keys = Set(request.args.keys)
+          guard keys.isSuperset(of: ["windowId", "key", "modifiers", "keyCode"]),
+            keys.isSubset(of: ["windowId", "key", "modifiers", "keyCode", "focus", "send"]),
+            let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
+            let key = request.args["key"] as? String, (1...8).contains(key.utf8.count),
+            let modifiers = request.args["modifiers"] as? [String], modifiers.count <= 4,
+            modifiers.allSatisfy({ ["command", "shift", "option", "control"].contains($0) }),
+            let keyCode = Self.number(request.args["keyCode"]), keyCode >= 0, keyCode < 128, keyCode.rounded() == keyCode
+          else { throw ProbeFailure.invalidArgument }
+          let focus = request.args["focus"] as? String
+          guard focus == nil || focus == "page" || focus == "window", keys.contains("focus") == (focus != nil) else { throw ProbeFailure.invalidArgument }
+          let send = request.args["send"] as? NSNumber
+          guard !keys.contains("send") || (send.map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false) else { throw ProbeFailure.invalidArgument }
+          guard NativeStoreHandle.store?.state.windows[windowId] != nil, let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
+          try checkAction(request, window: window)
+          let expires = request.expiresAtMs
+          ShortcutRead.press(windowId: windowId, key: key, modifiers: modifiers, keyCode: Int(keyCode), focus: focus, send: send?.boolValue ?? false) { handledBy in
+            self.reply(["id": id, "protocol": 1, "result": ["handledBy": handledBy as Any? ?? NSNull()]], id: id, expiresAtMs: expires)
+          }
+          continue
         #endif
         case "earlyWindow.decision":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }

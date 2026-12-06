@@ -1,0 +1,367 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+
+const LEGS = ["control", "off", "audit", "calibrate"];
+const DEFAULT_LEGS = ["control", "off", "audit"];
+const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>]
+
+Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through the native probes, never ac.*.
+Each launch is hidden, with its own data folder, and points React Native's bundle location (SOLARA_JS_LOCATION) at a
+listener this script owns, so any request React Native makes for its bundle or the packager's status is counted.
+
+  control  the switch unset: React Native starts and asks the listener for its bundle at least once, so the zero the
+           off leg asserts proves something
+  off      SOLARA_REACT_NATIVE=0: React Native never starts (storeUnavailable.state's reactNativeStarted, the
+           "[launch] React Native is off" line), a window opens, its tab loads a page from a local server (the server
+           sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, nothing asks the
+           listener or :8081 for anything, and Quit ends the process within 15 s with no crash report or teardown
+           watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
+  audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
+           read from state.snapshot; --json writes every result for the work list
+  calibrate  not run by default: the same window, tab, Settings and audit checks with React Native on, its JS from
+           Metro on METRO_PORT, and no expected failures; every check must pass there, or it can't tell when a later
+           slice fixes its feature
+
+A check that fails today for a known reason is an expected failure (XFAIL, with its reason in EXPECTED) and keeps the
+run green; one that then passes fails the run with "drop the xfail", so the list only ever shrinks. Run it with
+SOLARA_NATIVE_WINDOW_LAYOUT unset and =1: the two layouts host window content differently, and the expected failures
+are listed per layout.`;
+
+const args = process.argv.slice(2);
+if (args.includes("--list")) {
+  console.log(LEGS.join("\n"));
+  process.exit(0);
+}
+const jsonAt = args.indexOf("--json");
+const jsonFile = jsonAt >= 0 ? resolve(args[jsonAt + 1] ?? "") : null;
+const positional = args.filter((a, i) => !a.startsWith("--") && (jsonAt < 0 || i !== jsonAt + 1));
+if (args.includes("--help") || !positional.length) {
+  console.log(HELP);
+  process.exit(args.includes("--help") ? 0 : 2);
+}
+const [appArg, ...picked] = positional;
+const appPath = resolve(appArg);
+assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vista/"), "use an isolated Debug app");
+for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--list)`);
+const legs = picked.length ? picked : DEFAULT_LEGS;
+const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" ? "native" : "legacy";
+const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
+const rep = reporter(join(scratch, "rn-off-test.log"), { name: `rn-off-test (${layout} layout)` });
+const q = JSON.stringify;
+
+const NO_PAGE_HOST = "no page host: the legacy window's card (LegacyContentCard) mounts the page view in React Native, and the native pool (TabPoolHost) only starts from TabPoolModule's OnCreate, so the tab is never created in Chrome (N4b, N8)";
+const NO_MENU = "no main menu: NSApp.mainMenu = MainMenu.build() runs only in ShellModule's OnCreate, so no shortcut matches a menu item (N8)";
+const NO_SIDEBAR = "no sidebar: the window's content is the plain view WindowHost.makeContentView returns without the factory; the native sidebar shell is a guest of the React Native window root (N4a, N4b)";
+const COMMON = {
+  "tab-loads-a-page": NO_PAGE_HOST,
+  "settings-opens": NO_MENU,
+  "audit-main-menu": NO_MENU,
+  "audit-sidebar": NO_SIDEBAR,
+  "audit-page-hosted": NO_PAGE_HOST,
+  "audit-tab-switch": `${NO_MENU}; the second page would also need a page host`,
+  "audit-new-tab": `${NO_MENU}; the New Tab page is also hosted by a React Native pane (NewTabPage.tsx)`,
+  "audit-omnibox": `${NO_MENU}; the command panel's placement is also CommandPanel.tsx (N5)`,
+  "audit-find": `${NO_MENU}; Find's bar is also PaneOverlays/FindBar.tsx (N6a)`,
+  "audit-zoom": `${NO_MENU} and no page to zoom; the zoom popover's anchor is also ZoomHost.tsx (N6a)`,
+  "audit-history": `${NO_MENU}; the History page would also need a page host (N6b)`,
+  "audit-sad-tab": `${NO_PAGE_HOST}; with no page there is no renderer to crash`,
+  "audit-downloads": `${NO_MENU}; the panel's projection still comes from Downloads.tsx (N6b)`,
+  "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
+};
+const NATIVE_FALLS_BACK = "the native layout falls back to the legacy path (\"pane guest factory unavailable\": NativePaneRoots needs WindowHost.makeRootView, which only the React Native factory provides)";
+const EXPECTED = {
+  legacy: COMMON,
+  native: Object.fromEntries(Object.entries(COMMON).map(([name, reason]) => [name, `${NATIVE_FALLS_BACK}; ${reason}`])),
+};
+const expected = EXPECTED[layout];
+const outcomes = [];
+
+let calibrating = false;
+const check = async (checkName, fn) => {
+  const name = calibrating ? `calibrate:${checkName}` : checkName;
+  const reason = calibrating ? undefined : expected[checkName];
+  let error = null;
+  let evidence;
+  const t0 = Date.now();
+  try {
+    evidence = await fn();
+  } catch (e) {
+    error = e;
+  }
+  const first = (e) => String(e?.message ?? e).split("\n")[0].slice(0, 300);
+  outcomes.push({ name, layout, ok: !error, expectedFailure: reason ?? null, error: error ? first(error) : null, evidence: evidence ?? null });
+  if (reason && error) {
+    rep.say(`XFAIL ${name}: ${reason} (${first(error)})`);
+    return false;
+  }
+  if (reason && !error) {
+    rep.record(name, { ms: Date.now() - t0, error: new Error(`passed, but EXPECTED lists it (${reason}): drop the xfail`) });
+    return true;
+  }
+  rep.record(name, { ms: Date.now() - t0, error, evidence });
+  return !error;
+};
+
+const listenMetro = async () => {
+  const seen = [];
+  const server = createTcpServer((socket) => {
+    seen.push(Date.now());
+    socket.once("data", (d) => seen.push(String(d).split("\r\n")[0]));
+    socket.end("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { port: server.address().port, requests: () => seen.filter((x) => typeof x === "string"), connections: () => seen.filter((x) => typeof x === "number").length, close: () => server.close() };
+};
+const listenPages = async () => {
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url);
+    const name = req.url.slice(1).replace(/[^a-z0-9-]/gi, "") || "page";
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><title>${name}</title><p id="ready">${name}</p><a href="/linked">link</a>`);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: (name) => `http://127.0.0.1:${server.address().port}/${name}`, hits, close: () => server.close() };
+};
+const tcpPeers = (pid) => {
+  try {
+    return execFileSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP"], { encoding: "utf8", timeout: 10000 }).split("\n").slice(1).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
+  let last;
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
+    try {
+      last = await read();
+      if (accept(last)) return last;
+    } catch (e) {
+      if (/exited/.test(e.message)) throw e;
+      last = e.message;
+    }
+  }
+  throw new Error(`${what} within ${ms / 1000} s; last: ${q(last).slice(0, 300)}`);
+};
+
+const running = new Set();
+let auditing = false;
+const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {} }) => {
+  const fixture = tabs ? session({ tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })) }) : undefined;
+  const app = await launch(appPath, {
+    data: join(scratch, name), fresh: true, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
+    env: { SOLARA_REACT_NATIVE: off ? "0" : null, ...env },
+  });
+  running.add(app);
+  rep.log(`launched pid ${app.pid} for ${name}${off ? " with SOLARA_REACT_NATIVE=0" : ""}, bundle location localhost:${metro.port}`);
+  return app;
+};
+const stop = async (app) => {
+  running.delete(app);
+  return app.quit();
+};
+const storeOpened = (app) => until("the native store opened", () => app.probe("storeUnavailable.state", {}, { timeout: 5000 }), (s) => s.storeOpened || s.shown, 60000);
+const snapshot = (app, args = {}) => app.snapshot(args, { timeout: 10000 });
+const browserWindow = (snap) => snap.windows?.find((w) => w.id === "w1");
+const press = (app, key, keyCode, modifiers = ["command"], how = {}) => app.probe("input.key", { windowId: "w1", key, modifiers, keyCode, ...how }, { timeout: 10000 });
+const inPage = { focus: "page", send: true };
+
+if (legs.includes("control")) {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  try {
+    const app = await start("control", { off: false, metro, pages });
+    try {
+      await check("control-react-native-starts", async () => {
+        const state = await storeOpened(app);
+        assert.equal(state.reactNativeStarted, true, "React Native starts with the switch unset");
+        await until("React Native asked the listener for its bundle", async () => metro.connections(), (n) => n > 0, 30000);
+        return { connections: metro.connections(), requests: metro.requests().slice(0, 4) };
+      });
+    } finally {
+      await stop(app).catch((e) => rep.log(`couldn't quit the control: ${e.message}`));
+    }
+  } finally {
+    metro.close();
+    pages.close();
+  }
+}
+
+let pageName = "off";
+if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
+if (legs.includes("calibrate")) {
+  calibrating = true;
+  await runLaunch("calibrate");
+}
+
+async function runLaunch(mode) {
+  const off = mode === "off";
+  pageName = mode;
+  const runsChecks = !off || legs.includes("off");
+  const runsAudit = !off || legs.includes("audit");
+  const metroPort = Number(process.env.METRO_PORT ?? 8081);
+  const metro = off ? await listenMetro() : { port: metroPort, close() {} };
+  const pages = await listenPages();
+  const app = await start(mode, { off, metro, pages, tabs: 2 });
+  let quitHow = null;
+  try {
+    if (off && runsChecks) {
+      await check("react-native-off", async () => {
+        const state = await storeOpened(app);
+        assert.equal(state.reactNativeStarted, false, `React Native never starts: ${q(state)}`);
+        await until("the app logged that React Native is off", async () => app.output(), (t) => t.includes("[launch] React Native is off: SOLARA_REACT_NATIVE=0"), 10000);
+        return { storeOpened: state.storeOpened, shown: state.shown };
+      });
+    }
+    if (runsChecks) {
+      if (!off) await storeOpened(app);
+      await check("window-opens", async () => {
+        const snap = await until("window w1 is visible", () => snapshot(app), (s) => browserWindow(s)?.visible === true);
+        const w = browserWindow(snap);
+        return { visible: w.visible, frame: w.frame, chromeWindowNumber: w.chromeWindowNumber, shell: w.shell !== null };
+      });
+      await check("tab-loads-a-page", async () => {
+        const url = pages.url(`${pageName}-1`);
+        await until("the page server saw the active tab's request", async () => pages.hits, (h) => h.includes(`/${pageName}-1`), off ? 20000 : 60000);
+        const page = await app.page(`/${pageName}-1`, { timeout: 15000 });
+        try {
+          const title = await until("the page finished loading", () => page.eval("document.readyState === 'complete' && document.title"), (t) => t === `${pageName}-1`, 15000);
+          const snap = await until("the store hosts the tab live", () => snapshot(app), (s) => s.tabs?.find((t) => t.id === "t1")?.live);
+          return { title, url, live: snap.tabs.find((t) => t.id === "t1").live };
+        } finally {
+          page.close();
+        }
+      });
+      await check("settings-opens", async () => {
+        const pressed = await press(app, ",", 43);
+        const snap = await until(`the Settings window is visible after ⌘, (handled by ${pressed.handledBy})`, () => snapshot(app), (s) => s.windows?.find((w) => w.id === "settings")?.visible === true, 10000);
+        return { handledBy: pressed.handledBy, settings: Object.keys(snap.windows.find((w) => w.id === "settings").settings ?? {}).slice(0, 8) };
+      });
+    }
+    if (runsAudit) {
+      await audit(app, pages);
+      await check("audit-onboarding", async () => {
+        const fresh = await start(`${mode}-onboarding`, { off, metro, pages, onboarded: false, tabs: 0, env: { SOLARA_ONBOARDING: "1" } });
+        try {
+          await storeOpened(fresh);
+          const snap = await until("a first launch shows onboarding", () => snapshot(fresh), (s) => s.onboarding?.state?.active === true || s.hostedKinds?.includes("onboarding") && s.windows?.some((x) => x.kind === "onboarding"));
+          return { onboarding: snap.onboarding };
+        } finally {
+          await stop(fresh).catch(() => {});
+        }
+      });
+    }
+    if (off && runsChecks) {
+      await check("no-metro-request", async () => {
+        const peers = tcpPeers(app.pid).filter((l) => l.includes(":8081") || l.includes(`:${metro.port}`));
+        assert.deepEqual(peers, [], "no socket to Metro or the bundle listener");
+        assert.equal(metro.connections(), 0, `nothing asked the bundle listener for anything: ${q(metro.requests())}`);
+        return { connections: 0 };
+      });
+      await check("quit-within-15s", async () => {
+        const pid = app.pid;
+        const launchedAt = app.launchedAt;
+        const t0 = Date.now();
+        quitHow = await stop(app);
+        assert.equal(quitHow.how, "quit", `Quit ended the process (not SIGTERM/SIGKILL): ${q(quitHow)}`);
+        assert.ok(Date.now() - t0 <= 15000, `within 15 s: ${Date.now() - t0} ms`);
+        assert.doesNotMatch(app.output(), /Teardown watchdog expired/, "no teardown watchdog");
+        assert.deepEqual(crashReportsForInstance(app.data, pid, launchedAt), [], "no crash report");
+        return { ms: Date.now() - t0 };
+      });
+    }
+  } finally {
+    if (!quitHow) await stop(app).catch((e) => rep.log(`couldn't quit: ${e.message}`));
+    metro.close();
+    pages.close();
+  }
+}
+
+async function audit(app, pages) {
+  auditing = true;
+  await storeOpened(app);
+  await until("window w1 is in the store", () => snapshot(app), (s) => browserWindow(s));
+  const w = async () => browserWindow(await snapshot(app));
+  await check("audit-main-menu", async () => {
+    const snap = await until("the main menu has Settings… on ⌘,", () => snapshot(app, { windowId: "w1", shortcutTable: ["Settings"] }), (s) => browserWindow(s)?.shortcutTable?.some((i) => i.command === "openSettings"), 8000);
+    return { items: browserWindow(snap).shortcutTable };
+  });
+  await check("audit-sidebar", async () => {
+    const win = await until("the sidebar is drawn", w, (x) => x?.sidebarShell && x.sidebarOpen);
+    return { sidebarShell: Object.keys(win.sidebarShell).slice(0, 6) };
+  });
+  await check("audit-page-hosted", async () => {
+    const snap = await until("the active tab's page is hosted in the window", () => snapshot(app, { pages: true }), (s) => s.tabs?.find((t) => t.id === "t1")?.live && browserWindow(s)?.chromeWindowNumber);
+    return { live: snap.tabs.find((t) => t.id === "t1").live };
+  });
+  await check("audit-tab-switch", async () => {
+    const pressed = await press(app, "2", 19, ["command"], inPage);
+    const win = await until("⌘2 selects the second tab", w, (x) => x?.selectedTabId === "t2");
+    await until("the second tab's page loads", async () => pages.hits, (h) => h.includes(`/${pageName}-2`));
+    return { handledBy: pressed.handledBy, selected: win.selectedTabId };
+  });
+  await check("audit-new-tab", async () => {
+    const before = (await w()).tabIds.length;
+    const pressed = await press(app, "t", 17, ["command"], inPage);
+    const win = await until("⌘T adds a tab", w, (x) => x?.tabIds.length > before);
+    const snap = await snapshot(app);
+    return { handledBy: pressed.handledBy, tabs: win.tabIds.length, newTabAvailable: snap.newTabAvailable, hostedKinds: snap.hostedKinds };
+  });
+  await check("audit-zoom", async () => {
+    await press(app, "1", 18, ["command"], inPage);
+    await until("tab t1 is selected", w, (x) => x?.selectedTabId === "t1");
+    const pressed = await press(app, "=", 24, ["command"], inPage);
+    const zoomed = async () => {
+      const s = await snapshot(app);
+      return { zoom: s.tabs?.find((t) => t.id === "t1")?.zoom, overlays: browserWindow(s)?.overlays?.map((o) => o.kind), handledBy: pressed.handledBy };
+    };
+    const seen = await until("⌘= zooms the page", zoomed, (z) => z.zoom > 1);
+    await press(app, "0", 29, ["command"], inPage);
+    return seen;
+  });
+  await check("audit-find", async () => {
+    const pressed = await press(app, "f", 3, ["command"], inPage);
+    const snap = await until("⌘F opens Find", () => snapshot(app), (s) => s.tabs?.find((t) => t.id === "t1")?.find?.open);
+    await press(app, "\u001b", 53, [], inPage);
+    return { handledBy: pressed.handledBy, paneOverlays: browserWindow(snap).paneOverlays };
+  });
+  await check("audit-omnibox", async () => {
+    const pressed = await press(app, "l", 37, ["command"], inPage);
+    const win = await until("⌘L opens the omnibox", w, (x) => x?.panelOpen === true || x?.omnibox?.open === true || x?.focusedURL);
+    await press(app, "\u001b", 53, [], inPage);
+    return { handledBy: pressed.handledBy, panelOpen: win.panelOpen, omnibox: win.omnibox ?? win.focusedURL };
+  });
+  await check("audit-history", async () => {
+    const pressed = await press(app, "y", 16, ["command"], inPage);
+    const snap = await until("⌘Y opens the History page in a tab", () => snapshot(app), (s) => s.tabs?.some((t) => /:\/\/history\b/.test(t.url)));
+    return { handledBy: pressed.handledBy, tab: snap.tabs.find((t) => /:\/\/history\b/.test(t.url)).url };
+  });
+  await check("audit-downloads", async () => {
+    const pressed = await press(app, "l", 37, ["command", "option"], inPage);
+    const snap = await until("⌥⌘L opens Downloads", () => snapshot(app), (s) => browserWindow(s)?.overlays?.some((o) => o.kind === "downloads"));
+    await press(app, "\u001b", 53, [], inPage);
+    return { handledBy: pressed.handledBy, overlays: browserWindow(snap).overlays.map((o) => o.kind) };
+  });
+  await check("audit-sad-tab", async () => {
+    const page = await app.page(`/${pageName}-1`, { timeout: 10000 });
+    await page.send("Page.crash").catch(() => {});
+    page.close();
+    const snap = await until("a crashed tab shows the sad tab", () => snapshot(app), (s) => browserWindow(s)?.overlays?.some((o) => o.kind === "sadTab"));
+    return { overlays: browserWindow(snap).overlays.map((o) => o.kind) };
+  });
+  if (jsonFile) writeFileSync(jsonFile, JSON.stringify(outcomes, null, 2));
+}
+
+for (const app of [...running]) await stop(app).catch(() => {});
+if (jsonFile) writeFileSync(jsonFile, JSON.stringify(outcomes, null, 2));
+const xfails = outcomes.filter((o) => o.expectedFailure && !o.ok);
+if (xfails.length) rep.say(`${xfails.length} expected failure(s) (${layout} layout): ${xfails.map((o) => o.name).join(", ")}`);
+process.exit(rep.summary() ? 0 : 1);

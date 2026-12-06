@@ -1156,5 +1156,15 @@ public enum ShortcutRead {
     if focusTrace { result["focusTrace"] = FocusHandoff.shared.trace }
     return result
   }
+
+  #if DEBUG
+  public static func press(windowId: String, key: String, modifiers: [String], keyCode: Int, focus: String?, send: Bool, done: @escaping (String?) -> Void) {
+    var press: [String: Any] = ["key": key, "modifiers": modifiers, "keyCode": keyCode, "asKey": true, "send": send]
+    if let focus { press["focus"] = focus }
+    KeyEquivalents.press(windowId: windowId, press) {
+      done($0["handledBy"] as? String)
+    }
+  }
+  #endif
 }
 #endif

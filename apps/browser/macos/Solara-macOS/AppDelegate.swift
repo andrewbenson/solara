@@ -2,6 +2,7 @@ import AppKit
 import Expo
 import React
 import SolaraCore
+import SolaraModel
 import SolaraSettingsAdapter
 import SolaraShell
 import SolaraStore
@@ -65,28 +66,39 @@ final class AppDelegate: ExpoAppDelegate {
         refreshExtensions: NativeExtensionSync.refresh)
 
     }
-    let delegate = ReactNativeDelegate()
-    let factory = ExpoReactNativeFactory(delegate: delegate)
-    delegate.dependencyProvider = RCTAppDependencyProvider()
-    reactNativeDelegate = delegate
-    reactNativeFactory = factory
-    bindReactNativeFactory(factory)
+    let factory = ReactNativeLaunch.startsThisLaunch ? startReactNativeFactory() : nil
 
     WindowHost.makeWindow = { BrowserWindow() }
     WindowHost.makeContentView = { [weak factory] windowId in
       (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
         withModuleName: "main", initialProperties: ["windowId": windowId, "kind": WindowHost.openingKinds[windowId] ?? "browser"], launchOptions: nil) ?? NSView()
     }
-    WindowHost.makeRootView = { [weak factory] module, props in
-      (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
-        withModuleName: module, initialProperties: props, launchOptions: nil)
+    if let factory {
+      WindowHost.makeRootView = { [weak factory] module, props in
+        (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
+          withModuleName: module, initialProperties: props, launchOptions: nil)
+      }
     }
     NativeLaunchScheduler.install()
     NativeSidebarPositionSupport.install()
     NativeHooks.start()
-    factory.rootViewFactory.initializeReactHost(launchOptions: nil)
+    if let factory {
+      factory.rootViewFactory.initializeReactHost(launchOptions: nil)
+    } else {
+      NSLog("[launch] React Native is off: %@=0", ReactNativeLaunch.variable)
+    }
 
     super.applicationDidFinishLaunching(notification)
+  }
+
+  private func startReactNativeFactory() -> ExpoReactNativeFactory {
+    let delegate = ReactNativeDelegate()
+    let factory = ExpoReactNativeFactory(delegate: delegate)
+    delegate.dependencyProvider = RCTAppDependencyProvider()
+    reactNativeDelegate = delegate
+    reactNativeFactory = factory
+    bindReactNativeFactory(factory)
+    return factory
   }
 
   override func application(_ application: NSApplication, open urls: [URL]) {

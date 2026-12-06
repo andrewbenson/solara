@@ -34,7 +34,7 @@ function pageCreated(pool: TabPool, engine: PageEngine, seq: number, identity: P
   const register = webviewRef(tabId);
   register(pooledWebViewHandle((method, args) => pool.pageCall(tabId, method, args, registrationGeneration)));
   notePooledPage(tabId, true);
-  pooled.set(tabId, { session, handlers: pageEventHandlers(session), register });
+  pooled.set(tabId, { session, handlers: pageEventHandlers(session, { identityChecked: true }), register });
 }
 
 function pageGone(tabId: string) {

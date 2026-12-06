@@ -5,9 +5,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const S = () => store.getState();
 const watch = (fields, listener) => typeof ac.watchWorkspace === "function" ? ac.watchWorkspace(fields, listener) : store.subscribe(listener);
 const windowId = () => S().ui.focusedWindowId;
-const activeId = () => {
-  const s = S();
-  const w = s.windows[windowId()];
+const activeId = (s = S()) => {
+  const w = s.windows[s.ui.focusedWindowId];
   return w.activeTabIds[w.profileId];
 };
 
@@ -27,14 +26,17 @@ async function until(test, timeoutMs, step = 25) {
 }
 
 async function quiet(ms = 400) {
-  await until(() => !S().live[activeId()]?.isLoading, 8000);
+  await until(() => {
+    const s = S();
+    return !s.live[activeId(s)]?.isLoading;
+  }, 8000);
   await sleep(ms);
 }
 
 const total = (counter) => Object.values(counter ?? {}).reduce((a, b) => a + (typeof b === "number" ? b : 0), 0);
 const historyLoaded = () => {
-  const s = S();
-  return s.profileOrder.filter((id) => !id.startsWith("incognito:")).every((id) => s.historyReady[id]);
+  const { historyReady, profileOrder } = S();
+  return historyReady === undefined || profileOrder.every((id) => id.startsWith("incognito:") || historyReady[id]);
 };
 
 async function settled(quietMs = 3000, timeoutMs = 30000) {
@@ -238,12 +240,13 @@ const scenarios = {
   async openClose({ count = 20, origin } = {}) {
     const w = windowId();
     await quiet();
+    const { newTab, closeTab } = S();
     P.reset();
     const open = [];
     const ids = [];
     for (let i = 0; i < count; i++) {
       let id;
-      open.push(timed(() => (id = S().newTab(w, { url: `${origin}/p/new-${i}-${Date.now()}` }))));
+      open.push(timed(() => (id = newTab(w, { url: `${origin}/p/new-${i}-${Date.now()}` }))));
       ids.push(typeof id === "string" ? id : id?.id ?? activeId());
       await sleep(150);
     }
@@ -252,7 +255,7 @@ const scenarios = {
     P.reset();
     const close = [];
     for (const id of ids.reverse()) {
-      close.push(timed(() => S().closeTab(id)));
+      close.push(timed(() => closeTab(id)));
       await sleep(150);
     }
     await sleep(500);
@@ -281,15 +284,20 @@ const scenarios = {
   },
 
   async pageLoad({ origin, runs = 3 } = {}) {
+    const adapter = globalThis.expo.modules.SolaraStoreAdapter;
+    const loading = typeof adapter?.readTabProjection === "function"
+      ? (tab) => JSON.parse(adapter.readTabProjection(tab) ?? "null")?.live?.isLoading
+      : (tab) => S().live[tab]?.isLoading;
     const results = [];
     for (let r = 0; r < runs; r++) {
       await quiet(600);
       const tab = activeId();
+      const { navigate } = S();
       P.reset();
       const t0 = Date.now();
-      timed(() => S().navigate(tab, `${origin}/heavy?run=${r}-${Date.now()}`));
-      await until(() => S().live[tab]?.isLoading, 3000, 5);
-      await until(() => !S().live[tab]?.isLoading, 15000, 10);
+      timed(() => navigate(tab, `${origin}/heavy?run=${r}-${Date.now()}`));
+      await until(() => loading(tab), 3000, 5);
+      await until(() => !loading(tab), 15000, 10);
       const loadMs = Date.now() - t0;
       await sleep(1000);
       results.push({ loadMs, stats: P.read() });
@@ -458,6 +466,8 @@ const scenarios = {
 
   async persistence() {
     const s = S();
+    const history = JSON.parse(ac.shell.readDocument("bench-persistence-history.json")).history;
+    const bookmarks = s.bookmarks;
     const time = (value) => {
       const t = P.now();
       const json = JSON.stringify(value);
@@ -465,10 +475,10 @@ const scenarios = {
     };
     const tabs = Object.values(s.tabs);
     return {
-      history: time({ version: 2, history: s.history }),
-      bookmarks: time({ version: 2, bookmarks: s.bookmarks }),
+      history: time({ version: 2, history }),
+      bookmarks: time({ version: 2, bookmarks }),
       session: time({ version: 2, profiles: s.profiles, settings: s.settings, windows: Object.values(s.windows), tabs, groups: Object.values(s.groups), closedTabs: s.closedTabs, closedWindows: s.closedWindows }),
-      counts: { tabs: tabs.length, history: Object.values(s.history).reduce((n, h) => n + h.length, 0), bookmarks: Object.keys(s.bookmarks.nodes).length },
+      counts: { tabs: tabs.length, history: Object.values(history).reduce((n, h) => n + h.length, 0), bookmarks: Object.keys(bookmarks.nodes).length },
     };
   },
 };

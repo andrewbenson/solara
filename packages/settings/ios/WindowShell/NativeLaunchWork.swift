@@ -71,11 +71,15 @@ public enum NativeLaunchScheduler {
     }
     NativeAppIntegration.startNotificationTransport()
     startup.install { store, isCurrent in
+      var cleanup: UUID? = nil
       if !SolaraCoreHost.safeMode, !store.config.safeMode {
         NativeLaunchFavicons.start()
         DispatchQueue.main.async {
           guard isCurrent() else { return }
           NativeDownloadReceiver.cleanRestoredStaging(store: store, isCurrent: isCurrent)
+        }
+        cleanup = NativeLaunchWork.afterFirstWindow("native.legacyFavicons") {
+          guard isCurrent() else { return }
           removeLegacyFavicons(store: store)
         }
       }
@@ -117,6 +121,7 @@ public enum NativeLaunchScheduler {
         }
       }
       return {
+        if let cleanup { NativeLaunchWork.cancel(cleanup) }
         NativeLaunchWork.cancel(history)
         profiles.stop()
         warmup.stop()

@@ -8,6 +8,34 @@ import { measureStalls } from './stall-watchdog.mjs';
 const source = readFileSync(new URL('./js-bench.mjs', import.meta.url), 'utf8');
 const runSource = source.slice(source.indexOf('async function run() {'), source.indexOf('\nconst HOST ='));
 
+test("bench settlement reads readiness only for the legacy history replica", () => {
+  const text = readFileSync(new URL("./bench-app.js", import.meta.url), "utf8");
+  const predicate = text.slice(text.indexOf("const historyLoaded"), text.indexOf("async function settled"));
+  const profileOrder = ["default", "work", "incognito:private"];
+  const ready = (state) => vm.runInNewContext(`${predicate}\nhistoryLoaded()`, { S: () => ({ profileOrder, ...state }) });
+
+  assert.equal(ready({}), true);
+  assert.equal(ready({ historyReady: { default: true } }), false);
+  assert.equal(ready({ historyReady: { default: true, work: true } }), true);
+});
+
+test("synthetic persistence serializes seeded history without a workspace history cache", async () => {
+  const text = readFileSync(new URL("./bench-app.js", import.meta.url), "utf8");
+  const persistence = text.slice(text.indexOf("  async persistence()"), text.indexOf("\n};", text.indexOf("  async persistence()")));
+  const fixture = { version: 2, history: { default: [{ url: "https://example.test" }] } };
+  const result = await vm.runInNewContext(`({${persistence}}).persistence()`, {
+    S: () => ({ tabs: {}, windows: {}, groups: {}, bookmarks: { nodes: {} } }),
+    P: { now: () => 0 },
+    ac: { shell: { readDocument(name) {
+      assert.equal(name, "bench-persistence-history.json");
+      return JSON.stringify(fixture);
+    } } },
+  });
+
+  assert.equal(result.counts.history, 1);
+  assert.equal(result.history.bytes, JSON.stringify(fixture).length);
+});
+
 test('JS benchmark launches Debug against its selected Metro port', async () => {
   let args;
   const start = source.indexOf('export async function launch(');

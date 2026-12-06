@@ -90,7 +90,7 @@ export function acceptPageReport(session: PageSession, report: StoreReportDispos
   return observePageIdentity(session, { tabId: session.tabId, sessionGeneration: report.sessionGeneration, registrationGeneration: report.registrationGeneration });
 }
 
-export function pageEventHandlers(session: PageSession): PageEventHandlers {
+export function pageEventHandlers(session: PageSession, { identityChecked = false } = {}): PageEventHandlers {
   const { tabId } = session;
   const tab = () => readWorkspaceTab(tabId);
   const prewarmOnly = () => !tab()?.navigation && !tab()?.adoptId;
@@ -103,13 +103,14 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
     },
     onNavigationChange: ({ url: reported, isLoading, themeColorSource, initialDocumentAccessed, committedInitial, rendererCrashed }) => {
       const url = initialDocumentAccessed && committedInitial ? "about:blank" : reported;
-      const untouched = committedInitial === undefined ? reported === "" && !(tab()?.openerId && tab()?.adoptId) : committedInitial && !initialDocumentAccessed;
-      const target = session.pending ?? (session.lastPage === null ? (tab()?.navigation?.url ?? null) : null);
-      if (target === null && prewarmOnly()) {
-        if (isBlank(url)) return;
-      }
-      if (target !== null && isBlank(url) && !target.startsWith("about:") && untouched) {
-        return;
+      if (isBlank(url)) {
+        const current = tab();
+        const target = session.pending ?? (session.lastPage === null ? current?.navigation?.url ?? null : null);
+        if (target === null && !current?.navigation && !current?.adoptId) return;
+        const untouched = committedInitial === undefined
+          ? reported === "" && !(current?.openerId && current?.adoptId)
+          : committedInitial && !initialDocumentAccessed;
+        if (target !== null && !target.startsWith("about:") && untouched) return;
       }
       session.pending = null;
       if (reportsKnownHistory(url, isLoading) && !pageOf(tabId).historyKnown) patchPage(tabId, { historyKnown: true });
@@ -170,6 +171,7 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
     },
     onActivateRequest: () => {},
   };
+  if (identityChecked) return handlers;
   return Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, (...args: unknown[]) => {
     if (name !== "onPageCreated" && session.identity && !isPageCurrent(session.identity)) return;
     (handler as (...values: unknown[]) => void)(...args);

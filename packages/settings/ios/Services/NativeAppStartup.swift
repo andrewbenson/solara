@@ -64,7 +64,7 @@ final class NativeAppStartup {
     } else {
       safeModeNotice = nil
     }
-    let version = AppModule.systemInfo["appVersion"] as? String ?? ""
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     let hasSession = OnboardingAdapter.hadSessionAtLaunch
     let hosted = NativeOnboarding.enabled
     if !safeMode, hosted { NativeOnboarding.resumeCommittedJoinAtLaunch() }
@@ -124,7 +124,7 @@ final class NativeAppStartup {
     pending = []
     for event in waiting { emit(event) }
     guard first, AppStartupPolicy.opensReleaseNotes(
-      updated: updated, development: Self.development, isolated: Self.isolated, force: AppModule.systemInfo["forceReleaseNotes"] as? Bool ?? false)
+      updated: updated, development: Self.development, isolated: Self.isolated, force: ProcessInfo.processInfo.environment["SOLARA_RELEASE_NOTES"] == "1")
     else { return }
     _ = perform("releaseNotes", windowId: nil)
   }

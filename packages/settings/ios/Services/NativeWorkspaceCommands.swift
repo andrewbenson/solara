@@ -197,7 +197,7 @@ enum NativeWorkspaceCommands {
       return WorkspaceMenuCommand.available(command, arg: arg, windowId: windowId, state: store.state, closing: store.memory.closingWindows)
     }
     NativeMenuCommands.quitFacts = {
-      let state = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store?.state : nil
+      let state = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store?.displayState : nil
       return (state?.settings.bool("warnBeforeQuitting") ?? false,
               state?.downloads.filter { $0.state == "downloading" }.count ?? 0)
     }

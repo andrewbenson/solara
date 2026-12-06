@@ -9,7 +9,7 @@ public enum WindowCloseDisposition: Equatable {
 public struct WindowTerminationLifecycle {
   public private(set) var awaitingReply = false
   public private(set) var approved = false
-  public private(set) var documentsClosedForQuit = false
+  public private(set) var sessionShadowSuppressedForQuit = false
 
   public init() {}
 
@@ -29,16 +29,16 @@ public struct WindowTerminationLifecycle {
     approved = true
   }
 
-  public mutating func closeDocumentsForQuit() {
-    documentsClosedForQuit = true
+  public mutating func suppressSessionShadowForQuit() {
+    sessionShadowSuppressedForQuit = true
   }
 
   @discardableResult
   public mutating func cancel() -> Bool {
-    let documentsNeedReopening = documentsClosedForQuit
+    let resumeSessionShadow = sessionShadowSuppressedForQuit
     awaitingReply = false
     approved = false
-    documentsClosedForQuit = false
-    return documentsNeedReopening
+    sessionShadowSuppressedForQuit = false
+    return resumeSessionShadow
   }
 }

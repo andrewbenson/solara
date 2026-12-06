@@ -10,7 +10,9 @@ enum NativeBookmarkLaunch {
 
   private static func makeSelection() -> Bool {
     DocumentStore.registerBookmarkQuitBarrier(flush: { completion in
+      let generation = ShellApp.quitGeneration
       Task { @MainActor in
+        guard ShellApp.quitGeneration == generation else { return completion(false) }
         do {
           try await NativeBookmarkOwner.flushJournalForQuit()
           completion(true)

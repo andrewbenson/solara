@@ -101,14 +101,14 @@ const shell: Modules["SolaraShell"] = {
   windowIds: () => Promise.resolve([...windows.open.keys()]),
   setAppearance: () => Promise.resolve(),
   isDarkAppearance: () => Promise.resolve(false),
-  replyToTerminate: () => Promise.resolve(),
+  quitGeneration: () => 0,
   confirm: () => Promise.resolve({ confirmed: false, suppressed: false }),
   prompt: () => Promise.resolve(null),
 };
 
 const appEvents = nativeEvents();
 const app: Modules["SolaraApp"] & { apiVersion: number } = {
-  apiVersion: 153,
+  apiVersion: 154,
   waitForLaunchIdle: () => Promise.resolve(false),
   cancelLaunchIdle: () => Promise.resolve(),
   launchChromeCommittedAt: () => Promise.resolve(null),
@@ -219,3 +219,5 @@ export const shellOptionalNativeModules: OptionalModules = {
   SolaraCli: () => cli,
   SolaraHairline: () => null,
 };
+
+export const quitGeneration = () => 0;

@@ -191,4 +191,31 @@ final class DocumentWriteStoreTests: XCTestCase {
     XCTAssertTrue(writes.flush())
     XCTAssertEqual(try String(contentsOf: session, encoding: .utf8), "after reopen")
   }
+
+  func testCloseDoesNotDiscardQueuedWrites() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let first = folder.appendingPathComponent("first.json")
+    let queued = folder.appendingPathComponent("launch-look.json")
+    let other = folder.appendingPathComponent("other.json")
+    let writes = DocumentWriteStore { contents, url in
+      if url == first {
+        entered.signal()
+        guard release.wait(timeout: .now() + 3) == .success else { throw POSIXError(.ETIMEDOUT) }
+      }
+      try DurableDocument.write(contents, to: url)
+    }
+    writes.write(first, contents: "in flight")
+    XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+    writes.write(queued, contents: "queued")
+    writes.close()
+    release.signal()
+    XCTAssertFalse(try writes.compareAndWrite(other, expected: nil, contents: "closed", admitted: { true }))
+    XCTAssertTrue(writes.flush())
+    XCTAssertNil(writes.pendingContents(for: queued))
+    XCTAssertEqual(try String(contentsOf: queued, encoding: .utf8), "queued")
+  }
 }

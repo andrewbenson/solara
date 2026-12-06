@@ -313,17 +313,32 @@ enum NativeHistoryCatalog {
     guard let state = NativeStoreHandle.store?.displayState,
       state.profiles[profileId] != nil || state.windows.values.contains(where: { $0.profileId == profileId && $0.incognito }) else { return nil }
     let profile = state.engineProfile(profileId)
-    guard let result = await catalog.favicons?.favicon(page: page, source: source, engineProfile: profile, appearance: dark) else { return nil }
-    return "data:image/png;base64," + result.data.base64EncodedString()
+    let loaded = NativeProfileLoading.isLoaded(profile)
+    if !loaded, let seeded = await launchFaviconURI(page: page, source: source, profileId: profileId, engine: profile) {
+      return seeded
+    }
+    if let result = await catalog.favicons?.favicon(page: page, source: source, engineProfile: profile, appearance: dark) {
+      return "data:image/png;base64," + result.data.base64EncodedString()
+    }
+    return await launchFaviconURI(page: page, source: source, profileId: profileId, engine: profile)
   }
 
-  static func cachedFaviconURIs(_ tabIds: [String]) -> [String: String] {
-    guard let state = NativeStoreHandle.store?.displayState, let icons = catalog.favicons else { return [:] }
+  private static func launchFaviconURI(page: String, source: String?, profileId: String, engine: String) async -> String? {
+    guard !Ids.isIncognitoProfile(profileId), let store = NativeStoreHandle.store,
+      let uri = await NativeLaunchFavicons.uri(page: page, source: source, engine: engine),
+      NativeStoreHandle.store === store, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen else { return nil }
+    let current = store.displayState
+    guard current.profiles[profileId] != nil, current.engineProfile(profileId).jsEquals(engine) else { return nil }
+    return uri
+  }
+
+  static func cachedFaviconURIs(_ tabs: [Tab], state: BrowserState) -> [String: String] {
+    guard let icons = catalog.favicons else { return [:] }
     var bytes = 0
     var uris: [String: String] = [:]
     var appearances: [String: Bool] = [:]
-    for id in tabIds.prefix(240) {
-      guard let tab = state.tabs[id], !Ids.isIncognitoProfile(tab.profileId) else { continue }
+    for tab in tabs.prefix(LaunchPageTheme.iconLimit) {
+      guard !Ids.isIncognitoProfile(tab.profileId) else { continue }
       let profile = state.engineProfile(tab.profileId)
       let dark = appearances[tab.profileId] ?? NativeLayoutAppearance(state: state, profileId: tab.profileId, incognito: false).dark
       appearances[tab.profileId] = dark
@@ -331,7 +346,7 @@ enum NativeHistoryCatalog {
         icon.data.count <= 12_000, bytes + icon.data.count <= 720_000,
         icon.data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { continue }
       bytes += icon.data.count
-      uris[id] = "data:image/png;base64," + icon.data.base64EncodedString()
+      uris[tab.id] = "data:image/png;base64," + icon.data.base64EncodedString()
     }
     return uris
   }
@@ -648,51 +663,46 @@ struct NativeLibraryTarget {
 }
 
 @MainActor
-private enum NativeLaunchFavicons {
-  nonisolated private static let documentLimit = 1100 * 1024
-  nonisolated private static let imageLimit = 241
-  nonisolated private static let uriLimit = 16 * 1024
-  nonisolated private static let rowLimit = 240
-  private static var decoded: [Int: NSImage] = [:]
-  private static let saved = Task.detached { () -> JSONValue? in
+enum NativeLaunchFavicons {
+  private static var decoded: [String: NSImage] = [:]
+  static let saved = Task.detached { () -> JSONValue? in
     guard let directory = try? DocumentStore.directoryURL(),
-      let file = try? FileHandle(forReadingFrom: directory.appending(path: "launch-look.json")) else { return nil }
+      let file = try? FileHandle(forReadingFrom: directory.appending(path: LaunchPageTheme.documentName)) else { return nil }
     defer { try? file.close() }
-    guard let data = try? file.read(upToCount: documentLimit + 1), data.count <= documentLimit,
+    guard let data = try? file.read(upToCount: LaunchPageTheme.documentLimit + 1), data.count <= LaunchPageTheme.documentLimit,
       let look = try? JSONValue.parse(data), look["version"] == 2,
-      let favicons = look["favicons"], let images = favicons["images"]?.array, images.count <= imageLimit,
-      let profiles = favicons["profiles"]?.object, profiles.count <= rowLimit else { return nil }
+      let favicons = look["favicons"], let images = favicons["images"]?.array, images.count <= LaunchPageTheme.iconLimit + 1,
+      favicons["profiles"]?.object != nil else { return nil }
     return favicons
   }
 
+  static func start() { _ = saved }
+
+  static func uri(page: String, source: String?, engine: String) async -> String? {
+    await candidates(page: page, source: source, engine: engine).first
+  }
+
+  private static func candidates(page: String, source: String?, engine: String) async -> [String] {
+    guard !SolaraCoreHost.safeMode, let seed = await saved.value else { return [] }
+    return [
+      source.flatMap { LaunchPageTheme.seededFavicon(seed, engine: engine, key: $0, source: true)?.uri },
+      LaunchPageTheme.seededFavicon(seed, engine: engine, key: TabPageModel.pageKey(page), source: false)?.uri,
+    ].compactMap { $0 }
+  }
+
   static func image(page: String, source: String?, engine: String) async -> NSImage? {
-    guard !Ids.isIncognitoProfile(engine), let saved = await saved.value,
-      let profile = saved["profiles"]?[engine]?.object,
-      let pages = profile["pages"]?.object, pages.count <= rowLimit,
-      let sources = profile["srcs"]?.object, sources.count <= rowLimit,
-      let images = saved["images"]?.array else { return nil }
-    let page = String(page.prefix { $0 != "#" })
-    guard page.utf16.count <= 16 * 1024, (source?.utf16.count ?? 0) <= 16 * 1024 else { return nil }
-    let candidates = [source.flatMap { sources[$0] }, pages[page]]
-    for candidate in candidates {
-      guard let value = candidate?.number, value.isFinite, value.rounded(.towardZero) == value,
-        value >= 0, value < Double(images.count) else { continue }
-      let index = Int(value)
-      if let image = decoded[index] { return image }
-      guard let uri = images[index].string, uri.utf16.count <= uriLimit,
-        uri.hasPrefix("data:image/png;base64,"),
-        let data = Data(base64Encoded: String(uri.dropFirst("data:image/png;base64,".count))),
-        data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
-        let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
-        let type = CGImageSourceGetType(imageSource), type as String == "public.png",
-        let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+    for uri in await candidates(page: page, source: source, engine: engine) {
+      if let image = decoded[uri] { return image }
+      guard let data = Data(base64Encoded: String(uri.dropFirst("data:image/png;base64,".count))),
+        let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
         let width = properties[kCGImagePropertyPixelWidth] as? Int,
         let height = properties[kCGImagePropertyPixelHeight] as? Int,
         width > 0, width <= 256, height > 0, height <= 256,
         let image = await ImageDecoding.decoded(data, maxPixels: 256) else { continue }
       image.size = NSSize(width: CGFloat(width), height: CGFloat(height))
-      if let raced = decoded[index] { return raced }
-      decoded[index] = image
+      if let raced = decoded[uri] { return raced }
+      decoded[uri] = image
       return image
     }
     return nil

@@ -12,7 +12,7 @@ const store = (status, snapshot = () => JSON.stringify({ rev: 1, data })) => ({
   snapshot,
   dispatch: (_json, sinceRev) => JSON.stringify({ rev: Math.max(1, sinceRev), patches: [] }),
   catchUp: () => JSON.stringify({ rev: 1, patches: [] }),
-  flush: () => "saved",
+  flush: () => ((globalThis.acTestFlushes = (globalThis.acTestFlushes ?? 0) + 1), "saved"),
   freeze: () => ((globalThis.acTestFreezes = (globalThis.acTestFreezes ?? 0) + 1), true),
   addListener: () => ({ remove() {} }),
 });
@@ -53,7 +53,7 @@ const downloads = JSON.stringify({ version: 2, downloads: [] });
 shell.docs.set("session.json", session);
 shell.docs.set("downloads.json", downloads);
 const { useBrowser } = await import("../../store/browser.ts");
-const { flushPersistence, resumePersistence, startPersistence } = await import("../persist.ts");
+const { flushPersistence, startPersistence } = await import("../persist.ts");
 const { persistenceRefused } = await import("../persistLatch.ts");
 const errors = [];
 const error = console.error;
@@ -80,11 +80,10 @@ const change = () => {
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 change();
 await wait(1000);
-flushPersistence({ final: true });
-resumePersistence();
+flushPersistence();
 change();
 await wait(1000);
-flushPersistence({ final: true });
+flushPersistence();
 console.error = error;
 console.warn = warn;
 
@@ -114,6 +113,7 @@ process.stdout.write(JSON.stringify({
   presented,
   alerts: globalThis.acTestAlerts.length,
   freezes: globalThis.acTestFreezes ?? 0,
+  flushes: globalThis.acTestFlushes ?? 0,
   onboardingStarted,
 }));
 process.exit(0);

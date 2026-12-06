@@ -7,6 +7,74 @@ import Synchronization
 import Testing
 
 @Suite struct QuitFlushTests {
+  @Test func quittingWithoutSavingKeepsRowsAndDownloadsDurableButSkipsSessionShadow() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    let launch = try open(folder)
+    let store = store(for: launch)
+    let writer = PersistenceWriter(store: store, database: launch.database, folder: folder, persisted: launch.persisted)
+    defer { writer.freeze(); try? launch.database.close() }
+    try store.dispatch(Command("createWindow", [["url": "https://example.test/"]]))
+    writer.markShadowDirty()
+    #expect(writer.flush(timeout: 5) == .saved)
+    let before = try Data(contentsOf: folder.session)
+
+    writer.setQuitSessionShadowSuppressed(true)
+    try store.dispatch(Command("updateSettings", [["sidebarWidth": 247]]))
+    try store.dispatch(Command("upsertDownload", [["id": "late", "state": "complete", "profile": ""]]))
+    #expect(writer.flush(timeout: 5) == .saved)
+    writer.queue.sync {
+      writer.flushRows()
+      writer.writeShadow()
+    }
+    #expect(try Data(contentsOf: folder.session) == before)
+    #expect(try launch.database.load().settings?["sidebarWidth"] == 247)
+    #expect(try launch.database.load().downloads.map(\.id) == ["late"])
+    #expect(try Data(contentsOf: folder.downloads).count > 0)
+
+    writer.setQuitSessionShadowSuppressed(false)
+    writer.queue.sync {}
+    #expect(try JSONValue.parse(Data(contentsOf: folder.session))["settings"]?["sidebarWidth"] == 247)
+    #expect(try launch.database.load().settings?["sidebarWidth"] == 247)
+  }
+
+  @Test func downloadProgressDuringShadowExportIsDrainedBeforeQuit() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    let launch = try open(folder)
+    let store = store(for: launch)
+    let armed = Mutex(false)
+    let writer = PersistenceWriter(store: store, database: launch.database, folder: folder, persisted: launch.persisted, clock: {
+      if armed.withLock({ armed in defer { armed = false }; return armed }) {
+        _ = try? store.dispatch(Command("upsertDownload", [["id": "in-flight", "state": "downloading", "received": 8]]))
+      }
+      return 1000
+    })
+    defer { writer.freeze(); try? launch.database.close() }
+    try store.dispatch(Command("upsertDownload", [["id": "in-flight", "state": "downloading", "received": 4]]))
+    writer.markShadowDirty()
+    armed.withLock { $0 = true }
+    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 5, writerTimeout: 5) == .saved)
+    #expect(try JSONValue.parse(Data(contentsOf: folder.downloads))["downloads"]?.array?.first?["received"] == 8)
+  }
+
+  @Test func continuousDownloadProgressUsesABoundedDurableDrain() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    let launch = try open(folder)
+    let store = store(for: launch)
+    let bytes = Mutex(0)
+    let writer = PersistenceWriter(store: store, database: launch.database, folder: folder, persisted: launch.persisted, clock: {
+      let received = bytes.withLock { value in value += 1; return value }
+      _ = try? store.dispatch(Command("upsertDownload", [["id": "busy", "state": "downloading", "received": JSONValue(received)]]))
+      return 1000
+    })
+    defer { writer.freeze(); try? launch.database.close() }
+    writer.markShadowDirty()
+    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 5, writerTimeout: 5) == .timedOut)
+    #expect(bytes.withLock { $0 } == 3)
+  }
+
   @Test func quitSavesShadowWhenAnotherDeliveryOwnerBlocksBeforeWriterNote() throws {
     let folder = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: folder.url) }
@@ -102,6 +170,28 @@ import Testing
     try launch.database.pool.writeWithoutTransaction { db in db.trace(nil) }
   }
 
+  @Test func terminalFlushReusesTheDurableQuitCheckpointUntilReportsChangeIt() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder.url) }
+    let launch = try open(folder)
+    let store = store(for: launch)
+    let writer = PersistenceWriter(store: store, database: launch.database, folder: folder, persisted: launch.persisted)
+    defer { writer.freeze(); try? launch.database.close() }
+    let checkpoints = Mutex(0)
+    try launch.database.pool.writeWithoutTransaction { db in db.trace { event in
+      if event.description.contains("wal_checkpoint(FULL)") { checkpoints.withLock { $0 += 1 } }
+    } }
+    let revision = store.rev
+    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 2, writerTimeout: 5) == .saved)
+    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 2, writerTimeout: 5, reusingCheckpointFrom: revision) == .saved)
+    #expect(checkpoints.withLock { $0 } == 1)
+    store.enqueueSequenced(Command("updateSettings", [["sidebarWidth": 247]]))
+    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 2, writerTimeout: 5, reusingCheckpointFrom: revision) == .saved)
+    #expect(checkpoints.withLock { $0 } > 1)
+    #expect(try launch.database.load().settings?["sidebarWidth"] == 247)
+    try launch.database.pool.writeWithoutTransaction { db in db.trace(nil) }
+  }
+
   @Test func quitDrainsReservedNavigationBeforeDurableFlush() throws {
     let folder = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: folder.url) }
@@ -136,7 +226,7 @@ import Testing
     defer { release.signal() }
     writer.queue.async { writing.signal(); _ = release.wait(timeout: .now() + 5) }
     try #require(writing.wait(timeout: .now() + 1) == .success)
-    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 1, writerTimeout: 0.02) == .timedOut)
+    #expect(QuitFlush.attempt(store: store, writer: writer, barrierTimeout: 1, writerTimeout: 0.02) == .writer(.timedOut))
     #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 0.02, writerTimeout: 0.02) == .timedOut)
     release.signal()
     writer.queue.sync {}
@@ -201,7 +291,7 @@ import Testing
     }
     try #require(entered.wait(timeout: .now() + 5) == .success)
     defer { release.signal() }
-    #expect(QuitFlush.run(store: store, writer: writer, barrierTimeout: 0.03, writerTimeout: 1) == .timedOut)
+    #expect(QuitFlush.attempt(store: store, writer: writer, barrierTimeout: 0.03, writerTimeout: 1) == .reportTimedOut)
     release.signal()
     #expect(finished.wait(timeout: .now() + 5) == .success)
     #expect(store.drainForQuit(until: .now.advanced(by: .seconds(1))))

@@ -116,8 +116,8 @@ try {
       if (settings.devWindowCloseEcho) return settings.devWindowCloseEcho("a");
       return M.SolaraTabPool.devPageEvent("a", "onWindowClose", { withWindow: false });`);
     const quit = await evalApp(`return M.SolaraApp.devWindowLifecycle("cancelQuit", false).then(reply => {
-      if (!reply.error) return "attempt";
-      return M.SolaraShell.replyToTerminate(false).then(() => "epoch");
+      if (reply.error) throw new Error(reply.error);
+      return "attempt";
     });`);
     await warning("confirm");
     await sleep(450);

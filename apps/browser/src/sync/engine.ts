@@ -1,5 +1,5 @@
 import { profileAccent } from "../lib/theme";
-import { listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, saveDocumentIfCurrent, writeDocument as writeStoredDocument, writeDocumentIfCurrent } from "@solara/shell";
+import { quitGeneration, listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, saveDocumentIfCurrent, writeDocument as writeStoredDocument, writeDocumentIfCurrent } from "@solara/shell";
 import {
   canonical,
   adapterLogPrefix,
@@ -568,7 +568,7 @@ const compactionDue = () =>
 let savingNativePreferences = false;
 
 function saveNativePreferences() {
-  if (nativeOrdinaryInFlight || nativeQuitPaused || SyncNative?.nativeCheckpointPending?.()) {
+  if (nativeOrdinaryInFlight || nativeQuitPaused() || SyncNative?.nativeCheckpointPending?.()) {
     savingNativePreferences = true;
     return;
   }
@@ -945,8 +945,7 @@ let nativeOwner: "legacy" | "claiming" | "native" | "refused" = "legacy";
 let nativeClaim: Promise<void> | null = null;
 let handoverDelay: number | undefined;
 let nativeSyncPauses = 0;
-let nativeQuitPaused = false;
-let nativeQuitEpoch = 0;
+const nativeQuitPaused = () => nativeOwner !== "legacy" && quitGeneration() > 0;
 let nativeCycleEpoch = 0;
 let stoppingWithNative: Promise<void> | null = null;
 let legacyCycles = 0;
@@ -985,7 +984,7 @@ async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: (
   nativeOrdinaryInFlight = true;
   try {
     const text = await SyncNative!.computeNativeSyncCycle!(ticket, forced, syncRedesign.on);
-    if (interrupted() || generation !== expected || nativeQuitPaused) return "interrupted";
+    if (interrupted() || generation !== expected || nativeQuitPaused()) return "interrupted";
     if (!text) {
       publishStalled("Solara couldn't complete the Swift sync cycle.");
       return "retry";
@@ -1039,7 +1038,7 @@ async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: (
     nativeOrdinaryInFlight = false;
     if (savingNativePreferences && generation === expected) {
       nativePreferencesBase = before;
-      if (!interrupted() && !nativeQuitPaused) save();
+      if (!interrupted() && !nativeQuitPaused()) save();
     }
   }
 }
@@ -1047,7 +1046,7 @@ async function runNativeOrdinary(ticket: string, forced: boolean, interrupted: (
 const jsReplica = { ordinaryCycles: 0, bootstrapCycles: 0, baselineExtractions: 0 };
 
 const nativeCycleEligible = () => !newerFormat && !syncHeld() && nativeOwnsWorkspace() && doc.enabled &&
-  !!doc.folder && !!doc.deviceId && loaded && !locked && !stopping && !pairingRecovery && !pairingCompleting && nativeSyncPauses === 0;
+  !!doc.folder && !!doc.deviceId && loaded && !locked && !stopping && !pairingRecovery && !pairingCompleting && nativeSyncPauses === 0 && !nativeQuitPaused();
 
 function nativeHandoverRefused() {
   nativeOwner = "refused";
@@ -1076,14 +1075,15 @@ function claimNativeSync(native: NonNullable<typeof SyncNative>) {
   let activeTicket: string | undefined;
   native.addListener("nativeSyncStalled", (request) => {
     if (request?.ticket && request.ticket === activeTicket) nativeCycleEpoch++;
-    if (!nativeQuitPaused) publishStalled("The native sync cycle ended before it completed.");
+    if (!nativeQuitPaused()) publishStalled("The native sync cycle ended before it completed.");
   });
   native.addListener("nativeSyncCycle", ({ ticket, forcePasswords: force }) => {
     void (async () => {
       let outcome = "interrupted";
       const busyBefore = nativeBusyWrites();
       const epoch = nativeCycleEpoch;
-      const interrupted = () => epoch !== nativeCycleEpoch;
+      const quit = quitGeneration();
+      const interrupted = () => epoch !== nativeCycleEpoch || quit !== quitGeneration();
       try {
         if (!nativeCycleEligible()) { outcome = "idle"; return; }
         if (!await native.acceptNativeSyncCycle!(ticket)) { outcome = "idle"; return; }
@@ -1105,35 +1105,10 @@ function claimNativeSync(native: NonNullable<typeof SyncNative>) {
     const drained = nativeOwner === "claiming" && timer === undefined && !running;
     if (!drained || !await native.claimNativeSync!(drained)) return nativeHandoverRefused();
     nativeOwner = "native";
-    if (nativeQuitPaused) await native.pauseNativeSync!(true);
     const delay = handoverDelay;
     handoverDelay = undefined;
     if (delay !== undefined) scheduleSync(delay);
   })().catch(nativeHandoverRefused);
-}
-
-export function pauseSyncForQuit(): Promise<boolean> | null {
-  if (nativeOwner === "legacy") return null;
-  nativeQuitPaused = true;
-  nativeQuitEpoch++;
-  nativeCycleEpoch++;
-  return drainNativeSyncForQuit();
-}
-
-async function drainNativeSyncForQuit() {
-  nativeSyncPauses++;
-  try {
-    await SyncNative?.pauseNativeSync?.(true);
-    return nativeQuitPaused;
-  } catch {
-    return false;
-  }
-}
-
-export function resumeSyncAfterQuit() {
-  if (!nativeQuitPaused) return;
-  nativeQuitPaused = false;
-  releaseNativePause();
 }
 
 function releaseNativePause() {
@@ -1145,7 +1120,7 @@ function scheduleSync(delay = AFTER_EDIT_MS) {
   if (newerFormat || !doc.enabled || pairingRecovery) return;
   if (nativeOwner !== "legacy") {
     if (nativeOwner === "claiming") handoverDelay = delay;
-    if (nativeOwner === "native" && !nativeSyncPauses) {
+    if (nativeOwner === "native" && !nativeSyncPauses && !nativeQuitPaused()) {
       void SyncNative?.scheduleNativeSync?.(delay).catch(() => publishStalled("Sync could not be scheduled."));
     }
     return;
@@ -2429,11 +2404,11 @@ async function stopPairing() {
 export async function completePairingOnboarding(transaction: string): Promise<boolean> {
   if (nativeReplicaSelected()) {
     await nativeClaim;
-    if (nativeQuitPaused || syncHeld()) return false;
+    if (nativeQuitPaused() || syncHeld()) return false;
     nativeSyncPauses++;
     try {
       await SyncNative?.pauseNativeSync?.(false);
-      if (nativeQuitPaused) return false;
+      if (nativeQuitPaused()) return false;
       const complete = await SyncNative?.completeNativePairing?.(transaction) ?? false;
       if (complete) await refreshNativePresentation();
       return complete;
@@ -2450,7 +2425,7 @@ export async function completePairingOnboarding(transaction: string): Promise<bo
     if (native) {
       await native.pauseNativeSync?.(false);
       await drainSyncWrites();
-      if (nativeQuitPaused) return false;
+      if (nativeQuitPaused()) return false;
     }
     if (expected !== generation || !doc.enabled || doc.joinTransaction !== transaction || !pairingReplica) return false;
     await checkpointPairing("onboarding-completed", copyJson(pairingReplica), expected);
@@ -2477,7 +2452,7 @@ function begin(folder: string, deviceId: string, joining: boolean) {
 export async function turnOnSync(folder: string, inspectionID?: string): Promise<{ ok: true } | { error: string }> {
   if (nativeReplicaSelected()) {
     await nativeClaim;
-    if (nativeQuitPaused || syncHeld()) return { error: syncHeld() ?? SESSION_UNREADABLE };
+    if (nativeQuitPaused() || syncHeld()) return { error: syncHeld() ?? SESSION_UNREADABLE };
     const result = await SyncNative?.createNativeInstallation?.(folder, inspectionID ?? null) ?? { error: SESSION_UNREADABLE };
     if ("ok" in result) await refreshNativePresentation();
     return result;
@@ -2521,7 +2496,7 @@ async function turnOn(native: NonNullable<typeof SyncNative>, folder: string, in
 export async function enterRecoveryPhrase(folder: string, text: string): Promise<PhraseResult | { error: "unavailable" }> {
   if (nativeReplicaSelected()) {
     await nativeClaim;
-    if (nativeQuitPaused || syncHeld()) return { error: "unavailable" };
+    if (nativeQuitPaused() || syncHeld()) return { error: "unavailable" };
     const result = await SyncNative?.recoverNativeInstallation?.(folder, text) ?? { error: "unavailable" };
     if ("ok" in result) await refreshNativePresentation();
     return result;
@@ -2602,7 +2577,7 @@ export async function stopSync({ deleteData = false } = {}) {
   const held = syncHeld();
   if (held) return publishUi({ status: "unavailable", error: held });
   if (stoppingWithNative) return await stoppingWithNative;
-  if (nativeQuitPaused) {
+  if (nativeQuitPaused()) {
     publishStalled("Sync is paused while Solara is quitting. Try again if you cancel quit.");
     return;
   }
@@ -2612,8 +2587,8 @@ export async function stopSync({ deleteData = false } = {}) {
 }
 
 async function stopNativeSyncInstallation(deleteData: boolean) {
-  const epoch = nativeQuitEpoch;
-  const interrupted = () => epoch !== nativeQuitEpoch;
+  const epoch = quitGeneration();
+  const interrupted = () => epoch !== quitGeneration();
   nativeSyncPauses++;
   try {
     await nativeClaim;
@@ -3022,9 +2997,9 @@ function refuseSyncRecovery(error = "Solara couldn't recover the saved sync chec
 }
 
 async function refreshNativePresentation() {
-  if (nativeOwner !== "native" || nativeQuitPaused || syncHeld()) return;
+  if (nativeOwner !== "native" || nativeQuitPaused() || syncHeld()) return;
   const status = await SyncNative?.refreshNativeInstallation?.();
-  if (!status || status === "busy" || nativeQuitPaused) return;
+  if (!status || status === "busy" || nativeQuitPaused()) return;
   if (status === "unavailable") {
     publishUi({ status: "unavailable", error: PAIRING_RECOVERY });
     return;

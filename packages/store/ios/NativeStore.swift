@@ -36,6 +36,8 @@ public final class NativeStore: Sendable {
   nonisolated(unsafe) public private(set) static var handedOff = false
   nonisolated(unsafe) static var folderLock: FolderLock?
 
+  private let quitCheckpointBase = Mutex<Int?>(nil)
+
   let profileDataCleanup: NativeProfileDataCleanup
   let privateSessionEffects: NativePrivateSessionEffects
   let tabSleep: NativeTabSleep
@@ -258,7 +260,7 @@ public final class NativeStore: Sendable {
         store.privateSessionEffects.stop()
         store.tabSleep.stop()
         store.keepAwakeSites.stop()
-        let result = store.host.termination()
+        let result = store.host.termination(reusingCheckpointFrom: store.quitCheckpointBase.withLock { $0 })
         if result != .saved { NSLog("[store] quit flush: %@", result.description) }
       }
       if countedLaunch { LaunchSuccessWatch.start() }
@@ -327,12 +329,14 @@ public final class NativeStore: Sendable {
 
   public func flush(timeout: TimeInterval) -> FlushResult { FlushResult.flushing(writer, timeout: timeout) }
 
-  public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5) -> FlushResult {
-    profileDataCleanup.stop()
-    privateSessionEffects.stop()
-    tabSleep.stop()
-    keepAwakeSites.stop()
-    return host.flushForQuit(barrierTimeout: barrierTimeout, writerTimeout: writerTimeout)
+  public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5) -> QuitFlush.AttemptResult {
+    let (result, revision) = host.prepareTermination(barrierTimeout: barrierTimeout, writerTimeout: writerTimeout)
+    if result.flushResult == .saved { quitCheckpointBase.withLock { $0 = revision } }
+    return result
+  }
+
+  public func setQuitSessionShadowSuppressed(_ suppressed: Bool) {
+    writer?.setQuitSessionShadowSuppressed(suppressed)
   }
 
   public func freeze() {

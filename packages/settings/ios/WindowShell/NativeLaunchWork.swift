@@ -3,9 +3,7 @@ import SolaraCore
 import SolaraShell
 import SolaraStore
 import SolaraUI
-#if DEBUG || SOLARA_PERF_TRACE
 import SolaraModel
-#endif
 
 #if SOLARA_PROBES
 struct NativeLaunchWorkOptions: Sendable {
@@ -61,6 +59,7 @@ public enum NativeLaunchScheduler {
     }
     NativeLaunchWork.install()
     NativeLegacyHistoryMigration.start()
+    NativeBookmarkLaunch.select()
     let integration = NativeAppIntegration.shared
     NativeLittleSolara.startWindowLifecycle()
     NativeWorkspaceCommands.installApplicationURLs()
@@ -70,6 +69,14 @@ public enum NativeLaunchScheduler {
     }
     NativeAppIntegration.startNotificationTransport()
     startup.install { store, isCurrent in
+      if !SolaraCoreHost.safeMode, !store.config.safeMode {
+        NativeLaunchFavicons.start()
+        DispatchQueue.main.async {
+          guard isCurrent() else { return }
+          NativeDownloadReceiver.cleanRestoredStaging(store: store, isCurrent: isCurrent)
+          removeLegacyFavicons(store: store)
+        }
+      }
       let profiles = WorkspaceProfileLoading(store: store, isCurrent: isCurrent)
       profileLoading = profiles
       profiles.start()
@@ -109,6 +116,28 @@ public enum NativeLaunchScheduler {
       legacy[id] = readiness
       readiness.attach(committed)
       return true
+    }
+  }
+
+  public static func saveLaunchLook(_ store: Store) async {
+    let seed = await NativeLaunchFavicons.saved.value
+    guard !Task.isCancelled, NativeStoreHandle.store === store, NativeStoreHandle.ownsWorkspace,
+      !NativeStoreHandle.frozen, !store.config.safeMode, !SolaraCoreHost.safeMode else { return }
+    let state = store.displayState
+    let text = LaunchPageTheme.document(state: state, seed: seed) { tabs in
+      NativeHistoryCatalog.cachedFaviconURIs(tabs, state: state)
+    }
+    do { try DocumentStore.write(LaunchPageTheme.documentName, text) }
+    catch { NSLog("[launch] couldn't save launch look: %@", error.localizedDescription) }
+  }
+
+  private static func removeLegacyFavicons(store: Store) {
+    guard let directory = try? DocumentStore.directoryURL() else { return }
+    for id in store.displayState.profiles.keys where !Ids.isIncognitoProfile(id) {
+      let name = "favicons-\(id).json"
+      guard (name as NSString).lastPathComponent == name, FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else { continue }
+      do { try DocumentStore.remove(name) }
+      catch { NSLog("[favicons] couldn't remove %@: %@", name, error.localizedDescription) }
     }
   }
 }

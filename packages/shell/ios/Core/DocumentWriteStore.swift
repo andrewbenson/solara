@@ -164,26 +164,22 @@ final class DocumentWriteStore: @unchecked Sendable {
   }
 
   func reopen() {
-    lock.lock()
-    closed = false
-    lock.unlock()
+    lock.withLock { closed = false }
+  }
+
+  private func flushStaged(history: Bool) {
+    let generations = lock.withLock {
+      staged.filter { ($0.key == "history.json") == history }.mapValues(\.generation)
+    }
+    for (key, generation) in generations {
+      land(key, generation, attempt: 99)
+    }
   }
 
   @discardableResult
-  func flush() -> Bool {
-    queue.sync {
-      lock.lock()
-      let keys = staged.keys.filter { $0 != "history.json" }
-      lock.unlock()
-      for key in keys {
-        lock.lock()
-        let generation = staged[key]?.generation
-        lock.unlock()
-        if let generation { land(key, generation, attempt: 99) }
-      }
-    }
-    lock.lock()
-    defer { lock.unlock() }
-    return staged.keys.allSatisfy { $0 == "history.json" }
+  func flush(includingHistory: Bool = false) -> Bool {
+    queue.sync { flushStaged(history: false) }
+    if includingHistory { historyQueue.sync { flushStaged(history: true) } }
+    return lock.withLock { staged.keys.allSatisfy { !includingHistory && $0 == "history.json" } }
   }
 }

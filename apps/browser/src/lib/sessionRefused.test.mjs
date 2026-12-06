@@ -16,7 +16,7 @@ globalThis.acTestNativeModules = {
 const { docs, documentReads } = await import("../test-native/index.ts");
 const { useBrowser } = await import("../store/browser.ts");
 const { useToasts } = await import("../components/layout/toasts.ts");
-const { flushPersistence, resumePersistence, startPersistence } = await import("./persist.ts");
+const { flushPersistence, startPersistence } = await import("./persist.ts");
 const { persistenceRefused } = await import("./persistLatch.ts");
 
 test("when the native store refused the session, JS never reads it and saves nothing, even after a resumed quit", () => {
@@ -37,9 +37,7 @@ test("when the native store refused the session, JS never reads it and saves not
   const windowId = s.createWindow({});
   s.updateSettings({ appearance: "dark" });
   s.upsertDownload({ id: "d", url: "https://e/", state: "complete", profile: "" });
-  flushPersistence({ final: true });
-  resumePersistence();
-  flushPersistence({ final: true });
+  flushPersistence();
   assert.equal(docs.get("session.json"), session);
   assert.equal(docs.get("downloads.json"), downloads);
   assert.equal(docs.has("launch-look.json"), false);

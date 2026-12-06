@@ -156,3 +156,8 @@ Ideas the owner wants kept, not scheduled. Newest first. Move an item into a pla
 - **Password "nope" (decline update) can reappear after a move.** 8b.3 remembers dismiss and never answers per
   receipt so a card isn't re-presented after a tab move, but not "nope"; a nope sent just before a move can bring
   the card back. Add it to the remembered set with a presenter-dismiss-move leg.
+
+- **Quitting soon after launch trips the engine teardown watchdog (on main too).** Quitting a few seconds after
+  launch, Chromium's child-process shutdown wait can outlast the teardown watchdog: exit status 2 after about 9–10 s,
+  no crash report (main 2/5 runs, B4 3/5; settled quits pass). Find what the child-process wait is waiting on and
+  make an early quit exit 0 within the smoke test's 15 s.

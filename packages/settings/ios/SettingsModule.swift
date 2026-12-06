@@ -92,10 +92,6 @@ public class SettingsModule: Module {
       await NativeHistoryCatalog.faviconURI(page: page, source: source, profileId: profileId, dark: dark)
     }
 
-    Function("cachedFaviconURIs") { (tabIds: [String]) -> [String: String] in
-      if Thread.isMainThread { return MainActor.assumeIsolated { NativeHistoryCatalog.cachedFaviconURIs(tabIds) } }
-      return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeHistoryCatalog.cachedFaviconURIs(tabIds) } }
-    }
 
 
     Function("available") { () -> Bool in

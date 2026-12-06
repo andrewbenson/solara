@@ -1,49 +1,18 @@
-import { readDocument, writeDocument } from "@solara/shell";
+import { readDocument } from "@solara/shell";
 import { useBrowser, type BrowserState } from "../store/browser";
-import { isIncognitoProfile } from "../store/model";
 import { nativeOwnsWorkspace } from "../store/nativeStore";
-import { isPeekTab } from "../store/peek";
-import type { Tab } from "../store/types";
-import { launchFavicons, pageKey, seedFavicons, type LaunchFavicons } from "./favicons";
+import { pageKey } from "./favicons";
 
 const DOCUMENT = "launch-look.json";
 const VERSION = 2;
-const DOCUMENT_LIMIT = 1100 * 1024;
-const THEME_LIMIT = 200;
 const COLOR_LENGTH_LIMIT = 64;
 const RESTORED_THEME_GRACE_MS = 1500;
 
 type RestoredTheme = { tab: string; page: string; color: string };
-type LaunchLook = { version: typeof VERSION; themes: RestoredTheme[]; favicons: LaunchFavicons };
+type LaunchLook = { version: typeof VERSION; themes: RestoredTheme[]; favicons: object };
 
 const restored = new Map<string, { page: string; color: string }>();
 const settling = new Map<string, ReturnType<typeof setTimeout>>();
-
-function savedTabs(s: BrowserState): Tab[] {
-  const windowIds = [...new Set([...s.ui.focusOrder, ...s.windowOrder])];
-  return windowIds.flatMap((id) => {
-    const w = s.windows[id];
-    if (!w || w.incognito || w.kind === "small") return [];
-    return w.tabIds.map((tabId) => s.tabs[tabId]).filter((t): t is Tab => !!t && !!t.url && !isIncognitoProfile(t.profileId) && !isPeekTab(s, t.id));
-  });
-}
-
-export function saveLaunchLook(s: BrowserState) {
-  const tabs = savedTabs(s);
-  const themes = tabs
-    .flatMap((t) => {
-      const color = s.live[t.id]?.themeColor;
-      return color ? [{ tab: t.id, page: pageKey(t.url), color }] : [];
-    })
-    .slice(0, THEME_LIMIT);
-  const look: LaunchLook = { version: VERSION, themes, favicons: launchFavicons(tabs) };
-  const json = JSON.stringify(look);
-  try {
-    writeDocument(DOCUMENT, json.length <= DOCUMENT_LIMIT ? json : JSON.stringify({ ...look, favicons: { images: [], profiles: {}, themes: {} } }));
-  } catch (error) {
-    console.warn(`Couldn't save ${DOCUMENT}`, error);
-  }
-}
 
 function readLaunchLook(): LaunchLook | null {
   try {
@@ -65,7 +34,6 @@ const isRestoredTheme = (t: unknown): t is RestoredTheme => {
 export function restoreLaunchLook() {
   const look = readLaunchLook();
   if (!look) return;
-  seedFavicons(look.favicons);
   if (nativeOwnsWorkspace()) return;
   const s = useBrowser.getState();
   const live: BrowserState["live"] = {};

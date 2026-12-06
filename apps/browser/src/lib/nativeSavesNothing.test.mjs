@@ -19,9 +19,10 @@ for (const state of ["inactive", "refused", "safeRefused", "frozen", "nullSnapsh
     const r = run(state);
     assert.equal(r.started, null, "startPersistence doesn't throw");
     assert.deepEqual(r.readsAtStart.filter((name) => name === "session.json" || name === "downloads.json"), [], "the JS session isn't read");
-    assert.deepEqual(r.changes.filter((change) => USER_DATA.test(change)), [], "no user data is written or removed, before or after a resumed quit");
+    assert.deepEqual(r.changes.filter((change) => USER_DATA.test(change)), [], "no user data is written or removed, through repeated requests to flush");
     assert.ok(r.session && r.downloads, "session.json and downloads.json are byte-identical");
-    assert.equal(r.launchLook, false, "no launch-look.json at either final flush");
+    assert.equal(r.launchLook, false, "no JavaScript launch-look write");
+    assert.equal(r.flushes, 0, "a refused store is never flushed");
     assert.equal(r.latch, true, "the persistence latch is set");
     assert.equal(r.sync?.status, "unavailable", "sync is held");
     assert.ok(r.errors.some((e) => e.includes("saves nothing")), r.errors.join("\n"));
@@ -40,16 +41,17 @@ for (const state of ["inactive", "noModule"]) for (const message of ["missing", 
   });
 }
 
-test("control: an owned store hydrates from native, sets no latch and writes launch-look.json at quit", () => {
+test("control: an owned store hydrates and flushes through the native store", () => {
   const r = run("owned");
   assert.equal(r.latch, false);
   assert.equal(r.presented.length, 0);
   assert.equal(r.alerts, 0);
-  assert.equal(r.launchLook, true);
+  assert.equal(r.launchLook, false, "Swift owns launch-look.json");
+  assert.equal(r.flushes, 2);
   assert.deepEqual(r.changes.filter((change) => /^(write|save) (session|downloads)\.json/.test(change)), [], "the native store owns the session files");
 });
 
-test("a handed-off launch saves nothing, even after a resumed quit, and asks for no window", () => {
+test("a handed-off launch saves nothing, across flush requests, and asks for no window", () => {
   const r = run("handoff");
   assert.equal(r.presented.length, 0);
   assert.equal(r.alerts, 0);

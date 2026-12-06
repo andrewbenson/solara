@@ -4,26 +4,19 @@ import {
   isDarkAppearance,
   onAppEvent,
   onCommand,
-  replyToTerminate,
+  quitGeneration,
   setAppearance,
   setThinScrollBars,
 } from "@solara/shell";
 import { Appearance } from "react-native";
-import { cancelBookmarkQuit, flushBookmarkJournal } from "@solara/settings";
 import { nativeOwnsWorkspace } from "../store/nativeStore";
 import { useBrowser } from "../store/browser";
 import { noteUnhandledCommand } from "./commands";
 import { startShortcutHints } from "./commandShortcuts";
 import { setFocusSenders } from "./focusClaims";
 import { cancelAbandonedFocusMoves } from "./focusHandoff";
-import { flushPersistence, resumePersistence } from "./persist";
-import { pauseSyncForQuit, resumeSyncAfterQuit } from "../sync/engine";
 
-let quitting = false;
-let quitAttempt = 0;
-const quitHandlerCounts = __DEV__ ? { willQuit: 0, quitCancelled: 0 } : null;
-export const devQuitHandlerCounts = () => __DEV__ ? { ...quitHandlerCounts! } : null;
-export const isQuitting = () => quitting;
+export const isQuitting = () => quitGeneration() > 0;
 
 export function startNativeSync() {
   const store = useBrowser;
@@ -45,39 +38,6 @@ export function startNativeSync() {
   onAppEvent((e) => {
     const s = store.getState();
     if (e.type === "appearance" && !nativeOwnsWorkspace()) s.setAppDark(e.dark);
-    if (e.type === "willQuit") {
-      if (quitting) return;
-      if (__DEV__ && quitHandlerCounts) quitHandlerCounts.willQuit++;
-      quitting = true;
-      const attempt = ++quitAttempt;
-      const syncDrain = pauseSyncForQuit();
-      if (!syncDrain) flushPersistence({ final: true });
-      void (async () => {
-        let durable = true;
-        if (syncDrain) {
-          durable = await syncDrain;
-          if (attempt !== quitAttempt || !quitting) return;
-          if (durable) flushPersistence({ final: true });
-        }
-        try { durable = await flushBookmarkJournal() && durable; } catch { durable = false; }
-        if (attempt !== quitAttempt || !quitting) return;
-        if (!durable) {
-          quitting = false;
-          cancelBookmarkQuit();
-          resumePersistence();
-          resumeSyncAfterQuit();
-        }
-        await replyToTerminate(durable, e.attempt);
-      })();
-    }
-    if (e.type === "quitCancelled") {
-      if (__DEV__ && quitHandlerCounts) quitHandlerCounts.quitCancelled++;
-      quitAttempt++;
-      quitting = false;
-      cancelBookmarkQuit();
-      resumePersistence();
-      resumeSyncAfterQuit();
-    }
   });
 
   startShortcutHints();

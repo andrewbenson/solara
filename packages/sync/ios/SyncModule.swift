@@ -1674,6 +1674,20 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
+  @MainActor public static func pauseForApplicationQuit() async {
+    guard !Task.isCancelled, ShellApp.quitGeneration > 0 else { return }
+    presentationOwner?.nativeLifecyclePermit?.revoke()
+    await activeSyncSession?.setQuitting(true)
+  }
+
+  @MainActor public static func resumeAfterApplicationQuit() {
+    let generation = ShellApp.quitGeneration
+    Task { @MainActor in
+      guard ShellApp.quitGeneration == generation else { return }
+      await activeSyncSession?.setQuitting(false)
+    }
+  }
+
   @MainActor private func pauseSyncSession(interrupt: Bool) async {
     if interrupt { nativeLifecyclePermit?.revoke() }
     if let session = syncSession {
@@ -1702,6 +1716,7 @@ public class SyncModule: Module {
     }
     syncSession = session
     Self.activeSyncSession = session
+    if ShellApp.quitGeneration > 0 { await session.setQuitting(true) }
     let claimed = (try? await session.claim(legacyDrained: drained)) == true
     if claimed {
       NativeSyncDiagnostic.swiftClaimed.log()

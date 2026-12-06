@@ -26,6 +26,28 @@ final class AppDelegate: ExpoAppDelegate {
     #endif
     if !startsReactNativeAnyway, MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) { return }
     MainActor.assumeIsolated {
+      ShellApp.saveForQuit = {
+        await SyncModule.pauseForApplicationQuit()
+        guard !Task.isCancelled, NativeStore.ownsWorkspace, let store = NativeStore.shared else { return .unavailable }
+        let attempt = await Task.detached(priority: .userInitiated) { store.flushForQuit(writerTimeout: 30) }.value
+        guard !Task.isCancelled, NativeStore.shared === store, NativeStore.ownsWorkspace else { return .unavailable }
+        let result = attempt.flushResult
+        #if DEBUG
+        if environment["SOLARA_BACKGROUND"] == "1", let folder = environment["SOLARA_DATA_DIR"],
+          FileManager.default.fileExists(atPath: folder + "/.solara-probe-scratch") {
+          NSLog("[quit-test] save=%@", result.description)
+        }
+        #endif
+        if result.isProblem {
+          NSLog("[store] quit flush: %@", result.description)
+          if case .failed = result { return .failed }
+          return .unavailable
+        }
+        if !NativeStore.safeMode, let workspace = WorkspaceWrites.store { await NativeLaunchScheduler.saveLaunchLook(workspace) }
+        return .saved
+      }
+      ShellApp.setQuitSessionShadowSuppressed = { NativeStore.shared?.setQuitSessionShadowSuppressed($0) }
+      ShellApp.resumeAfterQuitCancellation = SyncModule.resumeAfterApplicationQuit
       SyncModule.bindSyncStore(available: {
         NativeStore.ownsWorkspace && !NativeStore.safeMode
       }, storeFence: {

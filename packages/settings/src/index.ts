@@ -51,7 +51,6 @@ type NativeSettingsModule = {
   cancelBookmarkQuit?(): void;
   libraryCommand?(kind: string, engineProfile: string, payload: Record<string, unknown>): Promise<unknown>;
   faviconURI?(page: string, source: string | null, profileId: string, dark: boolean): Promise<string | null>;
-  cachedFaviconURIs?(tabIds: string[]): Record<string, string>;
   reply(id: number, resultJSON: string | null, error: string | null): Promise<void>;
   publish(topic: string, json: string): Promise<void>;
   addListener(event: "onEngineBackChanged", listener: () => void): EventSubscription;
@@ -154,7 +153,6 @@ export const startNativeHistoryCatalog = (profiles: string[]) => native?.startHi
 export const nativeFaviconURI = (page: string, source: string | null, profileId: string, dark: boolean) =>
   native?.faviconURI?.(page, source, profileId, dark);
 
-export const nativeCachedFaviconURIs = (tabIds: string[]) => native?.cachedFaviconURIs?.(tabIds) ?? {};
 
 export const onNativeFaviconInvalidated = (listener: () => void) =>
   native?.addListener("onFaviconInvalidated", listener);

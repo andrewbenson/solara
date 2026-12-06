@@ -57,30 +57,30 @@ final class WindowTerminationLifecycleTests: XCTestCase {
     XCTAssertTrue(retention.shouldReopen(hasVisibleBrowser: false, terminating: lifecycle.isTerminating, background: false))
   }
 
-  func testCancelledQuitWithoutSavingAsksToReopenDocumentsOnce() {
+  func testCancelledQuitWithoutSavingResumesSessionShadowOnce() {
     var lifecycle = WindowTerminationLifecycle()
     lifecycle.begin()
-    lifecycle.closeDocumentsForQuit()
-    XCTAssertTrue(lifecycle.documentsClosedForQuit)
+    lifecycle.suppressSessionShadowForQuit()
+    XCTAssertTrue(lifecycle.sessionShadowSuppressedForQuit)
     XCTAssertTrue(lifecycle.isTerminating)
     XCTAssertTrue(lifecycle.cancel())
-    XCTAssertFalse(lifecycle.documentsClosedForQuit)
+    XCTAssertFalse(lifecycle.sessionShadowSuppressedForQuit)
     XCTAssertFalse(lifecycle.isTerminating)
     XCTAssertTrue(lifecycle.publishesWindowTeardown)
     XCTAssertFalse(lifecycle.cancel())
   }
 
-  func testQuitCancelledAfterApprovalStillReopensClosedDocuments() {
+  func testQuitCancelledAfterApprovalResumesSessionShadow() {
     var lifecycle = WindowTerminationLifecycle()
     lifecycle.begin()
-    lifecycle.closeDocumentsForQuit()
+    lifecycle.suppressSessionShadowForQuit()
     lifecycle.approve()
-    XCTAssertTrue(lifecycle.documentsClosedForQuit)
+    XCTAssertTrue(lifecycle.sessionShadowSuppressedForQuit)
     XCTAssertTrue(lifecycle.cancel())
     XCTAssertFalse(lifecycle.isTerminating)
   }
 
-  func testCancelledQuitThatKeptDocumentsOpenDoesNotReopen() {
+  func testCancelledQuitWithoutSuppressedSessionShadowNeedsNoResume() {
     var lifecycle = WindowTerminationLifecycle()
     lifecycle.begin()
     XCTAssertFalse(lifecycle.cancel())

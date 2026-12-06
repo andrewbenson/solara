@@ -1,58 +1,30 @@
-import { removeLeftDownloadStaging, type Download } from "@solara/solaracore";
 import { showToast } from "../components/layout/toasts";
-import { persistenceRefused, refusePersistence } from "./persistLatch";
+import { refusePersistence } from "./persistLatch";
 import { useBrowser, type BrowserState } from "../store/browser";
-import { restoreLaunchLook, saveLaunchLook } from "./launchLook";
 import { startProfileInventory } from "./lazyProfiles";
 import { startFavicons } from "./favicons";
 import { startHistory } from "./history";
-import { flushNativeStore, flushProblem } from "@solara/store";
+import { flushNativeStore } from "@solara/store";
 import * as nativeSettings from "@solara/settings";
 import { Alert } from "react-native";
 import {
   attachReplica,
   dataFolderHandedOff,
   hydrateFromNative,
-  nativeSafeMode,
   nativeSafeModeAfterFailedLaunches,
   nativeOwnsWorkspace,
   standDown,
   startNativeStore,
 } from "../store/nativeStore";
 
-function forgetStaging(id: string) {
-  const s = useBrowser.getState();
-  const download = s.downloads.find((d) => d.id === id);
-  if (!download) return;
-  const { staging: _, stagingId: _id, destination: _to, ...kept } = download;
-  s.upsertDownload(kept);
-}
-
-function cleanStaging(downloads: Download[]) {
-  for (const d of downloads) if (d.stagingId) void removeLeftDownloadStaging(d).then((removed) => removed && forgetStaging(d.id));
-}
-
-let frozen = false;
-
-export function flushPersistence({ final = false } = {}) {
-  if (final || nativeOwnsWorkspace()) {
-    const result = flushNativeStore();
-    if (final && flushProblem(result)) console.warn("Native store quit flush:", result);
-  }
-  if (final && !frozen && !persistenceRefused() && !nativeSafeMode()) saveLaunchLook(useBrowser.getState());
-  if (final) frozen = true;
-}
-
-export function resumePersistence() {
-  if (persistenceRefused()) return;
-  frozen = false;
+export function flushPersistence() {
+  if (nativeOwnsWorkspace()) flushNativeStore();
 }
 
 export function startPersistence() {
   const store = startNativeStore();
   if (dataFolderHandedOff()) {
     refusePersistence("another instance is using this data folder");
-    frozen = true;
     console.warn("Another instance is using this data folder; this one saves nothing.");
     return () => {};
   }
@@ -66,8 +38,6 @@ export function startPersistence() {
     }
     if (!hydrated) return savesNothing("it returned no workspace");
     attachReplica(useBrowser);
-    if (!nativeSafeMode()) restoreLaunchLook();
-    cleanStaging(useBrowser.getState().downloads);
     tellSafeModeAfterFailedLaunches();
     return startDerivedServices();
   }
@@ -92,7 +62,6 @@ function tellSafeModeAfterFailedLaunches() {
 
 function savesNothing(reason: string) {
   refusePersistence(`the native store: ${reason}`);
-  frozen = true;
   standDown();
   const message = `The native store isn't available (${reason}), so this window saves nothing. Quit and relaunch; your data is unchanged.`;
   console.error(message);

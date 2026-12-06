@@ -5,6 +5,18 @@ import Synchronization
 public enum QuitFlush {
   public static let maximumBudget: TimeInterval = 600
 
+  public enum AttemptResult: Sendable, Equatable {
+    case reportTimedOut
+    case writer(FlushResult)
+
+    public var flushResult: FlushResult {
+      switch self {
+      case .reportTimedOut: .timedOut
+      case .writer(let result): result
+      }
+    }
+  }
+
   public struct Stages: Sendable {
     public let drain: @Sendable (ContinuousClock.Instant) -> Bool
     public let flush: @Sendable (@escaping @Sendable (FlushResult) -> Void) -> Void
@@ -21,8 +33,9 @@ public enum QuitFlush {
   private final class Operation: Sendable {
     struct State {
       var drained = false
+      var passedReportBarrier = false
       var workerFinished = false
-      var result: FlushResult?
+      var result: AttemptResult?
     }
 
     let store: Store
@@ -37,7 +50,7 @@ public enum QuitFlush {
       completion.enter()
     }
 
-    func finish(_ result: FlushResult, beforeRelease: () -> Void) {
+    func finish(_ result: AttemptResult, beforeRelease: () -> Void) {
       let completed = state.withLock { state in
         guard state.result == nil else { return false }
         state.result = result
@@ -68,10 +81,18 @@ public enum QuitFlush {
 
   public static func run(
     store: Store, writer: PersistenceWriter?, barrierTimeout: TimeInterval, writerTimeout: TimeInterval,
-    stages: Stages? = nil
+    stages: Stages? = nil, reusingCheckpointFrom revision: Int? = nil
   ) -> FlushResult {
+    attempt(store: store, writer: writer, barrierTimeout: barrierTimeout, writerTimeout: writerTimeout,
+      stages: stages, reusingCheckpointFrom: revision).flushResult
+  }
+
+  public static func attempt(
+    store: Store, writer: PersistenceWriter?, barrierTimeout: TimeInterval, writerTimeout: TimeInterval,
+    stages: Stages? = nil, reusingCheckpointFrom revision: Int? = nil
+  ) -> AttemptResult {
     guard barrierTimeout.isFinite, writerTimeout.isFinite, barrierTimeout > 0, writerTimeout > 0,
-      barrierTimeout <= maximumBudget, writerTimeout <= maximumBudget else { return .timedOut }
+      barrierTimeout <= maximumBudget, writerTimeout <= maximumBudget else { return .reportTimedOut }
     let started = ContinuousClock.now
     let deadline = started.advanced(by: .seconds(barrierTimeout))
     let (operation, owns) = operations.withLock { active -> (Operation, Bool) in
@@ -83,14 +104,14 @@ public enum QuitFlush {
     }
     if !owns {
       let until = deadline.advanced(by: .seconds(writerTimeout))
-      guard operation.completion.wait(timeout: .now() + remaining(until: until)) == .success else { return .timedOut }
-      return operation.state.withLock { $0.result ?? .timedOut }
+      _ = operation.completion.wait(timeout: .now() + remaining(until: until))
+      return operation.state.withLock { $0.result ?? ($0.passedReportBarrier ? .writer(.timedOut) : .reportTimedOut) }
     }
     let stages = stages ?? Stages(
       drain: { store.drainForQuit(until: $0) },
       flush: { complete in
         guard let writer else { complete(.safeModeOpenedNoDatabase); return }
-        writer.markShadowDirty()
+        if store.committedSnapshot.rev != revision { writer.markShadowDirty() }
         writer.enqueueDurableFlush(complete)
       })
     worker.async {
@@ -101,14 +122,15 @@ public enum QuitFlush {
     }
     guard operation.barrier.wait(timeout: .now() + remaining(until: deadline)) == .success,
       ContinuousClock.now < deadline, operation.state.withLock({ $0.drained }) else {
-      operation.finish(.timedOut) { retire(operation, for: store) }
-      return .timedOut
+      operation.finish(.reportTimedOut) { retire(operation, for: store) }
+      return .reportTimedOut
     }
+    operation.state.withLock { $0.passedReportBarrier = true }
     let writerDeadline = ContinuousClock.now.advanced(by: .seconds(writerTimeout))
     stages.flush { result in
-      operation.finish(result) { retire(operation, for: store) }
+      operation.finish(.writer(result)) { retire(operation, for: store) }
     }
-    guard operation.completion.wait(timeout: .now() + remaining(until: writerDeadline)) == .success else { return .timedOut }
-    return operation.state.withLock { $0.result ?? .timedOut }
+    guard operation.completion.wait(timeout: .now() + remaining(until: writerDeadline)) == .success else { return .writer(.timedOut) }
+    return operation.state.withLock { $0.result ?? .writer(.timedOut) }
   }
 }

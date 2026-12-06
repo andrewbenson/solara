@@ -1,3 +1,4 @@
+import Synchronization
 import AppKit
 import Carbon.HIToolbox
 import ExpoModulesCore
@@ -268,7 +269,7 @@ public enum DocumentStore {
     forName: NSApplication.willTerminateNotification, object: nil, queue: nil
   ) { _ in
     beforeQuitFlush?()
-    flush()
+    writes.flush(includingHistory: true)
   }
 
   private static var bookmarkQuitBarrier: ((@escaping @Sendable (Bool) -> Void) -> Void)?
@@ -367,19 +368,11 @@ public enum DocumentStore {
     return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })
   }
 
-  static func remove(_ name: String) throws {
+  public static func remove(_ name: String) throws {
     guard SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else {
       throw NSError(domain: "SolaraSafeMode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Automatic document removal is disabled in safe mode: \(name)"])
     }
     writes.remove(try ShellModule.documentURL(name))
-  }
-
-  static func close() {
-    writes.close()
-  }
-
-  static func reopen() {
-    writes.reopen()
   }
 
   @discardableResult
@@ -450,13 +443,6 @@ public class ShellModule: Module {
         }
         self?.observeForSidebar()
         if let self { TabNumberHintMonitor.shared.start(owner: ObjectIdentifier(self)) }
-        let quitCancelled = NotificationCenter.default.addObserver(
-          forName: Notification.Name("SolaraCoreQuitCancelled"), object: nil, queue: .main
-        ) { _ in
-          WindowManager.shared.terminationWasCancelled()
-          self?.sendEvent("onAppEvent", ["type": "quitCancelled"])
-        }
-        self?.sidebarObservers.append((NotificationCenter.default, quitCancelled))
       }
     }
 
@@ -587,7 +573,7 @@ public class ShellModule: Module {
 
     AsyncFunction("isDarkAppearance") { () -> Bool in ShellModule.isDark }.runOnQueue(.main)
 
-    AsyncFunction("replyToTerminate") { (ok: Bool, attempt: Int?) in WindowManager.shared.replyToTerminate(ok, attempt: attempt) }.runOnQueue(.main)
+    Function("quitGeneration") { ShellApp.quitGeneration }
 
     AsyncFunction("confirm") { (options: [String: Any], promise: Promise) in
       let alert = ShellModule.alert(options)
@@ -1051,7 +1037,21 @@ final class MenuChoice: NSObject {
 }
 
 public enum ShellApp {
+  private static let generation = Mutex(0)
+  public static var quitGeneration: Int { generation.withLock { $0 } }
+  static func setQuitGeneration(_ value: Int) { generation.withLock { $0 = value } }
+
+  public enum QuitSaveOutcome { case saved, unavailable, failed }
+
+  @MainActor public static var saveForQuit: (() async -> QuitSaveOutcome)?
+  @MainActor public static var setQuitSessionShadowSuppressed: ((Bool) -> Void)?
+  @MainActor public static var resumeAfterQuitCancellation: (() -> Void)?
+  private static let quitCancellation = NotificationCenter.default.addObserver(
+    forName: Notification.Name("SolaraCoreQuitCancelled"), object: nil, queue: .main
+  ) { _ in WindowManager.shared.terminationWasCancelled() }
+
   public static func shouldTerminate() -> NSApplication.TerminateReply {
+    _ = quitCancellation
     let reply = WindowManager.shared.shouldTerminate()
     if reply != .terminateCancel { NotificationCenter.default.post(name: Notification.Name("SolaraWillQuit"), object: nil) }
     return reply

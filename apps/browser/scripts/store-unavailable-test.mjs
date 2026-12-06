@@ -247,15 +247,14 @@ const snapshotFailure = async (name, failure) => {
     const refusalWindow = p.refusalChecks.exerciseDownloads();
     p.sync.setTypeSynced("tabs", false); p.sync.setTypeSynced("tabs", true);
     p.onboarding.startOnboarding(refusalWindow); p.onboarding.saveIntroMusicMuted(true);
-    const quitBefore = p.quitHandlerCounts(), shell = expo.modules.SolaraShell;
-    shell.emit("onAppEvent", { type: "willQuit" }); shell.emit("onAppEvent", { type: "quitCancelled" });
-    const quitAfter = p.quitHandlerCounts();
-    p.refusalChecks.exerciseWindowAfterCancel();
-    p.flushPersistence();
-    return Promise.all([p.sync.stopSync(), p.sync.turnOnSync(${q(join(data, "sync"))})]).then(() => ({
-      quitBefore, quitAfter, latch: p.persistenceRefused(), onboarding: p.onboarding.useOnboarding.getState().windowId,
-      sync: p.sync.useSync.getState().status }));`);
-  for (const event of ["willQuit", "quitCancelled"]) assert.equal(changed.quitAfter[event], changed.quitBefore[event] + 1, `${event} application handler ran`);
+    return expo.modules.SolaraApp.devWindowLifecycle("cancelQuit", false).then((cancelled) => {
+      p.refusalChecks.exerciseWindowAfterCancel();
+      p.flushPersistence();
+      return Promise.all([p.sync.stopSync(), p.sync.turnOnSync(${q(join(data, "sync"))})]).then(() => ({
+        cancelled, latch: p.persistenceRefused(), onboarding: p.onboarding.useOnboarding.getState().windowId,
+        sync: p.sync.useSync.getState().status }));
+    });`);
+  assert.equal(changed.cancelled.error, undefined, "the native quit was admitted and cancelled");
   assert.equal(changed.latch, true, "cancelled-quit resume cannot clear the latch");
   assert.equal(changed.sync, "unavailable", "sync stays held");
   assert.equal(changed.onboarding, null, "onboarding stays held");

@@ -26,6 +26,8 @@ final class SyncSession {
   private var observers: [NSObjectProtocol] = []
   private var sleeping = false
   private var pausing = false
+  private var quitting = false
+  private var held: Bool { pausing || quitting }
   private(set) var pauseEpoch = 0
   private var closed = false
   private var retirement: NativeSyncPermit?
@@ -79,17 +81,17 @@ final class SyncSession {
   }
 
   func schedule(_ delay: Int) async {
-    guard (0...15_000).contains(delay), eligible(), !closed, !sleeping, !pausing else { return }
+    guard (0...15_000).contains(delay), eligible(), !closed, !sleeping, !held else { return }
     await scheduler.schedule(afterMilliseconds: delay)
   }
 
   func syncNow() async {
-    guard eligible(), !closed, !sleeping, !pausing else { return }
+    guard eligible(), !closed, !sleeping, !held else { return }
     await scheduler.syncNow()
   }
 
   func resolveHeldPasswords(_ profile: String, choice: HeldChoice) async -> Bool {
-    guard ownsSync, eligible(), !pausing, !sleeping, replica.adapters.resolveHeld(profile, choice: choice) else { return false }
+    guard ownsSync, eligible(), !held, !sleeping, replica.adapters.resolveHeld(profile, choice: choice) else { return false }
     await scheduler.syncNow()
     return true
   }
@@ -98,9 +100,7 @@ final class SyncSession {
     pauseEpoch += 1
     pausing = true
     if interrupt {
-      request?.expired = true
-      request?.permit.revoke()
-      retirement?.revoke()
+      interruptWork()
       await scheduler.setHeld(true, cancelRunning: false)
     } else {
       await scheduler.suspendAndDrain()
@@ -109,8 +109,24 @@ final class SyncSession {
 
   func resume() async {
     pausing = false
-    guard !closed, !sleeping else { return }
-    await scheduler.setHeld(false, cancelRunning: false)
+    guard !closed else { return }
+    await scheduler.setHeld(sleeping || held, cancelRunning: false)
+  }
+
+  func setQuitting(_ value: Bool) async {
+    guard !closed, quitting != value else { return }
+    quitting = value
+    if value {
+      pauseEpoch += 1
+      interruptWork()
+    }
+    await scheduler.setHeld(sleeping || held, cancelRunning: false)
+  }
+
+  private func interruptWork() {
+    request?.expired = true
+    request?.permit.revoke()
+    retirement?.revoke()
   }
 
   func close() async {
@@ -147,7 +163,7 @@ final class SyncSession {
   }
 
   func accept(_ ticket: String) -> Bool {
-    guard !closed, !sleeping, !pausing, eligible(), request?.ticket == ticket, request?.accepted == false, request?.expired == false else { return false }
+    guard !closed, !sleeping, !held, eligible(), request?.ticket == ticket, request?.accepted == false, request?.expired == false else { return false }
     request?.accepted = true
     cycles += 1
     return true
@@ -184,7 +200,7 @@ final class SyncSession {
   }
 
   func retire(_ work: (NativeSyncPermit) async -> Bool) async -> Bool {
-    guard ownsSync, eligible(), pausing, request == nil, retirement == nil else { return false }
+    guard ownsSync, eligible(), pausing, !quitting, request == nil, retirement == nil else { return false }
     let permit = NativeSyncPermit()
     retirement = permit
     defer {
@@ -202,7 +218,7 @@ final class SyncSession {
   #endif
 
   var ownsSync: Bool { claims == 1 && !closed }
-  var admitsSettings: Bool { ownsSync && !pausing && !sleeping && eligible() }
+  var admitsSettings: Bool { ownsSync && !held && !sleeping && eligible() }
   var hasReplicaOperation: Bool { activeOperations > 0 }
 
   func checkpointSaved() { checkpoints += 1 }
@@ -215,7 +231,7 @@ final class SyncSession {
   #endif
 
   private func run(_ force: Bool) async throws {
-    guard eligible(), !closed, !sleeping, !pausing else { throw NativeSyncScheduler.Failure.idle }
+    guard eligible(), !closed, !sleeping, !held else { throw NativeSyncScheduler.Failure.idle }
     let ticket = UUID().uuidString
     try await withCheckedThrowingContinuation { continuation in
       request = Request(ticket: ticket, result: continuation)
@@ -248,7 +264,7 @@ final class SyncSession {
       request?.expired = true
       request?.permit.revoke()
     }
-    Task { await scheduler.setHeld(sleeping || pausing, cancelRunning: false) }
+    Task { await scheduler.setHeld(sleeping || held, cancelRunning: false) }
   }
 }
 

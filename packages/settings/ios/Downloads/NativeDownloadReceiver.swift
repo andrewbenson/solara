@@ -47,6 +47,19 @@ enum NativeDownloadReceiver {
     }
   }
 
+  static func cleanRestoredStaging(store: Store, isCurrent: () -> Bool) {
+    let restored = store.displayState.downloads.filter { !$0.isPrivate && $0.json["stagingId"]?.string != nil }
+    for download in restored {
+      guard isCurrent(), currentStore === store, let staging = download.leftStaging,
+        WebKitStartup.removeDownloadStaging(staging.path, uuid: staging.uuid, folder: staging.folder) else { continue }
+      _ = try? store.transact { session in
+        guard let current = session.state.downloads.first(where: { $0.id == download.id }), !current.isPrivate,
+          let pending = current.leftStaging, pending == staging else { return }
+        session.upsertDownload(current.withoutStaging(), present: false)
+      }
+    }
+  }
+
   private static var currentStore: Store? {
     guard NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen else { return nil }
     return NativeStoreHandle.store

@@ -1,7 +1,7 @@
+import { monitorExit } from "./lib/monitor-exit.mjs";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -50,6 +50,7 @@ async function until(label, accept, timeout = 10000) {
   }
   throw new Error(`${label}: deadline exceeded`);
 }
+const quitTrace = () => lifecycle("quitState").then((state) => state.quit.trace);
 const nativeWindow = (id) => lifecycle().then((inventory) => inventory.windows.find((w) => w.id === id));
 const waitVisible = (id, visible) => until(`${id} visible=${visible}`, async () => (await nativeWindow(id))?.visible === visible);
 const newWindow = async (privateWindow = false) => {
@@ -67,41 +68,7 @@ const closeNative = async (id, action = "close-button") => {
 };
 const closed = async (id) => until(`${id} physically closed`, async () => !await nativeWindow(id) && await run(`return !ac.native.state().windows[${jsLiteral(id)}];`));
 const pass = (name) => console.log(`PASS ${name}`);
-const monitorExit = async (pid) => {
-  const source = `import json,os,select,sys
-queue=select.kqueue()
-queue.control([select.kevent(int(sys.argv[1]),filter=select.KQ_FILTER_PROC,flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT|0x04000000)],0,0)
-print("READY",flush=True)
-events=queue.control(None,1,15)
-if not events:
-    raise TimeoutError("process did not exit within 15 seconds")
-event=events[0]
-print(json.dumps({"flags":event.fflags,"raw":event.data,"code":os.waitstatus_to_exitcode(event.data)}),flush=True)
-`;
-  const helper = spawn("python3", ["-u", "-c", source, String(pid)], { stdio: ["ignore", "pipe", "pipe"], timeout: 18000 });
-  let output = "", errors = "";
-  const ended = new Promise((resolve) => helper.once("exit", (code, signal) => resolve({ code, signal })));
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { helper.kill(); reject(new Error("exit monitor did not register within 3 seconds")); }, 3000);
-    const fail = (error) => { clearTimeout(timer); reject(error); };
-    helper.once("error", fail);
-    helper.once("exit", (code) => { if (!output.includes("READY\n")) fail(new Error(`exit monitor failed (${code}): ${errors}`)); });
-    helper.stderr.on("data", (data) => { errors += data; });
-    helper.stdout.on("data", (data) => {
-      output += data;
-      if (output.includes("READY\n")) { clearTimeout(timer); resolve(); }
-    });
-  });
-  return async () => {
-    const status = await ended;
-    assert.equal(status.code, 0, `exit monitor: ${errors || status.signal}`);
-    const exit = JSON.parse(output.trim().split("\n").at(-1));
-    assert.ok((exit.flags & 0x04000000) !== 0, "kernel did not provide NOTE_EXITSTATUS");
-    assert.equal(exit.raw, 0, "app did not exit with raw wait status 0");
-    assert.equal(exit.code, 0, "app did not exit 0");
-    return exit;
-  };
-};
+
 try {
   for (const restoreSession of [true, false]) {
     const data = join(scratch, `restore-${restoreSession}`);
@@ -230,21 +197,21 @@ try {
     const dialogRequests = [];
     await page.send("Page.enable");
     const stopVisibleDialog = page.on("Page.javascriptDialogOpening", (dialog) => dialogRequests.push(dialog.type));
-    await run('globalThis.__visibleQuitTrace=[];globalThis.__visibleQuitSubscription=ac.shell.onAppEvent(e=>{if(e.type==="willQuit"||e.type==="quitCancelled")__visibleQuitTrace.push(e.type);});return true;');
+    const visibleQuitStart = (await quitTrace()).length;
     try {
       await page.eval('window.activateDuringQuit=(event)=>{window.quitActivationTarget.focus();event.preventDefault();event.returnValue="";};addEventListener("beforeunload",window.activateDuringQuit);true', { userGesture: true });
       since = await activationIndex();
       assert.equal(await run('return expo.modules.SolaraApp.devPostKey("w1","menu:q",12,["command"]);'), true);
       await until("live quit reaches beforeunload with a renderer focus request", async () =>
         dialogRequests.includes("beforeunload") && await activationAfter(since));
-      assert.deepEqual(await run("return __visibleQuitTrace;"), ["willQuit"]);
+      assert.deepEqual((await quitTrace()).slice(visibleQuitStart), [{ event: "admitted", kept: false }]);
       assert.deepEqual(await state(), visibleBefore, "activation during live quit changed the workspace");
       await page.send("Page.handleJavaScriptDialog", { accept: false });
       const cancelled = await until("live quit cancelled", async () => {
-        const trace = await run("return __visibleQuitTrace;");
-        return trace.includes("quitCancelled") ? trace : null;
+        const trace = (await quitTrace()).slice(visibleQuitStart);
+        return trace.some(({ event }) => event === "cancelled") ? trace : null;
       });
-      assert.deepEqual(cancelled, ["willQuit", "quitCancelled"]);
+      assert.deepEqual(cancelled, [{ event: "admitted", kept: false }, { event: "cancelled", kept: false }]);
       assert.deepEqual(await state(), visibleBefore, "activation during live quit replayed after cancellation");
       pass(`renderer activation admitted before live quit and refused through cancellation, restoreSession=${restoreSession}`);
     } finally {
@@ -252,7 +219,6 @@ try {
       if (app.alive) {
         await page.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
         await page.eval('removeEventListener("beforeunload",window.activateDuringQuit);delete window.activateDuringQuit;true').catch(() => {});
-        await run("__visibleQuitSubscription.remove();return true;").catch(() => {});
       }
     }
     const rapid = await newWindow();
@@ -273,7 +239,7 @@ try {
       dialogs.push(dialog.type);
       void page.send("Page.handleJavaScriptDialog", { accept: acceptDialog }).catch(() => {});
     });
-    await run('globalThis.__lastWindowActivationTrace=[];globalThis.__lastWindowTraceSubscription=ac.shell.onAppEvent(e=>{if(e.type==="willQuit"||e.type==="quitCancelled")__lastWindowActivationTrace.push({event:e.type,kept:!!ac.native.state().windows.w1?.keptOnClose});});return true;');
+    const hiddenQuitStart = (await quitTrace()).length;
     try {
       await page.eval('window.lastWindowBeforeUnload=(event)=>{window.quitActivationTarget.focus();event.preventDefault();event.returnValue="";};addEventListener("beforeunload",window.lastWindowBeforeUnload);true', { userGesture: true });
       const activationBefore = (await activationEvents()).at(-1)?.t ?? 0;
@@ -285,10 +251,10 @@ try {
       await sleep(1000);
       assert.ok(app.alive, "cancelled quit terminated the app");
       const trace = await until("native quit cancellation", async () => {
-        const events = await run("return __lastWindowActivationTrace;");
-        return events.some(({ event }) => event === "quitCancelled") ? events : null;
+        const events = (await quitTrace()).slice(hiddenQuitStart);
+        return events.some(({ event }) => event === "cancelled") ? events : null;
       });
-      assert.deepEqual(trace, [{ event: "willQuit", kept: true }, { event: "quitCancelled", kept: true }]);
+      assert.deepEqual(trace, [{ event: "admitted", kept: true }, { event: "cancelled", kept: true }]);
       assert.deepEqual(await state(), cancelledBefore, `cancelled-quit native inventory: ${JSON.stringify(await lifecycle())}`);
       assert.equal((await lifecycle()).retained, "w1");
       assert.equal((await nativeWindow("w1")).visible, false);
@@ -312,7 +278,6 @@ try {
       acceptDialog = true;
       if (app.alive) await page.eval('removeEventListener("beforeunload",window.lastWindowBeforeUnload);delete window.lastWindowBeforeUnload;true').catch(() => {});
       stopDialogs();
-      if (app.alive) await run("__lastWindowTraceSubscription.remove();return true;").catch(() => {});
     }
     await run(`ac.store.getState().closeTab(${jsLiteral(popupId)});ac.native.command("updateSettings",{restoreSession:${jsLiteral(restoreSession)}});return true;`);
     const expected = await state();

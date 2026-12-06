@@ -60,6 +60,7 @@ public final class PersistenceWriter: Sendable {
     var failedInARow = 0
     var durable = false
     var frozen = false
+    var quitSessionShadowSuppressed = false
     var syncAnchor: String?
     var writtenSyncAnchor: String?
     var requiresBaselineReload = false
@@ -126,6 +127,19 @@ public final class PersistenceWriter: Sendable {
       $0.invalidateCheckpoint()
     }
   }
+
+  public func setQuitSessionShadowSuppressed(_ suppressed: Bool) {
+    let resumed = pending.withLock { p in
+      guard p.quitSessionShadowSuppressed != suppressed else { return false }
+      p.quitSessionShadowSuppressed = suppressed
+      p.invalidateCheckpoint()
+      guard !suppressed, !p.frozen else { return false }
+      p.shadow = true
+      return true
+    }
+    if resumed { queue.async { self.writeShadow() } }
+  }
+
   public var flushCount: Int { pending.withLock { $0.flushes } }
 
   public var syncAnchor: String? { pending.withLock { $0.syncAnchor } }
@@ -256,30 +270,40 @@ public final class PersistenceWriter: Sendable {
     guard dirty else { return nil }
     let (rev, state) = store.committedSnapshot
     let marker: JSONValue = ["rev": JSONValue(rev), "at": JSONValue(clock().rounded()), "scope": .string(scope.markerName)]
-    let document = scope == .everything ? store.sessionDocument(of: state) : nil
-    let session = document?.json()
+    let (lastSession, lastDownloads, skipSession) = pending.withLock {
+      ($0.exportedSession, $0.exportedDownloads, $0.quitSessionShadowSuppressed)
+    }
+    let document = scope == .everything && !skipSession && !keepsSessionFile ? store.sessionDocument(of: state) : nil
     let downloads = ShadowExport.downloadsDocument(state)
-    let (lastSession, lastDownloads) = pending.withLock { ($0.exportedSession, $0.exportedDownloads) }
-    do {
-      if let document, let session, session != lastSession, !keepsSessionFile {
+    var errors: [String] = []
+    let session = document?.json()
+    if let document, let session, session != lastSession {
+      do {
         try Importer.writeDurably(Data(document.json(marker: marker).text().utf8), to: folder.session)
         pending.withLock { $0.exportedSession = session }
+      } catch {
+        errors.append("session: \(error)")
       }
-      if downloads != lastDownloads, !keepsDownloadsFile {
+    }
+    if downloads != lastDownloads, !keepsDownloadsFile {
+      do {
         try Importer.writeDurably(ShadowExport.downloadsJSON(state, marker: marker), to: folder.downloads)
         pending.withLock { $0.exportedDownloads = downloads }
+      } catch {
+        errors.append("downloads: \(error)")
       }
+    }
+    if errors.isEmpty {
       succeeded()
       return nil
-    } catch {
-      pending.withLock {
-        $0.shadow = true
-        $0.shadowScheduled = true
-      }
-      let message = "shadow export: \(error)"
-      failed(message) { self.writeShadow() }
-      return message
     }
+    pending.withLock {
+      $0.shadow = true
+      $0.shadowScheduled = true
+    }
+    let message = "shadow export: \(errors.joined(separator: "; "))"
+    failed(message) { self.writeShadow() }
+    return message
   }
 
   func succeeded() {
@@ -361,25 +385,29 @@ public final class PersistenceWriter: Sendable {
       pending.withLock({ !$0.frozen && !$0.rows && !$0.shadow && !$0.durable && $0.generation == checkpoint.generation }) {
       return .saved
     }
-    let generation = pending.withLock { p -> UInt64? in
-      guard !p.frozen else { return nil }
-      p.checkpoint = nil
-      p.rows = true
-      p.durable = true
-      return p.generation
-    }
-    guard let generation else { return .failed("persistence is frozen") }
-    let failures = [flushRows(), writeShadow()].compactMap { $0 }
-    if !failures.isEmpty { return .failed(failures.joined(separator: "; ")) }
-    if pending.withLock({ $0.rows || $0.shadow }) { return .failed("persistence still has pending writes") }
-    if store.committedSnapshot.rev == revision {
-      pending.withLock { p in
-        if !p.frozen, !p.rows, !p.shadow, !p.durable, p.generation == generation, let token = p.lastDurableWriteToken {
+    for _ in 0..<3 {
+      let revision = store.committedSnapshot.rev
+      let generation = pending.withLock { p -> UInt64? in
+        guard !p.frozen else { return nil }
+        p.checkpoint = nil
+        p.rows = true
+        p.durable = true
+        return p.generation
+      }
+      guard let generation else { return .failed("persistence is frozen") }
+      let failures = [flushRows(), writeShadow()].compactMap { $0 }
+      if !failures.isEmpty { return .failed(failures.joined(separator: "; ")) }
+      let revisionUnchanged = store.committedSnapshot.rev == revision
+      let drained = pending.withLock { p in
+        guard !p.rows, !p.shadow, !p.durable else { return false }
+        if revisionUnchanged, !p.frozen, p.generation == generation, let token = p.lastDurableWriteToken {
           p.checkpoint = DurableCheckpoint(revision: revision, generation: generation, token: token)
         }
+        return true
       }
+      if drained { return .saved }
     }
-    return .saved
+    return .timedOut
   }
 }
 

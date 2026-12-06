@@ -82,6 +82,11 @@ public class StoreModule: Module {
     }.runOnQueue(.main)
     #endif
 
+    #if DEBUG
+    AsyncFunction("devHoldQuitReports") { (tab: String, milliseconds: Int) async -> Bool in
+      await devHoldQuitReports(tab, milliseconds: milliseconds)
+    }
+    #endif
     AsyncFunction("devTabSleep") { (action: String) async -> String in
       await devTabSleep(action)
     }
@@ -197,6 +202,34 @@ final class EventSink: @unchecked Sendable {
     self.module = module
   }
 }
+
+#if DEBUG
+@MainActor private func devHoldQuitReports(_ tab: String, milliseconds: Int) -> Bool {
+  guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(), (501...3000).contains(milliseconds),
+    let store = NativeStore.shared?.bridge.store, let url = store.state.tabs[tab]?.url,
+    let window = NSApp.windows.first(where: { $0.isVisible }), let event = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, characters: "q", charactersIgnoringModifiers: "q",
+      isARepeat: false, keyCode: 12
+    ) else { return false }
+  let entered = DispatchSemaphore(value: 0)
+  let observer = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraWillQuit"), object: nil, queue: nil) { _ in
+    DispatchQueue.global(qos: .userInitiated).async {
+      store.sequence {
+        store.enqueuePageReport(id: tab, report: ["type": "restore", "themes": [
+          ["tab": .string(tab), "page": .string(TabPageModel.pageKey(url)), "color": "#123abc"],
+        ]])
+        entered.signal()
+        Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
+      }
+      store.sequence {}
+    }
+    _ = entered.wait(timeout: .now() + 1)
+  }
+  defer { NotificationCenter.default.removeObserver(observer) }
+  return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+}
+#endif
 
 @MainActor private func devTabSleep(_ action: String) async -> String {
   guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else {

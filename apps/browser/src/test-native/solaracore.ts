@@ -386,7 +386,6 @@ const webKit: SolaraCoreOptionalNativeModules["SolaraWebKit"] = {
   externalAppAllowances: () => Promise.resolve([]),
   removeExternalAppAllowance: () => Promise.resolve(),
   endPrivateSession: () => Promise.resolve(),
-  removeDownloadStaging: () => Promise.resolve(true),
   sitePermissions: () => Promise.resolve({}),
   setSitePermission: () => Promise.resolve(),
   clearBrowsingData: () => Promise.resolve(),

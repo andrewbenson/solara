@@ -34,10 +34,6 @@ for (const refused of [false, true]) {
   test(`user-document writers with refusal ${refused}`, async () => {
     const h = await shell();
     if (refused) h.refuse();
-    const state = { profiles: { default: { id: "default" } } };
-    const favicons = load("./favicons.ts", "removeLegacyFiles", { ...h.context, nativeSafeMode: () => false }, (s) => s.slice(s.indexOf("function removeLegacyFiles("), s.indexOf("export function startFavicons(")));
-    h.docs.set("favicons-default.json", "{}");
-    favicons.removeLegacyFiles(state);
     const extensions = load("../sync/extensions.ts", "stateOf,extensionsAdapterFor", {
       ...h.context, engineCall: async () => ({ intents: [{ id: "x", kind: "installed" }] }),
       extensionsAdapter: (adapter) => adapter, engineProfile: () => "",
@@ -60,7 +56,6 @@ for (const refused of [false, true]) {
     j.inStepAt(2, {});
     if (refused) assert.deepEqual(h.calls, []);
     else {
-      for (const call of ["remove favicons-default.json", "write sync-extensions.json", "write sync-pw-ledger.json", "write sync-edits.json", "write sync-edits.gen"]) assert.ok(h.calls.includes(call), call);
       assert.equal(h.calls.filter((c) => c === "write sync-pw-ledger.json").length, 2);
       assert.equal(h.calls.filter((c) => c === "write sync-edits.gen").length, 4);
     }

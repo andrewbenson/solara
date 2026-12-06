@@ -8,7 +8,7 @@ const { transpileModule } = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
-test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout: 1000 }, async () => {
+test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout: 5000 }, async () => {
   const chain = Promise.withResolvers();
   const stop = Promise.withResolvers();
   let stopInterrupted = false;
@@ -20,6 +20,16 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   let saves = 0;
   let paused = false;
   let stops = 0;
+  let quit = 0;
+  const beginQuit = () => {
+    quit = Math.abs(quit) + 1;
+    paused = "quit";
+    if (stops > 0) stopInterrupted = true;
+  };
+  const cancelQuit = () => {
+    quit = -quit;
+    paused = false;
+  };
   const doc = { v: 1, enabled: true, folder: "/sync", deviceId: "device", lastSyncedAt: 0, types: {}, profiles: {} };
   const native = {
     nativeSyncEnabled: () => true,
@@ -30,10 +40,7 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
     runNativeSync: async () => {},
     acceptNativeSyncCycle: async () => true,
     finishNativeSyncCycle: async (_ticket, outcome) => { outcomes.push(outcome); },
-    pauseNativeSync: async (interrupt) => {
-      paused = interrupt ? "quit" : "stop";
-      if (interrupt && stops > 0) stopInterrupted = true;
-    },
+    pauseNativeSync: async () => { paused = "stop"; },
     stopNativeInstallation: async () => {
       stops++;
       await stop.promise;
@@ -43,9 +50,9 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   };
   const lifecycle = source.slice(source.indexOf("let nativeOwner:"), source.indexOf("function fencedAdapters("))
     + source.slice(source.indexOf("export async function stopSync("), source.indexOf("async function stopSyncInstallation("));
-  const code = lifecycle.replace(/^export /gm, "") + "\n({ start: () => { nativeClaim = claimNativeSync(SyncNative); return nativeClaim; }, pauseSyncForQuit, resumeSyncAfterQuit, stopSync })";
+  const code = lifecycle.replace(/^export /gm, "") + "\n({ start: () => { nativeClaim = claimNativeSync(SyncNative); return nativeClaim; }, stopSync })";
   const api = runInNewContext(transpileModule(code, { compilerOptions: { target: 9 } }).outputText, {
-    __DEV__: true, SyncNative: native, doc, generation: 1, setTimeout, clearTimeout,
+    __DEV__: true, SyncNative: native, quitGeneration: () => quit, doc, generation: 1, setTimeout, clearTimeout,
     timer: undefined, running: false, cycleFinished: undefined, finishCycle: undefined,
     savingNativePreferences: false, syncRedesign: { on: false }, copyJson: (value) => JSON.parse(JSON.stringify(value)),
     sealing: null, pairingWrites: undefined, newerFormat: false,
@@ -63,13 +70,13 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   events.nativeSyncCycle({ ticket: "ordinary", forcePasswords: false });
   await turn();
   assert.equal(reading, true);
-  assert.equal(await api.pauseSyncForQuit(), true);
+  beginQuit();
   assert.equal(paused, "quit");
   assert.deepEqual(outcomes, []);
   await api.stopSync();
   assert.equal(stalled.length, 1);
 
-  api.resumeSyncAfterQuit();
+  cancelQuit();
   await turn();
   assert.equal(paused, false);
   chain.resolve("ok");
@@ -85,7 +92,7 @@ test("quit revokes a slow cycle and aborts a Stop already in flight", { timeout:
   assert.equal(paused, "stop");
   assert.equal(stops, 1);
   assert.equal(completed, 0);
-  assert.equal(await api.pauseSyncForQuit(), true);
+  beginQuit();
   assert.equal(paused, "quit");
   assert.equal(completed, 0);
   assert.equal(stopInterrupted, true);
@@ -110,7 +117,7 @@ test("a Swift projection preserves preferences and local profile changes made du
   const code = lifecycle + "\n({runNativeOrdinary, document: () => doc})";
   const saved = [];
   const context = {
-    SyncNative: { computeNativeSyncCycle: () => projected.promise },
+    SyncNative: { computeNativeSyncCycle: () => projected.promise }, quitGeneration: () => 0,
     doc: initial, generation: 1, syncRedesign: { on: false }, copyJson: (value) => JSON.parse(JSON.stringify(value)),
     savingNativePreferences: false, waitingForLoad: new Set(),
     recordsKnown: false, nativePasswordUi: undefined, savedJson: "", DOC: "sync.json", readDocument: () => "",

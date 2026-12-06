@@ -239,6 +239,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
     observation.exitSnapshot = ["visible": window.isVisible, "opacity": opacity]
   }
 
+  private var devQuitTrace: [[String: Any]] = []
+  private var devQuitCancellations = 0
+  private var devQuitApprovals = 0
+  private var devDownloadQuitPrompts = 0
+  private var devDownloadQuitDecision: Bool?
+  private var devHoldQuitSaveRecovery = false
+  private var devQuitSaveRecoveryPending = false
+  private var devQuitLogging: Bool {
+    guard background, let directory = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"] else { return false }
+    return FileManager.default.fileExists(atPath: directory + "/.solara-probe-scratch")
+  }
+
+  private func recordQuitEvent(_ event: String) {
+    devQuitTrace.append(["event": event, "kept": retainedWindowId != nil])
+    if devQuitTrace.count > 16 { devQuitTrace.removeFirst() }
+  }
+
   func devWindowLifecycle(_ action: String, foregroundPolicy: Bool) -> [String: Any] {
     guard background else { return ["error": "background instances only"] }
     devForegroundLifecycle = foregroundPolicy
@@ -256,8 +273,22 @@ final class WindowManager: NSObject, NSWindowDelegate {
       let before = quitAttempt
       NSApp.terminate(nil)
       guard quitStep == .saving, quitAttempt != before else { return ["error": "quit not admitted"] }
-      replyToTerminate(false, attempt: quitAttempt)
-      emit?("onAppEvent", ["type": "quitCancelled"])
+      rejectQuit()
+    case "cancelDownloadQuit", "approveDownloadQuit":
+      guard devQuitLogging else { return ["error": "scratch instances only"] }
+      devDownloadQuitDecision = action == "approveDownloadQuit"
+    case "holdQuitSaveRecovery":
+      guard devQuitLogging else { return ["error": "scratch instances only"] }
+      devHoldQuitSaveRecovery = true
+    case "waitForQuitSave", "quitWithoutSaving":
+      guard devQuitLogging, devQuitSaveRecoveryPending else { return ["error": "quit recovery is not active"] }
+      devQuitSaveRecoveryPending = false
+      resolveSaveRecovery(action == "waitForQuitSave" ? .wait : .quitWithoutSaving)
+    case "quitState":
+      guard devQuitLogging else { return ["error": "scratch instances only"] }
+      return ["quit": ["cancelled": devQuitCancellations, "approved": devQuitApprovals,
+        "downloadPrompts": devDownloadQuitPrompts, "trace": devQuitTrace,
+        "saveChoices": devQuitSaveRecoveryPending ? SaveRecovery.allCases.map(\.rawValue) as Any : NSNull()]]
     default: return ["error": "unknown action"]
     }
     let listed = NSApp.windowsMenu?.items.compactMap { item in
@@ -1106,7 +1137,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     pendingOrder = []
     emit = nil
     appEventsObserved = false
-    replyToTerminate(false)
   }
 
   func confirmQuit() {
@@ -1122,82 +1152,138 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if alert.suppressionButton?.state == .on { NativeMenuCommands.suppressQuitWarning?() }
       guard response == .alertFirstButtonReturn else { return }
     }
+    userRequestedQuit = true
+    defer { userRequestedQuit = false }
     NSApp.terminate(nil)
   }
 
   func shouldTerminate() -> NSApplication.TerminateReply {
     if termination.approved { return .terminateNow }
-    guard appEventsObserved, let emit else {
-      finishClosesForQuit()
-      beginTermination()
-      quitAfterUpdaterSettles()
-      return .terminateLater
-    }
-    guard UpdateQuitApproval.consume() || confirmActiveDownloads() else { return .terminateCancel }
+    guard quitStep == .none else { return .terminateLater }
+    let updating = UpdateQuitApproval.consume()
+    guard updating || confirmActiveDownloads() else { return .terminateCancel }
+    interactiveSaveRecovery = userRequestedQuit && !updating
     finishClosesForQuit()
     quitAttempt += 1
     quitStep = .saving
+    bookmarksReady = false
+    workspaceSaved = false
+    recordLaunchOnQuit = false
     beginTermination()
     let attempt = quitAttempt
-    let finishBookmarks: (Bool) -> Void = { [weak self] saved in
-      guard let self, self.quitAttempt == attempt, self.quitStep == .saving else { return }
-      self.bookmarkQuitWait?.invalidate()
-      self.bookmarkQuitWait = nil
-      guard !saved else { return }
-      self.replyToTerminate(false)
-      self.emit?("onAppEvent", ["type": "quitCancelled"])
+    #if DEBUG
+    if devQuitLogging { recordQuitEvent("admitted") }
+    #endif
+    let finishBookmarks: @Sendable (Bool) -> Void = { [weak self] saved in
+      DispatchQueue.main.async {
+        guard let self, self.quitAttempt == attempt, self.quitStep == .saving, !self.bookmarksReady else { return }
+        self.bookmarkQuitWait?.invalidate()
+        self.bookmarkQuitWait = nil
+        if !saved, self.interactiveSaveRecovery, !self.termination.sessionShadowSuppressedForQuit { return self.rejectQuit() }
+        self.bookmarksReady = true
+        self.advanceQuitIfReady()
+      }
     }
     let bookmarkTimer = Timer(timeInterval: 30, repeats: false) { _ in finishBookmarks(false) }
     bookmarkQuitWait = bookmarkTimer
     RunLoop.main.add(bookmarkTimer, forMode: .common)
     DocumentStore.flushBookmarksForQuit(finishBookmarks)
-    emit("onAppEvent", ["type": "willQuit", "attempt": attempt])
-    waitForSave()
+    startWorkspaceSave()
     return .terminateLater
   }
 
-  private enum QuitStep { case none, saving, waitingForBookmarks, waitingForUpdater }
-  private var quitStep = QuitStep.none
-  private(set) var quitAttempt = 0
+  private func startWorkspaceSave() {
+    let attempt = quitAttempt
+    let timer = Timer(timeInterval: 31, repeats: false) { [weak self] _ in
+      guard let self, self.quitAttempt == attempt, self.quitStep == .saving else { return }
+      self.quitSave?.cancel()
+      self.finishWorkspaceSave(.unavailable)
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    workspaceSaveDeadline = timer
+    quitSave = Task { @MainActor [weak self] in
+      guard !Task.isCancelled else { return }
+      let saved = await ShellApp.saveForQuit?() ?? .unavailable
+      guard let self, self.quitAttempt == attempt, self.quitStep == .saving, !Task.isCancelled else { return }
+      self.finishWorkspaceSave(saved)
+    }
+  }
 
-  private var saveWait: Timer?
-  private var lateSaveAlert: NSAlert?
+  private func finishWorkspaceSave(_ outcome: ShellApp.QuitSaveOutcome) {
+    workspaceSaveDeadline?.invalidate()
+    workspaceSaveDeadline = nil
+    quitSave = nil
+    if outcome == .failed, interactiveSaveRecovery { return offerSaveRecovery() }
+    recordLaunchOnQuit = outcome == .saved
+    workspaceSaved = true
+    advanceQuitIfReady()
+  }
+
+  private enum SaveRecovery: String, CaseIterable {
+    case wait = "Wait"
+    case quitWithoutSaving = "Quit Without Saving"
+  }
+
+  private enum QuitStep { case none, saving, waitingForUpdater }
+  private var quitStep = QuitStep.none
+  private var userRequestedQuit = false
+  private var interactiveSaveRecovery = false
+  private(set) var quitAttempt = 0
+  private var quitSave: Task<Void, Never>?
+  private var bookmarksReady = false
+  private var workspaceSaved = false
+  private var recordLaunchOnQuit = false
+  private var workspaceSaveDeadline: Timer?
+  private var saveRecoveryAlert: NSAlert?
   private var bookmarkQuitWait: Timer?
   private let background = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
 
-  private func waitForSave() {
-    let timer = Timer(timeInterval: 5, repeats: false) { [weak self] _ in self?.saveIsLate() }
-    RunLoop.main.add(timer, forMode: .common)
-    saveWait = timer
-  }
-
-  private func saveIsLate() {
-    saveWait = nil
+  private func offerSaveRecovery() {
+    guard quitStep == .saving, saveRecoveryAlert == nil else { return }
     let message = "\(Bundle.main.productName) can't save your session right now."
     if background {
-      NSLog("[shell] quit alert: \(message) (Wait / Quit Without Saving): Wait")
-      return waitForSave()
+      #if DEBUG
+      if devQuitLogging, devHoldQuitSaveRecovery {
+        devQuitSaveRecoveryPending = true
+        return
+      }
+      #endif
+      NSLog("[shell] quit alert: \(message) (Wait / Quit Without Saving)")
+      return finishWorkspaceSave(.unavailable)
     }
+    let attempt = quitAttempt
     let alert = NSAlert()
     alert.messageText = message
     alert.informativeText = "If you quit now, your windows and tabs open as they were when it last saved."
-    alert.addButton(withTitle: "Wait")
-    alert.addButton(withTitle: "Quit Without Saving")
-    lateSaveAlert = alert
+    for choice in SaveRecovery.allCases { alert.addButton(withTitle: choice.rawValue) }
+    saveRecoveryAlert = alert
     let response = alert.runModal()
-    lateSaveAlert = nil
+    saveRecoveryAlert = nil
+    guard quitStep == .saving, quitAttempt == attempt else { return }
     switch response {
-    case .alertFirstButtonReturn: waitForSave()
-    case .alertSecondButtonReturn: quitWithoutSaving()
-    default: break
+    case .alertFirstButtonReturn: resolveSaveRecovery(.wait)
+    case .alertSecondButtonReturn: resolveSaveRecovery(.quitWithoutSaving)
+    default: rejectQuit()
+    }
+  }
+
+  private func resolveSaveRecovery(_ choice: SaveRecovery) {
+    switch choice {
+    case .wait:
+      startWorkspaceSave()
+    case .quitWithoutSaving: quitWithoutSaving()
     }
   }
 
   private func quitWithoutSaving() {
     guard quitStep == .saving else { return }
-    termination.closeDocumentsForQuit()
-    DocumentStore.close()
-    quitAfterUpdaterSettles()
+    quitSave?.cancel()
+    quitSave = nil
+    recordLaunchOnQuit = false
+    workspaceSaved = true
+    termination.suppressSessionShadowForQuit()
+    MainActor.assumeIsolated { ShellApp.setQuitSessionShadowSuppressed?(true) }
+    advanceQuitIfReady()
   }
 
   fileprivate static func confirmActiveDownloads() -> Bool { shared.confirmActiveDownloads() }
@@ -1205,6 +1291,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private func confirmActiveDownloads() -> Bool {
     let count = NativeMenuCommands.quitFacts?().downloadsInProgress ?? 0
     guard count > 0 else { return true }
+    #if DEBUG
+    if let answer = devDownloadQuitDecision {
+      devDownloadQuitDecision = nil
+      devDownloadQuitPrompts += 1
+      return answer
+    }
+    #endif
     let alert = NSAlert()
     alert.messageText = "Are you sure you want to quit \(Bundle.main.productName)?"
     alert.informativeText = count == 1
@@ -1215,78 +1308,73 @@ final class WindowManager: NSObject, NSWindowDelegate {
     return alert.runModal() == .alertFirstButtonReturn
   }
 
-  func replyToTerminate(_ ok: Bool, attempt: Int? = nil) {
-    if let attempt, attempt != quitAttempt || quitStep != .saving { return }
-    guard !termination.approved, quitStep != .waitingForUpdater && quitStep != .waitingForBookmarks else { return }
-    saveWait?.invalidate()
-    saveWait = nil
-    bookmarkQuitWait?.invalidate()
-    bookmarkQuitWait = nil
-    if lateSaveAlert != nil { NSApp.stopModal(withCode: .abort) }
-    guard ok else {
-      cancelTermination()
-      quitStep = .none
-      quitAttempt += 1
-      return NSApp.reply(toApplicationShouldTerminate: false)
+  private func advanceQuitIfReady() {
+    guard quitStep == .saving, workspaceSaved, bookmarksReady else { return }
+    clearQuitWaits()
+    if recordLaunchOnQuit {
+      let flushed = DocumentStore.flush()
+      if !DocumentStore.safeMode {
+        if flushed { ChromeWindows.recordLaunchLayout() } else { ChromeWindows.forgetLaunchPictures() }
+      }
     }
-    guard quitStep == .saving else { return }
-    let flushed = DocumentStore.flush()
-    if !DocumentStore.safeMode {
-      if flushed { ChromeWindows.recordLaunchLayout() } else { ChromeWindows.forgetLaunchPictures() }
+    quitStep = .waitingForUpdater
+    let attempt = quitAttempt
+    AppUpdater.shared.dropOffChannelStagedUpdateBeforeQuit { [weak self] in
+      guard let self, self.quitAttempt == attempt, self.quitStep == .waitingForUpdater else { return }
+      self.termination.approve()
+      self.quitStep = .none
+      #if DEBUG
+      if self.devQuitLogging {
+        self.devQuitApprovals += 1
+        NSLog("[quit-test] reply=true")
+      }
+      #endif
+      NSApp.reply(toApplicationShouldTerminate: true)
     }
-    quitAfterUpdaterSettles()
   }
 
-  private func quitAfterUpdaterSettles() {
-    if quitStep == .none { quitAttempt += 1 }
-    quitStep = .waitingForBookmarks
-    let attempt = quitAttempt
-    let finish: (Bool) -> Void = { [weak self] saved in
-      guard let self, self.quitAttempt == attempt, self.quitStep == .waitingForBookmarks else { return }
-      self.bookmarkQuitWait?.invalidate()
-      self.bookmarkQuitWait = nil
-      guard saved else {
-        self.cancelTermination()
-        self.quitStep = .none
-        self.quitAttempt += 1
-        self.emit?("onAppEvent", ["type": "quitCancelled"])
-        NSApp.reply(toApplicationShouldTerminate: false)
-        return
-      }
-      self.quitStep = .waitingForUpdater
-      AppUpdater.shared.dropOffChannelStagedUpdateBeforeQuit { [weak self] in
-        guard let self, self.quitAttempt == attempt, self.quitStep == .waitingForUpdater else { return }
-        self.termination.approve()
-        self.quitStep = .none
-        NSApp.reply(toApplicationShouldTerminate: true)
-      }
-    }
-    let timer = Timer(timeInterval: 30, repeats: false) { _ in finish(false) }
-    bookmarkQuitWait = timer
-    RunLoop.main.add(timer, forMode: .common)
-    DocumentStore.flushBookmarksForQuit(finish)
+  private func clearQuitWaits() {
+    workspaceSaveDeadline?.invalidate()
+    workspaceSaveDeadline = nil
+    bookmarkQuitWait?.invalidate()
+    bookmarkQuitWait = nil
+    if saveRecoveryAlert != nil { NSApp.stopModal(withCode: .abort) }
+    #if DEBUG
+    devQuitSaveRecoveryPending = false
+    #endif
+  }
+
+  private func rejectQuit() {
+    guard quitStep == .saving else { return }
+    terminationWasCancelled()
+    NSApp.reply(toApplicationShouldTerminate: false)
   }
 
   func terminationWasCancelled() {
-    saveWait?.invalidate()
-    saveWait = nil
-    bookmarkQuitWait?.invalidate()
-    bookmarkQuitWait = nil
-    cancelTermination()
+    MainActor.assumeIsolated { WindowHost.cancelWorkspaceCloseWarnings?() }
+    guard termination.isTerminating else { return }
+    quitSave?.cancel()
+    quitSave = nil
+    clearQuitWaits()
     quitStep = .none
+    DocumentStore.cancelBookmarkQuit()
+    if termination.cancel() {
+      MainActor.assumeIsolated { ShellApp.setQuitSessionShadowSuppressed?(false) }
+    }
+    WindowHost.credentialAdmission?(true)
     quitAttempt += 1
+    ShellApp.setQuitGeneration(-quitAttempt)
+    MainActor.assumeIsolated { ShellApp.resumeAfterQuitCancellation?() }
+    #if DEBUG
+    devQuitCancellations += 1
+    if devQuitLogging { recordQuitEvent("cancelled") }
+    #endif
   }
 
   private func beginTermination() {
     WindowHost.credentialAdmission?(false)
     termination.begin()
-  }
-
-  private func cancelTermination() {
-    MainActor.assumeIsolated { WindowHost.cancelWorkspaceCloseWarnings?() }
-    DocumentStore.cancelBookmarkQuit()
-    if termination.cancel() { DocumentStore.reopen() }
-    WindowHost.credentialAdmission?(true)
+    ShellApp.setQuitGeneration(quitAttempt)
   }
 
   func reopen() {

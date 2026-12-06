@@ -715,11 +715,11 @@ try {
           await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
           await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
           await holdAutofill();
-          await run('globalThis.__quitTrace = []; globalThis.__quitSubscription = ac.shell.onAppEvent((e) => { if (e.type === "willQuit" || e.type === "quitCancelled") __quitTrace.push(e.type); }); return true;');
+          const previousCancellations = await run('return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled);');
           if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
           await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
           await cdp.send("Page.handleJavaScriptDialog", { accept: false });
-          await until("the quit is cancelled", 'return __quitTrace.includes("quitCancelled") || null;', 10000);
+          await until("the quit is cancelled", `return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled > ${previousCancellations});`, 10000);
         } finally {
           await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
           cdp.close();
@@ -886,11 +886,11 @@ try {
           await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
           await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
           await answerHeld();
-          await run('globalThis.__quitTrace = []; globalThis.__quitSubscription = ac.shell.onAppEvent((e) => { if (e.type === "willQuit" || e.type === "quitCancelled") __quitTrace.push(e.type); }); return true;');
+          const previousCancellations = await run('return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled);');
           if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
           await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
           await cdp.send("Page.handleJavaScriptDialog", { accept: false });
-          await until("the quit is cancelled", 'return __quitTrace.includes("quitCancelled") || null;', 10000);
+          await until("the quit is cancelled", `return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled > ${previousCancellations});`, 10000);
         } finally {
           await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
           cdp.close();

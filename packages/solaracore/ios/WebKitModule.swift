@@ -4,6 +4,10 @@ import React
 import WebKit
 
 public enum WebKitStartup {
+  @MainActor public static func removeDownloadStaging(_ path: String, uuid: String, folder: String) -> Bool {
+    WebKitDownloads.removeStaging(path, uuid: uuid, folder: folder)
+  }
+
   @MainActor public static func prepareContentBlocker() { WebKitHub.shared.contentBlocker.start() }
 }
 
@@ -26,10 +30,6 @@ public class WebKitModule: Module {
     AsyncFunction("removeExternalAppAllowance") { (profile: String, origin: String, scheme: String) in
       WebKitHub.shared.removeExternalAppAllowance(profile: profile, origin: origin, scheme: scheme)
     }.runOnQueue(.main)
-    AsyncFunction("removeDownloadStaging") { (path: String, uuid: String, folder: String) in
-      WebKitDownloads.removeStaging(path, uuid: uuid, folder: folder)
-    }
-      .runOnQueue(.main)
     AsyncFunction("endPrivateSession") { (session: String) in
       MainActor.assumeIsolated { NativePrivateSessionCleanup.endFallbackWebKitSession(session) }
     }.runOnQueue(.main)

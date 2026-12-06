@@ -33,11 +33,19 @@ public struct StoreHost: Sendable {
     }
   }
 
-  public func termination() -> FlushResult { flushForQuit() }
+  public func prepareTermination(barrierTimeout: TimeInterval, writerTimeout: TimeInterval) -> (QuitFlush.AttemptResult, Int) {
+    let revision = bridge.store.committedSnapshot.rev
+    return (QuitFlush.attempt(store: bridge.store, writer: writer, barrierTimeout: barrierTimeout,
+      writerTimeout: writerTimeout, stages: quitStages), revision)
+  }
+
+  public func termination(reusingCheckpointFrom revision: Int? = nil) -> FlushResult {
+    flushForQuit(reusingCheckpointFrom: revision)
+  }
 
   public func flush(timeout: TimeInterval) -> FlushResult { flushForQuit(writerTimeout: timeout) }
 
-  public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5) -> FlushResult {
-    QuitFlush.run(store: bridge.store, writer: writer, barrierTimeout: barrierTimeout, writerTimeout: writerTimeout, stages: quitStages)
+  public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5, reusingCheckpointFrom revision: Int? = nil) -> FlushResult {
+    QuitFlush.run(store: bridge.store, writer: writer, barrierTimeout: barrierTimeout, writerTimeout: writerTimeout, stages: quitStages, reusingCheckpointFrom: revision)
   }
 }

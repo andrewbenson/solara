@@ -107,6 +107,7 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 | Item | Status |
 |---|---|
 | The app starts without React Native; React Native stays bundled as a fallback, switched off | moved from After the port (rows plan 2026-11-25); acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area (mirror plan 2026-11-23); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): planned |
+| Chromium Picture in Picture gets the WebKit PiP's look (owner 2026-12-05, option A): Liquid Glass chrome and the rest of the WebKit PiP styling, drawn in Swift on our own Chromium PiP window, keeping move, throw and zoom; WebKit PiP stays Apple's window | planned |
 
 ## After the port (unscheduled until React Native is off)
 

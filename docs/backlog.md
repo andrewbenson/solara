@@ -161,3 +161,12 @@ Ideas the owner wants kept, not scheduled. Newest first. Move an item into a pla
   launch, Chromium's child-process shutdown wait can outlast the teardown watchdog: exit status 2 after about 9–10 s,
   no crash report (main 2/5 runs, B4 3/5; settled quits pass). Find what the child-process wait is waiting on and
   make an early quit exit 0 within the smoke test's 15 s.
+
+- **0.4.10 gate costs to win back (shipped past an owner-delegated HOLD, 2026-12-06; docs/perf/0.4.9-to-0.4.10.md).**
+  New window → first paint in a session 150.7 → 176.3 ms (+17%); ⌘T first UI paint 91.7 → 109.7 ms and ⌘W first
+  UI paint 95.0 → 109.8 ms (the ⌘T total got 16% faster, ⌘W's total is level). The ratchet fails on 22 internal JS
+  counters: 18 close counters from one extra React page root mounted and unmounted per close since R2, open,
+  pageLoad and switch task counts from Swift's workspace projection events, one Settings call per tab switch
+  (19439234), typing.stallMs unattributed. Ceilings left as they are, as the bar to win back.
+- **uBlock Origin 1.77.4 doesn't install:** `ubo.sh`'s patch anchor in `js/diff-updater.js` (`const patchFile =
+  basename(patchPath);`) changed upstream, so the pin stays at 1.76.0. Re-anchor the patch and move the pin.

@@ -48,7 +48,7 @@ HARNESSES = {
     'pairing-authentication': 'scratch',
     'pairing-host': 'products',
     'pairing-joining': 'scratch',
-    'pairing-model': 'scratch',
+    'pairing-model': 'products',
     'pairing-service': 'products',
     'import-transport': 'host',
 }

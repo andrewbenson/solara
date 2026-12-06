@@ -21,6 +21,7 @@ env = dict(os.environ, CLANG_MODULE_CACHE_PATH=str(out / 'cache'), SWIFTPM_MODUL
 base = ['swiftc', '-swift-version', '5', '-target', 'arm64-apple-macosx26.0', '-module-cache-path', str(out / 'cache'), '-I', str(products), '-I', str(out)]
 core = sorted((repo / 'packages/sync/ios/Core').rglob('*.swift'))
 core += [repo / 'packages/sync/ios' / name for name in ['PairingCoordinator.swift', 'PairingInstallationHost.swift', 'PairingService.swift']]
+core.append(Path(__file__).with_name('SyncModule.swift'))
 fingerprint = hashlib.sha256(b''.join(path.read_bytes() for path in core)).hexdigest()
 marker = out / 'native-source.sha256'
 if not marker.exists() or marker.read_text() != fingerprint:

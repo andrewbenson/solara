@@ -1,7 +1,14 @@
 import AppKit
 import Foundation
+import SolaraStore
 import SolaraUI
 @testable import SolaraSyncAdapter
+
+enum ProfilesAdapter {
+  static func summary(_ profile: SolaraStore.SettingsProfile) -> ProfileSummary {
+    preconditionFailure("The Settings entry fixture does not open a workspace")
+  }
+}
 
 @MainActor
 final class SettingsJS {

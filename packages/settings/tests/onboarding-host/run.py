@@ -17,6 +17,7 @@ modules.mkdir(exist_ok=True)
 environment = dict(os.environ)
 environment['CLANG_MODULE_CACHE_PATH'] = str(output / 'clang')
 environment['SWIFTPM_MODULECACHE_OVERRIDE'] = str(output / 'clang')
+environment.pop('SOLARA_ONBOARDING', None)
 empty = output / 'Empty.swift'
 empty.write_text('import Foundation\n')
 for name in ['SolaraShell', 'SolaraShaders']:
@@ -27,7 +28,12 @@ else:
     build_command = ['swift', 'build', '--package-path', str(package), '--scratch-path', str(output / 'SolaraKit')]
     subprocess.run(build_command, env=environment, check=True, timeout=540)
     build = Path(subprocess.check_output(build_command + ['--show-bin-path'], env=environment, text=True, timeout=120).strip())
-objects = []
+store_adapter = modules / 'SolaraStoreAdapter'
+subprocess.run(['swiftc', '-emit-module', '-emit-object', '-parse-as-library',
+                '-module-name', store_adapter.name, str(Path(__file__).with_name('SolaraStoreAdapter.swift')),
+                '-emit-module-path', str(store_adapter.with_suffix('.swiftmodule')),
+                '-o', str(store_adapter.with_suffix('.o'))], env=environment, check=True)
+objects = [str(store_adapter.with_suffix('.o'))]
 for name in ['SolaraUI', 'SolaraModel', 'SolaraStore', 'SolaraOmnibox', 'SolaraEngine', 'SolaraLive', 'SolaraProbes']:
     objects.append(str(build / (name + '.o')))
 host = source / 'packages/settings/ios'
@@ -36,6 +42,9 @@ command = ['swiftc', '-swift-version', '6', '-D', 'DEBUG', '-parse-as-library', 
 subprocess.run(command, env=environment, check=True)
 failed = False
 for case in args.cases or ['nativeWindowFacts', 'waitingHostUsesItsOwnWindow', 'dismissalKeepsOwnPresentationId', 'automaticDismissalHasNoPresentationId', 'pendingBrowserEntryRemount', 'failedBrowserEntryRemount', 'pendingBrowserEntryReload', 'failedBrowserEntryReload', 'pendingInstallRemount', 'failedInstallRemount', 'pendingInstallReload', 'failedInstallReload', 'firstLaunchStartupKeepsIntroAndHostWindow', 'showOnboardingWithOnlySessionForcesIntro', 'savedIntroRestartsIntro', 'folderAdapterAdmitsChangeAfterSelection', 'folderAdapterRejectsStaleSelection', 'recoveryWithoutHostReportsUnavailable', 'importCancellationDrainsThroughProductionAdapter', 'approvedInstallSurvivesHostUnmount', 'launchCommittedJoinWithoutOnboardingMount', 'replacementCommittedInstallDoesNotReuseOldBrowserEntry', 'joinedCompletionWaitsForTheDurableWrite', 'joinedWriteWaitsForSuccessfulAcknowledgment', 'joinedWritePropagatesImmediateFailure', 'failedStagedBrowserEntryCanBeRetried', 'failedStagedInstallIsAcknowledgedOnRecovery', 'silentBrowserEntryRetryRemount', 'silentBrowserEntryRetryReload', 'silentBrowserEntryRetryThenInstalled', 'installedBeforeBrowserEntryRetry', 'showOnboardingAfterFinishedCommittedJoin', 'showOnboardingReroutesClosedWindow', 'automaticMountCannotTakeShowOnboarding', 'nilWindowReplayRequiresPresentation', 'supersededReplayCannotMount', 'disconnectedReplayCannotMount', 'unavailableReplayCannotMount']:
-    result = subprocess.run([str(output / 'host-tests'), case], env=environment)
+    case_environment = environment
+    if case == 'firstLaunchStartupKeepsIntroAndHostWindow':
+        case_environment = dict(environment, SOLARA_ONBOARDING='1')
+    result = subprocess.run([str(output / 'host-tests'), case], env=case_environment)
     failed = failed or result.returncode != 0
 sys.exit(1 if failed else 0)

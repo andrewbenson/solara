@@ -77,9 +77,11 @@ func verifyControlInput(_ view: NSView, labels: [String], present: () -> Void, c
     panel.makeFirstResponder(control)
     expect(panel.firstResponder === control, "\(label) must become the explicit first responder")
     let next = control.nextValidKeyView
+    let nextDocument = (next as? NSScrollView)?.documentView
     let tab = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
     panel.sendEvent(tab)
-    expect(next != nil && panel.firstResponder === next, "\(label) Tab must move to the next key view")
+    expect((next != nil && panel.firstResponder === next) ||
+      (nextDocument != nil && panel.firstResponder === nextDocument), "\(label) Tab must move to the next key view")
     panel.makeFirstResponder(control)
     for (characters, code) in [(" ", UInt16(49)), ("\r", 36), ("\u{3}", 76)] {
       let before = count()

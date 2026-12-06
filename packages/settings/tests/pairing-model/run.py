@@ -6,12 +6,22 @@ import sys
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--scratch', required=True)
+parser.add_argument('--products')
 parser.add_argument('--mutation')
 parser.add_argument('--baseline')
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[4]
 out = Path(args.scratch).resolve()
 out.mkdir(parents=True, exist_ok=True)
+if args.products:
+    products = Path(args.products).resolve()
+else:
+    build_env = dict(os.environ, CLANG_MODULE_CACHE_PATH=str(out / 'cache'),
+                     SWIFTPM_MODULECACHE_OVERRIDE=str(out / 'cache'))
+    build = ['swift', 'build', '--package-path', str(repo / 'native/SolaraKit'),
+             '--scratch-path', str(out / 'SolaraKit')]
+    subprocess.run(build, env=build_env, check=True, timeout=300)
+    products = Path(subprocess.check_output(build + ['--show-bin-path'], env=build_env, text=True, timeout=30).strip())
 panes = repo / 'native/SolaraKit/Sources/SolaraUI/Settings/Panes'
 model = out / 'SyncPaneModel.swift'
 def pane_source(name):
@@ -40,7 +50,7 @@ if args.mutation in mutations:
     model_source = model_source.replace(before, after, 1)
 if args.baseline and '  func invalidatePairing(_ reason: String) {' not in model_source:
     model_source += '\nextension SyncPaneModel { func invalidatePairing(_ reason: String) {} }\n'
-model.write_text(model_source)
+model.write_text('import SolaraUI\n' + model_source)
 name = out / 'SyncPairingName.swift'
 name.write_text((panes / 'SyncPairingControls.swift').read_text().split('\n@MainActor\npublic final class SyncAllowNativeButton')[0])
 binary = out / 'probe'
@@ -56,7 +66,9 @@ if args.mutation == 'creation':
     creation_source = creation_source.replace(before, '', 1)
 creation.write_text(creation_source)
 sources = [model, name, creation] + [panes / p for p in ['SyncTrustedPairing.swift', 'SyncTrustedPairingModel.swift']] + [Path(__file__).with_name('Probe.swift')]
-command = ['swiftc', '-disable-sandbox', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(out / 'cache')] + list(map(str, sources)) + ['-o', str(binary)]
+objects = [products / (name + '.o') for name in
+           ['SolaraUI', 'SolaraModel', 'SolaraStore', 'SolaraOmnibox', 'SolaraEngine', 'SolaraLive', 'SolaraProbes']]
+command = ['swiftc', '-I', str(products), '-disable-sandbox', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(out / 'cache')] + list(map(str, sources + objects)) + ['-o', str(binary)]
 subprocess.run(command, check=True, timeout=120)
 env = dict(os.environ, PAIRING_MODEL_ENTRY_BINARY=str(binary))
 sys.exit(subprocess.run(['node', '--test', str(Path(__file__).with_name('entries.test.mjs'))], env=env).returncode)

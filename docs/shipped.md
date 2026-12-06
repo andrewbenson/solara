@@ -291,3 +291,16 @@ version's rows, the native data layer among them, moved to 0.4.6.
 | Fix: with the sidebar at 84 pt, a restored window sometimes had no address bar, so ⌘L and the search bar did nothing (Settings calls made before JS listened were dropped) | landed: d2e8e4fe |
 | A tab's Move to menu lists the profiles directly instead of under Profile › (owner 2026-11-20) | landed: e454aa31 |
 | The sidebar media player's mute and close buttons a touch bigger and clear of the page frame's shadow (owner 2026-11-19) | landed: deea90f6 |
+
+## 0.4.10: React Native stops holding data (shipped 2026-12-06, v0.4.10, build 119)
+
+| Item | Status |
+|---|---|
+| Page hosting closeout: compatibility page events, compatibility Peek, tab sleep and reveal, credentials, the New Tab Forward overlay and progress, window close and the final readers (closeout slices 8 to 11, 8b, 8c) | shipped |
+| Library: bounded History search, History removal, Clear Browsing Data and Import in Swift, downloads reconciled from Chromium after relaunch (L1 to L3) | shipped |
+| Settings slice 12: the Sync pane's actions and theme acknowledgement in Swift | shipped |
+| The sync engine in Swift | shipped in nightly builds; mixed-channel pairing works both ways; stable switches to Swift sync in 0.4.11 (owner 2026-12-05) |
+| Legacy migrations in Swift (M1 to M3) | shipped |
+| Bootstrap, shared store adapters, app services, launch look and quit in Swift (B1 to B6) | shipped |
+| Every open GitHub security alert fixed | shipped 2026-12-03 |
+| The JavaScript mirror of the store is gone (R1, R2) | shipped |

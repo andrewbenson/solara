@@ -94,17 +94,10 @@ test("a matching bundle reaches main through the same entry gate", () => {
   assert.deepEqual(result.events, ["main", "legacy-js-cleanup"]);
 });
 
-test("derived services start and stop the shared services", () => {
-  const source = read("./lib/persist.ts");
-  const derived = source.slice(source.indexOf("function startDerivedServices("));
-  const events = [];
-  const service = (name) => () => { events.push(name); return () => events.push(`stop ${name}`); };
-  const stop = runInNewContext(compile(derived + "\nstartDerivedServices();"), {
-    startProfileInventory: service("profile inventory"),
-    startFavicons: service("favicons"),
-    startHistory: service("history"),
-  });
-  assert.deepEqual(events, ["profile inventory", "favicons", "history"]);
-  stop();
-  assert.deepEqual(events.slice(3), ["stop favicons", "stop history", "stop profile inventory"]);
+test("workspace services and root mounts do not depend on replica hydration", () => {
+  assert.doesNotMatch(read("./lib/persist.ts"), /startDerivedServices|startFavicons|startHistory|startProfileInventory/);
+  assert.doesNotMatch(read("./main.tsx"), /startNativeWorkspaceWindows|startNativeAppStartup|startNativeSync/);
+  for (const root of ["./App.tsx", "./PaneRoot.tsx"]) {
+    assert.doesNotMatch(read(root), /useBrowser|useNativeWindowPreferences|useNativeWindowBounds/);
+  }
 });

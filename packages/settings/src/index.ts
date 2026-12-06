@@ -12,7 +12,6 @@ type NativeSettingsModule = {
   setPreferredImportSource?(browserId: string | null): void;
   engineCommand?(tabId: string, action: string, options: string): Promise<boolean>;
   engineBackAvailable?(tabId: string): boolean;
-  startWorkspaceWindows?(focusedFirst: boolean): Promise<void>;
   closeWorkspaceTab?(tabId: string, successor: string | null): Promise<boolean>;
   workspaceCommand?(command: string, arg: string | null, windowId: string | null): boolean;
   requestProfileCreation?(windowId: string | null, name: string | null, shareWith: string | null): Promise<string | null>;
@@ -21,7 +20,7 @@ type NativeSettingsModule = {
   openSplitPane?(windowId: string, options: string): string | null;
   openLinkInSplit?(sourceTabId: string, url: string, adoptId: string | null): void;
   presentStoreUnavailable?(detail: string): boolean;
-  startAppStartup(optionsJSON: string): Promise<string>;
+  attachAppPresentation(): Promise<string>;
   completeAppStartup(): Promise<void>;
   cancelOnboardingReplay(requestId: string): Promise<void>;
   installCli?(reason: string): Promise<Record<string, unknown>>;
@@ -117,15 +116,14 @@ export const nativeInstallCli = (reason: string) =>
   native?.installCli ? native.installCli(reason) : Promise.reject(new Error("native services are off"));
 
 export type AppIntegrationPresentation = { action: "showOnboarding" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
-export type AppStartupOptions = { development: boolean; persistenceRefused: boolean; safeMode: boolean; hostedOnboarding: boolean };
-export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null };
+export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null; safeModeNotice?: string | null };
 
 export const onAppIntegrationPresentation = (listener: (event: AppIntegrationPresentation) => void): EventSubscription | null =>
   native?.addListener("onAppIntegrationPresentation", listener) ?? null;
 
-export async function startNativeAppStartup(options: AppStartupOptions): Promise<AppStartupResult> {
+export async function attachNativeAppPresentation(): Promise<AppStartupResult> {
   if (!native) throw new Error("native app startup unavailable");
-  return JSON.parse(await native.startAppStartup(JSON.stringify(options))) as AppStartupResult;
+  return JSON.parse(await native.attachAppPresentation()) as AppStartupResult;
 }
 
 export const completeNativeAppStartup = (): Promise<void> =>
@@ -474,10 +472,6 @@ export * from "./pages";
 
 export const nativeOpenSplitPane = (windowId: string, options: object) => native?.openSplitPane?.(windowId, JSON.stringify(options)) ?? null;
 export const nativeOpenLinkInSplit = (sourceTabId: string, url: string, adoptId?: string) => native?.openLinkInSplit?.(sourceTabId, url, adoptId ?? null);
-
-export function startNativeWorkspaceWindows(focusedFirst: boolean): Promise<void> | undefined {
-  return native?.startWorkspaceWindows?.(focusedFirst);
-}
 
 export function closeNativeWorkspaceTab(tabId: string, successor?: string): Promise<boolean> {
   return native?.closeWorkspaceTab?.(tabId, successor ?? null) ?? Promise.resolve(false);

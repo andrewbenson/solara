@@ -103,7 +103,11 @@ enum NativeSettingsWindow {
     NativeSettingsHandle.active
   }
 
+  private static var installed = false
+
   static func install() {
+    guard !installed else { return }
+    installed = true
     SettingsProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
     NativeWorkspaceCommands.install()
     NativeOnboarding.register()

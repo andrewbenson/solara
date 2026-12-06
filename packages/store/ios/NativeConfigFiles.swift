@@ -22,6 +22,7 @@ enum NativeConfigFiles {
 
   @MainActor
   static func start(location: ConfigLocation?, contents: ConfigContents?, store: Store) {
+    stop()
     guard let location else { return }
     let live = ConfigLiveFiles(location: location, store: store, contents: contents)
     self.live = live
@@ -30,5 +31,16 @@ enum NativeConfigFiles {
     activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
       live.directory.rescanNow()
     }
+  }
+
+  @MainActor
+  static func stop() {
+    if let activation { NotificationCenter.default.removeObserver(activation) }
+    activation = nil
+    if let live {
+      live.stop()
+      if ConfigDirectory.shared === live.directory { ConfigDirectory.shared = nil }
+    }
+    live = nil
   }
 }

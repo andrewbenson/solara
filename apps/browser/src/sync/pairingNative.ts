@@ -1,4 +1,7 @@
 import { pairingNativeTransport, SyncNative } from "@solara/sync";
+import { startHistory } from "../lib/history";
+import { startProfileInventory } from "../lib/lazyProfiles";
+import { whileReplicaAttached } from "../store/nativeStore";
 import { persistenceRefused } from "../lib/persistLatch";
 import { joinFromPairing, resumePairingInitialization, startSync } from "./engine";
 
@@ -11,6 +14,8 @@ export function startPairingSync() {
     startSync();
     return;
   }
+  whileReplicaAttached(startProfileInventory);
+  whileReplicaAttached(startHistory);
   const host = persistenceRefused() ? null : pairingNativeTransport();
   if (!host || typeof SyncNative?.invalidatePairing !== "function" || typeof SyncNative?.addListener !== "function") {
     startSync();

@@ -29,9 +29,8 @@ shellNativeModules.SolaraShell.readDocumentResult = (name) => { reads.push(name)
 const { useBrowser } = await import("../store/browser.ts");
 const { startPersistence, flushPersistence } = await import("./persist.ts");
 const { persistenceRefused } = await import("./persistLatch.ts");
-const { useToasts } = await import("../components/layout/toasts.ts");
 
-test("safe startup on the native store leaves an unreadable saved session unread and untouched, hydrates from Swift and shows its notice", () => {
+test("safe startup on the native store leaves an unreadable saved session unread and untouched and hydrates from Swift", () => {
   docs.set("session.json", "untouched bytes");
   unreadableDocs.set("session.json", "permission denied");
   const stop = startPersistence();
@@ -39,7 +38,6 @@ test("safe startup on the native store leaves an unreadable saved session unread
   assert.equal(reads.includes("session.json"), false);
   assert.equal(useBrowser.getState().settings.searchEngine, "duckduckgo");
   assert.deepEqual(useBrowser.getState().downloads.map((d) => d.id), ["kept"]);
-  assert.equal(useToasts.getState().toasts.w1?.title, "Solara started in safe mode");
   flushPersistence({ final: true });
   stop();
   assert.equal(docs.get("session.json"), "untouched bytes");

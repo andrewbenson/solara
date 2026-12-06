@@ -109,9 +109,13 @@ export function flushProblem(result: string): boolean {
   return result !== "saved" && !result.startsWith("skipped:");
 }
 
-export function onForeignCommit(listener: (commit: ForeignCommit) => void): () => void {
+export function onForeignCommit(listener: (commit: ForeignCommit) => void, onReset?: () => void): () => void {
   if (!native) return () => {};
-  const subscription = native.addListener("onStoreCommit", ({ event }) => listener(JSON.parse(event)));
+  const subscription = native.addListener("onStoreCommit", ({ event }) => {
+    const message: ForeignCommit | { reset: true } = JSON.parse(event);
+    if ("reset" in message) onReset?.();
+    else listener(message);
+  });
   return () => subscription.remove();
 }
 

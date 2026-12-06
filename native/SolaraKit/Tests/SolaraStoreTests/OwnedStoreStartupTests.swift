@@ -4,6 +4,66 @@ import Testing
 
 @MainActor
 struct OwnedStoreStartupTests {
+  @Test func stoppingDuringInitialDeliveryDetachesBeforeOwnershipReturns() {
+    let oldOpened = NativeStoreHandle.opened
+    let oldOwnership = NativeStoreHandle.ownsWorkspace
+    let oldResolve = NativeStoreHandle.resolve
+    let startup = OwnedStoreStartup()
+    defer {
+      startup.stop()
+      NativeStoreHandle.opened = oldOpened
+      NativeStoreHandle.resolve = oldResolve
+      NativeStoreHandle.ownsWorkspace = oldOwnership
+    }
+    let store = Store(state: BrowserState())
+    NativeStoreHandle.opened = true
+    NativeStoreHandle.ownsWorkspace = true
+    NativeStoreHandle.resolve = { store }
+    var starts = 0
+    var stops = 0
+    startup.install { _, _ in
+      starts += 1
+      startup.stop()
+      return { stops += 1 }
+    }
+    NativeStoreHandle.ownsWorkspace = false
+    NativeStoreHandle.ownsWorkspace = true
+    #expect(starts == 1)
+    #expect(stops == 1)
+  }
+
+  @Test func ownershipChangeDuringCleanupCannotStartAnObsoleteOwner() {
+    let oldOpened = NativeStoreHandle.opened
+    let oldOwnership = NativeStoreHandle.ownsWorkspace
+    let oldResolve = NativeStoreHandle.resolve
+    let startup = OwnedStoreStartup()
+    defer {
+      startup.stop()
+      NativeStoreHandle.opened = oldOpened
+      NativeStoreHandle.resolve = oldResolve
+      NativeStoreHandle.ownsWorkspace = oldOwnership
+    }
+    let original = Store(state: BrowserState())
+    let obsolete = Store(state: BrowserState())
+    let replacement = Store(state: BrowserState())
+    NativeStoreHandle.opened = true
+    NativeStoreHandle.ownsWorkspace = true
+    NativeStoreHandle.resolve = { original }
+    var starts: [Store] = []
+    var stops: [Store] = []
+    startup.install { store, _ in
+      starts.append(store)
+      return {
+        stops.append(store)
+        if store === original { NativeStoreHandle.resolve = { replacement } }
+      }
+    }
+    NativeStoreHandle.resolve = { obsolete }
+    #expect(starts.map(ObjectIdentifier.init) == [original, replacement].map(ObjectIdentifier.init))
+    startup.stop()
+    #expect(stops.map(ObjectIdentifier.init) == [original, replacement].map(ObjectIdentifier.init))
+  }
+
   @Test func failedOwnershipCannotDeliverIntoReplacementStartup() throws {
     let oldOpened = NativeStoreHandle.opened
     let oldOwnership = NativeStoreHandle.ownsWorkspace

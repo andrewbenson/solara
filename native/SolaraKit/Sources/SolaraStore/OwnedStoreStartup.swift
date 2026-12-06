@@ -12,13 +12,14 @@ public final class OwnedStoreStartup {
 
   public func install(_ start: @escaping Start) {
     guard listener == nil else { return }
-    listener = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.bind(start) }
+    listener = NativeStoreHandle.subscribeLifecycle(deliverInitial: false) { [weak self] in self?.bind(start) }
+    bind(start)
   }
 
   public func stop() {
     if let listener { NativeStoreHandle.unsubscribeLifecycle(listener) }
     listener = nil
-    retire()
+    _ = retire()
   }
 
   private static var ownedStore: Store? {
@@ -26,21 +27,22 @@ public final class OwnedStoreStartup {
     return NativeStoreHandle.store
   }
 
-  private func retire() {
+  private func retire() -> Int {
     generation += 1
+    let ticket = generation
     store = nil
     let cleanup = cancel
     cancel = nil
     cleanup?()
+    return ticket
   }
 
   private func bind(_ start: Start) {
     let next = Self.ownedStore
-    guard next !== store else { return }
-    retire()
-    guard let next else { return }
+    guard next !== store || (next == nil && cancel != nil) else { return }
+    let ticket = retire()
+    guard let next, listener != nil, ticket == generation, Self.ownedStore === next else { return }
     store = next
-    let ticket = generation
     let isCurrent: IsCurrent = { [weak self, weak next] in
       guard let self, let next else { return false }
       return self.generation == ticket && Self.ownedStore === next

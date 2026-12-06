@@ -160,8 +160,10 @@ function load(engine: string): Promise<void> {
         state.again = false;
         state.queued = [];
         await watchHistory(engine);
+        if (loads.get(engine) !== state) return;
         const shownBefore = new Set(viewOf(engine).map((h) => h.url));
         const read = await queryHistory(engine, MAX_HISTORY, MAX_VISIT_TIMES);
+        if (loads.get(engine) !== state) return;
         const floor = read.length >= MAX_HISTORY ? Math.min(...read.map((e) => e.visitTimes.at(-1) ?? 0)) : -Infinity;
         let list = read.filter((e) => shownInHistory(e.url)).map(toEntry).sort(byLastVisit);
         let evictedUpTo = -Infinity;
@@ -181,9 +183,9 @@ function load(engine: string): Promise<void> {
         loaded.add(engine);
       } while (state.again);
     } catch (error) {
-      console.warn(`[history] couldn't read ${engine || "the default profile"}'s history`, error);
+      if (loads.get(engine) === state) console.warn(`[history] couldn't read ${engine || "the default profile"}'s history`, error);
     } finally {
-      loads.delete(engine);
+      if (loads.get(engine) === state) loads.delete(engine);
     }
   })();
   return state.running;
@@ -273,6 +275,7 @@ export function startHistory() {
     stop();
     stopLoads();
     pending = [];
+    loads.clear();
     loaded.clear();
     readyEngines.clear();
   };

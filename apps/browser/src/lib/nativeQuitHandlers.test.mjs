@@ -10,7 +10,7 @@ const harness = readFileSync(new URL("./devHarness.ts", import.meta.url), "utf8"
 
 test("JavaScript reads the native quit state and never drives termination", () => {
   assert.doesNotMatch(native, /willQuit|replyToTerminate|flushPersistence|flushBookmarkJournal/);
-  const getter = native.slice(native.indexOf("export const isQuitting"), native.indexOf("export function startNativeSync")).replace("export ", "");
+  const getter = native.slice(native.indexOf("export const isQuitting"), native.indexOf("export function startGuestFocus")).replace("export ", "");
   let generation = 0;
   const isQuitting = runInNewContext(getter + "\nisQuitting;", { quitGeneration: () => generation });
   assert.equal(isQuitting(), false);

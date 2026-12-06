@@ -1,8 +1,8 @@
 import "./lib/jsErrors";
 import "./lib/productName";
 import "./lib/nativeEvents";
-import { startNativeWorkspaceWindows, tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
-import { launchChromeCommittedAt, scheduleAfterChrome } from "@solara/shell";
+import { tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
+import { launchChromeCommittedAt, launchEnvironment, scheduleAfterChrome } from "@solara/shell";
 import { useEffect, useState } from "react";
 import { AppRegistry, unstable_batchedUpdates } from "react-native";
 import { WindowRoot } from "./App";
@@ -10,17 +10,16 @@ import { registerPaneRoot } from "./PaneRoot";
 import { AreaBoundary } from "./components/AreaBoundary";
 import { afterFirstWindow, installAfterFirstWindowScheduler } from "./lib/afterFirstWindow";
 import { jsErrorsSurvivable } from "./lib/jsErrors";
-import { startAppIntegrationPresentation } from "./lib/appIntegration";
-import { switchOn } from "./lib/killSwitches";
-import { startNativeSync } from "./lib/native";
+import { attachAppPresentation } from "./lib/appIntegration";
+import { startGuestFocus } from "./lib/native";
 import { startPersistence } from "./lib/persist";
 import { startPooledPages } from "./components/pooledPages";
 import { perfMark, perfProbeEnabled, probeStore } from "./lib/perfProbe";
+import { startNativeStore } from "./store/nativeStore";
 import { startPairingSync } from "./sync/pairingNative";
 import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
 import { startNativeSettings } from "./components/settings/nativeSettings";
-import { nativeOwnsWorkspace } from "./store/nativeStore";
 
 probeStore("browser", useBrowser);
 setStoreBatching(unstable_batchedUpdates);
@@ -30,12 +29,15 @@ if (perfProbeEnabled) afterFirstWindow(() => {
     if (at !== null) perfMark("firstWindow", at);
   }).catch((error) => console.warn("[launch] native chrome mark failed", error));
 });
-startPersistence();
+const skipReplica = __DEV__ && launchEnvironment("SOLARA_BACKGROUND") === "1" &&
+  !!launchEnvironment("SOLARA_DATA_DIR") && launchEnvironment("SOLARA_TEST_SKIP_REPLICA") === "1";
+
+if (skipReplica) startNativeStore();
+else startPersistence();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);
-startNativeSync();
-if (nativeOwnsWorkspace()) void startNativeWorkspaceWindows(switchOn("focusedWindowFirst"));
-startAppIntegrationPresentation();
-startPairingSync();
+startGuestFocus();
+attachAppPresentation();
+if (!skipReplica) startPairingSync();
 startPerfMarks();
 afterFirstWindow(startNativeSettings);
 if (__DEV__ || perfProbeEnabled) require("./lib/devHarness").startDevHarness();

@@ -86,6 +86,21 @@ export function useNativeWindowPreferences<T>(windowId: string, select: (value: 
   return useNativePreferences(useShallow((state) => select(latestWindowPreferences(state[windowId], initial))));
 }
 
+export function useGuestWindowWidth(windowId: string) {
+  return useNativeWindowBounds((state) => state[windowId]?.[2] ?? 0);
+}
+
+export function useGuestLayoutPreferences(windowId: string) {
+  return useNativeWindowPreferences(windowId, (value) => value && ({
+    topTabs: value.topTabs,
+    addressBar: nativeAddressBarInSidebar(value),
+  }));
+}
+
+export function usePaneMounted(windowId: string, tabId: string) {
+  return useNativeWindowPreferences(windowId, (value) => !!value?.pageMounts?.entries[tabId]);
+}
+
 export function usePagePresentationColor(windowId: string, tabId: string) {
   return useNativeWindowPreferences(windowId, (value) =>
     value?.pageMounts?.entries[tabId]?.pageColor ??

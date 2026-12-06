@@ -177,16 +177,25 @@ try {
           return leaves?.a && leaves?.b && !leaves.a.hidden && !leaves.b.hidden ? leaves : null;
         });
       `);
-      const renderers = await run('return expo.modules.SolaraApp.devPageLayers("w1");');
       return Object.fromEntries(await Promise.all([["a", "/pa"], ["b", "/pb"]].map(async ([id, path]) => {
         const page = await app.page((target) => target.url === base + path);
         try {
-          const viewport = await page.eval("[innerWidth, innerHeight]");
-          assert.ok(viewport.every((size) => size > 0), `visible renderer viewport for ${id}`);
+          const expected = leaves[id].window.slice(2);
+          const renderer = await until(`${id} Chromium view reaches its split frame`, `
+            return expo.modules.SolaraApp.devPageLayers("w1").then((rows) => rows.find((entry) =>
+              entry.key === ${JSON.stringify(id)} && entry.onScreen && entry.drawn &&
+              entry.frame.slice(2).every((value, index) => Math.abs(value - ${JSON.stringify(expected)}[index]) <= 1)) ?? null);
+          `);
+          const fits = (size) => size.every((value, index) => Math.abs(value - expected[index]) <= 1);
+          const deadline = Date.now() + 8000;
+          let viewport = await page.eval("[innerWidth, innerHeight]");
+          while (!fits(viewport) && Date.now() < deadline) {
+            await sleep(80);
+            viewport = await page.eval("[innerWidth, innerHeight]");
+          }
+          assert.ok(fits(viewport), `${id} renderer viewport ${viewport} did not settle at ${expected}`);
           const pixel = await page.send("Page.captureScreenshot", { format: "png", clip: { x: 16, y: 16, width: 1, height: 1, scale: 1 } });
           assert.deepEqual([...readPng(Buffer.from(pixel.data, "base64")).data.subarray(0, 3)], [255, 255, 255], `renderer paints the fixture for ${id}`);
-          const renderer = renderers.find((entry) => entry.key === id && entry.onScreen && entry.drawn);
-          assert.ok(renderer, `visible Chromium view for ${id}`);
           return [id, { frame: leaves[id].window, renderer: renderer.frame, viewport }];
         } finally {
           page.close();
@@ -213,10 +222,12 @@ try {
     await until("pages", `return S().tabs.a.title === "PA" && S().tabs.b.title === "PB" || null;`, 20000);
 
     await rep.check(`${panes}-split-overlays`, async () => {
-      await run(`S().createSplit(["a", "b"]); S().activate("a"); S().setFind("a", { open: true, query: "selectable" }); patchA({ status: "https://example.com/a-link" }); acCli.indicator.setState({ shown: true }); return true;`);
+      await run(`S().createSplit(["a", "b"]); return true;`);
+      const pages = await splitPages();
+      await run(`S().activate("a"); S().setFind("a", { open: true, query: "selectable" }); patchA({ status: "https://example.com/a-link" }); acCli.indicator.setState({ shown: true }); return true;`);
+      await untilSnapshot("the left pane is selected", (state) => state.windows[0]?.selectedTabId === "a");
       await sleep(1200);
-      g.split = { find: await until("find bar", `return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`) };
-      g.split.pages = await splitPages();
+      g.split = { find: await until("find bar", `return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`), pages };
       await snap("split");
       const id = await run(`return Object.keys(S().splits)[0];`);
       await run(`S().updateSplit(${JSON.stringify(id)}, { sizes: [0.35, 0.65] }); return true;`);

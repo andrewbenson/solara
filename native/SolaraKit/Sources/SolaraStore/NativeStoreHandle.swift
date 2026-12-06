@@ -33,11 +33,11 @@ public enum NativeStoreHandle {
 
   @MainActor public static var store: Store? { resolve?() }
 
-  @MainActor public static func subscribeLifecycle(_ listener: @escaping () -> Void) -> Int {
+  @MainActor public static func subscribeLifecycle(deliverInitial: Bool = true, _ listener: @escaping () -> Void) -> Int {
     nextLifecycleListener += 1
     let id = nextLifecycleListener
     lifecycleListeners[id] = listener
-    listener()
+    if deliverInitial { listener() }
     return id
   }
 
@@ -46,6 +46,6 @@ public enum NativeStoreHandle {
   }
 
   @MainActor private static func notifyLifecycle() {
-    for listener in Array(lifecycleListeners.values) { listener() }
+    for id in Array(lifecycleListeners.keys) { lifecycleListeners[id]?() }
   }
 }

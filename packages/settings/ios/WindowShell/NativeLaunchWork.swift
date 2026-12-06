@@ -2,6 +2,7 @@ import AppKit
 import SolaraCore
 import SolaraShell
 import SolaraStore
+import SolaraStoreAdapter
 import SolaraUI
 import SolaraModel
 
@@ -30,14 +31,9 @@ struct NativeLaunchWorkOptions: Sendable {
 @MainActor
 public enum NativeLaunchScheduler {
   private static let startup = OwnedStoreStartup()
-  private static var profileLoading: WorkspaceProfileLoading?
   private static var installed = false
   private static var generation: UInt64 = 1 << 63
   private static var legacy: [String: NativeLaunchReadiness] = [:]
-
-  static func acceptWorkspaceLaunch() {
-    profileLoading?.acceptLaunch()
-  }
 
   public static func prepareApplicationURLs() {
     NativeWorkspaceCommands.installApplicationURLs()
@@ -58,6 +54,7 @@ public enum NativeLaunchScheduler {
         }, focusWindow: ShellScripting.showWindow)
     }
     NativeLaunchWork.install()
+    NativeSettingsWindow.install()
     NativeLegacyHistoryMigration.start()
     NativeBookmarkLaunch.select()
     let integration = NativeAppIntegration.shared
@@ -78,13 +75,33 @@ public enum NativeLaunchScheduler {
         }
       }
       let profiles = WorkspaceProfileLoading(store: store, isCurrent: isCurrent)
-      profileLoading = profiles
       profiles.start()
       let warmup = NativeProfileWarmup.shared
       warmup.start(store: store, isCurrent: isCurrent)
       integration.start(store: store, isCurrent: isCurrent)
       NativeCliControl.shared.bind(store: store, isCurrent: isCurrent)
       NativeAppStartup.shared.scheduleFirstWindow(isCurrent: isCurrent)
+      let history = NativeLaunchWork.afterFirstWindow("native.historyCatalog") {
+        Task { @MainActor in
+          guard isCurrent() else { return }
+          let state = store.state
+          let engines = state.profiles.keys.filter { !Ids.isIncognitoProfile($0) }.map(state.engineProfile)
+          await NativeHistoryCatalog.start(engineProfiles: engines)
+        }
+      }
+      DispatchQueue.main.async {
+        guard isCurrent() else { return }
+        #if DEBUG
+        guard !NativeStore.refusesReplicaSnapshotForTesting else { return }
+        #endif
+        profiles.acceptLaunch()
+        let environment = ProcessInfo.processInfo.environment
+        let switches = DocumentStore.read("switches-cache.json").map { Data($0.utf8) }
+        NativeWorkspaceWindows.start(focusedFirst: EarlyLaunchTabProvider.resolve(
+          environment: environment["SOLARA_SWITCHES"], cache: switches, name: "focusedWindowFirst"))
+        if !store.config.safeMode, !SolaraCoreHost.safeMode { NativeLiveEngine.shared.start() }
+        NativeAppStartup.shared.start(safeMode: store.config.safeMode)
+      }
       if !SolaraCoreHost.safeMode {
         DispatchQueue.main.async {
           guard isCurrent() else { return }
@@ -95,12 +112,12 @@ public enum NativeLaunchScheduler {
         }
       }
       return {
-        profileLoading = nil
+        NativeLaunchWork.cancel(history)
         profiles.stop()
         warmup.stop()
         integration.stop()
         NativeCliControl.shared.unbind()
-        NativeAppStartup.shared.cancelFirstWindow()
+        NativeAppStartup.shared.reset()
       }
     }
     WindowHost.prepareContent = { id, root, committed in
@@ -117,6 +134,7 @@ public enum NativeLaunchScheduler {
       readiness.attach(committed)
       return true
     }
+    NativeWindowShell.install()
   }
 
   public static func saveLaunchLook(_ store: Store) async {

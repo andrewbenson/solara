@@ -4,7 +4,7 @@ const { emitAppEvent } = await import("../test-native/shell.ts");
 const { menuBarRevision, shortcutHint, startShortcutHints } = await import("./commandShortcuts.ts");
 
 test("legacy hints follow each native snapshot, including removals", async () => {
-  startShortcutHints();
+  const stop = startShortcutHints();
   const revision = menuBarRevision();
   emitAppEvent({ type: "shortcutHints", hints: [["findNext", "⌃F5"], ["findPrevious", "⇧⌘G"]] });
   await Promise.resolve();
@@ -14,4 +14,7 @@ test("legacy hints follow each native snapshot, including removals", async () =>
   assert.equal(menuBarRevision(), revision + 2);
   assert.equal(shortcutHint("findNext"), undefined);
   assert.equal(shortcutHint("findPrevious"), "⌃F5");
+  stop();
+  emitAppEvent({ type: "shortcutHints", hints: [] });
+  assert.equal(menuBarRevision(), revision + 2);
 });

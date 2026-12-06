@@ -36,6 +36,21 @@ public final class NativeStore: Sendable {
   nonisolated(unsafe) public private(set) static var handedOff = false
   nonisolated(unsafe) static var folderLock: FolderLock?
 
+  @MainActor private static let launchObservers = OwnedStoreStartup()
+  #if DEBUG
+  public static var refusesReplicaSnapshotForTesting: Bool { debugSnapshotFailure() != nil }
+  #endif
+
+  @MainActor private static let terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+    guard let store = NativeStore.shared else { return }
+    store.profileDataCleanup.stop()
+    store.privateSessionEffects.stop()
+    store.tabSleep.stop()
+    store.keepAwakeSites.stop()
+    let result = store.host.termination(reusingCheckpointFrom: store.quitCheckpointBase.withLock { $0 })
+    if result != .saved { NSLog("[store] quit flush: %@", result.description) }
+  }
+
   private let quitCheckpointBase = Mutex<Int?>(nil)
 
   let profileDataCleanup: NativeProfileDataCleanup
@@ -187,16 +202,23 @@ public final class NativeStore: Sendable {
         throw error
       }
       ownsWorkspace = true
-      NativeConfigFiles.start(location: configLocation, contents: configContents, store: store)
-      if ownsWorkspace {
-        let issuer = PageIssuer(store: store, deliver: { work in host.deliverPageCallback(work) })
-        PageIssuer.shared = issuer
-        RNPageReports.install(issuer: issuer)
-        _ = NativeStoreHandle.subscribeLifecycle { [weak issuer] in
-          if NativeStoreHandle.frozen || !NativeStore.ownsWorkspace { issuer?.endMedia() }
-        }
+      let issuer = PageIssuer(store: store, deliver: { work in host.deliverPageCallback(work) })
+      PageIssuer.shared = issuer
+      RNPageReports.install(issuer: issuer)
+      shared = NativeStore(host: host, launch: launch, folder: folder)
+      NativeSettingsHandle.active = true
+      NativeStoreHandle.hadSessionAtLaunch = legacySessionBytes > 0 || launch.report.source == .database
+      NativeStoreHandle.ownsWorkspace = ownsWorkspace
+      NativeStoreHandle.ownedWorkspaceAtLaunch = ownsWorkspace
+      NativeStoreHandle.opened = true
+      NativeSettingsHandle.resolve = { NativeStore.settingsModel }
+      NativeStoreHandle.resolve = { NativeStore.shared?.bridge.store }
+      launchObservers.install { store, isCurrent in
+        guard let native = shared, native.bridge.store === store, let issuer = PageIssuer.shared,
+          issuer.store === store else { return {} }
+        NativeConfigFiles.start(location: configLocation, contents: configContents, store: store)
         let previousTabs = Mutex(store.state.tabs)
-        _ = store.subscribe { [weak issuer] commit in
+        let commits = store.subscribe { [weak issuer] commit in
           guard !commit.changes.tabs.isEmpty || !commit.changes.windows.isEmpty else { return }
           let changedMutes = previousTabs.withLock { previous in
             defer { previous = commit.state.tabs }
@@ -206,7 +228,7 @@ public final class NativeStore: Sendable {
             }
           }
           Task { @MainActor in
-            guard let issuer, NativeStore.ownsWorkspace, !NativeStoreHandle.frozen, PageIssuer.shared === issuer else { return }
+            guard isCurrent(), let issuer, PageIssuer.shared === issuer else { return }
             issuer.pruneMedia()
             guard !changedMutes.isEmpty else { return }
             issuer.store.sequence {
@@ -220,49 +242,43 @@ public final class NativeStore: Sendable {
             }
           }
         }
-      }
-      shared = NativeStore(host: host, launch: launch, folder: folder)
-      _ = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { [weak store] _ in
-        MainActor.assumeIsolated {
-          guard let store, let native = NativeStore.shared, native.bridge.store === store else { return }
-          native.tabSleep.engineDidStart()
-          let state = store.state
-          let hint = store.earlyLaunchTabHint(in: state)
-          let id = hint["id"]?.string ?? ""
-          let url = hint["url"]?.string ?? ""
-          let profile = hint["profile"]?.string ?? ""
-          let valid = !safeMode && !NativeStoreHandle.frozen && !id.isEmpty && state.tabs[id]?.navigation?.url == url
-          SolaraCoreWebView.claimLaunchTab(valid ? id : "", url: valid ? url : "", profile: valid ? profile : "")
+        let engineReady = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { [weak store] _ in
+          MainActor.assumeIsolated {
+            guard isCurrent(), let store, let native = NativeStore.shared, native.bridge.store === store else { return }
+            native.tabSleep.engineDidStart()
+            let state = store.state
+            let hint = store.earlyLaunchTabHint(in: state)
+            let id = hint["id"]?.string ?? ""
+            let url = hint["url"]?.string ?? ""
+            let profile = hint["profile"]?.string ?? ""
+            let valid = !safeMode && !NativeStoreHandle.frozen && !id.isEmpty && state.tabs[id]?.navigation?.url == url
+            SolaraCoreWebView.claimLaunchTab(valid ? id : "", url: valid ? url : "", profile: valid ? profile : "")
+          }
         }
-      }
-      NativeSettingsHandle.active = true
-      NativeStoreHandle.hadSessionAtLaunch = legacySessionBytes > 0 || launch.report.source == .database
-      NativeStoreHandle.ownsWorkspace = ownsWorkspace
-      NativeStoreHandle.ownedWorkspaceAtLaunch = ownsWorkspace
-      NativeStoreHandle.opened = true
-      NativeSettingsHandle.resolve = { NativeStore.settingsModel }
-      NativeStoreHandle.resolve = { NativeStore.shared?.bridge.store }
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
+        DispatchQueue.main.async {
+          guard isCurrent() else { return }
           StoreAppearanceWatch.start()
-          if NativeStore.ownsWorkspace { NativeStore.shared?.strips.start() }
+          native.strips.start()
+        }
+        let keptOnClose = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraWindowKeptOnCloseChanged"), object: nil, queue: .main) { note in
+          guard let id = note.userInfo?["id"] as? String, let on = note.userInfo?["on"] as? Bool else { return }
+          MainActor.assumeIsolated {
+            guard isCurrent() else { return }
+            do { _ = try store.dispatch(Command("setWindowKeptOnClose", [.string(id), .bool(on)]), origin: .native) }
+            catch { NSLog("[store] couldn't save retained window: %@", "\(error)") }
+          }
+        }
+        return {
+          store.unsubscribe(commits)
+          NotificationCenter.default.removeObserver(engineReady)
+          NotificationCenter.default.removeObserver(keptOnClose)
+          StoreAppearanceWatch.stop()
+          NativeConfigFiles.stop()
+          native.strips.stop()
+          issuer.endMedia()
         }
       }
-      NotificationCenter.default.addObserver(forName: Notification.Name("SolaraWindowKeptOnCloseChanged"), object: nil, queue: nil) { note in
-        guard NativeStore.ownsWorkspace, let store = NativeStore.shared,
-          let id = note.userInfo?["id"] as? String, let on = note.userInfo?["on"] as? Bool else { return }
-        do { _ = try store.bridge.store.dispatch(Command("setWindowKeptOnClose", [.string(id), .bool(on)]), origin: .native) }
-        catch { NSLog("[store] couldn't save retained window: %@", "\(error)") }
-      }
-      NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
-        guard let store = NativeStore.shared else { return }
-        store.profileDataCleanup.stop()
-        store.privateSessionEffects.stop()
-        store.tabSleep.stop()
-        store.keepAwakeSites.stop()
-        let result = store.host.termination(reusingCheckpointFrom: store.quitCheckpointBase.withLock { $0 })
-        if result != .saved { NSLog("[store] quit flush: %@", result.description) }
-      }
+      _ = terminationObserver
       if countedLaunch { LaunchSuccessWatch.start() }
       return true
     } catch {

@@ -288,8 +288,8 @@ enum NativeHistoryCatalog {
   private static func bindProfileLifetimes() {
     guard lifecycle == nil else { return }
     lifecycle = NativeStoreHandle.subscribeLifecycle {
-      let store = NativeStoreHandle.store
-      guard boundStore !== store else { return }
+      let store = WorkspaceWrites.store
+      guard boundStore !== store || (store == nil && profileLifetimes != nil) else { return }
       profileLifetimes?.stop()
       profileLifetimes = nil
       boundStore = store
@@ -357,10 +357,12 @@ enum NativeHistoryCatalog {
   }
 
   static func start(engineProfiles: [String]) async {
+    guard let store = WorkspaceWrites.store else { return }
     NewTabSources.shared.asynchronous = true
     do { try await NativeBookmarkLaunch.ensureReady() } catch {
       guard NativeBookmarkOwner.bookmarksSelected else { return }
     }
+    guard WorkspaceWrites.store === store else { return }
     bindProfileLifetimes()
     NativeHistoryHints.start(catalog: catalog)
     NewTabSources.shared.useHistoryCatalog(catalog)

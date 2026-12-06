@@ -12,8 +12,8 @@ import { useShellModal } from "./components/layout/shellModal";
 import { ShellBackdrop } from "./components/layout/ShellBackdrop";
 import { LittleSolaraWindow } from "./components/littleSolara/LittleSolaraWindow";
 import { ThemeScope } from "./lib/theme";
-import { useWindowId, WindowContext } from "./store/hooks";
-import { nativeAddressBarInSidebar, useNativeWindowBounds, useNativeWindowPreferences } from "./components/layout/windowLayout";
+import { WindowContext } from "./store/hooks";
+import { useGuestWindowWidth, useGuestLayoutPreferences } from "./components/layout/windowLayout";
 import { useNativeWindowAnchors } from "./components/layout/nativeWindowAnchors";
 
 export function WindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
@@ -24,39 +24,33 @@ export function WindowRoot({ windowId, kind }: { windowId: string; kind: string 
 function BrowserWindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
   return (
     <WindowContext.Provider value={windowId}>
-      <ThemeScope>{kind === "small" ? <LittleSolaraWindow /> : <BrowserWindow />}</ThemeScope>
+      <ThemeScope>{kind === "small" ? <LittleSolaraWindow /> : <BrowserWindow windowId={windowId} />}</ThemeScope>
     </WindowContext.Provider>
   );
 }
 
-function BrowserWindow() {
-  const windowId = useWindowId();
+function BrowserWindow({ windowId }: { windowId: string }) {
   const [nativeLayout] = useState(() => windowNativeLayout(windowId));
-  if (nativeLayout) return <NativeBrowserWindow />;
+  if (nativeLayout) return <NativeBrowserWindow windowId={windowId} />;
   const { LegacyWindow } = require("./LegacyWindow") as typeof import("./LegacyWindow");
   return <LegacyWindow />;
 }
 
-function NativeBrowserWindow() {
-  const windowId = useWindowId();
+function NativeBrowserWindow({ windowId }: { windowId: string }) {
   useNativeWindowAnchors(windowId);
-  const width = useNativeWindowBounds((s) => s[windowId]?.[2] ?? 0);
+  const width = useGuestWindowWidth(windowId);
   return (
     <View testID={`solara-window-guest.${windowId}`} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <ShellBackdrop shell />
-      <NativeLayoutGuests />
+      <NativeLayoutGuests windowId={windowId} />
       <CommandPanel windowWidth={width} />
       <OnboardingOverlay />
     </View>
   );
 }
 
-function NativeLayoutGuests() {
-  const windowId = useWindowId();
-  const preferences = useNativeWindowPreferences(windowId, (value) => value && ({
-    topTabs: value.topTabs,
-    addressBar: nativeAddressBarInSidebar(value),
-  }));
+function NativeLayoutGuests({ windowId }: { windowId: string }) {
+  const preferences = useGuestLayoutPreferences(windowId);
   return (
     <>
       <NativeShellModal windowId={windowId} />

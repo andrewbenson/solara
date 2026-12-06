@@ -1,9 +1,5 @@
-import { showToast } from "../components/layout/toasts";
 import { refusePersistence } from "./persistLatch";
-import { useBrowser, type BrowserState } from "../store/browser";
-import { startProfileInventory } from "./lazyProfiles";
-import { startFavicons } from "./favicons";
-import { startHistory } from "./history";
+import { useBrowser } from "../store/browser";
 import { flushNativeStore } from "@solara/store";
 import * as nativeSettings from "@solara/settings";
 import { Alert } from "react-native";
@@ -11,7 +7,6 @@ import {
   attachReplica,
   dataFolderHandedOff,
   hydrateFromNative,
-  nativeSafeModeAfterFailedLaunches,
   nativeOwnsWorkspace,
   standDown,
   startNativeStore,
@@ -38,26 +33,8 @@ export function startPersistence() {
     }
     if (!hydrated) return savesNothing("it returned no workspace");
     attachReplica(useBrowser);
-    tellSafeModeAfterFailedLaunches();
-    return startDerivedServices();
+    return () => {};
   }
-}
-
-function tellSafeModeAfterFailedLaunches() {
-  if (!nativeSafeModeAfterFailedLaunches()) return;
-  const tell = (s: BrowserState) => {
-    const publicWindow = (id: string) => s.windows[id] && !s.windows[id].incognito && s.windows[id].kind !== "small";
-    const windowId = s.ui.focusOrder.find(publicWindow) ?? s.windowOrder.find(publicWindow);
-    if (!windowId) return false;
-    showToast(windowId, "Solara started in safe mode", "Your tabs are kept and come back the next time it opens normally.", {
-      icon: "shield", sticky: true, key: "safe-mode", action: { title: "OK", run: () => {} },
-    });
-    return true;
-  };
-  if (tell(useBrowser.getState())) return;
-  const stop = useBrowser.subscribe((s) => {
-    if (tell(s)) stop();
-  });
 }
 
 function savesNothing(reason: string) {
@@ -76,15 +53,4 @@ function savesNothing(reason: string) {
     Alert.alert("Your tabs couldn't load", message);
   } catch {}
   return () => {};
-}
-
-function startDerivedServices() {
-  const stopProfiles = startProfileInventory();
-  const stopFavicons = startFavicons();
-  const stopHistory = startHistory();
-  return () => {
-    stopFavicons();
-    stopHistory();
-    stopProfiles();
-  };
 }

@@ -3,7 +3,7 @@ import { AppRegistry, View } from "react-native";
 import { AreaBoundary } from "./components/AreaBoundary";
 import { PaneContent } from "./components/PaneContent";
 import { ThemeScope } from "./lib/theme";
-import { useNativeWindowPreferences } from "./components/layout/windowLayout";
+import { usePaneMounted } from "./components/layout/windowLayout";
 import { WindowContext } from "./store/hooks";
 
 const mounted = { count: 0 };
@@ -16,8 +16,7 @@ function PaneRoot({ windowId, tabId, shown = false }: { windowId: string; tabId:
       mounted.count--;
     };
   }, []);
-  const exists = useNativeWindowPreferences(windowId, (value) => value?.pageMounts ? !!value.pageMounts.entries[tabId] : undefined);
-  if (!exists) return null;
+  if (!usePaneMounted(windowId, tabId)) return null;
   return (
     <AreaBoundary area="pane" quiet>
       <WindowContext.Provider value={windowId}>

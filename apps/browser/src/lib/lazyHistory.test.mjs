@@ -308,3 +308,29 @@ test("rows adopted during a read that a queued visit pushes out of the view stay
     assert.deepEqual(adopted.filter((e) => !shown.has(e.url) && e.lastVisit > floor).map((e) => e.url), []);
   } finally { stop(); }
 });
+
+test("history read from a retired replica cannot publish into its replacement", async () => {
+  const h = harness();
+  const old = row("https://retired.test/");
+  h.databases.set("", new Map([[old.url, old]]));
+  let release = () => {};
+  h.beforeReply(() => new Promise((resolve) => { release = resolve; }));
+  const stop = h.api.startHistory();
+  await settle();
+  assert.equal(h.reads.length, 1);
+  stop();
+  const current = row("https://replacement.test/");
+  h.databases.set("", new Map([[current.url, current]]));
+  h.beforeReply(async () => {});
+  const stopReplacement = h.api.startHistory();
+  try {
+    await settle();
+    assert.equal(h.state().history.default?.[0]?.url, current.url);
+    release();
+    await settle();
+    assert.deepEqual(Array.from(h.state().history.default, ({ url }) => url), [current.url]);
+  } finally {
+    release();
+    stopReplacement();
+  }
+});

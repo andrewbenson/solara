@@ -12,8 +12,13 @@ enum StoreAppearanceWatch {
     }
   }
 
+  static func stop() {
+    observation?.invalidate()
+    observation = nil
+  }
+
   static func publish() {
-    guard let store = NativeStore.shared?.bridge.store else { return }
+    guard NativeStore.ownsWorkspace, !NativeStoreHandle.frozen, let store = NativeStore.shared?.bridge.store else { return }
     let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     do {
       try store.dispatch(Command("setAppDark", [.bool(dark)]))

@@ -80,12 +80,21 @@ public class SettingsModule: Module {
     }
 
     OnDestroy {
+      self.bookmarkStateTask?.cancel()
+      self.bookmarkStateTask = nil
       if let observer = self.bookmarkProjectionObserver { NotificationCenter.default.removeObserver(observer) }
       self.bookmarkProjectionObserver = nil
       if let observer = self.faviconObserver { NotificationCenter.default.removeObserver(observer) }
       self.faviconObserver = nil
       if let observer = self.historyMigrationObserver { NotificationCenter.default.removeObserver(observer) }
       self.historyMigrationObserver = nil
+      let owner = ObjectIdentifier(self)
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          NativeAppStartup.shared.disconnect(owner: owner)
+          SettingsModule.disconnectSettings(owner: owner)
+        }
+      }
     }
 
     AsyncFunction("faviconURI") { (page: String, source: String?, profileId: String, dark: Bool) async -> String? in
@@ -158,13 +167,6 @@ public class SettingsModule: Module {
       return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeWorkspaceCommands.perform(command, arg: arg, windowId: windowId) } }
     }
 
-    AsyncFunction("startWorkspaceWindows") { (focusedFirst: Bool) in
-      MainActor.assumeIsolated {
-        NativeLaunchScheduler.acceptWorkspaceLaunch()
-        NativeWorkspaceWindows.start(focusedFirst: focusedFirst)
-      }
-    }.runOnQueue(.main)
-
     AsyncFunction("closeWorkspaceTab") { (tabId: String, successor: String?) -> Bool in
       MainActor.assumeIsolated { NativeWorkspaceCommands.closeWorkspaceTab(tabId, successor: successor) }
     }.runOnQueue(.main)
@@ -222,24 +224,19 @@ public class SettingsModule: Module {
       NativeCliControl.active
     }
 
-    AsyncFunction("startAppStartup") { (optionsJSON: String, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
+    AsyncFunction("attachAppPresentation") { () -> String in
+      let owner = ObjectIdentifier(self)
       let sink = SettingsEventSink(module: self)
-      MainActor.assumeIsolated {
-        guard let data = optionsJSON.data(using: .utf8),
-          let options = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return reply.reject("ERR_APP_STARTUP", "invalid startup options") }
-        if options["persistenceRefused"] as? Bool == false, options["safeMode"] as? Bool == false {
-          NativeLiveEngine.shared.start()
-        }
-        reply.resolve(NativeAppStartup.shared.start(options) { event in
+      return MainActor.assumeIsolated {
+        NativeAppStartup.shared.attach(owner: owner) { event in
           sink.module?.sendEvent("onAppIntegrationPresentation", event)
-        })
+        }
       }
     }.runOnQueue(.main)
 
     AsyncFunction("completeAppStartup") {
-      MainActor.assumeIsolated { NativeAppStartup.shared.complete() }
+      let owner = ObjectIdentifier(self)
+      MainActor.assumeIsolated { NativeAppStartup.shared.complete(owner: owner) }
     }.runOnQueue(.main)
 
     AsyncFunction("cancelOnboardingReplay") { (requestId: String) in
@@ -565,9 +562,12 @@ public class SettingsModule: Module {
     }
 
     OnStartObserving("onSettingsCall") {
+      let owner = ObjectIdentifier(self)
       let sink = SettingsEventSink(module: self)
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
+          guard sink.module != nil else { return }
+          SettingsModule.settingsOwner = owner
           SettingsJS.shared.send = { id, name, args in
             sink.module?.sendEvent("onSettingsCall", ["id": id, "name": name, "args": args])
           }
@@ -578,21 +578,23 @@ public class SettingsModule: Module {
     OnStopObserving {
       self.bookmarkStateTask?.cancel()
       self.bookmarkStateTask = nil
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          NativeAppStartup.shared.disconnect()
-        }
-      }
     }
 
     OnStopObserving("onSettingsCall") {
+      let owner = ObjectIdentifier(self)
       DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          SettingsJS.shared.send = nil
-          SettingsJS.shared.failAll("JS stopped listening for Settings calls")
-        }
+        MainActor.assumeIsolated { SettingsModule.disconnectSettings(owner: owner) }
       }
     }
+  }
+
+  @MainActor private static var settingsOwner: ObjectIdentifier?
+
+  @MainActor private static func disconnectSettings(owner: ObjectIdentifier) {
+    guard settingsOwner == owner else { return }
+    settingsOwner = nil
+    SettingsJS.shared.send = nil
+    SettingsJS.shared.failAll("JS stopped listening for Settings calls")
   }
 }
 

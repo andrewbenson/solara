@@ -12,6 +12,7 @@ public final class ConfigLiveFiles: @unchecked Sendable {
   var loadCount = 0
   var observer: Int?
   var subscription: Int?
+  private var watchID: UUID?
 
   public var source: String { location.display(ConfigFile.name) }
 
@@ -39,18 +40,29 @@ public final class ConfigLiveFiles: @unchecked Sendable {
   }
 
   public func start() {
+    guard subscription == nil else { return }
+    let id = UUID()
+    lock.withLock { watchID = id }
     observer = directory.observe { [weak self] changed in
-      guard let self else { return }
+      guard let self, self.isWatching(id) else { return }
       guard changed.contains(ConfigFile.name) || changed.contains(where: { $0.hasPrefix(ConfigFile.themes + "/") }) else { return }
       self.reload()
     }
     subscription = store.subscribe { [weak self] commit in
       guard !commit.changes.profiles.isEmpty || commit.changes.settings, let self else { return }
-      self.queue.async { self.reapply() }
+      self.queue.async { [weak self] in
+        guard let self, self.isWatching(id) else { return }
+        self.reapply()
+      }
     }
   }
 
+  private func isWatching(_ id: UUID) -> Bool {
+    lock.withLock { watchID == id }
+  }
+
   public func stop() {
+    lock.withLock { watchID = nil }
     if let observer { directory.removeObserver(observer) }
     if let subscription { store.unsubscribe(subscription) }
     observer = nil

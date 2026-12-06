@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 
 const appURL = new URL("./appIntegration.ts", import.meta.url).href;
 const f = globalThis.appIntegrationTest = {
-  state: {}, startup: [], help: [], cancelled: [],
+  state: {}, startup: [], help: [], cancelled: [], notices: [],
 };
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const sources = {
@@ -13,8 +13,7 @@ const sources = {
     export const hostedKinds = () => f.hostOff ? [] : ["onboarding"];
     export const cancelNativeOnboardingReplay = async (id) => { f.cancelled.push(id); };
     export const onAppIntegrationPresentation = (fn) => { f.presentation = fn; };
-    export const startNativeAppStartup = async (options) => {
-      f.options = options;
+    export const attachNativeAppPresentation = async () => {
       return await new Promise((resolve) => { f.resolveStartup = resolve; });
     };
     export const completeNativeAppStartup = async () => { f.startup.push(["complete"]); };
@@ -26,8 +25,7 @@ const sources = {
     export const resumeOnboarding = (saved, id) => { f.startup.push(["resume", saved, id]); };
   `,
   "../store/browser": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
-  "../store/nativeStore": `export const nativeSafeMode = () => true;`,
-  "./persistLatch": `export const persistenceRefused = () => false;`,
+  "../components/layout/toasts": `export const showToast = (id, title) => { globalThis.appIntegrationTest.notices.push([id, title]); };`,
   "./actions": `export const openUrls = (urls, id) => { globalThis.appIntegrationTest.help.push(["urls", urls, id]); };`,
 };
 const hooks = registerHooks({
@@ -41,19 +39,19 @@ const integration = await import("./appIntegration.ts");
 after(() => { hooks.deregister(); delete globalThis.appIntegrationTest; delete globalThis.__DEV__; });
 
 test("native launch guards and presentation report completion after onboarding", async () => {
-  const startup = integration.startAppIntegrationPresentation();
-  integration.startAppIntegrationPresentation();
+  const startup = integration.attachAppPresentation();
+  integration.attachAppPresentation();
   assert.equal("startAppIntegration" in integration, false);
-  assert.deepEqual(f.options, { development: true, persistenceRefused: false, safeMode: true, hostedOnboarding: true });
   await Promise.resolve();
   assert.deepEqual(f.startup, []);
   f.mirrorUnavailable = true;
   try {
-    f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}', windowId: "native-window" });
+    f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}', windowId: "native-window", safeModeNotice: "safe-window" });
     await startup;
   } finally {
     f.mirrorUnavailable = false;
   }
+  assert.deepEqual(f.notices, [["safe-window", "Solara started in safe mode"]]);
   assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }, "native-window"], ["complete"]]);
 });
 

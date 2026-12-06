@@ -49,6 +49,34 @@ export const nativeOriginsKnown = () => !active || taggingSyncOrigins;
 let applying = 0;
 let replica: Replica | null = null;
 let stopListening: (() => void) | null = null;
+let replicaGeneration = 0;
+let replicaCleanups: (() => void)[] = [];
+const replicaObservers = new Set<() => () => void>();
+const wrappedReplicas = new WeakSet<Replica>();
+
+function detachReplica() {
+  replicaGeneration++;
+  const stop = stopListening;
+  stopListening = null;
+  replica = null;
+  const cleanups = replicaCleanups;
+  replicaCleanups = [];
+  stop?.();
+  for (const cleanup of cleanups) cleanup();
+}
+
+function startReplicaObserver(start: () => () => void, generation: number) {
+  if (!replica || replicaGeneration !== generation) return;
+  const stop = start();
+  if (replicaGeneration === generation) replicaCleanups.push(stop);
+  else stop();
+}
+
+export function whileReplicaAttached(start: () => () => void) {
+  if (replicaObservers.has(start)) return;
+  replicaObservers.add(start);
+  startReplicaObserver(start, replicaGeneration);
+}
 
 export const nativeStoreActive = () => active;
 export const nativeOwnsWorkspace = () => active;
@@ -67,15 +95,14 @@ export function startNativeStore(): { active: boolean; reason?: string; modulePr
   taggingSyncOrigins = active && syncRedesign.on && useNativeSyncOrigins(true);
   const modulePresent = nativeStoreModulePresent();
   if (active) return { active: true, modulePresent };
+  detachReplica();
   return { active: false, reason: status.active ? "the native store is frozen" : status.reason, modulePresent };
 }
 
 export function standDown() {
   freezeNativeStore();
-  stopListening?.();
-  stopListening = null;
-  replica = null;
   active = false;
+  detachReplica();
 }
 
 export function hydrateFromNative(store: Replica): boolean {
@@ -119,7 +146,10 @@ function afterApplied(effects: StoreEffect[] | undefined, rev = appliedRev) {
       withApplier(() => runEffects([{ ...effect, rev }], () => store.getState(), (partial) => store.setState(partial)));
     } catch (error) {
       if (!(error instanceof NativeStoreBusy)) throw error;
-      setTimeout(() => asSyncOrigin(() => afterApplied([effect], rev)), BUSY_EFFECT_RETRY_MS);
+      const generation = replicaGeneration;
+      setTimeout(() => {
+        if (generation === replicaGeneration) asSyncOrigin(() => afterApplied([effect], rev));
+      }, BUSY_EFFECT_RETRY_MS);
     }
   }
 }
@@ -186,7 +216,10 @@ export function nativeWriteWhenFree(command: StoreCommand) {
     nativeWrite(command);
   } catch (error) {
     if (!(error instanceof NativeStoreBusy)) throw error;
-    setTimeout(() => asSyncOrigin(() => nativeWriteWhenFree(command)), BUSY_EFFECT_RETRY_MS);
+    const generation = replicaGeneration;
+    setTimeout(() => {
+      if (generation === replicaGeneration) asSyncOrigin(() => nativeWriteWhenFree(command));
+    }, BUSY_EFFECT_RETRY_MS);
   }
 }
 
@@ -239,18 +272,27 @@ function ownedChanges(s: BrowserState, prev: BrowserState): Record<string, unkno
 
 export function attachReplica(store: Replica, caches: (s: BrowserState) => StoreCommand[] = () => []) {
   if (!active) return;
+  detachReplica();
+  const generation = replicaGeneration;
   replica = store;
-  stopListening?.();
   nativeWrite({ name: "closeTransactions", args: [] });
-  wrapActions(store);
+  if (!wrappedReplicas.has(store)) {
+    wrapActions(store);
+    wrappedReplicas.add(store);
+  }
   const stopCommits = onForeignCommit((commit) => {
+    if (generation !== replicaGeneration) return;
     if (commit.rev === appliedRev + 1) {
       appliedRev = commit.rev;
       inPatchOrigin(commit.patch, () => applyPatch(commit.patch));
     } else if (commit.rev > appliedRev) {
       applyResponse(nativeCatchUp(appliedRev));
     }
-    inPatchOrigin(commit.patch, () => afterApplied(commit.effects, commit.rev));
+    if (generation === replicaGeneration) inPatchOrigin(commit.patch, () => afterApplied(commit.effects, commit.rev));
+  }, () => {
+    if (generation !== replicaGeneration) return;
+    active = false;
+    detachReplica();
   });
   let lastCaches = new Map<string, unknown>();
   let pushingCaches = false;
@@ -286,6 +328,7 @@ export function attachReplica(store: Replica, caches: (s: BrowserState) => Store
     stopCommits();
     stopMirror();
   };
+  for (const start of replicaObservers) startReplicaObserver(start, generation);
 }
 
 const OWNED_KEYS: ReadonlySet<string> = new Set([...WORKSPACE_SLICES, "settings", "downloads"]);

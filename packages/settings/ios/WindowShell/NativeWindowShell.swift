@@ -29,7 +29,7 @@ enum NativeWindowShell {
     }
     return lifetimes
   }()
-  private static let commits = ShellStoreCommits()
+  private static let legacyObservation = OwnedStoreStartup()
   private static var nextGeneration: UInt64 = 0
   private static var latestRevision = -1
   private static var pendingPreferenceSends: Set<String> = []
@@ -84,14 +84,23 @@ enum NativeWindowShell {
     SettingsJS.shared.onConnect {
       for id in lifetimes.ids { lifetimes.host(id)?.connectGuest() }
     }
-    if !nativeLayout, let store = NativeStoreHandle.store {
-      let sink = commits
-      #if SOLARA_PROBES
-      NativeWorkCounters.shellStoreSubscriptions = 1
-      #endif
-      _ = store.subscribe { commit in
-        sink.receive(commit.state, revision: commit.rev)
-        NativePaneRoots.storeChanged()
+    if !nativeLayout {
+      legacyObservation.install { store, isCurrent in
+        #if SOLARA_PROBES
+        NativeWorkCounters.shellStoreSubscriptions = 1
+        #endif
+        let commits = ShellStoreCommits(isCurrent: isCurrent)
+        let id = store.subscribe { commit in
+          commits.receive(commit.state, revision: commit.rev)
+          NativePaneRoots.storeChanged()
+        }
+        return {
+          store.unsubscribe(id)
+          latestRevision = -1
+          #if SOLARA_PROBES
+          NativeWorkCounters.shellStoreSubscriptions = 0
+          #endif
+        }
       }
     }
     WindowHost.makeContentView = { windowId in
@@ -1121,6 +1130,16 @@ final class ShellStoreCommits: @unchecked Sendable {
   private var latest: (BrowserState, Int)?
   private var acceptedRevision = -1
   private var scheduled = false
+  private let isCurrent: OwnedStoreStartup.IsCurrent
+
+  init(isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    self.isCurrent = isCurrent
+  }
+
+  @MainActor private func apply(_ pending: (BrowserState, Int)) {
+    guard isCurrent() else { return }
+    NativeWindowShell.windowsChanged(pending.0, revision: pending.1)
+  }
 
   func receive(_ state: BrowserState, revision: Int) {
     let admitted = lock.withLock { () -> Bool in
@@ -1135,7 +1154,7 @@ final class ShellStoreCommits: @unchecked Sendable {
         defer { latest = nil }
         return latest
       }
-      if let pending { MainActor.assumeIsolated { NativeWindowShell.windowsChanged(pending.0, revision: pending.1) } }
+      if let pending { MainActor.assumeIsolated { apply(pending) } }
       return
     }
     let schedule = lock.withLock { () -> Bool in
@@ -1150,7 +1169,7 @@ final class ShellStoreCommits: @unchecked Sendable {
         defer { latest = nil }
         return latest
       }
-      if let pending { MainActor.assumeIsolated { NativeWindowShell.windowsChanged(pending.0, revision: pending.1) } }
+      if let pending { MainActor.assumeIsolated { apply(pending) } }
     }
   }
 }

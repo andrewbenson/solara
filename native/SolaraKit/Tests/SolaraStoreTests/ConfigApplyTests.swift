@@ -190,6 +190,28 @@ import Testing
     #expect(problems.all.isEmpty)
   }
 
+  @Test func retiredConfigOwnerDoesNotApplyAQueuedCommit() throws {
+    let temporary = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? FileManager.default.temporaryDirectory
+    let root = temporary.appending(path: "cfg-ownership-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data(#"{"settings":{"appearance":"dark"}}"#.utf8).write(to: root.appending(path: "config.json"))
+    let store = try Self.store()
+    let location = ConfigLocation(url: root)
+    let problems = ConfigProblems()
+    let (_, contents) = ConfigLiveFiles.launch(location, state: store.state, problems: problems)
+    let queue = DispatchQueue(label: "cfg-ownership")
+    let live = ConfigLiveFiles(location: location, store: store, contents: contents, problems: problems, queue: queue)
+    try queue.sync {
+      live.start()
+      defer { live.stop() }
+      _ = try store.dispatch(Command("updateSettings", [["showFullUrl": true]]))
+    }
+    queue.sync {}
+    withExtendedLifetime(live) { #expect(store.state.settings.fileLayer == nil) }
+  }
+
   @Test func liveReloadKeepsTheLastGoodConfigAndRecovers() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "cfg34-live-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

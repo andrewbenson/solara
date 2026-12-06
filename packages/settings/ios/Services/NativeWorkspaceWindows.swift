@@ -96,6 +96,9 @@ enum NativeWorkspaceWindows {
         sync(next, launching: false)
       }
     }
+    if next.state.windowOrder.isEmpty {
+      _ = try? next.dispatch(Command("createWindow"), origin: .native)
+    }
     sync(next, launching: true)
     let state = next.state
     let fullscreen = state.windowOrder.filter { state.windows[$0]?.isSmall == false && (state.windows[$0]?.fullScreen ?? 0) > 0 }

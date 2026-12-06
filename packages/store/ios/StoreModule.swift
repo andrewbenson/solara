@@ -8,7 +8,10 @@ internal import SolaraUI
 internal import SolaraSyncAdapter
 
 public class StoreModule: Module {
-  private var subscription: Int?
+  @MainActor private var replicaObservation: OwnedStoreStartup?
+  #if DEBUG
+  @MainActor private static var replicaObservers = 0
+  #endif
   private var pageRuntimeID: UUID?
 
   public func definition() -> ModuleDefinition {
@@ -35,6 +38,7 @@ public class StoreModule: Module {
       let sink = StoreModuleSink(self)
       pageMain {
         guard let module = sink.module else { return }
+        module.stopReplicaObservation()
         PageRuntimeLease.shared.end(module, module.pageRuntimeID) { RNPageReports.endRuntime($0) }
       }
     }
@@ -180,18 +184,56 @@ public class StoreModule: Module {
       NativeStore.shared?.host.flush(timeout: timeout).description ?? "failed: the native store is unavailable"
     }
 
+    #if DEBUG
+    AsyncFunction("devReplicaObservers") { () -> Int in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else { return -1 }
+        return StoreModule.replicaObservers
+      }
+    }.runOnQueue(.main)
+    #endif
+
     OnStartObserving {
-      guard self.subscription == nil, let bridge = NativeStore.shared?.bridge else { return }
       let sink = EventSink(module: self)
-      self.subscription = bridge.observeForeignCommits { event in
-        sink.module?.sendEvent("onStoreCommit", ["event": event])
+      pageMain {
+        guard let module = sink.module, module.replicaObservation == nil else { return }
+        let observation = OwnedStoreStartup()
+        module.replicaObservation = observation
+        observation.install { [weak observation] store, isCurrent in
+          let id = StoreBridge(store: store).observeForeignCommits { event in
+            DispatchQueue.main.async {
+              guard isCurrent() else { return }
+              sink.module?.sendEvent("onStoreCommit", ["event": event])
+            }
+          }
+          #if DEBUG
+          StoreModule.replicaObservers += 1
+          #endif
+          return {
+            store.unsubscribe(id)
+            if WorkspaceWrites.store !== store {
+              DispatchQueue.main.async { [weak observation] in
+                guard let observation, let module = sink.module, module.replicaObservation === observation else { return }
+                module.sendEvent("onStoreCommit", ["event": #"{"reset":true}"#])
+              }
+            }
+            #if DEBUG
+            StoreModule.replicaObservers -= 1
+            #endif
+          }
+        }
       }
     }
 
     OnStopObserving {
-      if let id = self.subscription { NativeStore.shared?.bridge.store.unsubscribe(id) }
-      self.subscription = nil
+      let sink = StoreModuleSink(self)
+      pageMain { sink.module?.stopReplicaObservation() }
     }
+  }
+
+  @MainActor private func stopReplicaObservation() {
+    replicaObservation?.stop()
+    replicaObservation = nil
   }
 }
 
@@ -296,7 +338,7 @@ private func benchFixtureTab(_ id: String, window: BrowserWindow, state: Browser
   return tab
 }
 
-private func debugSnapshotFailure() -> String? {
+func debugSnapshotFailure() -> String? {
   let environment = ProcessInfo.processInfo.environment
   guard let folder = environment["SOLARA_DATA_DIR"], !folder.isEmpty else { return nil }
   let failure = environment["SOLARA_TEST_STORE_SNAPSHOT_FAIL"]

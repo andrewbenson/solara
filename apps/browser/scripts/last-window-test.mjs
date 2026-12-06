@@ -2,13 +2,16 @@ import { monitorExit } from "./lib/monitor-exit.mjs";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const checks = ["red close button", "Shift Command W", "File Close Window", "background reopen and activation refusal", "Dock delegate and activation callback ordering", "window menu and scripting exclusion", "live page and workspace identity", "Command N creates a distinct window", "private close", "two windows keep only the last", "rapid close preserves the last live workspace in both request orders", "live Chrome beforeunload activation and quit cancellation", "hidden Chrome beforeunload quit cancellation and background-tab adoption", "simulated update termination and relaunch", "hidden Apple-event quit and relaunch under both restore preferences"];
+const earlyQuitCheck = "early Apple-event quit (10 launches)";
+const checks = [earlyQuitCheck, "red close button", "Shift Command W", "File Close Window", "background reopen and activation refusal", "Dock delegate and activation callback ordering", "window menu and scripting exclusion", "live page and workspace identity", "Command N creates a distinct window", "private close", "two windows keep only the last", "rapid close preserves the last live workspace in both request orders", "live Chrome beforeunload activation and quit cancellation", "hidden Chrome beforeunload quit cancellation and background-tab adoption", "simulated update termination and relaunch", "hidden Apple-event quit and relaunch under both restore preferences"];
 const args = process.argv.slice(2);
 if (args.includes("--list")) {
   checks.forEach((check) => console.log(check));
@@ -16,11 +19,11 @@ if (args.includes("--list")) {
 }
 const appPath = args.find((arg) => !arg.startsWith("--"));
 if (args.includes("--help")) {
-  console.log("usage: node apps/browser/scripts/last-window-test.mjs <Debug Solara.app> [--keep-data] | --list\nReads ac.native.state() on every query; null means the native workspace is unavailable and the leg cannot proceed.");
+  console.log("usage: node apps/browser/scripts/last-window-test.mjs <Debug Solara.app> [--keep-data] [--early-quit] | --list\nReads ac.native.state() on every query; null means the native workspace is unavailable and the leg cannot proceed.");
   process.exit(0);
 }
-if (!appPath || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data")) {
-  console.error("usage: node apps/browser/scripts/last-window-test.mjs <Debug Solara.app> [--keep-data] | --list");
+if (!appPath || args.some((arg) => arg.startsWith("--") && !["--keep-data", "--early-quit"].includes(arg))) {
+  console.error("usage: node apps/browser/scripts/last-window-test.mjs <Debug Solara.app> [--keep-data] [--early-quit] | --list");
   process.exit(2);
 }
 const scratch = mkdtempSync(join(tmpdir(), "solara-last-window-"));
@@ -30,6 +33,54 @@ const server = createServer((req, res) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const pageURL = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+if (args.includes("--early-quit")) {
+  const failures = [];
+  const execute = promisify(execFile);
+  for (let run = 1; run <= 10; run++) {
+    const data = join(scratch, `early-${run}`);
+    let instance;
+    try {
+      instance = await launch(resolve(appPath), { data, onboarded: true, keepData: true, ready: false, js: "live",
+        session: session({ tabs: [{ id: "early-tab", url: pageURL("early") }], settings: { warnBeforeQuitting: false } }) });
+      const observe = await monitorExit(instance.pid, { requireSuccess: false });
+      await sleep(Math.max(0, 2000 - (Date.now() - instance.launchedAt)));
+      const quitAt = Date.now();
+      const launchMs = quitAt - instance.launchedAt;
+      let sampling;
+      const timer = setTimeout(() => {
+        sampling = execute("/usr/bin/sample", [String(instance.pid), "1", "1", "-file", join(data, "quit.sample.txt")],
+          { timeout: 4000 }).catch((error) => console.error(`early quit ${run}: sample failed: ${error.message}`));
+      }, 5000);
+      let quit;
+      let exit;
+      let elapsed;
+      try {
+        [quit, exit] = await Promise.all([instance.quit({ timeout: 14000 }), observe().catch((error) => ({ error: error.message }))]);
+        elapsed = Date.now() - quitAt;
+      } finally {
+        clearTimeout(timer);
+        await sampling;
+      }
+      const watchdog = instance.output().includes("Teardown watchdog expired");
+      const ok = quit.how === "quit" && exit.code === 0 && elapsed < 15000 && !watchdog;
+      console.log(`${ok ? "PASS" : "FAIL"} early quit ${run}/10 launch=${launchMs}ms quit=${elapsed}ms exit=${exit.code ?? "unknown"} raw=${exit.raw ?? "unknown"} watchdog=${watchdog}`);
+      if (exit.error) console.error(`early quit ${run}: ${exit.error}`);
+      if (!ok) failures.push(run);
+    } catch (error) {
+      failures.push(run);
+      console.error(`FAIL early quit ${run}/10: ${error.message}`);
+    } finally {
+      if (instance?.alive) await instance.quit();
+    }
+  }
+  console.log(`${failures.length ? "FAIL" : "PASS"} ${earlyQuitCheck}: ${10 - failures.length}/10; evidence ${scratch}`);
+  process.exitCode = failures.length ? 1 : 0;
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  if (!failures.length && !args.includes("--keep-data")) rmSync(scratch, { recursive: true, force: true });
+  await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((done) => stream.write("", done))));
+  process.exit(process.exitCode);
+}
 let app;
 let passed = false;
 const run = (body) => app.eval(body, { timeout: 8000 });

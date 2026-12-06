@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const help = `usage: METRO_PORT=<port> node lazy-profiles-test.mjs <Debug Solara.app> [--runs 2] [--settle-ms 8000] [--usage-bin <acperf>] [--out <file>]
-                                    [--only measure,sync,checks,webkit,warmup]
+                                    [--only measure,sync,checks,webkit,warmup,deletion]
 
 Profiles load when opened, end to end, in hidden scratch instances. Eight profiles (Default and seven more), each
 with a pinned tab, a regular tab, a bookmark and the same unpacked MV3 extension, are made once in a fixture launch
@@ -43,6 +43,8 @@ with every profile loaded. Each run then starts from a copy of that fixture.
            (SOLARA_PROFILE_WARMUP=0), sample the process tree after the idle delay and --settle-ms. The other parts
            run with the warm-up off, so they keep measuring lazy loading alone.
 
+  deletion creates and opens a lazy profile, deletes it, then checks that its Chromium directory is gone on relaunch.
+
 Writes JSON evidence to --out (default <scratch>/lazy-profiles.json). Scratch data is kept; the last line names it.
 `;
 
@@ -50,8 +52,8 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   help: { type: "boolean" }, runs: { type: "string", default: "2" }, "settle-ms": { type: "string", default: "8000" },
   "usage-bin": { type: "string" }, out: { type: "string" }, only: { type: "string" },
 } });
-const parts = new Set((values.only ?? "measure,sync,checks,webkit,warmup").split(",").map((part) => part.trim()));
-assert.ok([...parts].every((part) => ["measure", "sync", "checks", "webkit", "warmup"].includes(part)), "--only takes measure, sync, checks, webkit, warmup");
+const parts = new Set((values.only ?? "measure,sync,checks,webkit,warmup,deletion").split(",").map((part) => part.trim()));
+assert.ok([...parts].every((part) => ["measure", "sync", "checks", "webkit", "warmup", "deletion"].includes(part)), "--only takes measure, sync, checks, webkit, warmup, deletion");
 if (values.help || positionals.length !== 1) {
   process.stdout.write(help);
   process.exit(values.help ? 0 : 2);
@@ -124,11 +126,11 @@ const resetNativeSession = (data) => {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(join(data, `solara.sqlite${suffix}`), { force: true });
 };
 
-async function start(data, eager, { fresh = true, folder = null, warmup = false } = {}) {
+async function start(data, eager, { fresh = true, folder = null, warmup = false, initialSession = fixtureSession(eager), log } = {}) {
   const startedAt = Date.now();
   const base = warmup ? warmupEnv : env;
   if (fresh) resetNativeSession(data);
-  app = await launch(appPath, { data, ...(fresh ? { session: fixtureSession(eager) } : {}), onboarded: true, probe: true, keepData: true, startTimeout: 60000,
+  app = await launch(appPath, { data, ...(fresh ? { session: initialSession } : {}), onboarded: true, probe: true, keepData: true, startTimeout: 60000, log,
     env: folder ? { ...base, SOLARA_SYNC_DEFAULT_FOLDER: folder } : base,
     ready: { timeout: 180000, test: "return !!ac.store && !!ac.store.getState().windows.w1;" } });
   return { pid: app.pid, readyMs: Date.now() - startedAt };
@@ -519,7 +521,7 @@ async function webkitInUnloadedProfile(from) {
   const target = profileIds[3];
   const tabId = "wk-unloaded";
   resetNativeSession(data);
-  app = await launch(appPath, { data, onboarded: true, probe: true, keepData: true, startTimeout: 60000, env,
+  app = await launch(appPath, { data, onboarded: true, probe: true, keepData: true, startTimeout: 60000, log, env,
     session: session({
       profiles: profileIds.map((id, index) => ({ id, name: `Profile ${index + 1}` })),
       windows: [{ id: "w1", profileId: "default", activeTabIds: { default: "wk-default", [target]: tabId } }],
@@ -657,7 +659,7 @@ async function warmups(from) {
       const copy = join(root, `warmup-memory-${on ? "on" : "off"}-${run + 1}`);
       copyFixture(data, copy);
       const started = Date.now();
-      app = await launch(appPath, { data: copy, onboarded: true, probe: true, keepData: true, startTimeout: 60000,
+      app = await launch(appPath, { data: copy, onboarded: true, probe: true, keepData: true, startTimeout: 60000, log,
         env: on ? warmupEnv : env, ready: { timeout: 180000, test: "return !!ac.store && !!ac.store.getState().windows.w1;" } });
       await until("memory launch loads Default", async () => (await loadedNow()).includes(""), 60000, 250);
       if (on) await until("idle warm-up", async () => (await loadedNow()).includes(engineOf(recent)), 40000, 250);
@@ -674,13 +676,43 @@ async function warmups(from) {
   }
 }
 
+async function deleteUsedLazyProfile() {
+  const data = join(root, "delete-lazy");
+  await start(data, false, { initialSession: session({
+    windows: [{ id: "w1" }],
+    tabs: [{ id: "default-tab", url: `${origin}/default` }],
+    settings: { loadAllProfilesAtLaunch: false, warnBeforeQuitting: false },
+  }) });
+  const id = await evaluate('return ac.store.getState().createProfile({ name: "Opened lazy profile" });');
+  const engine = await evaluate(`const profile = ac.store.getState().profiles[${jsLiteral(id)}]; return profile.dataId ?? profile.id;`);
+  assert.ok(!(await loadedNow()).includes(engine), "new lazy profile is unloaded");
+  const dir = chromiumDir(data, engine);
+  const tab = await evaluate(`const s = ac.store.getState(); s.switchProfile("w1", ${jsLiteral(id)}); return s.newTab("w1", { profileId: ${jsLiteral(id)}, url: ${jsLiteral(`${origin}/delete-lazy`)} });`);
+  await until("lazy profile page loads", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tab)}]?.title === "/delete-lazy";`));
+  assert.ok((await loadedNow()).includes(engine), "opening the page loads the lazy profile");
+  assert.ok(existsSync(dir), `used lazy profile has a Chromium directory: ${dir}`);
+  await evaluate(`ac.store.getState().deleteProfile(${jsLiteral(id)}); return true;`);
+  await until("profile gone from the store", () => evaluate(`return !ac.store.getState().profiles[${jsLiteral(id)}];`));
+  await until("profile cleanup admits the deletion", async () =>
+    !existsSync(dir) || app.output().includes(`[store] couldn't delete profile data (${engine}): Chromium deletion pending restart`), 20000, 250).catch(() => {});
+  assert.equal((await app.quit()).how, "quit");
+  app = null;
+  await start(data, false, { fresh: false, log: join(data, "relaunch.out.log") });
+  await until(`deleted lazy profile directory removed on relaunch: ${dir}`, async () => !existsSync(dir), 20000, 250);
+  assert.ok(await evaluate(`return !ac.store.getState().profiles[${jsLiteral(id)}];`), "deleted lazy profile stays deleted");
+  assert.equal((await app.quit()).how, "quit");
+  app = null;
+  return { id, dir };
+}
+
 try {
-  const from = await fixture();
+  const from = [...parts].some((part) => part !== "deletion") ? await fixture() : null;
   if (parts.has("measure")) await measure(from);
   if (parts.has("sync")) await measureSync(await syncFixture(from));
   if (parts.has("checks")) await checks(from);
   if (parts.has("webkit")) await webkitInUnloadedProfile(from);
   if (parts.has("warmup")) await warmups(from);
+  if (parts.has("deletion")) await step("delete a used lazy profile across relaunch", deleteUsedLazyProfile);
   const all = () => [...report.measure, ...(report.syncMeasure ?? [])];
   const pick = (mode, key) => all().filter((m) => m.mode === mode).map((m) => m[key]);
   const median = (list) => { const s = [...list].filter((v) => v !== null).sort((a, b) => a - b); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };

@@ -143,7 +143,7 @@ export class Run {
       data: this.data, keepData: true, onboarded: true, probe: true, ready: false,
       startTimeout: this.time(20000), js: "live",
       switches: "--enable-features=EncryptBookmarks:stage/write_both_read_prefer_encrypted",
-      ...(fresh ? { session: this.session({ windows: [{ id: "w1" }], settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) } : {}),
+      ...(fresh ? { session: this.session({ windows: [{ id: "w1" }], settings: { loadAllProfilesAtLaunch: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) } : {}),
       env: { HOME: this.home, CFFIXED_USER_HOME: this.home, SOLARA_NATIVE_BOOKMARKS: "1", SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: "1", SOLARA_TEST_PROFILE_DELETE_CRASH: crashPoint, SOLARA_TEST_PROFILE_DELETE_UNLOADED: deleteUnloaded, SOLARA_TEST_REKEY_CRASH: "", SOLARA_TEST_REKEY_FAIL_AFTER_KEY: "", SOLARA_TEST_KEYCHAIN_FAIL: "" },
     });
     this.data = realpathSync(this.data);
@@ -356,6 +356,8 @@ async function setup(run) {
   await run.start("", true);
   const A = await run.create("A");
   const B = await run.create("B");
+  const loaded = await run.eval("return globalThis.expo.modules.SolaraCEF.loadedProfiles();");
+  assert.ok(!loaded.includes(engineOf(A)) && !loaded.includes(engineOf(B)), "creating lazy profiles does not load them");
   const state = await run.native();
   return {
     A: await run.seed(A, "A"), B: await run.seed(B, "B"), Default: await run.seed(state.profiles.default, "Default"),

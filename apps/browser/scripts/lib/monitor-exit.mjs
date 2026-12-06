@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 
-export const monitorExit = async (pid) => {
+export const monitorExit = async (pid, { requireSuccess = true } = {}) => {
   const source = `import json,os,select,sys
 queue=select.kqueue()
 queue.control([select.kevent(int(sys.argv[1]),filter=select.KQ_FILTER_PROC,flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT|0x04000000)],0,0)
@@ -31,8 +31,10 @@ print(json.dumps({"flags":event.fflags,"raw":event.data,"code":os.waitstatus_to_
     assert.equal(status.code, 0, `exit monitor: ${errors || status.signal}`);
     const exit = JSON.parse(output.trim().split("\n").at(-1));
     assert.ok((exit.flags & 0x04000000) !== 0, "kernel did not provide NOTE_EXITSTATUS");
-    assert.equal(exit.raw, 0, "app did not exit with raw wait status 0");
-    assert.equal(exit.code, 0, "app did not exit 0");
+    if (requireSuccess) {
+      assert.equal(exit.raw, 0, "app did not exit with raw wait status 0");
+      assert.equal(exit.code, 0, "app did not exit 0");
+    }
     return exit;
   };
 };

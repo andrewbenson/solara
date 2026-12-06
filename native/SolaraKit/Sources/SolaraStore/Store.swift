@@ -696,12 +696,32 @@ public final class Store: Sendable {
     enqueueSequenced(Command("pageReport", [.string(id), report]), origin: .engine)
   }
 
+  public func pageNavigationRevision(_ tabId: String) -> Int {
+    core.withLock { $0.memory.pageNavigationRevisions[tabId] ?? 0 }
+  }
+
+  public func forwardOverlay(_ tabId: String) -> ForwardOverlay? {
+    core.withLock { $0.memory.forwardOverlays[tabId] }
+  }
+
+  public func pageHistoryContext(_ tabId: String, generation: String?) -> (wasNewTab: Bool, revision: Int, shown: String?) {
+    core.withLock { core in
+      if let generation, let page = core.memory.pages[tabId], page.generation == generation {
+        return (page.wasNewTab, page.contextRevision, page.newTabShownUrl)
+      }
+      let blank = core.state.tabs[tabId].map { $0.url.isEmpty && !truthy($0.adoptId) } ?? false
+      return (blank || core.memory.pageFromNewTab.contains(tabId), 0, core.memory.forwardOverlays[tabId]?.url)
+    }
+  }
+
   public func menuHistoryFacts(_ tabId: String) -> (newTabShown: Bool, backToNewTab: Bool, historyKnown: Bool) {
     core.withLock { core in
       let page = core.memory.pages[tabId]
-      let fromNewTab = core.memory.internalPageFromNewTab.contains(tabId)
-      let showingNewTab = page?.newTabShownUrl != nil || (fromNewTab && core.state.tabs[tabId]?.url.isEmpty == true)
-      return (showingNewTab, page?.backToNewTab == true || fromNewTab, page?.historyKnown == true)
+      let showingNewTab = core.memory.forwardOverlays[tabId] != nil || page?.newTabShownUrl != nil
+      let fromNewTab = core.memory.internalPageFromNewTab.contains(tabId) ||
+        (core.memory.pageFromNewTab.contains(tabId) && (page?.hasRendererHistory == true || showingNewTab))
+      let backToNewTab = fromNewTab && core.state.tabs[tabId].map { !$0.url.isEmpty || showingNewTab } == true
+      return (showingNewTab, page?.backToNewTab == true || backToNewTab, page?.historyKnown == true)
     }
   }
 

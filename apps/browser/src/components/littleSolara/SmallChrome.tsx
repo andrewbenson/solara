@@ -1,11 +1,9 @@
 import { breadcrumb } from "@solara/core";
 import { insecureLevel } from "../Toolbar";
 import { FadeLabel, Symbol } from "@solara/shell";
-import { useEffect, useRef, type ReactNode } from "react";
-import { Animated, Easing, Text, View } from "react-native";
+import type { ReactNode } from "react";
+import { Text, View } from "react-native";
 import { useTheme } from "../../lib/theme";
-import { useTabLive } from "../../store/hooks";
-import { usePageProgress } from "../../store/pageProgress";
 import type { Tab } from "../../store/types";
 import { usePage } from "../layout/pageState";
 import { Favicon, IconButton } from "../primitives";
@@ -56,8 +54,6 @@ export function SmallBar({
 
 export function PageLabel({ tab, hovered = false, label }: { tab: Tab; hovered?: boolean; label?: string }) {
   const theme = useTheme();
-  const live = useTabLive(tab.id);
-  const progress = usePageProgress(tab.id);
   const insecure = usePage(tab.id, (p) => !!insecureLevel(p));
   const isFile = tab.url.startsWith("file:");
   const host = !tab.url ? "" : isFile ? "File" : breadcrumb(tab.url).host;
@@ -101,28 +97,6 @@ export function PageLabel({ tab, hovered = false, label }: { tab: Tab; hovered?:
           Search or enter address
         </Text>
       )}
-      {live.isLoading ? <Progress progress={progress} color={theme.accent} /> : null}
     </View>
-  );
-}
-
-function Progress({ progress, color }: { progress: number; color: string }) {
-  const width = useRef(new Animated.Value(Math.max(progress, 0.08))).current;
-  useEffect(() => {
-    Animated.timing(width, { toValue: Math.max(progress, 0.08), duration: 200, easing: Easing.out(Easing.quad), useNativeDriver: false }).start();
-  }, [progress]);
-  return (
-    <Animated.View
-      style={{
-        position: "absolute",
-        left: 8,
-        bottom: 0,
-        height: 1.5,
-        borderRadius: 1,
-        width: width.interpolate({ inputRange: [0, 1], outputRange: ["0%", "96%"] }),
-        backgroundColor: color,
-        opacity: 0.85,
-      }}
-    />
   );
 }

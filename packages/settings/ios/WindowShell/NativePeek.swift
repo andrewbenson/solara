@@ -22,13 +22,18 @@ enum NativePeek {
   private struct Load {
     let tabId: String
     let identity: PageIdentity
-    var progress: Double?
     var insecure: Bool?
     var loading = false
     var loaded = false
   }
 
   private static var loads: [String: Load] = [:]
+
+  static func progressChanged(tabId: String, store: Store) {
+    guard let tab = store.state.tabs[tabId], store.state.peeks[tab.windowId]?.tabId == tabId else { return }
+    NativeWindowShell.host(tab.windowId)?.scheduleLayoutProjection()
+    refreshInline(windowId: tab.windowId)
+  }
 
   static func start() {
     guard !started else { return }
@@ -52,15 +57,13 @@ enum NativePeek {
       issuer.afterIngress { refreshInline(windowId: id) }
     }
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
-      guard ["onNavigationChange", "onProgress", "onSecurity", "onLoadError"].contains(name),
+      guard ["onNavigationChange", "onSecurity", "onLoadError"].contains(name),
         NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === issuer.store,
         let tab = issuer.store.state.tabs[binding.tabId],
         issuer.store.state.peeks[tab.windowId]?.tabId == tab.id else { return }
       let windowId = tab.windowId
       var load = loads[windowId].flatMap { $0.identity == binding.identity ? $0 : nil } ?? Load(tabId: tab.id, identity: binding.identity)
       switch name {
-      case "onProgress":
-        if let progress = payload["progress"]?.number, progress.isFinite { load.progress = min(1, max(0, progress)) }
       case "onSecurity":
         load.insecure = ["warning", "dangerous"].contains(payload["chromium"]?.string ?? "")
       default:
@@ -190,7 +193,7 @@ enum NativePeek {
     let load = loads[windowId]
     guard let next = PeekState.native(state: state, windowId: windowId, card: card, tokens: look.tokens, dark: look.dark,
       fullscreen: peek.tabId == fullscreenTabId, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-      progress: load?.progress, insecure: load?.insecure) else { return }
+      progress: PageIssuer.shared?.runtimeState(tabId: peek.tabId)?.loadProgress, insecure: load?.insecure) else { return }
     let host: PeekHost
     if let existing, sameMount, existing.peek.tabId == peek.tabId, existing.peek.sourceId == peek.sourceId {
       host = existing

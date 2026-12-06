@@ -7,6 +7,8 @@ protocol WebKitTabDelegate: AnyObject {
 }
 
 final class SolaraWKWebView: WKWebView {
+  var progressLoadID = UUID()
+  weak var progressNavigation: WKNavigation?
   var onFocus: (() -> Void)?
   var mediaFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
@@ -219,7 +221,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   private func emitEverything() {
     emit("ready", ["browserId": Int(browserId), "tabId": 0])
     queueNavigation()
-    emit("progress", ["progress": webView?.estimatedProgress ?? 0])
+    if let webView { publishProgress(webView) }
     emit("media", ["playing": !playingFrames.isEmpty, "muted": muted])
     emitSecurity()
     emitZoom()
@@ -228,7 +230,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   private func attach(_ view: SolaraWKWebView) {
     webView = view
     muted = view.pageMuted
-    emit("physicalPage", ["page": view])
+    emit("physicalPage", ["page": view, "loadId": view.progressLoadID.uuidString])
     WebKitHub.shared.register(view, tab: self)
     view.navigationDelegate = self
     view.uiDelegate = self
@@ -257,7 +259,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
       view.observe(\.canGoForward) { _, _ in navigation(view) },
       view.observe(\.isLoading) { _, _ in navigation(view) },
       view.observe(\.themeColor) { _, _ in navigation(view) },
-      view.observe(\.estimatedProgress) { [weak self] v, _ in self?.emit("progress", ["progress": v.estimatedProgress]) },
+      view.observe(\.estimatedProgress) { [weak self] v, _ in self?.publishProgress(v) },
       view.observe(\.hasOnlySecureContent) { [weak self] _, _ in self?.emitSecurity() },
       view.observe(\.serverTrust) { [weak self] _, _ in self?.emitSecurity() },
       view.observe(\.cameraCaptureState) { [weak self] _, _ in self?.emitMediaAccess() },
@@ -335,6 +337,11 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     return String(format: "#%02X%02X%02X", max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
   }
 
+  private func publishProgress(_ page: WKWebView) {
+    guard let view = page as? SolaraWKWebView, view === webView, !showingError else { return }
+    emit("progress", ["progress": view.estimatedProgress, "loadId": view.progressLoadID.uuidString])
+  }
+
   private func emitMediaAccess() {
     guard let view = webView else { return }
     emit("mediaAccess", [
@@ -343,15 +350,20 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func loadURL(_ url: String, userInitiated: Bool) {
+    loadURL(url, retry: false)
+  }
+
+  private func loadURL(_ url: String, retry: Bool) {
     guard let view = webView, let target = URL(string: url) else { return }
     showingError = false
-    if !constructorNavigation { emit("requestAccepted", ["url": url]) }
+    if !constructorNavigation && !retry { emit("requestAccepted", ["url": url]) }
+    view.progressLoadID = UUID()
+    emit("execution", ["url": url, "constructor": constructorNavigation, "retry": retry, "loadId": view.progressLoadID.uuidString])
     if target.isFileURL {
-      view.loadFileURL(target, allowingReadAccessTo: target.deletingLastPathComponent())
+      view.progressNavigation = view.loadFileURL(target, allowingReadAccessTo: target.deletingLastPathComponent())
     } else {
-      view.load(URLRequest(url: target))
+      view.progressNavigation = view.load(URLRequest(url: target))
     }
-    emit("execution", ["url": url, "constructor": constructorNavigation])
   }
 
   func goBack() { webView?.goBack() }
@@ -363,12 +375,12 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func reload() {
-    if showingError, let url = errorURL { return loadURL(url.absoluteString, userInitiated: true) }
+    if showingError, let url = errorURL { return loadURL(url.absoluteString, retry: true) }
     webView?.reload()
   }
 
   func reloadIgnoringCache() {
-    if showingError, let url = errorURL { return loadURL(url.absoluteString, userInitiated: true) }
+    if showingError, let url = errorURL { return loadURL(url.absoluteString, retry: true) }
     webView?.reloadFromOrigin()
   }
 
@@ -711,7 +723,15 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-    if showingError && webView.url != errorURL { showingError = false }
+    guard let view = webView as? SolaraWKWebView, view === self.webView else { return }
+    if showingError && view.url != errorURL { showingError = false }
+    if !showingError {
+      if view.progressNavigation !== navigation {
+        view.progressNavigation = navigation
+        view.progressLoadID = UUID()
+      }
+      emit("pageLoadStarted", ["loadId": view.progressLoadID.uuidString])
+    }
     emit("status", ["text": ""])
   }
 

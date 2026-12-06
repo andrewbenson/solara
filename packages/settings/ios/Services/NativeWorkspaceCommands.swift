@@ -388,23 +388,15 @@ enum NativeWorkspaceCommands {
     first: (url: String, title: String)? = nil, offset: Int = 0) {
     let holder = store.state.sharedPageHolder(tabId)?.id ?? tabId
     guard let page = store.state.tabs[holder], let issuer = PageIssuer.shared, issuer.store === store else { return }
-    let document = issuer.commandReceipt(tabId: holder)
-    let ownership = NativeStoreHandle.ownershipGeneration
-    let shown = store.menuHistoryFacts(holder).newTabShown
-    Task { @MainActor in
+    issuer.store.sequence {
       guard WorkspaceWrites.store === store, !NativeStoreHandle.frozen,
-        NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
-        (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, store.state.tabs[holder] == page,
-        store.menuHistoryFacts(holder).newTabShown == shown, issuer.commandReceipt(tabId: holder) == document else { return }
-      let accepted = await SettingsAdapters.js("pane.historyPresentation", holder, page.windowId, page.url, direction == .back,
-        document.map { "\(ownership):\($0)" as Any } ?? NSNull(), first.map { $0.url as Any } ?? NSNull(),
-        first.map { $0.title as Any } ?? NSNull())
-      guard accepted as? Bool == true, offset != 0, WorkspaceWrites.store === store, !NativeStoreHandle.frozen,
-        NativeStoreHandle.ownershipGeneration == ownership, PageIssuer.shared === issuer,
-        (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, store.state.tabs[holder]?.windowId == page.windowId,
-        issuer.commandReceipt(tabId: holder) == document else { return }
-      issuePage(.goToOffset(offset), tabId: holder)
+        !store.memory.closingWindows.contains(page.windowId),
+        issuer.presentForwardOverlay(tabId: holder, showing: direction == .back, first: first) else { return }
+      if offset != 0, let binding = issuer.binding(tabId: holder) {
+        issuer.issueInScope(tabId: holder, identity: binding.identity, command: .goToOffset(offset)) { _ in }
+      }
     }
+    FrameUpdates.flush()
   }
 
   static func readHistory(_ tabId: String, completion: @escaping ([JSONValue]) -> Void) {
@@ -419,12 +411,12 @@ enum NativeWorkspaceCommands {
         completion([])
         return
       }
-      let document = issuer.documentStamp(tabId: holder)
+      let document = issuer.commandReceipt(tabId: holder)
       issuer.issueInScope(tabId: holder, identity: binding.identity, command: .navigationEntries) { result in
         guard WorkspaceWrites.store === store, !NativeStoreHandle.frozen, owner == NativeStoreHandle.ownershipGeneration,
           PageIssuer.shared === issuer, store.state.tabs[tabId] == tab,
           !store.memory.closingWindows.contains(tab.windowId), store.workspaceActivationStamp(tab.windowId) == selection,
-          (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, issuer.documentStamp(tabId: holder) == document,
+          (store.state.sharedPageHolder(tabId)?.id ?? tabId) == holder, issuer.commandReceipt(tabId: holder) == document,
           case .success(let value) = result else { completion([]); return }
         completion(value.json.array ?? [])
       }

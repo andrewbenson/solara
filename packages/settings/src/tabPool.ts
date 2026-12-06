@@ -5,20 +5,14 @@ export type PooledPageProps = {
   contentsBackgroundColor?: string | null;
   autoPictureInPicture?: boolean;
   shownUrl?: string | null;
-  navigationSeq?: number | null;
-  contextRevision?: number;
-  wasNewTab?: boolean;
-  newTabShownUrl?: string | null;
 };
 
 export type PooledPageIdentity = { tabId: string; sessionGeneration: string; registrationGeneration: number };
 export type PooledPresentationName =
-  | "onPageIssue"
   | "onReady"
   | "onNavigationChange"
   | "onDownloadNavigation"
   | "onLoadError"
-  | "onProgress"
   | "onMedia"
   | "onStatus"
   | "onCrashed"

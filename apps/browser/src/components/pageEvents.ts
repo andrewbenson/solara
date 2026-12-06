@@ -1,7 +1,7 @@
 import { nativeWorkspaceCommand } from "@solara/settings";
-import { type PageEngine, type PageCreated, type PageIssue, type StoreReportDisposition, type WebViewProps } from "@solara/solaracore";
+import { type PageEngine, type PageCreated, type StoreReportDisposition, type WebViewProps } from "@solara/solaracore";
 import { reportsKnownHistory } from "./layout/backAction";
-import { isPageCurrent, updatePageContext, type PageContext, type PageIdentity } from "@solara/store";
+import { isPageCurrent, type PageIdentity } from "@solara/store";
 import { nativeOwnsWorkspace } from "../store/nativeStore";
 import { focus, switchToTab } from "../lib/actions";
 import { adoptIconPage, noteFavicon, noteIconPage, shouldDropFavicon } from "../lib/favicons";
@@ -11,7 +11,6 @@ import { isQuitting } from "../lib/native";
 import { noteIssued, webviews } from "../lib/webviews";
 import { handoffLoaded } from "../lib/pageHandoff";
 import { useBrowser } from "../store/browser";
-import { setPageProgress } from "../store/pageProgress";
 import { navigationTo } from "../store/model";
 import { splitOf } from "../store/splits";
 import type { Tab } from "../store/types";
@@ -33,12 +32,10 @@ export type PageSession = {
 
 export type PageEventName =
   | "onPageCreated"
-  | "onPageIssue"
   | "onReady"
   | "onNavigationChange"
   | "onLoadError"
   | "onDownloadNavigation"
-  | "onProgress"
   | "onZoom"
   | "onFindResult"
   | "onFavicon"
@@ -83,28 +80,6 @@ export function newPageSession(tabId: string, engine: PageEngine, handoff: { seq
 }
 
 const sessions = new Map<string, PageSession>();
-const contexts = new Map<string, PageContext>();
-
-export function currentPageContext(tabId: string): PageContext {
-  const page = pageOf(tabId);
-  const previous = contexts.get(tabId);
-  const value = { navigationSeq: useBrowser.getState().tabs[tabId]?.navigation?.seq ?? null, wasNewTab: !!page.wasNewTab, newTabShownUrl: page.newTabShown?.url ?? null };
-  const sameOverlay = previous && previous.wasNewTab === value.wasNewTab && previous.newTabShownUrl === value.newTabShownUrl;
-  if (sameOverlay && previous.navigationSeq === value.navigationSeq) return previous;
-  const contextRevision = sameOverlay ? previous.contextRevision : (previous?.contextRevision ?? 0) + 1;
-  if (!Number.isSafeInteger(contextRevision)) throw new Error("page context revision exhausted");
-  const context = { ...value, contextRevision };
-  contexts.set(tabId, context);
-  return context;
-}
-
-export function publishPageContext(tabId: string): PageContext {
-  const context = currentPageContext(tabId);
-  const session = sessions.get(tabId);
-  if (session?.identity) updatePageContext(session.identity, context);
-  return context;
-}
-
 export function releasePageSession(session: PageSession) {
   if (sessions.get(session.tabId) === session) {
     sessions.delete(session.tabId);
@@ -112,10 +87,10 @@ export function releasePageSession(session: PageSession) {
 }
 
 export function clearTransientPageFacts(tabId: string) {
-  patchPage(tabId, { mediaAccess: null, crashed: null, unresponsive: false, fullscreen: false, newTabShown: null });
+  patchPage(tabId, { mediaAccess: null, crashed: null, unresponsive: false, fullscreen: false });
 }
 
-export function observePageIdentity(session: PageSession, identity: PageIdentity, nativeContextRevision?: number): boolean {
+export function observePageIdentity(session: PageSession, identity: PageIdentity): boolean {
   if (identity.tabId !== session.tabId || !isPageCurrent(identity)) return false;
   const changedIdentity = !session.identity || session.identity.sessionGeneration !== identity.sessionGeneration || session.identity.registrationGeneration !== identity.registrationGeneration;
   if (changedIdentity) {
@@ -125,12 +100,6 @@ export function observePageIdentity(session: PageSession, identity: PageIdentity
   }
   session.factsOwner = "native";
   sessions.set(session.tabId, session);
-  if (nativeContextRevision !== undefined && Number.isSafeInteger(nativeContextRevision) && nativeContextRevision >= 0) {
-    const context = currentPageContext(session.tabId);
-    const contextRevision = Math.max(context.contextRevision, nativeContextRevision + 1);
-    if (!Number.isSafeInteger(contextRevision)) throw new Error("page context revision exhausted");
-    contexts.set(session.tabId, { ...context, contextRevision });
-  }
   return true;
 }
 
@@ -153,7 +122,6 @@ export function followNavigation(session: PageSession, navigation: Tab["navigati
     return;
   }
   session.pending = navigation.url;
-  if (pageOf(tabId).newTabShown) patchPage(tabId, { newTabShown: null });
   if (session.loadsOnCreateSeq === navigation.seq) {
     session.loadsOnCreateSeq = undefined;
     return;
@@ -174,25 +142,12 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
   };
 
   const handlers: PageEventHandlers = {
-    onPageCreated: (created: PageCreated) => {
-      if (!observePageIdentity(session, created)) return;
-      publishPageContext(tabId);
-    },
-    onPageIssue: (issue: PageIssue) => {
-      if (!session.identity || issue.sessionGeneration !== session.identity.sessionGeneration || issue.registrationGeneration !== session.identity.registrationGeneration || !isPageCurrent(issue)) return;
-      if (issue.clearNewTabShown) {
-        const context = currentPageContext(tabId);
-        const navigation = tab()?.navigation ?? null;
-        const consumed = issue.navigation;
-        const matchesNavigation = consumed === null ? navigation === null : !!consumed && !!navigation && consumed.seq === navigation.seq && consumed.url === navigation.url && !!consumed.userInitiated === !!navigation.userInitiated;
-        if (issue.contextRevision === context.contextRevision && matchesNavigation) patchPage(tabId, { newTabShown: null });
-      }
-    },
+    onPageCreated: (created: PageCreated) => { observePageIdentity(session, created); },
     onReady: (browserId) => {
       setBrowserId(tabId, browserId);
       if (tab()?.muted) void webviews.get(tabId)?.setMuted(true);
     },
-    onNavigationChange: ({ url: reported, title, canGoBack, canGoForward, isLoading, themeColor, themeColorSource, initialDocumentAccessed, committedInitial }) => {
+    onNavigationChange: ({ url: reported, title, canGoBack, canGoForward, isLoading, themeColor, themeColorSource, initialDocumentAccessed, committedInitial, rendererCrashed }) => {
       if (session.factsOwner === "js") adoptIconPage(tabId, tab()?.url);
       const url = initialDocumentAccessed && committedInitial ? "about:blank" : reported;
       const untouched = committedInitial === undefined ? reported === "" && !(tab()?.openerId && tab()?.adoptId) : committedInitial && !initialDocumentAccessed;
@@ -209,20 +164,12 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       const shownTheme = session.factsOwner === "js" ? restoredThemeColor(tabId, url, themeColor, isLoading) : themeColor;
       session.pending = null;
       if (reportsKnownHistory(url, isLoading) && !pageOf(tabId).historyKnown) patchPage(tabId, { historyKnown: true });
-      const kept = pageOf(tabId).newTabShown;
-      if (kept) {
-        if (url === kept.url) {
-          patchPage(tabId, { newTabShown: { ...kept, title } });
-          if (session.factsOwner === "js") store().updateLive(tabId, { isLoading, canGoBack, canGoForward, themeColor: shownTheme });
-          return;
-        }
-        patchPage(tabId, { newTabShown: null });
-      }
       if (session.fromNewTab && url && !isBlank(url)) patchPage(tabId, { backToNewTab: true });
       if (session.factsOwner === "js") store().navigated(tabId, { url, title }, { isLoading, canGoBack, canGoForward, themeColor: shownTheme });
       if (session.factsOwner === "js" && shouldDropFavicon(tab(), url, isLoading)) store().updateTab(tabId, { favicon: null });
       const lastPage = session.lastPage;
-      if (lastPage !== null && pageKey(url) !== lastPage) {
+      const recovered = rendererCrashed === false && !!pageOf(tabId).crashed;
+      if (recovered || (lastPage !== null && pageKey(url) !== lastPage)) {
         setPopover(tabId, null);
         patchPage(tabId, { crashed: null, status: "" });
       }
@@ -249,11 +196,8 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       const others = s.windows[t.windowId]?.tabIds.some((id) => id !== tabId && s.tabs[id]?.profileId === t.profileId);
       const opened = !!(t.openerId || t.adoptId) && !pageOf(tabId).wasNewTab;
       if (session.factsOwner === "js" && !skipped && opened && !s.live[tabId]?.canGoBack && others) return store().closeTab(tabId);
-      patchPage(tabId, { backToNewTab: false, newTabShown: null });
+      patchPage(tabId, { backToNewTab: false });
       if (session.factsOwner === "js") store().updateTab(tabId, { url: "", title: "", favicon: null });
-    },
-    onProgress: (progress) => {
-      if (!prewarmOnly()) setPageProgress(tabId, progress);
     },
     onZoom: ({ zoom }) => { if (session.factsOwner === "js") store().updateTab(tabId, { zoom }); },
     onFindResult: ({ count, active }) => { if (session.factsOwner === "js") store().setFind(tabId, { count, active }); },
@@ -298,7 +242,6 @@ export function pageEventHandlers(session: PageSession): PageEventHandlers {
       clearTransientPageFacts(tabId);
       patchPage(tabId, { backToNewTab: false, status: "", historyKnown: false });
       if (session.factsOwner === "js") store().updateLive(tabId, { isLoading: false, canGoBack: false, canGoForward: false, playingAudio: false });
-      setPageProgress(tabId, 0);
     },
     onActivateRequest: ({ reason }) => {
       const t = tab();

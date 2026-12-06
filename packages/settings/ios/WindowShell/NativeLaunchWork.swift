@@ -53,6 +53,11 @@ public enum NativeLaunchScheduler {
             NativeStoreHandle.ownershipGeneration == ownership && WindowHost.workspaceActivationEpoch == epoch
         }, focusWindow: ShellScripting.showWindow)
     }
+    PageIssuer.loadProgressChanged = { issuer, binding in
+      guard WorkspaceWrites.store === issuer.store, PageIssuer.shared === issuer else { return }
+      NativeToolbarPresenter.refreshLoadProgress(binding.tabId)
+      NativePeek.progressChanged(tabId: binding.tabId, store: issuer.store)
+    }
     NativeLaunchWork.install()
     NativeSettingsWindow.install()
     NativeLegacyHistoryMigration.start()

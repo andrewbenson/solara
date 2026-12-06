@@ -10,8 +10,8 @@ import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data", "--password-only", "--password-lifetimes", "--autofill-lifetimes", "--credential-gate", "--presenter"].includes(arg))) {
-  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe | --password-only | --password-lifetimes | --autofill-lifetimes | --credential-gate | --presenter] [--keep-data]
+if (!appArg || args.some((arg) => arg.startsWith("--") && !["--defaults", "--inline", "--safe", "--keep-data", "--password-only", "--password-lifetimes", "--autofill-lifetimes", "--credential-gate", "--presenter", "--forward-new-tab"].includes(arg))) {
+  console.error(`usage: node pane-prompts-test.mjs <Debug Solara.app> [--defaults | --inline | --safe | --password-only | --password-lifetimes | --autofill-lifetimes | --credential-gate | --presenter | --forward-new-tab] [--keep-data]
 
 --credential-gate checks the credential gate's own ordering through its DEBUG hooks: an assignment written off the main
 thread for an older store revision cannot land after a newer one written on main, a removed tab leaves the gate's table
@@ -49,6 +49,7 @@ defaults, with no switch env.`);
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
+const forwardNewTab = args.includes("--forward-new-tab");
 const scratch = mkdtempSync(join(tmpdir(), "ac-pane-prompts-"));
 const rep = reporter(join(scratch, "pane-prompts-test.log"), { name: "pane-prompts-test" });
 
@@ -84,7 +85,7 @@ const secureBase = `https://127.0.0.1:${tlsServer.address().port}`;
 const tlsSpki = createHash("sha256").update(new X509Certificate(tlsCert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
-  tabs: [{ id: "a", url: `${base}/login`, title: "Login" }],
+  tabs: [{ id: "a", url: forwardNewTab ? "" : `${base}/login`, title: forwardNewTab ? "" : "Login" }],
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
@@ -257,7 +258,10 @@ try {
       app = null;
       continue;
     }
-    await until("page A", `return ac.store.getState().tabs.a?.title === "Login" || null;`, 15000);
+    if (forwardNewTab) {
+      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?forward-first`)}); return true;`);
+    }
+    await until("page A", `return ac.store.getState().tabs.a?.title === ${jsLiteral(forwardNewTab ? "Other" : "Login")} || null;`, 15000);
     const number = await until("window w1", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 15000);
     await untilSnapshot("page pool and hosted prompts", async (window, state) => {
       const served = await run(`return !!globalThis.expo.modules.SolaraTabPool?.available?.() && !!ac.webviews.get("a") && !acPerf.findFibers("TabWebView", 5).length;`);
@@ -752,7 +756,7 @@ try {
       continue;
     }
 
-    if (args.includes("--password-lifetimes")) {
+    if (args.includes("--password-lifetimes") || forwardNewTab) {
       const saved = async (username, windowId = "w1") =>
         (await app.snapshot({ windowId, savedLogin: { origin: base, username } })).savedLogin?.exists === true;
       const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
@@ -790,6 +794,119 @@ try {
         await answerOwn(username);
       };
       const lifetime = (name, body) => rep.check(`${tag}-password-${name}`, body);
+      if (forwardNewTab) {
+        for (const forward of [false, true]) {
+          await lifetime(forward ? "forward-consumes-new-tab" : "later-document-clears-new-tab", async () => {
+            const first = `${base}/other?forward-first`;
+            const username = `solara-forward-${forward}-fixture-old`;
+            const competing = `solara-forward-${forward}-fixture-new`;
+            const kept = `const store = expo.modules.SolaraStoreAdapter;
+              const kept = typeof store.forwardOverlay === "function" ? JSON.parse(store.forwardOverlay("a") ?? "null") : ac.pageState.getState().pages.a?.newTabShown;`;
+            await run(`ac.store.getState().activate("a"); ac.store.getState().navigate("a", ${jsLiteral(first)}); return true;`);
+            await until("A arrived", `return ac.store.getState().tabs.a?.url === ${jsLiteral(first)} && !ac.store.getState().live.a?.isLoading;`);
+            await login("get&forward");
+            await submit(username, `${username}-password`);
+            await offer();
+            await answerHeld();
+            const entries = await run('return ac.webviews.get("a").navigationEntries();');
+            const current = entries.findIndex((entry) => entry.current);
+            const b = entries[current]?.url;
+            if (current < 1 || !b) throw new Error("the submitted document has no earlier history");
+            await run(`const original = globalThis.__acHoldReport;
+              const bridge = globalThis.__fbBatchedBridge;
+              const call = bridge?.__callFunction;
+              const queued = [];
+              globalThis.__sliceForwardReports = { original, bridge, call, queued };
+              if (${jsLiteral(inline)}) {
+                if (!call) throw new Error("the inline event bridge is missing");
+                bridge.__callFunction = function(module, method, args) {
+                  if (module === "RCTEventEmitter" && method === "receiveEvent" &&
+                      args[1] === "topNavigationChange" && args[2]?.url === ${jsLiteral(entries[0].url)}) {
+                    queued.push(() => call.call(this, module, method, args));
+                    return;
+                  }
+                  return call.call(this, module, method, args);
+                };
+              } else {
+                const held = globalThis.__sliceForwardReports;
+                held.subscription = expo.modules.SolaraTabPool.addListener("onNavigationChange", (event) => {
+                  if (event.tabId === "a" && event.payload?.url === ${jsLiteral(entries[0].url)}) held.sawA = true;
+                });
+                globalThis.__acHoldReport = (work) => queued.push(work);
+              }
+              return true;`);
+            let heldPresentations = 0;
+            let previousDocument;
+            try {
+              await run('return acSwipe.history.open("a", -1).then(() => true);');
+              const row = await until("the New Tab row in the native history menu", `return native()
+                .then((state) => state.tabs?.a?.history?.controls?.["New Tab"] ?? null);`);
+              await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(row))}).then(() => true);`);
+              await until("the actual kept history document and New Tab", `${kept}
+                return ac.webviews.get("a").navigationEntries().then((rows) => kept?.url === ${jsLiteral(entries[0].url)}
+                  && ac.store.getState().tabs.a?.url === "" && rows.find((row) => row.current)?.url === kept.url
+                  && acPerf.findFibers("NewTabPage", 500).some((fiber) => fiber.memoizedProps?.tabId === "a" && fiber.child));`);
+              await until("the kept document's presentation is held", `const held = globalThis.__sliceForwardReports;
+                return held.queued.length > 0 && (${jsLiteral(inline)} || held.sawA === true);`);
+              if (!inline) await run("globalThis.__acHoldReport = globalThis.__sliceForwardReports.original; return true;");
+              previousDocument = await run(`return Promise.all([
+                ac.webviews.get("a").navigationEntries().then((rows) => rows.some((row) => row.url === ${jsLiteral(b)})),
+                M.devPromptMatches("a", "password", ${jsLiteral(username)})
+              ]).then(([entryRetained, offerRetained]) => ({ entryRetained, offerRetained }));`);
+              if (forward) {
+                await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "forward", JSON.stringify({ tabId: "a" }));');
+                await until("Forward reveals the first history entry", `${kept}
+                  return !kept && ac.store.getState().tabs.a?.url === ${jsLiteral(entries[0].url)};`);
+              }
+              if (!forward) {
+                await login(`get&competing-${forward}`);
+                await until("the competing document finished", `return !ac.store.getState().live.a?.isLoading;`);
+                await run('ac.pageState.setState((state) => ({ popover: { ...state.popover, a: "zoom" } })); return true;');
+              }
+            } finally {
+              heldPresentations = await run(`const held = globalThis.__sliceForwardReports;
+                if (held) {
+                  globalThis.__acHoldReport = held.original;
+                  if (held.call) held.bridge.__callFunction = held.call;
+                  held.subscription?.remove();
+                  delete globalThis.__sliceForwardReports;
+                  held.queued.forEach((work) => work());
+                }
+                return held?.queued.length ?? 0;`);
+            }
+            if (!heldPresentations) throw new Error("no presentation reports were held");
+            if (forward) {
+              await until("the delayed report leaves Forward exposed", `${kept}
+                return ac.webviews.get("a").navigationEntries().then((rows) => !kept &&
+                  rows.find((row) => row.current)?.url === ${jsLiteral(entries[0].url)} &&
+                  !acPerf.findFibers("NewTabPage", 500).some((fiber) => fiber.memoizedProps?.tabId === "a" && fiber.child));`);
+              await login(`get&competing-${forward}`);
+            } else {
+              await run(`if (ac.pageState.getState().popover.a !== "zoom") throw new Error("the delayed report closed C's popover");
+                ac.pageState.setState((state) => ({ popover: { ...state.popover, a: null } })); return true;`);
+            }
+            const oldEntryRetained = await run(`${kept}
+              if (kept || ac.store.getState().tabs.a?.url !== ${jsLiteral(`${base}/login?get&competing-${forward}`)})
+                throw new Error("a delayed report changed the newer document");
+              return ac.webviews.get("a").navigationEntries().then((rows) => rows.some((row) => row.url === ${jsLiteral(b)}));`);
+            await submit(competing, `${competing}-password`);
+            await offer();
+            const outcome = await release();
+            await run(`${kept} if (kept) throw new Error("a delayed report recreated the New Tab overlay"); return true;`);
+            if (await saved(username) || await saved(competing)) throw new Error("the held answer changed saved credentials");
+            const visible = await run(`return native().then((state) =>
+              Object.values(state?.tabs ?? {}).filter((tab) => tab.password && !tab.password.hidden).length);`);
+            if (visible !== 1) throw new Error(`expected one competing password card, saw ${visible}`);
+            await answerOwn(competing);
+            const evidence = { outcome, previousDocument, heldPresentations, oldEntryRetained, visible };
+            rep.say(JSON.stringify(evidence));
+            return evidence;
+          });
+        }
+        await app.quit();
+        app = null;
+        continue;
+      }
       await lifetime("stale-answer", async () => {
         const username = "solara-stale-fixture-user";
         await login("stale");

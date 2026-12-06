@@ -1,5 +1,6 @@
 import Foundation
 import SolaraModel
+import SolaraOmnibox
 
 extension Session {
   func nextPageModelSerial() throws -> Int {
@@ -26,7 +27,7 @@ extension Session {
       shown.isNull || shown.string != nil else { throw CommandError("pageReport: malformed context") }
     let sequence = rawSequence.isNull ? nil : pageSafeInteger(rawSequence)
     guard rawSequence.isNull || sequence != nil else { throw CommandError("pageReport: invalid navigationSeq") }
-    return PageIssueContext(navigationSeq: sequence, revision: revision, wasNewTab: wasNewTab, newTabShownUrl: shown.string)
+    return PageIssueContext(navigationSeq: sequence, revision: revision, wasNewTab: wasNewTab, newTabShownUrl: shown.string.map(toAppUrl))
   }
 
   func contextMatchesNavigation(_ context: PageIssueContext, _ tab: Tab) -> Bool {
@@ -57,6 +58,61 @@ extension Session {
     return site(previous) != site(url)
   }
 
+  @discardableResult
+  public func setForwardOverlay(id: String, generation: String?, showing: Bool,
+    first: (url: String, title: String)? = nil, documentRevision: Int? = nil) throws -> Bool {
+    guard let tab = state.tabs[id], pageIsEligible(tab), !memory.closingWindows.contains(tab.windowId) else { return false }
+    let page = memory.pages[id]
+    if let generation {
+      guard page?.generation == generation, let fence = memory.pageProducerFence[id],
+        fence.generation == generation, !fence.retired else { return false }
+    }
+    var fields: JSONObject
+    var keep: ForwardOverlay?
+    if showing {
+      let internalPage = InternalPageDestination(tab: tab) != nil
+      let url = first?.url ?? tab.url
+      guard !tab.url.isEmpty, !url.isEmpty, memory.forwardOverlays[id] == nil,
+        page?.backToNewTab == true || (memory.pageFromNewTab.contains(id) && page?.hasRendererHistory == true) ||
+          (internalPage && memory.internalPageFromNewTab.contains(id)) else { return false }
+      if generation == nil && !internalPage { return false }
+      fields = ["url": "", "title": "", "favicon": .null]
+      if internalPage {
+        fields["navigation"] = .null
+        var hidden = tab
+        hidden.navigation = nil
+        pageNavigationRewrites[id] = hidden
+      }
+      let destination = toAppUrl(url)
+      let source = toAppUrl(tab.url)
+      let outgoing: ForwardOverlay.OutgoingDocument?
+      if destination != source, let generation, let documentRevision {
+        outgoing = .init(url: source, generation: generation, revision: documentRevision)
+      } else {
+        outgoing = nil
+      }
+      keep = ForwardOverlay(url: destination, title: first?.title ?? tab.title, favicon: tab.favicon,
+        navigation: tab.navigation, profile: tab.profileId, engineProfile: state.engineProfile(tab.profileId), engine: tab.engine,
+        requestRevision: memory.pageNavigationRevisions[id] ?? 0, outgoingDocument: outgoing)
+    } else {
+      guard let retained = memory.forwardOverlays[id], tab.url.isEmpty else { return false }
+      fields = retained.json.object ?? [:]
+      if InternalPageDestination(url: retained.url) != nil {
+        fields["navigation"] = retained.navigation?.jsonValue ?? .null
+      }
+    }
+    if var page {
+      guard page.contextRevision < pageMaximumSafeInteger else { return false }
+      page.contextRevision += 1
+      page.newTabShownUrl = keep?.url
+      page.modelSerial = try nextPageModelSerial()
+      memory.pages[id] = page
+    }
+    memory.forwardOverlays[id] = keep
+    updateTab(id, TabUpdate(set: fields))
+    return true
+  }
+
   public func preparePageIssue(id: String, report: JSONValue) throws -> PreparedPageIssue? {
     guard let tab = state.tabs[id], pageIsEligible(tab), let page = memory.pages[id],
       let generation = page.generation, report["generation"]?.string == generation,
@@ -78,8 +134,10 @@ extension Session {
     let sameProfileMove = report["sameProfileMove"]?.bool ?? false
     var model = page.model
     if sameProfileMove { model.moved(sameProfile: true) }
-    var effects = model.issued(navigation, newTabShown: context.newTabShownUrl != nil, startedEarly: startedEarly)
-    if let navigation, page.model.issuedSeq != navigation.seq,
+    let keepsOverlay = memory.forwardOverlays[id] != nil && tab.url.isEmpty
+    var effects = model.issued(navigation, newTabShown: !keepsOverlay && context.newTabShownUrl != nil,
+      startedEarly: startedEarly || keepsOverlay)
+    if !keepsOverlay, let navigation, page.model.issuedSeq != navigation.seq,
       context.newTabShownUrl != nil, !effects.contains(.clearNewTabShown) {
       effects.insert(.clearNewTabShown, at: 0)
     }
@@ -169,10 +227,12 @@ extension Session {
       if let accessed = report["initialDocumentAccessed"], accessed.bool == nil { throw CommandError("pageReport: malformed initial document") }
       if let committed = report["committedInitial"], committed.bool == nil { throw CommandError("pageReport: malformed initial commit") }
       page.modelSerial = try nextPageModelSerial()
+      let prewarm = heldNavigationURL == nil && !truthy(tab.adoptId) && page.newTabShownUrl == nil &&
+        (tab.navigation == nil || tab.url.isEmpty && tab.navigation?.url == "about:blank" && tab.navigation?.userInitiated != true)
       effects = page.model.reported(TabNavigationReport(url: url, title: title, isLoading: loading, canGoBack: back,
         canGoForward: forward, initialDocumentAccessed: report["initialDocumentAccessed"]?.bool ?? false,
         committedInitial: report["committedInitial"]?.bool), TabPageContext(navigationUrl: heldNavigationURL ?? tab.navigation?.url,
-          prewarmOnly: tab.navigation == nil && heldNavigationURL == nil && !truthy(tab.adoptId), openedByAdoption: truthy(tab.openerId) && truthy(tab.adoptId),
+          prewarmOnly: prewarm, openedByAdoption: truthy(tab.openerId) && truthy(tab.adoptId),
           newTabShownUrl: page.newTabShownUrl))
     case "media":
       if let muted = report["muted"], muted.bool == nil { throw CommandError("pageReport: malformed media mute") }
@@ -221,11 +281,14 @@ extension Session {
         themeColor: report["themeColor"]?.string, now: now)
     case .keepNewTabShown:
       let url = report["initialDocumentAccessed"]?.bool == true && report["committedInitial"]?.bool == true ? "about:blank" : report["url"]?.string ?? ""
+      if report["isLoading"]?.bool == false && !url.isEmpty && url != "about:blank" { page.historyKnown = true }
       _ = page.live.navigation(url: url, isLoading: report["isLoading"]?.bool ?? false,
         canGoBack: report["canGoBack"]?.bool ?? false, canGoForward: report["canGoForward"]?.bool ?? false,
         themeColor: report["themeColor"]?.string, now: now)
     case .backToNewTab: page.backToNewTab = true
-    case .clearNewTabShown: page.newTabShownUrl = nil
+    case .clearNewTabShown:
+      if page.newTabShownUrl != nil && page.contextRevision < pageMaximumSafeInteger { page.contextRevision += 1 }
+      page.newTabShownUrl = nil
     case .stopLoading: _ = page.live.download()
     case .discarded:
       page.backToNewTab = false
@@ -330,6 +393,12 @@ extension Session {
       return
     }
     let others = state.windows[tab.windowId]?.tabIds.contains { $0 != id && state.tabs[$0]?.profileId == tab.profileId } ?? false
+    if type == "navigation", report["nativeAdmission"]?.bool == true {
+      let context = try pageContext(report, tab: tab)
+      guard contextMatchesNavigation(context, tab), context.revision == page.contextRevision,
+        context.newTabShownUrl == page.newTabShownUrl,
+        let sequence = pageSafeInteger(report["eventSeq"], minimum: 1), sequence > page.newestEventSeq else { return }
+    }
     let effects = try interpretPageReport(report, type: type, tab: tab, page: &page, hasOtherProfileTab: others)
     for effect in effects {
       applyPageLiveEffect(effect, report: report, page: &page)
@@ -351,13 +420,26 @@ extension Session {
         memory.pages[id] = page
         updateTab(id, TabUpdate(set: fields), live: page.live.facts)
       case .adoptNavigation(let url):
+        let navigation = navigationTo(url)
+        adoptedPageNavigations[id] = navigation
         memory.pages[id] = page
-        updateTab(id, TabUpdate(set: ["navigation": navigationTo(url).jsonValue]), live: page.live.facts)
+        updateTab(id, TabUpdate(set: ["navigation": navigation.jsonValue]), live: page.live.facts)
+      case .keepNewTabShown(let title):
+        memory.forwardOverlays[id]?.title = title
+        memory.forwardOverlays[id]?.outgoingDocument = nil
+      case .clearNewTabShown, .discarded:
+        memory.forwardOverlays[id] = nil
+        page.newTabShownUrl = nil
+        if case .discarded = effect { memory.pageFromNewTab.remove(id) }
       case .updateURL(let url):
         memory.pages[id] = page
         updateTab(id, TabUpdate(set: ["url": .string(url)]), live: page.live.facts)
       case .closeTab: closeTab(id)
       case .resetToNewTab:
+        memory.pageFromNewTab.remove(id)
+        memory.forwardOverlays[id] = nil
+        page.newTabShownUrl = nil
+        page.backToNewTab = false
         page.faviconPage = nil
         memory.pages[id] = page
         updateTab(id, TabUpdate(set: ["url": "", "title": "", "favicon": .null]), live: page.live.facts)

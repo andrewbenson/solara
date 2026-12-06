@@ -16,7 +16,6 @@ export type PageState = {
   mediaAccess: MediaAccess | null;
   wasNewTab: boolean;
   backToNewTab: boolean;
-  newTabShown: { url: string; title: string; favicon: string | null } | null;
   iconPage: string | null;
   historyKnown: boolean;
 };
@@ -32,7 +31,6 @@ const IDLE_PAGE: PageState = {
   mediaAccess: null,
   wasNewTab: false,
   backToNewTab: false,
-  newTabShown: null,
   iconPage: null,
   historyKnown: false,
 };

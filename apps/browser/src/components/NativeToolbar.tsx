@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { findNodeHandle, Image, StyleSheet, View, type NativeSyntheticEvent } from "react-native";
 import { layout, useTheme } from "../lib/theme";
-import { usePageProgress } from "../store/pageProgress";
+import { nativeForwardOverlay } from "@solara/store";
 import { useTabValue } from "../store/tabWatch";
 import { type ToolbarGeometry } from "./layout/geometry";
 import { closeHistoryMenu, goBack, goForward, openHistoryMenu, useHistoryMenu } from "./layout/history";
@@ -69,13 +69,12 @@ export function useToolbarPageFacts(tabId: string) {
   useEffect(() => () => endUrlEdit(tabId), [tabId]);
   const popups = usePopupCounts((counts) => counts[tabId] ?? 0);
   const capture = usePage(tabId, (p) => p.mediaAccess);
-  const newTabShown = usePage(tabId, (p) => !!p.newTabShown);
+  const newTabShown = useTabValue(tabId, (tab) => !tab?.url && nativeForwardOverlay(tabId) !== null);
   const backToNewTab = usePage(tabId, (p) => p.backToNewTab);
   const hasOpener = useTabValue(tabId, (tab) => !!tab?.openerId);
   const historyKnown = usePage(tabId, (p) => hasOpener && p.historyKnown);
   const popover = usePages((p) => p.popover[tabId] ?? null);
-  const progress = usePageProgress(tabId);
-  return { fullscreenTabs, historyHeld, insecure, editing, editRequest, popups, capture, popover, progress, newTabShown, backToNewTab, historyKnown };
+  return { fullscreenTabs, historyHeld, insecure, editing, editRequest, popups, capture, popover, newTabShown, backToNewTab, historyKnown };
 }
 
 export function useToolbarUpdate() {

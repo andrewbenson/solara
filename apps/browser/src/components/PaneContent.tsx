@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { Animated, StyleSheet, View, type ViewStyle } from "react-native";
 import { layout } from "../lib/theme";
 import { panePromptsNativeIn } from "../lib/pagesPool";
+import { nativeForwardOverlay } from "@solara/store";
 import { useTabValue } from "../store/tabWatch";
 import { CliControlPill } from "./CliControlPill";
 import { FindBar } from "./FindBar";
@@ -115,7 +116,7 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
     if (width.current > 0) markPaneRootDrawn(tabId, feedOwner, true);
     return () => markPaneRootDrawn(tabId, feedOwner, false);
   }, [tabId, drawing]);
-  const newTabShown = usePages((s) => !!s.pages[tabId]?.newTabShown);
+  const newTabShown = useTabValue(tabId, (tab) => !tab?.url && nativeForwardOverlay(tabId) !== null);
   const fullscreen = fullscreenTab === tabId;
   const inSplit = !!split && !fullscreen;
   const leading = useMemo(() => {

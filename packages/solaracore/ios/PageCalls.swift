@@ -7,10 +7,10 @@ public enum PageEvents {
     "physicalPage": "onPagePhysical",
     "execution": "onPageExecution",
     "created": "onPageCreated",
-    "pageIssue": "onPageIssue",
     "navigation": "onNavigationChange",
     "documentCommitted": "onDocumentCommitted",
     "progress": "onProgress",
+    "pageLoadStarted": "onPageLoadStarted",
     "favicon": "onFavicon",
     "media": "onMedia",
     "nowPlaying": "onNowPlaying",
@@ -45,7 +45,7 @@ public enum PageEvents {
     "preferredSize": "onPreferredSize",
   ]
 
-  public static let nativeOnly: Set<String> = ["onExternalApp", "onPasswordPrompt", "onAutofillPrompt"]
+  public static let nativeOnly: Set<String> = ["onExternalApp", "onPasswordPrompt", "onAutofillPrompt", "onProgress", "onPageLoadStarted"]
 
   public static let names: [String] = props.values.filter { !nativeOnly.contains($0) && $0 != "onPagePhysical" && $0 != "onPageExecution" && $0 != "onPageRequestAccepted" && $0 != "onPageConstructorCaptured" }.sorted()
 
@@ -145,12 +145,12 @@ public enum PageCalls {
   ]
   public static let nativeOnlyMethods: Set<String> = ["answerPasswordOffer", "answerAutofillOffer"]
 
-  public static func run(_ page: NSView, _ method: String, _ args: [Any], resolve: @escaping Resolve, reject: @escaping Reject) {
+  public static func run(_ page: NSView, _ method: String, _ args: [Any], freshNavigationAfterTransfer: Bool = false, resolve: @escaping Resolve, reject: @escaping Reject) {
     let a = PageArgs(method: method, values: args)
     guard methods.contains(method) else { return reject("ERR_PAGE_METHOD", "no page method \(method)") }
     do {
       switch page {
-      case let web as SolaraCoreWebView: try engine(web, method, a, resolve)
+      case let web as SolaraCoreWebView: try engine(web, method, a, freshNavigationAfterTransfer, resolve)
       case let tab as WebKitTab: try webKit(tab, method, a, resolve)
       default: reject("ERR_NO_PAGE", "no page view for \(method)")
       }
@@ -161,9 +161,9 @@ public enum PageCalls {
     }
   }
 
-  private static func engine(_ web: SolaraCoreWebView, _ method: String, _ a: PageArgs, _ resolve: @escaping Resolve) throws {
+  private static func engine(_ web: SolaraCoreWebView, _ method: String, _ a: PageArgs, _ freshNavigationAfterTransfer: Bool, _ resolve: @escaping Resolve) throws {
     switch method {
-    case "loadUrl": web.loadURL(try a.string(required: 0), userInitiated: a.bool(1) ?? false)
+    case "loadUrl": web.loadURL(try a.string(required: 0), userInitiated: a.bool(1) ?? false, freshNavigationAfterTransfer: freshNavigationAfterTransfer)
     case "goBack": web.goBack()
     case "goForward": web.goForward()
     case "goToOffset": web.go(toHistoryOffset: try a.int(required: 0))

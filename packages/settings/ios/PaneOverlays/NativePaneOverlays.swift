@@ -1052,10 +1052,8 @@ private final class NativeNavigationSwipe {
           index += step
         }
       }
-      if shown, items.isEmpty, let binding = PageIssuer.shared?.binding(identity: scope.identity),
-        let url = binding.context.newTabShownUrl {
-        let title = binding.navigation?["title"]?.string ?? ""
-        items.append(.init(title: title.isEmpty ? url : title, url: url, offset: 0))
+      if shown, items.isEmpty, let kept = NativeStoreHandle.store?.forwardOverlay(pageID) {
+        items.append(.init(title: kept.title.isEmpty ? kept.url : kept.title, url: kept.url, offset: 0))
       }
       if step < 0, self.historyFacts(pageID).backToNewTab, items.count < 15 {
         items.append(.init(title: "New Tab", url: "", offset: -max(0, current), newTab: true))

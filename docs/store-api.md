@@ -226,12 +226,10 @@ PageContext is `{ navigationSeq: number | null, contextRevision: number, wasNewT
 newTabShownUrl: string | null }`. Optional report fields are absent when unsent; explicit null clears nullable
 context. Context requires the current navigation sequence and a strictly newer revision. Issuance supplies
 current context, including explicit null, and can reuse an equal revision only when its contents match.
-The ordinary RN `pageContext` prop supplies context to native attachment before constructor reports; it carries no
-identity or activation authority. Native attachment uses it only when its navigation sequence is current.
-show/hide New Tab publishes context synchronously before updateTab or later navigation; asynchronous RN/pool
-props supplement this publication. Loading A, Back to New Tab, then navigating to A clears the overlay even when
-navigation's URL is unchanged. A no-op follow of the already consumed sequence preserves the overlay.
-A stale prop cannot overwrite accepted newer context. Pooled creation validates cached context before attachment and engine construction; later appearance-only prop batches retain that context.
+The RN `pageContext` prop identifies the attachment window. Swift supplies both hosts' history context.
+A kept New Tab entry lives in Store memory and survives a producer replacement on the same tab, profile, and
+navigation request. Swift normalizes renderer history entries and reported URLs through the same app URL mapper.
+A real request clears the overlay even when its URL repeats. Following the unchanged request preserves the overlay.
 
 An accepted `created` report fills a missing or empty tab engine with its resolved backend in the same settlement.
 An explicit tab engine stays unchanged, including a saved WebKit preference on a Chromium-only URL. Recording it before
@@ -282,16 +280,16 @@ The page issuer marks profiles loaded on page readiness for native resource rele
 The store's `nativeTabSleep` status reports automatic sweep availability. Swift runs the same permission and
 page-fact checks for inline and pooled pages. Turning automatic sleep off leaves eligible manual sleep available.
 
-`updateRNPageContext(tabId, sessionGeneration, context): boolean` publishes only to the exact current attachment;
-`isRNPageCurrent(tabId, sessionGeneration): boolean` is nonactivating. The shared RN/pool helpers
-`isPageCurrent(identity): boolean` and `updatePageContext(identity, context): boolean` additionally validate the exact
-`registrationGeneration` and `sessionGeneration`; JS uses them for held-event delivery and synchronous context
-publication. Their native ABI takes tab id, session string, registration number and (for update) JSON context.
-None creates identity. The New Tab overlay revision tracks changes to the overlay context.
-The navigation sequence independently identifies the current request. Swift accepts a navigation and clears its
-matching overlay before calling the engine. The clear notification includes the consumed context revision and
-complete nullable navigation so a delayed notification cannot clear a newer overlay. Owned `startNavigation`
-effects issue no raw JS loads.
+`isRNPageCurrent(tabId, sessionGeneration): boolean` is nonactivating. The shared RN and pool helper
+`isPageCurrent(identity): boolean` also validates the registration generation. `nativeForwardOverlay(tabId)` reads
+the retained entry for compatibility controls. Native navigation ingress checks the generation, navigation sequence,
+history revision, and event sequence. Delayed presentation uses that same binding and history context.
+Owned `startNavigation` effects issue loads through Swift.
+
+Progress is read from the current page binding. Each physical load has an ID, which carries with the renderer
+through Store adoption and same-page transfers. An explicit navigation request or a new physical load invalidates
+old samples. Blank prewarm and generated WebKit error pages do not publish progress.
+An accepted navigation also carries the native renderer crash state for JS pane cleanup after same-URL recovery.
 
 All legacy, G3 and typed native calls use one PageIssuer. Standalone `issue` enters Store.sequence;
 `issueInScope` uses Store.withinSequence without a nested drain and requires existing ingress ownership (Debug

@@ -47,7 +47,7 @@ enum RNPageReports {
     self.issuer = issuer
     installedIssuer.withLock { $0 = issuer }
     if let runtimeID { issuer?.beginRuntime(runtimeID) }
-    RNPageEventTap.install(RNPageHostHooks(attach: { @MainActor in attach(owner: $0, page: $1, tabId: $2, engine: $3, profile: $4, initialContext: $5, previous: $6, emit: $7) }, start: { @MainActor in start($0, action: $1) }, detach: detach, reserve: reserve, call: call,
+    RNPageEventTap.install(RNPageHostHooks(attach: { @MainActor in attach(owner: $0, page: $1, tabId: $2, engine: $3, profile: $4, initialContext: $5, previous: $6, emit: $7) }, start: { @MainActor in start($0, action: $1) }, detach: detach, reserve: reserve, navigationPresentationCrashed: navigationPresentationCrashed, call: call,
       deliver: { @MainActor work in
         if let issuer { issuer.afterSequence(work) }
         else { work() }
@@ -77,15 +77,11 @@ enum RNPageReports {
     guard NativeStore.ownsWorkspace, let issuer, let tabId, !tabId.isEmpty,
       let engine = PageEngine(rawValue: engine) else { return nil }
     return issuer.store.sequence {
-      let suppliedContext = (try? JSONSerialization.data(withJSONObject: initialContext)).flatMap { data in
-        (try? JSONValue.parse(data)).flatMap { Self.context($0) }
-      }
       if let previous, let attachment = previous.value as? Attachment, let binding = attachment.binding {
         guard attachment.owner === owner, attachment.page === page, attachment.tabId == tabId,
           attachment.engine == engine, attachment.profile == profile, attachment.runtimeID == runtimeID,
           !attachment.detached else { return previous }
         _ = issuer.ensurePageEstablished(binding)
-        if let suppliedContext { _ = issuer.updateContext(binding, context: suppliedContext) }
         return previous
       }
       let attachment = Attachment(owner: owner, page: page, tabId: tabId, engine: engine, profile: profile,
@@ -95,10 +91,10 @@ enum RNPageReports {
       guard runtimeID != nil, let tab = state.tabs[tabId], state.engineProfile(tab.profileId) == profile,
         initialContext["windowId"].map({ $0 as? String == tab.windowId }) ?? true else { return handle }
       attachments[ObjectIdentifier(owner)] = attachment
-      attachment.execution = PageExecutionMemory(initial: navigation(tab.navigation))
-      let navigationSeq = tab.navigation.flatMap { Int(exactly: $0.seq) }
-      let context = PageHostContext.initial(navigationSeq: navigationSeq, wasNewTab: tab.url.isEmpty,
-        cached: suppliedContext.map { .object($0.json) })
+      var initialNavigation = navigation(tab.navigation)
+      if let kept = issuer.store.forwardOverlay(tabId) { initialNavigation?.url = kept.url }
+      attachment.execution = PageExecutionMemory(initial: initialNavigation, revision: issuer.store.pageNavigationRevision(tabId))
+      let context = issuer.initialContext(for: tab)
       attachment.binding = issuer.attach(tabId: tabId, engine: engine, host: .reactNative, owner: owner,
         runtimeID: runtimeID, context: context,
         onCreated: { binding, reestablished in
@@ -108,31 +104,27 @@ enum RNPageReports {
           payload["reestablished"] = reestablished
           emit("onPageCreated", payload)
         },
-        onClearNewTabShown: { binding, consumed in
-          var payload = identity(binding)
-          payload["accepted"] = true
-          payload["clearNewTabShown"] = true
-          payload["contextRevision"] = consumed.contextRevision
-          payload["navigation"] = PageValue(json: consumed.json["navigation"] ?? .null).foundation
-          emit("onPageIssue", payload)
-        }, onTransfer: { [weak page] in
+        onTransfer: { [weak page] in
           guard let page else { return }
           PageCalls.prepareHostTransfer(page, tabId: tabId, engine: engine.rawValue, profile: profile)
         },
         perform: { [weak attachment] command, finish in
           guard let attachment, let page = attachment.page else { finish(.failure(.noPage(tabId))); return }
+          var freshNavigationAfterTransfer = false
           if case .loadUrl(let url, let userInitiated) = command {
             var current: SolaraModel.Navigation?
             if let binding = attachment.binding,
               let snapshot = try? issuer.store.pageHostSnapshotInScope(tabId, generation: binding.sessionGeneration) {
               current = snapshot.state.tabs[tabId]?.navigation
+              freshNavigationAfterTransfer = issuer.isFreshNavigationAfterTransfer(binding)
             }
-            attachment.execution.stage(navigation: navigation(current), url: toAppUrl(url), userInitiated: userInitiated)
+            attachment.execution.stage(navigation: navigation(current), url: toAppUrl(url), userInitiated: userInitiated,
+              revision: issuer.store.pageNavigationRevision(tabId))
           }
           defer { attachment.execution.finishStaging() }
           var arguments = command.arguments.map(\.foundation)
           if case .loadUrl(let url, _) = command { arguments[0] = toEngineUrl(url) }
-          PageCalls.run(page, command.method, arguments, resolve: { result in
+          PageCalls.run(page, command.method, arguments, freshNavigationAfterTransfer: freshNavigationAfterTransfer, resolve: { result in
             do { finish(.success(try PageValue(any: result))) }
             catch { finish(.failure(.invalidValue)) }
           }, reject: { code, message in finish(.failure(.failed("\(code): \(message)"))) })
@@ -173,10 +165,10 @@ enum RNPageReports {
       } else if name == "onPageRequestAccepted", let url = payload["url"] as? String {
         attachment.execution.accepted(url: toAppUrl(url))
       } else if name == "onPagePhysical", let physicalPage = payload["page"] as? NSView {
-        issuer.associateNativePage(binding, page: physicalPage)
+        issuer.associateNativePage(binding, page: physicalPage, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)))
       } else if name == "onPageExecution", let url = payload["url"] as? String {
-        let sequence = attachment.execution.executed(url: toAppUrl(url), constructor: payload["constructor"] as? Bool ?? false)
-        issuer.noteExecuted(binding, navigationSeq: sequence)
+        let execution = attachment.execution.execution(url: toAppUrl(url), constructor: payload["constructor"] as? Bool == true)
+        issuer.noteExecuted(binding, execution: execution, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)), retry: payload["retry"] as? Bool == true)
       } else {
         guard let payload = json(payload), let sequence = issuer.reserveEvent(binding, name: name, payload: payload) else { return rejected(binding) }
         issuer.noteDelivery(binding)
@@ -185,6 +177,12 @@ enum RNPageReports {
       guard issuer.isCurrent(binding) else { return rejected(binding) }
       return .reserved(sessionGeneration: binding.sessionGeneration, registrationGeneration: binding.registrationGeneration)
     }
+  }
+
+  private static func navigationPresentationCrashed(_ handle: RNPageAttachment, _ sequence: Int) -> Bool? {
+    guard let issuer, let attachment = handle.value as? Attachment, !attachment.detached,
+      attachment.runtimeID == runtimeID, let binding = attachment.binding else { return nil }
+    return issuer.navigationPresentationCrashed(binding, eventSeq: sequence)
   }
 
   private static func call(_ handle: RNPageAttachment?, _ page: NSView, _ transferKey: String?, _ propsReady: Bool,
@@ -232,38 +230,20 @@ enum RNPageReports {
     return issuer.protectionKnown(binding)
   }
 
-  static func isPageCurrent(tabId: String, sessionGeneration: String, registrationGeneration: Double) -> Bool {
+  static func isPageCurrent(tabId: String, sessionGeneration: String, registrationGeneration: Double, navigationEventSeq: Int?) -> Bool {
     guard registrationGeneration.isFinite, registrationGeneration > 0, registrationGeneration <= 9_007_199_254_740_991,
       registrationGeneration.rounded(.towardZero) == registrationGeneration,
       let issuer, let binding = issuer.binding(tabId: tabId), binding.sessionGeneration == sessionGeneration,
       binding.registrationGeneration == UInt64(registrationGeneration),
       binding.host != .reactNative || binding.runtimeID == runtimeID else { return false }
+    if let navigationEventSeq { return issuer.navigationPresentationCrashed(binding, eventSeq: navigationEventSeq) != nil }
     return issuer.isCurrent(binding)
-  }
-
-  static func updatePageContext(tabId: String, sessionGeneration: String, registrationGeneration: Double, contextJSON: String) -> Bool {
-    guard isPageCurrent(tabId: tabId, sessionGeneration: sessionGeneration, registrationGeneration: registrationGeneration),
-      let issuer, let binding = issuer.binding(tabId: tabId), binding.sessionGeneration == sessionGeneration,
-      binding.registrationGeneration == UInt64(registrationGeneration), let value = try? JSONValue.parse(contextJSON),
-      let context = context(value) else { return false }
-    return issuer.updateContext(binding, context: context)
   }
 
   static func isCurrent(tabId: String, sessionGeneration: String) -> Bool {
     guard let issuer, let binding = issuer.binding(tabId: tabId), binding.host == .reactNative,
       binding.runtimeID == runtimeID, binding.sessionGeneration == sessionGeneration else { return false }
     return issuer.isCurrent(binding)
-  }
-
-  static func updateContext(tabId: String, sessionGeneration: String, contextJSON: String) -> Bool {
-    guard let issuer, let binding = issuer.binding(tabId: tabId), binding.host == .reactNative,
-      binding.runtimeID == runtimeID, binding.sessionGeneration == sessionGeneration,
-      let value = try? JSONValue.parse(contextJSON), let context = context(value) else { return false }
-    return issuer.updateContext(binding, context: context)
-  }
-
-  private static func context(_ value: JSONValue) -> PageHostContext? {
-    PageHostContext(json: value)
   }
 
   private static func navigation(_ value: SolaraModel.Navigation?) -> TabNavigationRequest? {

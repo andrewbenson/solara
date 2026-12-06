@@ -16,7 +16,6 @@ export type Hold = ReturnType<typeof createHold>;
 
 export const HELD_EVENTS: ReadonlySet<string> = new Set([
   "topNavigationChange",
-  "topProgress",
   "topFavicon",
   "topMedia",
   "topNowPlaying",

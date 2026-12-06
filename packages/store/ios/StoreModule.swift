@@ -104,17 +104,39 @@ public class StoreModule: Module {
       return JSONValue.object(JSONObject(pages.map { ($0.key, pageFactsJSON($0.key, $0.value)) })).text()
     }
 
-    Function("isPageCurrent") { (tabId: String, sessionGeneration: String, registrationGeneration: Double) -> Bool in
-      pageMain { RNPageReports.isPageCurrent(tabId: tabId, sessionGeneration: sessionGeneration, registrationGeneration: registrationGeneration) }
+    Function("isPageCurrent") { (tabId: String, sessionGeneration: String, registrationGeneration: Double, navigationEventSeq: Int?) -> Bool in
+      pageMain {
+        RNPageReports.isPageCurrent(tabId: tabId, sessionGeneration: sessionGeneration,
+          registrationGeneration: registrationGeneration, navigationEventSeq: navigationEventSeq)
+      }
     }
 
-    Function("updatePageContext") { (tabId: String, sessionGeneration: String, registrationGeneration: Double, contextJSON: String) -> Bool in
-      pageMain { RNPageReports.updatePageContext(tabId: tabId, sessionGeneration: sessionGeneration, registrationGeneration: registrationGeneration, contextJSON: contextJSON) }
+    Function("forwardOverlay") { (tabId: String) -> String? in
+      NativeStore.shared?.bridge.store.forwardOverlay(tabId)?.json.text()
     }
 
-    Function("updateRNPageContext") { (tabId: String, sessionGeneration: String, contextJSON: String) -> Bool in
-      pageMain { RNPageReports.updateContext(tabId: tabId, sessionGeneration: sessionGeneration, contextJSON: contextJSON) }
-    }
+    #if DEBUG
+    AsyncFunction("devStartProgressTrace") { (tabId: String) in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else { return }
+        PageIssuer.shared?.startProgressTrace(tabId: tabId)
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devEndProgressTrace") { () -> [Double] in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else { return [] }
+        return PageIssuer.shared?.endProgressTrace() ?? []
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("devLoadProgress") { (tabId: String) -> Double? in
+      MainActor.assumeIsolated {
+        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else { return nil }
+        return PageIssuer.shared?.runtimeState(tabId: tabId)?.loadProgress
+      }
+    }.runOnQueue(.main)
+    #endif
 
     Function("isRNPageCurrent") { (tabId: String, sessionGeneration: String) -> Bool in
       pageMain { RNPageReports.isCurrent(tabId: tabId, sessionGeneration: sessionGeneration) }

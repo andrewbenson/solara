@@ -73,6 +73,7 @@ public final class PageHostBinding {
   fileprivate var firstDeliveryRuntimeID: UUID?
   fileprivate var protectionHistoryLost = false
   public fileprivate(set) var navigation: JSONValue?
+  fileprivate var navigationPresentation: NavigationPresentation?
   public fileprivate(set) var establishmentSerial = 0
   fileprivate let mountedWindowId: String
   fileprivate var transferPrepared = false
@@ -82,6 +83,25 @@ public final class PageHostBinding {
   fileprivate var associatedNativePage = false
   fileprivate var physicalIdentity: ObjectIdentifier?
   fileprivate var runtimeState = PageRuntimeState()
+  fileprivate var progressExecution: ProgressExecution?
+  fileprivate var transferredLoadRevision: Int?
+  fileprivate var progressRefreshPending = false
+
+  fileprivate struct ProgressExecution {
+    let id: UUID
+    let revision: Int
+    var value: Double = 0
+    var cancelled = false
+    var superseded: Set<UUID> = []
+  }
+
+  fileprivate struct NavigationPresentation {
+    let identity: PageIdentity
+    let eventSeq: Int
+    let documentRevision: Int
+    let navigationRevision: Int
+    let context: PageHostContext
+  }
   fileprivate var reportedMedia: Set<NowPlayingStore.Field> = []
   fileprivate let onTransfer: (@MainActor () -> Void)?
   fileprivate let perform: PageRegistry.Perform
@@ -127,6 +147,7 @@ public final class PageHostBinding {
 public final class PageIssuer {
   public static var shared: PageIssuer?
   public static var consumeLittleWindowEvent: (@MainActor (PageIssuer, PageHostBinding, String) -> Bool)?
+  public static var loadProgressChanged: (@MainActor (PageIssuer, PageHostBinding) -> Void)?
   public static var consumePageOpen: (@MainActor (PageIssuer, PageHostBinding, JSONObject) -> Void)?
   public static var routeRendererActivation: (@MainActor (PageIssuer, PageHostBinding, Bool) -> Void)?
   public static var rendererCloseAllowed: (@MainActor (Store, String) -> Bool)?
@@ -197,6 +218,18 @@ public final class PageIssuer {
   }
   private var registrations: [PageRegistration: PageHostBinding] = [:]
   private var rendererActivations: [@MainActor () -> Bool] = []
+  #if DEBUG
+  private var progressTrace: (tabId: String, samples: [Double])?
+
+  public func startProgressTrace(tabId: String) {
+    progressTrace = (tabId, [])
+  }
+
+  public func endProgressTrace() -> [Double] {
+    defer { progressTrace = nil }
+    return progressTrace?.samples ?? []
+  }
+  #endif
 
   public init(store: Store, registry: PageRegistry = .shared, deliver: PageRegistry.Deliver? = nil) {
     self.store = store
@@ -318,7 +351,7 @@ public final class PageIssuer {
       guard currentInScope(binding, requirePage: true), !binding.protectionHistoryLost else { return }
       if runtimeID == nil, let eventName,
         !["onNowPlaying", "onPictureInPicture", "onDisplayMediaRequest", "onMediaAccess", "onFullscreen",
-          "onCrashed", "onUnresponsive", "onResponsive", "onPageMessage", "onPageIssue"].contains(eventName) { return }
+          "onCrashed", "onUnresponsive", "onResponsive", "onPageMessage"].contains(eventName) { return }
       guard let runtimeID, binding.host != .reactNative || binding.runtimeID == runtimeID else {
         binding.protectionHistoryLost = true
         publishProtectionInScope(binding)
@@ -370,7 +403,10 @@ public final class PageIssuer {
 
   private func runtimeState(_ binding: PageHostBinding) -> PageRuntimeState {
     var result = binding.runtimeState
-    result.newTabShown = binding.context.newTabShownUrl != nil
+    result.newTabShown = store.menuHistoryFacts(binding.tabId).newTabShown
+    if let progress = binding.progressExecution, progress.revision == store.pageNavigationRevision(binding.tabId), !progress.cancelled {
+      result.loadProgress = progress.value
+    }
     result.capturing = result.capturing || NowPlayingStore.shared.capture[binding.tabId] != nil
     return result
   }
@@ -397,7 +433,7 @@ public final class PageIssuer {
       guard let tab = store.state.tabs[tabId] else { return nil }
       let placement = store.pagePlacementRevision(tabId)
       if let binding = bindings[tabId], currentInScope(binding, requirePage: true) {
-        return "\(placement):\(binding.sessionGeneration):\(binding.registrationGeneration):\(binding.documentRevision):\(tab.navigation?.seq ?? -1)"
+        return "\(placement):\(binding.sessionGeneration):\(binding.registrationGeneration):\(binding.documentRevision):\(binding.context.contextRevision):\(tab.navigation?.seq ?? -1)"
       }
       return "\(placement):unmounted:\(tab.navigation?.seq ?? -1)"
     }
@@ -568,6 +604,26 @@ public final class PageIssuer {
     return true
   }
 
+  public func initialContext(for tab: Tab) -> PageHostContext {
+    let history = store.pageHistoryContext(tab.id, generation: nil)
+    return PageHostContext(navigationSeq: tab.navigation.flatMap { Int(exactly: $0.seq) },
+      contextRevision: history.revision, wasNewTab: history.wasNewTab, newTabShownUrl: history.shown)
+  }
+
+  @discardableResult
+  public func presentForwardOverlay(tabId: String, showing: Bool, first: (url: String, title: String)? = nil) -> Bool {
+    store.sequenceIfNeeded {
+      let binding = bindings[tabId].flatMap { ensurePageEstablished($0) ? $0 : nil }
+      var changed = false
+      guard (try? store.transactInScope { session in
+        changed = try session.setForwardOverlay(id: tabId, generation: binding?.sessionGeneration, showing: showing,
+          first: first, documentRevision: binding?.documentRevision)
+      }) != nil else { return false }
+      if changed, let binding { _ = refreshContextInScope(binding) }
+      return changed
+    }
+  }
+
   public func updateContext(_ binding: PageHostBinding, context: PageHostContext) -> Bool {
     store.sequence {
       guard ensurePageEstablished(binding),
@@ -592,7 +648,18 @@ public final class PageIssuer {
       store.enqueuePageReport(id: binding.tabId, report: .object(payload))
       store.sequence {}
       guard currentInScope(binding, requirePage: true) else { return false }
-      if payload["type"]?.string == "navigation" { binding.navigation = .object(payload) }
+      _ = refreshContextInScope(binding)
+      if payload["type"]?.string == "navigation" {
+        let eventSeq = payload["eventSeq"]?.int
+        if payload["nativeAdmission"]?.bool == true {
+          guard let eventSeq, store.pageFacts(binding.tabId)?.newestEventSeq == eventSeq else { return false }
+        }
+        binding.navigation = .object(payload)
+        binding.navigationPresentation = eventSeq.map { eventSeq in
+          .init(identity: binding.identity, eventSeq: eventSeq, documentRevision: binding.documentRevision,
+            navigationRevision: store.pageNavigationRevision(binding.tabId), context: binding.context)
+        }
+      }
       if payload["type"]?.string == "ready", binding.engine == .chromium,
         let browserId = payload["browserId"]?.int, browserId != 0, let onBrowserReady {
         afterSequence { [weak self, weak binding] in
@@ -608,7 +675,7 @@ public final class PageIssuer {
   }
 
   public nonisolated static let pooledPresentationEvents = [
-    "onPageCreated", "onPageGone", "onPageIssue", "onReady", "onNavigationChange", "onDownloadNavigation", "onLoadError", "onProgress",
+    "onPageCreated", "onPageGone", "onReady", "onNavigationChange", "onDownloadNavigation", "onLoadError",
     "onMedia", "onStatus", "onCrashed", "onUnresponsive", "onResponsive", "onFullscreen", "onMediaAccess",
     "onSecurity", "onContentBlocked", "onDiscarded", "onPageMessage",
   ]
@@ -639,6 +706,7 @@ public final class PageIssuer {
       store.sequence {
         if currentInScope(binding, requirePage: true) {
           binding.documentRevision &+= 1
+          if name == "onDocumentCommitted" { binding.runtimeState.crashed = false }
           publishDocument(binding)
         }
       }
@@ -753,7 +821,19 @@ public final class PageIssuer {
       if name == "onDownloadNavigation", dismissDownloadingPeekInScope(binding, payload: payload) { return nil }
       if var report = PageNativeReport.report(name: name, payload: payload)?.object {
         report["eventSeq"] = JSONValue(sequence)
+        if name == "onNavigationChange" {
+          if let url = report["url"]?.string,
+            store.forwardOverlay(binding.tabId)?.isOutgoingReport(url: url, generation: binding.sessionGeneration,
+              documentRevision: binding.documentRevision) == true { return nil }
+          report["nativeAdmission"] = true
+          for (key, value) in binding.context.json { report[key] = value }
+        }
         guard self.report(binding, report: .object(report)) else { return nil }
+      }
+      if name == "onProgress", !receiveProgress(binding, payload: payload) { return nil }
+      if name == "onPageLoadStarted", let id = progressID(payload) { resumeProgress(binding, id: id) }
+      if ["onLoadError", "onDownloadNavigation", "onDiscarded", "onCrashed"].contains(name) {
+        resetProgress(binding, cancelled: true)
       }
       binding.runtimeState.receive(name, payload: payload)
       applyRendererEventInScope(binding, name: name, payload: payload)
@@ -762,6 +842,61 @@ public final class PageIssuer {
       store.sequence {}
       guard currentInScope(binding, requirePage: true) else { return nil }
       return sequence
+    }
+  }
+
+  private func receiveProgress(_ binding: PageHostBinding, payload: JSONValue) -> Bool {
+    guard let value = payload["progress"]?.number, (0...1).contains(value), let tab = store.state.tabs[binding.tabId],
+      !tab.url.isEmpty || (tab.navigation?.url != nil && tab.navigation?.url != "about:blank") ||
+        tab.adoptId?.isEmpty == false || store.forwardOverlay(tab.id) != nil,
+      let execution = binding.progressExecution, execution.revision == store.pageNavigationRevision(tab.id),
+      execution.id == progressID(payload), !execution.cancelled else { return false }
+    if execution.value != value {
+      binding.progressExecution?.value = value
+      #if DEBUG
+      if progressTrace?.tabId == binding.tabId, (progressTrace?.samples.count ?? 0) < 256 {
+        progressTrace?.samples.append(value)
+      }
+      #endif
+      publishProgress(binding)
+    }
+    return true
+  }
+
+  private func progressID(_ payload: JSONValue) -> UUID? {
+    payload["loadId"]?.string.flatMap(UUID.init(uuidString:))
+  }
+
+  private func resetProgress(_ binding: PageHostBinding, cancelled: Bool) {
+    let hadProgress = (binding.progressExecution?.value ?? 0) != 0
+    binding.progressExecution?.value = 0
+    binding.progressExecution?.cancelled = cancelled
+    if hadProgress { publishProgress(binding) }
+  }
+
+  private func resumeProgress(_ binding: PageHostBinding, id: UUID) {
+    guard let execution = binding.progressExecution,
+      execution.revision == store.pageNavigationRevision(binding.tabId) else { return }
+    startProgress(binding, id: id, revision: execution.revision)
+  }
+
+  private func startProgress(_ binding: PageHostBinding, id: UUID, revision: Int) {
+    let previous = binding.progressExecution
+    var superseded = previous?.superseded ?? []
+    guard !superseded.contains(id), previous?.id != id || previous?.revision != revision else { return }
+    if let previous, previous.id != id { superseded.insert(previous.id) }
+    resetProgress(binding, cancelled: false)
+    binding.progressExecution = .init(id: id, revision: revision, superseded: superseded)
+  }
+
+  private func publishProgress(_ binding: PageHostBinding) {
+    guard !binding.progressRefreshPending, Self.loadProgressChanged != nil else { return }
+    binding.progressRefreshPending = true
+    afterSequence { [weak self, weak binding] in
+      guard let self, let binding else { return }
+      binding.progressRefreshPending = false
+      guard self.isCurrent(binding) else { return }
+      Self.loadProgressChanged?(self, binding)
     }
   }
 
@@ -795,9 +930,27 @@ public final class PageIssuer {
     _ = try? store.dispatch(command, origin: .engine)
   }
 
+  public func navigationPresentationCrashed(_ binding: PageHostBinding, eventSeq: Int) -> Bool? {
+    store.sequenceIfNeeded {
+      guard currentInScope(binding, requirePage: true), refreshContextInScope(binding),
+        let decision = binding.navigationPresentation, decision.eventSeq == eventSeq,
+        decision.identity == binding.identity, decision.documentRevision == binding.documentRevision,
+        decision.navigationRevision == store.pageNavigationRevision(binding.tabId),
+        decision.context == binding.context else { return nil }
+      return binding.runtimeState.crashed
+    }
+  }
+
   public func eventEnvelope(_ binding: PageHostBinding, name: String, payload: JSONValue, eventSeq: Int? = nil) -> JSONValue? {
     store.sequence {
       guard currentInScope(binding, requirePage: true) else { return nil }
+      var payload = payload
+      if name == "onNavigationChange", let eventSeq {
+        guard let crashed = navigationPresentationCrashed(binding, eventSeq: eventSeq),
+          var navigation = payload.object else { return nil }
+        navigation["rendererCrashed"] = .bool(crashed)
+        payload = .object(navigation)
+      }
       return ["tabId": .string(binding.tabId), "registrationGeneration": JSONValue(Double(binding.registrationGeneration)),
         "sessionGeneration": .string(binding.sessionGeneration), "name": .string(name), "payload": payload,
         "eventSeq": eventSeq.map { JSONValue($0) } ?? .null]
@@ -812,13 +965,18 @@ public final class PageIssuer {
     }
   }
 
-  public func associateNativePage(_ binding: PageHostBinding, page: AnyObject) {
+  public func associateNativePage(_ binding: PageHostBinding, page: AnyObject, loadId: UUID? = nil) {
     store.sequence {
       guard currentInScope(binding, requirePage: true) else { return }
       let key = ObjectIdentifier(page)
       let previous = nativeExecutions[key]
       let replaced = binding.associatedNativePage && (previous?.binding !== binding || previous?.page !== page)
       if replaced {
+        resetProgress(binding, cancelled: true)
+        binding.progressExecution = nil
+        binding.transferredLoadRevision = nil
+        binding.navigation = nil
+        binding.navigationPresentation = nil
         binding.runtimeState = PageRuntimeState()
         nativeExecutions = nativeExecutions.filter { $0.value.binding !== binding }
         binding.reportedMedia.removeAll()
@@ -828,6 +986,12 @@ public final class PageIssuer {
       if let source = nativeExecutions[key], source.page === page,
         source.binding !== binding, source.binding.engine == binding.engine, source.binding.profile == binding.profile {
         transferExecutionInScope(from: source, to: binding)
+      }
+      if binding.progressExecution == nil, let loadId, !binding.associatedNativePage || replaced,
+        let tab = store.state.tabs[binding.tabId], tab.adoptId?.isEmpty == false ||
+          (tab.url.isEmpty && (tab.navigation == nil || tab.navigation?.url == "about:blank")) ||
+          binding.executedNavigationSeq == binding.context.navigationSeq && binding.executedNavigationSeq != nil {
+        binding.progressExecution = .init(id: loadId, revision: store.pageNavigationRevision(binding.tabId))
       }
       binding.associatedNativePage = true
       binding.physicalIdentity = key
@@ -853,6 +1017,16 @@ public final class PageIssuer {
     }
     binding.documentRevision &+= source.binding.documentRevision
     binding.executedNavigationSeq = source.binding.executedNavigationSeq
+    if source.binding.tabId == binding.tabId, let execution = source.binding.progressExecution {
+      if binding.host == .reactNative, source.binding.mountedWindowId != binding.mountedWindowId {
+        binding.transferredLoadRevision = execution.revision
+      }
+      if execution.revision == store.pageNavigationRevision(binding.tabId) {
+        binding.progressExecution = execution
+        binding.executedNavigationSeq = binding.context.navigationSeq
+        publishProgress(binding)
+      }
+    }
     binding.sameProfileMove = true
     try? store.rebasePageExecutionInScope(binding.tabId, generation: binding.sessionGeneration,
       executedNavigationSeq: binding.executedNavigationSeq)
@@ -862,6 +1036,35 @@ public final class PageIssuer {
     store.sequence {
       guard currentInScope(binding, requirePage: true) else { return nil }
       return nativeExecutions.values.first(where: { $0.binding === binding })?.page
+    }
+  }
+
+  public func isFreshNavigationAfterTransfer(_ binding: PageHostBinding) -> Bool {
+    guard let transferred = binding.transferredLoadRevision else { return false }
+    return store.pageNavigationRevision(binding.tabId) != transferred
+  }
+
+  public func noteExecuted(_ binding: PageHostBinding, execution: PageExecutionMemory.Execution?, loadId: UUID?, retry: Bool) {
+    store.sequenceIfNeeded {
+      guard currentInScope(binding, requirePage: true) else { return }
+      if retry {
+        if let loadId { resumeProgress(binding, id: loadId) }
+        return
+      }
+      guard let execution else {
+        resetProgress(binding, cancelled: true)
+        binding.progressExecution = nil
+        noteExecuted(binding, navigationSeq: nil)
+        return
+      }
+      guard execution.revision == store.pageNavigationRevision(binding.tabId) else { return }
+      if let loadId {
+        startProgress(binding, id: loadId, revision: execution.revision)
+      } else {
+        resetProgress(binding, cancelled: false)
+        binding.progressExecution = nil
+      }
+      noteExecuted(binding, navigationSeq: execution.sequence)
     }
   }
 
@@ -1002,6 +1205,7 @@ public final class PageIssuer {
           afterSequence { completion(.success(.object(["accepted": .bool(accepted)]))) }
           return
         }
+        if command == .stopLoading { resetProgress(binding, cancelled: true) }
         binding.perform(command) { [weak self, weak binding] result in
           guard let self else { return }
           self.afterSequence {
@@ -1055,8 +1259,13 @@ public final class PageIssuer {
     let sequence = tab.navigation.flatMap { Int(exactly: $0.seq) }
     if let previous = binding.windowId, previous != tab.windowId, sequence != binding.context.navigationSeq { binding.movedNavigationSeq = sequence }
     binding.windowId = tab.windowId
-    if binding.context.navigationSeq != sequence {
-      binding.context.navigationSeq = sequence
+    binding.context.navigationSeq = sequence
+    if let facts = try? store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration).facts,
+      facts.generation == binding.sessionGeneration {
+      let history = store.pageHistoryContext(binding.tabId, generation: binding.sessionGeneration)
+      binding.context.contextRevision = history.revision
+      binding.context.wasNewTab = history.wasNewTab
+      binding.context.newTabShownUrl = history.shown
     }
   }
 

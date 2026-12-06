@@ -8,7 +8,7 @@ import Testing
 @Test func pooledGuestDeliveryKeepsOnlyEventsWithGuestConsumers() {
   let events = ["onPageCreated", "onTabStrip", "onReady", "onNavigationChange", "onZoom", "onSecurity", "onFavicon",
     "onPageFocus", "onPagePress", "onDocumentCommitted", "onFindResult", "onProgress", "onPageGone"]
-  #expect(events.filter(PageIssuer.pooledGuestNeedsEvent) == ["onPageCreated", "onReady", "onNavigationChange", "onSecurity", "onProgress", "onPageGone"])
+  #expect(events.filter(PageIssuer.pooledGuestNeedsEvent) == ["onPageCreated", "onReady", "onNavigationChange", "onSecurity", "onPageGone"])
 }
 
 @MainActor
@@ -34,7 +34,7 @@ struct IssuerFixture {
   let binding: PageHostBinding
   var id: String { binding.tabId }
 
-  init(engine: PageEngine = .chromium, host: PageHost = .pooled, shown: String? = nil, small: Bool = false, deliver: PageRegistry.Deliver? = nil) throws {
+  init(engine: PageEngine = .chromium, host: PageHost = .pooled, shown: String? = nil, fromNewTab: Bool = false, small: Bool = false, deliver: PageRegistry.Deliver? = nil) throws {
     store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
     let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://page.example/", "small": .bool(small)]])).result?.string)
     let id = try #require(store.state.windows[window]?.tabIds.first)
@@ -44,7 +44,7 @@ struct IssuerFixture {
     let producer = producer
     let attached = issuer.attach(tabId: id, engine: engine, host: host, owner: producer,
       context: PageHostContext(navigationSeq: store.state.tabs[id]?.navigation.flatMap { Int(exactly: $0.seq) },
-        contextRevision: 1, wasNewTab: false, newTabShownUrl: shown),
+        contextRevision: 1, wasNewTab: fromNewTab, newTabShownUrl: shown),
       onCreated: { _, recovered in producer.created.append(recovered) },
       onClearNewTabShown: { _, _ in producer.clears += 1 },
       onNeedsFollow: { _ in producer.retries += 1 },
@@ -120,6 +120,294 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
 
 @MainActor
 @Suite struct PageIssuerTests {
+  private func navigation(_ url: String, title: String = "", loading: Bool = false) -> JSONValue {
+    ["url": .string(url), "title": .string(title), "isLoading": .bool(loading), "canGoBack": false, "canGoForward": true]
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled], [false, true])
+  func admittedHistoryReportsCannotRestoreAnOldOverlay(host: PageHost, forward: Bool) throws {
+    let kept = "https://page.example/"
+    let later = "https://next.example/"
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(host: host, fromNewTab: true, deliver: { held.work.append($0) })
+    let issuer = fixture.issuer
+    let binding = fixture.binding
+    let store = fixture.store
+    _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation("https://current.example/", title: "B"))
+    #expect(issuer.presentForwardOverlay(tabId: fixture.id, showing: true, first: (kept, "A")))
+    held.runAll()
+    let a = try #require(issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(kept, title: "A")))
+    #expect(issuer.navigationPresentationCrashed(binding, eventSeq: a) == false)
+    held.work.append { [self] in
+      #expect(issuer.eventEnvelope(binding, name: "onNavigationChange", payload: navigation(kept, title: "A"), eventSeq: a) == nil)
+    }
+    if forward {
+      #expect(issuer.presentForwardOverlay(tabId: fixture.id, showing: false))
+    } else {
+      _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(later, title: "C"))
+    }
+    held.runAll()
+    #expect(issuer.runtimeState(tabId: fixture.id)?.newTabShown == false)
+    #expect(store.state.tabs[fixture.id]?.url == (forward ? kept : later))
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled], [false, true])
+  func replacementRetainsTheOverlayUntilItsFirstDifferentDocument(host: PageHost, retireFirst: Bool) throws {
+    let kept = "https://page.example/"
+    let later = "https://next.example/"
+    let fixture = try IssuerFixture(host: host, fromNewTab: true)
+    let store = fixture.store
+    let issuer = fixture.issuer
+    _ = issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation("https://current.example/", title: "B"))
+    #expect(issuer.presentForwardOverlay(tabId: fixture.id, showing: true, first: (kept, "A")))
+    let oldPage = NSObject()
+    issuer.associateNativePage(fixture.binding, page: oldPage)
+    if retireFirst { issuer.retire(fixture.binding) }
+    let owner = IssuerProducer()
+    let tab = try #require(store.state.tabs[fixture.id])
+    let replacement = try #require(issuer.attach(tabId: fixture.id, engine: .chromium, host: host, owner: owner,
+      context: issuer.initialContext(for: tab), perform: owner.perform))
+    let nextPage = NSObject()
+    issuer.associateNativePage(replacement, page: nextPage)
+    if !retireFirst {
+      store.enqueuePageReport(id: fixture.id, report: ["type": "gone", "generation": .string(fixture.binding.sessionGeneration)])
+      store.sequence {}
+    }
+    _ = issuer.reserveEvent(replacement, name: "onNavigationChange", payload: navigation(kept, title: "A"))
+    #expect(issuer.runtimeState(tabId: fixture.id)?.newTabShown == true)
+    #expect(store.state.tabs[fixture.id]?.url == "")
+    #expect(issuer.follow(replacement))
+    #expect(owner.commands.isEmpty)
+    _ = issuer.reserveEvent(replacement, name: "onNavigationChange", payload: navigation(later, title: "C"))
+    #expect(issuer.runtimeState(tabId: fixture.id)?.newTabShown == false)
+    #expect(store.state.tabs[fixture.id]?.url == later)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func currentNavigationPresentationCarriesCrashRecovery(host: PageHost) throws {
+    let fixture = try IssuerFixture(host: host)
+    let issuer = fixture.issuer
+    let binding = fixture.binding
+    let url = "https://current.example/"
+    let previous = PageIssuer.consumePromptEvent
+    PageIssuer.consumePromptEvent = { _, _, name, _ in name == "onDocumentCommitted" }
+    defer { PageIssuer.consumePromptEvent = previous }
+    _ = issuer.reserveEvent(binding, name: "onCrashed", payload: [:])
+    let crashed = try #require(issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(url)))
+    #expect(issuer.navigationPresentationCrashed(binding, eventSeq: crashed) == true)
+    _ = issuer.reserveEvent(binding, name: "onDocumentCommitted", payload: [:])
+    let recovered = try #require(issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(url)))
+    #expect(issuer.navigationPresentationCrashed(binding, eventSeq: crashed) == nil)
+    #expect(issuer.navigationPresentationCrashed(binding, eventSeq: recovered) == false)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func outgoingDocumentCanReportBeforeTheKeptHistoryEntryArrives(host: PageHost) throws {
+    let fixture = try IssuerFixture(host: host, fromNewTab: true)
+    let issuer = fixture.issuer
+    let binding = fixture.binding
+    let source = "https://current.example/"
+    let first = "https://first.example/"
+    _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(source, title: "B"))
+    #expect(issuer.presentForwardOverlay(tabId: fixture.id, showing: true, first: (first, "A")))
+    _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(source, title: "B", loading: true))
+    #expect(fixture.store.forwardOverlay(fixture.id)?.url == first)
+    #expect(fixture.store.state.tabs[fixture.id]?.url == "")
+    _ = issuer.reserveEvent(binding, name: "onDocumentCommitted", payload: [:])
+    _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(first, title: "A"))
+    #expect(fixture.store.forwardOverlay(fixture.id)?.url == first)
+    #expect(issuer.presentForwardOverlay(tabId: fixture.id, showing: false))
+    #expect(fixture.store.state.tabs[fixture.id]?.url == first)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func rendererAndAppHistoryURLsKeepTheSameOverlay(host: PageHost) throws {
+    let fixture = try IssuerFixture(host: host, fromNewTab: true)
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation("https://current.example/"))
+    #expect(fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: true, first: ("chrome://version/", "Version")))
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation("solara://version/"))
+    #expect(fixture.store.menuHistoryFacts(fixture.id).newTabShown)
+    #expect(fixture.store.state.tabs[fixture.id]?.url == "")
+    #expect(fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: false))
+    #expect(fixture.store.state.tabs[fixture.id]?.url == "solara://version/")
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func prewarmAdoptionContinuesSamplingTheSameLoad(host: PageHost) throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
+    let window = try #require(try store.dispatch(Command("createWindow", [[]])).result?.string)
+    let id = try #require(store.state.windows[window]?.tabIds.first)
+    let issuer = PageIssuer(store: store, registry: PageRegistry())
+    let producer = IssuerProducer()
+    let binding = try #require(issuer.attach(tabId: id, engine: .chromium, host: host, owner: producer,
+      context: .init(navigationSeq: nil, contextRevision: 0, wasNewTab: true, newTabShownUrl: nil),
+      perform: producer.perform))
+    let page = NSObject()
+    let loadId = UUID()
+    issuer.associateNativePage(binding, page: page, loadId: loadId)
+    func sample(_ value: Double, on binding: PageHostBinding, load: UUID) -> Int? {
+      issuer.reserveEvent(binding, name: "onProgress", payload: ["progress": .number(value), "loadId": .string(load.uuidString)])
+    }
+    #expect(sample(0.2, on: binding, load: loadId) == nil)
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0)
+    let url = "https://prewarm.example/"
+    _ = issuer.reserveEvent(binding, name: "onNavigationChange", payload: navigation(url, loading: true))
+    #expect(store.state.tabs[id]?.navigation?.url == url)
+    #expect(issuer.follow(binding))
+    #expect(producer.commands.isEmpty)
+    #expect(sample(0.6, on: binding, load: loadId) != nil)
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0.6)
+
+    let target = try #require(try store.dispatch(Command("createWindow", [[]])).result?.string)
+    try store.dispatch(Command("moveTabsToWindow", [JSONValue([id]), .string(target)]))
+    #expect(sample(0.65, on: binding, load: loadId) != nil)
+    let moved = try #require(store.state.tabs[id])
+    #expect(moved.windowId == target)
+    let next = IssuerProducer()
+    let rebound = try #require(issuer.attach(tabId: id, engine: .chromium, host: host, owner: next,
+      context: issuer.initialContext(for: moved), perform: next.perform))
+    issuer.associateNativePage(rebound, page: page, loadId: loadId)
+    #expect(issuer.follow(rebound))
+    #expect(next.commands.isEmpty)
+    #expect(!issuer.isFreshNavigationAfterTransfer(rebound))
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0.65)
+    #expect(sample(0.75, on: rebound, load: loadId) != nil)
+    try store.dispatch(Command("navigate", [.string(id), .string(url)]))
+    #expect(issuer.isFreshNavigationAfterTransfer(rebound) == (host == .reactNative))
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0)
+    #expect(sample(0.8, on: rebound, load: loadId) == nil)
+    let request = try #require(store.state.tabs[id]?.navigation)
+    var execution = PageExecutionMemory(initial: nil)
+    execution.stage(navigation: .init(seq: Int(request.seq), url: url, userInitiated: true), url: url,
+      userInitiated: true, revision: store.pageNavigationRevision(id))
+    execution.accepted(url: url)
+    let nextLoad = UUID()
+    issuer.noteExecuted(rebound, execution: execution.execution(url: url, constructor: false), loadId: nextLoad, retry: false)
+    #expect(sample(0.9, on: rebound, load: loadId) == nil)
+    #expect(sample(0.3, on: rebound, load: nextLoad) != nil)
+    _ = issuer.reserveEvent(rebound, name: "onPageLoadStarted", payload: ["loadId": .string(loadId.uuidString)])
+    #expect(sample(0.95, on: rebound, load: loadId) == nil)
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0.3)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled], [false, true])
+  func webKitErrorRetryStartsFreshProgress(host: PageHost, bypassCache: Bool) throws {
+    let fixture = try IssuerFixture(engine: .webKit, host: host)
+    let issuer = fixture.issuer
+    let binding = fixture.binding
+    let tab = try #require(fixture.store.state.tabs[fixture.id])
+    let request = try #require(tab.navigation)
+    let revision = fixture.store.pageNavigationRevision(tab.id)
+    var execution = PageExecutionMemory(initial: .init(seq: Int(request.seq), url: request.url), revision: revision)
+    execution.constructorCaptured(url: request.url)
+    let page = NSObject()
+    let first = UUID()
+    issuer.associateNativePage(binding, page: page, loadId: first)
+    issuer.noteExecuted(binding, execution: execution.execution(url: request.url, constructor: true), loadId: first, retry: false)
+    func sample(_ value: Double, _ id: UUID) -> Int? {
+      issuer.reserveEvent(binding, name: "onProgress", payload: ["progress": .number(value), "loadId": .string(id.uuidString)])
+    }
+    #expect(sample(0.4, first) != nil)
+    #expect(issuer.runtimeState(tabId: tab.id)?.loadProgress == 0.4)
+    _ = issuer.reserveEvent(binding, name: "onLoadError", payload: ["url": .string(request.url), "code": -1004])
+    #expect(issuer.runtimeState(tabId: tab.id)?.loadProgress == 0)
+    #expect(sample(1, first) == nil)
+    let retry = UUID()
+    let reload: PageCommand = bypassCache ? .forceReload : .reload
+    fixture.producer.invoke = { command, finish in
+      if command == reload { issuer.noteExecuted(binding, execution: nil, loadId: retry, retry: true) }
+      finish(.success(.null))
+    }
+    issuer.issue(tabId: tab.id, identity: binding.identity, command: reload) { _ in }
+    #expect(binding.executedNavigationSeq == Int(request.seq))
+    #expect(sample(0.9, first) == nil)
+    #expect(sample(0.6, retry) != nil)
+    #expect(issuer.runtimeState(tabId: tab.id)?.loadProgress == 0.6)
+    issuer.issue(tabId: tab.id, identity: binding.identity, command: .stopLoading) { _ in }
+    #expect(sample(1, retry) == nil)
+    #expect(issuer.runtimeState(tabId: tab.id)?.loadProgress == 0)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func adoptedPageProgressSurvivesRemovalOfTheAdoptionID(host: PageHost) throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
+    let window = try #require(try store.dispatch(Command("createWindow", [[]])).result?.string)
+    let url = "https://adopted.example/"
+    let id = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": .string(url), "adoptId": "tab:fixture"]])).result?.string)
+    let issuer = PageIssuer(store: store, registry: PageRegistry())
+    let producer = IssuerProducer()
+    let tab = try #require(store.state.tabs[id])
+    #expect(tab.adoptId != nil)
+    let binding = try #require(issuer.attach(tabId: id, engine: .chromium, host: host, owner: producer,
+      context: issuer.initialContext(for: tab), perform: producer.perform))
+    let loadId = UUID()
+    let page = NSObject()
+    issuer.associateNativePage(binding, page: page, loadId: loadId)
+    let progress: JSONValue = ["progress": 0.55, "loadId": .string(loadId.uuidString)]
+    #expect(issuer.reserveEvent(binding, name: "onProgress", payload: progress) != nil)
+    let destination = try #require(try store.dispatch(Command("createWindow", [[]])).result?.string)
+    try store.dispatch(Command("moveTabsToWindow", [JSONValue([id]), .string(destination)]))
+    let moved = try #require(store.state.tabs[id])
+    #expect(moved.adoptId == nil)
+    let replacementOwner = IssuerProducer()
+    let replacement = try #require(issuer.attach(tabId: id, engine: .chromium, host: host, owner: replacementOwner,
+      context: issuer.initialContext(for: moved), perform: replacementOwner.perform))
+    issuer.associateNativePage(replacement, page: page, loadId: loadId)
+    #expect(issuer.follow(replacement))
+    #expect(replacementOwner.commands.isEmpty)
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0.55)
+    let other = NSObject()
+    issuer.associateNativePage(replacement, page: other, loadId: UUID())
+    #expect(issuer.runtimeState(tabId: id)?.loadProgress == 0)
+    #expect(issuer.reserveEvent(replacement, name: "onProgress", payload: progress) == nil)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func navigationFromBlankKeepsHistoryAfterAnEarlierProducerAttached(host: PageHost) throws {
+    let fixture = try IssuerFixture(host: host)
+    try fixture.store.dispatch(Command("updateTab", [.string(fixture.id), ["url": "", "title": ""]]))
+    let first = "https://first.example/"
+    try fixture.store.dispatch(Command("navigate", [.string(fixture.id), .string(first)]))
+    #expect(!fixture.store.menuHistoryFacts(fixture.id).backToNewTab)
+    #expect(!fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: true))
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation(first))
+    #expect(fixture.store.menuHistoryFacts(fixture.id).backToNewTab)
+    #expect(fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: true))
+    #expect(fixture.store.forwardOverlay(fixture.id)?.url == first)
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func internalHistoryWorksWhileTheOldPrewarmIsStillRegistered(host: PageHost) throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), checksInvariants: false)
+    let window = try #require(try store.dispatch(Command("createWindow", [[]])).result?.string)
+    let id = try #require(store.state.windows[window]?.tabIds.first)
+    let issuer = PageIssuer(store: store, registry: PageRegistry())
+    let producer = IssuerProducer()
+    let tab = try #require(store.state.tabs[id])
+    let prewarm = try #require(issuer.attach(tabId: id, engine: .chromium, host: host, owner: producer,
+      context: issuer.initialContext(for: tab), perform: producer.perform))
+    try store.dispatch(Command("navigate", [.string(id), "solara://history/"]))
+    #expect(!issuer.isCurrent(prewarm))
+    #expect(issuer.presentForwardOverlay(tabId: id, showing: true))
+    #expect(store.state.tabs[id]?.url == "")
+    issuer.retire(prewarm)
+    #expect(store.forwardOverlay(id)?.url == "solara://history/")
+    #expect(issuer.presentForwardOverlay(tabId: id, showing: false))
+    #expect(store.state.tabs[id]?.url == "solara://history/")
+  }
+
+  @Test(arguments: [PageHost.reactNative, .pooled])
+  func discardClearsTheCurrentOverlay(host: PageHost) throws {
+    let fixture = try IssuerFixture(host: host, fromNewTab: true)
+    let url = "https://page.example/"
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation(url))
+    #expect(fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: true))
+    _ = fixture.issuer.reserveEvent(fixture.binding, name: "onDiscarded", payload: ["url": .string(url)])
+    #expect(fixture.store.forwardOverlay(fixture.id) == nil)
+    #expect(fixture.issuer.runtimeState(tabId: fixture.id)?.newTabShown == false)
+    #expect(!fixture.issuer.presentForwardOverlay(tabId: fixture.id, showing: false))
+  }
+
   @Test(arguments: [PageHost.reactNative, .pooled], [false, true])
   func rendererActivationSurvivesOnlyOnTheCurrentHostAfterCancelledQuit(host: PageHost, retained: Bool) throws {
     let held = HeldDeliveries()

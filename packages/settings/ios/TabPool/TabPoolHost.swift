@@ -180,11 +180,6 @@ final class TabPoolHost {
     issuer.store.sequence {
       guard let entry = pages[tabId], let binding = entry.token.binding,
         issuer.ensurePageEstablished(binding) else { return }
-      let wasShowingNewTab = binding.context.newTabShownUrl != nil
-      if let value = cachedPageProps(tabId), let context = PageHostContext(json: value) {
-        _ = issuer.updateContext(binding, context: context)
-      }
-      if (binding.context.newTabShownUrl != nil) != wasShowingNewTab { refresh() }
       guard issuer.isCurrent(binding) else { return }
       entry.page.apply(changed)
       follow(entry)
@@ -192,7 +187,7 @@ final class TabPoolHost {
   }
 
   private func newTabShown(_ tabId: String) -> Bool {
-    pages[tabId]?.token.binding?.context.newTabShownUrl != nil
+    NativeStoreHandle.store?.forwardOverlay(tabId) != nil
   }
 
   func receive(_ next: BrowserState) {
@@ -389,8 +384,13 @@ final class TabPoolHost {
           if let tabId = value.tabId { result["tabId"] = tabId }
           ready = result
         } else { ready = NSNull() }
+        let navigation = binding.navigation?.object.map { report in
+          var report = report
+          if let crashed = issuer.runtimeState(tabId: tabId)?.crashed { report["rendererCrashed"] = .bool(crashed) }
+          return JSONValue.object(report)
+        }
         return ["tabId": tabId, "engine": entry.page.spec.engine, "ready": ready,
-          "navigation": PageValue(json: binding.navigation ?? .null).foundation, "generation": binding.sessionGeneration,
+          "navigation": PageValue(json: navigation ?? .null).foundation, "generation": binding.sessionGeneration,
           "sessionGeneration": binding.sessionGeneration, "registrationGeneration": binding.registrationGeneration,
           "contextRevision": binding.context.contextRevision]
       }
@@ -458,14 +458,16 @@ final class TabPoolHost {
       let blankNavigation: Bool = tab.navigation?.url == "about:blank" && tab.navigation?.userInitiated != true
       let startsBlank: Bool = opensNewTabPage && blankNavigation
       let blankSeq: Int? = startsBlank ? tab.navigation.flatMap { Int(exactly: $0.seq) } : nil
-      let url: String? = startsBlank ? nil : tab.navigation?.url ?? (tab.adoptId != nil ? tab.url : nil)
+      let kept = issuer.store.forwardOverlay(tabId)
+      let url: String? = startsBlank ? nil : kept?.url ?? tab.navigation?.url ?? (tab.adoptId != nil ? tab.url : nil)
       let spec = PooledPageSpec(
         engine: issuer.store.pageEngine(tabId, in: state), profile: state.engineProfile(tab.profileId), url: url.map(toEngineUrl),
         adoptId: tab.adoptId, temporarySource: peek?.tabId == tabId ? peek?.sourceId : nil, startsHidden: opensNewTabPage)
       let token = PoolPageToken()
-      token.execution = PageExecutionMemory(initial: Self.navigation(tab.navigation))
-      let context = PageHostContext.initial(navigationSeq: tab.navigation.flatMap { Int(exactly: $0.seq) },
-        wasNewTab: tab.url.isEmpty, cached: cachedPageProps(tabId))
+      var initialNavigation = Self.navigation(tab.navigation)
+      if let kept { initialNavigation?.url = kept.url }
+      token.execution = PageExecutionMemory(initial: initialNavigation, revision: issuer.store.pageNavigationRevision(tabId))
+      let context = issuer.initialContext(for: tab)
       guard let engine = PageEngine(rawValue: spec.engine),
         let binding = issuer.attach(tabId: tabId, engine: engine, host: .pooled, owner: token, context: context, executedNavigationSeq: blankSeq,
           onCreated: { [weak self] binding, reestablished in
@@ -474,11 +476,6 @@ final class TabPoolHost {
               "reestablished": reestablished, "seq": binding.executedNavigationSeq ?? -1, "url": spec.url ?? ""]
             payload["tabId"] = tabId
             self.emitEvent(binding, name: "onPageCreated", payload: payload)
-          }, onClearNewTabShown: { [weak self] binding, consumed in
-            self?.refresh()
-            self?.emitEvent(binding, name: "onPageIssue", payload: ["clearNewTabShown": true,
-              "contextRevision": consumed.contextRevision,
-              "navigation": PageValue(json: consumed.json["navigation"] ?? .null).foundation])
           }, onNeedsFollow: { [weak self] binding in self?.scheduleFollow(binding) },
           onTransfer: { [weak token] in
             guard let page = token?.page else { return }
@@ -489,7 +486,8 @@ final class TabPoolHost {
               let current = token.binding.flatMap { binding in
                 (try? issuer.store.pageHostSnapshotInScope(tabId, generation: binding.sessionGeneration))?.state.tabs[tabId]?.navigation
               }
-              token.execution.stage(navigation: Self.navigation(current), url: toAppUrl(url), userInitiated: userInitiated)
+              token.execution.stage(navigation: Self.navigation(current), url: toAppUrl(url), userInitiated: userInitiated,
+                revision: issuer.store.pageNavigationRevision(tabId))
             }
             var engineArguments = command.arguments.map(\.foundation)
             if case .loadUrl(let url, _) = command { engineArguments[0] = toEngineUrl(url) }
@@ -544,7 +542,7 @@ final class TabPoolHost {
       guard issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else { return false }
       if name == "onPagePhysical" {
         guard let page = payload["page"] as? NSView else { return false }
-        issuer.associateNativePage(binding, page: page)
+        issuer.associateNativePage(binding, page: page, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)))
         return true
       }
       if name == "onPageConstructorCaptured" {
@@ -559,8 +557,8 @@ final class TabPoolHost {
       }
       if name == "onPageExecution" {
         guard let rawURL = payload["url"] as? String else { return false }
-        issuer.noteExecuted(binding, navigationSeq: token.execution.executed(url: toAppUrl(rawURL),
-          constructor: payload["constructor"] as? Bool == true))
+        let execution = token.execution.execution(url: toAppUrl(rawURL), constructor: payload["constructor"] as? Bool == true)
+        issuer.noteExecuted(binding, execution: execution, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)), retry: payload["retry"] as? Bool == true)
         return true
       }
       guard let data = try? JSONSerialization.data(withJSONObject: payload), let value = try? JSONValue.parse(data),
@@ -594,6 +592,11 @@ final class TabPoolHost {
 
   private func emitEvent(_ binding: PageHostBinding, name: String, payload: [String: Any], eventSeq: Int? = nil) {
     guard name == "onPageGone" || PageIssuer.shared?.isCurrent(binding) == true else { return }
+    var payload = payload
+    if name == "onNavigationChange", let eventSeq {
+      guard let crashed = PageIssuer.shared?.navigationPresentationCrashed(binding, eventSeq: eventSeq) else { return }
+      payload["rendererCrashed"] = crashed
+    }
     if PageIssuer.pooledGuestNeedsEvent(name) {
       var envelope: [String: Any] = ["tabId": binding.tabId, "payload": payload,
         "sessionGeneration": binding.sessionGeneration, "registrationGeneration": binding.registrationGeneration,
@@ -632,10 +635,7 @@ final class TabPoolHost {
     return TabNavigationRequest(seq: sequence, url: toAppUrl(value.url), userInitiated: value.userInitiated ?? false)
   }
 
-  private func cachedPageProps(_ tabId: String) -> JSONValue? {
-    guard let props = props[tabId], let data = try? JSONSerialization.data(withJSONObject: props) else { return nil }
-    return try? JSONValue.parse(data)
-  }
+
 
   static func neighbour(_ state: BrowserState, _ tabId: String) -> Bool {
     guard let tab = state.tabs[tabId], let window = state.windows[tab.windowId] else { return false }

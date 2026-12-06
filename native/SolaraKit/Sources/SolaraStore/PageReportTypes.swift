@@ -85,6 +85,32 @@ struct PageProducerFence: Sendable, Equatable {
   var retired: Bool
 }
 
+public struct ForwardOverlay: Sendable, Equatable {
+  public let url: String
+  public internal(set) var title: String
+  public let favicon: String?
+  let navigation: Navigation?
+  let profile: String
+  let engineProfile: String
+  let engine: String?
+  let requestRevision: Int
+  var outgoingDocument: OutgoingDocument?
+
+  struct OutgoingDocument: Sendable, Equatable {
+    let url: String
+    let generation: String
+    let revision: Int
+  }
+
+  public func isOutgoingReport(url: String, generation: String, documentRevision: Int) -> Bool {
+    outgoingDocument == OutgoingDocument(url: url, generation: generation, revision: documentRevision)
+  }
+
+  public var json: JSONValue {
+    ["url": .string(url), "title": .string(title), "favicon": favicon.map(JSONValue.string) ?? .null]
+  }
+}
+
 struct PageReportMemory: Sendable, Equatable {
   var model: TabPageModel
   var live: PageLive
@@ -100,6 +126,10 @@ struct PageReportMemory: Sendable, Equatable {
   var backToNewTab = false
   var historyKnown = false
   var faviconPage: String? = nil
+
+  var hasRendererHistory: Bool {
+    model.lastPage.map { !$0.isEmpty && $0 != "about:blank" } ?? false
+  }
 
   var facts: PageFacts? {
     guard let generation else { return nil }

@@ -13,11 +13,10 @@ type NativeStoreModule = {
   freeze?(): boolean;
   useSyncOrigins?(on: boolean): boolean;
   pageFacts(tabId: string): string | null;
+  forwardOverlay(tabId: string): string | null;
   livePages(): string | null;
-  updateRNPageContext(tabId: string, sessionGeneration: string, contextJSON: string): boolean;
   isRNPageCurrent(tabId: string, sessionGeneration: string): boolean;
-  updatePageContext(tabId: string, sessionGeneration: string, registrationGeneration: number, contextJSON: string): boolean;
-  isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number): boolean;
+  isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number, navigationEventSeq?: number): boolean;
   syncAnchor?(): string | null;
   setSyncAnchor?(anchor: string): boolean;
   addListener(event: "onStoreCommit", listener: (payload: { event: string }) => void): EventSubscription;
@@ -120,6 +119,11 @@ export function onForeignCommit(listener: (commit: ForeignCommit) => void, onRes
 }
 
 export type PageSessionGeneration = string;
+export function nativeForwardOverlay(tabId: string): { url: string; title: string; favicon: string | null } | null {
+  const json = native?.forwardOverlay?.(tabId);
+  return json ? JSON.parse(json) : null;
+}
+
 export type PageContext = { navigationSeq: number | null; contextRevision: number; wasNewTab: boolean; newTabShownUrl: string | null };
 export type PageIdentity = { tabId: string; registrationGeneration: number; sessionGeneration: string };
 export type KeepAliveKeep = { capturing: boolean; newTabShown: boolean; pip: boolean; displayRequest: boolean; media: "none" | "present" | "playing" };
@@ -162,6 +166,5 @@ export function nativeLivePages(): Record<string, PageFacts> {
 }
 
 export const isRNPageCurrent = (tabId: string, sessionGeneration: string): boolean => native?.isRNPageCurrent(tabId, sessionGeneration) ?? false;
-export const isPageCurrent = ({ tabId, sessionGeneration, registrationGeneration }: PageIdentity): boolean => native?.isPageCurrent(tabId, sessionGeneration, registrationGeneration) ?? false;
-export const updateRNPageContext = (tabId: string, sessionGeneration: string, context: PageContext): boolean => native?.updateRNPageContext(tabId, sessionGeneration, JSON.stringify(context)) ?? false;
-export const updatePageContext = ({ tabId, sessionGeneration, registrationGeneration }: PageIdentity, context: PageContext): boolean => native?.updatePageContext(tabId, sessionGeneration, registrationGeneration, JSON.stringify(context)) ?? false;
+export const isPageCurrent = ({ tabId, sessionGeneration, registrationGeneration }: PageIdentity, navigationEventSeq?: number): boolean =>
+  native?.isPageCurrent(tabId, sessionGeneration, registrationGeneration, navigationEventSeq) ?? false;

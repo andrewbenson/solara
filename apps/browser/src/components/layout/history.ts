@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { pageCommandReceipt, pageNavigationEntries, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
-import { addNativeSettingsHandlers } from "../settings/nativeSettings";
+import { nativeForwardOverlay } from "@solara/store";
 import { create } from "zustand";
-import { publishPageContext } from "../pageEvents";
+import { useTabValue } from "../../store/tabWatch";
 import { useBrowser } from "../../store/browser";
 import { changedIds } from "../../store/changes";
 import { backSelection } from "../../store/openers";
@@ -22,7 +22,7 @@ const subscribeEngineBack = (notify: () => void) => {
 
 export function useBackState(tabId: string): { pageId: string; action: BackAction; canGoForward: boolean; engineBack: boolean } {
   const { pageId, opener, canGoBack, canGoForward, hasLive } = useBrowser(useShallow((s) => backSelection(s, tabId)));
-  const newTabShown = usePage(pageId, (p) => !!p.newTabShown);
+  const newTabShown = useTabValue(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
   const engineBack = useSyncExternalStore(subscribeEngineBack, () => nativeEngineBackAvailable(pageId));
   const backToNewTab = usePage(pageId, (p) => p.backToNewTab);
   const historyKnown = usePage(pageId, knownHistoryFor(opener));
@@ -30,8 +30,8 @@ export function useBackState(tabId: string): { pageId: string; action: BackActio
 }
 
 export function useHistoryAvailability(tabId: string) {
-  const { action, canGoForward } = useBackState(tabId);
-  const shown = usePage(tabId, (p) => !!p.newTabShown);
+  const { pageId, action, canGoForward } = useBackState(tabId);
+  const shown = useTabValue(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
   return { back: action !== "none", forward: shown || canGoForward };
 }
 
@@ -43,28 +43,12 @@ export function goForward(tabId: string): void {
   nativeWorkspaceCommand("forward", JSON.stringify({ tabId }), null);
 }
 
-function showNewTab(tabId: string, keep?: { url: string; title: string }) {
-  const tab = store().tabs[tabId];
-  if (!tab?.url) return;
-  patchPage(tabId, { newTabShown: { url: keep?.url ?? tab.url, title: keep?.title ?? tab.title, favicon: tab.favicon }, status: "" });
-  publishPageContext(tabId);
-  const internal = internalPageOf(tabDestination(tab)) !== null;
-  store().updateTab(tabId, { url: "", title: "", favicon: null, ...(internal ? { navigation: null } : {}) });
-}
-
-function hideNewTab(tabId: string) {
-  const kept = pageOf(tabId).newTabShown;
-  if (!kept) return;
-  patchPage(tabId, { newTabShown: null });
-  publishPageContext(tabId);
-  store().updateTab(tabId, { url: kept.url, title: kept.title, favicon: kept.favicon });
-}
-
 useBrowser.subscribe((s, prev) => {
   for (const id of changedIds(s.tabs, prev.tabs)) {
     const tab = s.tabs[id];
     const before = prev.tabs[id];
     if (!tab || !before) continue;
+    if (before.url && !tab.url && nativeForwardOverlay(id)) patchPage(id, { status: "" });
     if (!tabDestination(before) && internalPageOf(tabDestination(tab)) && !pageOf(id).backToNewTab) patchPage(id, { backToNewTab: true });
   }
 });
@@ -82,14 +66,15 @@ export async function historyItems(asked: string, direction: -1 | 1, max = 15): 
   const page = pageOf(tabId);
   const list = await pageNavigationEntries(asked);
   const current = list.findIndex((e) => e.current);
-  if (page.newTabShown) {
+  const kept = nativeForwardOverlay(tabId);
+  if (kept) {
     if (direction < 0) return [];
     const items: HistoryItem[] = [];
     for (let i = Math.max(current, 0); i < list.length && items.length < max; i++) {
       const e = list[i]!;
       items.push({ key: String(i), title: e.title || e.url, url: e.url, offset: i - current });
     }
-    if (!items.length) items.push({ key: "kept", title: page.newTabShown.title || page.newTabShown.url, url: page.newTabShown.url, offset: 0 });
+    if (!items.length) items.push({ key: "kept", title: kept.title || kept.url, url: kept.url, offset: 0 });
     return items;
   }
   const items: HistoryItem[] = [];
@@ -145,16 +130,3 @@ export async function openHistoryMenu(tabId: string, direction: -1 | 1) {
 }
 
 export const closeHistoryMenu = () => useHistoryMenu.setState({ menu: null });
-
-
-addNativeSettingsHandlers({
-  "pane.historyPresentation": (tabId: string, windowId: string, sourceUrl: string, showing: boolean,
-    document?: string | null, firstUrl?: string | null, firstTitle?: string | null) => {
-    const tab = store().tabs[tabId];
-    if (tab?.windowId !== windowId || tab.url !== sourceUrl || pageCommandReceipt(tabId) !== (document ?? null)) return false;
-    if (showing && !pageOf(tabId).backToNewTab) return false;
-    if (showing) showNewTab(tabId, typeof firstUrl === "string" ? { url: firstUrl, title: firstTitle ?? "" } : undefined);
-    else hideNewTab(tabId);
-    return true;
-  },
-});

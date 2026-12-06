@@ -5005,7 +5005,10 @@ try {
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?native-popup`);
       const beforeLayout = await evalApp(`return ac.store.getState().settings.tabLayout`);
-      const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
+      const windowNumber = await until("the popup's native window", async () => {
+        const browser = await browserOf(tab);
+        return browser && cef(`devWindowNumber(${jsLiteral(browser)})`);
+      }, 8000);
       const act = (action) => cef(`devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)})`);
       const snapshot = () => nativeExtensionPopup(mainWindow);
       const popupTargets = async () => (await targets()).filter((t) => t.type === "page" && t.url.includes(`${id}/popup.html`));
@@ -5169,11 +5172,15 @@ try {
         dismissed.push("page click flushes the field blur");
         closingWindow = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/b?native-popup-window-close`)} })`);
         const closingTab = await until("the popup's closing window", async () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.windowId === ${jsLiteral(closingWindow)} && t.url?.includes("native-popup-window-close"))?.id ?? null`), 10000);
+        const closingBrowser = await until("the closing window's committed page", async () => {
+          const loaded = await evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(closingTab)}]?.title === "Page B" && !s.live[${jsLiteral(closingTab)}]?.isLoading;`);
+          return loaded ? browserOf(closingTab) : null;
+        }, 10000);
+        const closingNumber = await until("the closing tab's native window", () => cef(`devWindowNumber(${jsLiteral(closingBrowser)})`), 8000);
         const closingButton = await until("the closing window's extension button", async () => {
           const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(closingWindow)}, ${jsLiteral(closingTab)})`));
           return toolbar.extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0) ?? null;
         }, 8000);
-        const closingNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(closingTab))})`);
         const [cx, cy, cw, ch] = closingButton.frame;
         await cef(`devWindow(${jsLiteral(closingNumber)}, "fakeActiveClicks")`);
         for (const type of ["down", "up"]) {

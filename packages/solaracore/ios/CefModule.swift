@@ -392,9 +392,7 @@ final class CefWebView: ExpoView, SolaraCoreWebViewDelegate, @preconcurrency RCT
   let browser = SolaraCoreWebView(frame: .zero)
 
   let onPageCreated = EventDispatcher()
-  let onPageIssue = EventDispatcher()
   let onNavigationChange = EventDispatcher()
-  let onProgress = EventDispatcher()
   let onFavicon = EventDispatcher()
   let onMedia = EventDispatcher()
   let onNowPlaying = EventDispatcher()

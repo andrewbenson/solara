@@ -5,6 +5,7 @@ import { requireNativeViewManager } from "expo-modules-core";
 import { layout, useTheme } from "../lib/theme";
 import { usePrewarm } from "../lib/preload";
 import { pagesPooledIn } from "../lib/pagesPool";
+import { nativeForwardOverlay } from "@solara/store";
 import { nativeWrite } from "../store/nativeStore";
 import { useStoreWhile } from "../store/tabWatch";
 import { useWindowId } from "../store/hooks";
@@ -299,7 +300,7 @@ const TabPane = memo(function TabPane({
   const live = visible || !!warm;
   const Overlays = paneRoots ? LegacyPaneOverlays : PageOverlays;
   const [feedOwner] = useState(() => ({}));
-  const newTabShown = useStoreWhile(usePages, live, (s) => !!s.pages[tabId]?.newTabShown);
+  const newTabShown = isNewTab && nativeForwardOverlay(tabId) !== null;
   const inSplit = visible ? inActiveSplit : !!warm && warmInSplit;
   const frame = rect ?? warm ?? { x: 0, y: 0, width: fullWidth, height: fullHeight };
   useEffect(() => {

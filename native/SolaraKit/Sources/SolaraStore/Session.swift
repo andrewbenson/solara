@@ -84,6 +84,8 @@ public final class Session {
   var mirroring = 0
   var itemSerial = 0
   var liveEffectsAppliedThrough = 0
+  var adoptedPageNavigations: [String: Navigation] = [:]
+  var pageNavigationRewrites: [String: Tab] = [:]
   var liveEffectSources: [Int: PageLiveFacts] = [:]
 
   public init(state: BrowserState, memory: StoreMemory, env: WebAddressing, config: StoreConfig, now: Double) {
@@ -145,6 +147,7 @@ public final class Session {
   public func set(_ next: BrowserState) {
     let prev = state
     var next = normalizedNewTabPlaceholders(next)
+    trackPageNavigationChanges(from: prev, to: next)
     next.pruneWindowLocalState(tabsChanged: next.tabs.changed(from: prev.tabs), windowsChanged: next.windows.changed(from: prev.windows))
     if next.peeks.changed(from: prev.peeks) {
       for id in Set(prev.peeks.keys).union(next.peeks.keys) where prev.peeks[id]?.tabId != next.peeks[id]?.tabId {
@@ -164,6 +167,28 @@ public final class Session {
     } else {
       if heard == nil { heard = prev }
       if pageMoved(state, prev) { hear() }
+    }
+  }
+
+  private func trackPageNavigationChanges(from previous: BrowserState, to next: BrowserState) {
+    defer {
+      adoptedPageNavigations.removeAll()
+      pageNavigationRewrites.removeAll()
+    }
+    for id in next.tabs.changedIds(from: previous.tabs) {
+      guard let tab = next.tabs[id] else {
+        memory.pageNavigationRevisions[id] = nil
+        continue
+      }
+      let before = previous.tabs[id]
+      let retainedPage = before?.profileId == tab.profileId && (before?.engine == nil || before?.engine == tab.engine) &&
+        before?.unloaded == tab.unloaded && before?.pageIn == tab.pageIn
+      let rewritten = pageNavigationRewrites[id].map { $0.windowId == tab.windowId && $0.navigation == tab.navigation } ?? false
+      let adopted = adoptedPageNavigations[id].map { $0 == tab.navigation } ?? false
+      if !retainedPage || (before?.navigation != tab.navigation && !rewritten && !adopted) {
+        memory.nextPageNavigationRevision += 1
+        memory.pageNavigationRevisions[id] = memory.nextPageNavigationRevision
+      }
     }
   }
 

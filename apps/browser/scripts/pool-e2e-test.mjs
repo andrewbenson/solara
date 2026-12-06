@@ -147,10 +147,20 @@ try {
     until("favicon", `const t = S().tabs.a; return t.favicon ? String(t.favicon).slice(0, 60) : null;`));
 
   await rep.check("load progress reaches the store, partway and then done", async () => {
-    await run(`globalThis.__poolProgress = []; globalThis.__poolProgressStop = ac.pageProgress.watchPageProgress("a", () => __poolProgress.push(ac.pageProgress.pageProgressOf("a"))); return page("a").loadUrl(${jsLiteral(url("slow"))}).then(() => true);`);
-    await until("load finished", `return S().tabs.a.title === "SLOW" && !S().live.a?.isLoading ? true : null;`, 10000);
-    await sleep(300);
-    const seen = await run(`__poolProgressStop(); return __poolProgress;`);
+    const native = await run('return typeof expo.modules.SolaraStoreAdapter.devStartProgressTrace === "function";');
+    let seen;
+    if (native) {
+      await run(`return expo.modules.SolaraStoreAdapter.devStartProgressTrace("a")
+        .then(() => page("a").loadUrl(${jsLiteral(url("slow"))})).then(() => true);`);
+      await until("load finished", `return S().tabs.a.title === "SLOW" && !S().live.a?.isLoading ? true : null;`, 10000);
+      await sleep(300);
+      seen = await run('return expo.modules.SolaraStoreAdapter.devEndProgressTrace();');
+    } else {
+      await run(`globalThis.__poolProgress = []; globalThis.__poolProgressStop = ac.pageProgress.watchPageProgress("a", () => __poolProgress.push(ac.pageProgress.pageProgressOf("a"))); return page("a").loadUrl(${jsLiteral(url("slow"))}).then(() => true);`);
+      await until("load finished", `return S().tabs.a.title === "SLOW" && !S().live.a?.isLoading ? true : null;`, 10000);
+      await sleep(300);
+      seen = await run(`__poolProgressStop(); return __poolProgress;`);
+    }
     if (!seen.some((p) => p > 0 && p < 1)) throw new Error(`no partial progress: ${json(seen)}`);
     if (![0, 1].includes(seen.at(-1))) throw new Error(`progress ended at ${seen.at(-1)}: ${json(seen)}`);
     return seen.slice(0, 12);

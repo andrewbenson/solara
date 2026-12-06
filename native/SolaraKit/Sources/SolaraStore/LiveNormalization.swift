@@ -3,6 +3,21 @@ import SolaraModel
 func normalizePageState(_ state: inout BrowserState, memory: inout StoreMemory) {
   state.live = state.live.filter { state.tabs[$0.key] != nil }
   memory.pages = memory.pages.filter { state.tabs[$0.key] != nil }
+  for (id, overlay) in memory.forwardOverlays {
+    if let tab = state.tabs[id], tab.url.isEmpty, tab.unloaded != true, !truthy(tab.pageIn),
+      tab.profileId == overlay.profile, state.engineProfile(tab.profileId) == overlay.engineProfile,
+      (overlay.engine == nil || tab.engine == overlay.engine),
+      (memory.pageNavigationRevisions[id] ?? 0) == overlay.requestRevision { continue }
+    memory.forwardOverlays[id] = nil
+    if var page = memory.pages[id], page.newTabShownUrl != nil {
+      page.newTabShownUrl = nil
+      if page.contextRevision < pageMaximumSafeInteger { page.contextRevision += 1 }
+      memory.pages[id] = page
+    }
+  }
+  memory.pageFromNewTab = memory.pageFromNewTab.filter { id in
+    state.tabs[id].map { $0.unloaded != true && !truthy($0.pageIn) } == true
+  }
   if !memory.internalPageFromNewTab.isEmpty {
     memory.internalPageFromNewTab = memory.internalPageFromNewTab.filter { id in
       state.tabs[id].map { $0.unloaded != true } == true

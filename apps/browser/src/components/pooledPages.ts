@@ -3,8 +3,7 @@ import { isPageCurrent } from "@solara/store";
 import type { PooledPageIdentity, PooledPresentationName, TabPool } from "@solara/settings";
 import { holdModuleEvent } from "../lib/nativeEvents";
 import { notePooledPage, webviewRef } from "../lib/webviews";
-import { setPageProgress } from "../store/pageProgress";
-import { clearTransientPageFacts, newPageSession, observePageIdentity, pageEventHandlers, publishPageContext, releasePageSession, type PageEventHandlers, type PageSession } from "./pageEvents";
+import { clearTransientPageFacts, newPageSession, observePageIdentity, pageEventHandlers, releasePageSession, type PageEventHandlers, type PageSession } from "./pageEvents";
 
 type PooledPage = {
   session: PageSession;
@@ -19,24 +18,23 @@ function pageIdentity({ tabId, sessionGeneration, registrationGeneration }: Pool
   return { tabId, sessionGeneration, registrationGeneration };
 }
 
-function pageCreated(pool: TabPool, engine: PageEngine, seq: number, identity: PooledPageIdentity, contextRevision?: number) {
+function pageCreated(pool: TabPool, engine: PageEngine, seq: number, identity: PooledPageIdentity) {
   const { tabId, registrationGeneration, sessionGeneration } = identity;
   if (!isPageCurrent(identity)) return;
   const existing = pooled.get(tabId)?.session;
   const previous = existing?.identity;
   if (existing && previous?.sessionGeneration === sessionGeneration && previous.registrationGeneration === registrationGeneration) {
-    if (observePageIdentity(existing, identity, contextRevision)) publishPageContext(tabId);
+    observePageIdentity(existing, identity);
     return;
   }
   pageGone(tabId);
   if (previous) clearTransientPageFacts(tabId);
   const session = newPageSession(tabId, engine, seq < 0 ? null : { seq });
-  if (!observePageIdentity(session, identity, contextRevision)) return;
+  if (!observePageIdentity(session, identity)) return;
   const register = webviewRef(tabId);
   register(pooledWebViewHandle((method, args) => pool.pageCall(tabId, method, args, registrationGeneration)));
   notePooledPage(tabId, true);
   pooled.set(tabId, { session, handlers: pageEventHandlers(session), register });
-  publishPageContext(tabId);
 }
 
 function pageGone(tabId: string) {
@@ -46,16 +44,17 @@ function pageGone(tabId: string) {
   notePooledPage(tabId, false);
   page.register(null);
   releasePageSession(page.session);
-  setPageProgress(tabId, 0);
 }
 
-function withCurrentPage<K extends PooledPresentationName>(identity: PooledPageIdentity, name: K, callback: (handlers: PageEventHandlers) => void) {
+function withCurrentPage(identity: PooledPageIdentity, name: PooledPresentationName, callback: (handlers: PageEventHandlers) => void, eventSeq?: number) {
   const page = pooled.get(identity.tabId);
   if (!page) return;
+  const navigationEventSeq = name === "onNavigationChange" ? eventSeq : undefined;
+  if (name === "onNavigationChange" && !Number.isSafeInteger(navigationEventSeq)) return;
   holdModuleEvent(`top${name.slice(2)}`, () => {
     const current = page.session.identity;
     if (pooled.get(identity.tabId) === page && current?.sessionGeneration === identity.sessionGeneration
-      && current.registrationGeneration === identity.registrationGeneration && isPageCurrent(identity)) callback(page.handlers);
+      && current.registrationGeneration === identity.registrationGeneration && isPageCurrent(identity, navigationEventSeq)) callback(page.handlers);
   });
 }
 
@@ -63,12 +62,12 @@ export function startPooledPages(pool: TabPool) {
   const listen = <K extends PooledPresentationName>(name: K, present: (handlers: PageEventHandlers, payload: ViewEventPayload<K>) => void) =>
     pool.addListener(name, (event) => {
       const identity = pageIdentity(event);
-      if (identity) withCurrentPage(identity, name, (handlers) => present(handlers, event.payload as ViewEventPayload<K>));
+      if (identity) withCurrentPage(identity, name, (handlers) => present(handlers, event.payload as ViewEventPayload<K>), event.eventSeq);
     });
   const subscriptions = [
     pool.addListener("onPageCreated", (event) => {
       const identity = pageIdentity(event);
-      if (identity) pageCreated(pool, event.payload.engine, event.payload.seq, identity, event.contextRevision);
+      if (identity) pageCreated(pool, event.payload.engine, event.payload.seq, identity);
     }),
     pool.addListener("onPageGone", (event) => {
       const identity = pageIdentity(event);
@@ -77,16 +76,10 @@ export function startPooledPages(pool: TabPool) {
       if (current?.sessionGeneration === identity.sessionGeneration && current.registrationGeneration === identity.registrationGeneration)
         pageGone(identity.tabId);
     }),
-    pool.addListener("onPageIssue", (event) => {
-      const identity = pageIdentity(event);
-      if (identity) withCurrentPage(identity, "onPageIssue", (handlers) =>
-        handlers.onPageIssue({ ...(event.payload as ViewEventPayload<"onPageIssue">), ...identity }));
-    }),
     listen("onReady", (handlers, payload) => handlers.onReady(...unwrapPageEvent("onReady", payload))),
     listen("onNavigationChange", (handlers, payload) => handlers.onNavigationChange(...unwrapPageEvent("onNavigationChange", payload))),
     listen("onDownloadNavigation", (handlers, payload) => handlers.onDownloadNavigation(...unwrapPageEvent("onDownloadNavigation", payload))),
     listen("onLoadError", (handlers, payload) => handlers.onLoadError(...unwrapPageEvent("onLoadError", payload))),
-    listen("onProgress", (handlers, payload) => handlers.onProgress(...unwrapPageEvent("onProgress", payload))),
     listen("onMedia", (handlers, payload) => handlers.onMedia(...unwrapPageEvent("onMedia", payload))),
     listen("onStatus", (handlers, payload) => handlers.onStatus(...unwrapPageEvent("onStatus", payload))),
     listen("onCrashed", (handlers, payload) => handlers.onCrashed(...unwrapPageEvent("onCrashed", payload))),
@@ -106,11 +99,14 @@ export function startPooledPages(pool: TabPool) {
       if (pooled.has(page.tabId)) continue;
       const identity = pageIdentity(page);
       if (!identity) continue;
-      pageCreated(pool, page.engine, -1, identity, page.contextRevision);
+      pageCreated(pool, page.engine, -1, identity);
       const { ready, navigation } = page;
       if (ready) withCurrentPage(identity, "onReady", (handlers) => handlers.onReady(...unwrapPageEvent("onReady", ready)));
-      if (navigation) withCurrentPage(identity, "onNavigationChange", (handlers) =>
-        handlers.onNavigationChange(...unwrapPageEvent("onNavigationChange", navigation as ViewEventPayload<"onNavigationChange">)));
+      if (navigation) {
+        const report = navigation as ViewEventPayload<"onNavigationChange"> & { eventSeq?: number };
+        withCurrentPage(identity, "onNavigationChange", (handlers) =>
+          handlers.onNavigationChange(...unwrapPageEvent("onNavigationChange", report)), report.eventSeq);
+      }
     }
   });
   return () => {

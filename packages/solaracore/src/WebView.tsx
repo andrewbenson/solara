@@ -11,6 +11,7 @@ export type NavigationState = {
   canGoBack: boolean;
   canGoForward: boolean;
   isLoading: boolean;
+  rendererCrashed?: boolean;
   themeColor: string | null;
   themeColorSource: "meta" | "header" | "background" | null;
   initialDocumentAccessed?: boolean;
@@ -107,19 +108,17 @@ export type ExtensionActionResult = "none" | "popup" | "sidePanel";
 export type PageNativeIdentity = { tabId: string; sessionGeneration: string; registrationGeneration: number };
 export type StoreReportDisposition = { kind: "fallback" } | ({ kind: "reserved"; eventSeq?: number } & Omit<PageNativeIdentity, "tabId">) | { kind: "rejected"; sessionGeneration?: string; registrationGeneration?: number };
 export type PageCreated = PageNativeIdentity & { generation: string; reestablished?: boolean };
-export type PageIssue = PageNativeIdentity & { accepted?: boolean; clearNewTabShown?: boolean; contextRevision?: number; navigation?: { seq: number; url: string; userInitiated?: boolean } | null };
 
 export type WebViewProps = ViewProps & {
   acceptStoreReport?: (report: StoreReportDisposition) => boolean;
   onStoreEventHandled?: (report: StoreReportDisposition) => void;
   onPageCreated?: (page: PageCreated) => void;
-  onPageIssue?: (issue: PageIssue) => void;
   engine?: PageEngine;
   url?: string;
   profile?: string;
   adoptId?: string;
   transferKey?: string;
-  pageContext?: { windowId?: string; navigationSeq: number | null; contextRevision: number; wasNewTab: boolean; newTabShownUrl: string | null };
+  pageContext?: { windowId: string };
   temporary?: boolean;
   temporarySource?: string;
   standalone?: boolean;
@@ -133,7 +132,6 @@ export type WebViewProps = ViewProps & {
   shownUrl?: string;
   autoPictureInPicture?: boolean;
   onNavigationChange?: (state: NavigationState) => void;
-  onProgress?: (progress: number) => void;
   onFavicon?: (url: string, candidates: string[]) => void;
   onMedia?: (state: MediaState) => void;
   onNowPlaying?: (state: NowPlaying | null) => void;
@@ -214,9 +212,7 @@ export type DiscardOutcome = "discarded" | "already" | "refused" | "unsupported"
 type Evt<T> = (e: NativeSyntheticEvent<T>) => void;
 type NativeEvents = {
   onPageCreated: PageCreated;
-  onPageIssue: PageIssue;
   onNavigationChange: NavigationState;
-  onProgress: { progress: number };
   onFavicon: { url: string; urls: string[] };
   onMedia: MediaState;
   onNowPlaying: { state: NowPlaying | null };
@@ -250,9 +246,7 @@ type NativeProps = Omit<WebViewProps, Handlers | "acceptStoreReport"> & { [K in 
 
 const unwrap: { [K in Handlers]: (e: NativeEvents[K]) => Parameters<NonNullable<WebViewProps[K]>> } = {
   onPageCreated: (e) => [e],
-  onPageIssue: (e) => [e],
   onNavigationChange: (e) => [{ ...e, url: toAppUrl(e.url) }],
-  onProgress: (e) => [e.progress],
   onFavicon: (e) => [e.url, e.urls],
   onMedia: (e) => [e],
   onNowPlaying: (e) => [e.state],
@@ -392,12 +386,18 @@ export type ViewEventPayload<K extends ViewEventName> = NativeEvents[K];
 export const unwrapPageEvent = <K extends Handlers>(name: K, payload: NativeEvents[K]) =>
   unwrap[name](payload);
 
-const pageAuthority = requireOptionalNativeModule<{ isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number): boolean }>("SolaraStoreAdapter");
+const pageAuthority = requireOptionalNativeModule<{
+  isPageCurrent(tabId: string, sessionGeneration: string, registrationGeneration: number, navigationEventSeq?: number): boolean;
+}>("SolaraStoreAdapter");
 
 export function deliverWebViewEvent<K extends Handlers>(props: WebViewProps, name: K, payload: NativeEvents[K] & { storeReport?: StoreReportDisposition }): boolean {
   const report = payload.storeReport;
   if (report?.kind === "rejected") return false;
-  if (report?.kind === "reserved" && (!props.transferKey || !pageAuthority?.isPageCurrent(props.transferKey, report.sessionGeneration, report.registrationGeneration))) return false;
+  if (report?.kind === "reserved") {
+    const navigationEventSeq = name === "onNavigationChange" ? report.eventSeq : undefined;
+    if (name === "onNavigationChange" && !Number.isSafeInteger(navigationEventSeq)) return false;
+    if (!props.transferKey || !pageAuthority?.isPageCurrent(props.transferKey, report.sessionGeneration, report.registrationGeneration, navigationEventSeq)) return false;
+  }
   if (report && props.acceptStoreReport?.(report) === false) return false;
   const handler = props[name] as ((...args: unknown[]) => void) | undefined;
   if (!handler) return false;

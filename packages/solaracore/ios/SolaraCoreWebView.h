@@ -97,6 +97,7 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 
 - (void)loadURL:(NSString *)url;
 - (void)loadURL:(NSString *)url userInitiated:(BOOL)userInitiated NS_SWIFT_NAME(loadURL(_:userInitiated:));
+- (void)loadURL:(NSString *)url userInitiated:(BOOL)userInitiated freshNavigationAfterTransfer:(BOOL)freshNavigationAfterTransfer NS_SWIFT_NAME(loadURL(_:userInitiated:freshNavigationAfterTransfer:));
 - (void)goBack;
 - (void)goForward;
 - (void)goToHistoryOffset:(NSInteger)offset;

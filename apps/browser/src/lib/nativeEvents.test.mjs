@@ -39,12 +39,12 @@ function setup() {
 test("page reports wait for the calls queued behind them, then apply in order as one batch", () => {
   const { log, scheduled, event } = setup();
   event("topNavigationChange");
-  event("topProgress");
+  event("topFavicon");
   event("topFavicon");
   assert.deepEqual(log, [], "held");
   assert.equal(scheduled.length, 1, "one flush scheduled for the run");
   scheduled[0]();
-  assert.deepEqual(log, ["[", "topNavigationChange", "topProgress", "topFavicon", "]"]);
+  assert.deepEqual(log, ["[", "topNavigationChange", "topFavicon", "topFavicon", "]"]);
   scheduled[0]();
   assert.equal(log.length, 5, "a second flush has nothing left");
 });
@@ -54,20 +54,20 @@ test("anything else applies the held reports before it runs: events, timers, cal
   event("topNavigationChange");
   event("topOpenWindow");
   assert.deepEqual(log, ["[", "topNavigationChange", "]", "topOpenWindow"], "a page opening a window isn't held, and comes after");
-  event("topProgress");
+  event("topFavicon");
   bridge.__callFunction("JSTimers", "callTimers", [[1]]);
   event("topStatus");
   bridge.__invokeCallback(7, []);
-  assert.deepEqual(log.slice(4), ["[", "topProgress", "]", "JSTimers.callTimers", "[", "topStatus", "]", "callback 7"]);
+  assert.deepEqual(log.slice(4), ["[", "topFavicon", "]", "JSTimers.callTimers", "[", "topStatus", "]", "callback 7"]);
   assert.equal(scheduled.length, 3, "a new run after each flush schedules its own");
 });
 
 test("a report that throws doesn't drop the ones after it, and is reported from a task of its own", () => {
   const { log, errors, scheduled, event } = setup();
   event("topNavigationChange", { throws: "boom" });
-  event("topProgress");
+  event("topFavicon");
   scheduled[0]();
-  assert.deepEqual(log, ["[", "topProgress", "]"]);
+  assert.deepEqual(log, ["[", "topFavicon", "]"]);
   assert.deepEqual(errors, []);
   scheduled[1]();
   assert.deepEqual(errors, ["boom"]);
@@ -76,10 +76,10 @@ test("a report that throws doesn't drop the ones after it, and is reported from 
 test("a flush set off while one runs applies the rest first, in the same batch", () => {
   const { log, scheduled, event } = setup();
   event("topNavigationChange", { reenter: true });
-  event("topProgress");
+  event("topFavicon");
   event("topFavicon");
   scheduled[0]();
-  assert.deepEqual(log, ["[", "topNavigationChange", "topProgress", "topFavicon", "listener", "]"]);
+  assert.deepEqual(log, ["[", "topNavigationChange", "topFavicon", "topFavicon", "listener", "]"]);
 });
 
 test("a reporter that throws can't drop reports or the call that applied them", () => {
@@ -94,9 +94,9 @@ test("a reporter that throws can't drop reports or the call that applied them", 
   const scheduled = [];
   holdPageReports(bridge, createHold({ batch: (u) => u(), schedule: (c) => scheduled.push(c), report: () => { throw new Error("reporter"); } }));
   bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topNavigationChange", { throws: true }]);
-  bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topProgress", {}]);
+  bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topFavicon", {}]);
   bridge.__invokeCallback(7, []);
-  assert.deepEqual(log, ["topProgress", "callback 7"]);
+  assert.deepEqual(log, ["topFavicon", "callback 7"]);
   assert.throws(() => scheduled[1](), /reporter/, "the reporter's own error surfaces in its task");
   bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topMedia", { throws: true }]);
   bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topStatus", { throws: true }]);
@@ -104,7 +104,7 @@ test("a reporter that throws can't drop reports or the call that applied them", 
   assert.equal(scheduled.length, 5, "two errors, two tasks: one throwing reporter can't swallow the other");
   bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, "topStatus", {}]);
   scheduled[5]();
-  assert.deepEqual(log, ["topProgress", "callback 7", "topStatus"], "and the queue starts afresh");
+  assert.deepEqual(log, ["topFavicon", "callback 7", "topStatus"], "and the queue starts afresh");
 });
 
 test("a native module's listener runs after the held reports, in one batch with them", () => {
@@ -151,9 +151,9 @@ test("a flush's reports run in one store transaction; a listener's error at its 
   holdPageReports(bridge, held);
   const event = (name) => bridge.__callFunction("RCTEventEmitter", "receiveEvent", [1, name, {}]);
   event("topNavigationChange");
-  event("topProgress");
+  event("topFavicon");
   scheduled[0]();
-  assert.deepEqual(log, ["{", "topNavigationChange", "topProgress", "}"]);
+  assert.deepEqual(log, ["{", "topNavigationChange", "topFavicon", "}"]);
   event("topFavicon");
   scheduled[1]();
   assert.deepEqual(log.slice(4), ["{", "topFavicon", "}"]);

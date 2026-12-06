@@ -508,8 +508,11 @@ extension Session {
       closePanel(tab.windowId)
       return
     }
-    if (tab.navigation?.url ?? tab.url).isEmpty, SettingsOpening.internalPage(of: url, isAppScheme: isAppScheme) != nil {
-      memory.internalPageFromNewTab.insert(id)
+    if tab.url.isEmpty && !truthy(tab.adoptId) {
+      memory.pageFromNewTab.insert(id)
+      if SettingsOpening.internalPage(of: url, isAppScheme: isAppScheme) != nil {
+        memory.internalPageFromNewTab.insert(id)
+      }
     }
     let base = userInitiated && !tab.url.isEmpty ? forgetOpeners(s, tab.windowId) : s
     let internalPage = config.routesApplicationURLs ? InternalPageDestination(url: url) : nil

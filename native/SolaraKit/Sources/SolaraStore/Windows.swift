@@ -64,7 +64,10 @@ extension Session {
       var t = tab
       t.adoptId = nil
       t.windowId = targetId
-      t.navigation = hasLoadedPage(tab) ? navigationTo(t.url) : nil
+      if memory.forwardOverlays[tab.id] == nil {
+        t.navigation = hasLoadedPage(tab) ? navigationTo(t.url) : nil
+      }
+      pageNavigationRewrites[t.id] = t
       if activeTabIds[t.profileId] == nil {
         activeTabIds[t.profileId] = t.id
         if t.profileId == w.profileId { t.shownAt = now }

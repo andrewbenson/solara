@@ -886,6 +886,16 @@ static void ShareFromContext(NSDictionary<NSString *, id> *context, NSView *view
 
 static void (^gPageLoadHook)(NSDictionary<NSString *, id> *);
 
+static char kProgressLoadID;
+
+static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
+  NSString *value = replace ? nil : objc_getAssociatedObject(tab, &kProgressLoadID);
+  if (value) return value;
+  value = NSUUID.UUID.UUIDString;
+  if (tab) objc_setAssociatedObject(tab, &kProgressLoadID, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  return value;
+}
+
 @implementation SolaraCoreWebView {
   SolaraCoreTab *_tab;
   NSString *_credentialURL;
@@ -928,6 +938,8 @@ static void (^gPageLoadHook)(NSDictionary<NSString *, id> *);
   CFTimeInterval _sentProgressAt;
   double _sentProgress;
   BOOL _progressQueued;
+  NSUInteger _progressRevision;
+  BOOL _progressLoadPrepared;
   CFTimeInterval _linkDropAt;
   NSMutableDictionary<NSString *, NSDictionary *> *_nowPlaying;
   NSString *_nowPlayingFrame;
@@ -1292,7 +1304,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                   if (state.length) tab = [now.coreWindow restoreTab:state profile:profile foreground:NO];
                   if (!tab) tab = [now.coreWindow openTab:url profile:profile foreground:NO];
                   now.hostChanges--;
-                  if (tab && url.length) [later emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES}];
+                  if (tab && url.length) [later emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES, @"loadId" : ProgressLoadID(tab)}];
                   if (tab) [later attach:tab];
                 }];
       return;
@@ -1307,7 +1319,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
     if (!tab) tab = [controller.coreWindow openTab:url.length ? url : @"" profile:profile foreground:NO];
     controller.hostChanges--;
     if (url.length && tab.loading) ACFieldMarkNow(view->_transferKey, @"start");
-    if (tab && url.length) [view emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES}];
+    if (tab && url.length) [view emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES, @"loadId" : ProgressLoadID(tab)}];
     if (tab) [view attach:tab];
     if (tab && url.length) [view focusAfterLoad];
   });
@@ -1525,9 +1537,10 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   const BOOL shownEarly = [SolaraCoreEarlyWindow holdsPage:tab];
   [LiveViews() addObject:self];
   InstallControlPressMonitor();
+  [self invalidateQueuedProgress];
   _tab = tab;
   NSView *page = tab.view;
-  if (page) [self emit:@"physicalPage" payload:@{@"page" : page}];
+  if (page) [self emit:@"physicalPage" payload:@{@"page" : page, @"loadId" : ProgressLoadID(tab)}];
   tab.delegate = self;
   [SolaraCoreTabs setView:self forTab:tab];
   [self markTemporary];
@@ -3282,7 +3295,12 @@ static BOOL PinnedLinkGestureBypassed() {
 }
 
 - (void)tabDidChangeLoading:(SolaraCoreTab *)tab {
+  if (tab != _tab) return;
   if (tab.loading) {
+    [self invalidateQueuedProgress];
+    NSString *loadID = ProgressLoadID(tab, !_progressLoadPrepared);
+    _progressLoadPrepared = NO;
+    [self emit:@"pageLoadStarted" payload:@{@"loadId" : loadID}];
     [SolaraCoreHost extensionInstallRequesterInvalidated:solaracore_host::BrowserId(tab)];
     _extensionStoreURL = nil;
     _extensionStoreSequence++;
@@ -3295,6 +3313,7 @@ static BOOL PinnedLinkGestureBypassed() {
   if (!tab.loading && tab.url.length && ![tab.url hasPrefix:@"about:"]) [self revealLittlePage:YES];
   if (tab.loading) [self resetBlocked:YES];
   if (tab.loading) ACFieldMarkNow(_transferKey, @"start");
+  if (!tab.loading) _progressLoadPrepared = NO;
   if (tab.loading) _hookPageLoading = YES;
   else if (_hookPageLoading) {
     _hookPageLoading = NO;
@@ -3339,16 +3358,24 @@ static BOOL PinnedLinkGestureBypassed() {
   [self queueNavigation];
 }
 
+- (void)invalidateQueuedProgress {
+  _progressQueued = NO;
+  _progressRevision++;
+  _sentProgress = -1;
+}
+
 - (void)tabDidChangeProgress:(SolaraCoreTab *)tab {
+  if (tab != _tab) return;
   const double progress = tab.progress;
   const CFTimeInterval wait = _sentProgressAt + 0.1 - CACurrentMediaTime();
   if (progress <= 0.1 || progress >= 1 || wait <= 0) return [self sendProgress];
   if (_progressQueued) return;
   _progressQueued = YES;
+  const NSUInteger revision = ++_progressRevision;
   __weak SolaraCoreWebView *weakSelf = self;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     SolaraCoreWebView *view = weakSelf;
-    if (view && view->_progressQueued) [view sendProgress];
+    if (view && view->_progressQueued && view->_progressRevision == revision) [view sendProgress];
   });
 }
 
@@ -3357,7 +3384,7 @@ static BOOL PinnedLinkGestureBypassed() {
   if (!_tab || _tab.progress == _sentProgress) return;
   _sentProgress = _tab.progress;
   _sentProgressAt = CACurrentMediaTime();
-  [self emit:@"progress" payload:@{@"progress" : @(_sentProgress)}];
+  [self emit:@"progress" payload:@{@"progress" : @(_sentProgress), @"loadId" : ProgressLoadID(_tab)}];
 }
 
 - (void)tab:(SolaraCoreTab *)tab didRequestAppURL:(NSString *)url userGesture:(BOOL)userGesture {
@@ -3744,13 +3771,17 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)loadURL:(NSString *)url userInitiated:(BOOL)userInitiated {
+  [self loadURL:url userInitiated:userInitiated freshNavigationAfterTransfer:NO];
+}
+
+- (void)loadURL:(NSString *)url userInitiated:(BOOL)userInitiated freshNavigationAfterTransfer:(BOOL)freshNavigationAfterTransfer {
   _temporaryStopped = NO;
   if (!url.length) return;
   NSString *transferred = _transferredURL;
   _transferredURL = nil;
   NSString *creating = _creatingURL;
   _creatingURL = nil;
-  if (_tab && SamePage(url, transferred)) return;
+  if (!freshNavigationAfterTransfer && _tab && SamePage(url, transferred)) return;
   if ((_tab || _creating) && [url isEqualToString:creating] && CACurrentMediaTime() - _creatingAt < 2) return;
   [self emit:@"requestAccepted" payload:@{@"url" : url}];
   if (_tab) return [self loadNow:url userInitiated:userInitiated];
@@ -3763,8 +3794,10 @@ static NSString *LinkKeyAction(NSString *key) {
   if ([self skipsNavigationDownload:url userInitiated:userInitiated]) return;
   if (url.length && ![url hasPrefix:@"about:"]) [self holdLittlePage];
   ACFieldMarkNow(_transferKey, @"request");
+  [self invalidateQueuedProgress];
+  _progressLoadPrepared = YES;
+  [self emit:@"execution" payload:@{@"url" : url, @"constructor" : @NO, @"loadId" : ProgressLoadID(_tab, YES)}];
   [_tab loadURL:url userInitiated:userInitiated];
-  [self emit:@"execution" payload:@{@"url" : url, @"constructor" : @NO}];
   [self focusAfterLoad];
 }
 
@@ -3807,6 +3840,7 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)stopLoading {
+  [self invalidateQueuedProgress];
   if (_temporary && _tab.loading) _temporaryStopped = YES;
   [_tab stop];
 }

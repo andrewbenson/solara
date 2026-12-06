@@ -3,8 +3,8 @@ import { opaqueCard } from "../lib/opaqueCard";
 import { persistEngine } from "../lib/engines";
 import { tabEngine } from "../store/engines";
 import { webviewRef } from "../lib/webviews";
-import { setPageProgress } from "../store/pageProgress";
-import { acceptPageReport, currentPageContext, followNavigation, newPageSession, pageEventHandlers, releasePageSession } from "./pageEvents";
+import { nativeForwardOverlay } from "@solara/store";
+import { acceptPageReport, followNavigation, newPageSession, pageEventHandlers, releasePageSession } from "./pageEvents";
 import { memo, useEffect, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
 import { useTheme } from "../lib/theme";
@@ -12,7 +12,6 @@ import { useBrowser } from "../store/browser";
 import { shallowEqual, useTabValue } from "../store/tabWatch";
 import { engineProfile } from "../store/model";
 import type { Tab } from "../store/types";
-import { usePages } from "./layout/pageState";
 import { usePagePresentationColor } from "./layout/windowLayout";
 
 const webViewTab = (t: Tab | undefined) => ({ navigation: t?.navigation, adoptId: t?.adoptId, profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
@@ -36,11 +35,7 @@ function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engi
   const [session] = useState(() => newPageSession(tabId, engine, null));
   const handlers = useMemo(() => pageEventHandlers(session), [session]);
 
-  const contextKey = usePages((s) => {
-    const page = s.pages[tabId];
-    return `${!!page?.wasNewTab}|${page?.newTabShown?.url ?? ""}`;
-  });
-  const pageContext = useMemo(() => ({ ...currentPageContext(tabId), windowId }), [windowId, tabId, navigation?.seq, contextKey]);
+  const pageContext = useMemo(() => ({ windowId }), [windowId]);
   const seq = navigation?.seq;
   useEffect(() => {
     if (session.factsOwner === "js") followNavigation(session, navigation);
@@ -49,7 +44,6 @@ function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engi
     if (session.factsOwner === "js") persistEngine(tabId, engine);
     return () => {
       releasePageSession(session);
-      if (session.factsOwner === "js") setPageProgress(tabId, 0);
     };
   }, []);
 
@@ -58,7 +52,7 @@ function EngineWebView({ windowId, tabId, visible, warm, neighbour, peekOf, engi
       ref={ref}
       engine={engine}
       style={StyleSheet.absoluteFill}
-      url={navigation?.url ?? (adoptId ? tab()?.url : undefined)}
+      url={(shownUrl ? undefined : nativeForwardOverlay(tabId)?.url) ?? navigation?.url ?? (adoptId ? tab()?.url : undefined)}
       profile={engineProfile(profileId)}
       adoptId={adoptId}
       transferKey={tabId}

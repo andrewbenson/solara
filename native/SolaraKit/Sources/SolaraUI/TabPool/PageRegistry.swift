@@ -28,6 +28,7 @@ public struct PageRegistration: Equatable, Hashable, Sendable {
 public struct PageRuntimeState: Equatable, Sendable {
   public var capturing = false
   public var newTabShown = false
+  public var loadProgress = 0.0
   public var fullscreen = false
   public var crashed = false
   public var unresponsive = false

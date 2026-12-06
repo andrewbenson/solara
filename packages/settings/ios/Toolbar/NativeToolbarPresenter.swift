@@ -80,6 +80,12 @@ final class NativeToolbarPresenter {
     publish(nil, nil)
   }
 
+  static func refreshLoadProgress(_ tabId: String) {
+    for presenter in live.allObjects where presenter.input?.tabId == tabId || presenter.holder == tabId {
+      presenter.refresh()
+    }
+  }
+
   static func refreshContributions() {
     for presenter in live.allObjects { presenter.refresh() }
   }
@@ -195,6 +201,14 @@ final class NativeToolbarPresenter {
       extensionProjection = projection
       let data = projection["buttons"].flatMap { try? JSONSerialization.data(withJSONObject: $0.foundation) }
       extensionButtons = data.flatMap { try? JSONDecoder().decode([ToolbarButtonState].self, from: $0) } ?? []
+    }
+    let pageId = page.tab.pageIn ?? tabId
+    if let store {
+      let history = store.menuHistoryFacts(pageId)
+      input.newTabShown = history.newTabShown
+      input.backToNewTab = history.backToNewTab
+      input.historyKnown = history.historyKnown
+      input.progress = PageIssuer.shared?.runtimeState(tabId: pageId)?.loadProgress
     }
     input.hints = Self.shortcutHints()
     let toolbar = ToolbarPresenter.present(input, state: state, page: page, shell: NativeWindowShell.active(windowId),

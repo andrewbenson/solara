@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -150,56 +149,6 @@ test("a delayed shell history event does not select a row from a reopened menu",
   f.document = "document-a";
   handlers["pane.history"]("w", "a", { ...eventFromFirstMenu, instance: 2 });
   assert.deepEqual(f.effects, [["dismiss"], ["history", "a", "two"]]);
-});
-
-test("native New Tab presentation updates the holder and rejects a delayed same-URL document", () => {
-  const path = "apps/browser/src/components/layout/history.ts";
-  const fixture = (source) => {
-    const url = "https://first.test";
-    const state = {
-      tabs: { copy: { windowId: "w1", pageIn: "holder", url }, holder: { windowId: "w2", url, title: "First" } },
-      updateTab: (id, patch) => Object.assign(state.tabs[id], patch),
-    };
-    const pages = { copy: {}, holder: { backToNewTab: true } };
-    const handlers = {};
-    let document = "first";
-    compile(path, {
-      "zustand": { create: (factory) => factory() },
-      "@solara/settings": { pageCommandReceipt: () => document },
-      "../../store/browser": { useBrowser: { getState: () => state, subscribe: () => {} } },
-      "../settings/nativeSettings": { addNativeSettingsHandlers: (next) => Object.assign(handlers, next) },
-      "../pageEvents": { publishPageContext: () => {} },
-      "../pages/urls": { tabDestination: (tab) => tab.url, internalPageOf: () => null },
-      "./pageState": { pageOf: (id) => pages[id], patchPage: (id, patch) => Object.assign(pages[id], patch) },
-    }, source);
-    const present = (showing) => handlers["pane.historyPresentation"]("holder", "w2", state.tabs.holder.url, showing, "first");
-    const snapshot = () => structuredClone({ tabs: state.tabs, pages });
-    return { present, snapshot, replaceDocument: () => { document = "second"; } };
-  };
-
-  const candidate = fixture();
-  const initial = candidate.snapshot();
-  candidate.present(true);
-  const shown = candidate.snapshot();
-  assert.equal(shown.tabs.holder.url, "");
-  assert.equal(shown.tabs.copy.url, initial.tabs.copy.url);
-  assert.equal(shown.pages.holder.newTabShown.url, initial.tabs.holder.url);
-  candidate.present(false);
-  const restored = candidate.snapshot();
-  assert.equal(restored.tabs.holder.url, initial.tabs.holder.url);
-  assert.equal(restored.pages.holder.newTabShown, null);
-  candidate.replaceDocument();
-  candidate.present(true);
-  assert.deepEqual(candidate.snapshot(), restored);
-
-  if (process.env.SOLARA_PAGE_EVENTS_BASELINE) {
-    const source = execFileSync("git", ["show", `${process.env.SOLARA_PAGE_EVENTS_BASELINE}:${path}`], { cwd: root, encoding: "utf8" });
-    const main = fixture(source);
-    main.present(true);
-    assert.deepEqual(main.snapshot(), shown);
-    main.present(false);
-    assert.deepEqual(main.snapshot(), restored);
-  }
 });
 
 test("a refused native tab close does not fall through to a workspace write", async () => {

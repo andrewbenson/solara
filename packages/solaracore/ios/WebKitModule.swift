@@ -131,9 +131,7 @@ final class WebKitTabView: ExpoView, WebKitTabDelegate, @preconcurrency RCTInval
   let tab = WebKitTab(frame: .zero)
 
   let onPageCreated = EventDispatcher()
-  let onPageIssue = EventDispatcher()
   let onNavigationChange = EventDispatcher()
-  let onProgress = EventDispatcher()
   let onFavicon = EventDispatcher()
   let onMedia = EventDispatcher()
   let onNowPlaying = EventDispatcher()

@@ -51,6 +51,7 @@ struct TabPageModelTests {
     #expect(m.reported(TabNavigationReport(url: "https://a.test/", title: "A"), TabPageContext(newTabShownUrl: "https://a.test/")) == [.keepNewTabShown(title: "A")])
     #expect(m.reported(TabNavigationReport(url: "https://b.test/", title: "B"), TabPageContext(newTabShownUrl: "https://a.test/")) == [
       .clearNewTabShown, .navigated(url: "https://b.test/", title: "B", isLoading: false, canGoBack: false, canGoForward: false),
+      .leftPage(from: "https://a.test/", to: "https://b.test/")
     ])
   }
 

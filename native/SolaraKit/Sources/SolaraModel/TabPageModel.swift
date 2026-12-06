@@ -143,7 +143,7 @@ public struct TabPageModel: Equatable, Sendable {
   public mutating func reported(_ report: TabNavigationReport, _ context: TabPageContext) -> [TabPageEffect] {
     let url = report.initialDocumentAccessed && report.committedInitial == true ? "about:blank" : report.url
     let untouched = report.committedInitial.map { $0 && !report.initialDocumentAccessed } ?? (report.url.isEmpty && !context.openedByAdoption)
-    let target = pending ?? (lastPage == nil ? context.navigationUrl : nil)
+    let target = context.prewarmOnly && pending == "about:blank" ? nil : pending ?? (lastPage == nil ? context.navigationUrl : nil)
     var effects: [TabPageEffect] = []
     if target == nil, context.prewarmOnly {
       if Self.isBlank(url) { return [] }
@@ -155,7 +155,10 @@ public struct TabPageModel: Equatable, Sendable {
     }
     pending = nil
     if let kept = context.newTabShownUrl {
-      if url == kept { return effects + [.keepNewTabShown(title: report.title)] }
+      if url == kept {
+        lastPage = Self.pageKey(url)
+        return effects + [.keepNewTabShown(title: report.title)]
+      }
       effects.append(.clearNewTabShown)
     }
     if fromNewTab, !Self.isBlank(url) { effects.append(.backToNewTab) }

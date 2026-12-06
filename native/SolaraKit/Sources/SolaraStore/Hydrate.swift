@@ -183,6 +183,9 @@ extension Session {
   public func hydrate(_ data: HydrateData) {
     let next = hydrated(data, base: state)
     memory.pages = [:]
+    memory.forwardOverlays = [:]
+    memory.pageNavigationRevisions = [:]
+    memory.pageFromNewTab = []
     memory.internalPageFromNewTab = []
     memory.feedWatermark = memory.feedWatermark.filter { next.tabs[$0.key] != nil }
     memory.pageProducerFence = memory.pageProducerFence.filter { next.tabs[$0.key] != nil }

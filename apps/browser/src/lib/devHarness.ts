@@ -80,9 +80,6 @@ export function startDevHarness() {
         openPeekInSplit: (windowId: string) => action(windowId, "split"),
       };
     },
-    get pageProgress(): typeof import("../store/pageProgress") {
-      return require("../store/pageProgress");
-    },
     get toasts(): typeof import("../components/layout/splitActions").useToasts {
       return require("../components/layout/splitActions").useToasts;
     },

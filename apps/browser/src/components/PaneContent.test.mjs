@@ -53,6 +53,7 @@ async function fixture() {
   }, renderer, true);
   const CastHost = leaf("CastHost");
   const modules = {
+    "@solara/store": { nativeForwardOverlay: () => null },
     react,
     "react/jsx-runtime": require("react/jsx-runtime"),
     zustand: require("zustand"),

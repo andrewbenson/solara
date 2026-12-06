@@ -37,6 +37,7 @@ public struct RNPageHostHooks {
   public let start: @MainActor (RNPageAttachment, @escaping @MainActor @Sendable () -> Void) -> Void
   public let detach: @MainActor (RNPageAttachment) -> Void
   public let reserve: @MainActor (RNPageAttachment, String, [String: Any]) -> RNPageReportDisposition
+  public let navigationPresentationCrashed: @MainActor (RNPageAttachment, Int) -> Bool?
   public let call: @MainActor (RNPageAttachment?, NSView, String?, Bool, String, [Any], @escaping @MainActor @Sendable (Any?) -> Void, @escaping @MainActor @Sendable (String, String) -> Void) -> Void
   public let deliver: @MainActor (@escaping @MainActor @Sendable () -> Void) -> Void
 
@@ -45,6 +46,7 @@ public struct RNPageHostHooks {
     start: @escaping @MainActor (RNPageAttachment, @escaping @MainActor @Sendable () -> Void) -> Void,
     detach: @escaping @MainActor (RNPageAttachment) -> Void,
     reserve: @escaping @MainActor (RNPageAttachment, String, [String: Any]) -> RNPageReportDisposition,
+    navigationPresentationCrashed: @escaping @MainActor (RNPageAttachment, Int) -> Bool?,
     call: @escaping @MainActor (RNPageAttachment?, NSView, String?, Bool, String, [Any], @escaping @MainActor @Sendable (Any?) -> Void, @escaping @MainActor @Sendable (String, String) -> Void) -> Void,
     deliver: @escaping @MainActor (@escaping @MainActor @Sendable () -> Void) -> Void
   ) {
@@ -52,6 +54,7 @@ public struct RNPageHostHooks {
     self.start = start
     self.detach = detach
     self.reserve = reserve
+    self.navigationPresentationCrashed = navigationPresentationCrashed
     self.call = call
     self.deliver = deliver
   }
@@ -110,11 +113,19 @@ public enum RNPageEventTap {
       }
       return
     }
-    guard name != "onPagePhysical", name != "onPageExecution", name != "onPageRequestAccepted", name != "onPageConstructorCaptured" else { return }
+    guard name != "onProgress", name != "onPageLoadStarted", name != "onPagePhysical", name != "onPageExecution", name != "onPageRequestAccepted", name != "onPageConstructorCaptured" else { return }
     var body = payload
     body["storeReport"] = disposition.envelope
-    if let hooks = current() { hooks.deliver { emit(body) } }
-    else { emit(body) }
+    if let hooks = current() {
+      hooks.deliver {
+        var presentation = body
+        if name == "onNavigationChange", let attachment, case .reserved(_, _, let sequence) = disposition, let sequence {
+          guard let crashed = hooks.navigationPresentationCrashed(attachment, sequence) else { return }
+          presentation["rendererCrashed"] = crashed
+        }
+        emit(presentation)
+      }
+    } else { emit(body) }
   }
 
   @MainActor

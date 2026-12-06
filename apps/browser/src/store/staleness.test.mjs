@@ -7,7 +7,6 @@ globalThis.__DEV__ = false;
 const { useBrowser } = await import("./browser.ts");
 const { useTabLive, WindowContext } = await import("./hooks.ts");
 const { useTabValue, useStoreWhile, shallowEqual } = await import("./tabWatch.ts");
-const { usePageProgress, setPageProgress } = await import("./pageProgress.ts");
 const { useSidebarUi, setSidebarUi } = await import("../components/sidebar/state.ts");
 const { usePage, usePages, patchPage } = await import("../components/layout/pageState.ts");
 const { useFavicons, useFavicon, useFaviconTheme, pageKey } = await import("../lib/favicons.ts");
@@ -145,7 +144,6 @@ test("a hidden pane's paused reads are current the render it's shown, and follow
     ({ visible }) => ({
       own: useTabValue(a, (t) => ({ url: t?.url ?? "", zoom: t?.zoom ?? 1 }), shallowEqual),
       popover: useStoreWhile(usePages, visible, (s) => s.popover[a] ?? null),
-      newTabShown: useStoreWhile(usePages, visible, (s) => !!s.pages[a]?.newTabShown),
       hasPage: useStoreWhile(useBrowser, visible, (s) => !!s.tabs[a]?.url),
     }),
     { props: { visible: false } },
@@ -155,13 +153,11 @@ test("a hidden pane's paused reads are current the render it's shown, and follow
   assert.deepEqual(pane.value.own, { url: "https://moved.com/", zoom: 1.5 }, "URL and zoom while hidden");
   const afterOwn = pane.renders;
   usePages.setState((s) => ({ popover: { ...s.popover, [a]: "zoom" } }));
-  patchPage(a, { newTabShown: { url: "x" } });
   assert.equal(pane.pending, false, "paused reads don't wake a hidden pane");
   assert.equal(pane.renders, afterOwn);
   assert.ok(afterOwn > renders);
   const shown = pane.rerender({ visible: true });
   assert.equal(shown.popover, "zoom");
-  assert.equal(shown.newTabShown, true);
   usePages.setState((s) => ({ popover: { ...s.popover, [a]: null } }));
   assert.equal(pane.value.popover, null, "and follows the store while shown");
   S().updateTab(a, { url: "" });
@@ -171,21 +167,6 @@ test("a hidden pane's paused reads are current the render it's shown, and follow
   assert.equal(pane.rerender({ visible: true }).hasPage, true, "a change while hidden again");
   pane.unmount();
   void w;
-});
-
-test("page progress: a bar mounted mid-load starts at the current value, follows reports, and a gone page reads 0", () => {
-  setPageProgress("p", 0.4);
-  const bar = mount(() => usePageProgress("p"));
-  assert.equal(bar.value, 0.4);
-  setPageProgress("p", 0.8);
-  assert.equal(bar.value, 0.8);
-  setPageProgress("p", 0);
-  assert.equal(bar.value, 0, "page gone (closed, slept, another profile)");
-  bar.unmount();
-  const other = mount(({ id }) => usePageProgress(id), { props: { id: "p" } });
-  setPageProgress("q", 0.5);
-  assert.equal(other.rerender({ id: "q" }), 0.5, "a bar that moves to another tab reads that tab's");
-  other.unmount();
 });
 
 const key = engineProfile("default");

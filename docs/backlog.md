@@ -153,10 +153,6 @@ Ideas the owner wants kept, not scheduled. Newest first. Move an item into a pla
 | 2026-10-26 | Air Traffic Control: rules that route links from other apps by URL pattern and source app to Little Solara, a main window, or a specific profile or space (Arc's feature; Dia has per-site `ExternalLinkRule`s too) | Low, revisit in several weeks | Link intake, profile choice and both destinations already exist (store/small.ts, the GURL handler). Build it in the Swift port: rules and matching in the core next to settings, the editor as a pane in native Settings |
 | 2026-10-26 | Telemetry on Solara's own PostHog project | Deferred by the owner | Designed in docs/native/architecture.md (SolaraTelemetry); needs a PostHog project and key |
 
-- **Password "nope" (decline update) can reappear after a move.** 8b.3 remembers dismiss and never answers per
-  receipt so a card isn't re-presented after a tab move, but not "nope"; a nope sent just before a move can bring
-  the card back. Add it to the remembered set with a presenter-dismiss-move leg.
-
 - **Quitting soon after launch trips the engine teardown watchdog (on main too).** Quitting a few seconds after
   launch, Chromium's child-process shutdown wait can outlast the teardown watchdog: exit status 2 after about 9–10 s,
   no crash report (main 2/5 runs, B4 3/5; settled quits pass). Find what the child-process wait is waiting on and
@@ -168,5 +164,3 @@ Ideas the owner wants kept, not scheduled. Newest first. Move an item into a pla
   counters: 18 close counters from one extra React page root mounted and unmounted per close since R2, open,
   pageLoad and switch task counts from Swift's workspace projection events, one Settings call per tab switch
   (19439234), typing.stallMs unattributed. Ceilings left as they are, as the bar to win back.
-- **uBlock Origin 1.77.4 doesn't install:** `ubo.sh`'s patch anchor in `js/diff-updater.js` (`const patchFile =
-  basename(patchPath);`) changed upstream, so the pin stays at 1.76.0. Re-anchor the patch and move the pin.

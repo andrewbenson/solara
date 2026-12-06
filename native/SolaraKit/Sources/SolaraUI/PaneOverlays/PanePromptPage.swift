@@ -25,6 +25,8 @@ public struct PanePasswordPrompt: Equatable, Sendable {
   }
 
   public var key: String { presentation }
+
+  public static func closesOffer(_ action: String) -> Bool { ["dismiss", "never", "nope"].contains(action) }
 }
 
 public struct PaneAutofillPrompt: Equatable, Sendable {
@@ -66,6 +68,8 @@ public struct PaneAutofillPrompt: Equatable, Sendable {
   }
 
   public var key: String { presentation }
+
+  public static func closesOffer(_ action: String) -> Bool { ["dismiss", "decline"].contains(action) }
 }
 
 public struct PaneExternalApp: Equatable, Sendable {

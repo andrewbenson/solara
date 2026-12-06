@@ -501,6 +501,22 @@ try {
         return { held: outcome };
       });
 
+      await rep.check(`${tag}-presenter-decline-update-move`, async () => {
+        const username = await sendLogin("nopemove");
+        await fresh(username, "the first password saves");
+        await login("presenter-nopemove-again");
+        await submit(username, `${username}-changed`);
+        await card("password", "nope");
+        const how = await hold("password", "nope");
+        await roundTrip();
+        const outcome = await release(how);
+        await sleep(1500);
+        const cards = await shownCards();
+        const state = await run("return prompts();");
+        if (cards.length || state.password) throw new Error(`the update card declined before the move came back (${outcome}) ${JSON.stringify({ cards, password: state.password ?? null })}`);
+        return { held: outcome };
+      });
+
       await app.quit();
       app = null;
       continue;

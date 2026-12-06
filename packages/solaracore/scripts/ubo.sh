@@ -3,8 +3,8 @@ set -euo pipefail
 
 vendor="$(cd "$(dirname "$0")/.." && pwd)/vendor"
 
-UBO_VERSION="1.76.0"
-UBO_SHA256="e76a1912426caa7b8679ad11dd140d1529c23db22ddbe892b6f901e9b7763456"
+UBO_VERSION="1.77.4"
+UBO_SHA256="fe5c6ed9c6edfaf0dce1cff875b2629f647be40b8ac571c1a5f8fece8d22e5c4"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1MPdIgJjIsN4Y0N/20GDNPfN4J//aknk5dsH8Y1LBxSnz3Jp/BT187Gub5cv6lee5CUVDmVBa3Yiqow8GMna5KwX+ZP+yc1pt/ewzyNxm2BzoQPgWz+1DgZaahz56/szi1EEtWVYxd3wNxFN4wPDqwV6aqlnV4R3RnxlF1ocw1kDgJ+8BxR1EY+MB+H8bymdef+xB3TNifBZIVmZt81cC3UMOG6KWRTU1wtIXsW+ZqSv5zaeFHLkjG4MPB7EfcMGrvO80ElJBZZLdrTmYOL4uUPsz2Wy6GiPWzpDmzzI9RfsZm11sLiJo63blcPF0Cz3sM0wQfxJPPcQuqkZDReswIDAQAB"
 UBO_PATCH="23"
 ubo="$vendor/ubo"
@@ -96,16 +96,14 @@ patch("js/diff-updater.js",
       "\n"
       "const resolveURL = (path, url) => {\n")
 patch("js/diff-updater.js",
-      "    const patchFile = basename(patchPath);\n"
-      "    return patchFile !== '' && patches.has(patchFile);\n",
-      "    const patchFile = basename(patchPath);\n"
-      "    return patchFile !== '' && patches.has(solaraPatchCacheKey(assetDetails));\n")
+      "    return canonicalPatchURL && patches.has(canonicalPatchURL);\n",
+      "    return canonicalPatchURL && patches.has(solaraPatchCacheKey(assetDetails));\n")
 patch("js/diff-updater.js",
-      "    if ( patches.has(patchFile) ) {\n"
-      "        return patches.get(patchFile);\n"
+      "    if ( patches.has(canonicalPatchURL) ) {\n"
+      "        return patches.get(canonicalPatchURL);\n"
       "    }\n"
       "    const patchDetailsPromise = fetchPatchDetailsFromCDNs(assetDetails);\n"
-      "    patches.set(patchFile, patchDetailsPromise);\n",
+      "    patches.set(canonicalPatchURL, patchDetailsPromise);\n",
       "    const patchCacheKey = solaraPatchCacheKey(assetDetails);\n"
       "    if ( patches.has(patchCacheKey) ) {\n"
       "        return patches.get(patchCacheKey);\n"

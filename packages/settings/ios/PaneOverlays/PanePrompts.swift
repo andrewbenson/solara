@@ -611,7 +611,7 @@ enum PanePrompts {
       default: return
       }
       let username = page.chosenUsername ?? prompt.username
-      if action == "dismiss" || action == "never" { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
+      if PanePasswordPrompt.closesOffer(action) { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
       page.password = nil
       page.chosenUsername = nil
       update(tabId, page)
@@ -626,7 +626,7 @@ enum PanePrompts {
       case .close: action = "dismiss"
       default: return
       }
-      if action == "dismiss" || action == "decline" { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
+      if PaneAutofillPrompt.closesOffer(action) { dismissedCredentials[tabId, default: []].insert(prompt.receipt) }
       page.autofill = nil
       update(tabId, page)
       issueCredential(CredentialAnswer(tabId: tabId, identity: binding.identity, receipt: prompt.receipt, presentation: prompt.presentation,

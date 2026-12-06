@@ -4,6 +4,13 @@ import Testing
 @Suite struct PanePromptPageTests {
   private func take(_ page: inout PanePromptPage, _ name: String, _ payload: [String: Any]) -> Bool { page.take(name, payload) }
 
+  @Test func everyAnswerThatTurnsACredentialOfferDownClosesIt() {
+    #expect(["dismiss", "never", "nope"].allSatisfy(PanePasswordPrompt.closesOffer))
+    #expect(!["save", "update", ""].contains(where: PanePasswordPrompt.closesOffer))
+    #expect(["dismiss", "decline"].allSatisfy(PaneAutofillPrompt.closesOffer))
+    #expect(!["accept", "nope", "never"].contains(where: PaneAutofillPrompt.closesOffer))
+  }
+
   @Test func crashShowsUntilThePageChanges() {
     var page = PanePromptPage()
     #expect(take(&page, "onNavigationChange", ["url": "https://a.test/x#one"]))

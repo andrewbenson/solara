@@ -27,7 +27,7 @@ const extra = {
       return ids;
     };
     let backgroundWakeAt = 0;
-    const watch = ac.detached
+    const watch = typeof ac.watchWorkspace === "function"
       ? (listener) => ac.watchWorkspace(["windows", "tabs", "splits"], listener)
       : ac.store.subscribe.unprobed;
     const stopWatching = watch((s, prev) => {

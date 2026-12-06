@@ -5,7 +5,7 @@ import { iconTheme, type IconTheme } from "@solara/shell";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { pageOf, patchPage } from "../components/layout/pageState";
-import { batchStoreUpdates } from "../store/browser";
+import { unstable_batchedUpdates as batchStoreUpdates } from "react-native";
 import type { Tab } from "../store/types";
 import { engineProfile, isIncognitoProfile } from "../store/model";
 import { DEFAULT_PROFILE_ID } from "../store/settings";

@@ -23,10 +23,10 @@ registerHooks({
 });
 
 await import("../test-loader.mjs");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { nativeOwnsWorkspace } = await import("../store/nativeStore.ts");
 await import("../store/pinOrderChoices.ts");
-const { pinnedAdapter } = await import("./pinned.ts");
+const { pinnedAdapter } = await import("../../test-fixtures/workspace/pinned.ts");
 assert.equal(nativeOwnsWorkspace(), false);
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const project = (state, template) => clone(Object.fromEntries(Object.keys(template).map((key) => [key, key === "ui" ? { focusedWindowId: state.ui.focusedWindowId, focusOrder: state.ui.focusOrder, lastProfileId: state.ui.lastProfileId } : state[key]])));

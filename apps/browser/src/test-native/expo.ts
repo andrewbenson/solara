@@ -1,7 +1,7 @@
+import { workspaceFixtureModule } from "./workspaceFixture";
 import type * as Expo from "expo-modules-core";
 import { loadedEngineProfiles, solaraCoreNativeModules, solaraCoreOptionalNativeModules } from "./solaracore";
 import { shellNativeModules, shellOptionalNativeModules } from "./shell";
-import { nativeEvents } from "./events";
 
 const settingsCommands: Record<string, string> = {
   deleteHistory: "ac_history_delete_urls",
@@ -100,12 +100,45 @@ export const displayCaptureTestState = { sharing: false };
 const mediaModule = { hasDisplayTabShare: () => displayCaptureTestState.sharing };
 
 const nativeModules: Record<string, object> = { ...shellNativeModules, ...solaraCoreNativeModules, SolaraAutoHide: autoHideModule, SolaraMedia: mediaModule, SolaraSettings: settingsModule, SolaraNewTab: newTabModule };
-const optionalNativeModules: Record<string, () => object | null> = { ...shellOptionalNativeModules, ...solaraCoreOptionalNativeModules };
-const testModules = () => (globalThis as { acTestNativeModules?: Record<string, object> }).acTestNativeModules;
+const optionalNativeModules: Record<string, () => object | null> = { SolaraStoreAdapter: () => workspaceFixtureModule, ...shellOptionalNativeModules, ...solaraCoreOptionalNativeModules };
+const testModules = () => (globalThis as { acTestNativeModules?: Record<string, object | null> }).acTestNativeModules;
+
+function testStore(value: object | null) {
+  if (!value) return value;
+  let rev = 0;
+  const store = value as { snapshot?: () => string | null; dispatch?: (json: string, since: number) => string | null };
+  const defaults = {
+    ...workspaceFixtureModule,
+    readWorkspaceProjection(fields: string[]) {
+      if (!store.snapshot) return workspaceFixtureModule.readWorkspaceProjection(fields);
+      try {
+        const snapshot = store.snapshot();
+        if (!snapshot) return null;
+        const { data } = JSON.parse(snapshot);
+        return JSON.stringify(Object.fromEntries(fields.map((key) => [key, data[key]])));
+      } catch {
+        return null;
+      }
+    },
+    dispatchCommand(json: string) {
+      if (!store.dispatch) return workspaceFixtureModule.dispatchCommand(json);
+      const result = store.dispatch(json, rev);
+      if (result) rev = JSON.parse(result).rev ?? rev;
+      return result;
+    },
+  };
+  return new Proxy(defaults, {
+    get(target, key) {
+      return key in value ? Reflect.get(value, key) : Reflect.get(target, key);
+    },
+  });
+}
 
 export const requireNativeModule: typeof Expo.requireNativeModule = <Module,>(name: string) => (nativeModules[name] ?? {}) as Module;
 
 export const requireOptionalNativeModule: typeof Expo.requireOptionalNativeModule = <Module,>(name: string) =>
-  (testModules()?.[name] ?? (name in optionalNativeModules ? optionalNativeModules[name]!() : (nativeModules[name] ?? null))) as Module | null;
+  (Object.hasOwn(testModules() ?? {}, name)
+    ? name === "SolaraStoreAdapter" ? testStore(testModules()![name]!) : testModules()![name]
+    : name in optionalNativeModules ? optionalNativeModules[name]!() : nativeModules[name] ?? null) as Module | null;
 
 export const requireNativeViewManager: typeof Expo.requireNativeViewManager = () => () => null;

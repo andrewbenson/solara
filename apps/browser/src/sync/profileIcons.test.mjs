@@ -3,11 +3,11 @@ import { test } from "node:test";
 
 globalThis.__DEV__ = false;
 
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
 const { profilesAdapter } = await import("./adapters.ts");
 const { syncRedesign } = await import("./redesignSwitch.ts");
-const { withApplier } = await import("../store/nativeStore.ts");
+const seedFixture = (apply) => apply();
 const S = () => useBrowser.getState();
 const links = () => ({ default: { syncId: "personal" } });
 const records = { known: () => true };
@@ -63,7 +63,7 @@ test("profile symbols emoji unknown symbols and clearing round trip between Macs
     }
   } finally {
     syncRedesign.on = lane;
-    withApplier(() => useBrowser.setState(previous, true));
+    seedFixture(() => useBrowser.setState(previous, true));
   }
 });
 
@@ -80,6 +80,6 @@ test("profile metadata without an icon leaves the local icon while explicit null
     apply({ n: "Renamed", c: "green", i: null, future: "ignored" });
     assert.equal(S().profiles.default.icon, null);
   } finally {
-    withApplier(() => useBrowser.setState(previous, true));
+    seedFixture(() => useBrowser.setState(previous, true));
   }
 });

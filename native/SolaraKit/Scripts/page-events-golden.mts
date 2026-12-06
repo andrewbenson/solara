@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import vm from "node:vm";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const sourceRoot = join(root, "apps/browser/src");
+const sourceCommit = "c0f95ca90851944646f8a678a541699052bcdeac";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log("node native/SolaraKit/Scripts/page-events-golden.mts [--verify] [--out path]");
@@ -18,7 +19,9 @@ const out = args.includes("--out") ? resolve(args[args.indexOf("--out") + 1]!) :
 const normalize = (x: any): any => JSON.parse(JSON.stringify(x));
 const sources: Record<string, string> = {};
 const names = ["components/pageEvents", "components/pooledPages", "lib/nativeEvents", "lib/launchLook", "lib/pageHandoff", "lib/webviews", "store/model", "store/tabs"];
-for (const name of names) sources[name] = readFileSync(join(sourceRoot, `${name}.ts`), "utf8");
+for (const name of names) {
+  sources[name] = execFileSync("git", ["show", `${sourceCommit}:apps/browser/src/${name}.ts`], { cwd: root, encoding: "utf8" });
+}
 
 function record(spec: any) {
   let now = 0;

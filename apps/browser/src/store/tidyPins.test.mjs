@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
-const { canTidyPins, tidyPlan, tidyingPins, untidyingPins } = await import("./tidyPins.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { canTidyPins, tidyPlan, tidyingPins, untidyingPins } = await import("../../test-fixtures/workspace/tidyPins.ts");
 
 const S = () => useBrowser.getState();
 const reset = () => S().hydrate({});

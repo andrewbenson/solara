@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const { closeIntent, closeKind } = await import("./tabs.ts");
-const { viewTabIds } = await import("./model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { closeIntent, closeKind } = await import("../../test-fixtures/workspace/tabs.ts");
+const { viewTabIds } = await import("../../test-fixtures/workspace/model.ts");
 await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();

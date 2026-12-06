@@ -44,8 +44,9 @@ if (!cli) {
     },
   };
 
-  const { useBrowser } = await import("../store/browser.ts");
-  const { startNativeStore, standDown, withApplier } = await import("../store/nativeStore.ts");
+  const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+  const { startNativeStore, standDown } = await import("../store/nativeStore.ts");
+const seedFixture = (apply) => apply();
   const { workspaceFromSnapshot } = await import("../store/nativeWorkspace.ts");
   const { pinnedRowsAdapter } = await import("./pinned.ts");
   const { syncRedesign } = await import("./redesignSwitch.ts");
@@ -64,7 +65,7 @@ if (!cli) {
       redesign = on;
       syncRedesign.on = on;
       startNativeStore();
-      withApplier(() => useBrowser.setState(workspaceFromSnapshot(useBrowser.getState(), snapshot().data)));
+      seedFixture(() => useBrowser.setState(workspaceFromSnapshot(useBrowser.getState(), snapshot().data)));
       const state = emptyScope();
       const clock = new Clock("durable");
       const keys = await publish(state, [pinnedRowsAdapter("default")], clock, "durable", now);

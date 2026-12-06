@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const ts = createRequire(import.meta.url)("typescript");
-const bookmarkProjection = await import("./bookmarkProjection.ts");
+const bookmarkProjection = await import("../../test-fixtures/workspace/bookmarkProjection.ts");
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const warnings = [];
@@ -33,7 +33,7 @@ function bridge(dispatch, redesign) {
   const origins = load("./syncOrigin.ts");
   const native = load("./nativeStore.ts", {
     "./replicaMode": { replicaDetached: false, requireWorkspaceReplica() {} },
-    "./bookmarkProjection": bookmarkProjection,
+    "../../test-fixtures/workspace/bookmarkProjection": bookmarkProjection,
     "@solara/store": {
       nativeStoreStatus: () => ({ active: true, syncRedesign: redesign }),
       nativeStoreModulePresent: () => true,
@@ -110,7 +110,7 @@ for (const redesign of [false, true]) for (const deleted of [false, true]) {
   });
 }
 
-for (const name of ["createProfile", "updateProfile", "deleteProfile", "hydrate", "applyState"]) {
+for (const name of ["createProfile", "updateProfile", "deleteProfile"]) {
   test(`${name} exposes a native profile-data refusal synchronously`, () => {
     const { native } = bridge(() => ({ rev: 0, error: "Profile data retired is pending deletion" }), false);
     assert.throws(() => native.nativeWrite({ name, args: [] }), /pending deletion/);

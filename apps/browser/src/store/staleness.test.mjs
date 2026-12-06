@@ -4,15 +4,20 @@ import { mount } from "../test-hooks.mjs";
 
 globalThis.__DEV__ = false;
 
-const { useBrowser } = await import("./browser.ts");
-const { useTabLive, WindowContext } = await import("./hooks.ts");
-const { useTabValue, useStoreWhile, shallowEqual } = await import("./tabWatch.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { WindowContext } = await import("./hooks.ts");
+const { useSyncExternalStore } = await import("react");
+const { useNativeTabProjection } = await import("./workspaceReads.ts");
+const ignoreChanges = () => () => {};
+const useFixture = (select) => useSyncExternalStore(useBrowser.subscribe, () => select(useBrowser.getState()));
+const useTabLive = (id, select) => useNativeTabProjection(id, (_tab, live) => select(live ?? {}));
+
 const { useSidebarUi, setSidebarUi } = await import("../components/sidebar/state.ts");
 const { usePage, usePages, patchPage } = await import("../components/layout/pageState.ts");
 const { useFavicons, useFavicon, useFaviconTheme, pageKey } = await import("../lib/favicons.ts");
-const { activeTabId, engineProfile } = await import("./model.ts");
+const { activeTabId, engineProfile } = await import("../../test-fixtures/workspace/model.ts");
 
-const selectedTab = (tabId) => useBrowser((s) => {
+const selectedTab = (tabId) => useFixture((s) => {
   const tab = s.tabs[tabId];
   return !!tab && activeTabId(s, tab.windowId, tab.profileId) === tabId;
 });
@@ -28,7 +33,7 @@ const setup = () => {
 const sidebarFeed = (tabId, windowId) =>
   mount(
     () => {
-      const tab = useTabValue(tabId, (tab) => tab);
+      const tab = useNativeTabProjection(tabId, (tab) => tab);
       return {
         title: tab?.customTitle ?? tab?.title,
         url: tab?.url,
@@ -36,13 +41,13 @@ const sidebarFeed = (tabId, windowId) =>
         favicon: tab?.favicon,
         gone: !tab,
         active: selectedTab(tabId),
-        selected: useBrowser((s) => !!s.selection[windowId]?.includes(tabId)),
+        selected: useFixture((s) => !!s.selection[windowId]?.includes(tabId)),
         playing: useTabLive(tabId, (live) => !!live.playingAudio),
         loading: useTabLive(tabId, (live) => !!live.isLoading),
         renaming: useSidebarUi((u) => u.renaming?.kind === "tab" && u.renaming.id === tabId),
         sleeping: useTabLive(tabId, (live) => !!live.discarded),
         capture: usePage(tabId, (p) => !!p.mediaAccess),
-        profile: useTabValue(tabId, (t) => t?.profileId),
+        profile: useNativeTabProjection(tabId, (t) => t?.profileId),
       };
     },
     { contexts: [[WindowContext, windowId]] },
@@ -122,7 +127,7 @@ test("the native sidebar feed follows title changes", () => {
 test("tab readers and useTabLive follow a tab through its life and retire its values when it closes", () => {
   const { w, a } = setup();
   const b = S().newTab(w, { url: "https://b.com/", background: true });
-  const h = mount(() => ({ tab: useTabValue(b, (tab) => tab), loading: useTabLive(b, (l) => l.isLoading), active: selectedTab(b) }));
+  const h = mount(() => ({ tab: useNativeTabProjection(b, (tab) => tab), loading: useTabLive(b, (l) => !!l.isLoading), active: selectedTab(b) }));
   assert.equal(h.value.tab.url, "https://b.com/");
   S().updateTab(b, { url: "https://b2.com/" });
   assert.equal(h.value.tab.url, "https://b2.com/");
@@ -142,9 +147,9 @@ test("a hidden pane's paused reads are current the render it's shown, and follow
   const { w, a } = setup();
   const pane = mount(
     ({ visible }) => ({
-      own: useTabValue(a, (t) => ({ url: t?.url ?? "", zoom: t?.zoom ?? 1 }), shallowEqual),
-      popover: useStoreWhile(usePages, visible, (s) => s.popover[a] ?? null),
-      hasPage: useStoreWhile(useBrowser, visible, (s) => !!s.tabs[a]?.url),
+      own: useNativeTabProjection(a, (t) => ({ url: t?.url ?? "", zoom: t?.zoom ?? 1 }), (a, b) => a.url === b.url && a.zoom === b.zoom),
+      popover: useSyncExternalStore(visible ? usePages.subscribe : ignoreChanges, () => usePages.getState().popover[a] ?? null),
+      hasPage: useSyncExternalStore(visible ? useBrowser.subscribe : ignoreChanges, () => !!S().tabs[a]?.url),
     }),
     { props: { visible: false } },
   );

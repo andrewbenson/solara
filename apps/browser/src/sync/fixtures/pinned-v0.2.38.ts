@@ -1,11 +1,11 @@
 import { assignPositions, type Adapter, type Extraction } from "@solara/sync";
-import { useBrowser, type BrowserState } from "../../store/browser";
-import { orderSections, syncGroupOrder } from "../../store/groups";
-import { makeTab, pinnedFirst, without } from "../../store/model";
-import { adoptParkedPins, parkWindowPins } from "../../store/parkedPins";
-import { pinKeyOf } from "../../store/pinMirror";
-import { removeTabs } from "../../store/tabs";
-import type { Tab, TabGroup } from "../../store/types";
+import { useBrowser, type BrowserState } from "../../../test-fixtures/workspace/legacyWorkspace";
+import { orderSections, syncGroupOrder } from "../../../test-fixtures/workspace/groups";
+import { makeTab, pinnedFirst, without } from "../../../test-fixtures/workspace/model";
+import { adoptParkedPins, parkWindowPins } from "../../../test-fixtures/workspace/parkedPins";
+import { pinKeyOf } from "../../../test-fixtures/workspace/pinMirror";
+import { removeTabs } from "../../../test-fixtures/workspace/tabs";
+import type { Tab, TabGroup } from "../../../test-fixtures/workspace/types";
 
 const store = () => useBrowser.getState();
 

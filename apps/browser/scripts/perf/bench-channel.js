@@ -4,14 +4,14 @@ import { readDocument, writeDocument } from "@solara/shell";
 import * as actions from "../../src/lib/actions";
 import { runCommand } from "../../src/lib/commands";
 import { usePages } from "../../src/components/layout/pageState";
-import { useBrowser } from "../../src/store/browser";
+import { nativeWorkspaceProbe } from "../../src/lib/devWorkspace";
 import { devJourneys } from "../../src/lib/perfMarks";
 
 writeDocument("bench-boot.json", JSON.stringify({ jsStart: Date.now() }));
 
 let pausedUntil = 0;
 const ac = {
-  store: useBrowser,
+  store: nativeWorkspaceProbe,
   pages: usePages,
   actions,
   runCommand,
@@ -26,7 +26,7 @@ const ac = {
   async omniboxFixture() {
     const native = requireOptionalNativeModule("SolaraNewTab");
     if (!native?.benchFixture) throw new Error("omnibox fixture probe unavailable; rebuild with the probe");
-    const s = useBrowser.getState();
+    const s = nativeWorkspaceProbe.getState();
     const windowId = s.ui.focusedWindowId && s.windows[s.ui.focusedWindowId] ? s.ui.focusedWindowId : s.windowOrder.find((id) => s.windows[id] && !s.windows[id].kind);
     const w = s.windows[windowId];
     return { ...await native.benchFixture(w?.profileId ?? ""), tabs: Object.keys(s.tabs).length, profileId: w?.profileId };

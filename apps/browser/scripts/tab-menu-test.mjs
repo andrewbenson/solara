@@ -88,7 +88,7 @@ const until = async (what, read, accept = Boolean, ms = 10000) => {
 const shape = () => run("return projection(snap().data);");
 const capture = () => run(`const s = snap().data; return Object.fromEntries(["tabs","windows","groups","splits","windowOrder","closedTabs","closedWindows","closedGroups","deletedGroups","cleanedTabs","parkedPins","pinChoices","pinSync","peeks","ui"].filter((k) => s[k] !== undefined).map((k) => [k,s[k]]));`);
 const reverse = async (before, expected) => {
-  const response = await run(`return JSON.parse(A.dispatch(JSON.stringify({name:"applyState", args:[${jsLiteral(before)}]}), snap().rev));`);
+  const response = await run(`return JSON.parse(A.dispatchCommand(JSON.stringify({name:"applyState", args:[${jsLiteral(before)}]})));`);
   assert.ok(!response.error, `inverse transaction: ${JSON.stringify(response)}`);
   await until("one inverse transaction restores store structure", shape, (got) => {
     try { assert.deepEqual(got, expected); return true; } catch { return false; }
@@ -133,7 +133,7 @@ const multiLeg = async (choice, setup, check) => rep.check(`selection ${choice} 
       throw error;
     });
     await sleep(300);
-    const commits = JSON.parse(await run(`return A.catchUp(${jsLiteral(rev)});`));
+    const commits = JSON.parse(await run(`return A.devWorkspaceChangesProbe(${jsLiteral(rev)});`));
     assert.ok(Array.isArray(commits.patches), `${choice}: the commits after ${rev} come back as patches`);
     const summary = commits.patches.map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
     rep.log(`${choice} commits after ${rev}: ${JSON.stringify(summary)}`);
@@ -232,7 +232,7 @@ const multiMediaLeg = async () => rep.check("three-tab window move preserves pla
     else await run('const ids = ["media","split","mate"]; const profile = st().tabs[ids[0]].profileId; const target = st().moveTabsToWindow(ids,"w2"); if (target) ac.actions.switchToTab(st().windows[target]?.activeTabIds[profile] ?? ids[0]); st().setSelection("w1", []); return true;');
     await until("all selected tabs moved", () => run('return ["media","split","mate"].every((id) => st().tabs[id]?.windowId === "w2") && !st().selection.w1?.length;'));
     if (path === "Swift") {
-      const commits = JSON.parse(await run(`return A.catchUp(${jsLiteral(rev)});`));
+      const commits = JSON.parse(await run(`return A.devWorkspaceChangesProbe(${jsLiteral(rev)});`));
       const summary = (commits.patches ?? []).map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
       assert.equal(summary[0]?.rev, rev + 1, "the move is the next commit");
       assert.ok(summary[0].keys.includes("selection"), `the move's commit clears the selection: ${JSON.stringify(summary)}`);

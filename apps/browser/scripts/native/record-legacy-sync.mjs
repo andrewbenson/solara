@@ -68,7 +68,7 @@ const native = {
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 
 const shell = await import("../../src/test-native/index.ts");
-const { useBrowser } = await import("../../src/store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { syncRedesign } = await import("../../src/sync/redesignSwitch.ts");
 const { emptyScope } = await import("@solara/sync");
 const { fromLegacy } = await import("../../src/legacy.ts");

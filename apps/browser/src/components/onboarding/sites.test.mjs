@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { pinSites, preselectedSites, pinnedHosts } = await import("./sites.ts");
 
 const S = () => useBrowser.getState();

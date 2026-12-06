@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { bookmarkWriter, reportBookmarkFailure, submitBookmarks } = await import("./bookmarkWriter.ts");
 const { BOOKMARK_REMAP_RETRY_MS, replaceBookmarkDocument, replaceBookmarkDocumentWithRecords, submitBookmarkMutations } = await import("@solara/settings");
 const { useToasts } = await import("../components/layout/toasts.ts");
 
 const { seedBookmarkProjection, nextBookmarkProjectionOwner } = await import("../test-native/bookmarkProjection.ts");
 
-const { bookmarkCatalog } = await import("../store/bookmarkProjection.ts");
+const { bookmarkCatalog } = await import("../../test-fixtures/workspace/bookmarkProjection.ts");
 const S = () => useBrowser.getState();
 const folder = (id, title, children = []) => ({ kind: "folder", id, parentId: null, title, children, addedAt: 0 });
 const document = (extra = {}) => ({

@@ -1,13 +1,9 @@
-import { replicaDetached } from "../store/replicaMode";
 import { refusePersistence } from "./persistLatch";
-import { useBrowser } from "../store/browser";
 import { flushNativeStore, nativeStoreStatus } from "@solara/store";
 import * as nativeSettings from "@solara/settings";
 import { Alert } from "react-native";
 import {
-  attachReplica,
   dataFolderHandedOff,
-  hydrateFromNative,
   nativeOwnsWorkspace,
   standDown,
   startNativeStore,
@@ -24,23 +20,9 @@ export function startPersistence() {
     console.warn("Another instance is using this data folder; this one saves nothing.");
     return () => {};
   }
-  if (!nativeOwnsWorkspace()) return savesNothing(store.modulePresent ? (store.reason ?? "the native store is frozen") : "the native store module is missing");
-  if (replicaDetached) {
-    const failure = nativeStoreStatus().debugStartupRefusal;
-    if (failure) return savesNothing(failure === "null" ? "it returned no workspace" : "its snapshot couldn't be read");
-    return () => {};
-  }
-  if (nativeOwnsWorkspace()) {
-    let hydrated = false;
-    try {
-      hydrated = hydrateFromNative(useBrowser);
-    } catch (error) {
-      return savesNothing(`its snapshot couldn't be read: ${String(error)}`);
-    }
-    if (!hydrated) return savesNothing("it returned no workspace");
-    attachReplica(useBrowser);
-    return () => {};
-  }
+  if (!store.active) return savesNothing(store.modulePresent ? (store.reason ?? "the native store is frozen") : "the native store module is missing");
+  const failure = nativeStoreStatus().debugStartupRefusal;
+  if (failure) return savesNothing(failure === "null" ? "it returned no workspace" : "its snapshot couldn't be read");
 }
 
 function savesNothing(reason: string) {

@@ -9,7 +9,7 @@ const sources = {
   zustand: `export const create = initial => select => select(initial());`,
   "react-native": `export const StyleSheet = { absoluteFill: { position: "absolute" } };`,
   "../../lib/theme": `export const useTheme = () => ({ dark: true, panel: "panel", panelBorder: "border", panelShadowOpacity: 0.5, textPrimary: "title", textSecondary: "subtitle", textTertiary: "dim", icon: "icon", toolbarHover: "hover", toolbarPressed: "pressed" }); export const hex = v => v; export const PROFILE_COLORS = {};`,
-  "../../store/browser": `export const useBrowser = () => { throw new Error("Personalize must not read the browser mirror"); };`,
+  "../../../test-fixtures/workspace/legacyWorkspace": `export const useBrowser = () => { throw new Error("Personalize must not read the browser mirror"); };`,
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
   return context.parentURL === target && specifier in sources

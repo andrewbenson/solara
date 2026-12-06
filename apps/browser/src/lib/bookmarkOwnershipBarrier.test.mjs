@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { seedBookmarkProjection } = await import("../test-native/bookmarkProjection.ts");
 const { bookmarkWriter } = await import("./bookmarkWriter.ts");
 

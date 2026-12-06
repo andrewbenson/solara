@@ -13,8 +13,8 @@ globalThis.acTestNativeModules = {
 const { shellNativeModules } = await import("../test-native/shell.ts");
 const notices = [];
 shellNativeModules.SolaraShell.confirm = async (options) => { notices.push(options); return { confirmed: false, suppressed: false }; };
-const { createProfilesSlice } = await import("../store/profiles.ts");
-const { startNativeStore, attachReplica } = await import("../store/nativeStore.ts");
+const { createProfilesSlice } = await import("../../test-fixtures/workspace/profiles.ts");
+const { startNativeStore } = await import("../store/nativeStore.ts");
 
 function fixture() {
   const listeners = new Set();
@@ -55,7 +55,6 @@ for (const safeMode of ["option", "failedLaunches"]) {
       status = { active, safeMode };
       startNativeStore();
       const store = fixture();
-      attachReplica(store);
       const before = structuredClone({ profiles: store.getState().profiles, profileOrder: store.getState().profileOrder });
       sent.length = 0;
       notices.length = 0;

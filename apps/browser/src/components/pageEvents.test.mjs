@@ -75,18 +75,18 @@ function harness({ owned = true, pooled = false, quitting = false, engine = "chr
     "../layout/pageState": pageState,
     "./promptGuard": { usePromptInputGuard: () => (answer) => answer },
     "../store/nativeStore": { nativeOwnsWorkspace: () => owned },
-    "../store/browser": { useBrowser },
+    "../../test-fixtures/workspace/legacyWorkspace": { useBrowser },
     "../store/replicaMode": { replicaDetached: false },
     "../store/workspaceReads": { readWorkspaceTab: (id) => state.tabs[id] },
-    "../store/model": { activeTabId: () => "t", engineProfile: (id) => id, isIncognitoProfile: () => false, navigationTo: (url) => ({ seq: 2, url }) },
-    "../store/peek": { peekTabId: () => null },
+    "../../test-fixtures/workspace/model": { activeTabId: () => "t", engineProfile: (id) => id, isIncognitoProfile: () => false, navigationTo: (url) => ({ seq: 2, url }) },
+    "../../test-fixtures/workspace/peek": { peekTabId: () => null },
     zustand: { create: () => (initializer) => {
       const store = require("zustand/vanilla").createStore(initializer);
       return Object.assign((selector) => selector(store.getState()), store);
     } },
-    "../store/splits": { splitOf: () => undefined },
+    "../../test-fixtures/workspace/splits": { splitOf: () => undefined },
     "../lib/native": { isQuitting: () => quitting },
-    "../lib/launchLook": { restoredThemeColor: (_id, _url, color) => color },
+    "../../test-fixtures/workspace/launchLook": { restoredThemeColor: (_id, _url, color) => color },
     "../lib/earlyNavigate": { takeStartedNavigation: () => false },
     "../lib/pageHandoff": { handoffLoaded: () => false },
     "../lib/webviews": { noteIssued: spy("noteIssued"), notePooledPage: spy("notePooledPage"), webviewRef: (id) => (handle) => {
@@ -181,7 +181,6 @@ test("credential offers have no JS handler, page state or answer route on any ho
 
 test("RN navigation leaves loads to the native host", async () => {
   const h = harness();
-  h.events.followNavigation(h.session, h.state.tabs.t.navigation);
   await settle();
   h.emit("onNavigationChange", navigation("https://b.test/"));
   h.emit("onNavigationChange", navigation("https://c.test/"));
@@ -191,7 +190,6 @@ test("RN navigation leaves loads to the native host", async () => {
 
 test("pooled native facts issue no JS load or semantic writes", async () => {
   const h = harness({ pooled: true });
-  h.events.followNavigation(h.session, h.state.tabs.t.navigation);
   const pool = h.startPool();
   pool.emit("onPageCreated", { ...h.identity, payload: { engine: "chromium", seq: 1 } });
   for (const [name, payload] of [["onNavigationChange", navigation()], ["onMedia", { playing: true }], ["onDownloadNavigation", { url: "https://a.test/file", committedUrl: "https://a.test/", skipped: false }], ["onDiscarded", { url: "https://a.test/" }]]) {
@@ -268,16 +266,12 @@ test("same-session stale registration drops before UI", () => {
   assert.equal(h.page.status, "");
 });
 
-test("fallback JS facts still work", () => {
+test("an event without a native page report cannot write page facts", () => {
   const h = harness({ owned: false });
-  h.emit("onNavigationChange", navigation());
-  h.emit("onMedia", { playing: true, muted: false });
-  h.emit("onFavicon", { url: "icon", urls: [] });
-  assert.ok(h.calls.some(({ name }) => name === "navigated"));
-  assert.ok(h.calls.some(({ name }) => name === "updateLive"));
-  assert.deepEqual(h.calls.filter(({ name }) => name === "faviconChanged").map(({ args }) => args), [["t", "icon"]]);
-  h.events.followNavigation(h.session, h.state.tabs.t.navigation);
-  assert.equal(h.calls.filter(({ name }) => name === "jsLoad").length, 1);
+  assert.equal(h.emit("onNavigationChange", navigation()), false);
+  assert.equal(h.emit("onMedia", { playing: true, muted: false }), false);
+  assert.equal(h.emit("onFavicon", { url: "icon", urls: [] }), false);
+  assert.deepEqual(semantics(h.calls), []);
 });
 
 test("native ready leaves discarded facts with Swift", () => {
@@ -403,21 +397,6 @@ test("engine activation preserves a retained workspace before and after cancelle
   assert.deepEqual(h.calls, []);
   assert.equal(h.state.windows.w.keptOnClose, true);
   assert.equal(h.state.windows.w.activeTabIds.p, "other");
-});
-
-test("explicit picture in picture return still reveals a retained workspace", () => {
-  const h = harness({ owned: false });
-  h.state.windows.w.keptOnClose = true;
-  h.handlers.onActivateRequest({ reason: "pictureInPicture" });
-  assert.deepEqual(h.calls, [{ name: "switchToTab", args: ["t"] }, { name: "focus", args: ["w"] }]);
-});
-
-test("engine activation still focuses ordinary and physically recovered windows", () => {
-  for (const reason of ["page", "window", "pictureInPicture"]) {
-    const h = harness({ owned: false });
-    h.handlers.onActivateRequest({ reason });
-    assert.deepEqual(h.calls, [{ name: "switchToTab", args: ["t"] }, { name: "focus", args: ["w"] }]);
-  }
 });
 
 test("page activation cannot change selection or focus while quitting", () => {

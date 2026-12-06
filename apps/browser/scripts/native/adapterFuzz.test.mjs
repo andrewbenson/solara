@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApplyRefusal } from "@solara/sync";
 import { validProfileId } from "../../src/store/profiles.ts";
-const { useBrowser } = await import("../../src/store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const adapters = await import("../../src/sync/adapters.ts");
 const { DEFAULT_SETTINGS } = await import("../../src/store/settings.ts");
 

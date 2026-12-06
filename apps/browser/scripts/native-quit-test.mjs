@@ -9,11 +9,14 @@ import { join, resolve } from "node:path";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [bundle, only] = process.argv.slice(2);
-assert.ok(bundle, "usage: node native-quit-test.mjs <Debug Solara.app> [--download-only|--report-only|--staging-only|--no-js-only]");
-assert.ok(!only || ["--download-only", "--report-only", "--staging-only", "--no-js-only"].includes(only), `unknown test selector: ${only}`);
+assert.ok(bundle, "usage: node native-quit-test.mjs <Debug Solara.app> [--download-only|--report-only|--staging-only|--no-js-only|--restored-sync]");
+assert.ok(!only || ["--download-only", "--report-only", "--staging-only", "--no-js-only", "--restored-sync"].includes(only), `unknown test selector: ${only}`);
 const scratch = mkdtempSync(join(tmpdir(), "ac-native-quit-"));
 const downloads = join(scratch, "downloads");
+const syncFolder = join(scratch, "sync");
+const restoredSync = only === "--restored-sync";
 mkdirSync(downloads);
+if (restoredSync) mkdirSync(syncFolder);
 let transfer;
 let progressTimer;
 const chunk = Buffer.alloc(32 * 1024, 7);
@@ -40,7 +43,7 @@ let app;
 let success = false;
 const start = (name, path = "/", files = {}) => launch(resolve(bundle), {
   data: join(scratch, name), fresh: true, keepData: true, session: fixture(path), files, onboarded: true, probe: true,
-  env: { SOLARA_DOWNLOADS_DIR: downloads },
+  env: { SOLARA_DOWNLOADS_DIR: downloads, ...(restoredSync ? { SOLARA_NATIVE_SYNC: "1", SOLARA_SYNC_DEFAULT_FOLDER: syncFolder } : {}) },
   ready: "return !!ac.native.state()?.tabs.a",
 });
 function requestQuit() {
@@ -68,8 +71,14 @@ const checkLook = (path = "/") => {
 };
 
 try {
-  if (!only || only === "--download-only") {
+  if (!only || only === "--download-only" || restoredSync) {
     app = await start("download");
+    if (restoredSync) {
+      assert.ok((await app.snapshot({ windowId: "w1" })).tabs.some((tab) => tab.id === "a" && tab.url === base + "/"));
+      await app.ready({ test: "return !!globalThis.acSync && acSync.ownership().owner === 'native';" });
+      assert.equal(await app.eval(`return acSync.turnOnSync(${JSON.stringify(syncFolder)}).then((result) => result.ok === true);`), true);
+      await until("native Sync did not reach updated", () => app.eval("return acSync.useSync.getState().status === 'updated';"), 30000);
+    }
     const page = await app.page(base + "/");
     await page.eval(`location.href = ${JSON.stringify(base + "/file.bin")}; true`, { userGesture: true });
     await until("download did not start", async () => transfer && (await nativeState()).downloads.some((row) => row.state === "downloading"));
@@ -84,6 +93,10 @@ try {
     assert.ok(app.alive);
     await until("the engine did not finish cancelling quit", () => app.output().includes("[solaracore] quit cancelled"));
     assert.ok(!transfer.destroyed);
+    if (restoredSync) {
+      assert.equal(await app.eval("return acSync.useSync.getState().enabled && Object.values(acSync.replicaEntries()).every((count) => count === 0);"), true);
+      assert.ok((await app.snapshot({ windowId: "w1" })).tabs.some((tab) => tab.id === "a"));
+    }
     assert.ok((await nativeState()).downloads.some((row) => row.url === base + "/file.bin" && row.state === "downloading"));
     assert.equal((await lifecycle("holdQuitSaveRecovery")).error, undefined);
     assert.equal((await lifecycle("approveDownloadQuit")).error, undefined);
@@ -100,6 +113,17 @@ try {
     assert.equal(app.output().split("[quit-test] reply=true").length - 1, 1);
     assert.doesNotMatch(app.output(), /quit alert|save=failed:/);
     console.log("PASS cancelling quit keeps the download active, and approving quit preserves its interrupted row without a save alert (exit 0)");
+    if (restoredSync) {
+      app = await launch(resolve(bundle), {
+        data: app.data, keepData: true, onboarded: true, probe: true,
+        env: { SOLARA_NATIVE_SYNC: "1", SOLARA_SYNC_DEFAULT_FOLDER: syncFolder },
+        ready: "return !!globalThis.acSync && acSync.ownership().owner === 'native';",
+      });
+      assert.ok((await app.snapshot({ windowId: "w1" })).tabs.some((tab) => tab.id === "a"));
+      await until("native Sync did not resume after retrying quit", () => app.eval("return acSync.useSync.getState().enabled && acSync.useSync.getState().status === 'updated';"), 30000);
+      await app.quit();
+      console.log("PASS restored workspace and active native Sync survived cancelled quit, retry and relaunch");
+    }
   }
 
   if (!only || only === "--report-only") {
@@ -164,7 +188,7 @@ try {
   transfer?.destroy();
   server.closeAllConnections();
   server.close();
-  if (app?.alive) await app.quit();
+  if (app && (!success || app.alive)) await app.quit();
   if (success) rmSync(scratch, { recursive: true, force: true });
   else {
     for (const line of (app?.output() ?? "").split("\n").filter((line) => /\[quit-test\]|quit flush/.test(line))) console.error(line);

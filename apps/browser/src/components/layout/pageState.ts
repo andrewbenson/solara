@@ -1,10 +1,9 @@
-import { watchWorkspaceProjection } from "@solara/store";
-import { replicaDetached } from "../../store/replicaMode";
+import { readWorkspaceTab } from "../../store/workspaceReads";
+import { nativeForwardOverlay, watchWorkspaceProjection } from "@solara/store";
 import { onPanePopoversChanged, panePopovers, setPanePopover } from "@solara/settings";
 import type { CrashInfo, MediaAccess, NavigationState, SecurityInfo } from "@solara/solaracore";
 import { create } from "zustand";
-import { useBrowser } from "../../store/browser";
-import { shallowEqual } from "../../store/tabWatch";
+import { shallow as shallowEqual } from "zustand/vanilla/shallow";
 import { useNativeWindowPreferences } from "./windowLayout";
 
 export type PageState = {
@@ -110,16 +109,16 @@ function dropPageState(gone: Set<string>) {
   }));
 }
 
-if (!replicaDetached) useBrowser.subscribe((state, previous) => {
-  if (state.tabs === previous.tabs) return;
-  const { pages, browsers } = usePages.getState();
-  dropPageState(new Set([...Object.keys(pages), ...Object.values(browsers)].filter((id) => !state.tabs[id])));
-});
-
 export function watchPageStateLifetime() {
-  return watchWorkspaceProjection(({ removed, reset }) => {
+  return watchWorkspaceProjection(({ tabs, removed, reset }) => {
     const { pages, browsers, popover } = usePages.getState();
     dropPageState(new Set(reset ? [...Object.keys(pages), ...Object.values(browsers), ...Object.keys(popover)] : removed));
+    if (reset) return;
+    for (const tabId of tabs) {
+      if (!pages[tabId]?.status) continue;
+      const tab = readWorkspaceTab(tabId);
+      if (tab && !tab.url && nativeForwardOverlay(tabId)) patchPage(tabId, { status: "" });
+    }
   });
 }
 

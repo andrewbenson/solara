@@ -4,19 +4,17 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import vm from "node:vm";
 
-function fixture(nativeProbe = false, drainDelay = 0) {
+function fixture(drainDelay = 0) {
   let at = 1000;
-  let watcher;
   const timers = [];
   const marks = [];
   const frames = [];
-  const native = { devNativeNewTabProbe: () => nativeProbe, setEnabled() {},
+  const native = { devNativeNewTabProbe: () => true, setEnabled() {},
     markFrame: (tab, kind) => frames.push([tab, kind, at]), lastInput: () => [at, 1],
     drain() { at += drainDelay; return marks.splice(0); },
   };
   const context = vm.createContext({
-    __DEV__: true, replicaDetached: false, NativeModules: { ACFieldTiming: native }, readDocument: () => "1", perfProbeEnabled: true,
-    useBrowser: { subscribe: (callback) => { watcher = callback; } }, activeTabId: (s) => s.active,
+    __DEV__: true, NativeModules: { ACFieldTiming: native }, readDocument: () => "1", perfProbeEnabled: true,
     findLast: (list, test) => { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; },
     Date: class extends Date { static now() { return at; } },
     setTimeout: (callback) => timers.push(callback),
@@ -25,10 +23,9 @@ function fixture(nativeProbe = false, drainDelay = 0) {
   vm.runInContext(stripTypeScriptTypes(source, { mode: "strip" }) + "\nglobalThis.api = { startPerfMarks, journeyBarCommitted, journeyBarFocused, journeyKeystroke, journeySuggestions, journeyQueryInvalidated, devJourneys };", context);
   const api = context.api;
   api.startPerfMarks();
-  if (nativeProbe) marks.push(["t", "newTabInput", at - 5], ["t", "newTabStore", at - 2]);
-  else watcher({ active: "t", windows: { w: { profileId: "p" } }, tabs: { t: { url: "" } } }, { active: null, windows: { w: { profileId: "p" } }, tabs: {} });
+  marks.push(["t", "newTabInput", at - 5], ["t", "newTabStore", at - 2]);
   api.journeyBarCommitted("t");
-  return { api, marks, frames, timers, watcher, advance: (next) => { at = next; }, tick: () => timers.shift()() };
+  return { api, marks, frames, timers, advance: (next) => { at = next; }, tick: () => timers.shift()() };
 }
 
 test("J2 accepts only the latest query generation and its presentation frame", () => {
@@ -80,9 +77,8 @@ test("invalidation after commit prevents a later frame from satisfying the sampl
   assert.equal(state.queries[0].shownAt, undefined);
 });
 
-test("J2 starts from the native command receipt without a replica subscriber", () => {
-  const f = fixture(true);
-  assert.equal(f.watcher, undefined);
+test("J2 starts from the native command receipt", () => {
+  const f = fixture();
   f.marks.push(["t", "typeable", 1000]);
   f.tick();
   const result = f.api.devJourneys();
@@ -94,13 +90,13 @@ test("J2 starts from the native command receipt without a replica subscriber", (
 
 
 test("J2 requests the bar frame at callback entry even when native mark draining is slow", () => {
-  const f = fixture(true, 8);
+  const f = fixture(8);
   assert.deepEqual(f.frames, [["t", "bar", 1000]]);
   assert.equal(f.api.devJourneys().pending[0].bar, 1000);
 });
 
 test("J2 keeps one poll when a running tick admits another receipt", () => {
-  const f = fixture(true);
+  const f = fixture();
   assert.equal(f.timers.length, 1);
   f.marks.push(["second", "newTabInput", 1010], ["second", "newTabStore", 1011]);
   f.tick();
@@ -110,7 +106,7 @@ test("J2 keeps one poll when a running tick admits another receipt", () => {
 });
 
 test("J2 correlates focus and the latest typed query before the native receipt is drained", () => {
-  const f = fixture(true);
+  const f = fixture();
   f.api.journeyBarFocused("t");
   f.marks.push(["t", "typeable", 1000]);
   f.advance(1001);

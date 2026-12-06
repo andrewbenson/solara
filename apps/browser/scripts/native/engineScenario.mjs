@@ -195,7 +195,16 @@ async function environment(prefix, sharedFolderOps) {
           "if (profiles.length && (await probeExtensionSync(profiles[0]!))) watchExtensionIntents(profiles);",
           "if (profiles.length && (await globalThis.__traceProbe(profiles[0]!, () => probeExtensionSync(profiles[0]!)))) watchExtensionIntents(profiles);",
         );
-        source = source.replace("  useBrowser.subscribe((s, prev) => {", "  globalThis.__engineUnsubscribe = useBrowser.subscribe((s, prev) => {");
+        const start = source.indexOf("function watchBrowserChanges()");
+        const end = source.indexOf("\n}\n", start);
+        if (start < 0 || end < 0) throw new Error("the replay oracle cannot find the Sync observers");
+        let observers = source.slice(start, end)
+          .replace("  onBookmarkProjectionChanged(", "  const bookmarkProjection = onBookmarkProjectionChanged(")
+          .replace("  onBookmarkWriterState(", "  const bookmarkWriter = onBookmarkWriterState(")
+          .replace("  onSyncHistoryReady(", "  const stopHistory = onSyncHistoryReady(")
+          .replace("  watchWorkspaceProjection(", "  const stopWorkspace = watchWorkspaceProjection(");
+        observers += `\n  globalThis.__engineUnsubscribe = () => { bookmarkProjection?.remove(); bookmarkWriter?.remove(); stopHistory(); stopWorkspace(); };`;
+        source = source.slice(0, start) + observers + source.slice(end);
         if (source.includes("writtenOf(scopes)")) {
           const anchors = [
             ["  const snapshot = writtenOf(scopes);", "  const snapshot = writtenOf(scopes);\n  const oracleFull = JSON.stringify(scopes);"],
@@ -209,9 +218,9 @@ async function environment(prefix, sharedFolderOps) {
         source += `\nglobalThis.__engineMemory = () => ({ loaded, doc, savedJson, stateGeneration: typeof stateGeneration === "undefined" ? null : stateGeneration, written: typeof written !== "undefined" && !!written, compactNext: typeof compactNext !== "undefined" && compactNext, journal, forcePasswords, running, again, sealing: !!sealing, passwords: Object.fromEntries([...passwordAdapters].map(([k, a]) => [k, a.__replayMemory?.() ?? null])), extensions: [...extensionAdapters.keys()] });\nglobalThis.__engineUi = useSync;\nglobalThis.__engineBaselines = () => baselines;\n`;
       } else if (url.endsWith("/src/sync/adapters.ts")) {
         source = source.replace('  return {\n    prefix: "pw:",', '  return {\n    __replayMemory: () => ({ lastRead, quietUntil, created: [...created] }),\n    prefix: "pw:",');
-      } else if (url.endsWith("/src/store/model.ts")) {
+      } else if (url.endsWith("/test-fixtures/workspace/model.ts")) {
         source += "\nglobalThis.__modelMemory = { read: () => ({ launch, counter, navSeq }) };\n";
-      } else if (url.endsWith("/src/sync/pinned.ts")) {
+      } else if (url.endsWith("/test-fixtures/workspace/pinned.ts")) {
         source += "\nglobalThis.__pinnedMemory = { read: () => Object.fromEntries([...localFolders].map(([k, v]) => [k, [...v].sort()])) };\n";
       } else {
         return loaded;
@@ -319,7 +328,7 @@ async function environment(prefix, sharedFolderOps) {
     return holds(opened("sync-journal.nns")?.journal?.[scope]) || holds(batches) || holds(state?.[scope]?.journal);
   };
   const { sealedState } = await import(pathToFileURL(join(app, "src/sync/sealedState.mjs")).href);
-  const { useBrowser } = await import(pathToFileURL(join(app, "src/store/browser.ts")).href);
+  const { useBrowser } = await import(pathToFileURL(join(app, "test-fixtures/workspace/legacyWorkspace.ts")).href);
   const { encodeArgs } = await import(pathToFileURL(join(app, "../../packages/store/src/encode.ts")).href);
   const S = () => useBrowser.getState();
   S().hydrate({});

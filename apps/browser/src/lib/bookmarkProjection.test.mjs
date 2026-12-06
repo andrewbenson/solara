@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
-const { startBookmarks } = await import("./bookmarks.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { startBookmarks } = await import("../../test-fixtures/workspace/bookmarkReader.ts");
 const { bookmarkWriter } = await import("./bookmarkWriter.ts");
 const { bookmarksAdapter } = await import("../sync/adapters.ts");
-const { workspaceHydration, workspaceFromSnapshot, runEffects } = await import("../store/nativeWorkspace.ts");
-const { writeState } = await import("../store/nativeStore.ts");
 const { emitBookmarkProjection } = await import("../test-native/expo.ts");
 const { docs, documentWrites } = await import("../test-native/shell.ts");
 const { engineEvent, solaraCoreNativeModules } = await import("../test-native/solaracore.ts");
@@ -161,28 +159,9 @@ test("ownedHydrationNeverAuthorsBookmarks", () => {
   S().hydrate({ bookmarks: tree("stale", "Stale") });
   assert.equal(S().bookmarks.nodes.page, undefined);
   assert.deepEqual(S().bookmarksReady, {});
-  const hydrated = workspaceHydration(S(), { bookmarks: tree("stale") });
-  assert.ok(!("bookmarks" in hydrated));
-  assert.ok(!("bookmarksReady" in hydrated));
-  assert.ok(!("bookmarks" in workspaceFromSnapshot(S(), { profileOrder: ["default"] })));
   stop = startBookmarks();
   assert.equal(S().bookmarks.nodes.page.title, "Native");
   assert.deepEqual(S().bookmarks.roots, owner.document.roots);
-});
-
-test("directBookmarkSetStateIsRefused before subscribers observe it", () => {
-  select(); stop = startBookmarks();
-  const before = S().bookmarks;
-  const seen = [];
-  const unsub = useBrowser.subscribe((s) => seen.push(s.bookmarks));
-  try {
-    assert.throws(() => useBrowser.setState({ bookmarks: tree("rogue") }), /native.*bookmark|bookmark.*native/i);
-    assert.throws(() => useBrowser.setState(() => ({ bookmarksReady: {} })), /native.*bookmark|bookmark.*native/i);
-    assert.throws(() => S().addBookmark({ profileId: "default", title: "Rogue", url: "https://rogue.example/" }), /native.*bookmark|bookmark.*native/i);
-    assert.throws(() => writeState(useBrowser, { bookmarks: tree("rogue") }), /native.*bookmark|bookmark.*native/i);
-    assert.equal(S().bookmarks, before);
-    assert.deepEqual(seen, []);
-  } finally { unsub(); }
 });
 
 test("sharingAliasesProjectOneEngineRevision and remove deleted routes", () => {
@@ -190,10 +169,6 @@ test("sharingAliasesProjectOneEngineRevision and remove deleted routes", () => {
   owner.profiles.alias = { engine: "", generation: "12" };
   stop = startBookmarks();
   assert.deepEqual(S().bookmarks.roots.alias, S().bookmarks.roots.default);
-  const before = S().bookmarks;
-  runEffects([{ type: "profileCreated", profileId: "new", sharedWith: "default" }], S, (p) => useBrowser.setState(p));
-  runEffects([{ type: "profileDeleted", profileId: "alias", shared: true }], S, (p) => useBrowser.setState(p));
-  assert.equal(S().bookmarks, before);
   delete owner.profiles.alias;
   owner.generation = "2";
   emitBookmarkProjection();
@@ -253,7 +228,7 @@ test("hasView displays while only readyForSync releases sync", () => {
 for (const mode of ["starting", "read-only-unavailable", "stopped"]) {
   test(`${mode} never falls back to a legacy facade or adapter`, async () => {
     const owner = select(); owner.mode = mode;
-    const before = S().bookmarks;
+  const before = S().bookmarks;
     await assert.rejects(bookmarkWriter.addBookmark({ profileId: "default", title: "Rogue", url: "https://rogue.example/" }), /unavailable|owned|paused/i);
     const adapter = bookmarksAdapter("default");
     assert.equal(adapter.extract(() => undefined), null);
@@ -291,25 +266,6 @@ test("legacy authority never starts a JS read while waiting for the native feed"
   assert.deepEqual(calls, []);
   assert.deepEqual(documentWrites, []);
   assert.equal(owner.reloads, 0);
-});
-
-test("projection authority cannot be borrowed by a subscriber or an in-place write", () => {
-  const owner = select(); stop = startBookmarks();
-  assert.throws(() => useBrowser.setState((s) => {
-    s.bookmarks.nodes.page.title = "Mutated";
-    return { bookmarks: s.bookmarks };
-  }), TypeError);
-  const seen = [];
-  const unsubscribe = useBrowser.subscribe((s) => {
-    seen.push(s.bookmarks.nodes.page.title);
-    assert.throws(() => useBrowser.setState({ bookmarks: tree("rogue") }), /native.*bookmark|bookmark.*native/i);
-  });
-  try {
-    owner.document = tree("", "Accepted"); owner.revision = "2";
-    emitBookmarkProjection();
-    assert.deepEqual(seen, ["Accepted"]);
-    assert.equal(S().bookmarks.nodes.page.title, "Accepted");
-  } finally { unsubscribe(); }
 });
 
 test("native startup never schedules a legacy source-removal timer", async (t) => {

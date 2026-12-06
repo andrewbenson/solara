@@ -1,5 +1,5 @@
 import type { MenuItem } from "@solara/shell";
-import type { BrowserState } from "../../store/browser";
+import type { BrowserState } from "../../store/workspaceTypes";
 import { tabLabel, viewTabIds } from "../../store/model";
 import { hiddenEmptyCard } from "../../store/newTabBar";
 import { groupLabel } from "../../store/organize";

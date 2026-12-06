@@ -9,10 +9,11 @@ globalThis.__DEV__ = false;
 const folder = new Map();
 const calls = { unlock: 0, write: 0, read: 0 };
 let ids = 0;
+let active = true;
 let safeMode = null;
 globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
-    status: () => ({ active: false, reason: "not launched", ...(safeMode ? { safeMode } : {}) }),
+    status: () => ({ active, reason: "not launched", ...(safeMode ? { safeMode } : {}) }),
   },
   SolaraSyncAdapter: {
     async createSync(folder) {
@@ -48,7 +49,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { startNativeStore, nativeSafeMode } = await import("../store/nativeStore.ts");
 const S = () => useBrowser.getState();
 
@@ -63,6 +64,7 @@ test("a safe launch starts no sync, so its empty workspace never reaches the oth
   await before.syncNow();
   assert.match(shell.docs.get("sync.json") ?? "", /"enabled":true/);
 
+  active = false;
   safeMode = "failedLaunches";
   startNativeStore();
   assert.equal(nativeSafeMode(), true);

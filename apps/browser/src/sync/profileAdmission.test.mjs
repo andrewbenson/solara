@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonical, Clock, emptyScope, syncScope } from "@solara/sync";
-import { useBrowser } from "../store/browser.ts";
-import { withApplier } from "../store/nativeStore.ts";
+import { useBrowser } from "../../test-fixtures/workspace/legacyWorkspace.ts";
+const seedFixture = (apply) => apply();
 import { profileThemesAdapter, profilesAdapter } from "./adapters.ts";
 import { syncRedesign } from "./redesignSwitch.ts";
 
@@ -41,7 +41,7 @@ for (const redesign of [false, true]) {
       const attempts = [];
       try {
         syncRedesign.on = redesign;
-        withApplier(() => useBrowser.getState().hydrate({ profiles: { [invalid.id]: invalid, [valid.id]: valid }, profileOrder: [invalid.id, valid.id] }));
+        seedFixture(() => useBrowser.getState().hydrate({ profiles: { [invalid.id]: invalid, [valid.id]: valid }, profileOrder: [invalid.id, valid.id] }));
         const adapter = kind === "profiles" ? profilesAdapter(() => links) : profileThemesAdapter(() => links, () => state.records, (id) => { delete links[id].themeAdopting; });
         const run = () => syncScope({
           scope: "app", state,
@@ -75,7 +75,7 @@ for (const redesign of [false, true]) {
         assert.deepEqual(attempts[1], refused);
       } finally {
         syncRedesign.on = previousLane;
-        withApplier(() => useBrowser.setState(before, true));
+        seedFixture(() => useBrowser.setState(before, true));
       }
     });
   }

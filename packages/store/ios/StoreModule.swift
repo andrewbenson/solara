@@ -9,16 +9,12 @@ internal import SolaraSyncAdapter
 
 public class StoreModule: Module {
   @MainActor private var projectionObservation: OwnedStoreStartup?
-  @MainActor private var replicaObservation: OwnedStoreStartup?
-  #if DEBUG
-  @MainActor private static var replicaObservers = 0
-  #endif
   private var pageRuntimeID: UUID?
 
   public func definition() -> ModuleDefinition {
     Name("SolaraStoreAdapter")
 
-    Events("onStoreCommit", "onWorkspaceProjection")
+    Events("onWorkspaceProjection")
 
     OnCreate {
       PairingServices.shared.registerStore(healthy: {
@@ -31,7 +27,10 @@ public class StoreModule: Module {
         guard let module = sink.module, let context = module.appContext else { return }
         let id = PageIssuer.runtimeID(for: context)
         module.pageRuntimeID = id
-        PageRuntimeLease.shared.begin(module, id) { RNPageReports.beginRuntime($0) }
+        PageRuntimeLease.shared.begin(module, id) { runtime in
+          if let store = WorkspaceWrites.store { _ = try? store.dispatch(Command("closeTransactions"), origin: .bridge) }
+          RNPageReports.beginRuntime(runtime)
+        }
       }
     }
 
@@ -39,7 +38,6 @@ public class StoreModule: Module {
       let sink = StoreModuleSink(self)
       pageMain {
         guard let module = sink.module else { return }
-        module.stopReplicaObservation()
         module.stopProjectionObservation()
         PageRuntimeLease.shared.end(module, module.pageRuntimeID) { RNPageReports.endRuntime($0) }
       }
@@ -183,6 +181,7 @@ public class StoreModule: Module {
         "tab": tab.jsonValue,
         "live": state.live[id]?.jsonValue ?? .null,
         "engine": .string(store.pageEngine(id, in: state)),
+        "backToNewTab": .bool(store.menuHistoryFacts(id).backToNewTab),
       ]).text()
     }
 
@@ -198,18 +197,16 @@ public class StoreModule: Module {
       return NativeStore.shared?.bridge.snapshotJSON()
     }
 
-    Function("dispatch") { (commandJSON: String, sinceRev: Int) -> String? in
-      NativeStore.shared?.bridge.dispatch(commandJSON, sinceRev: sinceRev)
-    }
-
     Function("dispatchCommand") { (commandJSON: String) -> String? in
       NativeStore.shared?.bridge.dispatch(json: commandJSON, sinceRev: 0, includeUpdates: false).text()
     }
 
-    Function("catchUp") { (sinceRev: Int) -> String? in
-      guard let bridge = NativeStore.shared?.bridge else { return nil }
+    #if DEBUG
+    Function("devWorkspaceChangesProbe") { (sinceRev: Int) -> String? in
+      guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(), let bridge = NativeStore.shared?.bridge else { return nil }
       return JSONValue.object(bridge.catchUp(sinceRev: sinceRev)).text()
     }
+    #endif
 
     Function("useSyncOrigins") { (on: Bool) -> Bool in
       guard let store = NativeStore.shared else { return false }
@@ -236,47 +233,6 @@ public class StoreModule: Module {
       NativeStore.shared?.host.flush(timeout: timeout).description ?? "failed: the native store is unavailable"
     }
 
-    #if DEBUG
-    AsyncFunction("devReplicaObservers") { () -> Int in
-      MainActor.assumeIsolated {
-        guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else { return -1 }
-        return StoreModule.replicaObservers
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    OnStartObserving("onStoreCommit") {
-      let sink = EventSink(module: self)
-      pageMain {
-        guard let module = sink.module, module.replicaObservation == nil else { return }
-        let observation = OwnedStoreStartup()
-        module.replicaObservation = observation
-        observation.install { [weak observation] store, isCurrent in
-          let id = StoreBridge(store: store).observeForeignCommits { event in
-            DispatchQueue.main.async {
-              guard isCurrent() else { return }
-              sink.module?.sendEvent("onStoreCommit", ["event": event])
-            }
-          }
-          #if DEBUG
-          StoreModule.replicaObservers += 1
-          #endif
-          return {
-            store.unsubscribe(id)
-            if WorkspaceWrites.store !== store {
-              DispatchQueue.main.async { [weak observation] in
-                guard let observation, let module = sink.module, module.replicaObservation === observation else { return }
-                module.sendEvent("onStoreCommit", ["event": #"{"reset":true}"#])
-              }
-            }
-            #if DEBUG
-            StoreModule.replicaObservers -= 1
-            #endif
-          }
-        }
-      }
-    }
-
     OnStartObserving("onWorkspaceProjection") {
       let sink = EventSink(module: self)
       pageMain {
@@ -290,13 +246,18 @@ public class StoreModule: Module {
             let live = changes.live.upserted + changes.live.removed
             let layout = !changes.windows.isEmpty || !changes.windowUi.isEmpty || !changes.find.isEmpty
               || !changes.groups.isEmpty || !changes.splits.isEmpty || !changes.peeks.isEmpty || changes.lists.contains("ui")
-            guard !tabs.isEmpty || !live.isEmpty || layout || changes.settings else { return }
+            let profiles = !changes.profiles.isEmpty || changes.lists.contains("orphanedProfileData")
+            let groups = !changes.groups.isEmpty
+            guard !tabs.isEmpty || !live.isEmpty || layout || changes.settings || profiles else { return }
             let removed = changes.tabs.removed
             let settings = changes.settings
+            let retiredProfiles = changes.profiles.removed
+            let orphanedEngines = changes.lists.contains("orphanedProfileData") ? commit.state.orphanedProfileData : []
             DispatchQueue.main.async {
               guard isCurrent() else { return }
               sink.module?.sendEvent("onWorkspaceProjection", [
-                "tabs": tabs, "live": live, "removed": removed, "layout": layout, "settings": settings,
+                "tabs": tabs, "live": live, "removed": removed, "layout": layout, "settings": settings, "profiles": profiles, "groups": groups,
+                "retiredProfiles": retiredProfiles, "orphanedEngines": orphanedEngines,
               ])
             }
           }
@@ -304,7 +265,7 @@ public class StoreModule: Module {
             store.unsubscribe(id)
             DispatchQueue.main.async { [weak observation] in
               guard let observation, let module = sink.module, module.projectionObservation === observation else { return }
-              module.sendEvent("onWorkspaceProjection", ["reset": true, "tabs": [], "live": [], "removed": [], "layout": true, "settings": true])
+              module.sendEvent("onWorkspaceProjection", ["reset": true, "tabs": [], "live": [], "removed": [], "layout": true, "settings": true, "profiles": true, "groups": true])
             }
           }
         }
@@ -315,21 +276,11 @@ public class StoreModule: Module {
       let sink = StoreModuleSink(self)
       pageMain { sink.module?.stopProjectionObservation() }
     }
-
-    OnStopObserving("onStoreCommit") {
-      let sink = StoreModuleSink(self)
-      pageMain { sink.module?.stopReplicaObservation() }
-    }
   }
 
   @MainActor private func stopProjectionObservation() {
     projectionObservation?.stop()
     projectionObservation = nil
-  }
-
-  @MainActor private func stopReplicaObservation() {
-    replicaObservation?.stop()
-    replicaObservation = nil
   }
 }
 

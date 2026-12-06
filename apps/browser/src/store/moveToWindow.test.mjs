@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 
 const S = () => useBrowser.getState();
 const urls = (w) => S().windows[w].tabIds.map((id) => S().tabs[id].url);

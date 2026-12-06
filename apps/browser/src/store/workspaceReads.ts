@@ -1,23 +1,20 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { readWorkspaceProjection, readTabProjection, watchWorkspaceProjection, type WorkspaceProjectionChange } from "@solara/store";
-import { useBrowser, type BrowserState } from "./browser";
-import { replicaDetached } from "./replicaMode";
 import { DEFAULT_SETTINGS } from "./settings";
+import type { BrowserState } from "./workspaceTypes";
 import type { Tab, TabLive } from "./types";
 
 type ProjectedField = "profiles" | "profileOrder" | "windows" | "windowOrder" | "tabs" | "groups" | "splits" |
-  "peeks" | "parkedPins" | "live" | "find" | "windowUi" | "settings" | "ui";
+  "peeks" | "orphanedProfileData" | "pinChoices" | "pinSync" | "parkedPins" | "live" | "find" | "windowUi" | "settings" | "ui";
 
 export function readWorkspace<K extends ProjectedField>(...keys: K[]): Pick<BrowserState, K> {
-  if (!replicaDetached) return useBrowser.getState();
   const state = readWorkspaceProjection(keys);
-  const empty = { settings: DEFAULT_SETTINGS, windowOrder: [], profileOrder: [], ui: { focusedWindowId: null, focusOrder: [], lastProfileId: null, appDark: false } };
+  const empty = { settings: DEFAULT_SETTINGS, orphanedProfileData: [], windowOrder: [], profileOrder: [], ui: { focusedWindowId: null, focusOrder: [], lastProfileId: null, appDark: false } };
   return Object.fromEntries(keys.map((key) => [key, state?.[key] ??
     (empty[key as keyof typeof empty] ?? {})])) as Pick<BrowserState, K>;
 }
 
 export function readWorkspaceTab(tabId: string): Tab | undefined {
-  if (!replicaDetached) return useBrowser.getState().tabs[tabId];
   return readTabProjection(tabId)?.tab as Tab | undefined;
 }
 
@@ -56,13 +53,13 @@ export function useNativeWorkspaceProjection<T>(
 
 export function useNativeTabProjection<T>(
   tabId: string,
-  select: (tab: Tab | undefined, live: TabLive | undefined, engine: "chromium" | "webkit") => T,
+  select: (tab: Tab | undefined, live: TabLive | undefined, engine: "chromium" | "webkit", backToNewTab: boolean | undefined) => T,
   equal?: (a: T, b: T) => boolean,
 ) {
   const [read, changed] = useMemo(() => [
     () => {
       const projection = readTabProjection(tabId);
-      return select(projection?.tab as Tab | undefined, projection?.live as TabLive | undefined, projection?.engine ?? "chromium");
+      return select(projection?.tab as Tab | undefined, projection?.live as TabLive | undefined, projection?.engine ?? "chromium", projection?.backToNewTab);
     },
     (change: WorkspaceProjectionChange) => change.settings || change.tabs.includes(tabId) || change.live.includes(tabId),
   ] as const, [tabId, select]);

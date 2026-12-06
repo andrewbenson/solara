@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chosenEngine, engineForUrl, engineMark, protectedVideoSite, recommendedEngineFor, ruleFor, siteOf, tabEngine, typedNavigationEngine } from "./engines.ts";
-import { makeTab, snapshotTab } from "./model.ts";
+import { chosenEngine, engineForUrl, engineMark, protectedVideoSite, recommendedEngineFor, ruleFor, siteOf, tabEngine, typedNavigationEngine } from "../../test-fixtures/workspace/engines.ts";
+import { makeTab, snapshotTab } from "../../test-fixtures/workspace/model.ts";
 
 const tab = (id, patch = {}) => ({ id, url: "", navigation: null, openerId: null, ...patch });
 const state = (tabs, settings = {}) => ({

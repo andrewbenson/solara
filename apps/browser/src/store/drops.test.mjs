@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const drops = await import("./drops.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const drops = await import("../../test-fixtures/workspace/drops.ts");
 const { stripEntries } = await import("../components/layout/stripGroups.ts");
 await import("../test-native/index.ts");
 

@@ -1,4 +1,4 @@
-import type { BrowserState } from "../store/browser";
+import type { BrowserState } from "../store/workspaceTypes";
 import type { ThemeBackdropProps } from "./profileTheme";
 import { profileTheme, spaceLookSource } from "./theme";
 

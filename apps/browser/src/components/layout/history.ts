@@ -1,17 +1,11 @@
-import { replicaDetached } from "../../store/replicaMode";
-import { readWorkspace, readWorkspaceTab, useNativeWorkspaceProjection } from "../../store/workspaceReads";
+import { readWorkspace, readWorkspaceTab, useNativeTabProjection, useNativeWorkspaceProjection } from "../../store/workspaceReads";
 import { useCallback, useSyncExternalStore } from "react";
 import { pageCommandReceipt, pageNavigationEntries, nativeEngineBackAvailable, onEngineBackChanged, nativeWorkspaceCommand, windowNativeLayoutGeneration, publishSettingsTopic } from "@solara/settings";
-import { nativeForwardOverlay } from "@solara/store";
+import { nativeForwardOverlay, readTabProjection } from "@solara/store";
 import { create } from "zustand";
-import { useTabValue } from "../../store/tabWatch";
-import { useBrowser } from "../../store/browser";
-import { changedIds } from "../../store/changes";
 import { backSelection } from "../../store/openers";
-import { useShallow } from "zustand/react/shallow";
 import { backAction, knownHistoryFor, type BackAction } from "./backAction";
-import { internalPageOf, tabDestination } from "../pages/urls";
-import { pageOf, patchPage, usePage } from "./pageState";
+import { pageOf, usePage } from "./pageState";
 
 
 const livePageId = (tabId: string) => readWorkspaceTab(tabId)?.pageIn ?? tabId;
@@ -26,23 +20,24 @@ const equalBackProjection = (a: ReturnType<typeof backSelection>, b: ReturnType<
   a.pageId === b.pageId && a.opener === b.opener && a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && a.hasLive === b.hasLive;
 
 function useBackProjection(tabId: string) {
-  if (!replicaDetached) return useBrowser(useShallow((s) => backSelection(s, tabId)));
   const read = useCallback(() => backSelection(readWorkspace("tabs", "live", "groups", "splits", "peeks"), tabId), [tabId]);
   return useNativeWorkspaceProjection(read, backProjectionChanged, equalBackProjection);
 }
 
 export function useBackState(tabId: string): { pageId: string; action: BackAction; canGoForward: boolean; engineBack: boolean } {
   const { pageId, opener, canGoBack, canGoForward, hasLive } = useBackProjection(tabId);
-  const newTabShown = useTabValue(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
+  const newTabShown = useNativeTabProjection(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
   const engineBack = useSyncExternalStore(subscribeEngineBack, () => nativeEngineBackAvailable(pageId));
-  const backToNewTab = usePage(pageId, (p) => p.backToNewTab);
+  const nativeBackToNewTab = useNativeTabProjection(pageId, (_tab, _live, _engine, back) => back);
+  const guestBackToNewTab = usePage(pageId, (p) => p.backToNewTab);
+  const backToNewTab = nativeBackToNewTab ?? guestBackToNewTab;
   const historyKnown = usePage(pageId, knownHistoryFor(opener));
   return { pageId, canGoForward, engineBack, action: backAction({ newTabShown, canGoBack, engineBack, backToNewTab, historyKnown: hasLive && historyKnown, opener }) };
 }
 
 export function useHistoryAvailability(tabId: string) {
   const { pageId, action, canGoForward } = useBackState(tabId);
-  const shown = useTabValue(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
+  const shown = useNativeTabProjection(pageId, (tab) => !tab?.url && nativeForwardOverlay(pageId) !== null);
   return { back: action !== "none", forward: shown || canGoForward };
 }
 
@@ -54,15 +49,6 @@ export function goForward(tabId: string): void {
   nativeWorkspaceCommand("forward", JSON.stringify({ tabId }), null);
 }
 
-if (!replicaDetached) useBrowser.subscribe((s, prev) => {
-  for (const id of changedIds(s.tabs, prev.tabs)) {
-    const tab = s.tabs[id];
-    const before = prev.tabs[id];
-    if (!tab || !before) continue;
-    if (before.url && !tab.url && nativeForwardOverlay(id)) patchPage(id, { status: "" });
-    if (!tabDestination(before) && internalPageOf(tabDestination(tab)) && !pageOf(id).backToNewTab) patchPage(id, { backToNewTab: true });
-  }
-});
 
 export type HistoryItem = {
   key: string;
@@ -74,7 +60,7 @@ export type HistoryItem = {
 
 export async function historyItems(asked: string, direction: -1 | 1, max = 15): Promise<HistoryItem[]> {
   const tabId = livePageId(asked);
-  const page = pageOf(tabId);
+  const backToNewTab = readTabProjection(tabId)?.backToNewTab ?? pageOf(tabId).backToNewTab;
   const list = await pageNavigationEntries(asked);
   const current = list.findIndex((e) => e.current);
   const kept = nativeForwardOverlay(tabId);
@@ -95,7 +81,7 @@ export async function historyItems(asked: string, direction: -1 | 1, max = 15): 
       items.push({ key: String(i), title: e.title || e.url, url: e.url, offset: i - current });
     }
   }
-  if (direction < 0 && page.backToNewTab && items.length < max) items.push({ key: "newTab", title: "New Tab", url: "", offset: "newTab", fromOffset: -Math.max(0, current) });
+  if (direction < 0 && backToNewTab && items.length < max) items.push({ key: "newTab", title: "New Tab", url: "", offset: "newTab", fromOffset: -Math.max(0, current) });
   return items;
 }
 

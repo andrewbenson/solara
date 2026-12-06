@@ -47,8 +47,9 @@ test("host leaves saved-history reads available and falls back to opening a tab 
 
 let status = { active: false };
 globalThis.acTestNativeModules = { SolaraStoreAdapter: { status: () => status } };
-const { useBrowser } = await import("../store/browser.ts");
-const { nativeOwnsWorkspace, nativeSafeMode, startNativeStore, withApplier } = await import("../store/nativeStore.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { nativeOwnsWorkspace, nativeSafeMode, startNativeStore } = await import("../store/nativeStore.ts");
+const seedFixture = (apply) => apply();
 
 test("a safe-mode launch with an open store leaves tabs to Swift, and a frozen one owns nothing", () => {
   for (const safeMode of ["option", "failedLaunches"]) {
@@ -71,7 +72,7 @@ test("safe in-memory tabs open, navigate, and reopen with the same URL requests 
     startNativeStore();
     assert.equal(nativeSafeMode(), safeMode !== null);
     const state = () => useBrowser.getState();
-    withApplier(() => state().hydrate({}));
+    seedFixture(() => state().hydrate({}));
     const window = state().createWindow({ url: "https://kept.example" });
     const tab = state().newTab(window, { url: "https://first.example" });
     state().navigate(tab, "https://next.example");

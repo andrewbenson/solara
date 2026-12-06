@@ -1,12 +1,11 @@
+import { commandBarFocus, expectFocus } from "./focusClaims";
 import { queryHistory } from "@solara/solaracore";
 import { nativeDeleteHistoryUrls, nativeImportHistoryRows } from "@solara/settings";
 import { encodeCommand, nativeSnapshot, nativeStoreStatus, readWorkspaceProjection, watchWorkspaceProjection } from "@solara/store";
 import { bookmarkCatalog } from "../store/bookmarkProjection";
-import type { BrowserState } from "../store/browser";
+import type { BrowserState } from "../store/workspaceTypes";
 import { engineProfile } from "../store/model";
 import { nativeWrite } from "../store/nativeStore";
-import { COMMAND_PRELUDES, WORKSPACE_COMMANDS } from "../store/nativeWorkspace";
-import { replicaViolations, requireWorkspaceReplica } from "../store/replicaMode";
 
 export function runNativeProbeCommand(name: string, ...args: unknown[]) {
   if (!WORKSPACE_COMMANDS.has(name)) throw new Error(`Not a workspace command: ${name}`);
@@ -29,10 +28,7 @@ export function watchWorkspace(fields: string[], changed: (state: Record<string,
   });
 }
 
-export const detachedWorkspaceProbe = {
-  violations: replicaViolations,
-  setState: () => requireWorkspaceReplica("probe setState"),
-  subscribe: () => requireWorkspaceReplica("probe subscribe"),
+export const nativeWorkspaceProbe = {
   history: (profileId: string) => queryHistory(engineProfile(profileId)),
   getState() {
     const status = nativeStoreStatus();
@@ -48,10 +44,29 @@ export const detachedWorkspaceProbe = {
     };
     return new Proxy(view, {
       get(target, key) {
-        if (key === "hydrate" || key === "applyState") requireWorkspaceReplica(`probe ${key}`);
         if (typeof key === "string" && WORKSPACE_COMMANDS.has(key)) return (...args: unknown[]) => runNativeProbeCommand(key, ...args);
         return Reflect.get(target, key);
       },
     });
   },
 };
+
+
+const WORKSPACE_COMMANDS: ReadonlySet<string> = new Set([
+  "newTab", "settleNewTab", "closeTab", "closeTabs", "activate", "handOffPin", "activateIndex", "cycle", "navigate", "updateTab", "navigated", "faviconChanged",
+  "duplicateTab", "togglePin", "moveTab", "moveTabBy", "createWindow", "closeWindow", "forgetClosedWindow", "setWindowKeptOnClose", "setWindowFrame", "setWindowFullScreen", "setSidebarPosition", "setWindowSidebar", "toggleSidebar",
+  "switchProfile", "moveTabsToWindow", "moveTabToProfile", "mergeAllWindows", "reopenClosed", "reopenClosedTab", "reopenClosedWindow",
+  "restoreClosed", "createProfile", "updateProfile", "deleteProfile", "reorderProfiles", "setDefaultProfile", "profileDataDeleted",
+  "createGroup", "updateGroup", "addTabsToGroup", "removeTabsFromGroup", "ungroup", "newNestedGroup", "closeGroup", "deleteGroup",
+  "placeTabs", "dropTabs", "pinTabs", "returnToPinnedUrl", "setPinnedUrl", "setMuted", "setSiteMuted", "groupTabs", "groupOnto", "moveGroup",
+  "duplicateGroup", "newTabInGroup", "cleanUpTabs", "restoreCleaned", "clearUnpinnedTabs", "undoClearTabs", "removeClosedPin",
+  "closeAbandonedNewTabs", "createSplit", "openSplitPane", "replaceSplitPane", "removeTabFromSplit", "separateSplit", "updateSplit",
+  "flipSplit", "toggleSplitOrientation", "movePane", "focusPane", "toggleTabLayout", "openPeek", "closePeek", "peekToTab", "updateSettings",
+  "setFocusedWindow", "setFind", "upsertDownload", "removeDownload", "clearDownloads", "forgetDownloads", "tidyPins", "untidyPins",
+  "renameTileFolder", "newTileFolder", "leaveTileFolder", "dissolveTileFolder", "openDraftGroups", "forgetClosedTab",
+  "setSelection", "setSelectionAnchor", "clickTab", "openPanel", "closePanel", "setDownloadsOpen",
+]);
+
+const COMMAND_PRELUDES: ReadonlyMap<string, (...args: unknown[]) => void> = new Map([
+  ["openPanel", (windowId: unknown) => expectFocus(windowId as string, commandBarFocus)],
+]);

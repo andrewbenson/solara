@@ -83,7 +83,7 @@ globalThis.acTestNativeModules = {
 
 const shell = await import("../test-native/index.ts");
 const sync = await import("@solara/sync");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
 const S = () => useBrowser.getState();
 const emptyBookmarks = S().bookmarks;

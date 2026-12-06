@@ -15,24 +15,21 @@ globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
     status: () => (active ? { active: true, frozen } : { active: false, reason: "failed" }),
     snapshot: () => { reads++; return absent ? null : invalid ? "{invalid" : JSON.stringify({ rev: 0, data: { windows: {}, windowOrder: [], tabs: { t1: { title } }, settings: { appearance: "dark" } } }); },
-    dispatch: (json) => { sent.push(JSON.parse(json)); return JSON.stringify({ rev: 0, result: "native-result" }); },
+    dispatchCommand: (json) => { sent.push(JSON.parse(json)); return JSON.stringify({ rev: 0, result: "native-result" }); },
   },
 };
-const { useBrowser } = await import("../store/browser.ts");
 const { startNativeStore } = await import("../store/nativeStore.ts");
 const { installDevNative } = await import("./devNative.ts");
 
-test("native seam reads each snapshot independently of the replica and dispatches only workspace commands", () => {
+test("native seam reads each current snapshot and dispatches only workspace commands", () => {
   globalThis.__DEV__ = true;
   startNativeStore();
   const ac = {};
   installDevNative(ac);
   assert.equal(ac.native.state().tabs.t1.title, "native");
-  useBrowser.setState({ tabs: { t1: { title: "replica-only" } } });
-  assert.equal(ac.native.state().tabs.t1.title, "native");
   title = "native-changed";
   assert.equal(ac.native.state().tabs.t1.title, "native-changed");
-  assert.equal(reads, 3);
+  assert.equal(reads, 2);
   assert.deepEqual(ac.native.status(), { active: true, frozen: false });
   assert.equal(ac.native.command("updateSettings", { appearance: "light" }), "native-result");
   assert.deepEqual(sent, [{ name: "updateSettings", args: [{ appearance: "light" }] }]);
@@ -62,19 +59,15 @@ test("native seam is absent outside development", () => {
 
 const refusalChecks = await import("./devRefusalChecks.ts");
 
-test("named refusal checks exercise real fallback mutations only without native ownership in development", () => {
+test("named refusal checks require a refused development workspace", () => {
   globalThis.__DEV__ = true;
   active = false;
   startNativeStore();
-  useBrowser.setState({ tabs: {}, windows: {}, windowOrder: [] });
   const changed = refusalChecks.exerciseWorkspace();
-  assert.equal(changed.tabs, 1);
-  assert.equal(changed.appearance, true);
-  assert.equal(typeof refusalChecks.exerciseDownloads(), "string");
-  assert.deepEqual(useBrowser.getState().downloads, []);
-  const count = useBrowser.getState().windowOrder.length;
+  assert.deepEqual(changed, { tabs: 0, appearance: false });
+  refusalChecks.exerciseDownloads();
   refusalChecks.exerciseWindowAfterCancel();
-  assert.equal(useBrowser.getState().windowOrder.length, count + 1);
+  assert.equal(sent.length, 2);
   globalThis.__DEV__ = false;
   assert.throws(() => refusalChecks.exerciseWorkspace(), /development workspace/);
   globalThis.__DEV__ = true;

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { bookmarkWriter } = await import("./bookmarkWriter.ts");
 const { bookmarksAdapter } = await import("../sync/adapters.ts");
 const { bookmarkWriterState } = await import("@solara/settings");
-const { startBookmarks } = await import("./bookmarks.ts");
+const { startBookmarks } = await import("../../test-fixtures/workspace/bookmarkReader.ts");
 const { docs, documentWrites } = await import("../test-native/shell.ts");
 afterEach(() => { delete globalThis.acTestBookmarkWriter; delete globalThis.acTestEngineCall; });
 
@@ -16,8 +16,6 @@ for (const state of ["legacy", "starting", "read-only-unavailable", "stopped"]) 
     const unsubscribe = useBrowser.subscribe(() => notifications++);
     try {
       await assert.rejects(bookmarkWriter.addBookmark({ profileId: "default", title: "Refused", url: "https://refused.test/" }), /native|unavailable|paused/i);
-      assert.throws(() => useBrowser.getState().addBookmark({ profileId: "default", title: "Refused", url: "https://refused.test/" }), /native|owned/i);
-      assert.throws(() => useBrowser.setState({ bookmarks: { nodes: {}, roots: {} } }), /native|owned/i);
       const adapter = bookmarksAdapter("default");
       assert.equal(adapter.extract(() => undefined), null);
       assert.equal(await adapter.apply(new Map(), new Set(), () => undefined, {}), false);

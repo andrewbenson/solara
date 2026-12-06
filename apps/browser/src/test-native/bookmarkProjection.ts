@@ -1,6 +1,6 @@
-import { applyBookmarkProjectionForTests } from "../store/bookmarkProjection";
-import type { Bookmarks } from "../store/types";
-import type { BrowserState } from "../store/browser";
+import { applyBookmarkProjectionForTests } from "../../test-fixtures/workspace/bookmarkProjection";
+import type { Bookmarks } from "../../test-fixtures/workspace/types";
+import type { BrowserState } from "../../test-fixtures/workspace/legacyWorkspace";
 
 let sequence = 0;
 export const nextBookmarkProjectionOwner = () => String(++sequence);

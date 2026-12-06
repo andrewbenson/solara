@@ -25,7 +25,7 @@ globalThis.acTestNativeModules = {
 const { docs, documentWrites } = await import("../test-native/index.ts");
 docs.set("session.json", JSON.stringify({ version: 2, settings: { searchEngine: "bing" }, windows: [], tabs: [] }));
 const before = docs.get("session.json");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 const { nativeOwnsWorkspace, nativeStoreActive } = await import("../store/nativeStore.ts");
 

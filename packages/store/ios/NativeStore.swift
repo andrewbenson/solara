@@ -38,7 +38,7 @@ public final class NativeStore: Sendable {
 
   @MainActor private static let launchObservers = OwnedStoreStartup()
   #if DEBUG
-  public static var refusesReplicaSnapshotForTesting: Bool { debugSnapshotFailure() != nil }
+  public static var refusesWorkspaceStartupForTesting: Bool { debugSnapshotFailure() != nil }
   #endif
 
   @MainActor private static let terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in

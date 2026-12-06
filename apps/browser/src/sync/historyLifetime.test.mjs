@@ -17,12 +17,14 @@ globalThis.acTestNativeModules = {
   },
 };
 
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { readSyncHistory, updateSyncHistory } = await import("../lib/history.ts");
 const { historyAdapter, profilesAdapter } = await import("./adapters.ts");
 const { canonical, Clock, emptyScope, syncScope } = await import("@solara/sync");
-const { withApplier } = await import("../store/nativeStore.ts");
+const seedFixture = (apply) => apply();
 await startProfileConfirmation();
 const S = () => useBrowser.getState();
+const adapterReady = (id) => historyAdapter(id).extract(() => undefined) !== null;
 const key = "h:https://remote.example/";
 const value = () => ({ t: "Remote", n: 1, vt: [Date.now() - 1000] });
 
@@ -44,7 +46,7 @@ async function deadline(promise) {
 function setup() {
   S().hydrate({});
   const id = S().createProfile({ name: "Delete me" });
-  useBrowser.setState({ historyReady: { [id]: true }, history: { [id]: [] }, historyFloor: { [id]: -Infinity } });
+  updateSyncHistory({ historyReady: { [id]: true }, history: { [id]: [] }, historyFloor: { [id]: -Infinity } });
   calls.length = 0;
   return id;
 }
@@ -82,15 +84,15 @@ for (const writtenKeysOnly of [false, true]) for (const change of ["delete", "de
       }
       hold.release.resolve();
       await deadline(run);
-      assert.deepEqual(S().history[id] ?? [], [], "no rows from the retired lifetime reach JS");
-      if (change === "delete") assert.equal(Object.hasOwn(S().history, id), false);
+      assert.deepEqual(readSyncHistory().history[id] ?? [], [], "no rows from the retired lifetime reach JS");
+      if (change === "delete") assert.equal(adapterReady(id), false);
       assert.deepEqual(state.unapplied, [key]);
       assert.equal(state.base[key], originalBase);
     } finally {
       hold.release.resolve();
       await deadline(run);
       hold = null;
-      withApplier(() => useBrowser.setState(before, true));
+      seedFixture(() => useBrowser.setState(before, true));
     }
   });
 }
@@ -106,7 +108,7 @@ test("history refuses a missing or retired profile before native work and extrac
     assert.equal(await adapter.apply(new Map([[key, value()]]), new Set([key])), false);
     assert.deepEqual(calls, []);
   } finally {
-    withApplier(() => useBrowser.setState(before, true));
+    seedFixture(() => useBrowser.setState(before, true));
   }
 });
 
@@ -120,12 +122,12 @@ test("a rename during native work preserves the profile lifetime", { timeout: 50
     S().updateProfile(id, { name: "Renamed" });
     hold.release.resolve();
     await deadline(run);
-    assert.equal(S().history[id]?.[0].url, key.slice(2));
+    assert.equal(readSyncHistory().history[id]?.[0].url, key.slice(2));
   } finally {
     hold.release.resolve();
     await deadline(run);
     hold = null;
-    withApplier(() => useBrowser.setState(before, true));
+    seedFixture(() => useBrowser.setState(before, true));
   }
 });
 
@@ -139,9 +141,9 @@ test("remote profile metadata and history cannot recreate a deleted local identi
     metadata.apply(new Map([["prof:remote", { n: "Remote rename", c: "blue", i: null }]]), new Set(["prof:remote"]), () => undefined, { known: () => false });
     assert.equal(await adapter.apply(new Map([[key, value()]]), new Set([key])), false);
     assert.equal(S().profiles[id], undefined);
-    assert.equal(S().history[id], undefined);
+    assert.equal(adapterReady(id), false);
     assert.deepEqual(calls, []);
   } finally {
-    withApplier(() => useBrowser.setState(before, true));
+    seedFixture(() => useBrowser.setState(before, true));
   }
 });

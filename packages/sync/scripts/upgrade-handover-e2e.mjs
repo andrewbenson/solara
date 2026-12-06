@@ -163,7 +163,7 @@ try {
     await ev(name, `const s = ac.store.getState(); s.newTab(s.windowOrder[0], { url: ${js(openURL(name))} }); return true;`);
   }
   const visit = await ev("A", `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${js(historyURL)} });`);
-  await until("Chrome records the history visit", () => ev("A", `return (ac.store.getState().history.default ?? []).some((e) => e.url === ${js(historyURL)});`), false);
+  await until("Chrome records the history visit", () => ev("A", `return (ac.store.history ? ac.store.history("default") : Promise.resolve(ac.store.getState().history.default ?? [])).then((rows) => rows.some((e) => e.url === ${js(historyURL)}));`), false);
   await ev("A", `ac.store.getState().closeTab(${js(visit)}); return true;`);
   await ev("A", `
     const f = ${js(login)};

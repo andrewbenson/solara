@@ -2,10 +2,10 @@ import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 const { startProfileConfirmation } = await import('../test-native/profileConfirmation.mjs');
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
-const model = await import("./model.ts");
-const { cleanedTabsFor } = await import("./organize.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { cleanedTabsFor } = await import("../../test-fixtures/workspace/organize.ts");
 const stub = await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();

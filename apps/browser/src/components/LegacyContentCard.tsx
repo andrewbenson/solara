@@ -7,13 +7,12 @@ import { usePrewarm } from "../lib/preload";
 import { pagesPooledIn } from "../lib/pagesPool";
 import { nativeForwardOverlay } from "@solara/store";
 import { nativeWrite } from "../store/nativeStore";
-import { useStoreWhile } from "../store/tabWatch";
 import { useWindowId } from "../store/hooks";
 import type { Tab } from "../store/types";
 import { NativeBookmarksBar } from "./bookmarks/NativeBookmarksBar";
 import { POPOVER_MARGIN } from "./layout/controls";
 import { NO_TOOLBAR, splitGeometry, toolbarGeometry, type Rect, type ToolbarGeometry } from "./layout/geometry";
-import { patchPage, useFullscreenTab, usePages } from "./layout/pageState";
+import { patchPage, useFullscreenTab } from "./layout/pageState";
 import { useTabDrag } from "./layout/tabDrag";
 import { useNativePanePromptsTheme } from "./layout/nativePaneOverlays";
 import { useFormColors } from "./settings/controls";
@@ -418,5 +417,6 @@ const LegacyToolbarGeometry = requireNativeViewManager<ViewProps & {
   tabId: string;
   onToolbarFrame(e: NativeSyntheticEvent<LegacyToolbarFrame>): void;
 }>("SolaraAutoHide");
+
 
 const NO_TABS: string[] = [];

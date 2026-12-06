@@ -1,8 +1,6 @@
-import { replicaDetached } from "../store/replicaMode";
 import { pairingNativeTransport, SyncNative } from "@solara/sync";
 import { startHistory } from "../lib/history";
 import { startProfileInventory } from "../lib/lazyProfiles";
-import { whileReplicaAttached } from "../store/nativeStore";
 import { persistenceRefused } from "../lib/persistLatch";
 import { joinFromPairing, resumePairingInitialization, startSync } from "./engine";
 
@@ -15,12 +13,10 @@ export function startPairingSync() {
     startSync();
     return;
   }
-  if (replicaDetached) {
-    if (persistenceRefused()) startSync();
-    return;
+  if (!persistenceRefused()) {
+    startProfileInventory();
+    startHistory();
   }
-  whileReplicaAttached(startProfileInventory);
-  whileReplicaAttached(startHistory);
   const host = persistenceRefused() ? null : pairingNativeTransport();
   if (!host || typeof SyncNative?.invalidatePairing !== "function" || typeof SyncNative?.addListener !== "function") {
     startSync();

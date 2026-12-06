@@ -48,7 +48,7 @@ globalThis.acTestNativeModules = {
   },
 };
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
 const S = () => useBrowser.getState();
 const settle = async (n = 35) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };

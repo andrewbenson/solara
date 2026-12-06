@@ -14,7 +14,7 @@ test("profile creation presents against the native window even without a mirror"
     if (name === "@solara/settings") {
       return { requestNativeProfileCreation: async (...args) => { calls.push(args); return "created"; } };
     }
-    if (name === "../../store/browser") return { useBrowser: { getState: () => ({ windows: {}, windowOrder: [], ui: {} }) } };
+    if (name === "../../../test-fixtures/workspace/legacyWorkspace") return { useBrowser: { getState: () => ({ windows: {}, windowOrder: [], ui: {} }) } };
     if (name === "zustand") return { create: () => ({}) };
     return {};
   }, exports);

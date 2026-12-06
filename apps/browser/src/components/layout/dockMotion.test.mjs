@@ -4,7 +4,7 @@ import { test } from "node:test";
 globalThis.__DEV__ = false;
 const dm = await import("./dockMotion.ts");
 const { toolbarGeometry } = await import("./geometry.ts");
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const stub = await import("../../test-native/index.ts");
 
 const S = () => useBrowser.getState();

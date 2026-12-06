@@ -41,7 +41,7 @@ globalThis.acTestNativeModules = {
   },
 };
 
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { emptyScope, Clock } = await import("@solara/sync");
 const { docs } = await import("../../test-native/index.ts");
 const { digest, choice } = await import("../notes.ts");

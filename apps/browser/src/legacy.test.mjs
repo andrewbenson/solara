@@ -25,7 +25,7 @@ test("records: settings and shortcut ids renamed, the rest kept as the same obje
 });
 
 test("a bookmark saved before Chrome kept them gets the UUID 0.2.32 gave it, on every Mac", async () => {
-  const { bookmarkUuidFor } = await import("./store/bookmarks.ts");
+  const { bookmarkUuidFor } = await import("../test-fixtures/workspace/bookmarks.ts");
   assert.equal(bookmarkUuidFor("bm-1"), "de8f26f1-cf94-4896-bcf5-f260fa6f106a");
 });
 

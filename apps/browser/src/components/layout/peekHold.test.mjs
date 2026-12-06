@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 const { showMenu } = await import("@solara/shell");
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { cardHoverProps, dismissHover } = await import("../sidebar/hover.ts");
 const { setSidebarUi, useSidebarUi } = await import("../sidebar/state.ts");
 const { usePages } = await import("./pageState.ts");

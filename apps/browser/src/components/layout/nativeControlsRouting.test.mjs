@@ -41,7 +41,7 @@ function fixture() {
     "../../lib/theme": { useTheme: () => theme },
     "../lib/theme": { useTheme: () => theme },
     "../../lib/webviews": { webviews: new Map([["a", page]]) },
-    "../../store/browser": { useBrowser },
+    "../../../test-fixtures/workspace/legacyWorkspace": { useBrowser },
     "../store/browser": { useBrowser },
     "../../store/hooks": { useTab: (id) => state.tabs[id], useWindowId: () => "w" },
     "./windowLayout": { useNativeWindowPreferences: (_id, select) => select({ profileId: "p" }) },

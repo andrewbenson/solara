@@ -97,7 +97,7 @@ public enum NativeLaunchScheduler {
       DispatchQueue.main.async {
         guard isCurrent() else { return }
         #if DEBUG
-        guard !NativeStore.refusesReplicaSnapshotForTesting else { return }
+        guard !NativeStore.refusesWorkspaceStartupForTesting else { return }
         #endif
         profiles.acceptLaunch()
         let environment = ProcessInfo.processInfo.environment

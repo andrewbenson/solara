@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
-const { pinKeyOf } = await import("./pinMirror.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { pinKeyOf } = await import("../../test-fixtures/workspace/pinMirror.ts");
 
 const S = () => useBrowser.getState();
 const reset = () => S().hydrate({});
@@ -175,7 +175,7 @@ test("making a split from a shared tab live in another window brings its page in
 test("the ⌘T bar's open tabs rank a shared tab by its last use in any window, listing it once", async () => {
   reset();
   const { recentTabSuggestions } = await import("@solara/core");
-  const { openTabsByUse } = await import("./tabShare.ts");
+  const { openTabsByUse } = await import("../../test-fixtures/workspace/tabShare.ts");
   const { b, a1, a2 } = twoWindows();
   share(true);
   const x = rowOf(b, "https://a1.com");

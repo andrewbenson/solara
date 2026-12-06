@@ -44,7 +44,7 @@ function fixture() {
     "react-native": { StyleSheet: { absoluteFill: {} } },
     "../../lib/theme": { layout: { sidebarInset: 10 }, useTheme: () => ({}) },
     "../../lib/commandShortcuts": { useShortcutHint: () => "", withShortcut: (value) => value },
-    "../../store/browser": { useBrowser },
+    "../../../test-fixtures/workspace/legacyWorkspace": { useBrowser },
     "../../store/nativeStore": { nativeWrite: ({ name, args }) => (name === "toggleSidebar" ? state.toggleSidebar : state.openPanel)(...args) },
     "../../lib/focusClaims": { expectFocus: () => {} },
     "../../store/hooks": { useWindowId: () => "w", useActiveTabId: () => null },
@@ -92,7 +92,7 @@ test("site panel supplies placement and requests its page context from the nativ
     "../overlayGates": { siteControlsMounted: (open, latched) => open || latched },
     "../omnibox/nativeBar": { useThemeTokens: () => ({}) },
     "../layout/pageState": { usePage: (id, select) => select({ security: null, blocked: 0, mediaAccess: null }) },
-    "../../store/browser": { useBrowser: () => { throw new Error("the site panel must not read the workspace mirror"); } },
+    "../../../test-fixtures/workspace/legacyWorkspace": { useBrowser: () => { throw new Error("the site panel must not read the workspace mirror"); } },
   });
   const { SiteControls } = compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
   const panel = SiteControls({ tabId: "a", open: true, top: 8, right: 8 });

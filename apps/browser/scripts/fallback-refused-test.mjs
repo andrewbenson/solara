@@ -63,31 +63,22 @@ async function exercise(layout, chosen) {
     };
     const row = (id) => until(`sidebar row ${id}`, async () => (await probe("sidebar.row", { id })).frame);
     const state = () => probe("workspace.refusalSnapshot");
-    const replica = () => run(`if (ac.detached) return { detached: true, violations: ac.detached.violations() };
-      const keys = ["tabs","windows","groups","splits","windowOrder","selection","selectionAnchors","closedTabs","closedGroups","closedWindows","parkedPins"];
-      const state = ac.store.getState();
-      return Object.fromEntries(keys.filter((key) => state[key] !== undefined).map((key) => [key, state[key]]));`);
     const freeze = async () => assert.equal((await probe("workspace.freeze")).frozen, true);
     const leg = async (name, action, perform) => {
       if (name !== chosen) return;
       return rep.check(name, async () => {
         await run('return expo.modules.SolaraShell.devContextMenu("arm", null);');
-        const before = { native: await state(), js: await replica() };
+        const before = { native: await state() };
         const offset = app.output().length;
         await perform();
         await sleep(400);
-        const after = { native: await state(), js: await replica() };
+        const after = { native: await state() };
         const log = app.output().slice(offset);
         const folderPanelMirror = await run('return ac.pages.tileFolders.panel.getState().open;');
         evidence.push({ name, before, after, log, folderPanelMirror });
         writeFileSync(join(output, "evidence.json"), q(evidence));
         assert.deepEqual(after.native.fingerprints, before.native.fingerprints, `${name} leaves Swift workspace state unchanged`);
-        if (before.js.detached) {
-          assert.deepEqual(before.js.violations, []);
-          assert.deepEqual(after.js, { detached: true, violations: [] });
-        } else {
-          assert.deepEqual(after.js, before.js, `${name} leaves the JS replica unchanged`);
-        }
+        assert.equal(await run("return ac.native.state();"), null, "JS cannot read the frozen workspace");
         assert.ok(after.native.frozen, "the workspace remains frozen");
         assert.equal(after.native.renaming, null, "no native rename editor");
         assert.equal(after.native.sheet, false, "no sheet appeared");

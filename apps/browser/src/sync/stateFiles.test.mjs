@@ -48,7 +48,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const d = await import("./stateDeltas.ts");
 const S = () => useBrowser.getState();
 const settle = async () => {

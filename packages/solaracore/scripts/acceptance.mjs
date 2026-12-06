@@ -1243,17 +1243,13 @@ try {
           .then(() => { out.push(false); }, () => { out.push(true); })
       ).then(() => {
         const before=ac.store.getState().bookmarks;
-        let notified=0;
-        const unsubscribe=ac.store.subscribe(() => notified++);
-        try { ac.store.setState({bookmarks:{nodes:{},roots:{}}}); out.push(false); } catch { out.push(true); }
-        unsubscribe();
-        return {out,notified,same:ac.store.getState().bookmarks===before};
+        out.push(ac.store.setState === undefined && ac.store.subscribe === undefined);
+        return {out,same:JSON.stringify(ac.store.getState().bookmarks)===JSON.stringify(before)};
       });`);
     try {
       await until("native default bookmark reaches Chrome", async () => (await chromeMatches()).length === 1);
       let refusal = await rawRefusals();
       assert.ok(refusal.out.every(Boolean), JSON.stringify(refusal));
-      assert.equal(refusal.notified, 0);
       assert.equal(refusal.same, true);
       const migration = JSON.parse(readFileSync(join(data, "bookmarks-pending-native-v1.json"), "utf8")).payload.legacyMigration;
       await stopApp();
@@ -1268,7 +1264,6 @@ try {
       await waitOwned();
       refusal = await rawRefusals();
       assert.ok(refusal.out.every(Boolean), JSON.stringify(refusal));
-      assert.equal(refusal.notified, 0);
       assert.equal(refusal.same, true);
       assert.equal((await ownSnapshot()).document.nodes[id]?.url, url);
       return { policy: "distribution launch policy with no initial writer override", overrideRefused: true, nativeFactRecorded: true, chromeMatches: (await chromeMatches()).length, relaunchIdempotent: true };

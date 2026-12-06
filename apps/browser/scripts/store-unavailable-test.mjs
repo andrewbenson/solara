@@ -180,15 +180,9 @@ const makeChanges = async (app) => {
       changed = { tabs: Object.keys(after.tabs).length - tabsBefore, appearance: after.settings.appearance === appearance };
     }
     return new Promise((r) => setTimeout(() => r(changed), 2500));`, { timeout: 20000 });
-  if (process.env.SOLARA_TEST_SKIP_REPLICA === "1" && !naiveControl) {
-    const violations = await app.eval("return ac.detached?.violations();");
-    assert.deepEqual(violations, []);
-  }
-  if (made.detached) {
-    assert.deepEqual(made, { tabs: 0, appearance: false, detached: true });
-  } else {
-    assert.ok(made.tabs >= 1 && made.appearance, `the session took a new tab and an appearance change: ${q(made)}`);
-  }
+  const state = await app.eval("return ac.native.state();");
+  if (state === null) assert.deepEqual(made, { tabs: 0, appearance: false });
+  else assert.ok(made.tabs >= 1 && made.appearance, `the session took a new tab and an appearance change: ${q(made)}`);
   return true;
 };
 const judgeAttempts = (attempts, what) => {

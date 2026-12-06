@@ -43,7 +43,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const S = () => useBrowser.getState();
 const reset = () => (S().hydrate({}), useBrowser.setState({ bookmarksReady: { default: true } }));
 

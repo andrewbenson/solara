@@ -124,6 +124,9 @@ extension BrowserState {
     for field in fields {
       switch field {
       case "profiles": result[field] = table(profiles)
+      case "orphanedProfileData": result[field] = JSONValue(orphanedProfileData)
+      case "pinChoices": result[field] = .object(pinChoices.map.mapValues { .object($0.mapValues(JSONValue.number)) })
+      case "pinSync": result[field] = .object(pinSync.map.mapValues { .object($0) })
       case "profileOrder": result[field] = JSONValue(profileOrder)
       case "windows": result[field] = table(windows)
       case "windowOrder": result[field] = JSONValue(windowOrder)

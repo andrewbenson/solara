@@ -16,7 +16,6 @@ globalThis.acTestNativeModules = {
     status: () => ({ active: true, safeMode: "failedLaunches" }),
     snapshot: () => JSON.stringify({ rev, data: workspace }),
     dispatch: () => JSON.stringify({ rev, patches: [] }),
-    catchUp: () => JSON.stringify({ rev }),
     flush: () => true,
     addListener: () => ({ remove() {} }),
   },
@@ -26,19 +25,18 @@ const { shellNativeModules } = await import("../test-native/shell.ts");
 const reads = [];
 const read = shellNativeModules.SolaraShell.readDocumentResult;
 shellNativeModules.SolaraShell.readDocumentResult = (name) => { reads.push(name); return read(name); };
-const { useBrowser } = await import("../store/browser.ts");
+const { readWorkspace } = await import("../store/workspaceReads.ts");
 const { startPersistence, flushPersistence } = await import("./persist.ts");
 const { persistenceRefused } = await import("./persistLatch.ts");
 
-test("safe startup on the native store leaves an unreadable saved session unread and untouched and hydrates from Swift", () => {
+test("safe startup on the native store leaves an unreadable saved session unread and untouched and reads the Swift projections", () => {
   docs.set("session.json", "untouched bytes");
   unreadableDocs.set("session.json", "permission denied");
-  const stop = startPersistence();
+  startPersistence();
   assert.equal(persistenceRefused(), false);
   assert.equal(reads.includes("session.json"), false);
-  assert.equal(useBrowser.getState().settings.searchEngine, "duckduckgo");
-  assert.deepEqual(useBrowser.getState().downloads.map((d) => d.id), ["kept"]);
-  flushPersistence({ final: true });
-  stop();
+  assert.equal(readWorkspace("settings").settings.searchEngine, "duckduckgo");
+  assert.deepEqual(readWorkspace("downloads").downloads.map((d) => d.id), ["kept"]);
+  flushPersistence();
   assert.equal(docs.get("session.json"), "untouched bytes");
 });

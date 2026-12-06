@@ -3,6 +3,7 @@ if (!P) throw new Error("perf probe is off (no perf-probe file in the data folde
 const store = ac.store;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const S = () => store.getState();
+const watch = (fields, listener) => typeof ac.watchWorkspace === "function" ? ac.watchWorkspace(fields, listener) : store.subscribe(listener);
 const windowId = () => S().ui.focusedWindowId;
 const activeId = () => {
   const s = S();
@@ -405,7 +406,7 @@ const scenarios = {
     const trail = [];
     const t0 = Date.now();
     let last = activeId();
-    const stop = store.subscribe((st, prev) => {
+    const stop = watch(["windows"], (st, prev) => {
       const now = activeId();
       if (now !== last) trail.push({ t: Date.now() - t0, from: last, to: now });
       last = now;
@@ -431,13 +432,13 @@ const scenarios = {
   async slowOpen({ count = 10, slowMs = 100, gapMs = 300, origin } = {}) {
     const w = windowId();
     await quiet();
-    const stop = store.subscribe((s, prev) => {
+    const stop = watch(["windows"], (s, prev) => {
       if (s.windows === prev.windows) return;
       const end = P.now() + slowMs;
       while (P.now() < end);
     });
     let switches = 0;
-    const count0 = store.subscribe((s, prev) => {
+    const count0 = watch(["windows"], (s, prev) => {
       const a = s.windows[w]?.activeTabIds[s.windows[w].profileId];
       const b = prev.windows[w]?.activeTabIds[prev.windows[w].profileId];
       if (a !== b) switches++;
@@ -695,7 +696,7 @@ function censusScenarios() {
     return new Promise((resolve) => {
       if (test(S())) return resolve(true);
       let timer;
-      const off = store.subscribe((st) => {
+      const off = watch(["live"], (st) => {
         if (!test(st)) return;
         off();
         clearTimeout(timer);

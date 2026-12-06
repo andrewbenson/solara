@@ -67,7 +67,7 @@ async function fixture() {
     },
     "../lib/pagesPool": { panePromptsNativeIn: () => true },
     "../lib/engines": { useEngineOffers: () => null },
-    "../store/tabWatch": { useTabValue: (tabId, select, same) => useStore((s) => select(s.tabs[tabId]), same), shallowEqual: (a, b) => !!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((key) => a[key] === b[key]) },
+    "../store/workspaceReads": { useNativeTabProjection: (tabId, select, same) => useStore((s) => select(s.tabs[tabId]), same) },
     "../store/splits": { splitOf: () => null },
     "../store/small": { isSmallWindow: () => false },
     "./layout/pageState": { useFullscreenTab: () => useStore((s) => s.fullscreen), usePages: (select) => useStore(select), patchPage() {} },

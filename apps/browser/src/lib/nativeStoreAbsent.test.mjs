@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { docs, documentChanges, documentReads } from "../test-native/index.ts";
-import { useBrowser } from "../store/browser.ts";
-import { flushPersistence, startPersistence } from "./persist.ts";
-import { persistenceRefused, refusedSessionPath } from "./persistLatch.ts";
+globalThis.acTestNativeModules = { SolaraStoreAdapter: null };
+
+const { docs, documentChanges, documentReads } = await import("../test-native/index.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { flushPersistence, startPersistence } = await import("./persist.ts");
+const { persistenceRefused, refusedSessionPath } = await import("./persistLatch.ts");
 
 test("a missing store module refuses persistence without reading or writing the JS session", () => {
   const session = JSON.stringify({ version: 2, settings: { searchEngine: "bing" }, windows: [], tabs: [] });

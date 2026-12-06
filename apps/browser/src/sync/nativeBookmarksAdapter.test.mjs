@@ -20,12 +20,12 @@ globalThis.acTestNativeModules = {
     readPasswords: async () => null,
   },
 };
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { Clock, canonical, emptyScope, syncScope } = await import("@solara/sync");
 const adapters = await import("./adapters.ts");
 const stub = await import("../test-native/index.ts");
 
-const { bookmarkUuidFor } = await import("../store/bookmarks.ts");
+const { bookmarkUuidFor } = await import("../../test-fixtures/workspace/bookmarks.ts");
 
 const { seedBookmarkProjection } = await import("../test-native/bookmarkProjection.ts");
 const S = () => useBrowser.getState();

@@ -137,8 +137,6 @@ export type BookmarkNode =
   | { kind: "url"; id: string; parentId: string; title: string; url: string; favicon: string | null; addedAt: number; syncKey?: string }
   | { kind: "folder"; id: string; parentId: string | null; title: string; children: string[]; addedAt: number; syncKey?: string };
 
-export type BookmarkFolder = Extract<BookmarkNode, { kind: "folder" }>;
-
 export type Bookmarks = {
   nodes: Record<string, BookmarkNode>;
   roots: Record<string, { bar: string; other: string }>;

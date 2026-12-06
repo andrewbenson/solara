@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.__DEV__ = false;
-const { useBrowser } = await import("../store/browser.ts");
-const { reloadHistory, startHistory } = await import("./history.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { reloadHistory, startHistory, readSyncHistory } = await import("./history.ts");
 const { emitHistoryMigrationEvaluated, historyMigrationTestState } = await import("../test-native/expo.ts");
 
+const { nativeDeleteHistoryUrls } = await import("@solara/settings");
 const stub = await import("../test-native/index.ts");
 
-const S = () => useBrowser.getState();
+const S = () => ({ ...useBrowser.getState(), ...readSyncHistory() });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const view = () => (S().history.default ?? []).map((h) => `${h.url} ${h.title} ${h.visits}`);
 const until = async (ok, what) => {
@@ -22,8 +23,6 @@ test("the view follows Chrome: a burst of visits, a retitle, a deletion, a clear
   stub.historyDbs.clear();
   const stop = startHistory();
   await reloadHistory();
-  let updates = 0;
-  const off = useBrowser.subscribe((s, prev) => void (s.history !== prev.history && updates++));
 
   const t0 = Date.now() - 60_000;
   stub.chromeVisit("", "https://b.com/", "B", t0);
@@ -31,7 +30,6 @@ test("the view follows Chrome: a burst of visits, a retitle, a deletion, a clear
   stub.chromeVisit("", "https://a.com/", "A", t0 + 2);
   await tick();
   assert.deepEqual(view(), ["https://a.com/ A 2", "https://b.com/ B 1"], "created: shows");
-  assert.equal(updates, 1, "one store update for the burst");
 
   stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "https://b.com/", title: "B retitled", visits: 1 }] });
   await tick();
@@ -42,21 +40,18 @@ test("the view follows Chrome: a burst of visits, a retitle, a deletion, a clear
   await tick();
   assert.deepEqual(view(), ["https://a.com/ A 2", "https://b.com/ B retitled 1"], "visited then deleted in one event: gone");
 
-  S().removeHistory("default", ["https://a.com/"]);
-  assert.deepEqual(view(), ["https://b.com/ B retitled 1"], "deleted: gone from the view at once");
+  await nativeDeleteHistoryUrls("", ["https://a.com/"]);
   await tick();
   assert.deepEqual(view(), ["https://b.com/ B retitled 1"], "and stays gone once Chrome's event lands");
 
-  S().clearHistory("default");
   stub.chromeHistory("").clear();
   stub.chromeHistoryEvent({ kind: "deleted", profile: "", all: true, urls: [] });
   stub.chromeVisit("", "https://after.com/", "After");
-  await until(() => view().length === 1, "the visit after the clear");
+  await until(() => view()[0]?.startsWith("https://after.com/"), "the visit after the clear");
   assert.deepEqual(view(), ["https://after.com/ After 1"], "cleared, then the next visit only");
 
   await reloadHistory();
   assert.deepEqual(view(), ["https://after.com/ After 1"], "relaunch");
-  off();
   stop();
 });
 
@@ -104,7 +99,8 @@ test("history.json: a quit before the first window leaves it untouched for the n
   const stop = startHistory();
   try {
     await tick();
-    assert.equal(S().history.default, undefined);
+    assert.equal(S().historyReady.default, undefined);
+    assert.deepEqual(view(), []);
     stop();
     historyMigrationTestState.status = () => ({ evaluated: [""], ready: [""] });
     emitHistoryMigrationEvaluated();

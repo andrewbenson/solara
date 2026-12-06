@@ -7,7 +7,7 @@ const reactNative = `data:text/javascript,${encodeURIComponent(`export * from ${
 registerHooks({ resolve: (specifier, context, next) => (specifier === "react-native" ? { url: reactNative, shortCircuit: true } : next(specifier, context)) });
 
 const { docs, documentChanges } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { refusePersistence } = await import("./persistLatch.ts");
 const onboarding = await import("../components/onboarding/state.ts");
 

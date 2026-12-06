@@ -59,7 +59,11 @@ let app = null;
 const HELPERS = `
 const C = globalThis.expo.modules.SolaraCEF;
 const st = () => ac.store.getState();
-const win = (id) => C.chromeWindows().then((ws) => { const f = st().windows[id].frame; const w = ws.filter((w) => w.hasRoot).find((w) => { const r = w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0] - f[0]) < 2 && Math.abs(r[2] - f[2]) < 2; }); return w && w.window; });
+const win = (id) => globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory", false).then((inventory) => {
+  const window = inventory.windows?.find((entry) => entry.id === id);
+  if (!window) throw new Error("No native window for " + id);
+  return window.number;
+});
 const act = (id, a) => win(id).then((n) => C.devWindow(n, a));
 const postDrag = (id, path, releaseDelay = 0) => {
   const points = path.split(";").map((p) => p.split(",").map(Number));
@@ -363,7 +367,15 @@ try {
   if (!(await run(`return !!globalThis.acTabDrag;`))) throw new Error("tab-drag-test runs on Debug builds only: acTabDrag and the ac.shell hooks are __DEV__-only");
   await run(`return act("w1", "windowDrags");`);
 
-  const strip = await run(`return items("w1");`);
+  const strip = await run(`
+    const deadline = Date.now() + 5000;
+    const wait = () => items("w1").then((frames) => frames.length === 6 || Date.now() >= deadline
+      ? frames : settle(100).then(wait));
+    return wait();`);
+  if (strip.length !== 6) {
+    const raw = await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse);`);
+    rep.log(`native strip at setup: ${JSON.stringify(raw)}`);
+  }
   assert.equal(strip.length, 6, `strip items ${JSON.stringify(strip)}`);
   const mid = (i) => Math.round((strip[i][0] + strip[i][1]) / 2);
 

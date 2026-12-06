@@ -1,4 +1,3 @@
-import { replicaDetached, requireWorkspaceReplica } from "../store/replicaMode";
 import { readWorkspace } from "../store/workspaceReads";
 import { windowPeekAction } from "@solara/settings";
 import * as shell from "@solara/shell";
@@ -8,12 +7,10 @@ import { pagesDrivers } from "../components/pages/devDrivers";
 import { usePages } from "../components/layout/pageState";
 import { openSettings } from "../components/settings/windows";
 import { useSidebarUi } from "../components/sidebar/state";
-import { useBrowser, type BrowserState } from "../store/browser";
 import * as actions from "./actions";
-import { bookmarkCatalog } from "../store/bookmarkProjection";
 import { commandHandlers, runCommand } from "./commands";
 import * as favicons from "./favicons";
-import { probeStore } from "./perfProbe";
+import { perfProbeEnabled, probeStore } from "./perfProbe";
 import { webviews } from "./webviews";
 
 export function startDevHarness() {
@@ -31,43 +28,20 @@ export function startDevHarness() {
     };
   }
 
-  const detached = __DEV__ && replicaDetached ? require("./devWorkspace").detachedWorkspaceProbe as typeof import("./devWorkspace").detachedWorkspaceProbe : null;
-  const store = detached ?? {
-    ...useBrowser,
-    getState: () => {
-      let catalog: ReturnType<typeof bookmarkCatalog> | undefined;
-      const readCatalog = () => catalog ??= bookmarkCatalog();
-      return { ...useBrowser.getState(),
-        get bookmarks() { return readCatalog().bookmarks; },
-        get bookmarksReady() { return readCatalog().bookmarksReady; },
-      };
-    },
-  };
   const ac = {
-    store, detached, actions,
-    runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
-    pauseProfileWindowMirror: () => {
-      if (!__DEV__ || shell.launchEnvironment("SOLARA_BACKGROUND") !== "1" ||
-        shell.launchEnvironment("SOLARA_B3_MIRROR_TEST") !== "1") return false;
-      requireWorkspaceReplica("pauseProfileWindowMirror");
-      const apply = useBrowser.setState;
-      useBrowser.setState = ((update: Partial<BrowserState> | ((state: BrowserState) => Partial<BrowserState>), replace?: boolean) => {
-        const state = useBrowser.getState();
-        const next = typeof update === "function" ? update(state) : update;
-        const { profiles, profileOrder, windows, windowOrder } = state;
-        if (replace) apply({ ...state, ...next, profiles, profileOrder, windows, windowOrder }, true);
-        else apply({ ...next, profiles, profileOrder, windows, windowOrder });
-      }) as typeof useBrowser.setState;
-      return true;
+    get store(): typeof import("./devWorkspace").nativeWorkspaceProbe {
+      return require("./devWorkspace").nativeWorkspaceProbe;
     },
+    actions,
+    runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
     pageState: usePages,
     reload: () => setTimeout(() => require("react-native").DevSettings.reload(), 100),
     panelFrameMarks: () => require("./perfMarks").panelFrameMarks() as [string, number][],
     get bookmarks(): typeof import("./bookmarkWriter").bookmarkWriter {
       return require("./bookmarkWriter").bookmarkWriter;
     },
-    get bookmarkSyncAcceptance(): typeof import("../test-native/bookmarkSyncAcceptance") {
-      return require("../test-native/bookmarkSyncAcceptance");
+    get bookmarkSyncAcceptance(): typeof import("./devBookmarkSync") {
+      return require("./devBookmarkSync");
     },
     get historyMenu(): typeof import("../components/layout/history") {
       return require("../components/layout/history");
@@ -116,10 +90,8 @@ export function startDevHarness() {
       return { ownsLive: require("../store/nativeStore").nativeOwnsWorkspace, facts: native.nativePageFacts, report: native.pageReport };
     },
   };
-  if (__DEV__) {
-    require("./devNative").installDevNative(ac);
-    Object.defineProperty(ac, "watchWorkspace", { value: require("./devWorkspace").watchWorkspace });
-  }
+  if (__DEV__) require("./devNative").installDevNative(ac);
+  if (__DEV__ || perfProbeEnabled) Object.defineProperty(ac, "watchWorkspace", { get: () => require("./devWorkspace").watchWorkspace });
   if (__DEV__) Object.defineProperty(ac, "persistence", {
     get() {
       return { ...require("./persist") as typeof import("./persist"), ...require("./persistLatch") as typeof import("./persistLatch"),
@@ -143,9 +115,7 @@ export function startDevHarness() {
     if (evalLog.length > 12) evalLog.shift();
     const done = (body: object) => {
       evalLog.push(`${id} settled +${Date.now() - took} ms`);
-      const violations = detached?.violations();
-      const outcome = violations?.length ? { error: `Workspace replica accessed: ${violations.join(", ")}` } : body;
-      writeDocument("dev-eval-result.json", JSON.stringify({ id, ...outcome }));
+      writeDocument("dev-eval-result.json", JSON.stringify({ id, ...body }));
     };
     try {
       const fn = new Function("ac", source) as (n: typeof ac) => unknown;

@@ -43,8 +43,8 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
-const { sharingProfiles } = await import("../store/profiles.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { sharingProfiles } = await import("../../test-fixtures/workspace/profiles.ts");
 await startProfileConfirmation();
 const S = () => useBrowser.getState();
 
@@ -306,7 +306,7 @@ test("remote history survives local deletion and explicit re-add uses a fresh lo
   const b = new Mac("History target");
   const engineA = await import("./engine.ts?historyReaddA");
   const engineB = await import("./engine.ts?historyReaddB");
-  const { engineIdOf } = await import("../store/profiles.ts");
+  const { engineIdOf } = await import("../../test-fixtures/workspace/profiles.ts");
   const time = Date.now() - 1000;
   const row = (at) => ({ url: "https://survives.example/", title: "Retained remotely", favicon: null, visits: 1, lastVisit: at, visitTimes: [at] });
   const source = await a.with(() => {

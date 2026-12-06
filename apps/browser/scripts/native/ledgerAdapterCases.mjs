@@ -51,7 +51,7 @@ registerHooks({
     return { ...loaded, source: text };
   },
 });
-await import(new URL("apps/browser/src/store/browser.ts", root).href);
+await import(new URL("apps/browser/test-fixtures/workspace/legacyWorkspace.ts", root).href);
 const { ledgerPasswordsAdapter } = await import(new URL(source, root).href);
 
 function mulberry32(seed) {

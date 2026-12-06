@@ -7,9 +7,10 @@ import { create } from "zustand";
 import { switchOn } from "../../lib/killSwitches";
 import { LIGHTS_CENTER, TOP_STRIP_LIGHTS_CENTER } from "./dockMotion";
 import { layout } from "../../lib/theme";
-import { batchStoreUpdates, type BrowserState } from "../../store/browser";
+import { unstable_batchedUpdates as batchStoreUpdates } from "react-native";
+import type { BrowserState } from "../../store/workspaceTypes";
 import { useWindowId } from "../../store/hooks";
-import { shallowEqual } from "../../store/tabWatch";
+import { shallow as shallowEqual } from "zustand/vanilla/shallow";
 import { sidebarUsesIconRail } from "../../store/sidebarRail";
 
 type PreferenceReceipt = WindowLayoutPreferences | { generation: number; ended: true };

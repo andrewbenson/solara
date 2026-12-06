@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fixedBy } from "./switchOn.mjs";
 
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { Clock } = await import("@solara/sync");
 const { openJournal } = await import("../editJournal.ts");
-const { journalCommands, pinSources } = await import("../commandJournal.ts");
+const { journalCommands, pinSources } = await import("../../../test-fixtures/workspace/commandJournal.ts");
 const { settingsAdapter, profilesAdapter } = await import("../adapters.ts");
 const { fromSync } = await import("../../store/pinOrderChoices.ts");
 const S = () => useBrowser.getState();

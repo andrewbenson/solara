@@ -5,7 +5,7 @@ import { confirm, focusWindow } from "@solara/shell";
 import { closeNativeWorkspaceTab, stepProfilePager, switchProfilePager } from "@solara/settings";
 import "../components/layout/profilePager";
 import { profileNames, requestCreateProfile, type CreateProfilePreset } from "../components/profiles/CreateProfile";
-import { type CreateWindowOptions } from "../store/browser";
+import { type CreateWindowOptions } from "../store/windows";
 import { engineProfile, isIncognitoProfile, resolveWindowId } from "../store/model";
 import { engineIdOf, sharingProfiles } from "../store/profiles";
 import { webviews } from "./webviews";

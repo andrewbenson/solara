@@ -1,11 +1,11 @@
 import { startProfileConfirmation } from "../test-native/profileConfirmation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
-const model = await import("./model.ts");
-const { downloadVisibleIn, downloadsIn } = await import("./ui.ts");
-const { lastActiveProfile, privateWindowProfile } = await import("./small.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { downloadVisibleIn, downloadsIn } = await import("../../test-fixtures/workspace/ui.ts");
+const { lastActiveProfile, privateWindowProfile } = await import("../../test-fixtures/workspace/small.ts");
 const stub = await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();

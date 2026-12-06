@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-await import("../../store/browser.ts");
+await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
 const { ledgerPasswordsAdapter } = await import("../ledgerPasswords.ts");
 const stub = await import("../../test-native/index.ts");

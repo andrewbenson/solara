@@ -2,32 +2,6 @@ import assert from "node:assert/strict";
 import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 import { test } from "node:test";
 
-const sent = [];
-globalThis.acTestNativeModules = {
-  SolaraStoreAdapter: {
-    status: () => ({ active: true, safeMode: "option" }),
-    dispatch: (json) => { sent.push(...[JSON.parse(json)].flat()); return JSON.stringify({ rev: 0 }); },
-    addListener: () => ({ remove() {} }),
-  },
-};
-const { shellNativeModules } = await import("../test-native/shell.ts");
-const notices = [];
-shellNativeModules.SolaraShell.confirm = async (options) => { notices.push(options); return { confirmed: false, suppressed: false }; };
-const { useBrowser } = await import("../store/browser.ts");
-const { startNativeStore, attachReplica } = await import("../store/nativeStore.ts");
-
-test("native workspace action wrapping keeps the safe profile-deletion explanation", () => {
-  startNativeStore();
-  attachReplica(useBrowser);
-  useBrowser.getState().deleteProfile("default");
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].title, "Safe Mode");
-  assert.match(notices[0].message, /can't be deleted in safe mode/);
-  assert.equal(sent.some((c) => c.name === "deleteProfile"), false);
-  assert.ok(useBrowser.getState().profiles.default);
-  assert.deepEqual(useBrowser.getState().orphanedProfileData, []);
-});
-
 test("SolaraCoreHost refuses loaded and unloaded profile deletion with a reason before engine or disk access", () => {
   const host = source("packages/solaracore/ios/SolaraCoreHost.mm");
   const helpers = ["NSMutableSet<NSString *> *ScheduledProfileDeletions()", "SolaraCoreProfile *ChromeProfileAtPath(SolaraCoreEngine *engine, NSString *path)", "NSDictionary *DeletionLocation(NSString *profile)"].map((signature) => declaration(host, signature));

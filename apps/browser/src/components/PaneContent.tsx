@@ -5,7 +5,7 @@ import { Animated, StyleSheet, View, type ViewStyle } from "react-native";
 import { layout } from "../lib/theme";
 import { panePromptsNativeIn } from "../lib/pagesPool";
 import { nativeForwardOverlay } from "@solara/store";
-import { useTabValue } from "../store/tabWatch";
+import { useNativeTabProjection } from "../store/workspaceReads";
 import { CliControlPill } from "./CliControlPill";
 import { FindBar } from "./FindBar";
 import { POPOVER_MARGIN } from "./layout/controls";
@@ -52,7 +52,7 @@ export function PageOverlays({
   nativePrompts?: boolean;
 }) {
   const popover = usePages((s) => s.popover[tabId] ?? null);
-  const zoom = useTabValue(tabId, (t) => t?.zoom ?? 1);
+  const zoom = useNativeTabProjection(tabId, (t) => t?.zoom ?? 1);
   const promptAnchor = usePaneOverlayAnchors((s) => s.panePrompts?.[windowId]?.includes(tabId) === true);
   const shareAnchor = usePaneOverlayAnchors((s) => s["media.sharePicker"]?.[windowId]?.includes(tabId) === true);
   const popoverSide = toolbar ? { right: POPOVER_MARGIN } : { left: POPOVER_MARGIN };
@@ -116,7 +116,7 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
     if (width.current > 0) markPaneRootDrawn(tabId, feedOwner, true);
     return () => markPaneRootDrawn(tabId, feedOwner, false);
   }, [tabId, drawing]);
-  const newTabShown = useTabValue(tabId, (tab) => !tab?.url && nativeForwardOverlay(tabId) !== null);
+  const newTabShown = useNativeTabProjection(tabId, (tab) => !tab?.url && nativeForwardOverlay(tabId) !== null);
   const fullscreen = fullscreenTab === tabId;
   const inSplit = !!split && !fullscreen;
   const leading = useMemo(() => {

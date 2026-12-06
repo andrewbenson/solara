@@ -9,12 +9,10 @@ globalThis.__DEV__ = false;
 const folder = new Map();
 const calls = { unlock: 0, write: 0, read: 0, deleteChain: 0, forget: 0 };
 let ids = 0;
+let active = true;
 globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
-    status: () => ({ active: false, reason: "the native store refused to import: session.json could not be parsed", refusedSession: "/data/session.json" }),
-    snapshot: () => null,
-    dispatch: () => null,
-    catchUp: () => null,
+    status: () => ({ active, reason: "the native store refused to import: session.json could not be parsed", refusedSession: "/data/session.json" }),
     flush: () => false,
     freeze: () => true,
     addListener: () => ({ remove() {} }),
@@ -54,7 +52,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const S = () => useBrowser.getState();
 test("turning sync off or changing what it syncs does nothing while persistence is refused, so a session that saves nothing can't delete or rewrite sync data", async () => {
   S().hydrate({});
@@ -67,6 +65,7 @@ test("turning sync off or changing what it syncs does nothing while persistence 
 
   const { startPersistence } = await import("../lib/persist.ts");
   const readsBefore = shell.documentReads.filter((name) => name === "session.json" || name === "downloads.json");
+  active = false;
   startPersistence();
   assert.deepEqual(shell.documentReads.filter((name) => name === "session.json" || name === "downloads.json"), readsBefore);
   const docsBefore = new Map(shell.docs);

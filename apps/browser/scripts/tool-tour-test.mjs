@@ -74,7 +74,7 @@ const measuredControl = async (label) => {
 };
 try {
   app = await launch(appPath, { data, onboarded: true, env: staleMirror ? {
-    SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_B3_MIRROR_TEST: "1",
+    SOLARA_NATIVE_WINDOW_LAYOUT: "0",
   } : {} });
   rep.log(`instance: pid ${app.pid}, data ${data}`);
   await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraApp?.devWorkspaceMenuCommand" });
@@ -82,7 +82,6 @@ try {
   windowId = snapshot.windows.find((window) => window.kind === "browser").id;
   if (staleMirror) {
     assert.equal(await run(`return expo.modules.SolaraWindowShell.nativeLayout(${JSON.stringify(windowId)});`), false);
-    assert.equal(await run("return ac.pauseProfileWindowMirror();"), true);
   }
   await rep.check("the native tour steps, passes clicks through its spotlight and stays closed", () => tourChecks());
 } finally {

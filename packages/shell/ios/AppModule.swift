@@ -11,7 +11,7 @@ public class AppModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("SolaraApp")
-    Constant("apiVersion") { () -> Int in 157 }
+    Constant("apiVersion") { () -> Int in 158 }
     Constant("sidebarRail") { true }
     Constant("sidebarPosition") { NativeSidebarPositionCapability.enabled }
     Events("onPendingUpdate")
@@ -159,14 +159,6 @@ public class AppModule: Module {
       return nil
       #endif
     }
-
-    #if DEBUG
-    Function("devWorkspaceReplicaDetached") {
-      let env = ProcessInfo.processInfo.environment
-      return env["SOLARA_BACKGROUND"] == "1" && !(env["SOLARA_DATA_DIR"] ?? "").isEmpty
-        && env["SOLARA_TEST_SKIP_REPLICA"] == "1"
-    }
-    #endif
 
     Function("launchEnvironment") { (name: String) -> String? in
       #if DEBUG

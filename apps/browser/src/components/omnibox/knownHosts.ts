@@ -1,5 +1,5 @@
 import { hostOf } from "@solara/core";
-import type { BrowserState } from "../../store/browser";
+import type { BrowserState } from "../../store/workspaceTypes";
 import type { HistoryEntry } from "../../store/types";
 
 const NO_HISTORY: HistoryEntry[] = [];

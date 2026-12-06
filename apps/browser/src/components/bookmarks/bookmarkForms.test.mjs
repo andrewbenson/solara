@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 const actionsURL = new URL("../../lib/actions.ts", import.meta.url).href;
-const browserURL = new URL("../../store/browser.ts", import.meta.url).href;
+const browserURL = new URL("../../../test-fixtures/workspace/legacyWorkspace.ts", import.meta.url).href;
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const hooks = registerHooks({
   resolve(specifier, context, next) {
@@ -13,7 +13,7 @@ const hooks = registerHooks({
   },
 });
 after(() => hooks.deregister());
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { bookmarkWriter } = await import("../../lib/bookmarkWriter.ts");
 const { bookmarkTabs } = await import("../sidebar/actions.ts");
 

@@ -6,7 +6,7 @@ const { S, settle, launch, reset, onAndSynced, otherMac, realSetTimeout, titles,
 
 const stub = await import("../../test-native/index.ts");
 const { solaraCoreNativeModules } = await import("../../test-native/solaracore.ts");
-const { reloadBookmarks, startBookmarks } = await import("../../lib/bookmarks.ts");
+const { reloadBookmarks, startBookmarks } = await import("../../../test-fixtures/workspace/bookmarkReader.ts");
 
 const cef = solaraCoreNativeModules.SolaraCEF;
 const realEngineCall = cef.engineCall;

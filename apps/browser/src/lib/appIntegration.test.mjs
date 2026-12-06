@@ -24,7 +24,7 @@ const sources = {
     export const startOnboardingInWindow = (id, requestId) => { if (f.startError) throw new Error("failed mount"); f.help.push(["onboarding", id, "intro", requestId]); };
     export const resumeOnboarding = (saved, id) => { f.startup.push(["resume", saved, id]); };
   `,
-  "../store/browser": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
+  "../../test-fixtures/workspace/legacyWorkspace": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
   "../components/layout/toasts": `export const showToast = (id, title) => { globalThis.appIntegrationTest.notices.push([id, title]); };`,
   "./actions": `export const openUrls = (urls, id) => { globalThis.appIntegrationTest.help.push(["urls", urls, id]); };`,
 };

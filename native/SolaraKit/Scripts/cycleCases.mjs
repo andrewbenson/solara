@@ -28,23 +28,16 @@ let recordedLedgerWrite: Promise<boolean> | undefined;
 export async function settleRecordedLedgerWrite() {
   await recordedLedgerWrite;
 }`],
-  [new URL("apps/browser/src/sync/pinned.ts", root).href, `
-let recordingPinProjection = false;
-
+  [new URL("apps/browser/test-fixtures/workspace/pinned.ts", root).href, `
 export function recordedPinProjection(profile, { kind, visible, changed, base, known, now, horizon }) {
   const make = { pins: pinnedAdapter, rows: pinnedRowsAdapter, order: pinnedOrderAdapter, looks: groupLooksAdapter, homes: pinnedHomesAdapter, tileFolders: tileFoldersAdapter }[kind];
   if (!make) throw new Error("Unexpected fixture pin adapter");
-  recordingPinProjection = true;
-  try {
-    const result = make(profile).apply(new Map(visible), new Set(changed), (key) => base[key], { known: (key) => known.includes(key), now, horizon, joined: true });
-    if (result instanceof Set) {
-      if (kind !== "homes") throw new Error("Only homes can partially apply");
-      return [...result];
-    }
-    return result !== false;
-  } finally {
-    recordingPinProjection = false;
+  const result = make(profile).apply(new Map(visible), new Set(changed), (key) => base[key], { known: (key) => known.includes(key), now, horizon, joined: true });
+  if (result instanceof Set) {
+    if (kind !== "homes") throw new Error("Only homes can partially apply");
+    return [...result];
   }
+  return result !== false;
 }
 
 export function recordedTileFolders(reset = false) {
@@ -116,11 +109,7 @@ registerHooks({
     const coordinator = url.startsWith(coordinatorURL + "?recorded=");
     if ((!inspect && !coordinator) || loaded.source == null) return loaded;
     const source = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
-    const pinDispatch = "if (nativeOwnsWorkspace()) return applyNativePins";
-    if (inspect?.includes("recordedPinProjection") && source.split(pinDispatch).length !== 7) throw new Error("The six native pin dispatch seams moved");
-    let inspected = inspect?.includes("recordedPinProjection")
-      ? source.replaceAll(pinDispatch, "if (!recordingPinProjection && nativeOwnsWorkspace()) return applyNativePins")
-      : source;
+    let inspected = source;
     if (inspect?.includes("settleRecordedLedgerWrite")) {
       const receipt = "    return writing;";
       if (source.split(receipt).length !== 2) throw new Error("The ledger receipt seam moved");
@@ -148,20 +137,26 @@ globalThis.acTestNativeModules = {
     migrateLedger: async () => { throw new Error("Fixture already has a ledger"); },
   },
   SolaraStoreAdapter: {
-    status: () => ({ active: nativeWorkspace }),
-    snapshot: () => null,
-    dispatch: (json) => JSON.stringify(fixtureNative.dispatch(JSON.parse(json))),
+    status: () => ({ active: true }),
+    dispatchCommand(json) {
+      const command = JSON.parse(json);
+      if (nativeWorkspace && ["syncPinsApply", "settlePinChoices"].includes(command.name)) {
+        return JSON.stringify(fixtureNative.dispatch(command));
+      }
+      return workspaceFixtureModule.dispatchCommand(json);
+    },
   },
   SolaraSettings: { ...fakeSettings, libraryCommand: (...args) => globalThis.fixtureLibraryCommand(...args) },
 };
 const { ApplyRefusal, Clock, canonical, emptyScope, extensionsAdapter, scopeRuntime } = await load("packages/sync/src/index.ts");
 const { applyRecordedAdapter } = await load("packages/sync/src/scope.ts");
 const { passwordsAdapter } = await load("apps/browser/src/sync/adapters.ts");
-const { useBrowser } = await load("apps/browser/src/store/browser.ts");
+const { workspaceFixtureModule } = await load("apps/browser/src/test-native/workspaceFixture.ts");
+const { useBrowser } = await load("apps/browser/test-fixtures/workspace/legacyWorkspace.ts");
 const { settleRecordedLedgerWrite } = await load("apps/browser/src/sync/ledgerPasswords.ts");
-const { newTileFolder } = await load("apps/browser/src/store/tileFolders.ts");
-const { recordedPinProjection, recordedTileFolders } = await load("apps/browser/src/sync/pinned.ts");
-const { standDown, startNativeStore, withApplier } = await load("apps/browser/src/store/nativeStore.ts");
+const { newTileFolder } = await load("apps/browser/test-fixtures/workspace/tileFolders.ts");
+const { recordedPinProjection, recordedTileFolders } = await load("apps/browser/test-fixtures/workspace/pinned.ts");
+const { standDown, startNativeStore } = await load("apps/browser/src/store/nativeStore.ts");
 const { syncRedesign } = await load("apps/browser/src/sync/redesignSwitch.ts");
 const stub = await load("apps/browser/src/test-native/index.ts");
 const { engineProfile } = await load("apps/browser/src/store/model.ts");
@@ -464,14 +459,14 @@ async function record(mode) {
         const remaining = Object.fromEntries(Object.entries(choices[profile] ?? {}).filter(([key, stamp]) => published[key] !== stamp));
         if (Object.keys(remaining).length) choices[profile] = remaining;
         else delete choices[profile];
-        withApplier(() => useBrowser.setState({ pinChoices: choices }));
+        useBrowser.setState({ pinChoices: choices });
         return { rev: 0, result: true };
       }
       if (["applyState", "beginFromSync", "endFromSync"].includes(command.name)) return { rev: 0, result: true };
 
       if (command.name !== "syncPinsApply") throw new Error("Unexpected synthetic command");
       const [profile, inputs] = command.args;
-      const result = inputs.kind === "rows" && attempt === 0 ? false : withApplier(() => recordedPinProjection(profile, inputs));
+      const result = inputs.kind === "rows" && attempt === 0 ? false : recordedPinProjection(profile, inputs);
       hostCalls.push({ kind: "nativePins", profile, inputs, result });
       return { rev: 0, result };
     },
@@ -657,7 +652,7 @@ async function record(mode) {
     if (mode === "bookmark-replaced" && i === 1) bookmark.generation = binding.generation = "8";
     if (nativeWorkspace && i === 1) {
       const tab = S().tabs[retryTab];
-      withApplier(() => useBrowser.setState({ tabs: { ...S().tabs, [retryTab]: { ...tab, pinnedUrl: agreedHome } } }));
+      useBrowser.setState({ tabs: { ...S().tabs, [retryTab]: { ...tab, pinnedUrl: agreedHome } } });
     }
     const frozenListings = Object.fromEntries(Object.entries(listings).map(([scope, listing]) => [
       scope, { ...listing, files: [...listing.files, ...(files[scope] ?? [])], present: [...listing.present, ...(files[scope] ?? []).map(({ id }) => id)] },
@@ -691,7 +686,7 @@ async function record(mode) {
       for (const key of keys) {
         const intent = intents.find(({ changed }) => changed.includes(key));
         assert.ok(intent, "each malformed key reached its admitted adapter");
-        assert.equal(doc.scopes[intent.scope].unapplied.includes(key), wrappedLedger, "expected JS receipt for malformed key");
+        assert.equal(doc.scopes[intent.scope].unapplied.includes(key), wrappedLedger, `expected JS receipt for malformed key ${key} in ${mode}`);
       }
     }
     const expected = clone({

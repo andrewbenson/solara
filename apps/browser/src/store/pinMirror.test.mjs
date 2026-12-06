@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
 
 const S = () => useBrowser.getState();
 const reset = () => S().hydrate({});

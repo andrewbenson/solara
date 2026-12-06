@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
-    status: () => ({ active: true }),
+    status: () => ({ active: true, debugStartupRefusal: "invalid" }),
     snapshot: () => { throw new Error("snapshot unavailable"); },
     dispatch: () => null,
     catchUp: () => null,
@@ -14,7 +14,7 @@ globalThis.acTestNativeModules = {
 };
 
 const { docs } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 const { nativeOwnsWorkspace, nativeStoreActive } = await import("../store/nativeStore.ts");
 
@@ -30,7 +30,7 @@ test("when the native store owns the workspace but its snapshot throws, nothing 
   } finally {
     console.error = error;
   }
-  assert.ok(errors.some((e) => e.includes("snapshot unavailable")));
+  assert.ok(errors.some((e) => e.includes("snapshot couldn't be read")));
   useBrowser.getState().createWindow({ url: "https://lost.example/" });
   flushPersistence({ final: true });
   assert.equal(docs.get("session.json"), session);

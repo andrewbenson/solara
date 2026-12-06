@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.__DEV__ = false;
-const { useBrowser } = await import("../store/browser.ts");
-const { MAX_HISTORY } = await import("../store/history.ts");
-const { reloadHistory, startHistory } = await import("./history.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { MAX_HISTORY } = await import("../../test-fixtures/workspace/history.ts");
+const { reloadHistory, startHistory, readSyncHistory } = await import("./history.ts");
 const { installAfterFirstWindowScheduler } = await import("./afterFirstWindow.ts");
 installAfterFirstWindowScheduler((task) => {
   queueMicrotask(task);
@@ -12,7 +12,7 @@ installAfterFirstWindowScheduler((task) => {
 });
 const stub = await import("../test-native/index.ts");
 
-const S = () => useBrowser.getState();
+const S = () => ({ ...useBrowser.getState(), ...readSyncHistory() });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 const unprotected = () => {

@@ -13,7 +13,7 @@ globalThis.acTestNativeModules = {
 };
 
 const { docs } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 
 test("when another instance holds the data folder, this one writes neither session.json nor downloads.json", () => {

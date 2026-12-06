@@ -26,8 +26,8 @@ const sources = {
     export const useEffect = (fn) => globalThis.selectionPopoverTest.effects.push(fn);`,
   "react-native": `export const View = "View", StyleSheet = { absoluteFill: { position: "absolute" } }, Animated = {}, Easing = {}, Pressable = "Pressable", Text = "Text";`,
   "../../lib/theme": `export const useTheme = () => globalThis.selectionPopoverTest.theme; export const hex = (v) => v;`,
-  "../../store/browser": `export const useBrowser = (fn) => fn(globalThis.selectionPopoverTest.store);`,
-  "../../store/settings": `export const defaultSearchEngine = () => ({ name: "Local" });`,
+  "../../../test-fixtures/workspace/legacyWorkspace": `export const useBrowser = (fn) => fn(globalThis.selectionPopoverTest.store);`,
+  "../../../test-fixtures/workspace/settings": `export const defaultSearchEngine = () => ({ name: "Local" });`,
   "../../store/hooks": `export const useWindowId = () => "little";`,
   "../primitives": `export const useHover = () => ({ hovered: false, hoverProps: {} });`,
   "../layout/nativePaneOverlays": `

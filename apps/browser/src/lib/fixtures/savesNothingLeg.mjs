@@ -10,8 +10,7 @@ const data = { settings: { searchEngine: "duckduckgo", chosen: ["searchEngine"],
 const store = (status, snapshot = () => JSON.stringify({ rev: 1, data })) => ({
   status,
   snapshot,
-  dispatch: (_json, sinceRev) => JSON.stringify({ rev: Math.max(1, sinceRev), patches: [] }),
-  catchUp: () => JSON.stringify({ rev: 1, patches: [] }),
+  dispatchCommand: () => JSON.stringify({ rev: 1 }),
   flush: () => ((globalThis.acTestFlushes = (globalThis.acTestFlushes ?? 0) + 1), "saved"),
   freeze: () => ((globalThis.acTestFreezes = (globalThis.acTestFreezes ?? 0) + 1), true),
   addListener: () => ({ remove() {} }),
@@ -22,8 +21,8 @@ const stores = {
   refused: () => store(() => ({ active: false, reason: "the native store refused to import: session.json could not be parsed", refusedSession: "/data/session.json" })),
   safeRefused: () => store(() => ({ active: false, safeMode: "option", refusedSession: "/data/session.json", reason: "no usable database" })),
   frozen: () => store(() => ({ active: true, frozen: true })),
-  nullSnapshot: () => store(() => ({ active: true }), () => null),
-  snapshotThrows: () => store(() => ({ active: true }), () => "{ not json"),
+  nullSnapshot: () => store(() => ({ active: true, debugStartupRefusal: "null" }), () => null),
+  snapshotThrows: () => store(() => ({ active: true, debugStartupRefusal: "invalid" }), () => "{ not json"),
   statusThrows: () => store(() => { throw new Error("the bridge isn't ready"); }),
   handoff: () => store(() => ({ active: false, reason: "another instance (pid 1) is using this data folder", handedOff: true })),
   owned: () => store(() => ({ active: true })),
@@ -33,7 +32,7 @@ const stores = {
 const made = stores[state]?.();
 if (made === undefined) throw new Error(`unknown state ${state}`);
 const sync = { newDeviceId: () => "dev1", deviceName: () => "Test Mac", forget: async () => {}, chainStatus: async () => "ok", deleteChain: async () => {} };
-globalThis.acTestNativeModules = made ? { SolaraStoreAdapter: made, SolaraSyncAdapter: sync } : { SolaraSyncAdapter: sync };
+globalThis.acTestNativeModules = made ? { SolaraStoreAdapter: made, SolaraSyncAdapter: sync } : { SolaraStoreAdapter: null, SolaraSyncAdapter: sync };
 globalThis.acTestAlerts = [];
 globalThis.acTestPresentStoreUnavailable = {
   present: () => true,
@@ -52,7 +51,7 @@ const session = JSON.stringify({ version: 2, settings: { searchEngine: "bing" },
 const downloads = JSON.stringify({ version: 2, downloads: [] });
 shell.docs.set("session.json", session);
 shell.docs.set("downloads.json", downloads);
-const { useBrowser } = await import("../../store/browser.ts");
+const { useBrowser } = await import("../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("../persist.ts");
 const { persistenceRefused } = await import("../persistLatch.ts");
 const errors = [];

@@ -1,3 +1,4 @@
+import "./legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
@@ -24,12 +25,12 @@ registerHooks({
     return next(url, context);
   },
 });
-const { useBrowser } = await import(new URL("store/browser.ts", source).href);
-const reducer = await import(new URL("store/bookmarks.ts", source).href);
+const { useBrowser } = await import(new URL("../test-fixtures/workspace/legacyWorkspace.ts", source).href);
+const reducer = await import(new URL("../test-fixtures/workspace/bookmarks.ts", source).href);
 const bridge = await import(bridgeURL);
 const { bookmarksAdapter } = await import(new URL("sync/adapters.ts", source).href);
 const { syncRedesign } = await import(new URL("sync/redesignSwitch.ts", source).href);
-const model = await import(new URL("store/model.ts", source).href);
+const model = await import(new URL("../test-fixtures/workspace/model.ts", source).href);
 const stub = await import(new URL("test-native/index.ts", source).href);
 const { solaraCoreNativeModules } = await import(new URL("test-native/solaracore.ts", source).href);
 const { Clock, emptyScope, syncScope, canonical } = await import(new URL("packages/sync/src/index.ts", root).href);

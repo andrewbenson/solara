@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { backAction, knownHistoryFor, reportsKnownHistory } = await import("./backAction.ts");
 const { pageOf, patchPage } = await import("./pageState.ts");
-const { backSelection } = await import("../../store/openers.ts");
+const { backSelection } = await import("../../../test-fixtures/workspace/openers.ts");
 
 const facts = (over = {}) => ({ newTabShown: false, canGoBack: false, engineBack: false, backToNewTab: false, historyKnown: true, opener: undefined, ...over });
 

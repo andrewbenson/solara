@@ -1,10 +1,7 @@
 import { readTabProjection } from "@solara/store";
 import { readWorkspaceTab } from "../store/workspaceReads";
-import { replicaDetached } from "../store/replicaMode";
 import { importWebKitCookies, webKitCookieStoreKey, type WebViewHandle } from "@solara/solaracore";
 import { launchEnvironment } from "@solara/shell";
-import { useBrowser } from "../store/browser";
-import { tabEngine } from "../store/engines";
 import { engineProfile } from "../store/model";
 import { carriableCookies, cookieAddresses } from "./signInCookies";
 import { webviews } from "./webviews";
@@ -17,7 +14,7 @@ export const signInCarryOn = () => (carryOn ??= launchEnvironment("SOLARA_WEBKIT
 
 function stillChromiumPage(tabId: string, profile: string, web: WebViewHandle) {
   const t = readWorkspaceTab(tabId);
-  return !!t && engineProfile(t.profileId) === profile && webviews.get(tabId) === web && (replicaDetached ? readTabProjection(tabId)?.engine : tabEngine(useBrowser.getState(), tabId)) === "chromium";
+  return !!t && engineProfile(t.profileId) === profile && webviews.get(tabId) === web && readTabProjection(tabId)?.engine === "chromium";
 }
 
 async function copyCookies(tabId: string, url: string): Promise<number> {

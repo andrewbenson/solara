@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { useBrowser } = await import("../store/browser.ts");
-const { startHistory } = await import("./history.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { startHistory, readSyncHistory } = await import("./history.ts");
 const stub = await import("../test-native/index.ts");
 const { emitHistoryMigrationEvaluated, historyMigrationTestState } = await import("../test-native/expo.ts");
 
-const S = () => useBrowser.getState();
+const S = () => ({ ...useBrowser.getState(), ...readSyncHistory() });
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(setImmediate); };
 
 test("the history bridge reflects a retired shared alias and the surviving engine without replaying its source", async () => {

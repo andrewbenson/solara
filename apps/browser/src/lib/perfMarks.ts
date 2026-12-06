@@ -1,8 +1,6 @@
-import { replicaDetached } from "../store/replicaMode";
 import { NativeModules } from "react-native";
 import { readDocument } from "@solara/shell";
-import { useBrowser, type BrowserState } from "../store/browser";
-import { activeTabId, findLast } from "../store/model";
+import { findLast } from "../store/model";
 import { perfProbeEnabled } from "./perfProbe";
 
 type NativeTiming = {
@@ -90,17 +88,6 @@ function mark(key: string, kind: string, from: number, until = Infinity): number
   return first;
 }
 
-function watchStore(s: BrowserState, prev: BrowserState) {
-  if (s.windows === prev.windows) return;
-  for (const id in s.windows) {
-    const now = activeTabId(s, id);
-    const before = activeTabId(prev, id);
-    if (!now || now === before || s.windows[id]!.profileId !== prev.windows[id]?.profileId) continue;
-    const t0 = lastInput();
-    if (t0 !== null && !prev.tabs[now] && !s.tabs[now]!.url) begin({ journey: "j2", key: now, t0, heard: Date.now() });
-  }
-}
-
 function begin(p: (typeof pending)[number]) {
   if (pending.length >= 50) pending.shift();
   pending.push(p);
@@ -171,7 +158,6 @@ export function startPerfMarks() {
   started = true;
   native?.setEnabled(true);
   nativeNewTabs = __DEV__ && native?.devNativeNewTabProbe?.() === true;
-  if (!nativeNewTabs && !replicaDetached) useBrowser.subscribe(watchStore);
 }
 
 function newTabFor(tabId: string) { return pending.find((p) => p.journey === "j2" && p.key === tabId); }

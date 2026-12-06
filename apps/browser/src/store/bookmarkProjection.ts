@@ -1,12 +1,7 @@
 import { bookmarkProjection, bookmarkWriterState, type BookmarkProjection } from "@solara/settings";
-import type { BrowserState } from "./browser";
-import type { Bookmarks } from "./types";
 
-type Replica = { setState(partial: Partial<BrowserState>): void };
-const authorized = new WeakSet<object>();
+import type { Bookmarks } from "./types";
 const frozenBookmarks = new WeakSet<Bookmarks>();
-const projected = new WeakMap<Replica, BookmarkProjection>();
-const projectedPhase = new WeakMap<Replica, string>();
 
 function sameProjection(a: BookmarkProjection, b: BookmarkProjection): boolean {
   if (a.owner !== b.owner || a.generation !== b.generation) return false;
@@ -29,9 +24,7 @@ function olderProjection(next: BookmarkProjection, last: BookmarkProjection): bo
   });
 }
 
-export const nativeBookmarksSelected = () => true;
-
-function freezeReplica(bookmarks: Bookmarks, ready: Record<string, true>) {
+function freezeCatalog(bookmarks: Bookmarks, ready: Record<string, true>) {
   if (!frozenBookmarks.has(bookmarks)) {
     for (const node of Object.values(bookmarks.nodes)) {
       if (node.kind === "folder") Object.freeze(node.children);
@@ -46,18 +39,6 @@ function freezeReplica(bookmarks: Bookmarks, ready: Record<string, true>) {
   Object.freeze(ready);
 }
 
-export function protectBookmarkReplica(state: BrowserState) {
-  if (nativeBookmarksSelected()) freezeReplica(state.bookmarks, state.bookmarksReady);
-}
-
-export function guardBookmarkWrite(partial: Partial<BrowserState>, previous: BrowserState, replace?: boolean) {
-  if (authorized.delete(partial)) return;
-  if (!nativeBookmarksSelected()) return;
-  if (("bookmarks" in partial && partial.bookmarks !== previous.bookmarks) || ("bookmarksReady" in partial && partial.bookmarksReady !== previous.bookmarksReady) || (replace && (!("bookmarks" in partial) || !("bookmarksReady" in partial)))) {
-    throw new Error("bookmarks are owned by the native coordinator; JS writes are refused");
-  }
-}
-
 function catalogFromProjection(next: BookmarkProjection, phase: string) {
   const bookmarks: Bookmarks = { nodes: {}, roots: {} };
   const bookmarksReady: Record<string, true> = {};
@@ -70,7 +51,7 @@ function catalogFromProjection(next: BookmarkProjection, phase: string) {
     Object.assign(bookmarks.nodes, view.document.nodes);
     if (phase === "owned" && view.readyForSync) bookmarksReady[profile] = true;
   }
-  freezeReplica(bookmarks, bookmarksReady);
+  freezeCatalog(bookmarks, bookmarksReady);
   return { bookmarks, bookmarksReady };
 }
 
@@ -90,35 +71,4 @@ export function bookmarkCatalog() {
     catalog = undefined;
     return emptyCatalog;
   }
-}
-
-function install(store: Replica, partial: Partial<BrowserState>) {
-  authorized.add(partial);
-  try { store.setState(partial); } finally { authorized.delete(partial); }
-}
-
-export function applyBookmarkProjectionForTests(store: Replica, current: BrowserState): boolean {
-  const state = bookmarkWriterState();
-  if (state.state === "legacy") return false;
-  protectBookmarkReplica(current);
-  let next: BookmarkProjection;
-  try { next = bookmarkProjection(); } catch {
-    projectedPhase.delete(store);
-    if (Object.keys(current.bookmarksReady).length) install(store, { bookmarksReady: Object.freeze({}) });
-    return false;
-  }
-  const last = projected.get(store);
-  if (last && olderProjection(next, last)) return false;
-  if (last && projectedPhase.get(store) === state.state && sameProjection(last, next)) return false;
-  const { bookmarks, bookmarksReady: ready } = catalogFromProjection(next, state.state);
-  projected.set(store, next);
-  projectedPhase.set(store, state.state);
-  const sameBookmarks = Object.keys(current.bookmarks.nodes).length === Object.keys(bookmarks.nodes).length
-    && Object.entries(bookmarks.nodes).every(([id, node]) => current.bookmarks.nodes[id] === node)
-    && Object.keys(current.bookmarks.roots).length === Object.keys(bookmarks.roots).length
-    && Object.entries(bookmarks.roots).every(([profile, roots]) => current.bookmarks.roots[profile]?.bar === roots.bar && current.bookmarks.roots[profile]?.other === roots.other);
-  const sameReady = Object.keys(current.bookmarksReady).length === Object.keys(ready).length && Object.keys(ready).every((profile) => current.bookmarksReady[profile] === true);
-  if (sameBookmarks && sameReady) return false;
-  install(store, { bookmarks: sameBookmarks ? current.bookmarks : bookmarks, bookmarksReady: sameReady ? current.bookmarksReady : ready });
-  return true;
 }

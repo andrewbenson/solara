@@ -1,4 +1,4 @@
-import type { BrowserState } from "./browser";
+import type { BrowserState } from "./workspaceTypes";
 import { rootOf } from "./groups";
 import { pinKeyOf } from "./pinMirror";
 import type { BrowserWindow, ParkedPins, TabGroup } from "./types";
@@ -80,43 +80,7 @@ export function parkedAreaKeys(s: Pick<BrowserState, "parkedPins">, profileId: s
 
 export const parkedAnchors = (s: Pick<BrowserState, "parkedPins">, profileId: string): Anchors => anchorsOf(parkedAreaKeys(s, profileId));
 
-export function arrangeParked(park: ParkedPins, anchorOf: (groupKey: string) => string | null | undefined): ParkedPins {
-  const order = orderBlocks(parkedBlocks(park), anchorOf);
-  if (!order) return park;
-  const byId = new Map(park.tabs.map((t) => [t.id, t]));
-  const ids = rearranged(park.tabs.map((t) => t.id), order);
-  return ids === null ? park : { ...park, tabs: ids.map((id) => byId.get(id)!) };
-}
-
 export const pinnedAreaKeys = (s: Pick<BrowserState, "tabs" | "groups">, w: BrowserWindow, profileId: string): string[] =>
   pinnedBlocks(s, w, profileId).map((b) => b.key);
 
 export const pinnedAnchors = (s: Pick<BrowserState, "tabs" | "groups">, w: BrowserWindow, profileId: string): Anchors => anchorsOf(pinnedAreaKeys(s, w, profileId));
-
-function orderBlocks(blocks: Block[], anchorOf: (groupKey: string) => string | null | undefined): string[] | null {
-  const rows = blocks.filter((b) => b.row);
-  const groups = blocks.filter((b) => !b.row);
-  const rowKeys = new Set(rows.map((r) => r.key.slice(2)));
-  const placed = new Map<string | null, Block[]>();
-  const last: Block[] = [];
-  for (const g of groups) {
-    const anchor = anchorOf(g.key.slice(2));
-    if (anchor === null || (anchor !== undefined && rowKeys.has(anchor))) placed.get(anchor)?.push(g) ?? placed.set(anchor, [g]);
-    else last.push(g);
-  }
-  if (!groups.some((g) => anchorOf(g.key.slice(2)) !== undefined)) return null;
-  return [...(placed.get(null) ?? []), ...rows.flatMap((r) => [r, ...(placed.get(r.key.slice(2)) ?? [])]), ...last].flatMap((b) => b.ids);
-}
-
-function rearranged(ids: string[], order: string[]): string[] | null {
-  const area = new Set(order);
-  const at = ids.findIndex((id) => area.has(id));
-  const rest = ids.filter((id) => !area.has(id));
-  const next = [...rest.slice(0, at), ...order, ...rest.slice(at)];
-  return next.every((id, i) => id === ids[i]) ? null : next;
-}
-
-export function arrangePinnedArea(s: Pick<BrowserState, "tabs" | "groups">, w: BrowserWindow, profileId: string, anchorOf: (groupKey: string) => string | null | undefined): string[] {
-  const order = orderBlocks(pinnedBlocks(s, w, profileId), anchorOf);
-  return (order && rearranged(w.tabIds, order)) ?? w.tabIds;
-}

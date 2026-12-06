@@ -191,7 +191,7 @@ try {
       const native = expo.modules.SolaraStoreAdapter;
       for (const [id, layout] of [[explicitTop, "top"], [explicitSidebar, "sidebar"]]) {
         const { rev } = JSON.parse(native.snapshot());
-        const result = JSON.parse(native.dispatch(JSON.stringify({ name: "setWindowLayout", args: [id, layout] }), rev));
+        const result = JSON.parse(native.dispatchCommand(JSON.stringify({ name: "setWindowLayout", args: [id, layout] })));
         if (result.error || result.busy) throw new Error(JSON.stringify(result));
       }
       return { explicitTop, privateWindow, little, explicitSidebar, lastInherited };

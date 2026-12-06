@@ -28,7 +28,19 @@ registerHooks({
     if (parent === shippedEngine.href && (specifier === "./adapters" || specifier === "./adapters.ts")) {
       return { url: `${shippedAdapters.href}?${new URL(context.parentURL).search.slice(1)}`, format: "module", shortCircuit: true };
     }
-    if (parent) return next(specifier, { ...context, parentURL: engineLocation });
+    if (parent) {
+      const copy = {
+        "../store/browser": "legacyWorkspace",
+        "../store/bookmarks": "bookmarks",
+        "../store/history": "history",
+        "../store/model": "model",
+        "../store/peek": "peek",
+        "../store/profiles": "profiles",
+        "./pinned": "pinned",
+      }[specifier];
+      if (copy) return next(new URL(`../../test-fixtures/workspace/${copy}.ts`, engineLocation).href, context);
+      return next(specifier, { ...context, parentURL: engineLocation });
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -81,7 +93,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
 const S = () => useBrowser.getState();
 

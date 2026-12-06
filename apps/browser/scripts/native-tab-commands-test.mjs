@@ -204,7 +204,7 @@ try {
       await until(label, (state) => active(state) === "a" && state.windows.w1.sidebarOpen === sidebarOpen);
       await renderedSelection(label, "a");
       await sleep(300);
-      const { patches } = await run(`return JSON.parse(expo.modules.SolaraStoreAdapter.catchUp(${before.rev}));`);
+      const { patches } = await run(`return JSON.parse(expo.modules.SolaraStoreAdapter.devWorkspaceChangesProbe(${before.rev}));`);
       assert.ok(Array.isArray(patches), `${label}: native change history unavailable`);
       const changes = (id, initial) => {
         let previous = initial;

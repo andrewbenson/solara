@@ -51,8 +51,8 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
-const { sharingProfiles } = await import("../store/profiles.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { sharingProfiles } = await import("../../test-fixtures/workspace/profiles.ts");
 const S = () => useBrowser.getState();
 
 class Mac {
@@ -347,7 +347,7 @@ test("a leftover adoption flag on a theme that's already applied is cleared at s
 for (const lane of [false, true]) {
   for (const legacy of [false, true]) {
     test(`join theme admission retains refused saved profiles and pending keys (${lane ? "redesign" : "legacy"} lane, ${legacy ? "prof" : "pth"} theme)`, async () => {
-      const { withApplier } = await import("../store/nativeStore.ts");
+      const seedFixture = (apply) => apply();
       const { syncRedesign } = await import("./redesignSwitch.ts");
       const { canonical } = await import("@solara/sync");
       const originalLane = syncRedesign.on;
@@ -368,7 +368,7 @@ for (const lane of [false, true]) {
       folder.set("remote", { scope: "app", payload: JSON.stringify({ v: 1, kind: "snapshot", device: "remote", at, vv: {}, seen: { remote: at }, records: Object.fromEntries(Object.entries(records).map(([key, v]) => [key, { v, h: `${at.toString(36).padStart(9, "0")}.0000.remote`, o: ["remote", 1] }])) }) });
       try {
         syncRedesign.on = lane;
-        withApplier(() => S().hydrate({ profiles: {
+        seedFixture(() => S().hydrate({ profiles: {
           [id]: { ...before.profiles.default, id, name: "Saved", theme: THEME_A },
           [goodId]: { ...before.profiles.default, id: goodId, name: "Accepted", theme: THEME_A },
         }, profileOrder: [id, goodId] }));
@@ -412,7 +412,7 @@ for (const lane of [false, true]) {
       } finally {
         globalThis.__DEV__ = false;
         syncRedesign.on = originalLane;
-        withApplier(() => useBrowser.setState(before, true));
+        seedFixture(() => useBrowser.setState(before, true));
       }
     });
   }

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
-const model = await import("../store/model.ts");
-const folders = await import("../store/tileFolders.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const folders = await import("../../test-fixtures/workspace/tileFolders.ts");
 const { sidebarEntries } = await import("../components/sidebar/entries.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
-const pinnedArea = await import("./pinned.ts");
+const pinnedArea = await import("../../test-fixtures/workspace/pinned.ts");
 const shipped = await import("../../../../packages/sync/src/fixtures/scope-v0.2.38.ts");
 const { pinnedAdapter: shippedPinnedAdapter } = await import("./fixtures/pinned-v0.2.38.ts");
 

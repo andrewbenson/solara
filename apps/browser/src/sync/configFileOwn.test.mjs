@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const adapters = await import("./adapters.ts");
-const { ownSetting } = await import("../store/settings.ts");
-const { ownTheme } = await import("../store/profiles.ts");
+const { ownSetting } = await import("../../test-fixtures/workspace/settings.ts");
+const { ownTheme } = await import("../../test-fixtures/workspace/profiles.ts");
 const engine = await import("./engine.ts");
 
 const S = () => useBrowser.getState();

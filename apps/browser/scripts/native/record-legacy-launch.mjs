@@ -3,7 +3,7 @@ import { resolveInput } from "@solara/core";
 import { LEGACY_KEYS, fromLegacyUrl } from "../../src/legacy.ts";
 import { runsJavaScript } from "../../src/lib/scriptUrls.ts";
 import { bookmarkUuidFor } from "../../src/store/bookmarks.ts";
-import { useBrowser } from "../../src/store/browser.ts";
+import { useBrowser } from "../../test-fixtures/workspace/legacyWorkspace.ts";
 import { DEFAULT_SETTINGS } from "../../src/store/settings.ts";
 
 const [output] = process.argv.slice(2);

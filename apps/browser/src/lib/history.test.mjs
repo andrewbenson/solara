@@ -4,7 +4,7 @@ import { test } from "node:test";
 globalThis.__DEV__ = false;
 
 const { applyHistoryChange } = await import("./history.ts");
-const { MAX_HISTORY, MAX_VISIT_TIMES } = await import("../store/history.ts");
+const { MAX_HISTORY, MAX_VISIT_TIMES } = await import("../../test-fixtures/workspace/history.ts");
 
 const shown = (url) => /^(https?|file):/i.test(url);
 

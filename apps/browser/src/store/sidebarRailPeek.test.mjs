@@ -9,7 +9,7 @@ globalThis.acTestNativeModules = {
   SolaraProfilePager: { active: () => true, addListener: () => ({ remove() {} }) },
 };
 
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { sidebarWidthOf } = await import("./sidebarRail.ts");
 const { nativeSidebarShell } = await import("../components/sidebar/sidebarShell.ts");
 const { setPeekShown, peekShown, useDockMotion, PEEK_ORIGIN } = await import("../components/layout/dockMotion.ts");

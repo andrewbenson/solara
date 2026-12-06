@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { createStore } from "zustand/vanilla";
 
 globalThis.__DEV__ = false;
-const { transactional } = await import("./transaction.ts");
-const { storeTransaction, useBrowser } = await import("./browser.ts");
+const { transactional } = await import("../../test-fixtures/workspace/transaction.ts");
+const { storeTransaction, useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 
 const counter = (split) => {
   const t = transactional(split);

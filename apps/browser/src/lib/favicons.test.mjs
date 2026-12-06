@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { mount } from "../test-hooks.mjs";
 
 globalThis.__DEV__ = false;
+globalThis.acTestNativeModules = { SolaraStoreAdapter: { status: () => ({ active: false }) } };
 
 const native = import.meta.resolve("@solara/solaracore");
 const stub = `export * from ${JSON.stringify(native)};
@@ -19,8 +20,8 @@ registerHooks({
   },
 });
 const { adoptFaviconCache, adoptIconPage, shouldDropFavicon, faviconOutlived, noteIconPage, resolveFavicon, useFavicon } = await import("./favicons.ts");
-const { useBrowser } = await import("../store/browser.ts");
-const { engineProfile } = await import("../store/model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { engineProfile } = await import("../../test-fixtures/workspace/model.ts");
 const { refreshLoadedProfiles, startProfileInventory } = await import("./lazyProfiles.ts");
 const { startFavicons } = await import("./favicons.ts");
 const { loadedEngineProfiles, loadEngineProfile } = await import("../test-native/solaracore.ts");

@@ -24,7 +24,7 @@ registerHooks({
       if (specifier === "@solara/solaracore") return fake(`export const inputIdleSeconds = () => globalThis.memoryTrimTest.idle; export const trimEngineMemory = async () => { globalThis.memoryTrimTest.engine++; };`);
       if (specifier === "@solara/shell") return fake(`export const killSwitchEnvironment = (name) => globalThis.memoryTrimTest.env[name] ?? null;`);
       if (specifier === "./native") return fake(`export const isQuitting = () => globalThis.memoryTrimTest.quitting;`);
-      if (specifier === "../store/browser") return fake(store);
+      if (specifier === "../../test-fixtures/workspace/legacyWorkspace") return fake(store);
     }
     if (context.parentURL !== registrationURL) return next(specifier, context);
     if (specifier === "@solara/settings") return { url: settingsURL, shortCircuit: true };

@@ -1,9 +1,9 @@
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const { bookmarkUuidFor } = await import("./bookmarks.ts");
-const { migrateBookmarksFile, reloadBookmarks, startBookmarks } = await import("../lib/bookmarks.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { bookmarkUuidFor } = await import("../../test-fixtures/workspace/bookmarks.ts");
+const { migrateBookmarksFile, reloadBookmarks, startBookmarks } = await import("../../test-fixtures/workspace/bookmarkReader.ts");
 const stub = await import("../test-native/index.ts");
 const { solaraCoreNativeModules } = await import("../test-native/solaracore.ts");
 

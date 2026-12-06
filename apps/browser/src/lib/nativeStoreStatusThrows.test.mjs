@@ -17,7 +17,7 @@ globalThis.acTestNativeModules = {
 };
 
 const { docs } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 
 test("with the store module present but its status throwing, nothing writes through the JS path", () => {

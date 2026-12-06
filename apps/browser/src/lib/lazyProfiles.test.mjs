@@ -8,8 +8,8 @@ function harness(inventory = () => [""]) {
   let state = { profiles: { default: { id: "default" }, work: { id: "work" }, alias: { id: "alias", dataId: "work" } } };
   const subscribers = new Set();
   const events = new Set();
-  const useBrowser = { getState: () => state, subscribe: (listener) => (subscribers.add(listener), () => subscribers.delete(listener)) };
-  const context = { console, useBrowser,
+  const context = { console, readWorkspace: () => state,
+    watchWorkspaceProjection: (listener) => (subscribers.add(listener), () => subscribers.delete(listener)),
     loadedProfiles: async () => inventory(),
     onProfileLoaded: (listener) => (events.add(listener), { remove: () => events.delete(listener) }),
   };
@@ -17,9 +17,8 @@ function harness(inventory = () => [""]) {
     .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
   const api = runInNewContext(`${source}\n({ startProfileInventory, engineProfileLoaded, onLoadedProfilesChanged, refreshLoadedProfiles });`, context);
   return { api, events, subscribers, updateProfiles: (profiles) => {
-    const previous = state;
     state = { profiles };
-    for (const listener of subscribers) listener(state, previous);
+    for (const listener of subscribers) listener({ profiles: true });
   }, event: (profile) => { for (const listener of events) listener({ profile }); } };
 }
 

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
-const { parkWindowPins, adoptParkedPins } = await import("./parkedPins.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { parkWindowPins, adoptParkedPins } = await import("../../test-fixtures/workspace/parkedPins.ts");
 const { sidebarEntries, groupEntries, numberedTabs } = await import("../components/sidebar/entries.ts");
 
 const S = () => useBrowser.getState();

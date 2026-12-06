@@ -1,9 +1,9 @@
 import { startProfileConfirmation } from "../test-native/profileConfirmation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 await startProfileConfirmation();
-const { lastActiveProfile, mainWindowFor } = await import("./small.ts");
+const { lastActiveProfile, mainWindowFor } = await import("../../test-fixtures/workspace/small.ts");
 
 const S = () => useBrowser.getState();
 const PERSONAL = { id: "default", name: "Personal", color: "plum", icon: null, createdAt: 0 };

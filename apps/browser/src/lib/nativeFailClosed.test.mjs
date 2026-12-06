@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
-    status: () => ({ active: true }),
+    status: () => ({ active: true, debugStartupRefusal: "null" }),
     snapshot: () => null,
     dispatch: () => null,
     catchUp: () => null,
@@ -14,7 +14,7 @@ globalThis.acTestNativeModules = {
 };
 
 const { docs } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 const { nativeOwnsWorkspace, nativeStoreActive } = await import("../store/nativeStore.ts");
 

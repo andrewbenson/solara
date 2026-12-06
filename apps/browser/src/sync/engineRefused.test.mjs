@@ -9,12 +9,10 @@ globalThis.__DEV__ = false;
 const folder = new Map();
 const calls = { unlock: 0, write: 0, read: 0 };
 let ids = 0;
+let active = true;
 globalThis.acTestNativeModules = {
   SolaraStoreAdapter: {
-    status: () => ({ active: false, reason: "the native store refused to import: session.json could not be parsed", refusedSession: "/data/session.json" }),
-    snapshot: () => null,
-    dispatch: () => null,
-    catchUp: () => null,
+    status: () => ({ active, reason: "the native store refused to import: session.json could not be parsed", refusedSession: "/data/session.json" }),
     flush: () => false,
     freeze: () => true,
     addListener: () => ({ remove() {} }),
@@ -53,7 +51,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const S = () => useBrowser.getState();
 
 test("a launch whose session was refused starts no sync, so the defaults it shows never reach the other Macs", async () => {
@@ -67,6 +65,7 @@ test("a launch whose session was refused starts no sync, so the defaults it show
 
   const { startPersistence } = await import("../lib/persist.ts");
   const readsBefore = shell.documentReads.filter((name) => name === "session.json" || name === "downloads.json");
+  active = false;
   startPersistence();
   assert.deepEqual(shell.documentReads.filter((name) => name === "session.json" || name === "downloads.json"), readsBefore);
   const docsBefore = new Map(shell.docs);

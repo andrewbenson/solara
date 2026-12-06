@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const { isPeekTab, peekSourceOf, peekTabId } = await import("./peek.ts");
-const { DEFAULT_SETTINGS, peekModifierOf, splitLinkModifierOf } = await import("./settings.ts");
-const { stripPlan } = await import("./liveTabs.ts");
-const { viewTabIds } = await import("./model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { isPeekTab, peekSourceOf, peekTabId } = await import("../../test-fixtures/workspace/peek.ts");
+const { DEFAULT_SETTINGS, peekModifierOf, splitLinkModifierOf } = await import("../../test-fixtures/workspace/settings.ts");
+const { stripPlan } = await import("../../test-fixtures/workspace/liveTabs.ts");
+const { viewTabIds } = await import("../../test-fixtures/workspace/model.ts");
 const { SYNCED_SETTINGS } = await import("../sync/adapters.ts");
 
 const S = () => useBrowser.getState();

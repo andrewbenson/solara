@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const { DEFAULT_SETTINGS, migrateSavedSettings } = await import("./settings.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { DEFAULT_SETTINGS, migrateSavedSettings } = await import("../../test-fixtures/workspace/settings.ts");
 
 const S = () => useBrowser.getState();
 

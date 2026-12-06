@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
-const { reloadHistory, startHistory } = await import("../lib/history.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const { reloadHistory, startHistory, readSyncHistory } = await import("../lib/history.ts");
 const stub = await import("../test-native/index.ts");
 
 const S = () => useBrowser.getState();
@@ -95,23 +95,25 @@ test("history is a view of Chrome's: visits, deletions and a relaunch all read b
   stub.historyDbs.clear();
   const stop = startHistory();
   await reloadHistory();
-  const urls = () => (S().history.default ?? []).map((h) => h.url);
+  const urls = () => (readSyncHistory().history.default ?? []).map((h) => h.url);
   stub.chromeVisit("", "https://a.com/", "A");
   stub.chromeVisit("", "https://b.com/", "B");
   await flushEvents();
   assert.deepEqual(urls(), ["https://b.com/", "https://a.com/"]);
-  assert.ok(S().historyReady.default);
+  assert.ok(readSyncHistory().historyReady.default);
 
-  S().removeHistory("default", ["https://a.com/"]);
+  const { nativeDeleteHistoryUrls } = await import("@solara/settings");
+  await nativeDeleteHistoryUrls("", ["https://a.com/"]);
+  await flushEvents();
   assert.deepEqual(urls(), ["https://b.com/"], "gone from the view at once");
   await flushEvents();
   assert.equal(stub.chromeHistory("").has("https://a.com/"), false, "and from Chrome");
   await reloadHistory();
   assert.deepEqual(urls(), ["https://b.com/"], "a relaunch doesn't bring it back");
 
-  const before = S().history.default;
+  const before = readSyncHistory().history.default;
   await reloadHistory();
-  assert.deepEqual(S().history.default, before);
+  assert.deepEqual(readSyncHistory().history.default, before);
   stop();
 });
 

@@ -1,8 +1,6 @@
-import type { StateCreator } from "zustand";
 import { LEGACY_BOOKMARK_SEED } from "../legacy";
-import type { BrowserState } from "./browser";
-import { engineProfile, without } from "./model";
-import type { BookmarkFolder, BookmarkNode, Bookmarks } from "./types";
+
+import type { BookmarkNode, Bookmarks } from "./types";
 
 export type BookmarksSlice = {
   bookmarks: Bookmarks;
@@ -23,8 +21,6 @@ export type BookmarkDraft = { title: string; url?: string; addedAt?: number; chi
 
 export type RemovedBookmarks = { nodes: BookmarkNode[]; places: { id: string; parentId: string; index: number }[] };
 
-const EMPTY_BOOKMARKS: Bookmarks = { nodes: {}, roots: {} };
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isBookmarkUuid = (id: string) => UUID.test(id);
 
@@ -33,8 +29,6 @@ function uuidFrom(words: number[]): string {
   const v = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${v}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
-
-export const newBookmarkId = () => uuidFrom(Array.from({ length: 4 }, () => Math.floor(Math.random() * 0x1_0000_0000)));
 
 export function bookmarkUuidFor(id: string): string {
   if (isBookmarkUuid(id)) return id;
@@ -59,96 +53,3 @@ export function bookmarkUuidFor(id: string): string {
 }
 
 export const rootIdsFor = (engine: string) => ({ bar: `bar@${engine || "default"}`, other: `other@${engine || "default"}` });
-
-export function bookmarkRoots(b: Bookmarks, profileId: string) {
-  return b.roots[profileId];
-}
-
-export function ensureRoots(b: Bookmarks, profileId: string): [Bookmarks, { bar: string; other: string }] {
-  const existing = b.roots[profileId];
-  if (existing) return [b, existing];
-  const roots = rootIdsFor(engineProfile(profileId));
-  const nodes = { ...b.nodes };
-  nodes[roots.bar] ??= { kind: "folder", id: roots.bar, parentId: null, title: "Bookmarks Bar", children: [], addedAt: 0 };
-  nodes[roots.other] ??= { kind: "folder", id: roots.other, parentId: null, title: "Other Bookmarks", children: [], addedAt: 0 };
-  return [{ nodes, roots: { ...b.roots, [profileId]: roots } }, roots];
-}
-
-function subtree(b: Bookmarks, ids: string[]): string[] {
-  const out: string[] = [];
-  const walk = (id: string) => {
-    const node = b.nodes[id];
-    if (!node) return;
-    out.push(id);
-    if (node.kind === "folder") node.children.forEach(walk);
-  };
-  ids.forEach(walk);
-  return out;
-}
-
-export function removeBookmarkTree(b: Bookmarks, ids: string[], profileId?: string): Bookmarks {
-  const gone = new Set(subtree(b, ids));
-  const nodes = without(b.nodes, gone);
-  for (const node of Object.values(nodes)) {
-    if (node.kind === "folder" && node.children.some((c) => gone.has(c))) {
-      nodes[node.id] = { ...node, children: node.children.filter((c) => !gone.has(c)) };
-    }
-  }
-  return { nodes, roots: profileId ? without(b.roots, [profileId]) : b.roots };
-}
-
-const urlIndex = new WeakMap<Bookmarks, Map<string, Map<string, string[]>>>();
-
-export function bookmarksByUrl(b: Bookmarks, profileId: string): Map<string, string[]> {
-  let perProfile = urlIndex.get(b);
-  if (!perProfile) urlIndex.set(b, (perProfile = new Map()));
-  let index = perProfile.get(profileId);
-  if (index) return index;
-  index = new Map();
-  const roots = b.roots[profileId];
-  for (const id of roots ? subtree(b, [roots.bar, roots.other]) : []) {
-    const node = b.nodes[id];
-    if (node?.kind === "url") index.set(node.url, [...(index.get(node.url) ?? []), id]);
-  }
-  perProfile.set(profileId, index);
-  return index;
-}
-
-export const isBookmarked = (b: Bookmarks, profileId: string, url: string) => !!url && bookmarksByUrl(b, profileId).has(url);
-
-export function folderChildren(b: Bookmarks, folderId: string): BookmarkNode[] {
-  const folder = b.nodes[folderId];
-  return folder?.kind === "folder" ? folder.children.map((id) => b.nodes[id]).filter((n): n is BookmarkNode => !!n) : [];
-}
-
-export function bookmarkAncestors(b: Bookmarks, id: string): BookmarkFolder[] {
-  const out: BookmarkFolder[] = [];
-  let node = b.nodes[id];
-  for (let i = 0; node?.parentId && i < 64; i++) {
-    const parent = b.nodes[node.parentId];
-    if (parent?.kind !== "folder") break;
-    out.push(parent);
-    node = parent;
-  }
-  return out;
-}
-
-export function folderLinks(b: Bookmarks, folderId: string): Extract<BookmarkNode, { kind: "url" }>[] {
-  return folderChildren(b, folderId).flatMap((n) => (n.kind === "url" ? [n] : folderLinks(b, n.id)));
-}
-
-const nativeBookmarkWriteRequired = (): never => { throw new Error("Bookmarks are owned by the native coordinator; JS reducers are retired"); };
-
-export const createBookmarksSlice: StateCreator<BrowserState, [], [], BookmarksSlice> = () => ({
-  bookmarks: EMPTY_BOOKMARKS,
-  bookmarksReady: {},
-  addBookmark: nativeBookmarkWriteRequired,
-  addBookmarkFolder: nativeBookmarkWriteRequired,
-  updateBookmark: nativeBookmarkWriteRequired,
-  moveBookmark: nativeBookmarkWriteRequired,
-  removeBookmark: nativeBookmarkWriteRequired,
-  toggleBookmark: nativeBookmarkWriteRequired,
-  addBookmarkTree: nativeBookmarkWriteRequired,
-  removeBookmarks: nativeBookmarkWriteRequired,
-  restoreBookmarks: nativeBookmarkWriteRequired,
-});

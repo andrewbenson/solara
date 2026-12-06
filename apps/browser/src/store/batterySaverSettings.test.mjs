@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { useBrowser } from "./browser.ts";
+import { useBrowser } from "../../test-fixtures/workspace/legacyWorkspace.ts";
 
 const S = () => useBrowser.getState();
 

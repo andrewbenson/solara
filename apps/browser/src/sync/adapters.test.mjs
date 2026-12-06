@@ -1,11 +1,11 @@
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
-const model = await import("../store/model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
 const adapters = await import("./adapters.ts");
-const pinnedArea = await import("./pinned.ts");
+const pinnedArea = await import("../../test-fixtures/workspace/pinned.ts");
 const stub = await import("../test-native/index.ts");
 const solaracore = await import("@solara/solaracore");
 
@@ -1049,7 +1049,7 @@ test("history: two Macs settle on the union of their visits in Chrome, publish n
 });
 
 test("bookmarks: a Mac on old ids and one on Chrome's UUIDs keep one tree", async () => {
-  const { bookmarkUuidFor } = await import("../store/bookmarks.ts");
+  const { bookmarkUuidFor } = await import("../../test-fixtures/workspace/bookmarks.ts");
   const folder = new Folder();
   const old = new Device("devOld", folder);
   const now = new Device("devNew", folder);
@@ -1937,7 +1937,7 @@ test("settings received while this Mac ran a version that didn't sync them take 
 });
 
 async function otherChildrenAfterApply(records) {
-  const { bookmarkUuidFor } = await import("../store/bookmarks.ts");
+  const { bookmarkUuidFor } = await import("../../test-fixtures/workspace/bookmarks.ts");
   useBrowser.setState({ bookmarks: { nodes: {}, roots: {} } });
   S().hydrate({});
   useBrowser.setState({ bookmarksReady: { default: true } });

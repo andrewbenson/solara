@@ -1,22 +1,17 @@
+import { readWorkspace } from "../store/workspaceReads";
 import { assignPositions, type Adapter, type ApplyRecords, type Extraction } from "@solara/sync";
-import { nativeSnapshot } from "@solara/store";
-import { useBrowser, type BrowserState } from "../store/browser";
-import { ancestorIds, depthOf, leaveGroups, orderSections, syncGroupOrder, withParent } from "../store/groups";
-import { makeTab, newId, pinnedFirst, without } from "../store/model";
-import { groupChoiceKey, noteRemotePinDeletion, orderChoiceKey, placeChoiceKey, type PinSyncEntry } from "../store/organize";
-import { adoptParkedPins, parkWindowPins } from "../store/parkedPins";
-import { arrangeParked, arrangePinnedArea, parkedAnchors, parkedAreaKeys, pinnedAnchors, pinnedAreaKeys } from "../store/pinnedArea";
-import { fromSync } from "../store/pinOrderChoices";
+import { ancestorIds, depthOf } from "../store/groups";
+import { groupChoiceKey, orderChoiceKey, placeChoiceKey } from "../store/organize";
+import { parkedAnchors, parkedAreaKeys, pinnedAnchors, pinnedAreaKeys } from "../store/pinnedArea";
 import { pinnedGroupMembers } from "../store/pinHomes";
 import { pinKeyOf } from "../store/pinMirror";
-import { removeTabs } from "../store/tabs";
-import { tileFolderOf, withTileFolder } from "../store/tileFolders";
+import { tileFolderOf } from "../store/tileFolders";
 import type { Tab, TabGroup, TileFolder } from "../store/types";
 import { inTodaysNames } from "./adapters";
-import { NativeStoreBusy, nativeOwnsWorkspace, nativeWrite, writeState } from "../store/nativeStore";
+import { NativeStoreBusy, nativeWrite } from "../store/nativeStore";
 import { asSyncOrigin } from "../store/syncOrigin";
 
-const store = () => useBrowser.getState();
+
 
 type SyncPinsKind = "pins" | "rows" | "order" | "looks" | "homes" | "tileFolders";
 
@@ -34,18 +29,15 @@ function frozenPinInputs(visible: Map<string, unknown>, changed: Set<string>, ba
       if (id) ids.add(String(id));
     }
   }
-  for (const source of [store(), nativeSnapshot()?.data]) {
-    if (!source) continue;
-    const state = source as Partial<BrowserState>;
-    for (const table of [state.tabs, state.groups]) {
-      for (const entity of Object.values(table ?? {})) {
-        ids.add(entity.id);
-        if (entity.pinKey) ids.add(entity.pinKey);
-      }
+  const state = readWorkspace("tabs", "groups", "parkedPins");
+  for (const table of [state.tabs, state.groups]) {
+    for (const entity of Object.values(table)) {
+      ids.add(entity.id);
+      if (entity.pinKey) ids.add(entity.pinKey);
     }
-    for (const park of Object.values(state.parkedPins ?? {})) {
-      for (const entity of [...park.tabs, ...park.groups]) ids.add(entity.id);
-    }
+  }
+  for (const park of Object.values(state.parkedPins)) {
+    for (const entity of [...park.tabs, ...park.groups]) ids.add(entity.id);
   }
   const values: Record<string, unknown> = {};
   for (const id of ids) {
@@ -100,29 +92,18 @@ const GROUP_LOOK = "pgc:";
 const NO_BOX = "none";
 
 const legacyColor = (color: TabGroup["color"]): TabGroup["color"] => (color === "none" ? null : color);
-const lookedColor = (color: TabGroup["color"] | undefined, look: unknown): TabGroup["color"] => ((color ?? null) === null && look === NO_BOX ? "none" : (color ?? null));
 
-type Window = BrowserState["windows"][string];
+const store = () => readWorkspace("windows", "windowOrder", "tabs", "groups", "parkedPins", "pinChoices", "pinSync", "ui");
 
-const hasPage = (t: Tab) => !!t.navigation || !!t.adoptId;
+type Window = ReturnType<typeof store>["windows"][string];
 
-const openWindows = (s: BrowserState) => s.windowOrder.map((id) => s.windows[id]).filter((w): w is Window => !!w && !w.incognito && w.kind !== "small");
 
-function homeWindow(s: BrowserState, profileId: string): Window | undefined {
+const openWindows = (s: ReturnType<typeof store>) => s.windowOrder.map((id) => s.windows[id]).filter((w): w is Window => !!w && !w.incognito && w.kind !== "small");
+
+function homeWindow(s: ReturnType<typeof store>, profileId: string): Window | undefined {
   const order = [...s.ui.focusOrder, ...s.windowOrder].map((id) => s.windows[id]).filter((w): w is Window => !!w && !w.incognito && w.kind !== "small");
   const shows = (w: Window) => w.tabIds.some((id) => s.tabs[id]?.profileId === profileId);
   return order.find((w) => w.profileId === profileId && shows(w)) ?? order.find(shows) ?? order.find((w) => w.profileId === profileId) ?? order[0];
-}
-
-function keepUnseenMembers(wanted: string[], local: string[], unseen: (id: string) => boolean): string[] {
-  const out = [...wanted];
-  let after = -1;
-  for (const id of local) {
-    const at = out.indexOf(id);
-    if (at >= 0) after = at;
-    else if (unseen(id)) out.splice(++after, 0, id);
-  }
-  return out;
 }
 
 export function pinnedAdapter(profileId: string): Adapter {
@@ -229,310 +210,16 @@ export function pinnedAdapter(profileId: string): Adapter {
       } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "pins", visible, changed, base, records);
-      if ([...changed].every((k) => k.startsWith(PIN_ROW))) return true;
-      const pinItem = (k: string) => k.startsWith("pin:t:") || k.startsWith("pin:g:") || k.startsWith(`${PIN_NEST}g:`);
-      if ([...changed].some((k) => pinItem(k) && !visible.has(k))) noteRemotePinDeletion(profileId);
-      const sync = store().pinSync[profileId] ?? {};
-      let s = store();
-      const home = homeWindow(s, profileId);
-      if (!home) return false;
-      const marked = (key: string) => (base(`${PIN_ROW}${key}`) === ROW ? (true as const) : undefined);
-      const PARK = `park:${profileId}`;
-      const shown = home.tabIds.some((id) => s.tabs[id]?.profileId === profileId);
-      if (s.parkedPins[profileId] || !shown) {
-        const stand: Window = { id: PARK, profileId, incognito: false, tabIds: [], activeTabIds: {}, sidebarOpen: true, frame: null, createdAt: 0 };
-        s = { ...s, windows: { ...s.windows, [PARK]: stand } };
-        if (s.parkedPins[profileId]) s = adoptParkedPins(s, PARK, profileId);
-      }
-      const newPinWindow = shown ? home.id : PARK;
-      const scope = new Set([home.id, PARK]);
-      const tabOfKey = new Map<string, string>();
-      const groupOfKey = new Map<string, string>();
-      const pinnedMember = new Set(Object.values(s.groups).filter((g) => g.pinned && g.profileId === profileId).flatMap((g) => g.tabIds));
-      const searchOrder = [...scope, ...Object.keys(s.windows).filter((w) => !scope.has(w))];
-      const kept = new Map<string, Tab>();
-      for (const wid of searchOrder) {
-        for (const id of s.windows[wid]?.tabIds ?? []) {
-          const t = s.tabs[id];
-          if (t?.profileId !== profileId) continue;
-          if (t.pinned || pinnedMember.has(id)) {
-            if (!tabOfKey.has(pinKeyOf(t))) tabOfKey.set(pinKeyOf(t), id);
-          } else if (t.pinKey) {
-            const other = kept.get(t.pinKey);
-            if (!other || (!hasPage(other) && hasPage(t))) kept.set(t.pinKey, t);
-          }
-        }
-      }
-      for (const [key, t] of kept) if (!tabOfKey.has(key)) tabOfKey.set(key, t.id);
-      for (const g of Object.values(s.groups)) if (g.pinned && g.profileId === profileId && scope.has(g.windowId) && !groupOfKey.has(pinKeyOf(g))) groupOfKey.set(pinKeyOf(g), g.id);
-      const keyOfLocal = new Map<string, string>();
-      const local = (ofKey: Map<string, string>, taken: (id: string) => boolean, key: string) => {
-        const known = ofKey.get(key);
-        if (known) return known;
-        const id = taken(key) ? newId("tab") : key;
-        ofKey.set(key, id);
-        if (id !== key) keyOfLocal.set(id, key);
-        return id;
-      };
-      const tid = (key: string) => local(tabOfKey, (id) => !!s.tabs[id] && s.tabs[id]!.profileId !== profileId, key);
-      const gid = (key: string) => local(groupOfKey, (id) => !!s.groups[id] && (s.groups[id]!.profileId !== profileId || !s.groups[id]!.pinned), key);
-      const pinKeyField = (id: string) => (keyOfLocal.has(id) ? { pinKey: keyOfLocal.get(id)! } : {});
-      const pins = new Map<string, PinValue>();
-      const groupValues = new Map<string, PinGroupValue>();
-      const nestValues = new Map<string, NestGroupValue>();
-      const awaiting = new Map<string, string>();
-      const hadGroup = new Set([...Object.values(s.groups).filter((g) => g.profileId === profileId).map(pinKeyOf), ...(s.parkedPins[profileId]?.groups ?? []).map((g) => g.id)]);
-      const expired = (k: string, g: string) => sync[k.slice(6)]?.g === g && (sync[k.slice(6)]!.w ?? 0) <= records.now;
-      const listed = (g: string) => visible.has(`pin:g:${g}`) || visible.has(`${PIN_NEST}g:${g}`);
-      const unresolved = (k: string, g: string) => !listed(g) && !hadGroup.has(g) && !records.known(`pin:g:${g}`) && !expired(k, g);
-      const contained = (id: string) => !!s.tabs[id] && (s.tabs[id]!.pinned || pinnedMember.has(id));
-      const retainedIn = (id: string, g: string) =>
-        !contained(id) && Object.values(s.groups).some((x) => !x.pinned && x.profileId === profileId && pinKeyOf(x) === g && x.tabIds.includes(id));
-      for (const [k, v] of visible) {
-        if (k.startsWith("pin:t:")) {
-          const g = (v as PinValue).g;
-          const id = tid(k.slice(6));
-          if (g && !listed(g) && retainedIn(id, g)) continue;
-          if (g && unresolved(k, g)) awaiting.set(id, g);
-          pins.set(id, { ...(v as PinValue), g: g && gid(g) });
-        } else if (k.startsWith("pin:g:")) groupValues.set(gid(k.slice(6)), v as PinGroupValue);
-        else if (k.startsWith(`${PIN_NEST}g:`)) nestValues.set(gid(k.slice(PIN_NEST.length + 2)), v as NestGroupValue);
-      }
-      const all = new Set([...groupValues.keys(), ...nestValues.keys()]);
-      const keyOf = (id: string) => keyOfLocal.get(id) ?? id;
-      const byKey = (a: string, z: string) => (keyOf(a) < keyOf(z) ? -1 : keyOf(a) > keyOf(z) ? 1 : 0);
-      const parentGroup = new Map<string, string | null>();
-      for (const id of all) {
-        const p = nestValues.get(id)?.p;
-        const parent = p && listed(p) ? gid(p) : null;
-        parentGroup.set(id, parent && parent !== id && all.has(parent) ? parent : null);
-      }
-      for (const start of [...all].sort(byKey)) {
-        const path: string[] = [];
-        for (let at: string | null = start; at; at = parentGroup.get(at) ?? null) {
-          const loop = path.indexOf(at);
-          if (loop >= 0) {
-            parentGroup.set(path.slice(loop).sort(byKey)[0]!, null);
-            break;
-          }
-          path.push(at);
-        }
-      }
-      const chainUp = (id: string) => {
-        const out: string[] = [];
-        for (let g: string | null = id; g && !out.includes(g); g = parentGroup.get(g) ?? null) out.push(g);
-        return out;
-      };
-      const lookOf = (id: string): Pick<PinGroupValue, "n" | "i" | "c"> => (parentGroup.get(id) ? (nestValues.get(id) ?? groupValues.get(id)) : (groupValues.get(id) ?? nestValues.get(id)))!;
-      for (const [k, v] of visible) {
-        if (!k.startsWith(`${PIN_NEST}t:`)) continue;
-        const key = k.slice(PIN_NEST.length + 2);
-        const inner = (v as NestTabValue).g;
-        if (!visible.has(`pin:t:${key}`) || !listed(inner)) continue;
-        const id = tid(key);
-        const pin = pins.get(id);
-        if (pin?.g && all.has(pin.g) && all.has(gid(inner)) && chainUp(gid(inner)).at(-1) === chainUp(pin.g).at(-1)) pins.set(id, { ...pin, g: gid(inner) });
-      }
-      for (const [id, v] of pins) if (v.g && !all.has(v.g)) pins.set(id, { ...v, g: null });
-      type Slot = { id: string; group: boolean; pos: string };
-      const bySlot = (a: Slot, z: Slot) => (a.pos < z.pos ? -1 : a.pos > z.pos ? 1 : a.id < z.id ? -1 : 1);
-      const roots = [...all].filter((id) => !parentGroup.get(id));
-      const areaSlots = [
-        ...[...pins].filter(([, v]) => !v.g).map(([id, v]) => ({ id, group: false, pos: v.pos })),
-        ...roots.map((id) => ({ id, group: true, pos: groupValues.get(id)?.pos ?? `\uffff${keyOf(id)}` })),
-      ].sort(bySlot);
-      const kids = new Map<string, Slot[]>();
-      const placedGroups = new Set<string>();
-      const members = [...pins].filter(([, v]) => v.g).map(([id, v]) => ({ id, group: false, pos: v.pos, chain: chainUp(v.g!).reverse() }));
-      for (const m of members.sort(bySlot)) {
-        m.chain.forEach((g, i) => {
-          if (i === 0 || placedGroups.has(g)) return;
-          placedGroups.add(g);
-          kids.set(m.chain[i - 1]!, [...(kids.get(m.chain[i - 1]!) ?? []), { id: g, group: true, pos: "" }]);
-        });
-        kids.set(m.chain.at(-1)!, [...(kids.get(m.chain.at(-1)!) ?? []), m]);
-      }
-      const walk = (id: string): Slot[] => (kids.get(id) ?? []).flatMap((x) => (x.group ? [x, ...walk(x.id)] : [x]));
-      const tree = areaSlots.flatMap((x) => (x.group ? [x, ...walk(x.id)] : [x]));
-      const groupOrder = tree.filter((x) => x.group).map((x) => x.id);
-      const tileOrder = areaSlots.filter((x) => !x.group).map((x) => x.id);
-      const memberOrder = new Map([...all].map((g) => [g, walk(g).filter((x) => !x.group).map((x) => x.id)]));
-
-      const goneTabs = [...changed].filter((k) => k.startsWith("pin:t:") && !visible.has(k)).map((k) => tid(k.slice(6))).filter((id) => contained(id) && scope.has(s.tabs[id]!.windowId));
-      const removable = goneTabs.filter((id) => {
-        const t = s.tabs[id]!;
-        const w = s.windows[t.windowId];
-        const kept = !!t.navigation || !!t.adoptId || Object.values(w?.activeTabIds ?? {}).includes(id);
-        return w && !kept && w.tabIds.some((other) => other !== id && !goneTabs.includes(other));
-      });
-      s = removeTabs(s, removable, false);
-      const tabs = { ...s.tabs };
-      for (const id of goneTabs) if (tabs[id]) tabs[id] = { ...tabs[id]!, pinned: false, pinnedUrl: null, pinnedAsRow: undefined, tileFolder: undefined, pinKey: undefined };
-      const framed = new Set([...memberOrder.values()].flat());
-      const unseenByView = (id: string) => {
-        if (!tabs[id] || !s.tabs[id] || framed.has(id) || goneTabs.includes(id)) return false;
-        const key = `pin:t:${pinKeyOf(s.tabs[id]!)}`;
-        return !visible.has(key) && !changed.has(key);
-      };
-      let groups = { ...s.groups };
-      const orphaned = new Set<string>();
-      for (const k of changed) {
-        const key = k.startsWith("pin:g:") ? k.slice(6) : k.startsWith(`${PIN_NEST}g:`) ? k.slice(PIN_NEST.length + 2) : null;
-        if (key === null || visible.has(k) || all.has(gid(key))) continue;
-        const deleted = groups[gid(key)];
-        if (!deleted?.pinned || !scope.has(deleted.windowId)) continue;
-        deleted.tabIds.filter(unseenByView).forEach((id) => orphaned.add(id));
-        delete groups[gid(key)];
-      }
-      const localGroupsOf = (id: string) =>
-        Object.values(s.groups)
-          .filter((g) => g.pinned && g.profileId === profileId && g.tabIds.includes(id))
-          .map((g) => g.id)
-          .sort((a, z) => depthOf(s.groups, z) - depthOf(s.groups, a));
-      const homeOf = (id: string) => localGroupsOf(id).find((g) => groups[g]);
-      for (const id of orphaned) if (!homeOf(id)) tabs[id] = { ...tabs[id]!, pinned: true, pinnedUrl: tabs[id]!.pinnedUrl || tabs[id]!.url };
-      const windows = { ...s.windows };
-
-      const described = new Set(groupOrder);
-      for (const id of all) if (groups[id] && !described.has(id)) chainUp(id).reverse().forEach((x) => described.add(x));
-      for (const id of described) {
-        const v = lookOf(id);
-        const old = groups[id];
-        const color = lookedColor(v.c, base(`${GROUP_LOOK}${old ? pinKeyOf(old) : keyOf(id)}`));
-        const made: TabGroup = old
-          ? { ...old, name: v.n, icon: v.i, color, pinned: true }
-          : { id, ...pinKeyField(id), windowId: newPinWindow, profileId, name: v.n, icon: v.i, color, collapsed: false, pinned: true, tabIds: [], createdAt: Date.now() };
-        groups[id] = withParent(made, parentGroup.get(id) ?? undefined);
-      }
-      const noted = new Map<string, PinSyncEntry>();
-      const note = (key: string, id: string) => {
-        const g = awaiting.get(id);
-        const was = sync[key];
-        if ((was?.g ?? undefined) === g) return;
-        noted.set(key, g ? { g, w: was?.g === g && was.w !== undefined ? was.w : records.now + records.horizon } : {});
-      };
-      for (const [id, v] of pins) {
-        const group = v.g && all.has(v.g) && groups[v.g] ? groups[v.g]! : null;
-        const old = tabs[id];
-        if (old) {
-          tabs[id] = {
-            ...old,
-            pinned: !group,
-            pinnedUrl: group ? (pinnedMember.has(id) ? old.pinnedUrl || syncedHomeIn(base, pinKeyOf(old)) : syncedHomeIn(base, pinKeyOf(old)) || old.pinnedUrl) || v.u || null : v.u,
-            ...(group ? { pinnedAsRow: undefined } : old.pinned ? {} : { pinnedAsRow: marked(pinKeyOf(old)) }),
-            ...(group ? { tileFolder: undefined } : old.pinned || marked(pinKeyOf(old)) ? {} : folderMark(base, pinKeyOf(old))),
-            customTitle: v.t,
-            customIcon: v.i,
-            ...(old.unloaded ? { url: v.u, title: v.ti } : {}),
-          };
-          note(pinKeyOf(tabs[id]!), id);
-          continue;
-        }
-        const windowId = group?.windowId ?? newPinWindow;
-        const w = windows[windowId];
-        if (!w) continue;
-        const tab: Tab = {
-          ...makeTab(windowId, profileId, v.u, { title: v.ti, pinned: !group, customTitle: v.t, customIcon: v.i }),
-          id,
-          ...pinKeyField(id),
-          pinnedUrl: (group && syncedHomeIn(base, keyOfLocal.get(id) ?? id)) || v.u || null,
-          ...(!group && marked(keyOfLocal.get(id) ?? id) ? { pinnedAsRow: true as const } : {}),
-          ...(!group && !marked(keyOfLocal.get(id) ?? id) ? folderMark(base, keyOfLocal.get(id) ?? id) : {}),
-          navigation: null,
-          unloaded: true,
-        };
-        note(keyOfLocal.get(id) ?? id, id);
-        tabs[id] = tab;
-        windows[windowId] = { ...w, tabIds: [...w.tabIds, id] };
-      }
-      const standalone = new Set(tileOrder.filter((id) => tabs[id]?.pinned));
-      groups = {
-        ...Object.fromEntries(Object.entries(groups).filter(([, g]) => g.pinned)),
-        ...leaveGroups(Object.fromEntries(Object.entries(groups).filter(([, g]) => !g.pinned)), standalone),
-      };
-      const inGroup = new Set([...memberOrder.values()].flat().filter((id) => tabs[id]));
-      const unseenHere = [...new Set(Object.values(s.groups).filter((g) => g.pinned && g.profileId === profileId).flatMap((g) => g.tabIds))].filter((id) => unseenByView(id) && !!homeOf(id));
-      const keptUnder = (id: string, group: string) => {
-        const home = homeOf(id);
-        return !!home && (home === group || ancestorIds(groups, home).includes(group));
-      };
-      for (const g of Object.values(groups)) {
-        if (g.profileId !== profileId) continue;
-        const wanted = g.pinned && memberOrder.has(g.id) ? keepUnseenMembers(memberOrder.get(g.id)!.filter((id) => tabs[id]), [...g.tabIds, ...unseenHere.filter((id) => !g.tabIds.includes(id))], (id) => unseenByView(id) && keptUnder(id, g.id)) : g.tabIds.filter((id) => !inGroup.has(id) && (!g.pinned || !unseenByView(id) || keptUnder(id, g.id)));
-        groups[g.id] = { ...g, tabIds: wanted };
-      }
-      for (const g of Object.values(groups)) if (g.profileId === profileId && !g.tabIds.length) delete groups[g.id];
-      const copied = new Map<string, string>();
-      const pinnedHere = Object.values(groups).filter((g) => g.profileId === profileId && g.pinned);
-      for (const { id: groupId } of pinnedHere.map((g) => [g, depthOf(groups, g.id)] as const).sort((a, z) => a[1] - z[1]).map(([g]) => g)) {
-        const g = groups[groupId]!;
-        const parent = g.parentId ? groups[g.parentId] : undefined;
-        const real = (w: string) => w !== PARK && !!windows[w];
-        const homes = g.tabIds.map((id) => tabs[copied.get(id) ?? id]!).filter((t) => real(t.windowId));
-        const windowId = parent ? parent.windowId : !homes.length || homes.some((t) => t.windowId === g.windowId) ? g.windowId : (homes.find(hasPage) ?? homes[0]!).windowId;
-        const tabIds: string[] = [];
-        for (const id of g.tabIds.map((x) => copied.get(x) ?? x)) {
-          const t = tabs[id]!;
-          if (t.windowId === windowId) tabIds.push(id);
-          else if (t.windowId === PARK && windows[windowId]) {
-            windows[PARK] = { ...windows[PARK]!, tabIds: windows[PARK]!.tabIds.filter((x) => x !== id) };
-            windows[windowId] = { ...windows[windowId]!, tabIds: [...windows[windowId]!.tabIds, id] };
-            tabs[id] = { ...t, windowId };
-            tabIds.push(id);
-          } else if (windows[windowId]) {
-            const copy: Tab = {
-              ...makeTab(windowId, profileId, t.url, { title: t.title, favicon: t.favicon, customTitle: t.customTitle, customIcon: t.customIcon }),
-              pinKey: pinKeyOf(t),
-              pinnedUrl: t.pinnedUrl,
-              navigation: null,
-              unloaded: true,
-            };
-            tabs[copy.id] = copy;
-            tabs[id] = { ...t, pinKey: undefined };
-            windows[windowId] = { ...windows[windowId]!, tabIds: [...windows[windowId]!.tabIds, copy.id] };
-            tabIds.push(copy.id);
-            copied.set(id, copy.id);
-          }
-        }
-        groups[g.id] = { ...g, windowId, tabIds };
-      }
-
-      const sequence = tree.filter((x) => !x.group).map((x) => copied.get(x.id) ?? x.id);
-      const rank = new Map(sequence.map((id, i) => [id, i]));
-      for (const w of Object.values(windows)) {
-        if (w.incognito) continue;
-        const ids = w.tabIds.filter((id) => tabs[id]);
-        const slots = ids.map((id, i) => (rank.has(id) ? i : -1)).filter((i) => i >= 0);
-        const sorted = slots.map((i) => ids[i]!).sort((a, z) => rank.get(a)! - rank.get(z)!);
-        slots.forEach((slot, i) => (ids[slot] = sorted[i]!));
-        const sectioned = { ...w, tabIds: orderSections(pinnedFirst(ids, tabs, groups), tabs, groups) };
-        const window = { ...sectioned, tabIds: arrangePinnedArea({ tabs, groups }, sectioned, profileId, (group) => anchorIn(base(`${PIN_ORDER}${group}`))) };
-        windows[w.id] = window;
-        groups = syncGroupOrder(groups, window);
-      }
-      let { live, parkedPins } = s;
-      const parkWindow = windows[PARK];
-      if (parkWindow) {
-        parkedPins = parkWindowPins(parkedPins, parkWindow, { tabs, groups, history: s.history });
-        for (const id of parkWindow.tabIds) delete tabs[id];
-        live = without(live, parkWindow.tabIds);
-        groups = Object.fromEntries(Object.entries(groups).filter(([, g]) => g.windowId !== PARK));
-        delete windows[PARK];
-      }
-      const { find, splits, selection, windowOrder, windowUi } = s;
-      const pinSync = noted.size ? { ...s.pinSync, [profileId]: { ...s.pinSync[profileId], ...Object.fromEntries(noted) } } : s.pinSync;
-      fromSync(() => writeState(useBrowser, { tabs, windows, groups, live, find, splits, selection, windowOrder, windowUi, parkedPins, pinSync }));
+      return applyNativePins(profileId, "pins", visible, changed, base, records);
     },
   };
 }
 
 const PIN_ORDER = "pord:g:";
 type PinOrderValue = { a: string | null };
-const anchorIn = (value: unknown) => (value as PinOrderValue | undefined)?.a;
 
 export function pinnedOrderAdapter(profileId: string): Adapter {
-  const shownIn = (s: BrowserState) => openWindows(s).filter((w) => w.tabIds.some((id) => s.tabs[id]?.profileId === profileId));
+  const shownIn = (s: ReturnType<typeof store>) => openWindows(s).filter((w) => w.tabIds.some((id) => s.tabs[id]?.profileId === profileId));
   return {
     prefix: PIN_ORDER,
     extract: (base, queued, _now, _known, remote, stamp) => {
@@ -566,23 +253,7 @@ export function pinnedOrderAdapter(profileId: string): Adapter {
       } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "order", visible, changed, base, records);
-      const s = store();
-      const anchorOf = (group: string) => anchorIn(visible.get(`${PIN_ORDER}${group}`));
-      let windows = s.windows;
-      let groups = s.groups;
-      for (const w of shownIn(s)) {
-        const tabIds = arrangePinnedArea(s, w, profileId, anchorOf);
-        if (tabIds === w.tabIds) continue;
-        const window = { ...w, tabIds };
-        windows = { ...windows, [w.id]: window };
-        groups = syncGroupOrder(groups, window);
-      }
-      const park = s.parkedPins[profileId];
-      const parked = park && arrangeParked(park, anchorOf);
-      if (windows === s.windows && parked === park) return true;
-      fromSync(() => writeState(useBrowser, { windows, groups, ...(park && parked !== park ? { parkedPins: { ...s.parkedPins, [profileId]: parked! } } : {}) }));
-      return true;
+      return applyNativePins(profileId, "order", visible, changed, base, records);
     },
   };
 }
@@ -592,17 +263,7 @@ const ROW = 1;
 const TILE = 0;
 
 function settleChoices(profileId: string, published: Record<string, number>) {
-  if (nativeOwnsWorkspace()) {
-    asSyncOrigin(() => nativeWrite({ name: "settlePinChoices", args: [profileId, JSON.parse(JSON.stringify(published))] }));
-    return;
-  }
-  const now = store().pinChoices;
-  const mine = now[profileId];
-  if (!mine) return;
-  const left = Object.fromEntries(Object.entries(mine).filter(([key, n]) => published[key] !== n));
-  if (Object.keys(left).length === Object.keys(mine).length) return;
-  const { [profileId]: _, ...others } = now;
-  writeState(useBrowser, { pinChoices: Object.keys(left).length ? { ...now, [profileId]: left } : others });
+  asSyncOrigin(() => nativeWrite({ name: "settlePinChoices", args: [profileId, JSON.parse(JSON.stringify(published))] }));
 }
 
 export function pinnedRowsAdapter(profileId: string): Adapter {
@@ -641,48 +302,7 @@ export function pinnedRowsAdapter(profileId: string): Adapter {
       } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "rows", visible, changed, base, records);
-      const s = store();
-      const rows = new Set([...visible].filter(([, v]) => v === ROW).map(([k]) => keyOf(k)));
-      const pos = (t: Tab | undefined) => (t ? (base(`pin:t:${pinKeyOf(t)}`) as PinValue | undefined)?.pos : undefined);
-      const stillMarked = new Set([...visible.keys()].map(keyOf));
-      const touched = new Set([...changed].map(keyOf).filter((key) => stillMarked.has(key)));
-      const wants = (key: string, row: boolean | undefined) => touched.has(key) && !!row !== rows.has(key);
-      const tabs = { ...s.tabs };
-      const windows = { ...s.windows };
-      let edited = false;
-      for (const w of openWindows(s)) {
-        let moved = false;
-        for (const id of w.tabIds) {
-          const t = tabs[id];
-          if (!t?.pinned || t.profileId !== profileId || !wants(pinKeyOf(t), t.pinnedAsRow)) continue;
-          tabs[id] = rows.has(pinKeyOf(t)) ? { ...t, pinnedAsRow: true } : { ...t, pinnedAsRow: undefined };
-          moved = true;
-        }
-        if (!moved) continue;
-        const ids = [...w.tabIds];
-        const slots = ids.map((id, i) => (tabs[id]?.pinned && tabs[id]!.profileId === profileId && pos(tabs[id]) !== undefined ? i : -1)).filter((i) => i >= 0);
-        const sorted = slots.map((i) => ids[i]!).sort((a, z) => (pos(tabs[a])! < pos(tabs[z])! ? -1 : pos(tabs[a])! > pos(tabs[z])! ? 1 : 0));
-        slots.forEach((slot, i) => (ids[slot] = sorted[i]!));
-        const sectioned = { ...w, tabIds: orderSections(pinnedFirst(ids, tabs, s.groups), tabs, s.groups) };
-        windows[w.id] = { ...sectioned, tabIds: arrangePinnedArea({ tabs, groups: s.groups }, sectioned, profileId, (group) => anchorIn(base(`${PIN_ORDER}${group}`))) };
-        edited = true;
-      }
-      const park = s.parkedPins[profileId];
-      const marked = park?.tabs.map((p) =>
-        p.groupId || !wants(p.id, p.pinnedAsRow) ? p : rows.has(p.id) ? { ...p, pinnedAsRow: true as const } : (({ pinnedAsRow: _, ...rest }) => rest)(p),
-      );
-      const parked = park && marked && arrangeParked({ ...park, tabs: marked }, (group) => anchorIn(base(`${PIN_ORDER}${group}`))).tabs;
-      const parkEdited = !!park && parked!.some((p, i) => p !== park.tabs[i]);
-      if (!edited && !parkEdited) return true;
-      fromSync(() =>
-        writeState(useBrowser, {
-          tabs,
-          windows,
-          ...(parkEdited ? { parkedPins: { ...s.parkedPins, [profileId]: { ...park!, tabs: parked! } } } : {}),
-        }),
-      );
-      return true;
+      return applyNativePins(profileId, "rows", visible, changed, base, records);
     },
   };
 }
@@ -707,49 +327,13 @@ export function groupLooksAdapter(profileId: string): Adapter {
       return { values, ignore: (k) => !known.has(keyOf(k)) && !gone(keyOf(k)) } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "looks", visible, changed, base, records);
-      const touched = new Set([...changed].map(keyOf));
-      if (!touched.size) return true;
-      const wanted = (key: string, color: TabGroup["color"]) => {
-        if (!touched.has(key)) return undefined;
-        const next = lookedColor(legacyColor(color), visible.get(`${GROUP_LOOK}${key}`));
-        return next === color ? undefined : next;
-      };
-      const s = store();
-      let groups: Record<string, TabGroup> | null = null;
-      for (const g of Object.values(s.groups)) {
-        if (!g.pinned || g.profileId !== profileId) continue;
-        const color = wanted(pinKeyOf(g), g.color);
-        if (color !== undefined) (groups ??= { ...s.groups })[g.id] = { ...g, color };
-      }
-      const park = s.parkedPins[profileId];
-      const parkedGroups = park?.groups.map((g) => {
-        const color = wanted(g.id, g.color);
-        return color === undefined ? g : { ...g, color };
-      });
-      const parkEdited = !!park && parkedGroups!.some((g, i) => g !== park.groups[i]);
-      if (!groups && !parkEdited) return true;
-      fromSync(() =>
-        writeState(useBrowser, {
-          ...(groups ? { groups } : {}),
-          ...(parkEdited ? { parkedPins: { ...s.parkedPins, [profileId]: { ...park!, groups: parkedGroups! } } } : {}),
-        }),
-      );
-      return true;
+      return applyNativePins(profileId, "looks", visible, changed, base, records);
     },
   };
 }
 
 const PIN_HOME = "pgh:";
 
-const syncedHome = (value: unknown) => (typeof value === "string" && value ? value : undefined);
-const syncedHomeIn = (base: (key: string) => unknown, key: string) => syncedHome(base(`${PIN_HOME}${key}`));
-
-function parkedAt<T extends { url: string; pinnedUrl?: string | null; restoreFrom?: string }>(p: T, home: string): T {
-  if (p.url === home) return { ...p, pinnedUrl: home };
-  const { restoreFrom: _, ...rest } = p;
-  return { ...rest, url: home, pinnedUrl: home } as T;
-}
 
 export function pinnedHomesAdapter(profileId: string): Adapter {
   const keyOf = (k: string) => k.slice(PIN_HOME.length);
@@ -785,44 +369,7 @@ export function pinnedHomesAdapter(profileId: string): Adapter {
       } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "homes", visible, changed, base, records);
-      const incoming = new Map<string, string>();
-      for (const k of changed) {
-        const home = syncedHome(visible.get(k));
-        if (home) incoming.set(keyOf(k), home);
-      }
-      if (!incoming.size) return true;
-      const keptHere = new Set<string>();
-      const wanted = (key: string, current: string | null | undefined) => {
-        const home = incoming.get(key);
-        if (!home || home === current) return undefined;
-        const synced = syncedHomeIn(base, key);
-        if (!current || synced === undefined || synced === current) return home;
-        keptHere.add(`${PIN_HOME}${key}`);
-        return undefined;
-      };
-      const s = store();
-      let tabs: Record<string, Tab> | null = null;
-      for (const id of pinnedGroupMembers(s)) {
-        const t = s.tabs[id];
-        if (!t || t.profileId !== profileId || t.pinned) continue;
-        const home = wanted(pinKeyOf(t), t.pinnedUrl);
-        if (home) (tabs ??= { ...s.tabs })[id] = { ...t, pinnedUrl: home };
-      }
-      const park = s.parkedPins[profileId];
-      const parked = park?.tabs.map((p) => {
-        const home = p.groupId ? wanted(p.id, p.pinnedUrl || p.url) : undefined;
-        return home ? parkedAt(p, home) : p;
-      });
-      const parkEdited = !!park && parked!.some((p, i) => p !== park.tabs[i]);
-      if (tabs || parkEdited)
-        fromSync(() =>
-          writeState(useBrowser, {
-            ...(tabs ? { tabs } : {}),
-            ...(parkEdited ? { parkedPins: { ...s.parkedPins, [profileId]: { ...park!, tabs: parked! } } } : {}),
-          }),
-        );
-      return new Set([...changed].filter((k) => !keptHere.has(k)));
+      return applyNativePins(profileId, "homes", visible, changed, base, records);
     },
   };
 }
@@ -839,10 +386,6 @@ const syncedFolderId = (value: unknown) => {
 const syncedName = (value: unknown) => {
   const v = value as FolderNameValue | undefined;
   return v && typeof v.n === "string" ? v.n : undefined;
-};
-const folderMark = (base: (key: string) => unknown, key: string) => {
-  const id = syncedFolderId(base(`${TILE_FOLDER}${key}`));
-  return id ? { tileFolder: { id, name: syncedName(base(`${FOLDER_NAME}${id}`)) ?? "" } } : {};
 };
 const localFolders = new Map<string, Set<string>>();
 
@@ -885,47 +428,7 @@ export function tileFoldersAdapter(profileId: string): Adapter {
       return { values, ignore } satisfies Extraction;
     },
     apply: (visible, changed, base, records) => {
-      if (nativeOwnsWorkspace()) return applyNativePins(profileId, "tileFolders", visible, changed, base, records);
-      const s = store();
-      const touched = new Set([...changed].filter((k) => !k.startsWith(FOLDER_NAME)).map(keyOf));
-      const names = new Map<string, string>();
-      for (const [k, v] of visible) {
-        const name = k.startsWith(FOLDER_NAME) ? syncedName(v) : undefined;
-        if (name !== undefined) names.set(k.slice(FOLDER_NAME.length), name);
-      }
-      const wanted = (key: string, current: TileFolder | undefined): TileFolder | undefined => {
-        const id = touched.has(key) ? syncedFolderId(visible.get(`${TILE_FOLDER}${key}`)) : current?.id;
-        if (!id) return undefined;
-        const name = names.get(id);
-        if (current?.id === id && (name === undefined || name === current.name)) return current;
-        return { id, name: name ?? (current?.id === id ? current.name : "") };
-      };
-      let tabs: Record<string, Tab> | null = null;
-      for (const w of openWindows(s)) {
-        for (const id of w.tabIds) {
-          const t = s.tabs[id];
-          if (!t?.pinned || t.pinnedAsRow || t.profileId !== profileId) continue;
-          const folder = wanted(pinKeyOf(t), t.tileFolder);
-          if (folder !== t.tileFolder) (tabs ??= { ...s.tabs })[id] = withTileFolder(t, folder);
-        }
-      }
-      const park = s.parkedPins[profileId];
-      const parked = park?.tabs.map((p) => {
-        if (p.groupId || p.pinnedAsRow) return p;
-        const folder = wanted(p.id, p.tileFolder);
-        if (folder === p.tileFolder) return p;
-        const { tileFolder: _, ...rest } = p;
-        return folder ? { ...rest, tileFolder: folder } : rest;
-      });
-      const parkEdited = !!park && parked!.some((p, i) => p !== park.tabs[i]);
-      if (!tabs && !parkEdited) return true;
-      fromSync(() =>
-        writeState(useBrowser, {
-          ...(tabs ? { tabs } : {}),
-          ...(parkEdited ? { parkedPins: { ...s.parkedPins, [profileId]: { ...park!, tabs: parked! } } } : {}),
-        }),
-      );
-      return true;
+      return applyNativePins(profileId, "tileFolders", visible, changed, base, records);
     },
   };
 }

@@ -10,9 +10,7 @@ type NativeStoreModule = {
   engineProfile?(profileId: string): string | null;
   readWorkspaceProjection?(fields: string[]): string | null;
   snapshot(): string | null;
-  dispatchCommand?(commandJSON: string): string | null;
-  dispatch(commandJSON: string, sinceRev: number): string | null;
-  catchUp(sinceRev: number): string | null;
+  dispatchCommand(commandJSON: string): string | null;
   flush(timeout: number): string | boolean;
   freeze?(): boolean;
   useSyncOrigins?(on: boolean): boolean;
@@ -24,10 +22,9 @@ type NativeStoreModule = {
   syncAnchor?(): string | null;
   setSyncAnchor?(anchor: string): boolean;
   addListener(event: "onWorkspaceProjection", listener: (payload: WorkspaceProjectionChange) => void): EventSubscription;
-  addListener(event: "onStoreCommit", listener: (payload: { event: string }) => void): EventSubscription;
 };
 
-export type WorkspaceProjectionChange = { tabs: string[]; live: string[]; removed: string[]; layout: boolean; settings: boolean; reset?: true };
+export type WorkspaceProjectionChange = { tabs: string[]; live: string[]; removed: string[]; layout: boolean; settings: boolean; profiles: boolean; groups: boolean; retiredProfiles?: string[]; orphanedEngines?: string[]; reset?: true };
 
 export function nativeEngineProfile(profileId: string): string | null {
   return native?.engineProfile?.(profileId) ?? null;
@@ -35,7 +32,7 @@ export function nativeEngineProfile(profileId: string): string | null {
 
 export function readTabProjection(tabId: string) {
   const json = native?.readTabProjection?.(tabId);
-  return json ? JSON.parse(json) as { tab: Record<string, unknown>; live: Record<string, unknown> | null; engine: "chromium" | "webkit" } : null;
+  return json ? JSON.parse(json) as { tab: Record<string, unknown>; live: Record<string, unknown> | null; engine: "chromium" | "webkit"; backToNewTab?: boolean } : null;
 }
 
 export function readWorkspaceProjection(fields: string[]): Record<string, unknown> | null {
@@ -57,28 +54,15 @@ export function watchWorkspaceProjection(listener: (change: WorkspaceProjectionC
 
 export type StoreCommand = { name: string; args: unknown[] };
 
-export type StorePatch = {
-  rev: number;
-  bridge?: boolean;
-  sync?: boolean;
-  settings?: { set?: Record<string, unknown>; remove?: string[] };
-  downloads?: unknown[];
-  [slice: string]: unknown;
-};
-
 export type StoreEffect = { type: string; [key: string]: unknown };
 
 export type DispatchResponse = {
   rev: number;
-  patches?: StorePatch[];
-  snapshot?: Record<string, unknown>;
   result?: unknown;
   busy?: boolean;
   effects?: StoreEffect[];
   error?: string;
 };
-
-export type ForeignCommit = { rev: number; patch: StorePatch; effects?: StoreEffect[] };
 
 const native = requireOptionalNativeModule<NativeStoreModule>("SolaraStoreAdapter");
 
@@ -100,16 +84,11 @@ export function nativeSnapshot(): { rev: number; data: Record<string, unknown> }
   return text ? JSON.parse(text) : null;
 }
 
-export function nativeDispatch(commands: StoreCommand | StoreCommand[], sinceRev: number, { fromSync = false, includeUpdates = true }: { fromSync?: boolean; includeUpdates?: boolean } = {}): DispatchResponse {
+export function nativeDispatch(commands: StoreCommand | StoreCommand[], { fromSync = false }: { fromSync?: boolean } = {}): DispatchResponse {
   const commandJSON = JSON.stringify(fromSync ? { fromSync: true, commands } : commands);
-  const text = includeUpdates ? native?.dispatch(commandJSON, sinceRev) : native?.dispatchCommand?.(commandJSON);
+  const text = native?.dispatchCommand(commandJSON);
   if (!text) throw new Error("the native store isn't running");
   return JSON.parse(text);
-}
-
-export function nativeCatchUp(sinceRev: number): DispatchResponse | null {
-  const text = native?.catchUp(sinceRev);
-  return text ? JSON.parse(text) : null;
 }
 
 export function useNativeSyncOrigins(on: boolean): boolean {
@@ -140,16 +119,6 @@ export function flushNativeStore(timeoutSeconds = 0.5): string {
 
 export function flushProblem(result: string): boolean {
   return result !== "saved" && !result.startsWith("skipped:");
-}
-
-export function onForeignCommit(listener: (commit: ForeignCommit) => void, onReset?: () => void): () => void {
-  if (!native) return () => {};
-  const subscription = native.addListener("onStoreCommit", ({ event }) => {
-    const message: ForeignCommit | { reset: true } = JSON.parse(event);
-    if ("reset" in message) onReset?.();
-    else listener(message);
-  });
-  return () => subscription.remove();
 }
 
 export type PageSessionGeneration = string;

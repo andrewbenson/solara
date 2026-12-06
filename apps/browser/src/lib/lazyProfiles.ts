@@ -1,5 +1,6 @@
 import { loadedProfiles, onProfileLoaded } from "@solara/solaracore";
-import { useBrowser, type BrowserState } from "../store/browser";
+import { watchWorkspaceProjection } from "@solara/store";
+import { readWorkspace } from "../store/workspaceReads";
 
 let loaded = new Set<string>();
 const listeners = new Set<() => void>();
@@ -22,14 +23,8 @@ function record(engines: string[]) {
   if (changed) for (const listener of [...listeners]) listener();
 }
 
-let liveCache: { profiles: BrowserState["profiles"]; engines: Set<string> } | null = null;
-
 function liveEngines() {
-  const profiles = useBrowser.getState().profiles;
-  if (liveCache?.profiles !== profiles) {
-    liveCache = { profiles, engines: new Set(Object.values(profiles).map((p) => p.dataId ?? p.id).map((id) => id === "default" ? "" : id)) };
-  }
-  return liveCache.engines;
+  return new Set(Object.values(readWorkspace("profiles").profiles).map((p) => p.dataId ?? p.id).map((id) => id === "default" ? "" : id));
 }
 
 export async function refreshLoadedProfiles() {
@@ -40,21 +35,25 @@ export async function refreshLoadedProfiles() {
 
 export function startProfileInventory() {
   admitting = true;
-  const ticket = ++generation;
-  const event = onProfileLoaded(({ profile }) => { if (ticket === generation) record([profile]); });
-  const stop = useBrowser.subscribe((s, prev) => {
-    if (s.profiles === prev.profiles) return;
+  let stopped = false;
+  generation++;
+  const event = onProfileLoaded(({ profile }) => { if (!stopped) record([profile]); });
+  const stop = watchWorkspaceProjection(({ profiles, reset }) => {
+    if (reset) {
+      generation++;
+      loaded.clear();
+    }
+    if (!profiles) return;
     const live = liveEngines();
     loaded = new Set([...loaded].filter((engine) => live.has(engine)));
     if ([...live].some((engine) => !loaded.has(engine))) void refreshLoadedProfiles().catch(() => {});
   });
   void refreshLoadedProfiles().catch((error) => console.warn("[profiles] inventory unavailable", error));
   return () => {
+    stopped = true;
     event.remove();
     stop();
-    if (ticket === generation) {
-      generation++;
-      loaded.clear();
-    }
+    generation++;
+    loaded.clear();
   };
 }

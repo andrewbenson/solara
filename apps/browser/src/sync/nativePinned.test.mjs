@@ -17,7 +17,7 @@ globalThis.acTestNativeModules = {
   },
 };
 
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { startNativeStore, standDown } = await import("../store/nativeStore.ts");
 const pinned = await import("./pinned.ts");
 const { syncRedesign } = await import("./redesignSwitch.ts");
@@ -91,6 +91,7 @@ for (const on of [false, true]) {
     const id = S().windows[window].tabIds[0];
     S().pinTabs([id], true, true);
     const chosen = S().pinChoices;
+    snapshot = S();
     const extraction = pinned.pinnedRowsAdapter("default").extract(() => undefined, () => false);
     redesign = on;
     response = { result: true };

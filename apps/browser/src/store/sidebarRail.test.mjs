@@ -8,7 +8,7 @@ globalThis.acTestNativeModules = {
   SolaraWindowShell: { active: () => true },
   SolaraProfilePager: { active: () => true, addListener: () => ({ remove() {} }) },
 };
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const rail = await import("./sidebarRail.ts");
 const { addressBarInSidebar, openingLightsCenter } = await import("../components/layout/windowLayout.ts");
 const { asSyncOrigin } = await import("./syncOrigin.ts");

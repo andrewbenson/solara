@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
-const model = await import("./model.ts");
-const organize = await import("./organize.ts");
-const { controllingSearchExtension, defaultSearchEngine, searchUrlPrefix } = await import("./settings.ts");
-const { hiddenEmptyCard, windowClosingWithTab } = await import("./newTabBar.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
+const organize = await import("../../test-fixtures/workspace/organize.ts");
+const { controllingSearchExtension, defaultSearchEngine, searchUrlPrefix } = await import("../../test-fixtures/workspace/settings.ts");
+const { hiddenEmptyCard, windowClosingWithTab } = await import("../../test-fixtures/workspace/newTabBar.ts");
 
 const S = () => useBrowser.getState();
 const view = (w) => model.viewTabIds(S(), w).map((id) => S().tabs[id].url);

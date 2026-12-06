@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 const ts = createRequire(import.meta.url)("typescript");
-const bookmarkProjection = await import("./bookmarkProjection.ts");
+const bookmarkProjection = await import("../../test-fixtures/workspace/bookmarkProjection.ts");
 const compile = (text) => ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const load = (path, imports) => {
   const module = { exports: {} };
@@ -20,13 +20,13 @@ const accepted = ["default", "p-mgg8w000-1", "p-mgg8w000abcd-z", "p-01234567-89a
 const refused = ["P-mgg8w000-1", "p-mgg8W000-1", "p-01234567-89AB-cdef-0123-456789abcdef-1", "off-shape", "p-launch-01", "p-launch-1\n", "default\n", "p-a-0"];
 
 function profiles(generated = accepted[1]) {
-  const api = load("./profiles.ts", {
+  const api = load("../../test-fixtures/workspace/profiles.ts", {
     "./bookmarkProjection": bookmarkProjection,
     "@solara/shell": { confirm() {} },
     "./bookmarks": { ensureRoots: (bookmarks) => [bookmarks, {}] },
     "./model": { newId: () => generated },
     "./settings": { DEFAULT_PROFILE_ID: "default" },
-    "./nativeStore": { nativeSafeMode: () => false },
+    "../../src/store/nativeStore": { nativeSafeMode: () => false },
     "./tabs": {},
   });
   let state = {};
@@ -93,34 +93,34 @@ test("sync keeps off-shape identity records unapplied and the previous profile v
 });
 
 test("disk hydration keeps saved off-shape ids while live hydration refuses them", async () => {
-  const { useBrowser } = await import("./browser.ts");
-  const { withApplier } = await import("./nativeStore.ts");
+  const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+  const seedFixture = (apply) => apply();
   const before = useBrowser.getState();
   const profile = { ...before.profiles.default, id: "Saved-MixedCase", dataId: "Saved-Data" };
   const saved = JSON.parse(JSON.stringify({ profiles: { [profile.id]: profile }, profileOrder: [profile.id] }));
   try {
     useBrowser.getState().hydrate(saved);
     assert.deepEqual(useBrowser.getState().profiles[profile.id], profile);
-    withApplier(() => useBrowser.getState().hydrate(saved));
+    seedFixture(() => useBrowser.getState().hydrate(saved));
     assert.deepEqual(useBrowser.getState().profiles[profile.id], profile);
     useBrowser.getState().updateProfile(profile.id, { name: "Still visible" });
     assert.equal(useBrowser.getState().profiles[profile.id].name, "Still visible");
     assert.throws(() => useBrowser.getState().createProfile({ name: "Sharing", shareWith: profile.id }), /generated lowercase/);
   } finally {
-    withApplier(() => useBrowser.setState(before, true));
+    seedFixture(() => useBrowser.setState(before, true));
   }
 });
 
 test("both sync lanes keep metadata for saved off-shape profiles unapplied", async () => {
-  const { useBrowser } = await import("./browser.ts");
-  const { withApplier } = await import("./nativeStore.ts");
+  const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+  const seedFixture = (apply) => apply();
   const { profilesAdapter } = await import("../sync/adapters.ts");
   const { syncRedesign } = await import("../sync/redesignSwitch.ts");
   const before = useBrowser.getState();
   const originalLane = syncRedesign.on;
   const profile = { ...before.profiles.default, id: "Saved-MixedCase" };
   try {
-    withApplier(() => useBrowser.getState().hydrate({ profiles: { [profile.id]: profile }, profileOrder: [profile.id] }));
+    seedFixture(() => useBrowser.getState().hydrate({ profiles: { [profile.id]: profile }, profileOrder: [profile.id] }));
     for (const lane of [false, true]) {
       syncRedesign.on = lane;
       const state = scope.emptyScope();
@@ -140,6 +140,6 @@ test("both sync lanes keep metadata for saved off-shape profiles unapplied", asy
     }
   } finally {
     syncRedesign.on = originalLane;
-    withApplier(() => useBrowser.setState(before, true));
+    seedFixture(() => useBrowser.setState(before, true));
   }
 });

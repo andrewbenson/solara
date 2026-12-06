@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("../store/browser.ts");
-const folders = await import("../store/tileFolders.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const folders = await import("../../test-fixtures/workspace/tileFolders.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
-const pinnedArea = await import("./pinned.ts");
+const pinnedArea = await import("../../test-fixtures/workspace/pinned.ts");
 const previous = await import("./fixtures/pinned-v0.2.40.ts");
 
 const S = () => useBrowser.getState();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { countOps } from "../../scripts/perf/ops.mjs";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { sidebarEntries, numberedTabs } = await import("../components/sidebar/entries.ts");
 
 const S = () => useBrowser.getState();

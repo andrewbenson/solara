@@ -96,11 +96,14 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 | Page hosting closeout: compatibility page events, compatibility Peek, tab sleep and reveal page handles, window close and the final readers (closeout slices 8 to 11) | moved from 0.4.9 (early cut, owner 2026-11-28); slice 8 landed 2026-12-03 (activation, named events, Escape and copy fences); 8b (offers in Swift, needs an engine pass), 8c, 9–11 to go |
 | Library History and Clear Browsing Data in Swift, on a bounded engine history search, with download replay after relaunch | Bounded History search, native History mutations and Clear Browsing Data are implemented. Download replay is pending. |
 | Settings slice 12: sync and profile-theme acknowledgement in Swift | moved from 0.4.9 (early cut, owner 2026-11-28); goes with the sync engine row |
-| The sync engine in Swift | moved from After the port (rows plan 2026-11-25); acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area (mirror plan 2026-11-23); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
+| The sync engine in Swift | Swift owns sync in nightly builds. Stable keeps its existing coordinator and uses native workspace projections and pin commands after R2. |
 | Legacy migrations in Swift | moved from After the port (rows plan 2026-11-25); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
-| Bootstrap, shared store adapters and app services in Swift; the JS replica and root glue retire after their last consumers | acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area; planned (rows plan 2026-11-25: 77 reader call sites, L, 6 slices; after the 0.4.9 rows) |
+| Bootstrap, shared store adapters and app services in Swift | B1–B6 are on main. R1 added checks for the detached workspace route. R2 removes the guest’s replica attachment and routes renderer reads through native projections. |
 | Every open GitHub security alert fixed: 11 Dependabot (build tooling) and 137 code scanning (2 in shipping code: a password-call log line and the WebKit blocker's hostname escaping; 135 in test drivers), fixed at the cause, none dismissed | added by the owner 2026-12-03; done 2026-12-03 (d4f335e6 shipping code, ce0e6b6d dependencies with pnpm audit clean, a7986541 test drivers); alerts close on GitHub's next scan |
-| The JavaScript mirror of the store is gone | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
+| The JavaScript mirror of the store is gone | R2 implemented. Swift owns workspace state and persistence in both layouts. Stable’s JS Sync coordinator reads native projections and applies pin changes through Swift. Historical reducers are kept in test fixtures for parity. |
+
+R2 leaves 249 TypeScript files and 23,005 lines under `apps/browser/src`, counting `.ts` and `.tsx` files.
+That is 10,410 fewer lines than the 0.4.9 tag (33,415) and 29,593 fewer than the 2026-11-24 roadmap baseline (52,598).
 
 ## 0.4.11: React Native off by default
 

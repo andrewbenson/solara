@@ -1,16 +1,14 @@
-import { replicaDetached } from "../../store/replicaMode";
 import { readWorkspace } from "../../store/workspaceReads";
 import { runWorkspaceCommand } from "../../store/workspaceCommands";
 import { hostedKinds, nativeWorkspaceCommand } from "@solara/settings";
 import { launchEnvironment, readDocument, stopIntroMusic, writeDocument } from "@solara/shell";
 import { persistenceRefused } from "../../lib/persistLatch";
 import { create } from "zustand";
-import { useBrowser } from "../../store/browser";
 import { resolveWindowId, tabLayoutOf } from "../../store/model";
 import type { Settings } from "../../store/settings";
 import type { ProfileColor } from "../../store/types";
 import { pinSites } from "./sites";
-import { nativeOwnsWorkspace, nativeSafeMode, nativeWrite, writeState } from "../../store/nativeStore";
+import { nativeOwnsWorkspace, nativeSafeMode, nativeWrite } from "../../store/nativeStore";
 import { encodeCommand } from "@solara/store";
 
 export type OnboardingStep = "intro" | "source" | "layout" | "tabs" | "look" | "searchPrivacy" | "pins" | "home" | "outro";
@@ -158,11 +156,7 @@ type OnboardingState = {
 const stepAfter = (step: OnboardingStep, delta: number) => STEPS[STEPS.indexOf(step) + delta];
 
 export const setWindowLayout = (windowId: string, tabLayout: Settings["tabLayout"]) => {
-  if (replicaDetached || nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowLayout", [windowId, tabLayout]));
-  return writeState(useBrowser, (s) => {
-    const w = s.windows[windowId];
-    return w && w.tabLayout !== tabLayout ? { windows: { ...s.windows, [windowId]: { ...w, tabLayout } } } : {};
-  });
+  return nativeWrite(encodeCommand("setWindowLayout", [windowId, tabLayout]));
 };
 
 export const useOnboarding = create<OnboardingState>((set, get) => ({

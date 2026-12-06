@@ -5,12 +5,12 @@ import { stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
 import { resolveInput } from "@solara/core";
 import { fromLegacy, fromLegacyUrl } from "../../src/legacy.ts";
-import { useBrowser } from "../../src/store/browser.ts";
+import { useBrowser } from "../../test-fixtures/workspace/legacyWorkspace.ts";
 import { migrateSavedSettings } from "../../src/store/settings.ts";
-import { downloadSession } from "../../src/store/ui.ts";
-import { closedWindowPresentation, inPinnedContainer, newId, snapshotTab } from "../../src/store/model.ts";
-import { parkWindowPins } from "../../src/store/parkedPins.ts";
-import { bookmarkUuidFor } from "../../src/store/bookmarks.ts";
+import { downloadSession } from "../../test-fixtures/workspace/ui.ts";
+import { closedWindowPresentation, inPinnedContainer, newId, snapshotTab } from "../../test-fixtures/workspace/model.ts";
+import { parkWindowPins } from "../../test-fixtures/workspace/parkedPins.ts";
+import { bookmarkUuidFor } from "../../test-fixtures/workspace/bookmarks.ts";
 import { leftDownloadStaging } from "@solara/solaracore";
 
 const repo = new URL("../../../../", import.meta.url);

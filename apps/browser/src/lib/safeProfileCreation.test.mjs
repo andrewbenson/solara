@@ -14,8 +14,8 @@ globalThis.acTestNativeModules = {
 const { shellNativeModules } = await import("../test-native/shell.ts");
 const notices = [];
 shellNativeModules.SolaraShell.confirm = async (options) => { notices.push(options); return { confirmed: false, suppressed: false }; };
-const { useBrowser } = await import("../store/browser.ts");
-const { startNativeStore, attachReplica } = await import("../store/nativeStore.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { startNativeStore } = await import("../store/nativeStore.ts");
 
 test("safe profile creation refuses visibly before stranding user writes in a transient engine profile", () => {
   startNativeStore();
@@ -32,7 +32,6 @@ test("safe profile creation refuses visibly before stranding user writes in a tr
   safe = true;
   active = true;
   startNativeStore();
-  attachReplica(useBrowser);
   const wrapped = useBrowser.getState().profiles;
   assert.equal(useBrowser.getState().createProfile({ name: "Transient native" }), "");
   assert.equal(useBrowser.getState().profiles, wrapped);

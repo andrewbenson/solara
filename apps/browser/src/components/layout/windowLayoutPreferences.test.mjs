@@ -28,10 +28,10 @@ function preferencesFixture(native = {}) {
     "zustand/react/shallow": { useShallow: (select) => select },
     "@solara/settings": { WindowLayoutAnchorFeed: class {}, windowLayoutPreferences: (id) => native.read ? native.read(id) : native.cached ?? null },
     "../../lib/theme": { layout: { rowHeight: 30 } },
-    "../../store/browser": { batchStoreUpdates: (update) => update() },
+    "react-native": { unstable_batchedUpdates: (update) => update() },
     "../../store/nativeStore": { nativeOwnsWorkspace: () => true, nativeStoreRev: () => native.revision },
     "../../store/model": { activeTabId: (state, id) => state.windows[id]?.activeTabIds.default },
-    "../../store/tabWatch": { shallowEqual: (a, b) => Object.keys(a).every((key) => a[key] === b[key]) },
+    "zustand/vanilla/shallow": { shallow: (a, b) => Object.keys(a).every((key) => a[key] === b[key]) },
   };
   const source = readFileSync(new URL("./windowLayout.ts", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

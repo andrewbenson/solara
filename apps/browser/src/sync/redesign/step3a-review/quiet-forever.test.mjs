@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fixedBy } from "../switchOn.mjs";
-await import("../../../store/browser.ts");
+await import("../../../../test-fixtures/workspace/legacyWorkspace.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
 const { ledgerPasswordsAdapter } = await import("../../../sync/ledgerPasswords.ts");
 const stub = await import("../../../test-native/index.ts");

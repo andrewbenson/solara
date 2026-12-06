@@ -63,7 +63,7 @@ const native = {
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 
 const shell = await load("../../../apps/browser/src/test-native/index.ts");
-const { useBrowser } = await load("../../../apps/browser/src/store/browser.ts");
+const { useBrowser } = await load("../../../apps/browser/test-fixtures/workspace/legacyWorkspace.ts");
 const subscribe = useBrowser.subscribe;
 const subscriptions = [];
 useBrowser.subscribe = (...args) => {

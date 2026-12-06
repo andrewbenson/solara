@@ -14,7 +14,7 @@ globalThis.acTestNativeModules = {
 };
 
 const { docs, documentReads } = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { useToasts } = await import("../components/layout/toasts.ts");
 const { flushPersistence, startPersistence } = await import("./persist.ts");
 const { persistenceRefused } = await import("./persistLatch.ts");

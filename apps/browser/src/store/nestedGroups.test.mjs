@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { useBrowser } = await import("./browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const { groupEntries, sidebarEntries, numberedTabs } = await import("../components/sidebar/entries.ts");
-const { nestGroups, orderSections } = await import("./groups.ts");
-const { canMoveGroup } = await import("./organize.ts");
+const { nestGroups, orderSections } = await import("../../test-fixtures/workspace/groups.ts");
+const { canMoveGroup } = await import("../../test-fixtures/workspace/organize.ts");
 
 const S = () => useBrowser.getState();
 const reset = () => S().hydrate({});
@@ -317,7 +317,7 @@ test("a saved or synced nested group pinned unlike its root settles to the root'
 });
 
 test("settling a nested group pinned unlike its root keeps pinned groups ahead of the list", async () => {
-  const { settleNesting } = await import("./groups.ts");
+  const { settleNesting } = await import("../../test-fixtures/workspace/groups.ts");
   const tab = (id, extra = {}) => ({ id, windowId: "w", profileId: "default", url: `https://${id}.example/`, pinned: false, ...extra });
   const tabs = { e: tab("e", { pinned: true, pinnedAsRow: true }), b: tab("b"), c: tab("c"), p: tab("p"), a: tab("a"), d: tab("d") };
   const group = (id, tabIds, extra = {}) => ({ id, windowId: "w", profileId: "default", name: id, icon: null, color: null, collapsed: false, pinned: false, tabIds, createdAt: 0, ...extra });

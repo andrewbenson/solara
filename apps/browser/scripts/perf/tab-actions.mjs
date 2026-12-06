@@ -222,7 +222,7 @@ class Rig {
       };
       globalThis.__tb?.stop?.();
       const tb = globalThis.__tb = { changes: [], last: state(S()), offset: Date.now() - performance.now() };
-      const watch = ac.detached ? (listener) => ac.watchWorkspace(["windows", "tabs", "ui"], listener) : ac.store.subscribe;
+      const watch = typeof ac.watchWorkspace === "function" ? (listener) => ac.watchWorkspace(["windows", "tabs", "ui"], listener) : ac.store.subscribe;
       tb.stop = watch((s) => {
         const key = state(s);
         tb.changes.push({ t: performance.now() + tb.offset, changed: key !== tb.last });

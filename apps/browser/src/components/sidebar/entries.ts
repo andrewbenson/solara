@@ -1,4 +1,4 @@
-import type { BrowserState } from "../../store/browser";
+import type { BrowserState } from "../../store/workspaceTypes";
 import { activeTabId, viewTabIds } from "../../store/model";
 import { hiddenEmptyCard } from "../../store/newTabBar";
 import { splitRowPanes } from "../../store/splits";

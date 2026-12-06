@@ -45,7 +45,7 @@ const native = {
 };
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const adapter = await import("./pairingNative.ts");
 const engine = await import("./engine.ts");
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)); };
@@ -136,7 +136,7 @@ const native = {
 delete native[process.env.PAIRING_MISSING];
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 const shell = await import(${JSON.stringify(new URL("../test-native/index.ts", import.meta.url).href)});
-const { useBrowser } = await import(${JSON.stringify(new URL("../store/browser.ts", import.meta.url).href)});
+const { useBrowser } = await import(${JSON.stringify(new URL("../../test-fixtures/workspace/legacyWorkspace.ts", import.meta.url).href)});
 useBrowser.getState().hydrate({});
 shell.docs.set("sync.json", JSON.stringify({ v: 1, enabled: true, folder: "/sync", deviceId: "ordinary-device", clock: null, types: {}, profiles: {}, scopes: {}, lastSyncedAt: null, setupAt: null, joining: false }));
 const { startPairingSync } = await import(${JSON.stringify(new URL("./pairingNative.ts", import.meta.url).href)});

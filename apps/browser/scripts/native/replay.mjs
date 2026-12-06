@@ -96,19 +96,19 @@ function orchestrate() {
 }
 
 const INSTRUMENT = [
-  ["/src/store/model.ts", "globalThis.__replayModel = { read: () => ({ launch, counter, navSeq }) };"],
-  ["/src/store/organize.ts", "globalThis.__replayOrganize = { read: () => ({ lastPinChoice, remotePinDeletions: Object.fromEntries(remotePinDeletions) }) };"],
-  ["/src/store/ui.ts", "globalThis.__replayUi = { read: () => [...endedPrivateDownloads].sort() };"],
-  ["/src/store/closingWindows.ts", "globalThis.__replayClosing = { read: () => [...closing].sort() };"],
-  ["/src/store/newTabBar.ts", "globalThis.__replayNewTabBar = { read: () => lastTabKeepsWindow };"],
-  ["/src/store/tabs.ts", "const __replayDefaultHandoff = pinHandoff; const __replayDefaultOpener = openOutsideTab; globalThis.__replayTabs = { immediateHandoff: () => pinHandoff === __replayDefaultHandoff, defaultOpener: () => openOutsideTab === __replayDefaultOpener };", [
+  ["/test-fixtures/workspace/model.ts", "globalThis.__replayModel = { read: () => ({ launch, counter, navSeq }) };"],
+  ["/test-fixtures/workspace/organize.ts", "globalThis.__replayOrganize = { read: () => ({ lastPinChoice, remotePinDeletions: Object.fromEntries(remotePinDeletions) }) };"],
+  ["/test-fixtures/workspace/ui.ts", "globalThis.__replayUi = { read: () => [...endedPrivateDownloads].sort() };"],
+  ["/test-fixtures/workspace/closingWindows.ts", "globalThis.__replayClosing = { read: () => [...closing].sort() };"],
+  ["/test-fixtures/workspace/newTabBar.ts", "globalThis.__replayNewTabBar = { read: () => lastTabKeepsWindow };"],
+  ["/test-fixtures/workspace/tabs.ts", "const __replayDefaultHandoff = pinHandoff; const __replayDefaultOpener = openOutsideTab; globalThis.__replayTabs = { immediateHandoff: () => pinHandoff === __replayDefaultHandoff, defaultOpener: () => openOutsideTab === __replayDefaultOpener };", [
     ['import { resolveInput } from "@solara/core";', 'import { resolveInput as __resolveInput } from "@solara/core";\nconst resolveInput = (input, prefix) => { const out = __resolveInput(input, prefix); globalThis.__replayCalls?.resolve.push([input, prefix, out]); return out; };'],
     ['import { searchUrlPrefix } from "./settings";', 'import { searchUrlPrefix as __searchUrlPrefix } from "./settings";\nconst searchUrlPrefix = (settings) => { const out = __searchUrlPrefix(settings); if (globalThis.__replayCalls) globalThis.__replayCalls.prefix = out; return out; };'],
   ]],
   ["/src/store/syncOrigin.ts", "globalThis.__replayOrderChoices = { read: () => remote };"],
-  ["/src/store/pinOrderChoices.ts", "globalThis.__replayNotesOrderChoices = true;"],
+  ["/test-fixtures/workspace/pinOrderChoices.ts", "globalThis.__replayNotesOrderChoices = true;"],
   ["/src/sync/redesignSwitch.ts", "globalThis.__replayRedesign = syncRedesign;"],
-  ["/src/store/browser.ts", "", [["export const storeTransaction = transactions.transaction;", "export const storeTransaction = (run) => (globalThis.__replayTransaction ? globalThis.__replayTransaction(run, transactions.transaction) : transactions.transaction(run));"]]],
+  ["/test-fixtures/workspace/legacyWorkspace.ts", "", [["export const storeTransaction = transactions.transaction;", "export const storeTransaction = (run) => (globalThis.__replayTransaction ? globalThis.__replayTransaction(run, transactions.transaction) : transactions.transaction(run));"]]],
   ["/src/lib/chromeTabs.ts", "globalThis.__replayChromeTabs = { read: () => ({ strips: [...mirror.values()], lastRev, seen: [...seen], inflight: Object.fromEntries(inflight), groups: Object.fromEntries(groups), tried: Object.fromEntries(tried), changedAt: Object.fromEntries(changedAt), madeInFront: Object.fromEntries(madeInFront) }) };\nconst sendTabStripCommand = (command) => { const cmd = __sendTabStripCommand(command); globalThis.__replayCalls?.sent?.push([command, cmd]); return cmd; };\nfunction receive(tx) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"stripTransaction\", [tx], () => __replayReceiveImpl(tx)) : __replayReceiveImpl(tx); }\nfunction project(s) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"projectStrips\", [], () => __replayProjectImpl(s)) : __replayProjectImpl(s); }", [
     ["  sendTabStripCommand,\n", "  sendTabStripCommand as __sendTabStripCommand,\n"],
     ["function receive(tx: TabStripTransaction) {", "function __replayReceiveImpl(tx: TabStripTransaction) {"],
@@ -342,9 +342,9 @@ async function record(file) {
   registerHooks({
     load(url, context, next) {
       const loaded = next(url, context);
-      if (phase === "adapters" && (url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts")) && loaded.source != null) {
+      if (phase === "adapters" && (url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts") || url.endsWith("/test-fixtures/workspace/pinned.ts")) && loaded.source != null) {
         const text = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
-        const exposed = url.endsWith("/src/sync/pinned.ts")
+        const exposed = url.endsWith("/test-fixtures/workspace/pinned.ts")
           ? "\nglobalThis.__replayLocalFolders = () => Object.fromEntries([...localFolders].map(([profileId, ids]) => [profileId, [...ids]]));\n"
           : "";
         return { ...loaded, source: instrumentAdapters(text) + exposed };
@@ -371,8 +371,8 @@ async function record(file) {
       }
     }
   };
-  const { useBrowser } = await import(pathToFileURL(join(app, "src/store/browser.ts")).href);
-  const model = await import(pathToFileURL(join(app, "src/store/model.ts")).href);
+  const { useBrowser } = await import(pathToFileURL(join(app, "test-fixtures/workspace/legacyWorkspace.ts")).href);
+  const model = await import(pathToFileURL(join(app, "test-fixtures/workspace/model.ts")).href);
   const probe = () => {
     const [, launch, counter] = /^probe-([0-9a-z]+)-([0-9a-z]+)$/.exec(model.newId("probe"));
     return { launch, counter: parseInt(counter, 36) };

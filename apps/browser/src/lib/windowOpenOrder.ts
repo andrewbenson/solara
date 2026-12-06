@@ -1,5 +1,5 @@
 import { switchOn } from "./killSwitches";
-import type { BrowserState } from "../store/browser";
+import type { BrowserState } from "../store/workspaceTypes";
 
 const focusedWindowFirstOn = () => switchOn("focusedWindowFirst");
 

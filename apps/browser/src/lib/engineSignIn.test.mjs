@@ -14,8 +14,8 @@ globalThis.acTestNativeModules = {
 
 const { environment } = await import("../test-native/shell.ts");
 environment.set("SOLARA_WEBKIT_SIGN_IN", "on");
-const { useBrowser } = await import("../store/browser.ts");
-const model = await import("../store/model.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const model = await import("../../test-fixtures/workspace/model.ts");
 const { webviews } = await import("./webviews.ts");
 const { carrySignInToWebKit } = await import("./engineSignIn.ts");
 

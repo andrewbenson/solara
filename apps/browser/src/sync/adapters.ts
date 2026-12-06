@@ -1,11 +1,13 @@
-import { replicaDetached } from "../store/replicaMode";
+import { watchWorkspaceProjection } from "@solara/store";
+import { readSyncHistory, updateSyncHistory } from "../lib/history";
+import { readWorkspace } from "../store/workspaceReads";
+import { runWorkspaceCommand } from "../store/workspaceCommands";
 import { deletePassword, savePassword } from "@solara/solaracore";
 import { ackBookmarkFacts, bookmarkWriterErrorCode, bookmarkWriterSnapshot, bookmarkWriterState, clearBookmarkFacts, observeBookmarkRecords, replaceBookmarkDocumentWithRecords, type BookmarkFactClear } from "@solara/settings";
 import { nativeAddHistoryVisits, nativeDeleteHistoryUrls } from "@solara/settings";
 import { ApplyRefusal, assignPositions, canonical, editHLC, hlcDevice, SyncNative, type Adapter, type SavedLogin, type SyncRecord } from "@solara/sync";
 import { bookmarkUuidFor, isBookmarkUuid, rootIdsFor } from "../store/bookmarks";
 import { floorAfterCap, MAX_HISTORY, MAX_VISIT_TIMES } from "../store/history";
-import { useBrowser } from "../store/browser";
 import { engineProfile } from "../store/model";
 import { isPeekTab } from "../store/peek";
 import { fromSync } from "../store/pinOrderChoices";
@@ -17,12 +19,11 @@ import { fromLegacy } from "../legacy";
 import type { BookmarkNode, Bookmarks, HistoryEntry, Profile, ProfileTheme } from "../store/types";
 import { syncRedesign } from "./redesignSwitch";
 
-const store = () => useBrowser.getState();
 const asSyncApply = <T>(apply: () => T): T => (syncRedesign.on ? fromSync(apply) : apply());
 
 export function applySyncedProfilePatch(id: string, patch: Partial<Pick<Profile, "name" | "color" | "icon" | "theme">>): void {
-  requireGeneratedProfileIdentity(store().profiles[id]!, id);
-  asSyncApply(() => store().updateProfile(id, patch));
+  requireGeneratedProfileIdentity(readWorkspace("profiles").profiles[id]!, id);
+  asSyncApply(() => runWorkspaceCommand("updateProfile", id, patch));
 }
 
 export const inTodaysNames = (adapter: Adapter): Adapter => ({
@@ -88,7 +89,7 @@ export const settingsAdapter: Adapter = {
   prefix: "set:",
   adoptRemoteOnJoin: true,
   extract: (base) => {
-    const settings = store().settings;
+    const settings = readWorkspace("settings").settings;
     const chosen = new Set(settings.chosen ?? []);
     const inferred = new Set(settings.inferred ?? []);
     const filledIn = (name: (typeof SYNCED_SETTINGS)[number], value: unknown) => {
@@ -114,12 +115,12 @@ export const settingsAdapter: Adapter = {
       if (value === undefined || (value === null && DEFAULT_SETTINGS[name as keyof Settings] !== null)) continue;
       patch[name] = value;
     }
-    if (Object.keys(patch).length) asSyncApply(() => store().updateSettings(patch as Partial<Settings>, { fromSync: true }));
+    if (Object.keys(patch).length) asSyncApply(() => runWorkspaceCommand("updateSettings", patch as Partial<Settings>, { fromSync: true }));
   },
 };
 
 export function settingsToReapply(records: Record<string, SyncRecord>): string[] {
-  const settings = store().settings;
+  const settings = readWorkspace("settings").settings;
   const chosen = new Set(settings.chosen ?? []);
   return SYNCED_SETTINGS.flatMap((name) => {
     const key = `set:${name}`;
@@ -164,7 +165,7 @@ export function legacyThemeOf(record: ProfileRecord): Pick<Profile, "theme"> | n
 }
 
 export function profilesAdapter(links: () => Record<string, { syncId: string; themeAdopting?: true }>): Adapter {
-  const linked = () => Object.entries(links()).filter(([id]) => store().profiles[id]);
+  const linked = () => Object.entries(links()).filter(([id]) => readWorkspace("profiles").profiles[id]);
   return {
     prefix: "prof:",
     adoptRemoteOnJoin: true,
@@ -172,8 +173,8 @@ export function profilesAdapter(links: () => Record<string, { syncId: string; th
       const values = new Map<string, unknown>();
       const all = links();
       for (const [id, { syncId, themeAdopting }] of linked()) {
-        const p = store().profiles[id]!;
-        const sharesSyncedData = !!p.dataId && p.dataId !== id && !!all[p.dataId] && !!store().profiles[p.dataId];
+        const p = readWorkspace("profiles").profiles[id]!;
+        const sharesSyncedData = !!p.dataId && p.dataId !== id && !!all[p.dataId] && !!readWorkspace("profiles").profiles[p.dataId];
         if (sharesSyncedData && !known(`share:${syncId}`)) continue;
         const key = `prof:${syncId}`;
         const metadata: ProfileRecord = {
@@ -197,7 +198,7 @@ export function profilesAdapter(links: () => Record<string, { syncId: string; th
         const record = visible.get(key) as ProfileRecord | undefined;
         if (!record || !changed.has(key)) continue;
         try {
-          const legacy = ownTheme(store().profiles[id]!) === undefined && !records.known(`pth:${syncId}`) ? legacyThemeOf(record) : null;
+          const legacy = ownTheme(readWorkspace("profiles").profiles[id]!) === undefined && !records.known(`pth:${syncId}`) ? legacyThemeOf(record) : null;
           applySyncedProfilePatch(id, { name: record.n, color: record.c, ...(record.i !== undefined ? { icon: record.i } : {}), ...legacy });
         } catch (error) {
           refused.add(key);
@@ -214,7 +215,7 @@ export function profileThemesAdapter(
   records: () => Record<string, { v: unknown }> | undefined,
   adopted: (profileId: string) => void = () => {},
 ): Adapter {
-  const linked = () => Object.entries(links()).filter(([id]) => store().profiles[id]);
+  const linked = () => Object.entries(links()).filter(([id]) => readWorkspace("profiles").profiles[id]);
   const unapplied = (key: string, base: (key: string) => unknown) => {
     const record = records()?.[key];
     return !!record && record.v !== null && canonical(record.v) !== canonical(base(key) ?? null);
@@ -225,7 +226,7 @@ export function profileThemesAdapter(
     extract: (base, _queued, _now, known) => {
       const values = new Map<string, unknown>();
       for (const [id, { syncId, themeAdopting }] of linked()) {
-        const theme = ownTheme(store().profiles[id]!);
+        const theme = ownTheme(readWorkspace("profiles").profiles[id]!);
         const key = `pth:${syncId}`;
         const angleKey = themeAngleKey(syncId);
         if (theme === undefined || themeAdopting || unapplied(key, base) || unapplied(angleKey, base)) continue;
@@ -269,10 +270,10 @@ export function sharedDataAdapter(links: () => Record<string, ShareLink>): Adapt
     publishAfterPull: true,
     extract: (_base, _queued, _now, known) => {
       const all = links();
-      const synced = (id: string) => !!store().profiles[id] && !!all[id]?.enabled && !all[id]?.retire;
+      const synced = (id: string) => !!readWorkspace("profiles").profiles[id] && !!all[id]?.enabled && !all[id]?.retire;
       const values = new Map<string, unknown>();
       for (const [id, link] of Object.entries(all)) {
-        const ownerId = store().profiles[id]?.dataId;
+        const ownerId = readWorkspace("profiles").profiles[id]?.dataId;
         if (!synced(id) || !ownerId || ownerId === id || !synced(ownerId)) continue;
         const key = `share:${link.syncId}`;
         if (!known(key)) values.set(key, { o: all[ownerId]!.syncId } satisfies ShareRecord);
@@ -533,24 +534,27 @@ const SAME_VISIT_MS = 1;
 export const historyExpired = (key: string, value: unknown, now: number) =>
   key.startsWith("h:") && lastVisitOf(value as HistoryValue) < now - HISTORY_WINDOW_MS;
 
-const historyLifetimes = new Map(Object.keys(store().profiles).map((id) => [id, Symbol()]));
+const historyLifetimes = new Map(Object.keys(readWorkspace("profiles").profiles).map((id) => [id, Symbol()]));
 
-if (!replicaDetached) useBrowser.subscribe((s, previous) => {
-  if (s.profiles === previous.profiles && s.orphanedProfileData === previous.orphanedProfileData) return;
+let previous = readWorkspace("profiles", "orphanedProfileData");
+watchWorkspaceProjection(({ profiles, retiredProfiles = [], orphanedEngines = [], reset }) => {
+  if (!profiles) return;
+  const s = readWorkspace("profiles", "orphanedProfileData");
   for (const id of historyLifetimes.keys()) if (!s.profiles[id]) historyLifetimes.delete(id);
   for (const [id, profile] of Object.entries(s.profiles)) {
     const before = previous.profiles[id];
     const engine = engineIdOf(profile);
-    const retired = s.orphanedProfileData.includes(engine) && !previous.orphanedProfileData.includes(engine);
-    if (!before || before.id !== profile.id || before.createdAt !== profile.createdAt || engineIdOf(before) !== engine || retired) historyLifetimes.set(id, Symbol());
+    const retired = retiredProfiles.includes(id) || orphanedEngines.includes(engine);
+    if (reset || !before || before.id !== profile.id || before.createdAt !== profile.createdAt || engineIdOf(before) !== engine || retired) historyLifetimes.set(id, Symbol());
   }
+  previous = s;
 });
 
 export function historyAdapter(profileId: string): Adapter {
   const ready = () => {
-    const s = store();
+    const s = readWorkspace("profiles", "orphanedProfileData");
     const profile = s.profiles[profileId];
-    return !!profile && profile.id === profileId && !!s.historyReady[profileId] && !s.orphanedProfileData.includes(engineIdOf(profile));
+    return !!profile && profile.id === profileId && !!readSyncHistory().historyReady[profileId] && !s.orphanedProfileData.includes(engineIdOf(profile));
   };
   return {
     prefix: "h:",
@@ -559,8 +563,8 @@ export function historyAdapter(profileId: string): Adapter {
       const since = Date.now() - HISTORY_WINDOW_MS;
       const values = new Map<string, unknown>();
       const older = new Set<string>();
-      const view = store().history[profileId] ?? [];
-      const floor = store().historyFloor[profileId] ?? -Infinity;
+      const view = readSyncHistory().history[profileId] ?? [];
+      const floor = readSyncHistory().historyFloor[profileId] ?? -Infinity;
       for (const e of view) {
         if (!keptInHistory(e.url)) continue;
         const key = `h:${e.url}`;
@@ -583,17 +587,17 @@ export function historyAdapter(profileId: string): Adapter {
     editedAt: (v) => lastVisitOf(v as HistoryValue),
     apply: async (visible, changed) => {
       if (!ready()) return false;
-      const profile = store().profiles[profileId]!;
+      const profile = readWorkspace("profiles").profiles[profileId]!;
       const lifetime = historyLifetimes.get(profileId);
       const createdAt = profile.createdAt;
       const engine = engineIdOf(profile);
       const alive = () => {
-        const current = store().profiles[profileId];
+        const current = readWorkspace("profiles").profiles[profileId];
         return ready() && !!current && current.id === profile.id && current.createdAt === createdAt && engineIdOf(current) === engine && historyLifetimes.get(profileId) === lifetime;
       };
       const refused = () => new ApplyRefusal(new Set(changed), new Error("Profile history lifetime retired"));
       const since = Date.now() - HISTORY_WINDOW_MS;
-      const byUrl = new Map((store().history[profileId] ?? []).map((e) => [e.url, e]));
+      const byUrl = new Map((readSyncHistory().history[profileId] ?? []).map((e) => [e.url, e]));
       const add: { url: string; title: string; visitTimes: number[] }[] = [];
       const remove: string[] = [];
       const updates = new Map<string, HistoryEntry | null>();
@@ -624,9 +628,8 @@ export function historyAdapter(profileId: string): Adapter {
       if (!updates.size) return;
       await Promise.all([nativeAddHistoryVisits(engine, add, SAME_VISIT_MS), nativeDeleteHistoryUrls(engine, remove)]);
       if (!alive()) throw refused();
-      asSyncApply(() =>
-        useBrowser.setState((s) => {
-          if (!alive()) throw refused();
+      asSyncApply(() => {
+          const s = readSyncHistory();
           const current = new Map((s.history[profileId] ?? []).map((e) => [e.url, e]));
           for (const [url, update] of updates) {
             const now = current.get(url);
@@ -638,9 +641,8 @@ export function historyAdapter(profileId: string): Adapter {
             }
           }
           const list = [...current.values()].sort((a, z) => z.lastVisit - a.lastVisit).slice(0, MAX_HISTORY);
-          return { history: { ...s.history, [profileId]: list }, historyFloor: floorAfterCap(s.historyFloor, profileId, list) };
-        }),
-      );
+          updateSyncHistory({ history: { ...s.history, [profileId]: list }, historyFloor: floorAfterCap(s.historyFloor, profileId, list) });
+      });
     },
   };
 }
@@ -654,7 +656,7 @@ export function deviceTabsAdapter(profileId: string, deviceId: string, name: () 
     prefix: "tabs:",
     extract: () => {
       if (retired) return { values: new Map(), ignore: (k) => k !== key };
-      const s = store();
+      const s = readWorkspace("tabs", "windows", "peeks");
       const open = Object.values(s.tabs)
         .filter((t) => t.profileId === profileId && !t.newTabPlaceholder && !t.pinned && !t.unloaded && /^(https?|file):/.test(t.url) && !s.windows[t.windowId]?.incognito && !isPeekTab(s, t.id))
         .sort((a, z) => z.lastActiveAt - a.lastActiveAt)
@@ -750,7 +752,7 @@ export function developerModeAdapter(profileId: string): Adapter {
     prefix: DEV_MODE,
     adoptRemoteOnJoin: true,
     extract: () => {
-      const state = developerModeOf(store().settings.developerMode?.[profileId]);
+      const state = developerModeOf(readWorkspace("settings").settings.developerMode?.[profileId]);
       const values = new Map<string, unknown>();
       for (const host of state.on) values.set(`${DEV_MODE}on:${host}`, { v: 1 });
       for (const host of state.off) values.set(`${DEV_MODE}off:${host}`, { v: 1 });
@@ -768,9 +770,9 @@ export function developerModeAdapter(profileId: string): Adapter {
         else if (rest === "reload" && value && typeof value === "object") reload = (value as { r?: unknown }).r;
       }
       const next = developerModeOf({ on, off, reload });
-      const all = store().settings.developerMode ?? {};
+      const all = readWorkspace("settings").settings.developerMode ?? {};
       if (canonical(next) === canonical(developerModeOf(all[profileId]))) return;
-      asSyncApply(() => store().updateSettings({ developerMode: { ...all, [profileId]: next } }, { fromSync: true }));
+      asSyncApply(() => runWorkspaceCommand("updateSettings", { developerMode: { ...all, [profileId]: next } }, { fromSync: true }));
     },
   };
 }

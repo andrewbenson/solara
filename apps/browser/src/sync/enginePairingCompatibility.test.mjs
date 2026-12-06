@@ -16,7 +16,12 @@ const engineLocation = new URL("./engine.ts", import.meta.url).href;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith(fixture.href)) return { url: specifier, format: "module", shortCircuit: true };
-    if (context.parentURL?.startsWith(fixture.href)) return next(specifier, { ...context, parentURL: engineLocation });
+    if (context.parentURL?.startsWith(fixture.href)) {
+      if (specifier === "../store/browser") {
+        return next(fileURLToPath(new URL("../../test-fixtures/workspace/legacyWorkspace.ts", import.meta.url)), context);
+      }
+      return next(specifier, { ...context, parentURL: engineLocation });
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -69,7 +74,7 @@ globalThis.acTestNativeModules = {
 };
 
 const shell = await import("../test-native/index.ts");
-const { useBrowser } = await import("../store/browser.ts");
+const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
 const settle = async () => {
   for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
 };

@@ -65,7 +65,7 @@ if (process.env.PIN_APPLY_RECORD_CHILD === "1") {
       let source = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
       source = replaceOnce(source, '["--no-warnings", "--max-old-space-size=8192", fileURLToPath(import.meta.url)', `["--no-warnings", "--max-old-space-size=4096", "--import", ${JSON.stringify(here)}, fileURLToPath(import.meta.url)`);
       if (process.env.PIN_APPLY_LEGACY_FIXTURES === "1") {
-        source = replaceOnce(source, '(url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts"))', '(url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts") || /\\/src\\/sync\\/fixtures\\/pinned-v0\\.2\\.(38|40)\\.ts$/.test(url))');
+        source = replaceOnce(source, '(url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts") || url.endsWith("/test-fixtures/workspace/pinned.ts"))', '(url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts") || url.endsWith("/test-fixtures/workspace/pinned.ts") || /\\/src\\/sync\\/fixtures\\/pinned-v0\\.2\\.(38|40)\\.ts$/.test(url))');
         source = replaceOnce(source, 'source: instrumentAdapters(text) + exposed', `source: instrumentAdapters(text).replace(/globalThis\\.__replayAdapter\\("(\\w+Adapter)"/g, (call, name) => url.includes("/fixtures/") ? 'globalThis.__replayAdapter("legacy' + (/v0\\.2\\.(38|40)/.exec(url)?.[1] ?? "") + ':' + name + '"' : call) + exposed`);
         source = replaceOnce(source, 'const HOSTED_ADAPTERS =', 'for (const [name, kinds] of [...RECORDED_ADAPTERS]) { RECORDED_ADAPTERS.set("legacy38:" + name, kinds); RECORDED_ADAPTERS.set("legacy40:" + name, kinds); }\nconst HOSTED_ADAPTERS =');
       }

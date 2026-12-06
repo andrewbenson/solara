@@ -5,17 +5,18 @@ import { runInThisContext } from "node:vm";
 const ts = createRequire(import.meta.url)("typescript");
 
 export async function startProfileConfirmation() {
-  const { useBrowser } = await import("../store/browser.ts");
+  const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
   const imports = {
     "@solara/shell": await import("@solara/shell"),
-    "./bookmarks": await import("../store/bookmarks.ts"),
-    "./bookmarkProjection": await import("../store/bookmarkProjection.ts"),
-    "./model": await import("../store/model.ts"),
-    "./settings": await import("../store/settings.ts"),
-    "./nativeStore": { ...await import("../store/nativeStore.ts"), confirmNativeProfileDeletion: () => {} },
-    "./tabs": await import("../store/tabs.ts"),
+    "./bookmarks": await import("../../test-fixtures/workspace/bookmarks.ts"),
+    "./bookmarkProjection": await import("../../test-fixtures/workspace/bookmarkProjection.ts"),
+    "./model": await import("../../test-fixtures/workspace/model.ts"),
+    "../../src/test-native/workspaceFixture": await import("./workspaceFixture.ts"),
+    "./settings": await import("../../test-fixtures/workspace/settings.ts"),
+    "../../src/store/nativeStore": { ...await import("../store/nativeStore.ts"), confirmNativeProfileDeletion: () => {} },
+    "./tabs": await import("../../test-fixtures/workspace/tabs.ts"),
   };
-  const path = new URL("../store/profiles.ts", import.meta.url);
+  const path = new URL("../../test-fixtures/workspace/profiles.ts", import.meta.url);
   const source = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
   runInThisContext(`(function(exports, require) {${source}\n})`, { filename: path.pathname })(module.exports, (name) => {

@@ -79,15 +79,10 @@ export function bookmarkOwnershipAcceptance(host) {
             .then(() => { out.push({name: "library", refused: false}); }, () => { out.push({name: "library", refused: true}); })
         ).then(() => {
           const s = ac.store.getState();
-          let notifications = 0;
-          const unsubscribe = ac.store.subscribe(() => notifications++);
-          try { ac.store.setState({bookmarks: {nodes: {}, roots: {}}}); out.push({name: "store", refused: false}); }
-          catch { out.push({name: "store", refused: true}); }
-          unsubscribe();
-          return {out, notifications, same: ac.store.getState().bookmarks === s.bookmarks};
+          out.push({ name: "workspace mutation API", refused: ac.store.setState === undefined && ac.store.subscribe === undefined });
+          return {out, same: JSON.stringify(ac.store.getState().bookmarks) === JSON.stringify(s.bookmarks)};
         });`);
       assert.ok(refusals.out.every((value) => value.refused), JSON.stringify(refusals));
-      assert.equal(refusals.notifications, 0);
       assert.equal(refusals.same, true);
       const id = await add("Native activation fact");
       const after = await snapshot();

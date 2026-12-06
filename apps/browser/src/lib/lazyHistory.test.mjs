@@ -19,15 +19,26 @@ function harness() {
     if (!databases.has(engine)) databases.set(engine, new Map());
     return databases.get(engine);
   };
-  const useBrowser = { getState: () => state, setState: (patch) => {
+  const readState = () => ({ ...state, ...api.readSyncHistory() });
+  const workspace = { setState: (patch) => {
     const previous = state;
-    const next = typeof patch === "function" ? patch(state) : patch;
-    if (Object.is(next, state)) return;
-    state = { ...state, ...next };
-    for (const listener of [...subscribers]) listener(state, previous);
-  }, subscribe: (listener) => (subscribers.add(listener), () => subscribers.delete(listener)) };
+    const prior = readState();
+    const next = typeof patch === "function" ? patch(prior) : patch;
+    if (Object.is(next, prior)) return;
+    const { history, historyReady, historyFloor, ...projection } = next;
+    state = { ...state, ...projection };
+    api.updateSyncHistory({
+      ...(history ? { history } : {}),
+      ...(historyReady ? { historyReady } : {}),
+      ...(historyFloor ? { historyFloor } : {}),
+    });
+    if (state.profiles !== previous.profiles) for (const listener of [...subscribers]) listener({ profiles: true });
+  }, subscribe: (listener) => api.onSyncHistoryReady(listener) };
   const context = { console, Date, Set, Map, Promise, queueMicrotask,
-    useBrowser, MAX_HISTORY: 5000, MAX_VISIT_TIMES: 50,
+    readWorkspace: () => state,
+    nativeOwnsWorkspace: () => true,
+    watchWorkspaceProjection: (listener) => (subscribers.add(listener), () => subscribers.delete(listener)),
+    MAX_HISTORY: 5000, MAX_VISIT_TIMES: 50,
     engineProfile: (id) => (state.profiles[id]?.dataId ?? id) === "default" ? "" : (state.profiles[id]?.dataId ?? id),
     isIncognitoProfile: (id) => id.startsWith("incognito:"),
     engineProfileLoaded: (engine) => loaded.has(engine), refreshLoadedProfiles: async () => {},
@@ -44,8 +55,8 @@ function harness() {
   };
   const source = stripTypeScriptTypes(readFileSync(new URL("./history.ts", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-  const api = runInNewContext(`${source}\n({ startHistory, reloadHistory });`, context);
-  return { api, reads, watches, catalogs, databases, useBrowser, state: () => state,
+  const api = runInNewContext(`${source}\n({ startHistory, reloadHistory, readSyncHistory, updateSyncHistory, onSyncHistoryReady });`, context);
+  return { api, reads, watches, catalogs, databases, useBrowser: workspace, state: readState,
     status: (next) => { status = next; migrationListener(); },
     beforeReply: (fn) => { beforeReply = fn; },
     emit: (change) => { for (const listener of [...historyListeners]) listener(change); },
@@ -192,7 +203,7 @@ test("rows a private profile gains while a history read is in flight never join 
   } finally { stop(); }
 });
 
-test("reading unchanged history preserves the view and does not notify store listeners", async () => {
+test("reading unchanged history preserves the view and does not notify readiness listeners", async () => {
   const h = harness();
   h.databases.set("", new Map([["https://warm.test/", { url: "https://warm.test/", title: "Warm", visits: 2, visitTimes: [100, 200] }]]));
   const stop = h.api.startHistory();
@@ -209,13 +220,13 @@ test("reading unchanged history preserves the view and does not notify store lis
       h.databases.get("").set("https://warm.test/", { url: "https://warm.test/", title: "Renamed", visits: 3, visitTimes: [100, 200, 300] });
       await h.api.reloadHistory();
       await settle();
-      assert.equal(notifications, 1);
+      assert.equal(notifications, 0);
       assert.equal(h.state().history.default[0].title, "Renamed");
       assert.deepEqual([...h.state().history.default[0].visitTimes], [100, 200, 300]);
       h.databases.get("").clear();
       await h.api.reloadHistory();
       await settle();
-      assert.equal(notifications, 2);
+      assert.equal(notifications, 0);
       assert.equal(h.state().history.default.length, 0);
     } finally { off(); }
   } finally { stop(); }
@@ -254,10 +265,10 @@ test("an unchanged history read still initializes shared aliases and updates rea
       assert.equal(h.state().historyReady, ready);
       assert.equal(h.state().historyFloor.default, -Infinity);
       assert.equal(h.state().historyFloor.alias, -Infinity);
-      assert.equal(notifications, 1);
+      assert.equal(notifications, 0);
       await h.api.reloadHistory();
       await settle();
-      assert.equal(notifications, 1);
+      assert.equal(notifications, 0);
     } finally { off(); }
   } finally { stop(); }
 });

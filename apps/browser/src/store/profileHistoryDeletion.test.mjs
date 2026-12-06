@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const ts = createRequire(import.meta.url)("typescript");
-const bookmarkProjection = await import("./bookmarkProjection.ts");
+const bookmarkProjection = await import("../../test-fixtures/workspace/bookmarkProjection.ts");
 function load(path, imports) {
   const module = { exports: {} };
   const source = readFileSync(new URL(path, import.meta.url), "utf8");
@@ -31,10 +31,10 @@ function fixture({ shared = false, record = () => {} } = {}) {
     settings: { defaultProfileId: "default" }, bookmarks: { roots: {} },
     history: { default: ["kept"], [id]: ["gone"] }, historyReady: { default: true, [id]: true }, historyFloor: { default: 7, [id]: 8 },
   };
-  const profiles = load("./profiles.ts", {
+  const profiles = load("../../test-fixtures/workspace/profiles.ts", {
     "./bookmarkProjection": bookmarkProjection,
     "@solara/shell": {}, "./bookmarks": bookmarks, "./model": model, "./settings": { DEFAULT_PROFILE_ID: "default" },
-    "./nativeStore": { nativeSafeMode: () => false, confirmNativeProfileDeletion: record }, "./tabs": { removeTabs: (s) => s },
+    "../../src/store/nativeStore": { nativeSafeMode: () => false, confirmNativeProfileDeletion: record }, "./tabs": { removeTabs: (s) => s },
   });
   const get = () => state;
   const set = (patch) => { state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) }; };
@@ -53,21 +53,6 @@ for (const shared of [false, true]) test(`JS deletion prunes only the removed al
   assert.deepEqual(f.get().history.default, ["kept"]);
   assert.equal(f.get().orphanedProfileData.includes(""), false);
   assert.equal(f.get().orphanedProfileData.includes(f.id), !shared);
-});
-
-test("native profileDeleted effect prunes only the alias, preserving the common state", () => {
-  const workspace = load("./nativeWorkspace.ts", {
-    "./bookmarkProjection": bookmarkProjection,
-    "@solara/solaracore": {}, "./bookmarks": bookmarks, "./model": model, "./tabs": {},
-    "../lib/earlyNavigate": {}, "../lib/focusClaims": {}, "./nativeStore": { nativeOwnsWorkspace: () => true },
-  });
-  const f = fixture({ shared: true });
-  let state = f.get();
-  workspace.runEffects([{ type: "profileDeleted", profileId: f.id, shared: true }], () => state, (patch) => { state = { ...state, ...patch }; });
-  assert.equal(state.historyReady[f.id], undefined);
-  assert.equal(state.historyFloor[f.id], undefined);
-  assert.equal(state.historyReady.default, true);
-  assert.equal(state.historyFloor.default, 7);
 });
 
 test("fallback records confirmation while the profile and all its state are still present", () => {

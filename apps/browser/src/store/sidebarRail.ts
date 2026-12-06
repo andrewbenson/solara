@@ -1,11 +1,9 @@
 import { readWorkspace } from "./workspaceReads";
-import { replicaDetached } from "./replicaMode";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { encodeCommand } from "@solara/store";
 import { windowNativeLayout } from "@solara/settings";
-import { useBrowser } from "./browser";
-import { nativeOwnsWorkspace, nativeWrite, writeState } from "./nativeStore";
-import { choose, type Settings } from "./settings";
+import { nativeOwnsWorkspace, nativeWrite } from "./nativeStore";
+import { type Settings } from "./settings";
 import type { BrowserWindow } from "./types";
 
 export const SIDEBAR_RAIL_WIDTH = 84;
@@ -34,25 +32,7 @@ export function sidePanelWidthOf(window: SidebarWindow, settings: Pick<Settings,
 }
 
 export function setWindowSidebar(windowId: string, patch: WindowSidebarPatch) {
-  if (replicaDetached || nativeOwnsWorkspace()) return nativeWrite(encodeCommand("setWindowSidebar", [windowId, patch]));
-  return writeState(useBrowser, (s) => {
-    const window = s.windows[windowId];
-    if (!window || window.kind === "small") return {};
-    const windows = { ...s.windows };
-    const settings: Partial<Settings> = {};
-    for (const key of ["sidebarWidth", "sidebarIconsOnly", "sidePanelWidth"] as const) {
-      const value = patch[key];
-      if (value === undefined) continue;
-      for (const [id, other] of Object.entries(windows)) {
-        if (id === windowId || other.kind === "small" || other[key] !== undefined) continue;
-        const effective = key === "sidebarIconsOnly" ? sidebarIconsOnlyOf(other, s.settings) : key === "sidePanelWidth" ? sidePanelWidthOf(other, s.settings) : sidebarWidthOf(other, s.settings, false);
-        windows[id] = { ...other, [key]: effective };
-      }
-      windows[windowId] = { ...windows[windowId]!, [key]: value };
-      Object.assign(settings, { [key === "sidePanelWidth" ? "extensionSidePanelWidth" : key]: value });
-    }
-    return { windows, settings: choose(s.settings, settings) };
-  });
+  return nativeWrite(encodeCommand("setWindowSidebar", [windowId, patch]));
 }
 
 export function setSidebarIconsOnly(windowId: string, on: boolean) {
@@ -70,7 +50,7 @@ export function commitSidebarWidth(windowId: string, width: number, nativeShell 
 
 export function sidebarPositionSupported(windowId?: string): boolean {
   const app = requireOptionalNativeModule<{ apiVersion?: number; sidebarPosition?: boolean }>("SolaraApp");
-  return app?.apiVersion === 157 && app.sidebarPosition === true && nativeOwnsWorkspace() && (windowId === undefined || windowNativeLayout(windowId));
+  return app?.apiVersion === 158 && app.sidebarPosition === true && nativeOwnsWorkspace() && (windowId === undefined || windowNativeLayout(windowId));
 }
 
 export function sidebarPositionOf(window: Pick<BrowserWindow, "sidebarPosition"> | undefined, settings: Pick<Settings, "sidebarPosition" | "fileOwn">): "left" | "right" {

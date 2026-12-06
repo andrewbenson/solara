@@ -5,7 +5,7 @@ import "./lib/nativeEvents";
 import { tabPool, tabPoolAvailable, windowPagesPoolActive } from "@solara/settings";
 import { launchChromeCommittedAt, scheduleAfterChrome } from "@solara/shell";
 import { useEffect, useState } from "react";
-import { AppRegistry, unstable_batchedUpdates } from "react-native";
+import { AppRegistry } from "react-native";
 import { WindowRoot } from "./App";
 import { registerPaneRoot } from "./PaneRoot";
 import { AreaBoundary } from "./components/AreaBoundary";
@@ -15,15 +15,11 @@ import { attachAppPresentation } from "./lib/appIntegration";
 import { startGuestFocus } from "./lib/native";
 import { startPersistence } from "./lib/persist";
 import { startPooledPages } from "./components/pooledPages";
-import { perfMark, perfProbeEnabled, probeStore } from "./lib/perfProbe";
-import { replicaDetached } from "./store/replicaMode";
+import { perfMark, perfProbeEnabled } from "./lib/perfProbe";
 import { startPairingSync } from "./sync/pairingNative";
-import { setStoreBatching, useBrowser } from "./store/browser";
 import { startPerfMarks } from "./lib/perfMarks";
 import { startNativeSettings } from "./components/settings/nativeSettings";
 
-if (!replicaDetached) probeStore("browser", useBrowser);
-setStoreBatching(unstable_batchedUpdates);
 installAfterFirstWindowScheduler(scheduleAfterChrome);
 if (perfProbeEnabled) afterFirstWindow(() => {
   void launchChromeCommittedAt().then((at) => {
@@ -31,7 +27,7 @@ if (perfProbeEnabled) afterFirstWindow(() => {
   }).catch((error) => console.warn("[launch] native chrome mark failed", error));
 });
 startPersistence();
-if (replicaDetached) watchPageStateLifetime();
+watchPageStateLifetime();
 if (tabPool && windowPagesPoolActive() && tabPoolAvailable()) startPooledPages(tabPool);
 startGuestFocus();
 attachAppPresentation();

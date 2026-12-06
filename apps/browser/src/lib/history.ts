@@ -1,12 +1,33 @@
 import { onHistoryChanged, queryHistory, watchHistory, type EngineHistoryEntry, type HistoryChange } from "@solara/solaracore";
 import { historyMigrationStatus, onHistoryMigrationEvaluated, startNativeHistoryCatalog } from "@solara/settings";
-import { useBrowser, type BrowserState } from "../store/browser";
+import { watchWorkspaceProjection } from "@solara/store";
+import { nativeOwnsWorkspace } from "../store/nativeStore";
+import { readWorkspace } from "../store/workspaceReads";
+import type { BrowserState } from "../store/workspaceTypes";
 import { engineProfileLoaded, onLoadedProfilesChanged, refreshLoadedProfiles } from "./lazyProfiles";
 import { MAX_HISTORY, MAX_VISIT_TIMES } from "../store/history";
 import { engineProfile, isIncognitoProfile } from "../store/model";
 import type { HistoryEntry } from "../store/types";
 
-const store = () => useBrowser.getState();
+const store = () => ({ ...readWorkspace("profiles"), ...historyView });
+let historyView = {
+  history: {} as BrowserState["history"],
+  historyReady: {} as BrowserState["historyReady"],
+  historyFloor: {} as BrowserState["historyFloor"],
+};
+const readinessListeners = new Set<() => void>();
+
+export const readSyncHistory = () => historyView;
+export function onSyncHistoryReady(listener: () => void) {
+  readinessListeners.add(listener);
+  return () => { readinessListeners.delete(listener); };
+}
+
+export function updateSyncHistory(patch: Partial<typeof historyView>) {
+  const readinessChanged = patch.historyReady && patch.historyReady !== historyView.historyReady;
+  historyView = { ...historyView, ...patch };
+  if (readinessChanged) for (const listener of [...readinessListeners]) listener();
+}
 
 const shownInHistory = (url: string) => /^(https?|file):/i.test(url);
 
@@ -42,11 +63,11 @@ function sameHistory(current: HistoryEntry[] | undefined, list: HistoryEntry[]):
 }
 
 function setView(engine: string, list: HistoryEntry[], floor?: number, evictedUpTo = -Infinity) {
-  if (Object.keys(viewPatch(useBrowser.getState(), engine, list, floor, evictedUpTo)).length === 0) return;
-  useBrowser.setState((s) => viewPatch(s, engine, list, floor, evictedUpTo));
+  const patch = viewPatch(store(), engine, list, floor, evictedUpTo);
+  if (Object.keys(patch).length) updateSyncHistory(patch);
 }
 
-function viewPatch(s: ReturnType<typeof useBrowser.getState>, engine: string, list: HistoryEntry[], floor: number | undefined, evictedUpTo: number) {
+function viewPatch(s: ReturnType<typeof store>, engine: string, list: HistoryEntry[], floor: number | undefined, evictedUpTo: number) {
   const ids = profilesUsing(s, engine);
   const was = ids.map((id) => s.historyFloor[id] ?? -Infinity).reduce((a, b) => Math.max(a, b), -Infinity);
   const full = list.length >= MAX_HISTORY ? list[list.length - 1]!.lastVisit : -Infinity;
@@ -259,14 +280,43 @@ export function startHistory() {
   update();
   void refreshLoadedProfiles().then(() => { if (!stopped) loadAll(store()); });
   const stopLoads = onLoadedProfilesChanged(() => loadAll(store()));
-  const stop = useBrowser.subscribe((s, prev) => {
-    if (s.profiles === prev.profiles) return;
+  let prev = store();
+  const stop = watchWorkspaceProjection(({ profiles, retiredProfiles = [], orphanedEngines = [], reset }) => {
+    if (reset) {
+      request++;
+      pending = [];
+      loads.clear();
+      loaded.clear();
+      readyEngines.clear();
+      evaluated.clear();
+      updateSyncHistory({ history: {}, historyReady: {}, historyFloor: {} });
+      prev = store();
+      if (nativeOwnsWorkspace()) update();
+      return;
+    }
+    if (!profiles) return;
+    const s = store();
+    const retired = new Set(retiredProfiles);
+    for (const engine of orphanedEngines) {
+      loads.delete(engine);
+      loaded.delete(engine);
+    }
+    for (const [id, profile] of Object.entries(prev.profiles)) {
+      const next = s.profiles[id];
+      const engine = (profile.dataId ?? profile.id) === "default" ? "" : profile.dataId ?? profile.id;
+      if (!next || next.createdAt !== profile.createdAt || next.dataId !== profile.dataId || orphanedEngines.includes(engine)) retired.add(id);
+    }
+    if (retired.size) {
+      updateSyncHistory(Object.fromEntries(Object.entries(historyView).map(([key, entries]) =>
+        [key, Object.fromEntries(Object.entries(entries).filter(([id]) => !retired.has(id)))])));
+    }
     loadAll(s);
     for (const id of Object.keys(s.profiles)) {
-      if (prev.profiles[id] || isIncognitoProfile(id)) continue;
+      if ((prev.profiles[id] && !retired.has(id)) || isIncognitoProfile(id)) continue;
       const engine = engineProfile(id);
       if (loaded.has(engine)) setView(engine, viewOf(engine));
     }
+    prev = s;
   });
   return () => {
     stopped = true;
@@ -278,6 +328,7 @@ export function startHistory() {
     loads.clear();
     loaded.clear();
     readyEngines.clear();
+    updateSyncHistory({ history: {}, historyReady: {}, historyFloor: {} });
   };
 }
 

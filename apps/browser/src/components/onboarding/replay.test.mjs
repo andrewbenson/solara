@@ -29,7 +29,6 @@ function fixture() {
   const model = load("../../store/model.ts", {
     "@solara/core": {},
     "@solara/store": {},
-    "./replicaMode": { replicaDetached: false },
     "./settings": { DEFAULT_PROFILE_ID: "default" },
   });
   let event;
@@ -47,9 +46,7 @@ function fixture() {
       const store = createStore(initialize);
       return Object.assign((select) => select(store.getState()), store);
     } },
-    "../../store/browser": { useBrowser: { getState: () => browser } },
     "../../store/model": model,
-    "../../store/replicaMode": { replicaDetached: false },
     "../../store/workspaceReads": { readWorkspace: () => browser },
     "../../store/workspaceCommands": {},
     "./sites": {},

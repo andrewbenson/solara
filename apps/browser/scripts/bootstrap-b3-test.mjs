@@ -64,11 +64,10 @@ try {
       tabs: [{ id: "b3-tab", windowId, profileId: "default", url: "solara://newtab", title: "New Tab" }],
       settings: { addressBar: "toolbar", tabLayout: "sidebar" },
     }),
-    env: { SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_NATIVE_SHELL: "0", SOLARA_B3_MIRROR_TEST: "1" },
+    env: { SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_NATIVE_SHELL: "0" },
   });
   await app.ready({ test: `return !!globalThis.ac?.store.getState().windows[${windowArgument}];` });
   assert.equal(await app.eval(`return expo.modules.SolaraWindowShell.nativeLayout(${windowArgument});`), false);
-  assert.equal(await app.eval("return ac.pauseProfileWindowMirror();"), true);
 
   await rep.check("the Swift form and Settings update the rendered profile label, dots and accessibility with a stale mirror", async () => {
     await app.eval(`

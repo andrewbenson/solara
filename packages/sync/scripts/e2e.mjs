@@ -80,13 +80,9 @@ async function ev(name, body, timeout = 90_000) {
 }
 
 const HISTORY = `
-  const nativeHistory = !!ac.detached || acSync.nativeReplicaSelected();
-  const historyRows = () => {
-    if (ac.detached) return ac.detached.history("default");
-    if (!nativeHistory) return Promise.resolve(ac.store.getState().history.default || []);
-    return expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
+  const historyRows = () => ac.store.history ? ac.store.history("default") :
+    expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
       .then(({ entries }) => (entries ?? []).map((row) => ({ url: row.u })));
-  };
 `;
 async function inHistory(name, url) {
   const end = Date.now() + 30_000;
@@ -405,7 +401,7 @@ try {
     const w = s.windows[s.windowOrder[0]];
     const found = w?.activeTabIds[w.profileId] === ${JSON.stringify(quietTab)} && s.tabs[${JSON.stringify(quietTab)}]?.url === "";
     ${HISTORY}
-    return nativeHistory ? historyRows().then((visits) => found && visits.length > 0) : !!s.historyReady.default && found;
+    return historyRows().then((visits) => found && visits.length > 0);
   `), [], 30_000);
   const secondB = await until("B installs the second extension after a restart mid-install", () => secondExtension("B"), ["B"]);
   check("B quit while an install was pending installs it after relaunching", !!secondB, text({ pendingOnB, secondB }));

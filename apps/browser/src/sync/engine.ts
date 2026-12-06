@@ -1,4 +1,7 @@
-import { replicaDetached } from "../store/replicaMode";
+import { watchWorkspaceProjection } from "@solara/store";
+import { onSyncHistoryReady } from "../lib/history";
+import { readWorkspace } from "../store/workspaceReads";
+import { runWorkspaceCommand } from "../store/workspaceCommands";
 import { profileAccent } from "../lib/theme";
 import { quitGeneration, listDocuments as listStoredDocuments, readDocument as readStoredDocument, removeDocument as removeStoredDocument, saveDocument as saveStoredDocument, saveDocumentIfCurrent, writeDocument as writeStoredDocument, writeDocumentIfCurrent } from "@solara/shell";
 import {
@@ -28,7 +31,6 @@ import {
 } from "@solara/sync";
 import { bookmarkWriterState, onBookmarkProjectionChanged, onBookmarkWriterState, setBookmarkSyncLinks } from "@solara/settings";
 import { create } from "zustand";
-import { useBrowser } from "../store/browser";
 import { nativeBusyWrites, nativeOwnsWorkspace, nativeSafeMode } from "../store/nativeStore";
 import { persistenceRefused } from "../lib/persistLatch";
 import { engineProfileLoaded, onLoadedProfilesChanged } from "../lib/lazyProfiles";
@@ -240,7 +242,7 @@ const PASSWORD_PAUSES: Record<LedgerPause, string> = {
   unwritable: PASSWORDS_LEDGER_UNREADABLE,
 };
 const passwordEngineProfiles = () => {
-  const s = useBrowser.getState();
+  const s = readWorkspace("profiles");
   return Object.entries(doc.profiles).filter(([id, l]) => l.enabled && !l.retire && s.profiles[id] && !s.profiles[id]!.dataId).map(([id]) => engineProfile(id));
 };
 let nativePasswordUi: { ledgerPause: LedgerPause | null; heldPasswords: Record<string, number> } | undefined;
@@ -262,7 +264,11 @@ const SAFE_MODE = "Sync is paused because Solara opened in safe mode. Nothing fr
 const publishStalled = (error: unknown) => {
   if (!persistenceRefused()) publishUi({ status: "stalled", error: errorText(error) });
 };
-const syncHeld = () => (persistenceRefused() ? SESSION_UNREADABLE : nativeSafeMode() ? SAFE_MODE : null);
+const syncHeld = () => {
+  if (persistenceRefused()) return SESSION_UNREADABLE;
+  if (nativeSafeMode()) return SAFE_MODE;
+  return nativeOwnsWorkspace() ? null : SESSION_UNREADABLE;
+};
 let stopping = false;
 let turningOn = false;
 let phraseEntry: Promise<PhraseResult> | null = null;
@@ -890,7 +896,7 @@ function nativePinApplyOutcomes(adapter: Adapter): Adapter {
 function profileAdapters(profileId: string, retiring: boolean, everyType = false): Adapter[] {
   const id = doc.deviceId!;
   if (retiring) return [deviceTabsAdapter(profileId, id, deviceName, true)];
-  const s = useBrowser.getState();
+  const s = readWorkspace("profiles");
   const ownsData = !s.profiles[profileId]?.dataId;
   const t = everyType ? { ...(Object.fromEntries(Object.keys(doc.types).map((type) => [type, true])) as typeof doc.types), history: doc.types.history, passwords: doc.types.passwords } : doc.types;
   let passwords = passwordAdapters.get(profileId);
@@ -919,7 +925,7 @@ function profileAdapters(profileId: string, retiring: boolean, everyType = false
 
 async function watchExtensions() {
   if (nativeReplicaSelected() || !doc.enabled || pairingPending() || !doc.types.extensions) return;
-  const s = useBrowser.getState();
+  const s = readWorkspace("profiles");
   const profiles = [...new Set(Object.entries(doc.profiles).filter(([id, l]) => l.enabled && s.profiles[id] && !s.profiles[id]!.dataId).map(([id]) => engineProfile(id)))].filter(engineProfileLoaded);
   if (profiles.length && (await probeExtensionSync(profiles[0]!))) watchExtensionIntents(profiles);
 }
@@ -1238,7 +1244,7 @@ async function runCycle({ retiring = false, interrupted }: { retiring?: boolean;
     confirmThemes(app);
     let pending = app.pending;
     for (const [profileId, link] of Object.entries(doc.profiles)) {
-      const s = useBrowser.getState();
+      const s = readWorkspace("profiles");
       const exists = !!s.profiles[profileId];
       const retire = retiring || !!link.retire || !exists;
       if (!retire && !link.enabled) continue;
@@ -1672,7 +1678,7 @@ function pairTheme(app: ScopeState, profileId: string, link: ProfileLink) {
       for (const key of keys) {
         if (!app.records[key] || app.base[key] !== canonical(app.records[key]!.v)) continue;
         if (key.startsWith("prof:")) {
-          const profile = useBrowser.getState().profiles[profileId]!;
+          const profile = readWorkspace("profiles").profiles[profileId]!;
           app.base[key] = canonical({ n: profile.name, c: profile.color, i: profile.icon, ...(profileId === DEFAULT_PROFILE_ID ? { d: true } : {}) });
         } else delete app.base[key];
       }
@@ -1718,7 +1724,7 @@ export function adoptProfileThemeForImport(profileId: string): Promise<boolean> 
     if (persistenceRefused()) return false;
     if (!metadataLoaded) load();
     if (newerFormat || syncHeld() || (doc.v === 2 && (pairingPending() || !pairingAdmitted))) return false;
-    const profile = useBrowser.getState().profiles[profileId];
+    const profile = readWorkspace("profiles").profiles[profileId];
     if (!profile || isIncognitoProfile(profileId)) return false;
     const expected = generation;
     const link = doc.profiles[profileId];
@@ -1757,7 +1763,7 @@ export function adoptProfileThemeForImport(profileId: string): Promise<boolean> 
 
 function linkProfiles(app: ScopeState) {
   if (newerFormat || pairingPending()) return;
-  const s = useBrowser.getState();
+  const s = readWorkspace("profiles", "profileOrder");
   const remote = [...visible(app, "prof:")].map(([k, v]) => [k.slice(5), v as ProfileRecord] as const);
   const taken = new Set(Object.values(doc.profiles).map((l) => l.syncId));
   const refused: unknown[] = [];
@@ -1832,7 +1838,7 @@ function summarize(): Pick<SyncUi, "devices" | "remoteTabs" | "remoteProfiles"> 
       const syncId = k.slice(5);
       const record = v as ProfileRecord;
       const { adds, sharesWith, waitingFor } = sharedDataChain(syncId);
-      const ownerName = adds[1] ? remoteProfileRecord(adds[1])?.n : sharesWith ? useBrowser.getState().profiles[sharesWith]?.name : undefined;
+      const ownerName = adds[1] ? remoteProfileRecord(adds[1])?.n : sharesWith ? readWorkspace("profiles").profiles[sharesWith]?.name : undefined;
       return {
         syncId,
         name: record.n,
@@ -2098,7 +2104,7 @@ async function recoverPairing(host: PairingNative | null) {
 const validProfileRecord = (value: unknown): value is ProfileRecord => isObject(value) && typeof value.n === "string" && value.n.length > 0 && ["plum", "blue", "purple", "pink", "red", "orange", "yellow", "green", "neutral"].includes(value.c as string) && (value.i === null || typeof value.i === "string") && (value.d === undefined || value.d === true) && (value.th === undefined || value.th === null || !!legacyThemeOf(value as ProfileRecord));
 
 export function localBootstrapValue(key: string, desired: unknown, links: SyncDoc["profiles"]) {
-  const state = useBrowser.getState();
+  const state = readWorkspace("profiles", "settings");
   if (key.startsWith("set:")) return { v: ownSetting(state.settings, key.slice(4) as keyof typeof state.settings) };
   const id = Object.entries(links).find(([, link]) => key === `prof:${link.syncId}` || key === `pth:${link.syncId}` || key === themeAngleKey(link.syncId) || key === `share:${link.syncId}`)?.[0];
   const profile = id ? state.profiles[id] : undefined;
@@ -2120,14 +2126,14 @@ function bootstrapPlan(replica: BootstrapReplica): BindingPlan | null {
   if (remote.some(([, record]) => !validProfileRecord(record.v))) return incompatibleBootstrap("The synced profile metadata is invalid. Sync is paused until that profile can be recovered.");
   const defaults = remote.filter(([, record]) => (record.v as ProfileRecord).d === true);
   if (defaults.length > 1) return incompatibleBootstrap("More than one synced profile is marked as the default. Recover the default profile before this Mac can finish joining.");
-  if (defaults.length !== 1 || !useBrowser.getState().profiles[DEFAULT_PROFILE_ID]) return null;
+  if (defaults.length !== 1 || !readWorkspace("profiles").profiles[DEFAULT_PROFILE_ID]) return null;
   const [defaultKey] = defaults[0]!;
   const defaultSyncId = defaultKey.slice(5);
   if (doc.profiles[DEFAULT_PROFILE_ID] && doc.profiles[DEFAULT_PROFILE_ID]!.syncId !== defaultSyncId) return incompatibleBootstrap("The synced default profile conflicts with this Mac’s existing profile link. Recover that link before joining can continue.");
   const links = copyJson(doc.profiles);
   links[DEFAULT_PROFILE_ID] ??= { syncId: defaultSyncId, enabled: true, themeAdopting: true };
   const taken = new Set(Object.values(links).map((link) => link.syncId));
-  const store = useBrowser.getState();
+  const store = readWorkspace("profiles", "profileOrder");
   for (const id of store.profileOrder) {
     if (id === DEFAULT_PROFILE_ID || links[id] || isIncognitoProfile(id)) continue;
     const matches = remote.filter(([key, record]) => !taken.has(key.slice(5)) && (record.v as ProfileRecord).n === store.profiles[id]?.name);
@@ -2310,7 +2316,7 @@ async function runBootstrapCycle(interrupted?: () => boolean) {
       const prior = plan.outcomes[operation.key];
       const journalChoice = editJournal()?.entry(APP_SCOPE, operation.key);
       const priorIntent = canonical({ disposition: operation.disposition, value: operation.localValue });
-      const chosenSetting = operation.key.startsWith("set:") && useBrowser.getState().settings.chosen?.includes(operation.key.slice(4) as typeof SYNCED_SETTINGS[number]);
+      const chosenSetting = operation.key.startsWith("set:") && readWorkspace("settings").settings.chosen?.includes(operation.key.slice(4) as typeof SYNCED_SETTINGS[number]);
       if (operation.disposition !== "opt-out" && (journalChoice || chosenSetting || (canonical(current) !== canonical(operation.before) && canonical(current) !== canonical(operation.desired)))) {
         operation.disposition = "local-choice";
         operation.localValue = current;
@@ -2742,7 +2748,7 @@ const sharedDataOwner = (syncId: string): string | null => {
 };
 
 const linkedProfileId = (syncId: string): string | null => {
-  const profiles = useBrowser.getState().profiles;
+  const profiles = readWorkspace("profiles").profiles;
   return Object.entries(doc.profiles).find(([id, link]) => link.syncId === syncId && !link.retire && profiles[id])?.[0] ?? null;
 };
 
@@ -2787,7 +2793,7 @@ export function addRemoteProfile(syncId: string): string | null {
 }
 
 function addLinkedProfile(syncId: string, record: ProfileRecord, shareWith: string | null): string {
-  const id = useBrowser.getState().createProfile({ name: record.n, color: record.c, icon: record.i, shareWith });
+  const id = runWorkspaceCommand("createProfile", { name: record.n, color: record.c, icon: record.i, shareWith });
   const app = doc.scopes[APP_SCOPE];
   doc.profiles[id] = { syncId, enabled: true };
   if (app) pairTheme(app, id, doc.profiles[id]!);
@@ -2929,7 +2935,7 @@ function withProfileRemovals(adapter: Adapter): Adapter {
 
 let watchingBrowser = false;
 function watchBrowserChanges() {
-  if (watchingBrowser || replicaDetached) return;
+  if (watchingBrowser || nativeReplicaSelected()) return;
   watchingBrowser = true;
   const bookmarksChanged = () => {
     if (!doc.enabled) return;
@@ -2938,11 +2944,11 @@ function watchBrowserChanges() {
   };
   onBookmarkProjectionChanged(bookmarksChanged);
   onBookmarkWriterState(bookmarksChanged);
-  useBrowser.subscribe((s, prev) => {
-    if (s.bookmarksReady !== prev.bookmarksReady && bookmarkWriterState().state === "legacy") bookmarksChanged();
-    if (doc.enabled && !pairingPending() && s.historyReady !== prev.historyReady) void noteWhatThisMacHas("h:");
-    if (!doc.enabled || running) return;
-    if (s.settings !== prev.settings || s.profiles !== prev.profiles || s.groups !== prev.groups || (s.bookmarks !== prev.bookmarks && bookmarkWriterState().state === "legacy")) scheduleSync();
+  onSyncHistoryReady(() => {
+    if (doc.enabled && !pairingPending()) void noteWhatThisMacHas("h:");
+  });
+  watchWorkspaceProjection(({ settings, profiles, groups }) => {
+    if (doc.enabled && !running && (settings || profiles || groups)) scheduleSync();
   });
 }
 

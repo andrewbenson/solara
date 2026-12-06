@@ -80,7 +80,7 @@ globalThis.acTestNativeModules = {
 
 export const shell = await import("../../../../test-native/index.ts");
 export const sync = await import("../../../../../../../packages/sync/src/index.ts");
-export const { useBrowser } = await import("../../../../store/browser.ts");
+export const { useBrowser } = await import("../../../../../test-fixtures/workspace/legacyWorkspace.ts");
 export const S = () => useBrowser.getState();
 export const emptyBookmarks = S().bookmarks;
 export const settle = async (n = 30) => {

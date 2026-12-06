@@ -5,8 +5,8 @@ import { resolve, relative, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { escapeRegex } from './ubol-regex.mjs';
 
-export const version = '2026.1122.1948';
-export const archiveSHA256 = '7cd72ae78fe6fa007193de633d2dec085a0da50f53283e821918a77978d105fb';
+export const version = '2026.1204.2038';
+export const archiveSHA256 = 'd50802f5ebbcd4b3a7d346f1e062e000db2bcf0557d9a314594383419d6038d4';
 export const maxRules = 140000;
 const resourceUniverse = ['main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'other'];
 const resourceMap = { stylesheet: 'style-sheet', script: 'script', image: 'image', font: 'font', media: 'media' };

@@ -7,6 +7,20 @@ internal import SolaraStore
 internal import SolaraUI
 internal import SolaraSyncAdapter
 
+public enum StoreLaunch {
+  nonisolated(unsafe) private static var installed = false
+
+  public static func install() {
+    guard !installed else { return }
+    installed = true
+    PairingServices.shared.registerStore(healthy: {
+      NativeStore.shared != nil && NativeStore.ownsWorkspace && !NativeStore.safeMode && NativeStore.refusedSession == nil && NativeStore.unavailableReason == nil
+    }, revision: { NativeStore.pairingRevision() }, projection: { operation, links in
+      try NativeStore.pairingCheckpoint(operation: operation, links: links)
+    })
+  }
+}
+
 public class StoreModule: Module {
   @MainActor private var projectionObservation: OwnedStoreStartup?
   private var pageRuntimeID: UUID?
@@ -17,11 +31,7 @@ public class StoreModule: Module {
     Events("onWorkspaceProjection")
 
     OnCreate {
-      PairingServices.shared.registerStore(healthy: {
-        NativeStore.shared != nil && NativeStore.ownsWorkspace && !NativeStore.safeMode && NativeStore.refusedSession == nil && NativeStore.unavailableReason == nil
-      }, revision: { NativeStore.pairingRevision() }, projection: { operation, links in
-        try NativeStore.pairingCheckpoint(operation: operation, links: links)
-      })
+      StoreLaunch.install()
       let sink = StoreModuleSink(self)
       pageMain {
         guard let module = sink.module, let context = module.appContext else { return }

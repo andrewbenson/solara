@@ -20,7 +20,8 @@ listener this script owns, so any request React Native makes for its bundle or t
            off leg asserts proves something
   off      SOLARA_REACT_NATIVE=0: React Native never starts (storeUnavailable.state's reactNativeStarted, the
            "[launch] React Native is off" line), native launch has started the tab pool, set the engine, Chrome UI,
-           extension and downloads handlers and started the updater (storeUnavailable.state's nativeSetup), a window
+           extension and downloads handlers, started the updater, Settings' services, the sidebar drag bridge and
+           pairing (storeUnavailable.state's nativeSetup) and declared every hosted kind, a window
            opens, its tab loads a page from a local server (the server
            sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, nothing asks the
            listener or :8081 for anything, and Quit ends the process within 15 s with no crash report or teardown
@@ -227,6 +228,14 @@ async function runLaunch(mode) {
       await check("native-setup-engine-events", () => setup("the engine event handlers", (n) => n.engineEvents === true && n.chromeUI === true && n.extensions === true));
       await check("native-setup-downloads", () => setup("the downloads handler", (n) => n.downloadsHandler === true));
       await check("native-setup-updater", () => setup("the updater", (n) => n.updaterStarts > 0));
+      await check("native-setup-settings", () => setup("Settings' engine commands, selection tools and extension catalog", (n) => n.engineCommands === true && n.selectionTools === true && n.extensionCatalog === true));
+      await check("native-setup-sidebar-drag", () => setup("the sidebar drag bridge", (n) => n.sidebarDrag === true));
+      await check("native-setup-pairing", () => setup("pairing's bootstrap and store registration", (n) => n.pairing?.bootstrapped === true && n.pairing?.storeRegistered === true));
+      await check("native-setup-hosted-kinds", async () => {
+        const kinds = ["extensionSheet", "panePrompts", "favicon", "groupPanel", "downloadsSurface", "media.tabBadge", "media.cliPill"];
+        const snap = await until("the hosted kinds are declared and registered", () => snapshot(app), (s) => kinds.every((k) => s.hostedKinds?.includes(k)), 10000);
+        return { hostedKinds: snap.hostedKinds };
+      });
       await check("tab-loads-a-page", async () => {
         const url = pages.url(`${pageName}-1`);
         await until("the page server saw the active tab's request", async () => pages.hits, (h) => h.includes(`/${pageName}-1`), off ? 20000 : 60000);

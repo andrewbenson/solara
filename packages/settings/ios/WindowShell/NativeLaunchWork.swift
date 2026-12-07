@@ -3,6 +3,7 @@ import SolaraCore
 import SolaraShell
 import SolaraStore
 import SolaraStoreAdapter
+import SolaraSyncAdapter
 import SolaraUI
 import SolaraModel
 
@@ -187,24 +188,64 @@ public enum NativeLaunchSetup {
   }
 
   public nonisolated static func runtimeCreatingModules() {
-    DispatchQueue.main.async { MainActor.assumeIsolated { installSteps() } }
+    DispatchQueue.main.async { MainActor.assumeIsolated { installRuntimeSteps() } }
   }
+
+  public nonisolated static func runNow(_ name: String) {
+    MainActor.assumeIsolated { runStep(name) }
+  }
+
+  public nonisolated static func runSoon(_ name: String) {
+    DispatchQueue.main.async { MainActor.assumeIsolated { runStep(name) } }
+  }
+
+  private static let table: [(String, @MainActor () -> Void)] = [
+    ("settings.prepare", SettingsLaunch.prepare),
+    ("hosted.declare", HostedLaunch.declare),
+    ("solaraCore", SolaraCoreLaunch.install),
+    ("store", StoreLaunch.install),
+    ("sync.prepare", SyncModule.prepareAtLaunch),
+    ("settings", SettingsLaunch.install),
+    ("hosted", HostedLaunch.install),
+    ("omnibox", OmniboxLaunch.install),
+    ("toolbar", ToolbarLaunch.install),
+    ("media", MediaLaunch.install),
+    ("topStrip", { FrameUpdates.readOnMain { NativeTopStrip.register() } }),
+    ("sidebarDrag", SidebarDragLaunch.install),
+    ("autoHide", AutoHideLaunch.install),
+    ("tabPool", { TabPoolHost.shared.startAtLaunch() }),
+    ("sidebarAddress", SidebarAddressBridge.install),
+    ("shell", ShellLaunch.install),
+    ("app", AppLaunch.install),
+    ("sync", SyncModule.installAtLaunch),
+  ]
+
+  private static let runtimeSteps = ["solaraCore", "tabPool", "shell", "app"]
 
   private static func installSteps() {
-    guard installed, steps.isEmpty else { return }
-    run("solaraCore", SolaraCoreLaunch.install)
-    run("tabPool") { TabPoolHost.shared.startAtLaunch() }
-    run("shell", ShellLaunch.install)
-    run("app", AppLaunch.install)
+    guard installed else { return }
+    for (name, _) in table { runStep(name) }
   }
 
-  private static func run(_ name: String, _ step: () -> Void) {
-    step()
+  private static func installRuntimeSteps() {
+    guard installed else { return }
+    for name in runtimeSteps { runStep(name) }
+  }
+
+  private static func runStep(_ name: String) {
+    guard !steps.contains(name), let step = table.first(where: { $0.0 == name })?.1 else { return }
     steps.append(name)
+    step()
   }
 
   #if SOLARA_PROBES
   public static var probeSteps: [String] { steps }
+
+  public static var probeFacts: [String: Any] {
+    ["engineCommands": NativeEngineCommands.backChanged != nil, "extensionCatalog": NativeExtensionCatalog.emit != nil,
+     "selectionTools": NativeSelectionTools.popoversChanged != nil, "sidebarDrag": SidebarDragHub.bridge != nil,
+     "pairing": PairingServices.shared.probeState]
+  }
   #endif
 }
 

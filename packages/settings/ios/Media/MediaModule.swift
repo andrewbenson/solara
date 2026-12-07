@@ -4,9 +4,22 @@ import SolaraShell
 import ExpoModulesCore
 import SolaraUI
 
+@MainActor
+enum MediaLaunch {
+  static func install() {
+    NativeMedia.register()
+    NativeCast.start()
+    NativeDisplayCapture.start()
+    NativeLittleSolara.install()
+    NativePaneOverlays.start()
+  }
+}
+
 public class MediaModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraMedia")
+
+    OnCreate { NativeLaunchSetup.runSoon("media") }
 
     View(SmallWindowPageHost.self) {
       Prop("state") { (view: SmallWindowPageHost, json: String) in
@@ -31,17 +44,6 @@ public class MediaModule: Module {
       Events("onBandHeight")
     }
 
-    OnCreate {
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          NativeMedia.register()
-          NativeCast.start()
-          NativeDisplayCapture.start()
-          NativeLittleSolara.install()
-          NativePaneOverlays.start()
-        }
-      }
-    }
 
     Function("cliIndicatorShown") { () -> Bool? in NativeMedia.cliShown }
 

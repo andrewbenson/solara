@@ -7,6 +7,27 @@ import SolaraShell
 import SolaraStore
 import SolaraUI
 
+@MainActor
+enum ToolbarLaunch {
+  nonisolated static let toolbar = ModuleEvents()
+
+  static func install() {
+    let toolbar = toolbar
+    NativeExtensionCommands.install()
+    NativeTranslation.shared.start()
+    NativeExtensionCatalog.emit = { toolbar, menus in
+      if toolbar { NativeToolbarPresenter.refreshContributions() }
+      if menus {
+        NativeSiteControls.shared.refresh()
+        ShellMenus.refreshExtensions()
+      }
+    }
+    NativeExtensionActionPopup.install()
+    NativeExtensionActionPopup.emit = { name, body in toolbar.send(name, body) }
+    NativeExtensionCatalog.publish(force: true)
+  }
+}
+
 public class ToolbarModule: Module {
   nonisolated static var available: Bool { NativeSettingsHandle.active }
 
@@ -16,29 +37,14 @@ public class ToolbarModule: Module {
     Events("onExtensionPopupChanged")
 
     OnCreate {
-      let sink = ToolbarPopupEventSink(module: self)
-      DispatchQueue.main.async { MainActor.assumeIsolated {
-        NativeExtensionCommands.install()
-        NativeTranslation.shared.start()
-        NativeExtensionCatalog.emit = { toolbar, menus in
-          if toolbar { NativeToolbarPresenter.refreshContributions() }
-          if menus {
-            NativeSiteControls.shared.refresh()
-            ShellMenus.refreshExtensions()
-          }
-        }
-        NativeExtensionActionPopup.install()
-        NativeExtensionActionPopup.emit = { name, body in sink.module?.sendEvent(name, body) }
-        NativeExtensionCatalog.publish(force: true)
-      } }
+      ToolbarLaunch.toolbar.attach(self)
+      NativeLaunchSetup.runSoon("toolbar")
     }
 
     OnDestroy {
       DispatchQueue.main.async { MainActor.assumeIsolated {
         NativeExtensionActionPopup.close()
         NativeExtensionSidePanel.closeAll()
-        NativeExtensionActionPopup.emit = nil
-        NativeExtensionCatalog.emit = nil
       } }
     }
 
@@ -381,9 +387,9 @@ public class SidebarAddressBarModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSidebarAddressBar")
 
-    Function("available") { () -> Bool in ToolbarModule.available && ProcessInfo.processInfo.environment["SOLARA_NATIVE_SIDEBAR_ADDRESS"] != "0" }
+    OnCreate { NativeLaunchSetup.runSoon("sidebarAddress") }
 
-    OnCreate { DispatchQueue.main.async { MainActor.assumeIsolated { SidebarAddressBridge.install() } } }
+    Function("available") { () -> Bool in ToolbarModule.available && ProcessInfo.processInfo.environment["SOLARA_NATIVE_SIDEBAR_ADDRESS"] != "0" }
 
     AsyncFunction("set") { (windowId: String, json: String?) in
       MainActor.assumeIsolated {
@@ -485,12 +491,6 @@ enum SidebarAddressBridge {
       let id = anchors.first(where: { key, rect in key != "*" && key != "field" && rect.contains(point) })?.key else { return nil }
     return ExtensionPopupButton(owner: ObjectIdentifier(hit), id: "ext:\(id)", tabId: nil)
   }
-}
-
-private final class ToolbarPopupEventSink: @unchecked Sendable {
-  weak var module: ToolbarModule?
-
-  init(module: ToolbarModule) { self.module = module }
 }
 
 final class NativeSidebarAddressHostView: ExpoView {

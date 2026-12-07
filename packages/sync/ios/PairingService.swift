@@ -131,6 +131,14 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     refresh()
   }
 
+  #if SOLARA_PROBES
+  public var probeState: [String: Bool] {
+    lock.lock()
+    defer { lock.unlock() }
+    return ["bootstrapped": bootstrap != nil, "storeRegistered": healthy != nil]
+  }
+  #endif
+
   public func moduleAttached() {
     lock.lock()
     guard !shutdown else { lock.unlock(); return }

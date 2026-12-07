@@ -18,6 +18,25 @@ public class SyncModule: Module {
   static let work = DispatchQueue(label: "solara.sync", qos: .utility)
   private static let sealed = SealedPasswords()
   @MainActor private static var pairingAdmission: UUID?
+  static let events = ModuleEvents()
+  @MainActor private static var prepared = false
+
+  @MainActor public static func prepareAtLaunch() {
+    guard !prepared else { return }
+    prepared = true
+    let pairing = PairingServices.shared
+    let events = events
+    pairing.onRequest = { events.send("pairingInstallationReady", [:]) }
+    pairing.onKeyAvailable = { account, entropy in KeyState.shared.set(entropy, account: account) }
+    pairing.bootstrap(dataDirectory: pairingDataDirectory, defaultFolder: defaultFolder, keys: pairingKeyStore,
+                      safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: !NativeSyncSelection.enabled)
+    work.async { removeTemporaryKits() }
+  }
+
+  @MainActor public static func installAtLaunch() {
+    let pairing = PairingServices.shared
+    if pairingAdmission == nil { pairingAdmission = LaunchAdmission.observe { pairing.setPeriodicAdmitted($0) } }
+  }
   private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
 
   @MainActor private var syncSession: SyncSession?
@@ -269,21 +288,17 @@ public class SyncModule: Module {
     }
 
     OnCreate {
-      let pairing = PairingServices.shared
-      pairing.onRequest = { [weak self] in self?.sendEvent("pairingInstallationReady", [:]) }
-      pairing.onKeyAvailable = { account, entropy in KeyState.shared.set(entropy, account: account) }
-      pairing.bootstrap(dataDirectory: Self.pairingDataDirectory, defaultFolder: Self.defaultFolder, keys: Self.pairingKeyStore,
-                        safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: !NativeSyncSelection.enabled)
-      pairing.moduleAttached()
+      Self.events.attach(self)
+      MainActor.assumeIsolated { Self.prepareAtLaunch() }
+      PairingServices.shared.moduleAttached()
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           if Self.presentationOwner !== self { Self.owner.revoke() }
           Self.presentationOwner = self
           Self.publishPresentation(nil)
-          if Self.pairingAdmission == nil { Self.pairingAdmission = LaunchAdmission.observe { pairing.setPeriodicAdmitted($0) } }
+          Self.installAtLaunch()
         }
       }
-      Self.work.async { Self.removeTemporaryKits() }
     }
 
     Function("invalidatePairing") { (reason: String) in PairingServices.shared.invalidate(reason) }

@@ -6,6 +6,18 @@ import SolaraStore
 import SolaraUI
 import Synchronization
 
+@MainActor
+enum AutoHideLaunch {
+  nonisolated static let autoHide = ModuleEvents()
+
+  static func install() {
+    let autoHide = autoHide
+    AutoHideHost.start()
+    AutoHideHost.scrolled = { autoHide.send("onToolbarScrollChanged", ["tabId": $0]) }
+    AutoHideHost.layoutChanged = { autoHide.send("onToolbarLayoutChanged", [:]) }
+  }
+}
+
 public class AutoHideModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraAutoHide")
@@ -38,12 +50,8 @@ public class AutoHideModule: Module {
     Events("onToolbarScrollChanged", "onToolbarLayoutChanged")
 
     OnCreate {
-      let sink = AutoHideSink(self)
-      DispatchQueue.main.async {
-        AutoHideHost.start()
-        AutoHideHost.scrolled = { sink.module?.sendEvent("onToolbarScrollChanged", ["tabId": $0]) }
-        AutoHideHost.layoutChanged = { sink.module?.sendEvent("onToolbarLayoutChanged", [:]) }
-      }
+      AutoHideLaunch.autoHide.attach(self)
+      NativeLaunchSetup.runSoon("autoHide")
     }
 
     #if DEBUG
@@ -63,11 +71,6 @@ public class AutoHideModule: Module {
     }.runOnQueue(.main)
     #endif
   }
-}
-
-private final class AutoHideSink: @unchecked Sendable {
-  weak var module: AutoHideModule?
-  init(_ module: AutoHideModule) { self.module = module }
 }
 
 @MainActor

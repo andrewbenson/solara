@@ -11,7 +11,7 @@ public class TopStripModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraTopStrip")
 
-    OnCreate { DispatchQueue.main.async { FrameUpdates.readOnMain { NativeTopStrip.register() } } }
+    OnCreate { NativeLaunchSetup.runSoon("topStrip") }
 
     AsyncFunction("items") { (windowId: String) -> String in
       FrameUpdates.readOnMain { NativeTopStrip.items(windowId: windowId) ?? "null" }

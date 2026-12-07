@@ -5,9 +5,17 @@ import SolaraModel
 import SolaraStore
 import SolaraUI
 
+enum OmniboxLaunch {
+  static func install() {
+    DispatchQueue.global(qos: .utility).async { URLPrefixWidths.warm(size: Double(OmniboxBarMetrics.panelTextSize)) }
+  }
+}
+
 public class OmniboxModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraOmniboxBar")
+
+    OnCreate { NativeLaunchSetup.runNow("omnibox") }
 
     Function("available") { () -> Bool in
       NativeSettingsHandle.active
@@ -47,10 +55,6 @@ public class OmniboxModule: Module {
 
     Function("prefixWidth") { (prefix: String, text: String) -> Double in
       URLPrefixWidths.width(prefix: prefix, in: text, size: Double(OmniboxBarMetrics.panelTextSize))
-    }
-
-    OnCreate {
-      DispatchQueue.global(qos: .utility).async { URLPrefixWidths.warm(size: Double(OmniboxBarMetrics.panelTextSize)) }
     }
 
     View(NativeOmniboxView.self) {

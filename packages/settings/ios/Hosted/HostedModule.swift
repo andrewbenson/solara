@@ -3,6 +3,57 @@ import ExpoModulesCore
 import SolaraModel
 import SolaraUI
 import SolaraShell
+import SolaraCore
+
+@MainActor
+enum HostedLaunch {
+  nonisolated static let hosted = ModuleEvents()
+
+  static func declare() {
+    HostedViews.declare(NativeExtensionSidePanel.kind)
+    HostedViews.declare(NativeSheets.kind)
+    if NativeBookmarksBar.enabled { HostedViews.declare(NativeBookmarksBar.kind) }
+    HostedViews.declare(PanePrompts.kind)
+    if NativeSidebarShell.enabled { HostedViews.declare(NativeSidebarShell.topic) }
+    HostedViews.declare(HostedPersonalize.kind)
+    HostedViews.declare(HostedCheckInBanner.kind)
+    HostedViews.declare(HostedPostcard.postcardKind)
+    HostedViews.declare(HostedPostcard.pageKind)
+    HostedViews.declare(HostedFavicon.kind)
+    HostedViews.declare(HostedAreaRecovery.kind)
+    HostedViews.declare(HostedToolbarBackdrop.kind)
+    HostedViews.declare("developerStripes")
+    HostedViews.declare(HostedSmallWindowCard.kind)
+    HostedViews.declare(HostedGroupPanel.kind)
+    HostedViews.declare(NativeDownloadsPanel.surfaceKind)
+    HostedViews.declare(NativeDownloadsPanel.buttonKind)
+  }
+
+  static func install() {
+    let hosted = hosted
+    FrameUpdates.readOnMain {
+      HostedViews.emit = { body in hosted.send("onHostedEvent", body) }
+      NativeStatusBubble.register(); NativeSidebar.register(); NativeTabPickers.register()
+      CompatibilityProfileChrome.register()
+      HostedPersonalize.register()
+      HostedCheckInBanner.register()
+      HostedPostcard.register()
+      HostedFavicon.register()
+      HostedAreaRecovery.register()
+      HostedToolbarBackdrop.register()
+      HostedViews.register("developerStripes") { _ in
+        let view = DeveloperStripesView(frame: .zero)
+        return HostedContent(view: view, takesFocus: false) { [weak view] state in
+          view?.show(state.isEmpty ? nil : state)
+        }
+      }
+      HostedSmallWindowCard.register()
+      HostedGroupPanel.register()
+      NativeDownloadsPanel.register()
+      if NativeBookmarksBar.enabled { NativeBookmarksBar.register() }
+    }
+  }
+}
 
 public class HostedModule: Module {
   private let themeFeed = ThemeScopeFeed()
@@ -34,47 +85,9 @@ public class HostedModule: Module {
 
 
     OnCreate {
-      HostedViews.declare(NativeExtensionSidePanel.kind)
-      HostedViews.declare(NativeSheets.kind)
-      if NativeBookmarksBar.enabled { HostedViews.declare(NativeBookmarksBar.kind) }
-      HostedViews.declare(PanePrompts.kind)
-      if NativeSidebarShell.enabled { HostedViews.declare(NativeSidebarShell.topic) }
-      HostedViews.declare(HostedPersonalize.kind)
-      HostedViews.declare(HostedCheckInBanner.kind)
-      HostedViews.declare(HostedPostcard.postcardKind)
-      HostedViews.declare(HostedPostcard.pageKind)
-      HostedViews.declare(HostedFavicon.kind)
-      HostedViews.declare(HostedAreaRecovery.kind)
-      HostedViews.declare(HostedToolbarBackdrop.kind)
-      HostedViews.declare("developerStripes")
-      HostedViews.declare(HostedSmallWindowCard.kind)
-      HostedViews.declare(HostedGroupPanel.kind)
-      HostedViews.declare(NativeDownloadsPanel.surfaceKind)
-      HostedViews.declare(NativeDownloadsPanel.buttonKind)
-      let sink = HostedSink(self)
-      DispatchQueue.main.async {
-        FrameUpdates.readOnMain {
-          HostedViews.emit = { body in sink.module?.sendEvent("onHostedEvent", body) }
-          NativeStatusBubble.register(); NativeSidebar.register(); NativeTabPickers.register()
-          CompatibilityProfileChrome.register()
-          HostedPersonalize.register()
-          HostedCheckInBanner.register()
-          HostedPostcard.register()
-          HostedFavicon.register()
-          HostedAreaRecovery.register()
-          HostedToolbarBackdrop.register()
-          HostedViews.register("developerStripes") { _ in
-            let view = DeveloperStripesView(frame: .zero)
-            return HostedContent(view: view, takesFocus: false) { [weak view] state in
-              view?.show(state.isEmpty ? nil : state)
-            }
-          }
-          HostedSmallWindowCard.register()
-          HostedGroupPanel.register()
-          NativeDownloadsPanel.register()
-          if NativeBookmarksBar.enabled { NativeBookmarksBar.register() }
-        }
-      }
+      HostedLaunch.hosted.attach(self)
+      NativeLaunchSetup.runNow("hosted.declare")
+      NativeLaunchSetup.runSoon("hosted")
     }
 
     #if DEBUG

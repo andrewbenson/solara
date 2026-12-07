@@ -10,6 +10,49 @@ import SolaraShell
 import SolaraUI
 import SolaraSyncAdapter
 
+@MainActor
+enum SettingsLaunch {
+  nonisolated static let settings = ModuleEvents()
+
+  static func prepare() {
+    NativeBookmarkLaunch.select()
+    _ = NativeLiveEngine.shared
+  }
+
+  static func install() {
+    let settings = settings
+    NativeBookmarkLaunch.start()
+    PairingAdapter.install()
+    PictureInPictureAdapter.install()
+    NativeMediaPreferences.start()
+    NativeExtensionSearchEngines.start()
+    NativeExtensionCatalog.start()
+    NativeExtensionTabs.install()
+    NativeExtensionSheets.install()
+    NativeSelectionTools.popoversChanged = { values in settings.send("onPanePopoversChanged", ["values": values]) }
+    NativePaneOverlays.anchorDemandChanged = { values in settings.send("onPaneOverlayAnchorsChanged", ["values": values]) }
+    PanePrompts.popupCountsChanged = { counts in
+      DispatchQueue.main.async { settings.send("onPopupCountsChanged", ["values": counts]) }
+    }
+    NativeEngineCommands.backChanged = {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          NativeToolbarPresenter.refreshContributions()
+          NativePaneOverlays.navigationChanged()
+        }
+        settings.send("onEngineBackChanged", [:])
+      }
+    }
+    NativeEngineCommands.start()
+    NativePageOpens.start()
+    NativePeek.start()
+    NativeSelectionTools.start()
+    NativeSettingsWindow.install()
+    NativeConfigNotifier.install()
+    NativeTabPictures.install()
+  }
+}
+
 public class SettingsModule: Module {
   private let bookmarkProjectionFeed = NativeBookmarkProjectionFeed()
   private var bookmarkProjectionObserver: NSObjectProtocol?
@@ -31,7 +74,9 @@ public class SettingsModule: Module {
 
     OnCreate {
       NativeLaunchSetup.runtimeCreatingModules()
-      NativeBookmarkLaunch.select()
+      SettingsLaunch.settings.attach(self)
+      NativeLaunchSetup.runNow("settings.prepare")
+      NativeLaunchSetup.runSoon("settings")
       let projectionSink = SettingsEventSink(module: self)
       self.bookmarkProjectionObserver = NotificationCenter.default.addObserver(forName: NativeBookmarkOwner.projectionChanged, object: nil, queue: nil) { _ in
         projectionSink.module?.sendEvent("onBookmarkProjectionChanged", [:])
@@ -42,42 +87,6 @@ public class SettingsModule: Module {
       self.historyMigrationObserver = NotificationCenter.default.addObserver(forName: NativeLegacyHistoryMigration.didEvaluate, object: nil, queue: .main) { _ in
         projectionSink.module?.sendEvent("onHistoryMigrationEvaluated", [:])
       }
-      _ = NativeLiveEngine.shared
-      DispatchQueue.main.async { MainActor.assumeIsolated {
-        NativeBookmarkLaunch.start()
-        PairingAdapter.install()
-        PictureInPictureAdapter.install()
-        NativeMediaPreferences.start()
-        NativeExtensionSearchEngines.start()
-        NativeExtensionCatalog.start()
-        NativeExtensionTabs.install()
-        NativeExtensionSheets.install()
-        NativeSelectionTools.popoversChanged = { values in
-          projectionSink.module?.sendEvent("onPanePopoversChanged", ["values": values])
-        }
-        NativePaneOverlays.anchorDemandChanged = { values in
-          projectionSink.module?.sendEvent("onPaneOverlayAnchorsChanged", ["values": values])
-        }
-        PanePrompts.popupCountsChanged = { counts in
-          DispatchQueue.main.async { projectionSink.module?.sendEvent("onPopupCountsChanged", ["values": counts]) }
-        }
-        NativeEngineCommands.backChanged = {
-          DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-              NativeToolbarPresenter.refreshContributions()
-              NativePaneOverlays.navigationChanged()
-            }
-            projectionSink.module?.sendEvent("onEngineBackChanged", [:])
-          }
-        }
-        NativeEngineCommands.start()
-        NativePageOpens.start()
-        NativePeek.start()
-        NativeSelectionTools.start()
-        NativeSettingsWindow.install()
-        NativeConfigNotifier.install()
-        NativeTabPictures.install()
-      } }
     }
 
     OnDestroy {

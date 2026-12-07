@@ -347,11 +347,11 @@ final class ProbeHost {
     state["engineSafeMode"] = SolaraCoreHost.safeMode
     state["chromeWindows"] = SolaraCoreHost.chromeWindows.count
     state["reactNativeStarted"] = (NSApp.delegate as? AppDelegate)?.reactNativeFactory != nil
-    state["nativeSetup"] = [
+    state["nativeSetup"] = NativeLaunchSetup.probeFacts.merging([
       "downloadsHandler": SolaraCoreServices.downloadsHandler != nil, "engineEvents": SolaraCoreHost.eventHandler != nil,
       "chromeUI": SolaraCoreHost.chromeUIHandler != nil, "extensions": SolaraCoreServices.extensionsHandler != nil,
       "updaterStarts": AppUpdater.shared.startRequests, "tabPool": TabPoolRead.started, "steps": NativeLaunchSetup.probeSteps,
-    ] as [String: Any]
+    ] as [String: Any]) { _, new in new }
     state["bundlePath"] = Bundle.main.bundleURL.path
     return state
   }

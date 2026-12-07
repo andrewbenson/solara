@@ -94,18 +94,18 @@ The NTP adapters feed native Personalize, check-in and release-note hosts; trans
 | Toolbar | 9 | 500 | 369 | 0 | 390 | 1,259 |
 | Omnibox | 16 | 0 | 1,287 | 67 | 80 | 1,434 |
 | New Tab | 8 | 0 | 187 | 133 | 229 | 549 |
-| Bookmarks | 11 | 0 | 485 | 0 | 148 | 633 |
+| Bookmarks | read (N8a: set up) | read (N8a: set up) | 485 | `SettingsLaunch` runs `NativeBookmarkLaunch.start()` at native launch (N8a) | 148 | 633 |
 | Profiles | 4 | 192 | 82 | 0 | 0 | 274 |
 | Settings | 17 | 311 | 1,043 | 693 | 130 | 2,177 |
 | Onboarding | 7 | 0 | 66 | 501 | 134 | 701 |
 | Import | 3 | 0 | 365 | 101 | 0 | 466 |
 | Internal pages | 11 | 0 | 372 | 0 | 53 | 425 |
 | Downloads | 3 | 0 | 404 | 0 | 54 | 458 |
-| Extensions | 10 | 0 | 1,459 | 108 | 0 | 1,567 |
+| Extensions | read (N8a: set up) | read (N8a: set up) | 1,459 | `ToolbarLaunch` and `SettingsLaunch` install the catalog, commands, action popups, search engines, tabs and sheets at native launch (N8a); popups and side panels still need a pane host | 0 | 1,567 |
 | Site and prompts | 21 | 70 | 1,761 | 0 | 115 | 1,946 |
 | Media | 13 | 55 | 700 | 240 | 121 | 1,116 |
 | Peek | 5 | 239 | 225 | 0 | 56 | 520 |
-| Little Solara | 3 | 129 | 324 | 0 | 0 | 453 |
+| Little Solara | read (N8a: set up) | read (N8a: set up) | 324 | `MediaLaunch` runs `NativeLittleSolara.install()` at native launch (N8a); it is hosted in `LegacyContentCard` | 0 | 453 |
 | Live cards | 4 | 277 | 244 | 0 | 33 | 554 |
 | Live services | 11 | 0 | 551 | 75 | 206 | 832 |
 | Store | 49 | 0 | 5,579 | 2,920 | 176 | 8,675 |
@@ -392,10 +392,10 @@ The root causes, in the order the work list should take them:
 | New Tab page | ran: tab added | ran: tab added | ⌘T adds a tab; its New Tab page is not drawn | New Tab is a React Native pane | `NewTabPage.tsx`, `components/ntp/*` | N6b |
 | Find | ran: opens | ran: opens | ⌘F sets the tab's find state; Escape doesn't close it | The bar is in JS | `FindBar.tsx`, `components/layout/PaneOverlays.tsx` | N6a |
 | Zoom | ran: works | ran: works | — (the popover's anchor is still JS) | — | `components/site/ZoomHost.tsx`, `PaneOverlays.tsx` | N6a |
-| Site info | read | read | No popover | `NativeSiteControls` refreshes from `ToolbarModule.OnCreate`'s catalog emitter | `components/site/SitePanelHost.tsx` | N6a |
-| Selection search | read | read | No bar | `SettingsModule.OnCreate` starts `NativeSelectionTools` | `components/site/SelectionHost.tsx` | N6a |
+| Site info | read (N8a: set up) | read (N8a: set up) | No popover | `NativeSiteControls` refreshes from the extension catalog emitter `ToolbarLaunch` sets at native launch (N8a); placement is JS | `components/site/SitePanelHost.tsx` | N6a |
+| Selection search | read (N8a: set up) | read (N8a: set up) | No bar | `SettingsLaunch` starts `NativeSelectionTools` at native launch (N8a); placement is JS | `components/site/SelectionHost.tsx` | N6a |
 | Sad tab | ran: fails | ran: fails | The pooled page crashes; no sad tab shows | Overlay state is JS | `components/layout/sadTabState.ts`, `PaneOverlays.tsx` | N6b |
-| Status bubble, pane overlays | read | read | No overlays | `NativePaneOverlays.start()` runs only in `MediaModule.OnCreate` | `PaneContent.tsx`, `PaneOverlays.tsx`, `components/layout/nativePaneOverlays.ts` | N6b |
+| Status bubble, pane overlays | read (N8a: set up) | read (N8a: set up) | No overlays | `MediaLaunch` runs `NativePaneOverlays.start()` at native launch (N8a); overlays are still placed by JS panes | `PaneContent.tsx`, `PaneOverlays.tsx`, `components/layout/nativePaneOverlays.ts` | N6b |
 | Swipe | read | read | No pages to swipe between | No page host | `components/layout/{SwipeOverlay.tsx,swipeMotion.ts}` | N6b |
 | History | ran: works | ran: works | — | — | `components/layout/{HistoryPopover.tsx,history.ts}`, `lib/history.ts` | N6b |
 | Downloads | ran: opens | ran: opens | ⌥⌘L opens the panel; download events reach no JS listener | `SolaraCoreLaunch.install()` sets the downloads handler at launch (N8a); the projection is `Downloads.tsx` | `Downloads.tsx` | N6b |
@@ -403,8 +403,8 @@ The root causes, in the order the work list should take them:
 | Settings actions | read | read | Privacy, passwords and CSV, autofill, sync and memory actions call JS | `SettingsJS.swift` | `components/settings/native/{privacy,passwords,autofill,sync,resources}.ts` | N1 |
 | Onboarding | ran: fails | ran: fails | A first launch shows no onboarding (`onboarding.state.active` false) | The start or resume decision is JS | `components/onboarding/{state.ts,OnboardingOverlay.tsx,sites.ts}` | N2 |
 | Little Solara | read | read | Never installed | `NativeLittleSolara.install()` runs only in `MediaModule.OnCreate`; it is hosted in `LegacyContentCard` | `components/littleSolara/{LittleSolaraWindow.tsx,SmallChrome.tsx}`, `SmallWindowCard.tsx` | N7 |
-| PiP, media | read | read | No media rows, cast or PiP preferences | `MediaModule.OnCreate` (`NativeMedia.register`, `NativeCast.start`, `NativeDisplayCapture.start`); `SettingsModule.OnCreate` (`PictureInPictureAdapter.install`, `NativeMediaPreferences.start`) | `components/media/nativeMedia.tsx` | N4b, N8 |
-| Sync, pairing | read | read | No sync on stable; pairing never bootstraps | `SyncModule.OnCreate` (`PairingServices.bootstrap`); `StoreModule.OnCreate` registers the store with pairing | `sync/{engine.ts,adapters.ts,pinned.ts,pairingNative.ts}` | N2, N3 |
+| PiP, media | read (N8a: set up) | read (N8a: set up) | No media rows, cast or PiP preferences | `MediaLaunch` and `SettingsLaunch` run `NativeMedia.register`, `NativeCast`, `NativeDisplayCapture`, `PictureInPictureAdapter.install` and `NativeMediaPreferences.start` at native launch (N8a); the rows are JS | `components/media/nativeMedia.tsx` | N4b, N8 |
+| Sync, pairing | read (N8a: set up) | read (N8a: set up) | No sync on stable; pairing never bootstraps | `StoreLaunch` registers the store and `SyncModule.prepareAtLaunch` bootstraps pairing at native launch (N8a); nothing claims the installation or starts a sync session without JS (N1, N3) | `sync/{engine.ts,adapters.ts,pinned.ts,pairingNative.ts}` | N2, N3 |
 | Bookmarks | read | read | The bookmark owner never starts | `NativeBookmarkLaunch.start()` runs only in `SettingsModule.OnCreate` (`select()` also runs from the launch scheduler) | `store/bookmarks.ts`, `lib/bookmarkWriter.ts` | N8 |
 | Extensions | read | read | No toolbar actions, commands or popups | `ToolbarModule.OnCreate`, `SettingsModule.OnCreate` (catalog, search engines, tabs, sheets), `ExtensionsModule`, `ChromeUIModule` | none beyond the event listeners | N8 |
 | Updates | ran: started (N8a) | ran: started (N8a) | — | `AppLaunch.install()` at native launch | `lib/pendingUpdate.ts` | N8 |
@@ -418,6 +418,11 @@ extension and WebKit handlers to `NativeLaunchSetup` (`NativeLaunchWork.swift`),
 runs once whether React Native starts or not: the handlers before React Native's host, the rest on the next main-queue
 turn, in the order their modules registered. Each module's `OnCreate` now only attaches itself as the event sink for
 JS. `rn-off-test.mjs` checks them (`native-setup-*`) and the rows above marked N8a.
+
+N8a part 2 moved the rest: Settings services (bookmark launch, PiP, media preferences, extension catalog, search
+engines, tabs and sheets, selection tools, page opens, Peek), hosted kinds, Toolbar, Media, top strip, sidebar drag,
+auto-hide, the sidebar address bridge, the omnibox warm-up, Stores pairing registration and Syncs pairing bootstrap.
+`rn-off-test.mjs` checks them (`native-setup-settings`, `-sidebar-drag`, `-pairing`, `-hosted-kinds`).
 
 ### JS store-mirror readers, recounted
 

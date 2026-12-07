@@ -4,23 +4,29 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [appArg, outputArg] = process.argv.slice(2);
-assert.ok(appArg && outputArg, "usage: node native-layout-default-test.mjs <Debug app> <fresh output directory>");
+const [appArg, outputArg, mode] = process.argv.slice(2);
+assert.ok(appArg && outputArg && (mode === undefined || mode === "--distribution"), "usage: node native-layout-default-test.mjs <Debug app> <fresh output directory> [--distribution]");
 const appPath = resolve(appArg);
 const output = resolve(outputArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8" }).trim(), "network.benson.solara.dev");
+const distribution = mode === "--distribution";
 const nativeLayout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1";
 for (const key of ["SOLARA_NATIVE_SHELL", "SOLARA_SHELL_PANES", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_SHELL_MAIN_TOP", "SOLARA_NATIVE_TOP_STRIP", "SOLARA_TAB_POOL"]) {
-  assert.equal(process.env[key], undefined, `native opt-in acceptance requires no ${key} override`);
+  assert.equal(process.env[key], undefined, `layout acceptance requires no ${key} override`);
 }
 mkdirSync(output, { recursive: true });
 let app;
 try {
   app = await launch(appPath, {
     data: join(output, "data"), fresh: true, onboarded: true, probe: true, keepData: true,
+    env: distribution ? { SOLARA_RELEASE_LAUNCH: "1" } : {},
     session: session({ windows: [{ id: "w1", activeTabIds: { default: "a" } }], tabs: [{ id: "a", url: "about:blank", title: "Default layout" }] }),
-    ready: `return !!globalThis.acPerf && globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then(s=>s?.nativeLayout===${nativeLayout} && s.layout?.current);`,
+    ready: `return (${distribution} || !!globalThis.acPerf) && globalThis.expo.modules.SolaraWindowShell.active("w1");`,
   });
+  if (distribution) {
+    assert.equal(await app.eval(`return globalThis.expo.modules.SolaraApp.systemInfo().testFacilities;`), false, "distribution launch policy");
+  }
+  assert.equal(await app.eval(`return globalThis.expo.modules.SolaraWindowShell.nativeLayout("w1");`), nativeLayout, "windowNativeLayout");
   const inspect = () => app.eval(`
     const W = globalThis.expo.modules.SolaraWindowShell;
     return W.describe("w1").then(JSON.parse).then(shell => W.devReactBlockers("w1",24).then(JSON.parse).then(blockers => {
@@ -30,7 +36,7 @@ try {
     }));
   `);
   const evidence = [];
-  for (const layout of ["sidebar", "top"]) {
+  for (const layout of distribution ? [] : ["sidebar", "top"]) {
     await app.eval(`ac.store.getState().updateSettings({tabLayout:${JSON.stringify(layout)}});return true;`);
     const deadline = Date.now() + 10000;
     let value;
@@ -69,8 +75,12 @@ try {
     assert.equal(contract.childStoreSubscriptions, 0);
     assert.ok(contract.pageIdentities.some(page => page.tabId === "a"), "default page is owned by the native pool");
   }
-  writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
-  console.log(nativeLayout ? "PASS selected native owner, pooled page, no RN layout/gesture hosts or empty pointer blockers" : "PASS legacy layout keeps the legacy window owner and pooled page");
+  if (distribution) {
+    console.log(`PASS distribution launch reports windowNativeLayout=${nativeLayout}`);
+  } else {
+    writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
+    console.log(nativeLayout ? "PASS selected native owner, pooled page, no RN layout/gesture hosts or empty pointer blockers" : "PASS legacy layout keeps the legacy window owner and pooled page");
+  }
 } finally {
   if (app) await app.quit();
 }

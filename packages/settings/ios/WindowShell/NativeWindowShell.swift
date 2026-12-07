@@ -628,6 +628,12 @@ final class ShellHost {
 }
 
 extension ShellHost {
+  var canPlaceTabSelectionEarly: Bool {
+    ownsNativeLayout && !layoutStopped && !spacesTransitioning && spacesFullscreen != true
+      && lastLayoutInput != nil && lastLayoutInput?.fullscreenTabId == nil
+      && NativeLaunchWork.scheduler.chromeCommittedAt != nil
+  }
+
   private func rendererOwnsFullscreen(_ window: NSWindow) -> Bool {
     let selector = NSSelectorFromString("windowFullScreenIsForPage:")
     guard let host = NSClassFromString("ACChromeWindowHost") as? NSObject.Type,
@@ -817,6 +823,9 @@ extension ShellHost {
       LayoutTrace.event("layoutPublished", "\(shell.windowId) \(layoutRevision) changed:\(changed)")
       #endif
       layoutGeneration = layoutController.layoutGeneration
+      if lastLayoutInput == nil, NativeLaunchWork.scheduler.chromeCommittedAt != nil {
+        TabPoolHost.shared.schedulePagePlacement()
+      }
       lastLayoutInput = input
       lastChildAnchors = children
       if changed || toolbarBecameReady, layoutReader != nil { sendLayoutAnchors(toolbarReady: toolbarReady) }

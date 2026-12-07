@@ -182,6 +182,10 @@ final class TabPoolHost {
     pool?.reconcile()
   }
 
+  func schedulePagePlacement() {
+    FrameUpdates.schedule(self) { [weak self] in self?.pool?.reconcileIfNeeded() }
+  }
+
   func devPageEvent(_ tabId: String, _ name: String, _ payload: [String: Any]) -> Bool {
     #if DEBUG
       guard let entry = pages[tabId] else { return false }
@@ -212,10 +216,31 @@ final class TabPoolHost {
     let trace = LayoutTrace.begin("poolReceive")
     defer { LayoutTrace.end(trace) }
     #endif
+    let selection = switchedPooledPage(in: next)
     state = next
     for tabId in props.keys where next.tabs[tabId] == nil { props[tabId] = nil }
-    refresh()
+    if selection != nil, let pool {
+      pool.reconcile()
+    } else {
+      refresh()
+    }
     stateObservers.forEach { $0() }
+    if let selection, case .slot(.card)? = pool?.place(selection),
+      let page = pages[selection]?.view as? SolaraCoreWebView, page.visible {
+      SolaraCoreWebView.drainPainting()
+    }
+  }
+
+  private func switchedPooledPage(in next: BrowserState) -> String? {
+    guard let state, let windowId = next.ui.focusedWindowId,
+      state.ui.focusedWindowId == windowId,
+      let host = NativeWindowShell.host(windowId), host.canPlaceTabSelectionEarly, let window = host.shell.window,
+      state.windows[windowId]?.profileId == next.windows[windowId]?.profileId,
+      let previous = state.activeTabId(windowId), let selection = next.activeTabId(windowId), previous != selection,
+      state.peeks[windowId] == nil, next.peeks[windowId] == nil,
+      Splits.splitOf(state, previous) == nil, Splits.splitOf(next, selection) == nil,
+      next.tabs[selection]?.unloaded != true, pages[selection]?.view.window === window else { return nil }
+    return selection
   }
 
   private func preparePlacement() {

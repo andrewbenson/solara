@@ -101,7 +101,7 @@ public final class ToolbarView: NSView {
     onAnchors = { _ in }
     onLayoutAnchorsChange = {}
     guard reusable else { return false }
-    resetPresentation()
+    resetPresentation(reusingNavigationButtons: true)
     return true
   }
 

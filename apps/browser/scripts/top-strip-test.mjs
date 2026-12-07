@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateNativeWork, validateWindowContract } from "./perf/native-work.mjs";
+import { isDeepStrictEqual } from "node:util";
 import { inflateSync } from "node:zlib";
 import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
@@ -913,8 +914,8 @@ async function trailingControls() {
         "profile slot has a finite frame": () => frame(controls?.profileSlot, true),
         "strip contains a tab": () => window?.topStrip?.items?.items?.some((item) => item.kind === "tab"),
       });
-      const current = JSON.stringify([controls, window?.topStrip?.items]);
-      if (!failed.length && current === previous) return window;
+      const current = [controls, window?.topStrip?.items];
+      if (!failed.length && isDeepStrictEqual(current, previous)) return window;
       if (!failed.length) failed = ["controls and tab frames are unchanged across consecutive snapshots"];
       previous = failed.length === 1 && failed[0] === "controls and tab frames are unchanged across consecutive snapshots" ? current : undefined;
       await sleep(50);

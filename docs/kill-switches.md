@@ -37,6 +37,7 @@ Read once at launch from the environment, for a bench or a bisect; each falls ba
 
 | Variable | Off means |
 |---|---|
+| `SOLARA_NATIVE_WINDOW_LAYOUT=0` | Browser windows use the default legacy React Native layout for this launch. Set `SOLARA_NATIVE_WINDOW_LAYOUT=1` to opt into the native layout in a distribution or development build with the required shell and pane capabilities. |
 | `SOLARA_EARLY_WINDOW_FIRST=off` | the launch tab starts before the early window is made, as before (`SolaraCoreHost.mm`) |
 | `SOLARA_LAUNCH_SPARE_RENDERER=off` | no spare renderer is started for the launch tab; its navigation launches one |
 | `SOLARA_SCRIPT_LOADER_AT_ONCE=off` | a content-script loader made after extensions are ready waits one task to start (engine) |

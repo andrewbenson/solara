@@ -30,6 +30,22 @@ private final class PoolFlippedFrameContainer: NSView {
 
 @MainActor
 struct TabViewPoolFrameTests {
+  @Test func flushingPendingPlacementConsumesTheScheduledReconcile() {
+    let rig = TabViewPoolTests.Rig()
+    defer { rig.window.close() }
+    var preparations = 0
+    rig.pool.preparePlacement = { preparations += 1 }
+    rig.slots.set(.card("w1"), container: rig.card)
+    rig.pool.update([TabViewWanted(tabId: "a", windowId: "w1", shown: .card)])
+
+    rig.pool.reconcileIfNeeded()
+    #expect(rig.pool.place("a") == .slot(.card("w1")))
+    #expect(preparations == 1)
+
+    rig.turn()
+    #expect(preparations == 1)
+  }
+
   @Test func aNewShownPageStartsHiddenAtItsFinalViewportWithOneResize() throws {
     let rig = TabViewPoolTests.Rig()
     rig.pool.nativePlacement = { _ in true }

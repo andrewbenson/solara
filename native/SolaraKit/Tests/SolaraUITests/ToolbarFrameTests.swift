@@ -74,6 +74,28 @@ struct ToolbarFrameTests {
     }
   }
 
+  @Test func rebindingAnIdlePaneToolbarKeepsItsFieldAndRetiresTheOldAction() throws {
+    let toolbar = ToolbarView(frame: CGRect(x: 0, y: 0, width: 600, height: 42))
+    toolbar.update(ToolbarWebKitPillTests.state(extensions: ToolbarWebKitPillTests.pill))
+    toolbar.layoutSubtreeIfNeeded()
+    let oldField = try #require(ToolbarWebKitPillTests.fieldIn(toolbar))
+    let pill = try #require(ToolbarWebKitPillTests.buttons(in: toolbar).first { $0.state.id == "webkit" })
+    let oldAction = pill.onClick
+
+    #expect(toolbar.resetForTabRebind())
+    var next = ToolbarWebKitPillTests.state(extensions: "")
+    next.tabId = "t2"
+    next.url?.host = "next.example"
+    toolbar.update(next)
+    toolbar.layoutSubtreeIfNeeded()
+    let rebound = try #require(ToolbarWebKitPillTests.fieldIn(toolbar))
+    #expect(rebound === oldField)
+    #expect(rebound.state?.host == "next.example")
+    #expect(pill.superview == nil)
+    oldAction(ToolbarClick(id: "webkit", kind: .press))
+    #expect(ToolbarInfoPopover.describe() == nil)
+  }
+
   @Test func anIconsOnlyToolbarHasNoSurfaceButKeepsTheAddressPill() throws {
     let f = ToolbarResizeTests.Fixture(bare: false)
     f.toolbar.update(Self.state(windowToolbar: true))

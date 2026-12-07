@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "defaults", "off", "layout", "audit", "settings", "sync", "calibrate"];
-const DEFAULT_LEGS = ["control", "defaults", "off", "layout", "audit", "settings"];
+const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "settings", "sync", "calibrate"];
+const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
@@ -25,9 +25,12 @@ listener this script owns, so any request React Native makes for its bundle or t
            extension and downloads handlers, started the updater, Settings' services, the sidebar drag bridge and
            pairing (storeUnavailable.state's nativeSetup) and declared every hosted kind, a window
            opens, its tab loads a page from a local server (the server
-           sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, nothing asks the
-           listener or :8081 for anything, and Quit ends the process within 15 s with no crash report or teardown
+           sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, and shortcuts create
+           a tab, a browser window and a private window. Native counts stay zero through Quit and the bundle listener
+           sees no requests. Quit ends the process within 15 s with no crash report or teardown
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
+  unavailable  React Native off takes precedence over the Debug override for a failed store open
+  safe     launch in Safe Mode, open native Settings and verify the same zero counts through quit
   layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
@@ -131,7 +134,8 @@ const listenPages = async () => {
 const tcpPeers = (pid) => {
   try {
     return execFileSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP"], { encoding: "utf8", timeout: 10000 }).split("\n").slice(1).filter(Boolean);
-  } catch {
+  } catch (error) {
+    if (error.status !== 1 || error.stderr?.length) throw error;
     return [];
   }
 };
@@ -173,6 +177,17 @@ const stop = async (app) => {
   return app.quit();
 };
 const storeOpened = (app) => until("the native store opened", () => app.probe("storeUnavailable.state", {}, { timeout: 5000 }), (s) => s.storeOpened || s.shown, 60000);
+const noReactNative = { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 };
+const assertNoReactNative = (state) => {
+  assert.equal(state.reactNativeStarted, false);
+  assert.deepEqual(state.reactNative, noReactNative);
+  return state.reactNative;
+};
+const assertQuitCounts = (app) => {
+  const match = app.output().match(/\[react-native-probe\] quit (\{[^\n]+\})/);
+  assert.ok(match, "native React Native counts were recorded at quit");
+  assert.deepEqual(JSON.parse(match[1]), noReactNative);
+};
 const snapshot = (app, args = {}) => app.snapshot(args, { timeout: 10000 });
 const browserWindow = (snap) => snap.windows?.find((w) => w.id === "w1");
 const press = (app, key, keyCode, modifiers = ["command"], how = {}) => app.probe("input.key", { windowId: "w1", key, modifiers, keyCode, ...how }, { timeout: 10000 });
@@ -189,7 +204,12 @@ if (legs.includes("control")) {
         const state = await storeOpened(app);
         assert.equal(state.reactNativeStarted, true, "React Native starts when explicitly enabled");
         await until("React Native asked the listener for its bundle", async () => metro.connections(), (n) => n > 0, 30000);
-        return { connections: metro.connections(), requests: metro.requests().slice(0, 4) };
+        const counts = (await until("React Native created a root and a runtime", () => app.probe("storeUnavailable.state", {}),
+          (s) => s.reactNative?.roots > 0 && s.reactNative.bridges + s.reactNative.hosts > 0)).reactNative;
+        assert.equal(counts.factories, 1);
+        assert.ok(counts.bundleRequests > 0);
+        if (counts.bridges > 0) assert.ok(counts.scriptLoads > 0);
+        return { ...counts, connections: metro.connections(), requests: metro.requests().slice(0, 4) };
       });
     } finally {
       await stop(app).catch((e) => rep.log(`couldn't quit the control: ${e.message}`));
@@ -210,17 +230,83 @@ if (legs.includes("defaults")) {
   try {
     await check("default-native-layout-without-react-native", async () => {
       app = await start("defaults", { metro, pages, env: { SOLARA_REACT_NATIVE: null, SOLARA_NATIVE_WINDOW_LAYOUT: null } });
-      assert.equal((await storeOpened(app)).reactNativeStarted, false);
+      assertNoReactNative(await storeOpened(app));
       const win = await until("the default window is visible with native layout", () => snapshot(app),
         (state) => browserWindow(state)?.visible && browserWindow(state)?.shell?.contract?.nativeLayout, 8000);
+      const quit = await stop(app);
+      assert.equal(quit.how, "quit");
+      assertQuitCounts(app);
       assert.equal(metro.connections(), 0);
-      return { nativeLayout: browserWindow(win).shell.contract.nativeLayout };
+      return { nativeLayout: browserWindow(win).shell.contract.nativeLayout, ...noReactNative };
     });
   } finally {
     for (const [name, value] of overrides) process.env[name] = value;
-    if (app) await stop(app);
+    if (app && running.has(app)) await stop(app);
     metro.close();
     pages.close();
+  }
+}
+
+if (legs.includes("unavailable")) {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  try {
+    await check("off-store-unavailable", async () => {
+      const app = await start("unavailable", { off: true, metro, pages, tabs: 0, env: {
+        SOLARA_TEST_STORE_OPEN_FAIL: "openFailed", SOLARA_TEST_START_RN_WHEN_UNAVAILABLE: "1",
+      } });
+      try {
+        const state = await until("the native recovery window is shown with React Native off",
+          () => app.probe("storeUnavailable.state", {}, { timeout: 3000 }), (s) => s.shown, 8000);
+        assert.equal(state.chromeWindows, 0);
+        assertNoReactNative(state);
+      } finally {
+        const quit = await stop(app);
+        assert.equal(quit.how, "quit");
+      }
+      assertQuitCounts(app);
+      assert.equal(metro.connections(), 0);
+      return noReactNative;
+    });
+  } finally {
+    metro.close();
+    pages.close();
+  }
+}
+
+if (legs.includes("safe")) {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  const suite = `solara-rn-off-safe-${process.pid}-${Date.now()}`;
+  try {
+    await check("off-safe-mode", async () => {
+      const app = await start("safe", { off: true, metro, pages, env: {
+        SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1",
+      } });
+      try {
+        const state = await storeOpened(app);
+        assert.equal(state.safeMode, true);
+        assert.equal(state.engineSafeMode, true);
+        assertNoReactNative(state);
+        await until("a Safe Mode browser window", () => snapshot(app),
+          (s) => s.windows?.some((w) => w.kind === "browser" && w.visible));
+        const win = (await snapshot(app)).windows.find((w) => w.kind === "browser" && w.visible);
+        await app.probe("input.key", { windowId: win.id, key: ",", keyCode: 43, modifiers: ["command"] });
+        await until("native Settings in Safe Mode", () => snapshot(app),
+          (s) => s.windows?.some((w) => w.id === "settings" && w.visible && w.settings));
+        assertNoReactNative(await storeOpened(app));
+      } finally {
+        const quit = await stop(app);
+        assert.equal(quit.how, "quit");
+      }
+      assertQuitCounts(app);
+      assert.equal(metro.connections(), 0);
+      return noReactNative;
+    });
+  } finally {
+    metro.close();
+    pages.close();
+    try { execFileSync("defaults", ["delete", suite], { timeout: 5000, stdio: "ignore" }); } catch {}
   }
 }
 
@@ -484,7 +570,7 @@ async function runLaunch(mode) {
     if (off && runsChecks) {
       await check("react-native-off", async () => {
         const state = await storeOpened(app);
-        assert.equal(state.reactNativeStarted, false, `React Native never starts: ${q(state)}`);
+        assertNoReactNative(state);
         await until("the app logged that React Native is off", async () => app.output(), (t) => t.includes("[launch] React Native is off: SOLARA_REACT_NATIVE=0"), 10000);
         return { storeOpened: state.storeOpened, shown: state.shown };
       });
@@ -544,8 +630,28 @@ async function runLaunch(mode) {
       });
     }
     if (off && runsChecks) {
+      await check("react-native-off-window-and-tab-commands", async () => {
+        const before = await snapshot(app);
+        const first = browserWindow(before);
+        await press(app, "t", 17, ["command"], inPage);
+        await until("a new tab in the original window", () => snapshot(app),
+          (s) => browserWindow(s)?.tabIds?.length > first.tabIds.length);
+        await press(app, "n", 45, ["command"], inPage);
+        await until("a second browser window", () => snapshot(app),
+          (s) => s.windows?.some((w) => w.id !== "w1" && w.kind === "browser" && !w.incognito && w.visible));
+        await press(app, "N", 45, ["command", "shift"], inPage);
+        await until("a private window", () => snapshot(app),
+          (s) => s.windows?.some((w) => w.incognito && w.visible && w.tabIds?.length > 0));
+        return assertNoReactNative(await storeOpened(app));
+      });
+    }
+    if (off && runsChecks) {
       await check("no-metro-request", async () => {
-        const peers = tcpPeers(app.pid).filter((l) => l.includes(":8081") || l.includes(`:${metro.port}`));
+        const metroPorts = new Set([8081, metro.port, Number(process.env.METRO_PORT)]);
+        const peers = tcpPeers(app.pid).filter((line) => {
+          const remote = line.match(/->\S+:(\d+)/);
+          return remote && metroPorts.has(Number(remote[1]));
+        });
         assert.deepEqual(peers, [], "no socket to Metro or the bundle listener");
         assert.equal(metro.connections(), 0, `nothing asked the bundle listener for anything: ${q(metro.requests())}`);
         return { connections: 0 };
@@ -559,7 +665,9 @@ async function runLaunch(mode) {
         assert.ok(Date.now() - t0 <= 15000, `within 15 s: ${Date.now() - t0} ms`);
         assert.doesNotMatch(app.output(), /Teardown watchdog expired/, "no teardown watchdog");
         assert.deepEqual(crashReportsForInstance(app.data, pid, launchedAt), [], "no crash report");
-        return { ms: Date.now() - t0 };
+        assertQuitCounts(app);
+        assert.equal(metro.connections(), 0, "no requests through quit");
+        return { ...noReactNative, ms: Date.now() - t0 };
       });
     }
   } finally {

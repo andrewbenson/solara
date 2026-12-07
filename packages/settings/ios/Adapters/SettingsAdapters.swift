@@ -52,6 +52,7 @@ enum SettingsAdapters {
 
   @discardableResult
   static func js(_ name: String, _ args: Any...) async -> Any? {
+    guard ReactNativeLaunch.startsThisLaunch else { return nil }
     do {
       return try await SettingsJS.shared.invoke(name, args)
     } catch {

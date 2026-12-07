@@ -47,14 +47,14 @@ enum NativeWindowShell {
   }
 
   nonisolated static var nativeLayout: Bool {
-    LaunchSwitches.shared.isOn(.nativeWindowLayout) && (NativePaneRoots.available || !ReactNativeLaunch.startsThisLaunch) && mainOnTop
+    LaunchSwitches.shared.isOn(.nativeWindowLayout) && (NativePaneRoots.available || WindowHost.makeReactNativeView == nil) && mainOnTop
   }
 
   nonisolated static var legacyLayoutReason: String? {
     if !enabled { return "native shell disabled" }
     if !NativeStoreHandle.opened { return "native workspace not opened" }
     if !LaunchSwitches.shared.isOn(.nativeWindowLayout) { return "native layout switch or prerequisite disabled" }
-    if ReactNativeLaunch.startsThisLaunch, !NativePaneRoots.available { return "pane guest factory unavailable" }
+    if WindowHost.makeReactNativeView != nil, !NativePaneRoots.available { return "pane guest factory unavailable" }
     if !mainOnTop { return "native page pool unavailable" }
     return nil
   }
@@ -70,7 +70,7 @@ enum NativeWindowShell {
   static func install() {
     guard !installed, let make = WindowHost.makeContentView else { return }
     installed = true
-    installFallbackPreferences(make)
+    if WindowHost.makeReactNativeView != nil { installFallbackPreferences(make) }
     guard enabled, let makeWithFallback = WindowHost.makeContentView else { return }
     NativeLaunchWork.install()
     let prepare = WindowHost.prepareContent
@@ -82,8 +82,10 @@ enum NativeWindowShell {
       return true
     }
     NativeSplitChrome.start()
-    SettingsJS.shared.onConnect {
-      for id in lifetimes.ids { lifetimes.host(id)?.connectGuest() }
+    if WindowHost.makeReactNativeView != nil {
+      SettingsJS.shared.onConnect {
+        for id in lifetimes.ids { lifetimes.host(id)?.connectGuest() }
+      }
     }
     if !nativeLayout {
       legacyObservation.install { store, isCurrent in
@@ -114,7 +116,7 @@ enum NativeWindowShell {
       #if DEBUG || SOLARA_PERF_TRACE
       let rootTrace = LayoutTrace.begin("windowRoot", windowId)
       #endif
-      let root = ReactNativeLaunch.startsThisLaunch ? makeWithFallback(windowId) : nil
+      let root = WindowHost.makeWindowGuest(windowId, kind: "browser")
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(rootTrace)
       let shellTrace = LayoutTrace.begin("windowShell", windowId)
@@ -143,6 +145,8 @@ enum NativeWindowShell {
           store.sequence { updateFallbackPreferences(store.state, revision: store.rev) }
         }
       }
+      if !enabled, isBrowserWindow(windowId),
+        let guest = WindowHost.makeWindowGuest(windowId, kind: "browser") { return guest }
       return make(windowId)
     }
     _ = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPrivateWindowClosed"), object: nil, queue: .main) { note in

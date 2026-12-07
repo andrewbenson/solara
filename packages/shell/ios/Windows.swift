@@ -96,7 +96,7 @@ public enum WindowHost {
   }
 
   nonisolated(unsafe) public static var makeContentView: ((_ windowId: String) -> NSView)?
-  nonisolated(unsafe) public static var makeRootView: ((_ module: String, _ props: [String: Any]) -> NSView?)?
+  nonisolated(unsafe) public static var makeReactNativeView: ((_ module: String, _ props: [String: Any]) -> NSView?)?
   @MainActor public static var prepareContent: ((_ windowId: String, _ root: NSView, _ committed: @escaping () -> Void) -> Bool)?
   nonisolated(unsafe) public private(set) static var openingKinds: [String: String] = [:]
 
@@ -108,7 +108,11 @@ public enum WindowHost {
   @MainActor public static var retainedWindowId: String? { WindowManager.shared.retainedWindowId }
   #endif
 
-  static func makeContent(_ make: (String) -> NSView, id: String, kind: String) -> NSView {
+  public static func makeWindowGuest(_ id: String, kind: String) -> NSView? {
+    makeReactNativeView?("main", ["windowId": id, "kind": kind])
+  }
+
+  static func makeRootView(_ make: (String) -> NSView, id: String, kind: String) -> NSView {
     openingKinds[id] = kind
     defer { openingKinds[id] = nil }
     return make(id)
@@ -409,12 +413,12 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if small { smallIds.insert(id) }
     if let chromeWindow = ChromeWindows.makeWindow(profile: profile, chromeWindow: chromeWindow, appWindow: small ? claim : id) {
       if incognito { chromeWindow.appearance = NSAppearance(named: .darkAqua) }
-      let root = WindowHost.makeContent(makeContentView, id: id, kind: small ? "small" : "browser")
+      let root = WindowHost.makeRootView(makeContentView, id: id, kind: small ? "small" : "browser")
       ChromeWindows.embed(root, in: chromeWindow)
       if small || animated, !chromeWindow.isVisible { entrances[id] = !small || frame == nil }
       holdUntilContent(chromeWindow, id: id, root: root, admit: !small)
       noteFirstContent(id: id, root: root)
-      keepContentSizedAcrossReloads(id: id, root: root)
+      if WindowHost.makeReactNativeView != nil { keepContentSizedAcrossReloads(id: id, root: root) }
       ChromeWindows.onSwap { [weak self] from, to in self?.adopt(from: from, to: to) }
       observeDelegateNotifications(chromeWindow)
       if small { configureSmall(chromeWindow) }
@@ -422,7 +426,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     let window = makeWindow()
     let controller = NSViewController()
-    controller.view = WindowHost.makeContent(makeContentView, id: id, kind: small ? "small" : "browser")
+    controller.view = WindowHost.makeRootView(makeContentView, id: id, kind: small ? "small" : "browser")
     controller.view.frame = NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size)
     window.contentViewController = controller
     window.delegate = self
@@ -797,7 +801,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   private func openAux(id: String, kind: String, title: String) {
-    guard let makeContentView = WindowHost.makeContentView else { return }
+    guard let controller = WindowHost.makeAuxController?(id, kind) else {
+      NSLog("[window] %@ is unavailable", kind)
+      return
+    }
     let settings = kind == "settings"
     let size = settings ? NSSize(width: 820, height: 640) : NSSize(width: 640, height: 600)
     var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
@@ -809,10 +816,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     window.isReleasedWhenClosed = false
     window.minSize = settings ? NSSize(width: 720, height: 480) : size
     window.tabbingMode = .disallowed
-    let native = WindowHost.makeAuxController?(id, kind)
-    let controller = native ?? NSViewController()
-    let root = native?.view ?? WindowHost.makeContent(makeContentView, id: id, kind: kind)
-    controller.view = root
     controller.view.frame = NSRect(origin: .zero, size: size)
     window.contentViewController = controller
     window.setContentSize(size)
@@ -821,7 +824,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     windows[id] = window
     if !window.setFrameUsingName("Solara\(kind.capitalized)") { window.center() }
     window.setFrameAutosaveName("Solara\(kind.capitalized)")
-    if native == nil { keepContentSizedAcrossReloads(id: id, root: root) }
     relayoutRoot(window)
     window.makeKeyAndOrderFront(nil)
     LeftEdgeWatcher.shared.registered(id)

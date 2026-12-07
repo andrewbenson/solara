@@ -38,7 +38,8 @@ enum NativeLittleSolara {
     }
     WindowHost.makeContentView = { windowId in
       guard isSmallWindow(windowId) || WindowHost.openingKinds[windowId] == "small" else { return make(windowId) }
-      let host = LittleSolaraHost(windowId: windowId, root: make(windowId))
+      let root = WindowHost.makeWindowGuest(windowId, kind: "small") ?? make(windowId)
+      let host = LittleSolaraHost(windowId: windowId, root: root)
       lifetimes.adopt(windowId, host)
       host.shell.onWindowChange = { [weak host] in
         guard let host, lifetimes.host(windowId) === host else { return }

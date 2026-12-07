@@ -47,6 +47,7 @@ final class ProbeHost {
       files.clearStale()
       let host = ProbeHost(files: files)
       active = host
+      ReactNativeDelegate.observeScriptLoads()
       host.timer = Timer(timeInterval: 0.05, repeats: true) { [weak host] _ in
         MainActor.assumeIsolated { host?.poll() }
       }
@@ -390,6 +391,15 @@ final class ProbeHost {
   }
   #endif
 
+  static func recordReactNativeAtQuit() {
+    guard let active, (try? active.files.recheck()) != nil else { return }
+    let counts = ReactNativeDelegate.probeState(factory: (NSApp.delegate as? AppDelegate)?.factory)
+    if let json = try? JSONSerialization.data(withJSONObject: counts, options: .sortedKeys),
+      let line = String(data: json, encoding: .utf8) {
+      NSLog("[react-native-probe] quit %@", line)
+    }
+  }
+
   private static func storeUnavailableState() -> [String: Any] {
     var state = StoreUnavailableWindow.probeState()
     state["pid"] = getpid()
@@ -399,7 +409,9 @@ final class ProbeHost {
     state["safeModeReason"] = NativeStore.safeMode ? reason : NSNull()
     state["engineSafeMode"] = SolaraCoreHost.safeMode
     state["chromeWindows"] = SolaraCoreHost.chromeWindows.count
-    state["reactNativeStarted"] = (NSApp.delegate as? AppDelegate)?.reactNativeFactory != nil
+    let factory = (NSApp.delegate as? AppDelegate)?.factory
+    state["reactNativeStarted"] = factory != nil
+    state["reactNative"] = ReactNativeDelegate.probeState(factory: factory)
     state["nativeSetup"] = NativeLaunchSetup.probeFacts.merging([
       "downloadsHandler": SolaraCoreServices.downloadsHandler != nil, "engineEvents": SolaraCoreHost.eventHandler != nil,
       "chromeUI": SolaraCoreHost.chromeUIHandler != nil, "extensions": SolaraCoreServices.extensionsHandler != nil,

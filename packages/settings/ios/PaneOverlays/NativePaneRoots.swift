@@ -12,7 +12,7 @@ enum NativePaneRoots {
     NativeWindowShell.enabled && LaunchSwitches.shared.isOn(.shellPanes)
   }
 
-  nonisolated static var available: Bool { enabled && WindowHost.makeRootView != nil }
+  nonisolated static var available: Bool { enabled && WindowHost.makeReactNativeView != nil }
 
   nonisolated static func active(_ windowId: String) -> Bool { available && NativeWindowShell.active(windowId) }
 
@@ -162,7 +162,7 @@ final class PaneRootsHost {
     roots = PaneRoots(
       windowId: windowId,
       makeRoot: { tabId in
-        guard !NativePaneRoots.refusedTabs.contains(tabId), let root = WindowHost.makeRootView?("pane", Self.props(windowId, tabId, shown: false))
+        guard !NativePaneRoots.refusedTabs.contains(tabId), let root = WindowHost.makeReactNativeView?("pane", Self.props(windowId, tabId, shown: false))
         else { return nil }
         if root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
         if root.responds(to: Selector(("setBackgroundColor:"))) { root.setValue(nil, forKey: "backgroundColor") }
@@ -220,7 +220,7 @@ final class PaneRootsHost {
     }
     for id in visible where roots.root(id) == nil {
       guard fallbacks[id] == nil else { continue }
-      guard let root = WindowHost.makeRootView?("paneFallbackSlot", [:]),
+      guard let root = WindowHost.makeReactNativeView?("paneFallbackSlot", [:]),
         root.responds(to: Selector(("reactTag"))), let tag = root.value(forKey: "reactTag") as? NSNumber else { continue }
       if root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
       if root.responds(to: Selector(("setBackgroundColor:"))) { root.setValue(nil, forKey: "backgroundColor") }

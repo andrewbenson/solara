@@ -77,6 +77,15 @@ import Testing
     #expect(!release.contains { $0.contains("SOLARA_REMOTE_DEBUGGING_PORT") })
   }
 
+  @Test(arguments: [false, true])
+  func relaunchPreservesExplicitReactNativeOff(development: Bool) {
+    let variable = ReactNativeLaunch.variable
+    let off = Self.passed(Self.arguments([variable: "0"], development: development))
+    #expect(off == ["--env", "\(variable)=0"] + Self.tokenArguments + [Self.bundle])
+    let on = Self.passed(Self.arguments([variable: "1"], development: development))
+    #expect(on == Self.tokenArguments + [Self.bundle])
+  }
+
   @Test func aNormalInstanceRelaunchesInFrontWithOnlyTheToken() {
     let passed = Self.passed(Self.arguments(["HOME": "/Users/x", "PATH": "/bin"], development: true))
     #expect(passed == Self.tokenArguments + [Self.bundle])

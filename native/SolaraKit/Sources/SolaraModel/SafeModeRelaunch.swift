@@ -16,7 +16,8 @@ public enum SafeModeRelaunch {
   public static func arguments(
     waitingFor pid: Int32, bundlePath: String, executableName: String, environment: [String: String], development: Bool, safeModeToken: String
   ) -> [String] {
-    let names = passedVariables + (development ? developmentVariables : [])
+    let reactNativeOff = environment[ReactNativeLaunch.variable] == "0" ? [ReactNativeLaunch.variable] : []
+    let names = passedVariables + reactNativeOff + (development ? developmentVariables : [])
     let passed = names.flatMap { name -> [String] in
       guard !name.hasPrefix("SOLARA_TEST_"), let value = environment[name], !value.isEmpty else { return [] }
       return ["--env", "\(name)=\(value)"]

@@ -9,11 +9,29 @@ import SolaraStore
 import SolaraStoreAdapter
 import SolaraSyncAdapter
 import ReactAppDependencyProvider
+#if SOLARA_PROBES
+import Synchronization
+#endif
 
 final class AppDelegate: ExpoAppDelegate {
   private var reactNativeDelegate: ExpoReactNativeFactoryDelegate?
-  private(set) var reactNativeFactory: RCTReactNativeFactory?
   private var storeUnavailable: Bool { MainActor.assumeIsolated { StoreUnavailableWindow.presented } }
+
+  private var testsReactNativeWithUnavailableStore: Bool {
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    return ReactNativeLaunch.startsThisLaunch && environment["SOLARA_TEST_START_RN_WHEN_UNAVAILABLE"] == "1"
+      && environment["SOLARA_DATA_DIR"]?.isEmpty == false
+    #else
+    return false
+    #endif
+  }
+
+  override func applicationWillFinishLaunching(_ notification: Notification) {
+    if ReactNativeLaunch.startsThisLaunch && (NativeStore.shared != nil || testsReactNativeWithUnavailableStore) {
+      super.applicationWillFinishLaunching(notification)
+    }
+  }
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     #if SOLARA_PROBES
@@ -21,11 +39,8 @@ final class AppDelegate: ExpoAppDelegate {
     #endif
     #if DEBUG
     let environment = ProcessInfo.processInfo.environment
-    let startsReactNativeAnyway = environment["SOLARA_TEST_START_RN_WHEN_UNAVAILABLE"] == "1" && environment["SOLARA_DATA_DIR"]?.isEmpty == false
-    #else
-    let startsReactNativeAnyway = false
     #endif
-    if !startsReactNativeAnyway, MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) { return }
+    if !testsReactNativeWithUnavailableStore, MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) { return }
     MainActor.assumeIsolated {
       ShellApp.saveForQuit = {
         await SyncModule.pauseForApplicationQuit()
@@ -67,14 +82,10 @@ final class AppDelegate: ExpoAppDelegate {
 
     }
     let factory = ReactNativeLaunch.startsThisLaunch ? startReactNativeFactory() : nil
-
     WindowHost.makeWindow = { BrowserWindow() }
-    WindowHost.makeContentView = { [weak factory] windowId in
-      (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
-        withModuleName: "main", initialProperties: ["windowId": windowId, "kind": WindowHost.openingKinds[windowId] ?? "browser"], launchOptions: nil) ?? WindowRootWithoutReactNative()
-    }
+    WindowHost.makeContentView = { _ in EmptyWindowContent() }
     if let factory {
-      WindowHost.makeRootView = { [weak factory] module, props in
+      WindowHost.makeReactNativeView = { [weak factory] module, props in
         (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
           withModuleName: module, initialProperties: props, launchOptions: nil)
       }
@@ -84,13 +95,12 @@ final class AppDelegate: ExpoAppDelegate {
     NativeHooks.start()
     if let factory {
       factory.rootViewFactory.initializeReactHost(launchOptions: nil)
+      super.applicationDidFinishLaunching(notification)
     } else if ProcessInfo.processInfo.environment[ReactNativeLaunch.variable] == "0" {
       NSLog("[launch] React Native is off: %@=0", ReactNativeLaunch.variable)
     } else {
       NSLog("[launch] React Native is off: native window layout")
     }
-
-    super.applicationDidFinishLaunching(notification)
   }
 
   private func startReactNativeFactory() -> ExpoReactNativeFactory {
@@ -98,9 +108,24 @@ final class AppDelegate: ExpoAppDelegate {
     let factory = ExpoReactNativeFactory(delegate: delegate)
     delegate.dependencyProvider = RCTAppDependencyProvider()
     reactNativeDelegate = delegate
-    reactNativeFactory = factory
     bindReactNativeFactory(factory)
     return factory
+  }
+
+  override func applicationDidBecomeActive(_ notification: Notification) {
+    if factory != nil { super.applicationDidBecomeActive(notification) }
+  }
+
+  override func applicationWillResignActive(_ notification: Notification) {
+    if factory != nil { super.applicationWillResignActive(notification) }
+  }
+
+  override func applicationDidHide(_ notification: Notification) {
+    if factory != nil { super.applicationDidHide(notification) }
+  }
+
+  override func applicationWillUnhide(_ notification: Notification) {
+    if factory != nil { super.applicationWillUnhide(notification) }
   }
 
   override func application(_ application: NSApplication, open urls: [URL]) {
@@ -120,7 +145,10 @@ final class AppDelegate: ExpoAppDelegate {
   }
 
   override func applicationWillTerminate(_ notification: Notification) {
-    super.applicationWillTerminate(notification)
+    if factory != nil { super.applicationWillTerminate(notification) }
+    #if SOLARA_PROBES
+    MainActor.assumeIsolated { ProbeHost.recordReactNativeAtQuit() }
+    #endif
     atexit {
       fflush(nil)
       _exit(0)
@@ -141,7 +169,7 @@ final class AppDelegate: ExpoAppDelegate {
 
   override func application(_ application: NSApplication, willContinueUserActivityWithType userActivityType: String) -> Bool {
     if storeUnavailable { return false }
-    return userActivityType == NSUserActivityTypeBrowsingWeb || super.application(application, willContinueUserActivityWithType: userActivityType)
+    return userActivityType == NSUserActivityTypeBrowsingWeb || (factory != nil && super.application(application, willContinueUserActivityWithType: userActivityType))
   }
 
   override func application(
@@ -150,7 +178,7 @@ final class AppDelegate: ExpoAppDelegate {
     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
   ) -> Bool {
     if storeUnavailable { return false }
-    return Handoff.continue(userActivity) || super.application(application, continue: userActivity, restorationHandler: restorationHandler)
+    return Handoff.continue(userActivity) || (factory != nil && super.application(application, continue: userActivity, restorationHandler: restorationHandler))
   }
 
   func application(_ sender: NSApplication, delegateHandlesKey key: String) -> Bool {
@@ -163,11 +191,45 @@ final class AppDelegate: ExpoAppDelegate {
 }
 
 final class ReactNativeDelegate: ExpoReactNativeFactoryDelegate {
+  #if SOLARA_PROBES
+  private static let activity = Mutex((roots: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0))
+
+  static func probeState(factory: RCTReactNativeFactory?) -> [String: Int] {
+    activity.withLock {
+      ["factories": factory == nil ? 0 : 1, "roots": $0.roots,
+        "bridges": factory?.rootViewFactory.bridge == nil ? 0 : 1,
+        "hosts": factory?.rootViewFactory.value(forKey: "reactHost") == nil ? 0 : 1,
+        "bundleRequests": $0.bundleRequests, "localBundleRequests": $0.localBundleRequests, "scriptLoads": $0.scriptLoads]
+    }
+  }
+
+  static func observeScriptLoads() {
+    _ = NotificationCenter.default.addObserver(forName: Notification.Name("RCTBridgeWillDownloadScriptNotification"),
+      object: nil, queue: nil) { _ in activity.withLock { $0.scriptLoads += 1 } }
+  }
+
+  override func customize(_ rootView: NSView) {
+    Self.activity.withLock { $0.roots += 1 }
+    super.customize(rootView)
+  }
+  #endif
+
   override func sourceURL(for bridge: RCTBridge) -> URL? {
     bridge.bundleURL ?? bundleURL()
   }
 
   override func bundleURL() -> URL? {
+    #if SOLARA_PROBES
+    Self.activity.withLock { $0.bundleRequests += 1 }
+    #endif
+    let url = resolveBundleURL()
+    #if SOLARA_PROBES
+    if url?.isFileURL == true { Self.activity.withLock { $0.localBundleRequests += 1 } }
+    #endif
+    return url
+  }
+
+  private func resolveBundleURL() -> URL? {
     #if DEBUG
     if let location = ProcessInfo.processInfo.environment["SOLARA_JS_LOCATION"], !location.isEmpty {
       var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -181,6 +243,6 @@ final class ReactNativeDelegate: ExpoReactNativeFactoryDelegate {
   }
 }
 
-private final class WindowRootWithoutReactNative: NSView {
+private final class EmptyWindowContent: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

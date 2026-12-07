@@ -1,4 +1,5 @@
 import Foundation
+import SolaraModel
 
 public struct SettingsJSError: Error, CustomStringConvertible {
   public let description: String
@@ -52,10 +53,12 @@ public final class SettingsJS {
   }
 
   public func fire(_ name: String, _ args: Any...) {
+    guard ReactNativeLaunch.startsThisLaunch else { return }
     Task { _ = try? await invoke(name, args) }
   }
 
   func invoke(_ name: String, _ args: [Any], timeout: TimeInterval? = nil) async throws -> Any? {
+    guard ReactNativeLaunch.startsThisLaunch else { throw SettingsJSError(description: "This action is unavailable without React Native") }
     guard let send else { throw SettingsJSError(description: "JS isn't listening for Settings calls") }
     let payload = try JSONSerialization.data(withJSONObject: args.map { $0 is NSNull ? NSNull() : $0 }, options: [.fragmentsAllowed])
     nextId += 1

@@ -101,7 +101,8 @@ const defaultsRead = (suite, key) => {
 const start = async (data, { suite, seam, env = {}, files, fresh = false, js = "none", ready = false } = {}) => {
   const app = await launch(appPath, {
     data, fresh, onboarded: true, js, ready, files,
-    env: { ...(suite ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } : {}), ...(seam ? { SOLARA_TEST_STORE_OPEN_FAIL: seam } : {}), ...env },
+    env: { SOLARA_REACT_NATIVE: js === "none" ? "0" : "1",
+      ...(js === "none" && process.env.METRO_PORT ? { SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT}` } : {}), ...(suite ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } : {}), ...(seam ? { SOLARA_TEST_STORE_OPEN_FAIL: seam } : {}), ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} on ${data}${seam ? ` with ${seam}` : ""}${suite ? `, suite ${suite}` : ""}`);
@@ -150,6 +151,7 @@ const onlyTheWindow = (state) => {
   assert.equal(state.shown, true, `the window shows: ${q(state)}`);
   assert.equal(state.storeOpened, false, "the store never opened");
   assert.equal(state.reactNativeStarted, false, "React Native never started");
+  assert.deepEqual(state.reactNative, { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 });
   assert.equal(state.chromeWindows, 0, `no Chrome window: ${q(state)}`);
   assert.deepEqual(state.otherWindows, [], "no other visible window");
   assert.equal(state.engineSafeMode, true, "the engine runs in safe mode under the window");
@@ -445,6 +447,8 @@ try {
     assert.equal(relaunched.shown, false, "no unavailable window");
     assert.equal(relaunched.safeMode, true);
     assert.equal(relaunched.safeModeReason, "requested");
+    assert.equal(relaunched.reactNativeStarted, false, "the relaunch preserves explicit React Native off");
+    assert.deepEqual(relaunched.reactNative, state.reactNative);
     assert.equal(defaultsRead(suite, "SolaraLaunchSwitchSafeModeRequested"), null, "the stored token is consumed");
     const how = await stop(app);
     assert.equal(how.how, "quit", `the relaunched instance quits: ${q(how)}`);

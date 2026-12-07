@@ -356,6 +356,28 @@ The 401-file appendix is not the full deletion boundary.
 Outside it are `apps/browser/index.js`, macOS AppDelegate/Podfile/Xcode configuration, `packages/{settings,shell,solaracore}/src` wrappers, Expo module adapters, dependency manifests/locks, RN dependency patches, and build/test tooling.
 These need a separate dependency closure check before 1.0.0. No package deletion safety claim is made here.
 
+## Window host cutover (0.4.11 N8)
+
+The browser window and auxiliary windows are created by Swift. The optional factory supplies the
+`main` guest to the browser or Little Solara host and the `pane` and `paneFallbackSlot` guests to the
+pane host. Settings and Import supply native controllers. An auxiliary kind without a controller
+does not open. Safe Mode recovery carries an explicit `SOLARA_REACT_NATIVE=0` into the replacement process.
+
+The React Native-on paths still supply these features at this slice's base:
+
+| Surface | React Native entry point | Gap with React Native off |
+| --- | --- | --- |
+| Onboarding and the guided tour | `OnboardingOverlay` in the window's `main` guest | Swift draws the hosted controls. Placement and progression still depend on the guest (N2). |
+| Little Solara | `LittleSolaraWindow` → `ContentCard` in the small window's `main` guest | Swift supplies the window and small bar. The guest supplies the card and its page/overlay mounting (N7). |
+| Blank New Tab | `NativePageContent` → `NewTabPage` in the `pane` guest, or `LegacyContentCard` | The guest supplies the full New Tab composition and its state even where individual controls draw in Swift (N6b part 2). |
+| Navigation swipe and pane feedback | `NavigationOverlays` and `PageOverlays`, plus the JS toast and CLI publishers | Swift hosts the swipe capsule and CLI pill. Some gestures, toast actions and CLI presentation still depend on JS state (N6b part 2). |
+| Development fallback with the native shell or page pool disabled | `LegacyWindow`, `LegacyContentCard`, `InlinePage` and the fallback pane slot | These overrides retain the React Native window/card, inline page mount or placement sentinel. The normal native layouts use Swift chrome and the native page pool. |
+| React Native recovery and diagnostics | `AreaBoundary`, React Native LogBox and the API skew root in `nativeApi.tsx` | These surfaces handle guest errors and JS/native version skew. Native store recovery has its own window. |
+
+Native startup already installs the bookmark owner and quit barrier, extension catalog and action
+handlers, and Sparkle updater and menus. Native Settings uses those services. JS-only adapter
+actions return unavailable when the guest runtime is off.
+
 ## Launching without React Native (0.4.11 N0)
 
 N4b makes the native window layout the default and starts it without React Native. The Swift browser shell

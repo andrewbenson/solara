@@ -10,7 +10,7 @@ import { crashReportsForInstance, devtools, launch, reporter, session, sleep } f
 
 const LEGS = ["control", "off", "audit", "settings", "sync", "calibrate"];
 const DEFAULT_LEGS = ["control", "off", "audit", "settings"];
-const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>]
+const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
 also uses a React Native control to exercise the existing JavaScript CSV entry points.
@@ -38,6 +38,8 @@ listener this script owns, so any request React Native makes for its bundle or t
            Metro on METRO_PORT, and no expected failures; every check must pass there, or it can't tell when a later
            slice fixes its feature
 
+--omnibox-only runs the command panel check alone in audit or calibrate.
+
 A check that fails today for a known reason is an expected failure (XFAIL, with its reason in EXPECTED) and keeps the
 run green; one that then passes fails the run with "drop the xfail", so the list only ever shrinks. Run it with
 SOLARA_NATIVE_WINDOW_LAYOUT unset and =1: the two layouts host window content differently, and the expected failures
@@ -60,6 +62,7 @@ const appPath = resolve(appArg);
 assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vista/"), "use an isolated Debug app");
 for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--list)`);
 const legs = picked.length ? picked : DEFAULT_LEGS;
+const omniboxOnly = args.includes("--omnibox-only");
 const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" ? "native" : "legacy";
 const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
 const downloadsDir = join(scratch, "downloads");
@@ -70,7 +73,6 @@ const q = JSON.stringify;
 const NO_SIDEBAR = "no sidebar: the window's content is the plain view WindowHost.makeContentView returns without the factory; the native sidebar shell is a guest of the React Native window root (N4a, N4b)";
 const COMMON = {
   "audit-sidebar": NO_SIDEBAR,
-  "audit-omnibox": "⌘L reaches its command through the native menu, but nothing opens: the command panel's placement is CommandPanel.tsx (N5)",
   "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
 };
 const NATIVE_FALLS_BACK = "the native layout falls back to the legacy path (\"pane guest factory unavailable\": NativePaneRoots needs WindowHost.makeRootView, which only the React Native factory provides)";
@@ -159,12 +161,15 @@ const running = new Set();
 let auditing = false;
 const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true }) => {
   const fixture = fresh && tabs ? session({
+    settings: {
+      showSelectionSearch: true,
+      developerMode: { default: { on: [], off: ["127.0.0.1"], reload: "reload" } },
+    },
     tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
-    settings: { showSelectionSearch: true },
   }) : undefined;
   const app = await launch(appPath, {
     data: join(scratch, name), fresh, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
-    env: { SOLARA_REACT_NATIVE: off ? "0" : null, SOLARA_DOWNLOADS_DIR: downloadsDir, ...env },
+    env: { SOLARA_REACT_NATIVE: off ? "0" : null, SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} for ${name}${off ? " with SOLARA_REACT_NATIVE=0" : ""}, bundle location localhost:${metro.port}`);
@@ -179,6 +184,7 @@ const snapshot = (app, args = {}) => app.snapshot(args, { timeout: 10000 });
 const browserWindow = (snap) => snap.windows?.find((w) => w.id === "w1");
 const press = (app, key, keyCode, modifiers = ["command"], how = {}) => app.probe("input.key", { windowId: "w1", key, modifiers, keyCode, ...how }, { timeout: 10000 });
 const inPage = { focus: "page", send: true };
+const sendKey = { responder: true };
 
 if (legs.includes("control")) {
   const metro = await listenMetro();
@@ -447,6 +453,16 @@ async function runLaunch(mode) {
   const app = await start(mode, { off, metro, pages, tabs: 2 });
   let quitHow = null;
   try {
+    if (omniboxOnly) {
+      await storeOpened(app);
+      await until("the active tab loads before opening the omnibox", async () => pages.hits, (hits) => hits.includes(`/${pageName}-1`), 30000);
+      if (!off) {
+        await until("React Native's reference address bar is mounted", () => snapshot(app),
+          (s) => browserWindow(s)?.toolbarHosts?.some((bar) => bar.tabId === "t1"), 60000);
+      }
+      await auditOmnibox(app, pages);
+      return;
+    }
     if (off && runsChecks) {
       await check("react-native-off", async () => {
         const state = await storeOpened(app);
@@ -533,6 +549,60 @@ async function runLaunch(mode) {
     metro.close();
     pages.close();
   }
+}
+
+async function auditOmnibox(app, pages) {
+  const w = async () => browserWindow(await snapshot(app));
+  await check("audit-omnibox", async () => {
+    const address = pages.url("n5-navigation");
+    const handled = await press(app, "l", 37, ["command"], { focus: "page" });
+    assert.ok(["menu", "window"].includes(handled.handledBy), `⌘L reaches the command: ${q(handled)}`);
+    const focusedPanel = async () => {
+      const win = await w();
+      return { panelOpen: win?.panelOpen, focused: win?.omnibox?.focused, frame: win?.omnibox?.frame,
+        responder: win?.firstResponder, window: win };
+    };
+    const opened = (await until("⌘L shows a focused command panel", focusedPanel, (state) => state.panelOpen && state.focused, 8000)
+      .catch(async (error) => {
+        const trace = browserWindow(await snapshot(app, { windowId: "w1", shortcutTrace: true }))?.shortcuts;
+        rep.log(`⌘L handled by ${handled.handledBy}, shortcut trace: ${q(trace)}`);
+        throw error;
+      })).window;
+    const { frame } = opened.omnibox;
+    assert.ok(frame && frame.width >= 350 && frame.height > 30, `visible command panel frame: ${q(frame)}`);
+    assert.ok(frame.x >= 0 && frame.y >= 0 && frame.x + frame.width <= opened.contentFrame.width &&
+      frame.y + frame.height <= opened.contentFrame.height, `panel is inside the content frame: ${q(frame)}`);
+    if (!opened.shell && opened.toolbarHosts.length === 0 && !opened.sidebarAddressBar?.inWindow) {
+      const { width, height } = opened.contentFrame;
+      const cardWidth = width - 12;
+      const preferred = cardWidth < 708 ? (cardWidth <= 636 ? cardWidth - 20 : 616) : cardWidth < 1700 ? 652 : 774;
+      const panelWidth = Math.min(preferred, cardWidth - 28);
+      assert.deepEqual({ x: frame.x, y: frame.y, width: frame.width },
+        { x: (width - panelWidth) / 2, y: 6 + Math.round((height - 12) * 0.22), width: panelWidth },
+        "a window without address chrome centres the panel over its content");
+    }
+    assert.notEqual(opened.firstResponder, "NSWindow");
+    let capture;
+    if (process.env.SOLARA_OMNIBOX_TIMING === "1") {
+      const image = await app.probe("view.capture", { windowId: "w1" }, { timeout: 10000 });
+      capture = join(app.data, image.artifact);
+    }
+    await press(app, "\u001b", 53, [], sendKey);
+    const closed = await until("Escape closes the panel and returns page focus", w,
+      (win) => win?.panelOpen === false && !win.omnibox?.frame && /RenderWidget|WebView/.test(win.firstResponder ?? ""), 8000);
+    await press(app, "l", 37, ["command"], { focus: "page" });
+    await until("⌘L can reopen the command panel", w, (win) => win?.panelOpen && win.omnibox?.focused);
+    const keyCodes = { h: 4, t: 17, p: 35, ":": 41, "/": 44, ".": 47, "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23,
+      "6": 22, "7": 26, "8": 28, "9": 25, n: 45, "-": 27, a: 0, v: 9, i: 34, g: 5, o: 31 };
+    for (const key of address) await press(app, key, keyCodes[key], [], sendKey);
+    const typed = await until("typing the URL shows a matching suggestion", w,
+      (win) => win?.omnibox?.typed === address && win.omnibox.rows.some((row) => row.url === address));
+    await press(app, "\r", 36, [], sendKey);
+    await until("Return navigates to the typed URL", async () => pages.hits, (hits) => hits.includes("/n5-navigation"));
+    await until("navigation closes the panel", w, (win) => win?.panelOpen === false);
+    const animation = capture ? app.output().split("\n").filter((line) => line.includes("[omnibox-animation]")) : undefined;
+    return { handledBy: handled.handledBy, frame, restoredFocus: closed.firstResponder, rows: typed.omnibox.rows, capture, animation };
+  });
 }
 
 async function audit(app, pages) {
@@ -630,12 +700,6 @@ async function audit(app, pages) {
       page.close();
     }
   });
-  await check("audit-omnibox", async () => {
-    const pressed = await press(app, "l", 37, ["command"], inPage);
-    const win = await until("⌘L opens the omnibox", w, (x) => x?.panelOpen === true || x?.omnibox?.open === true || x?.focusedURL);
-    await press(app, "\u001b", 53, [], inPage);
-    return { handledBy: pressed.handledBy, panelOpen: win.panelOpen, omnibox: win.omnibox ?? win.focusedURL };
-  });
   await check("audit-history", async () => {
     const pressed = await press(app, "y", 16, ["command"], inPage);
     const snap = await until("⌘Y opens the History page in a tab", () => snapshot(app), (s) => s.tabs?.some((t) => /:\/\/history\b/.test(t.url)));
@@ -667,14 +731,17 @@ async function audit(app, pages) {
     await selectFirst();
     await onPage(`/${pageName}-1`, (page) => page.eval(`location.href = "/download.txt"; true`));
     await until("the download finishes", () => snapshot(app), (s) => s.downloads?.finished > 0, 15000);
-    let pressed = null;
-    if (!downloadsPanel(await w())) pressed = await press(app, "l", 37, ["command", "option"], inPage);
-    const win = await until("Downloads shows the finished download", w, (x) => downloadsPanel(x)?.list?.height > 0);
+    if (downloadsPanel(await w())) {
+      await press(app, "\u001b", 53, [], inPage);
+      await until("Escape closes the panel opened by the download", w, (x) => !downloadsPanel(x));
+    }
+    const pressed = await press(app, "l", 37, ["command", "option"], inPage);
+    const win = await until("⌥⌘L opens Downloads with the finished download", w, (x) => downloadsPanel(x)?.list?.height > 0);
     const panel = downloadsPanel(win);
     assert.ok(inside(panel.frame, { x: 0, y: 0, width: win.frame.width, height: win.frame.height }), `the panel sits in the window: ${q(panel.frame)} in ${q(win.frame)}`);
     await press(app, "\u001b", 53, [], inPage);
     await until("Escape closes Downloads", w, (x) => !downloadsPanel(x));
-    return { handledBy: pressed?.handledBy ?? "opened by the download", frame: panel.frame, list: panel.list };
+    return { handledBy: pressed.handledBy, frame: panel.frame, list: panel.list };
   });
   await check("audit-history-menu", async () => {
     await selectFirst();
@@ -726,6 +793,7 @@ async function audit(app, pages) {
     await until("and reloads the page", async () => served(), (n) => n > before);
     return { frame: sad.frame, controls: sad.controls.map((c) => c.id) };
   });
+  await auditOmnibox(app, pages);
   if (jsonFile) writeFileSync(jsonFile, JSON.stringify(outcomes, null, 2));
 }
 

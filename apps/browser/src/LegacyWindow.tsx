@@ -2,7 +2,7 @@ import { windowMainOnTop } from "@solara/settings";
 import "./components/layout/nativeDock";
 import { useState } from "react";
 import { View } from "react-native";
-import { CommandPanel } from "./components/CommandPanel";
+import { NativeOmniboxBar } from "./components/omnibox/NativeOmniboxBar";
 import { ContentCard } from "./components/ContentCard";
 import { DownloadsSurface } from "./components/Downloads";
 import { requireNativeViewManager } from "expo-modules-core";
@@ -45,7 +45,7 @@ export function LegacyWindow() {
         <ContentCard />
         <SidePanelSpacer windowId={windowId} pointerEvents="none" />
       </DockedLayout>}
-      <CommandPanel windowWidth={width} />
+      <NativeOmniboxBar />
       {!shell && <DownloadsSurface windowId={windowId} />}
       <OnboardingOverlay />
     </View>

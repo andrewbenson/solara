@@ -1,59 +1,45 @@
 import { NativeOmnibox, type NativeOmniboxHandle, type NativeOmniboxVariant } from "@solara/settings";
 import { useRef, useState } from "react";
-import { StyleSheet, View } from "react-native";
 import { commandBarFocus } from "../../lib/focusClaims";
-import { useTheme } from "../../lib/theme";
+import { perfProbeEnabled } from "../../lib/perfProbe";
 import { useWindowId } from "../../store/hooks";
-import { useNativeBar, useThemeTokens } from "./nativeBar";
+import { useNativeBar } from "./nativeBar";
+import { useNativePanelDriver } from "./devDriver";
 import { recordOmniboxFallback } from "./nativeActions";
 
-export function NativeOmniboxBar({
-  variant,
-  tabId,
-  initialText = "",
-  opensTab,
-  floating = false,
-  panel,
-  idle = false,
-}: {
-  variant: NativeOmniboxVariant;
-  panel?: string;
-  idle?: boolean;
-  floating?: boolean;
-  tabId: string;
-  initialText?: string;
-  opensTab?: boolean;
-}) {
-  const theme = useTheme();
+type DriverState = { tabId?: string; variant?: NativeOmniboxVariant; open?: boolean };
+
+export function NativeOmniboxBar() {
+  if (!__DEV__ && !perfProbeEnabled) return null;
+  return <OmniboxDriver />;
+}
+
+function OmniboxDriver() {
   const windowId = useWindowId();
-  const themeProps = useThemeTokens(theme);
   const ref = useRef<NativeOmniboxHandle>(null);
-  const [height, setHeight] = useState<number | null>(null);
-
-  const props = useNativeBar({ ref, windowId, tabId, driverId: idle ? "" : `${windowId}:${variant}`, focusTag: commandBarFocus });
-  const fallbackProbes = __DEV__ ? {
-    onDone: (e: { nativeEvent: { nativeActions?: boolean } }) => recordOmniboxFallback("done", e.nativeEvent),
-    onCancel: (e: { nativeEvent: { nativeActions?: boolean } }) => recordOmniboxFallback("cancel", e.nativeEvent),
-  } : {};
-
+  useNativePanelDriver(windowId, ref);
+  const [driver, setDriver] = useState<DriverState>({});
+  const props = useNativeBar({
+    ref,
+    windowId,
+    tabId: driver.tabId ?? "",
+    driverId: driver.open && driver.variant ? `${windowId}:${driver.variant}` : "",
+    focusTag: commandBarFocus,
+  });
   return (
-    <View style={panel === undefined ? { height: height ?? undefined } : StyleSheet.absoluteFill} pointerEvents={panel === undefined ? "auto" : "box-none"}>
-      <NativeOmnibox
-        ref={ref}
-        panel={panel}
-        style={panel === undefined ? { flex: 1, minHeight: height ?? 1 } : StyleSheet.absoluteFill}
-        windowId={windowId}
-        tabId={tabId}
-        variant={variant}
-        floating={floating}
-        opensTab={!!opensTab}
-        initialText={initialText}
-        dark={!!theme.dark}
-        theme={themeProps}
-        {...props}
-        {...fallbackProbes}
-        onBarLayout={(e) => setHeight(e.nativeEvent.height)}
-      />
-    </View>
+    <NativeOmnibox
+      ref={ref}
+      style={{ width: 0, height: 0, position: "absolute" }}
+      pointerEvents="none"
+      windowId={windowId}
+      {...props}
+      onDone={(e) => recordOmniboxFallback("done", e.nativeEvent)}
+      onCancel={(e) => recordOmniboxFallback("cancel", e.nativeEvent)}
+      onDriverState={(e) => {
+        props.onDriverState(e);
+        const { tabId, variant, open } = JSON.parse(e.nativeEvent.json) as DriverState;
+        setDriver((before) => before.tabId === tabId && before.variant === variant && before.open === open ? before : { tabId, variant, open });
+      }}
+    />
   );
 }

@@ -126,7 +126,7 @@ final class ProbeHost {
         case "input.key":
           let keys = Set(request.args.keys)
           guard keys.isSuperset(of: ["windowId", "key", "modifiers", "keyCode"]),
-            keys.isSubset(of: ["windowId", "key", "modifiers", "keyCode", "focus", "send"]),
+            keys.isSubset(of: ["windowId", "key", "modifiers", "keyCode", "focus", "send", "responder"]),
             let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
             let key = request.args["key"] as? String, (1...8).contains(key.utf8.count),
             let modifiers = request.args["modifiers"] as? [String], modifiers.count <= 4,
@@ -139,6 +139,18 @@ final class ProbeHost {
           guard !keys.contains("send") || (send.map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false) else { throw ProbeFailure.invalidArgument }
           guard NativeStoreHandle.store?.state.windows[windowId] != nil, let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
           try checkAction(request, window: window)
+          if keys.contains("responder") {
+            guard let direct = request.args["responder"] as? NSNumber, CFGetTypeID(direct) == CFBooleanGetTypeID(),
+              direct.boolValue, modifiers.isEmpty, focus == nil, send == nil,
+              let responder = window.firstResponder,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: UInt16(keyCode))
+            else { throw ProbeFailure.invalidArgument }
+            responder.keyDown(with: event)
+            response = ["id": id, "protocol": 1, "result": ["handledBy": "responder"]]
+            break
+          }
           let expires = request.expiresAtMs
           ShortcutRead.press(windowId: windowId, key: key, modifiers: modifiers, keyCode: Int(keyCode), focus: focus, send: send?.boolValue ?? false) { handledBy in
             self.reply(["id": id, "protocol": 1, "result": ["handledBy": handledBy as Any? ?? NSNull()]], id: id, expiresAtMs: expires)
@@ -717,6 +729,7 @@ final class ProbeHost {
             "selectedIndex": Self.value(source["selected"] as? Int), "rows": rows]
           #if DEBUG
           snapshot["fieldSelection"] = source["fieldSelection"] ?? NSNull()
+          snapshot["frame"] = source["frame"] ?? NSNull()
           #endif
           return snapshot
         }

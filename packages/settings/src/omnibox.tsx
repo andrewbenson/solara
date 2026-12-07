@@ -9,48 +9,26 @@ export type NativeOmniboxVariant = "panel" | "sidebar";
 
 export type NativeOmniboxProps = ViewProps & {
   windowId: string;
-  tabId: string;
-  variant: NativeOmniboxVariant;
-  floating?: boolean;
-  opensTab?: boolean;
-  initialText?: string;
-  dark: boolean;
-  theme: Record<string, string>;
   offline?: boolean;
   driven?: boolean;
-  panel?: string;
   onOpen?(e: Event<{ url: string; disposition: NewTabDisposition }>): void;
   onSwitch?(e: Event<{ tabId: string; url: string; disposition: NewTabDisposition }>): void;
   onAction?(e: Event<{ id: string }>): void;
   onExtension?(e: Event<{ suggestion: NativeSuggestion }>): void;
   onRemoveHistory?(e: Event<{ url: string }>): void;
-  onChosen?(e: Event<{ suggestion: NativeSuggestion | null }>): void;
   onOpenChip?(e: Event<Record<string, never>>): void;
   onDictate?(e: Event<Record<string, never>>): void;
   onContextMenu?(e: Event<{ hasSelection: boolean; hasValue: boolean }>): void;
   onJourney?(e: Event<{ mark: NewTabJourneyMark }>): void;
   onLatency?(e: Event<{ ms: number }>): void;
-  onBarLayout?(e: Event<{ height: number }>): void;
   onDriverState?(e: Event<{ json: string }>): void;
   onDone?(e: Event<{ reason: "escape" | "closeKey" | null }>): void;
   onCancel?(e: Event<Record<string, never>>): void;
 };
 
-export type NativeOmniboxHandle = NativeNewTabHandle;
+export type NativeOmniboxHandle = NativeNewTabHandle & { claimFocus(generation: number): Promise<boolean> };
 
-const native = requireOptionalNativeModule<{ available(): boolean; prefixWidth(prefix: string, text: string): number; dismissPanel(windowId: string, tabId: string): Promise<void> }>("SolaraOmniboxBar");
-
-export function dismissNativePanel(windowId: string, tabId: string): void {
-  native?.dismissPanel(windowId, tabId).catch(() => {});
-}
-
-export function nativeUrlPrefixWidth(prefix: string, text: string): number {
-  try {
-    return native?.prefixWidth(prefix, text) ?? 0;
-  } catch {
-    return 0;
-  }
-}
+const native = requireOptionalNativeModule<{ available(): boolean }>("SolaraOmniboxBar");
 
 let availability: boolean | null = null;
 

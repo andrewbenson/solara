@@ -87,10 +87,6 @@ export function useNativeWindowPreferences<T>(windowId: string, select: (value: 
   return useNativePreferences(useShallow((state) => select(latestWindowPreferences(state[windowId], initial))));
 }
 
-export function useGuestWindowWidth(windowId: string) {
-  return useNativeWindowBounds((state) => state[windowId]?.[2] ?? 0);
-}
-
 export function useGuestLayoutPreferences(windowId: string) {
   return useNativeWindowPreferences(windowId, (value) => value && ({
     topTabs: value.topTabs,

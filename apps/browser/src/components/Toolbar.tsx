@@ -5,13 +5,8 @@ import type { ToolbarGeometry } from "./layout/geometry";
 import type { PageState } from "./layout/pageState";
 import { NativeToolbar } from "./NativeToolbar";
 
-export const URL_FIELD = { top: 21.2 - 15, height: 30 } as const;
 export const GLYPH = 13;
 export const urlFieldRight = (inSplit: boolean, extensionsWidth: number) => (inSplit ? 12 + 2 * 28 : 12) + extensionsWidth;
-const LOCK = { left: 7, width: 18, gap: 3 } as const;
-const NATIVE_BADGE = { left: 1, size: 28, gap: 5.5 } as const;
-export const urlTextLeft = (insecure: boolean, native = false) =>
-  !insecure ? 8 : native ? NATIVE_BADGE.left + NATIVE_BADGE.size + NATIVE_BADGE.gap : LOCK.left + LOCK.width + LOCK.gap;
 export const insecureLevel = (p: PageState) => {
   const level = p.security?.chromium;
   return level === "warning" || level === "dangerous" ? level : null;

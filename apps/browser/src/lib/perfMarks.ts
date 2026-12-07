@@ -22,7 +22,6 @@ const pending: ({ journey: "j2"; key: string; t0: number; heard: number; source?
 type QuerySample = { tabId: string; query: string; generation: string; keyAt: number; committedAt?: number; shownAt?: number; invalidated?: boolean };
 const queries: QuerySample[] = [];
 const queryLatencies: { query: string; generation: string; ms: number }[] = [];
-const panelMarks: [string, number][] = [];
 const probedLatency: number[] = [];
 let started = false;
 let nativeNewTabs = false;
@@ -226,12 +225,6 @@ export function journeyNavigate(tabId: string) {
   for (const p of pending) if (p.journey === "j4" && p.key === tabId && p.until === undefined) p.until = t0;
   begin({ journey: "j4", key: tabId, t0 });
 }
-export function markPanelFrame(kind: "dispatch" | "mount" | "growStart" | "growEnd") {
-  panelMarks.push([kind, Date.now()]);
-  if (panelMarks.length > 64) panelMarks.shift();
-  if (kind === "mount") native?.markFrame("panel", kind);
-}
-export const panelFrameMarks = () => panelMarks.splice(0);
 export function sampleOmniboxLatency(ms: number, query?: string, generation?: string) {
   if (started && query !== undefined && generation !== undefined) {
     if (queryLatencies.length < 500) queryLatencies.push({ query, generation, ms });

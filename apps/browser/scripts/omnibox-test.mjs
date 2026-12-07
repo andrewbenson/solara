@@ -172,17 +172,18 @@ const type = async (text, accept = (state) => state.typed === text) => {
   return observe(`query ${JSON.stringify(text)}`, accept);
 };
 const activate = (id) => run(`const s = ac.store.getState(); s.closePanel("w1"); s.activate(${JSON.stringify(id)}); return true;`);
+const readDriver = `
+  const handle = ac.omnibox.nativePanel("w1");
+  if (!handle) return null;
+  globalThis.__omniboxNative = handle;
+  return handle.driverState().then(JSON.parse);
+`;
 const bindNativeBar = async (surface) => {
-  await until("native bar mounted", () => run(`
-    const f = acPerf.findFibers("NativeOmniboxBar", 30).find((f) => f.memoizedProps.variant === ${JSON.stringify(surface.variant)} && !f.memoizedProps.idle && !!f.memoizedProps.opensTab === ${surface.newTab});
-    if (!f) return false;
-    for (let hook = f.memoizedState; hook; hook = hook.next) {
-      const handle = hook.memoizedState?.current;
-      if (typeof handle?.driverState === "function") { globalThis.__omniboxNative = handle; return true; }
-    }
-    return false;
-  `));
+  await until("native bar mounted", () => run(readDriver), (state) =>
+    state?.open && state.variant === surface.variant && state.opensTab === surface.newTab);
 };
+const waitAddressAnchor = (name, tabId, variant) => until(name, () => run(readDriver), (state) =>
+  state?.ready && state.tabId === tabId && (!variant || state.variant === variant));
 const open = async (surface) => {
   current = surface;
   await activate("a");
@@ -191,11 +192,7 @@ const open = async (surface) => {
   if (surface.addressBar === "sidebar") {
     await nativeWindow("sidebar address field mounted", (window) => window?.sidebarAddressBar?.inWindow === true);
   }
-  await until("native address anchor ready", () => run(`return acPerf.findFibers("NativeOmniboxBar", 30).some((f) => {
-    const props = f.memoizedProps;
-    const panel = props.panel && JSON.parse(props.panel);
-    return props.tabId === "a" && panel && !panel.open && panel.ready && (panel.variant ?? "panel") === ${JSON.stringify(surface.addressBar === "sidebar" ? "sidebar" : "panel")};
-  });`));
+  await waitAddressAnchor("native address anchor ready", "a", surface.addressBar === "sidebar" ? "sidebar" : "panel");
   const press = surface.newTab ? { key: "t", keyCode: 17, modifiers: ["command"] } : { key: "l", keyCode: 37, modifiers: ["command"] };
   const result = await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify(press)});`);
   assert.ok(!result?.error, JSON.stringify(result));
@@ -310,11 +307,7 @@ try {
       if (surface.addressBar === "sidebar") {
         await nativeWindow("sidebar address field mounted", (window) => window?.sidebarAddressBar?.inWindow === true);
       }
-      await until("native address anchor ready", () => run(`return acPerf.findFibers("NativeOmniboxBar", 30).some((f) => {
-        const props = f.memoizedProps;
-        const panel = props.panel && JSON.parse(props.panel);
-        return props.tabId === "a" && panel && !panel.open && panel.ready && (panel.variant ?? "panel") === ${JSON.stringify(surface.variant)};
-      });`));
+      await waitAddressAnchor("native address anchor ready", "a", surface.variant);
       const result = await run(`return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });`);
       assert.ok(!result?.error, JSON.stringify(result));
       assert.equal(result.firstResponder, "RenderWidgetHostViewCocoa", "Cmd-L is pressed while the page has focus");
@@ -334,11 +327,7 @@ try {
     await activate("a");
     await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
     await nativeWindow("Cmd-F then Cmd-L begins with the panel closed", (window) => window?.selectedTabId === "a" && window.panelOpen === false);
-    await until("Cmd-F then Cmd-L: native address anchor ready", () => run(`return acPerf.findFibers("NativeOmniboxBar", 30).some((f) => {
-      const props = f.memoizedProps;
-      const panel = props.panel && JSON.parse(props.panel);
-      return props.tabId === "a" && panel && !panel.open && panel.ready;
-    });`));
+    await waitAddressAnchor("Cmd-F then Cmd-L: native address anchor ready", "a");
     const focused = await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
     assert.equal(focused.firstResponder, "RenderWidgetHostViewCocoa", "the page has focus before the shortcuts");
     const before = (await run(`return expo.modules.SolaraApp.devFocusHandoffTrace();`)).length;
@@ -499,11 +488,7 @@ try {
       await activate(tab);
       await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
       await nativeWindow(`${tab} begins with the panel closed`, (window) => window?.selectedTabId === tab && window.panelOpen === false);
-      await until(`${tab}: native address anchor ready`, () => run(`return acPerf.findFibers("NativeOmniboxBar", 30).some((f) => {
-        const props = f.memoizedProps;
-        const panel = props.panel && JSON.parse(props.panel);
-        return props.tabId === ${JSON.stringify(tab)} && panel && !panel.open && panel.ready;
-      });`));
+      await waitAddressAnchor(`${tab}: native address anchor ready`, tab);
       const pressed = await run(`return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });`);
       assert.ok(!pressed?.error, JSON.stringify(pressed));
       await until(`${tab}: Cmd-L opens the Command Bar`, () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
@@ -537,11 +522,7 @@ try {
       await activate("a");
       await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
       await nativeWindow(`${surface.name} begins with the panel closed`, (window) => window?.selectedTabId === "a" && window.panelOpen === false);
-      await until(`${surface.name}: native address anchor ready`, () => run(`return acPerf.findFibers("NativeOmniboxBar", 30).some((f) => {
-        const props = f.memoizedProps;
-        const panel = props.panel && JSON.parse(props.panel);
-        return props.tabId === "a" && panel && !panel.open && panel.ready;
-      });`));
+      await waitAddressAnchor(`${surface.name}: native address anchor ready`, "a");
       const focused = await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
       assert.equal(focused.firstResponder, "RenderWidgetHostViewCocoa", "the page has focus before the shortcut");
       const letters = { n: 45, e: 14, d: 2, l: 37 };

@@ -52,12 +52,6 @@ enum NativeNewTabBar {
     }
   }
 
-  static func dismissPanel(windowId: String, tabId: String) {
-    guard let store, NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen,
-      store.state.activeTabId(windowId) == tabId, store.state.windowUi[windowId]?.panelOpen == true else { return }
-    _ = try? store.dispatch(Command("closePanel", [.string(windowId)]), origin: .native)
-  }
-
   private static func dismissOnDeactivation() {
     guard NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil || $0.isSheet && $0.isVisible }) else { return }
     dismissNewTabPanels()
@@ -200,10 +194,8 @@ final class NativeCommandBarFocus {
         return request.finish(restoring: true)
       }
       do {
-        if [.panel, .sidebar].contains(plan.destination) {
-          NativeOmniboxView.prepareCommandFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId, text: plan.text)
-        }
         if !plan.commands.isEmpty { try store.dispatch(plan.commands, origin: .native) }
+        if [.panel, .sidebar, .newTab].contains(plan.destination) { NativeCommandPanels.refresh(plan.windowId) }
         FrameUpdates.flush()
         request.attempt()
       } catch {

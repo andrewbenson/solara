@@ -31,13 +31,13 @@ test("opening and closing onboarding updates shell ownership without redrawing p
     "./components/settings/windows": { isUtilityWindowId: () => false },
     "./store/hooks": { useWindowId: () => "w", WindowContext: react.createContext("w") },
     "./lib/theme": { ThemeScope: ({ children }) => children },
-    "./components/layout/windowLayout": { useGuestWindowWidth: () => 800, useGuestLayoutPreferences: () => ({ topTabs: false, addressBar: false }) },
+    "./components/layout/windowLayout": { useGuestLayoutPreferences: () => ({ topTabs: false, addressBar: false }) },
     "./components/layout/nativeWindowAnchors": { useNativeWindowAnchors() {} },
   };
   modules["./windowLayout"] = { useWindowReplicaFallback: () => null };
   modules["./components/layout/shellModal"] = load("./components/layout/shellModal.ts", modules);
   for (const [module, names] of [
-    ["./components/CommandPanel", ["CommandPanel"]], ["./components/ContentCard", ["ContentCard"]],
+    ["./components/omnibox/NativeOmniboxBar", ["NativeOmniboxBar"]], ["./components/ContentCard", ["ContentCard"]],
     ["./components/onboarding", ["OnboardingOverlay"]],
     ["./components/sidebar/NativeSidebar", ["NativeSidebar"]],
     ["./components/layout/ShellBackdrop", ["ShellBackdrop"]],

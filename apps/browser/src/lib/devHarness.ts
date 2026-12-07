@@ -36,7 +36,6 @@ export function startDevHarness() {
     runCommand, commandHandlers, webviews, shell, omnibox: omniboxDrivers, pages: pagesDrivers,
     pageState: usePages,
     reload: () => setTimeout(() => require("react-native").DevSettings.reload(), 100),
-    panelFrameMarks: () => require("./perfMarks").panelFrameMarks() as [string, number][],
     get bookmarks(): typeof import("./bookmarkWriter").bookmarkWriter {
       return require("./bookmarkWriter").bookmarkWriter;
     },

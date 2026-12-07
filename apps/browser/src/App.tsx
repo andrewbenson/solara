@@ -2,7 +2,7 @@ import "./components/layout/nativeDockEvents";
 import { windowNativeLayout } from "@solara/settings";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { CommandPanel } from "./components/CommandPanel";
+import { NativeOmniboxBar } from "./components/omnibox/NativeOmniboxBar";
 import { ContentCard } from "./components/ContentCard";
 import { isUtilityWindowId } from "./components/settings/windows";
 import { OnboardingOverlay } from "./components/onboarding";
@@ -13,7 +13,7 @@ import { ShellBackdrop } from "./components/layout/ShellBackdrop";
 import { LittleSolaraWindow } from "./components/littleSolara/LittleSolaraWindow";
 import { ThemeScope } from "./lib/theme";
 import { WindowContext } from "./store/hooks";
-import { useGuestWindowWidth, useGuestLayoutPreferences } from "./components/layout/windowLayout";
+import { useGuestLayoutPreferences } from "./components/layout/windowLayout";
 import { useNativeWindowAnchors } from "./components/layout/nativeWindowAnchors";
 
 export function WindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
@@ -38,12 +38,11 @@ function BrowserWindow({ windowId }: { windowId: string }) {
 
 function NativeBrowserWindow({ windowId }: { windowId: string }) {
   useNativeWindowAnchors(windowId);
-  const width = useGuestWindowWidth(windowId);
   return (
     <View testID={`solara-window-guest.${windowId}`} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <ShellBackdrop shell />
       <NativeLayoutGuests windowId={windowId} />
-      <CommandPanel windowWidth={width} />
+      <NativeOmniboxBar />
       <OnboardingOverlay />
     </View>
   );

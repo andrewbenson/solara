@@ -1,33 +1,11 @@
 import AppKit
 import SolaraShell
-import ExpoModulesCore
 import SolaraModel
 import SolaraOmnibox
 import SolaraStore
 import SolaraUI
 
-final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
-  static let events = [
-    "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
-    "onLatency", "onBarLayout", "onDriverState", "onDone", "onCancel",
-  ]
-
-  let onOpen = EventDispatcher()
-  let onSwitch = EventDispatcher()
-  let onAction = EventDispatcher()
-  let onExtension = EventDispatcher()
-  let onRemoveHistory = EventDispatcher()
-  let onChosen = EventDispatcher()
-  let onOpenChip = EventDispatcher()
-  let onDictate = EventDispatcher()
-  let onContextMenu = EventDispatcher()
-  let onJourney = EventDispatcher()
-  let onLatency = EventDispatcher()
-  let onBarLayout = EventDispatcher()
-  let onDriverState = EventDispatcher()
-  let onDone = EventDispatcher()
-  let onCancel = EventDispatcher()
-
+final class NativeOmniboxView: NSView, FocusHandoffDestination {
   let bar = OmniboxBarView(frame: .zero)
   private lazy var actions = NativeOmniboxActions.controller(view: { [weak self] in self?.bar })
   var windowId = ""
@@ -45,22 +23,21 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
     workspaceStore.flatMap { OmniboxBarContext.resolve($0.state, windowId: windowId, tabId: tabId, opensTab: opensTab) }
   }
 
-  var variant = BarVariant.panel
-  var opensTab = false
-  var initialText = ""
-  var themeTokens: [String: String] = [:]
-  var dark = false
-  var driven = false
-  var panelJSON = ""
   private var host: OmniboxPanelHostView?
-  private var smallWindowPanel = false
+  private var projection: NativeOmniboxPanel?
+  private(set) var isWindowPanel = false
+  var panelShown: Bool { host?.shown == true }
+  var panelReady: Bool { projection?.ready == true }
   nonisolated(unsafe) static var hosts: [String: WeakOmniboxHost] = [:]
+
+  private var driver: NativeOmniboxDriverView? {
+    NativeOmniboxDriverView.find(windowId: windowId, window: window)
+  }
 
   override var isFlipped: Bool { true }
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    Self.live.add(self)
+  override init(frame: NSRect = .zero) {
+    super.init(frame: frame)
     bar.automaticFocusAllowed = { [weak self] in
       guard let self, NativeStoreHandle.ownsWorkspace else { return false }
       let tabId = self.bar.model?.tabId ?? self.tabId
@@ -70,79 +47,47 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
         (state.windowUi[self.windowId]?.json["panel"]?["initialText"]?.string ?? "") == self.bar.model?.initialText else { return false }
       return NativeCommandBarFocus.allowsAutomaticFocus(windowId: self.windowId, tabId: tabId)
     }
-    bar.autoresizingMask = [.width, .height]
-    bar.frame = bounds
     bar.settings = { NativeStoreHandle.store?.state.settings ?? SolaraModel.Settings(values: [:]) }
     bar.fetcher = NewTabNetwork.fetcher
     bar.bangStore = NativeBangs.shared
     bar.favicons = NewTabNetwork.favicons
     bar.events = makeEvents()
-    bar.onHeight = { [weak self] height in self?.onBarLayout(["height": height]) }
-    addSubview(bar)
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
     return host != nil && (hit === self || hit === host) ? nil : hit
   }
 
-  func setPanel(_ json: String) {
-    panelJSON = json
-    guard !json.isEmpty else { return }
-    installPanelHost()
-  }
-
   private func installPanelHost() {
-    if host == nil {
-      bar.removeFromSuperview()
-      let made = OmniboxPanelHostView(bar: bar)
-      made.onOutside = { [weak self] event in
-        guard let self, let model = self.bar.model else { return }
-        let cancel = { [weak self, weak model] in
-          guard let self, let model, self.bar.model === model else { return }
-          self.cancelBar()
-        }
-        guard !NativeExtensionActionPopup.preserveOmniboxForToolbarPress(windowId: self.windowId, event: event, cancel: cancel) else { return }
-        cancel()
+    let made = OmniboxPanelHostView(bar: bar)
+    made.frame = bounds
+    made.autoresizingMask = [.width, .height]
+    made.onOutside = { [weak self] event in
+      guard let self, let model = self.bar.model else { return }
+      let cancel = { [weak self, weak model] in
+        guard let self, let model, self.bar.model === model else { return }
+        self.cancelBar()
       }
-      made.onHeight = { [weak self] h in self?.onBarLayout(["height": h]) }
-      host = made
-      placeHost()
+      guard !NativeExtensionActionPopup.preserveOmniboxForToolbarPress(windowId: self.windowId, event: event, cancel: cancel) else { return }
+      cancel()
     }
+    host = made
+    addSubview(made)
   }
 
-  private static let live = NSHashTable<NativeOmniboxView>.weakObjects()
-
-  static func prepareCommandFocus(windowId: String, tabId: String, profileId: String, text: String) {
-    guard let view = hosts[windowId]?.view else {
-      #if DEBUG
-      FocusMoves.trace("commandBar prepareCommandFocus guard failed: no live view")
-      #endif
-      return
-    }
-    let profile = view.context(tabId: tabId, opensTab: false)?.profileId
-    guard view.window?.isKeyWindow == true, profile == profileId else {
-      #if DEBUG
-      FocusMoves.trace("commandBar prepareCommandFocus guard failed: key=\(view.window?.isKeyWindow == true) tabMatches=\(view.tabId == tabId) profileMatches=\(profile == profileId)")
-      #endif
-      return
-    }
-    view.openNativePanel(text: text)
-    view.bar.layoutSubtreeIfNeeded()
-  }
-
-  private static func commandViews(windowId: String, tabId: String, profileId: String, newTab: Bool, text: String) -> [NativeOmniboxView] {
-    live.allObjects.filter {
-      $0.windowId == windowId && $0.bar.window?.isKeyWindow == true && !$0.bar.isHiddenOrHasHiddenAncestor
-        && $0.bar.model?.tabId == tabId && $0.bar.model?.profileId == profileId && $0.bar.model?.opensTab == newTab
-        && $0.bar.model?.initialText == (newTab ? "" : text)
-        && ($0.host == nil || $0.host?.shown == true)
-    }
+  private static func commandView(windowId: String, tabId: String, profileId: String, newTab: Bool, text: String) -> NativeOmniboxView? {
+    guard let view = hosts[windowId]?.view, view.panelShown, view.bar.window?.isKeyWindow == true,
+      !view.bar.isHiddenOrHasHiddenAncestor, let model = view.bar.model,
+      model.tabId == tabId, model.profileId == profileId, model.opensTab == newTab,
+      model.initialText == (newTab ? "" : text) else { return nil }
+    return view
   }
 
   static func commandHasFocus(windowId: String, tabId: String, profileId: String, newTab: Bool, text: String) -> Bool {
-    commandViews(windowId: windowId, tabId: tabId, profileId: profileId, newTab: newTab, text: text)
-      .contains { $0.bar.model?.field?.hasFocus == true }
+    commandView(windowId: windowId, tabId: tabId, profileId: profileId, newTab: newTab, text: text)?.bar.model?.field?.hasFocus == true
   }
 
   static func commandFocus(windowId: String, tabId: String, profileId: String, newTab: Bool, text: String) -> NSView? {
@@ -152,16 +97,10 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
       #endif
       return nil
     }
-    if !newTab { hosts[windowId]?.view?.openNativePanel(text: text) }
-    guard let view = commandViews(windowId: windowId, tabId: tabId, profileId: profileId, newTab: newTab, text: text).first else {
+    NativeCommandPanels.refresh(windowId)
+    guard let view = commandView(windowId: windowId, tabId: tabId, profileId: profileId, newTab: newTab, text: text) else {
       #if DEBUG
-      let candidates = live.allObjects.filter { $0.windowId == windowId }
-      if candidates.isEmpty { FocusMoves.trace("commandBar commandFocus returned nil: no live view") }
-      for view in candidates {
-        let modelMatches = view.bar.model?.tabId == tabId && view.bar.model?.profileId == profileId
-          && view.bar.model?.opensTab == newTab && view.bar.model?.initialText == (newTab ? "" : text)
-        FocusMoves.trace("commandBar commandFocus returned nil: notKey=\(view.bar.window?.isKeyWindow != true) hidden=\(view.bar.isHiddenOrHasHiddenAncestor) modelMismatch=\(!modelMatches) hostNotShown=\(view.host != nil && view.host?.shown != true)")
-      }
+      FocusMoves.trace("commandBar commandFocus returned nil: no matching visible field")
       #endif
       return nil
     }
@@ -184,28 +123,14 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
 
   var focusDestination: NSView { host ?? self }
 
-  private func placeHost() {
-    guard let host else { return }
-    let overlay = window == nil ? nil : NativeWindowShell.overlay(windowId).flatMap { $0.window === window ? $0 : nil }
-    let parent = overlay ?? self
-    if host.superview !== parent {
-      host.hide()
-      host.removeFromSuperview()
-      parent.addSubview(host)
-    }
-    host.autoresizingMask = parent === self ? [.width, .height] : []
-    let frame = parent === self ? bounds : parent.convert(bounds, from: self)
-    if host.frame != frame { host.frame = frame }
-  }
-
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    placeHost()
     if window != nil {
       if lifecycleListener == nil {
         lifecycleListener = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.bindInputs() }
       }
     } else {
+      if Self.hosts[windowId]?.view === self { Self.hosts[windowId] = nil }
       if let lifecycleListener { NativeStoreHandle.unsubscribeLifecycle(lifecycleListener) }
       lifecycleListener = nil
       bindInputs()
@@ -218,8 +143,7 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
     if observedStore !== next || ownershipGeneration != generation {
       if let observedStore {
         if let storeListener { observedStore.unsubscribe(storeListener) }
-        if let host { host.clearContext() }
-        else { bar.clearContext() }
+        host?.clearContext()
       }
       observedStore = next
       ownershipGeneration = generation
@@ -235,145 +159,111 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
   }
 
   private func refreshInputs() {
-    if host == nil {
-      configureInlineBar()
-    } else if let host, host.shown, let identity = host.identity {
-      guard let inputs = context(tabId: identity.tabId, opensTab: identity.opensTab),
-        inputs.profileId == identity.profileId else {
-        host.clearContext()
-        return
-      }
-      bar.updateInputs(inputs, tabId: identity.tabId)
+    guard let host, host.shown, let identity = host.identity else { return }
+    guard let inputs = context(tabId: identity.tabId, opensTab: identity.opensTab), inputs.profileId == identity.profileId else {
+      host.clearContext()
+      publishDriverState()
+      return
     }
+    bar.updateInputs(inputs, tabId: identity.tabId)
   }
 
-  override func layout() {
-    super.layout()
-    placeHost()
+  override func setFrameSize(_ newSize: NSSize) {
+    let changed = frame.size != newSize
+    super.setFrameSize(newSize)
+    if changed, isWindowPanel, panelShown { NativeCommandPanels.layoutChanged(windowId) }
   }
 
-  func showPanel(_ json: String) {
-    guard let host, let panel = NativeOmniboxPanel.decode(json) else { return }
-    host.style = panel.style
-    if panel.open { return open(panel, in: host) }
-    guard let inputs = context(tabId: panel.tabId, opensTab: false) else { return host.clearContext() }
-    host.hide()
-    bar.updateInputs(inputs, tabId: panel.tabId)
-    host.prepare(panel.placement, identity: identity(of: panel, profileId: inputs.profileId))
+  func mountWindowPanel(windowId: String, in container: NSView) {
+    isWindowPanel = true
+    mount(windowId: windowId, in: container)
   }
 
-  @MainActor
   func mountSmallPanel(windowId: String, in container: NSView) {
-    smallWindowPanel = true
+    mount(windowId: windowId, in: container)
+  }
+
+  private func mount(windowId: String, in container: NSView) {
     self.windowId = windowId
     frame = container.bounds
     autoresizingMask = [.width, .height]
-    container.addSubview(self)
     installPanelHost()
+    isHidden = true
+    container.addSubview(self)
     Self.hosts[windowId] = WeakOmniboxHost(view: self)
+    updateDriver()
   }
 
-  @MainActor
   func projectSmallPanel(_ panel: NativeOmniboxPanel?, theme: NewTabTheme) {
-    guard let host else { return }
-    if bar.theme != theme { bar.theme = theme }
-    tabId = panel?.tabId ?? ""
-    isHidden = panel?.open != true
-    guard let panel, panel.open else { return host.hide() }
-    placeHost()
-    host.style = panel.style
-    open(panel, in: host)
+    projectPanel(panel, theme: theme)
   }
 
-  @MainActor
+  func projectPanel(_ panel: NativeOmniboxPanel?, theme: NewTabTheme) {
+    guard let host else { return }
+    let previous = projection
+    if previous == panel, bar.theme == theme, (panel?.open == true) == host.shown { return }
+    projection = panel
+    tabId = panel?.tabId ?? ""
+    if bar.theme != theme { bar.theme = theme }
+    guard let panel, let inputs = context(tabId: panel.tabId, opensTab: panel.opensTab) else {
+      host.clearContext()
+      isHidden = true
+      if previous != nil { publishDriverState() }
+      return
+    }
+    bar.floating = panel.floating
+    host.style = panel.style
+    bar.updateInputs(inputs, tabId: panel.tabId)
+    let identity = OmniboxBarIdentity(windowId: windowId, tabId: panel.tabId, profileId: inputs.profileId,
+      variant: panel.variant, opensTab: panel.opensTab, initialText: panel.text)
+    if panel.open {
+      let fresh = !host.shown || host.identity != identity
+      isHidden = false
+      host.show(panel.placement, identity: identity)
+      if fresh {
+        publishDriverState()
+        if panel.floating { FieldTimingMarks.atPresent("panel", "mount") }
+        FieldTimingMarks.now("panel", "configured")
+        FieldTimingMarks.atPresent("panel", "content")
+      }
+    } else {
+      host.hide()
+      isHidden = true
+      if panel.ready { host.prepare(panel.placement, identity: identity) }
+      if previous != panel { publishDriverState() }
+    }
+  }
+
   func unmountSmallPanel() {
-    projectSmallPanel(nil, theme: bar.theme)
+    unmountPanel()
+  }
+
+  func unmountPanel() {
+    projectPanel(nil, theme: bar.theme)
     if Self.hosts[windowId]?.view === self { Self.hosts[windowId] = nil }
     removeFromSuperview()
   }
 
-  func openNativePanel(text: String) {
-    if smallWindowPanel {
-      if let current = NativeLittleSolara.host(windowId), current.ownsPanel(self) { current.refresh() }
-      return
-    }
-    guard NativeOmniboxActions.ownsActions, let store = NativeStoreHandle.store,
-      store.state.windows[windowId] != nil, store.state.settings.string("commandBarPlacement") != "centred",
-      store.state.windowUi[windowId]?.json["panel"]?["newTab"]?.truthy != true,
-      let tabId = store.state.activeTabId(windowId), let data = panelJSON.data(using: .utf8),
-      var panel = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], panel["ready"] as? Bool == true else {
-      #if DEBUG
-      FocusMoves.trace("commandBar openNativePanel guard failed: ownsActions=\(NativeOmniboxActions.ownsActions) windowPresent=\(NativeStoreHandle.store?.state.windows[windowId] != nil) centred=\(NativeStoreHandle.store?.state.settings.string("commandBarPlacement") == "centred") newTab=\(NativeStoreHandle.store?.state.windowUi[windowId]?.json["panel"]?["newTab"]?.truthy == true) activeTab=\(NativeStoreHandle.store?.state.activeTabId(windowId) != nil) ready=\(NativeOmniboxPanel.decode(panelJSON)?.ready == true)")
-      #endif
-      return
-    }
-    panel["open"] = true
-    panel["tabId"] = tabId
-    panel["text"] = text
-    guard let encoded = try? JSONSerialization.data(withJSONObject: panel) else {
-      #if DEBUG
-      FocusMoves.trace("commandBar openNativePanel guard failed: encoding")
-      #endif
-      return
-    }
-    panelJSON = String(decoding: encoded, as: UTF8.self)
-    showPanel(panelJSON)
+  func updateDriver() {
+    bar.fetcher = driver?.offline == true ? nil : NewTabNetwork.fetcher
+    publishDriverState()
   }
 
-  private var smallPanelCanAct: Bool {
-    guard smallWindowPanel else { return true }
+  private func publishDriverState() {
+    guard let driver, driver.driven else { return }
+    driver.onDriverState(["json": driverStateJSON()])
+  }
+
+  private var panelCanAct: Bool {
+    if isWindowPanel { return Self.hosts[windowId]?.view === self }
     guard let current = NativeLittleSolara.host(windowId) else { return false }
     return current.ownsPanel(self) && current.acceptsOverlay
   }
 
   private func cancelBar() {
-    guard smallPanelCanAct else { return }
-    if let model = bar.model, actions.cancel(model) { host?.hide(); return }
-    onCancel(["nativeActions": false])
-  }
-
-  private func identity(of panel: NativeOmniboxPanel, profileId: String) -> OmniboxBarIdentity {
-    OmniboxBarIdentity(windowId: windowId, tabId: panel.tabId, profileId: profileId, variant: panel.variant, opensTab: false, initialText: panel.text)
-  }
-
-  private func open(_ panel: NativeOmniboxPanel, in host: OmniboxPanelHostView) {
-    guard let inputs = context(tabId: panel.tabId, opensTab: false) else { return host.clearContext() }
-    bar.updateInputs(inputs, tabId: panel.tabId)
-    let next = identity(of: panel, profileId: inputs.profileId)
-    let fresh = !host.shown || host.identity != next
-    host.show(panel.placement, identity: next)
-    guard fresh else { return }
-    if driven { DispatchQueue.main.async { [weak self] in if let self, self.driven { self.onDriverState(["json": self.driverStateJSON()]) } } }
-    FieldTimingMarks.now("panel", "configured")
-    FieldTimingMarks.atPresent("panel", "content")
-  }
-
-  func propsDidUpdate() {
-    bar.theme = NewTabTheme(dark: dark, tokens: themeTokens)
-    if host != nil {
-      placeHost()
-      if !windowId.isEmpty { NativeOmniboxView.hosts[windowId] = WeakOmniboxHost(view: self) }
-      return showPanel(panelJSON)
-    }
-    configureInlineBar()
-  }
-
-  private func configureInlineBar() {
-    guard let inputs = context(tabId: tabId, opensTab: opensTab) else {
-      bar.isHidden = true
-      bar.clearContext()
-      return
-    }
-    bar.updateInputs(inputs, tabId: tabId)
-    bar.isHidden = false
-    let before = bar.model
-    bar.configure(OmniboxBarIdentity(windowId: windowId, tabId: tabId, profileId: inputs.profileId, variant: variant, opensTab: opensTab, initialText: initialText))
-    guard bar.model !== before else { return }
-    if variant == .panel {
-      FieldTimingMarks.now("panel", "configured")
-      FieldTimingMarks.atPresent("panel", "content")
-    }
-    if driven { DispatchQueue.main.async { [weak self] in if let self, self.driven { self.onDriverState(["json": self.driverStateJSON()]) } } }
+    guard panelCanAct else { return }
+    if let model = bar.model, actions.cancel(model) { return }
+    driver?.onCancel(["nativeActions": false])
   }
 
   private func makeEvents() -> HeroBarEvents {
@@ -384,19 +274,18 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
         store.state.tabs[tabId]?.newTabPlaceholder == true, store.state.settings.string("newTabOpens") != "commandBar" else { return }
       _ = try? store.dispatch(Command("settleNewTab", [.string(tabId)]), origin: .native)
     }
-    e.open = { [weak self] url, disposition in self?.onOpen(["url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
-    e.switchTo = { [weak self] tab, url, disposition in self?.onSwitch(["tabId": tab, "url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
-    e.runAction = { [weak self] id in self?.onAction(["id": id, "nativeActions": false]) }
-    e.runExtension = { [weak self] s in self?.onExtension(["suggestion": NewTabJSON.suggestion(s)]) }
-    e.removeHistory = { [weak self] url in self?.onRemoveHistory(["url": url]) }
-    e.chosen = { [weak self] s in self?.onChosen(["suggestion": s.map(NewTabJSON.suggestion) ?? NSNull()]) }
+    e.open = { [weak self] url, disposition in self?.driver?.onOpen(["url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
+    e.switchTo = { [weak self] tab, url, disposition in self?.driver?.onSwitch(["tabId": tab, "url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
+    e.runAction = { [weak self] id in self?.driver?.onAction(["id": id, "nativeActions": false]) }
+    e.runExtension = { [weak self] s in self?.driver?.onExtension(["suggestion": NewTabJSON.suggestion(s)]) }
+    e.removeHistory = { [weak self] url in self?.driver?.onRemoveHistory(["url": url]) }
     e.openChip = { [weak self] in
       guard let self else { return }
       if self.actions.ownsActions, let model = self.bar.model { NativeOmniboxActions.openChip(model, in: self.bar) }
-      else { self.onOpenChip(["nativeActions": false]) }
+      else { self.driver?.onOpenChip(["nativeActions": false]) }
     }
-    e.dictate = { [weak self] in self?.onDictate([:]) }
-    e.contextMenu = { [weak self] hasSelection, hasValue in self?.onContextMenu(["hasSelection": hasSelection, "hasValue": hasValue]) }
+    e.dictate = { [weak self] in self?.driver?.onDictate([:]) }
+    e.contextMenu = { [weak self] hasSelection, hasValue in self?.driver?.onContextMenu(["hasSelection": hasSelection, "hasValue": hasValue]) }
     e.journey = { [weak self] mark in
       guard let self else { return }
       if mark == .focused {
@@ -405,9 +294,9 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
         }
         NativeWorkspaceCommands.panelDidFocus(self)
       }
-      self.onJourney(["mark": mark.rawValue])
+      self.driver?.onJourney(["mark": mark.rawValue, "tabId": self.tabId])
     }
-    e.latency = { [weak self] ms in self?.onLatency(["ms": ms]) }
+    e.latency = { [weak self] ms in self?.driver?.onLatency(["ms": ms]) }
     if FieldTimingMarks.queryProbeEnabled {
       let journey = e.journey
       e.journey = { mark in if mark != .keystroke && mark != .suggestions { journey(mark) } }
@@ -415,8 +304,8 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
       e.queryJourney = { [weak self] mark, tabId, query, generation, ms in
         guard let self else { return }
         if mark == .keystroke { FieldTimingMarks.atPresent("omnibox:\(tabId):\(generation)", "suggest") }
-        self.onJourney(["mark": mark.rawValue, "tabId": tabId, "query": query, "generation": generation, "at": Date().timeIntervalSince1970 * 1000])
-        if let ms { self.onLatency(["ms": ms, "query": query, "generation": generation]) }
+        self.driver?.onJourney(["mark": mark.rawValue, "tabId": tabId, "query": query, "generation": generation, "at": Date().timeIntervalSince1970 * 1000])
+        if let ms { self.driver?.onLatency(["ms": ms, "query": query, "generation": generation]) }
       }
     }
     e.keyShown = { [weak self] in
@@ -426,13 +315,13 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
     e.done = { [weak self] reason in
       guard let self else { return }
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: self.windowId)
-      self.onDone(["reason": reason?.rawValue ?? NSNull(), "nativeActions": false])
+      self.driver?.onDone(["reason": reason?.rawValue ?? NSNull(), "nativeActions": false])
     }
     e.cancel = { [weak self] session in
-      guard let self, self.smallPanelCanAct, self.bar.model?.editingSession == session else { return }
+      guard let self, self.panelCanAct, self.bar.model?.editingSession == session else { return }
       let preserved = NativeExtensionActionPopup.preservesOmnibox(windowId: self.windowId)
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: self.windowId)
-      if !preserved { self.onCancel(["nativeActions": false]) }
+      if !preserved { self.driver?.onCancel(["nativeActions": false]) }
     }
     e.siteControls = { [weak self] in
       guard let self, let model = self.bar.model, self.actions.ownsActions,
@@ -440,32 +329,38 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
       self.actions.dismiss(model)
       _ = NativeSelectionTools.setPopover(model.tabId, value: "siteControls")
     }
-    e.changed = { [weak self] in
-      guard let self, self.driven else { return }
-      self.onDriverState(["json": self.driverStateJSON()])
-    }
+    e.changed = { [weak self] in self?.publishDriverState() }
     let dismiss = actions.didDismiss
     actions.didDismiss = { [weak self] model, reason in
       self?.host?.hide()
+      self?.publishDriverState()
       dismiss(model, reason)
     }
-    var decorated = actions.decorate(e, model: { [weak self] in self?.bar.model })
+    var decorated = actions.decorate(e, model: { [weak self] in
+      guard let self, self.panelCanAct else { return nil }
+      return self.bar.model
+    })
     let cancel = decorated.cancel
     decorated.cancel = { [weak self] session in
-      guard let self, self.smallPanelCanAct, self.bar.model?.editingSession == session else { return }
+      guard let self, self.panelCanAct, self.bar.model?.editingSession == session else { return }
       if !NativeExtensionActionPopup.preservesOmnibox(windowId: self.windowId) { cancel(session) }
     }
     return decorated
   }
 
   func driverStateJSON() -> String {
-    guard let m = bar.model else { return "{}" }
+    guard panelShown, let m = bar.model else {
+      let state: [String: Any] = ["open": false, "ready": panelReady, "tabId": tabId,
+        "variant": projection?.variant.rawValue ?? ""]
+      let data = (try? JSONSerialization.data(withJSONObject: state)) ?? Data("{}".utf8)
+      return String(decoding: data, as: UTF8.self)
+    }
     func sel(_ s: TextSelection) -> [String: Int] { ["start": s.start, "end": s.end] }
     let focused = m.field?.hasFocus ?? false
     let editor = focused ? bar.window?.firstResponder as? NSTextView : nil
     let range = editor?.isFieldEditor == true ? editor?.selectedRange() : nil
     let state: [String: Any] = [
-      "observationVersion": 2, "nativeActions": actions.ownsActions, "mounted": bar.window != nil, "fieldAttached": m.field != nil, "listAway": m.listAway,
+      "observationVersion": 2, "open": true, "nativeActions": actions.ownsActions, "mounted": bar.window != nil, "fieldAttached": m.field != nil, "listAway": m.listAway,
       "windowId": m.windowId, "tabId": m.tabId, "profileId": m.profileId, "variant": m.variant.rawValue, "opensTab": m.opensTab,
       "focused": focused, "fieldValue": range != nil ? (editor?.string ?? "") as Any : NSNull(),
       "fieldSelection": range.map { ["start": $0.location, "end": $0.location + $0.length] } as Any? ?? NSNull(),
@@ -478,10 +373,10 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
   }
 
   func measure() -> [String: Double] {
-    guard let window else { return [:] }
-    let frame = convert(bounds, to: nil)
-    let height = window.contentView?.bounds.height ?? 0
-    return ["x": frame.minX, "y": height - frame.maxY, "width": frame.width, "height": frame.height]
+    guard let root = window?.contentView, panelShown else { return [:] }
+    let frame = root.convert(bar.bounds, from: bar)
+    return ["x": frame.minX, "y": root.isFlipped ? frame.minY : root.bounds.height - frame.maxY,
+      "width": frame.width, "height": frame.height]
   }
 }
 
@@ -489,7 +384,7 @@ final class NativeOmniboxView: ExpoView, FocusHandoffDestination {
 public enum OmniboxRead {
   @MainActor public static func focusedURL(windowId: String) -> [String: Any]? {
     guard let view = NativeOmniboxView.hosts[windowId]?.view,
-      view.bar.model?.field?.hasFocus == true,
+      view.panelShown, view.bar.model?.field?.hasFocus == true,
       let editor = view.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
     let selection = editor.selectedRange()
     return ["field": "url", "value": editor.string,
@@ -497,27 +392,12 @@ public enum OmniboxRead {
   }
 
   @MainActor public static func bar(windowId: String) -> [String: Any]? {
-    let anchor = NativeOmniboxView.hosts[windowId]?.view
-    let views = NSApp.windows.flatMap { window in window.contentView.map(omniboxViews) ?? [] }
-      .filter { $0.windowId == windowId && $0.bar.model != nil }
-    let presented = views.filter { $0 !== anchor && $0.window?.isVisible == true && !$0.isHiddenOrHasHiddenAncestor }
-    let chosen = presented.first { $0.bar.model?.field?.hasFocus == true } ?? presented.first
-    let source = chosen != nil ? "panel" : "anchor"
-    guard let view = chosen ?? anchor.flatMap({ $0.bar.model != nil ? $0 : nil }),
+    guard let view = NativeOmniboxView.hosts[windowId]?.view, view.panelShown,
       var state = (try? JSONSerialization.jsonObject(with: Data(view.driverStateJSON().utf8))) as? [String: Any]
     else { return nil }
-    state["source"] = source
+    state["source"] = view.bar.floating ? "panel" : "anchor"
+    state["frame"] = view.measure()
     return state
-  }
-
-  @MainActor private static func omniboxViews(_ root: NSView) -> [NativeOmniboxView] {
-    var found: [NativeOmniboxView] = []
-    var stack = [root]
-    while let view = stack.popLast() {
-      if let omnibox = view as? NativeOmniboxView { found.append(omnibox) }
-      stack.append(contentsOf: view.subviews)
-    }
-    return found
   }
 }
 #endif
@@ -542,7 +422,7 @@ final class WeakOmniboxHost {
   init(view: NativeOmniboxView) { self.view = view }
 }
 
-struct NativeOmniboxPanel {
+struct NativeOmniboxPanel: Equatable {
   var open: Bool
   var ready: Bool
   var tabId: String
@@ -550,17 +430,6 @@ struct NativeOmniboxPanel {
   var placement: OmniboxPanelPlacement
   var style: OmniboxPanelStyle
   var variant: BarVariant
-
-  static func decode(_ json: String) -> NativeOmniboxPanel? {
-    guard let data = json.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-    func num(_ v: Any?) -> CGFloat { CGFloat((v as? NSNumber)?.doubleValue ?? 0) }
-    let from = (o["from"] as? [String: Any]).map { CGRect(x: num($0["left"]), y: num($0["top"]), width: num($0["width"]), height: num($0["height"])) }
-    let style = OmniboxPanelStyle(
-      fill: CSSColor(o["fill"] as? String ?? "#FFFFFF") ?? CSSColor("#FFFFFF")!, border: CSSColor(o["border"] as? String ?? "") ?? CSSColor("rgba(0,0,0,0.1)")!,
-      shadowOpacity: (o["shadowOpacity"] as? NSNumber)?.doubleValue ?? 0.2, radius: num(o["radius"] ?? 17))
-    return NativeOmniboxPanel(
-      open: o["open"] as? Bool ?? false, ready: o["ready"] as? Bool ?? false, tabId: o["tabId"] as? String ?? "", text: o["text"] as? String ?? "",
-      placement: OmniboxPanelPlacement(left: num(o["left"]), top: num(o["top"]), width: num(o["width"]), from: from), style: style,
-      variant: (o["variant"] as? String).flatMap(BarVariant.init(rawValue:)) ?? .panel)
-  }
+  var opensTab = false
+  var floating = false
 }

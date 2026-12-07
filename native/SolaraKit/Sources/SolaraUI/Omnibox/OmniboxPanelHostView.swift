@@ -9,12 +9,14 @@ public struct OmniboxPanelStyle: Equatable, Sendable {
   public var border: CSSColor
   public var shadowOpacity: Double
   public var radius: CGFloat
+  public var glass: Bool
 
-  public init(fill: CSSColor, border: CSSColor, shadowOpacity: Double, radius: CGFloat) {
+  public init(fill: CSSColor, border: CSSColor, shadowOpacity: Double, radius: CGFloat, glass: Bool = true) {
     self.fill = fill
     self.border = border
     self.shadowOpacity = shadowOpacity
     self.radius = radius
+    self.glass = glass
   }
 }
 
@@ -39,12 +41,12 @@ public final class OmniboxPanelHostView: NSView {
 
   public let bar: OmniboxBarView
   public var onOutside: (NSEvent) -> Void = { _ in }
-  public var onHeight: (CGFloat) -> Void = { _ in }
   public private(set) var shown = false
   public private(set) var identity: OmniboxBarIdentity?
   private let surface = CALayer()
   private let mask = CALayer()
   private let glassSurface = NewTabGlassSurface(frame: .zero)
+  private let solidSurface = BarSurfaceView(frame: .zero)
   private var glassLink: CADisplayLink?
   private lazy var glassTarget = GlassFrameTarget(self)
   private var placement: OmniboxPanelPlacement?
@@ -52,6 +54,17 @@ public final class OmniboxPanelHostView: NSView {
   private var monitor: Any?
   private var prepared: OmniboxBarIdentity?
   private var preparing = 0
+
+  #if SOLARA_PROBES
+  private static let tracesAnimation = ProcessInfo.processInfo.environment["SOLARA_OMNIBOX_TIMING"] == "1"
+  private var animationStart: CFTimeInterval = 0
+
+  private func traceAnimation(_ event: String, _ frame: CGRect) {
+    guard Self.tracesAnimation else { return }
+    NSLog("[omnibox-animation] %@ %.2f %.2f %.2f %.2f %.2f", event,
+      1000 * (CACurrentMediaTime() - animationStart), frame.minX, frame.minY, frame.width, frame.height)
+  }
+  #endif
 
   public override var isFlipped: Bool { true }
 
@@ -66,6 +79,12 @@ public final class OmniboxPanelHostView: NSView {
     mask.backgroundColor = NSColor.black.cgColor
     bar.layer?.mask = mask
     layer?.addSublayer(surface)
+    solidSurface.shadowColor = .black
+    solidSurface.shadowRadius = 24
+    solidSurface.shadowOffset = CGSize(width: 0, height: 10)
+    solidSurface.borderWidth = 0.5
+    solidSurface.isHidden = true
+    addSubview(solidSurface)
     addSubview(glassSurface)
     glassSurface.foreground.addSubview(bar)
     bar.onHeight = { [weak self] h in self?.barHeight(h) }
@@ -78,6 +97,20 @@ public final class OmniboxPanelHostView: NSView {
   }
 
   private func applyStyle() {
+    let parent: NSView = style.glass ? glassSurface.foreground : self
+    if bar.superview !== parent {
+      bar.removeFromSuperview()
+      parent.addSubview(bar)
+    }
+    glassSurface.isHidden = !style.glass
+    solidSurface.isHidden = style.glass
+    bar.layer?.mask = style.glass ? mask : nil
+    if !style.glass {
+      solidSurface.fill = style.fill.ns
+      solidSurface.borderColor = style.border.ns
+      solidSurface.shadowOpacity = style.shadowOpacity
+      solidSurface.radius = style.radius
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     surface.cornerRadius = style.radius
@@ -133,6 +166,9 @@ public final class OmniboxPanelHostView: NSView {
 
   public func hide() {
     guard shown else { return }
+    #if SOLARA_PROBES
+    traceAnimation("hide", panelFrame)
+    #endif
     shown = false
     finishGlassAnimation()
     identity = nil
@@ -152,7 +188,6 @@ public final class OmniboxPanelHostView: NSView {
   }
 
   private func barHeight(_ h: CGFloat) {
-    onHeight(h)
     guard h > 0, h != height else { return }
     height = h
     if shown { layoutPanel(animatedFrom: nil) }
@@ -167,7 +202,11 @@ public final class OmniboxPanelHostView: NSView {
     mask.frame = bar.bounds
     CATransaction.commit()
     syncGlass()
-    guard let from, window != nil else { return }
+    guard style.glass, let from, window != nil else { return }
+    #if SOLARA_PROBES
+    animationStart = CACurrentMediaTime()
+    traceAnimation("grow", from)
+    #endif
     let start = from.offsetBy(dx: -target.minX, dy: -target.minY)
     grow(surface, from: CGRect(origin: from.origin, size: from.size), to: target)
     grow(mask, from: start, to: CGRect(origin: .zero, size: target.size))
@@ -198,6 +237,11 @@ public final class OmniboxPanelHostView: NSView {
   }
 
   private func updateGlass(frame: CGRect? = nil, radius: CGFloat? = nil) {
+    guard style.glass else {
+      solidSurface.frame = panelFrame
+      bar.frame = panelFrame
+      return
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     let displayedFrame = frame ?? panelFrame
@@ -216,6 +260,9 @@ public final class OmniboxPanelHostView: NSView {
   }
 
   private func tickGlass() {
+    #if SOLARA_PROBES
+    traceAnimation(surface.animation(forKey: "grow") != nil ? "frame" : "end", surface.presentation()?.frame ?? panelFrame)
+    #endif
     guard shown, surface.animation(forKey: "grow") != nil else {
       stopGlassLink()
       updateGlass()

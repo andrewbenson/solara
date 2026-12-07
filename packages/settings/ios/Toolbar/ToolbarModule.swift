@@ -276,8 +276,8 @@ final class NativeToolbarHostView: ExpoView {
       AutoHideHost.toolbarReady(windowId: windowId, tabId: tabId, toolbar: toolbar)
     }
     toolbar.onLayoutAnchorsChange = { [weak self] in
-      guard let windowId = self?.toolbarShell?.windowId else { return }
-      NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
+      if let windowId = self?.toolbarShell?.windowId { NativeWindowShell.host(windowId)?.scheduleLayoutProjection() }
+      else if let windowId = self?.inputWindowId { NativeCommandPanels.layoutChanged(windowId) }
     }
     toolbar.onHiddenOrDetached = { [weak self] in
       MainActor.assumeIsolated {
@@ -443,7 +443,7 @@ enum SidebarAddressBridge {
         store.state.windows[windowId] != nil,
         (target.flatMap { store.state.tabs[$0]?.url.isEmpty } ?? true) {
         if (try? store.dispatch(Command("openPanel", [.string(windowId), ""]), origin: .native)) != nil {
-          NativeOmniboxView.hosts[windowId]?.view?.openNativePanel(text: "")
+          NativeCommandPanels.refresh(windowId)
         }
         return
       }
@@ -461,6 +461,7 @@ enum SidebarAddressBridge {
       let state = NativeStoreHandle.store?.state
       let tabId = state?.peeks[windowId]?.tabId ?? state?.activeTabId(windowId)
       NativeExtensionActionPopup.anchorsChanged(window: ShellDrag.window(windowId), tabId: tabId, anchors: anchors)
+      NativeCommandPanels.layoutChanged(windowId)
       sendAnchors(windowId, anchors)
     }
     SettingsJS.shared.onConnect {

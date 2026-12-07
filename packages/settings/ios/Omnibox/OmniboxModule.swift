@@ -49,56 +49,44 @@ public class OmniboxModule: Module {
     }.runOnQueue(.main)
     #endif
 
-    AsyncFunction("dismissPanel") { (windowId: String, tabId: String) in
-      MainActor.assumeIsolated { NativeNewTabBar.dismissPanel(windowId: windowId, tabId: tabId) }
-    }.runOnQueue(.main)
+    View(NativeOmniboxDriverView.self) {
+      Events(NativeOmniboxDriverView.events)
 
-    Function("prefixWidth") { (prefix: String, text: String) -> Double in
-      URLPrefixWidths.width(prefix: prefix, in: text, size: Double(OmniboxBarMetrics.panelTextSize))
-    }
+      Prop("windowId") { (view: NativeOmniboxDriverView, value: String) in MainActor.assumeIsolated { view.windowId = value } }
+      Prop("offline") { (view: NativeOmniboxDriverView, value: Bool?) in MainActor.assumeIsolated { view.offline = value == true } }
+      Prop("driven") { (view: NativeOmniboxDriverView, value: Bool?) in MainActor.assumeIsolated { view.driven = value == true } }
 
-    View(NativeOmniboxView.self) {
-      Events(NativeOmniboxView.events)
+      OnViewDidUpdateProps { (view: NativeOmniboxDriverView) in MainActor.assumeIsolated { view.connect() } }
 
-      Prop("windowId") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.windowId = v } }
-      Prop("tabId") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.tabId = v } }
-      Prop("variant") { (view: NativeOmniboxView, v: String) in MainActor.assumeIsolated { view.variant = BarVariant(rawValue: v) ?? .panel } }
-      Prop("opensTab") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.opensTab = v ?? false } }
-      Prop("initialText") { (view: NativeOmniboxView, v: String?) in MainActor.assumeIsolated { view.initialText = v ?? "" } }
-      Prop("floating") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.bar.floating = v ?? false } }
-      Prop("dark") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.dark = v ?? false } }
-      Prop("theme") { (view: NativeOmniboxView, v: [String: String]?) in MainActor.assumeIsolated { view.themeTokens = v ?? [:] } }
-      Prop("offline") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.bar.fetcher = v == true ? nil : NewTabNetwork.fetcher } }
-      Prop("driven") { (view: NativeOmniboxView, v: Bool?) in MainActor.assumeIsolated { view.driven = v ?? false } }
-      Prop("panel") { (view: NativeOmniboxView, v: String?) in MainActor.assumeIsolated { view.setPanel(v ?? "") } }
-
-      OnViewDidUpdateProps { (view: NativeOmniboxView) in MainActor.assumeIsolated { view.propsDidUpdate() } }
-
-      AsyncFunction("focus") { (view: NativeOmniboxView) in MainActor.assumeIsolated { view.bar.focusBar() } }.runOnQueue(.main)
-
-      AsyncFunction("applyMenu") { (view: NativeOmniboxView, choice: String) in
-        MainActor.assumeIsolated { if let c = HeroMenuChoice(rawValue: choice) { view.bar.model?.apply(c) } }
+      AsyncFunction("claimFocus") { (view: NativeOmniboxDriverView, generation: Int) -> Bool in
+        MainActor.assumeIsolated { view.claimFocus(generation) }
       }.runOnQueue(.main)
 
-      AsyncFunction("type") { (view: NativeOmniboxView, text: String) in
-        MainActor.assumeIsolated { view.bar.model?.driverType(text) }
+      AsyncFunction("focus") { (view: NativeOmniboxDriverView) in MainActor.assumeIsolated { view.activeBar?.focusBar() } }.runOnQueue(.main)
+
+      AsyncFunction("applyMenu") { (view: NativeOmniboxDriverView, choice: String) in
+        MainActor.assumeIsolated { if let c = HeroMenuChoice(rawValue: choice) { view.activeBar?.model?.apply(c) } }
       }.runOnQueue(.main)
 
-      AsyncFunction("clear") { (view: NativeOmniboxView) in MainActor.assumeIsolated { view.bar.model?.reset() } }.runOnQueue(.main)
-
-      AsyncFunction("key") { (view: NativeOmniboxView, key: String, mods: [String: Bool]?) in
-        MainActor.assumeIsolated { _ = view.bar.model?.driverKey(key, mods ?? [:]) }
+      AsyncFunction("type") { (view: NativeOmniboxDriverView, text: String) in
+        MainActor.assumeIsolated { view.activeBar?.model?.driverType(text) }
       }.runOnQueue(.main)
 
-      AsyncFunction("select") { (view: NativeOmniboxView, start: Int, end: Int) in
-        MainActor.assumeIsolated { view.bar.model?.selectionChanged(TextSelection(start: start, end: end)) }
+      AsyncFunction("clear") { (view: NativeOmniboxDriverView) in MainActor.assumeIsolated { view.activeBar?.model?.reset() } }.runOnQueue(.main)
+
+      AsyncFunction("key") { (view: NativeOmniboxDriverView, key: String, mods: [String: Bool]?) in
+        MainActor.assumeIsolated { _ = view.activeBar?.model?.driverKey(key, mods ?? [:]) }
       }.runOnQueue(.main)
 
-      AsyncFunction("submit") { (view: NativeOmniboxView) in MainActor.assumeIsolated { view.bar.model?.submit() } }.runOnQueue(.main)
+      AsyncFunction("select") { (view: NativeOmniboxDriverView, start: Int, end: Int) in
+        MainActor.assumeIsolated { view.activeBar?.model?.selectionChanged(TextSelection(start: start, end: end)) }
+      }.runOnQueue(.main)
 
-      AsyncFunction("driverState") { (view: NativeOmniboxView) -> String in MainActor.assumeIsolated { view.driverStateJSON() } }.runOnQueue(.main)
+      AsyncFunction("submit") { (view: NativeOmniboxDriverView) in MainActor.assumeIsolated { view.activeBar?.model?.submit() } }.runOnQueue(.main)
 
-      AsyncFunction("measure") { (view: NativeOmniboxView) -> [String: Double] in MainActor.assumeIsolated { view.measure() } }.runOnQueue(.main)
+      AsyncFunction("driverState") { (view: NativeOmniboxDriverView) -> String in MainActor.assumeIsolated { view.target?.driverStateJSON() ?? "{}" } }.runOnQueue(.main)
+
+      AsyncFunction("measure") { (view: NativeOmniboxDriverView) -> [String: Double] in MainActor.assumeIsolated { view.target?.measure() ?? [:] } }.runOnQueue(.main)
     }
   }
 }

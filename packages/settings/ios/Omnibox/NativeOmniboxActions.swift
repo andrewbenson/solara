@@ -106,7 +106,7 @@ enum NativeOmniboxActions {
     }
     guard click.kind == .press else { return false }
     _ = try? store.dispatch(Command("openPanel", [.string(windowId), .string(tab.url)]), origin: .native)
-    NativeOmniboxView.hosts[windowId]?.view?.openNativePanel(text: tab.url)
+    NativeCommandPanels.refresh(windowId)
     return true
   }
 

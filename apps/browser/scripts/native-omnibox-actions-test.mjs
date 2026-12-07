@@ -77,6 +77,15 @@ const getClipboard = () => run("return globalThis.nativeModuleProxy.Clipboard.ge
 const chromeTab = (tabId) => run(`return globalThis.expo.modules.SolaraCEF.tabStrips().then((transaction) => transaction.strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === ${jsLiteral(tabId)}) ?? null);`, 1000);
 const acquire = async (variant, tabId, focus = true) => {
   await until(`${variant} native field attached`, () => run(`
+    if (${jsLiteral(variant)} !== "hero" && typeof ac.omnibox.nativePanel === "function") {
+      const handle = ac.omnibox.nativePanel("w1");
+      if (!handle) return false;
+      return handle.driverState().then(JSON.parse).then((state) => {
+        if (!state.open || state.variant !== ${jsLiteral(variant)} || state.tabId !== ${jsLiteral(tabId)}) return false;
+        globalThis.__nativeActionBar = handle;
+        return true;
+      });
+    }
     const name = ${jsLiteral(variant)} === "hero" ? "NativeNewTabHero" : "NativeOmniboxBar";
     const f = acPerf.findFibers(name, 200).find(f => f.memoizedProps.tabId === ${jsLiteral(tabId)}
       && (${jsLiteral(variant)} === "hero" || f.memoizedProps.variant === ${jsLiteral(variant)} && !f.memoizedProps.idle));

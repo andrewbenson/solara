@@ -317,6 +317,7 @@ final class ShellHost {
   private var commandHoldGeneration: UInt64 = 0
   private let legacyLayoutAnchors: WindowAnchors
   private var layoutAnchors: WindowAnchors { layoutController?.anchors ?? legacyLayoutAnchors }
+  var commandPanelAnchors: WindowAnchorBatch? { layoutAnchors.current }
   private let windowGeneration: UInt64
   private var layoutState: BrowserState?
   private var guestProjection: WindowGuestProjection?
@@ -764,6 +765,7 @@ extension ShellHost {
       layoutCollectingAnchors = false
       launchReadiness?.refresh()
       MeetingAlertHost.layoutChanged(shell.windowId)
+      NativeCommandPanels.layoutChanged(shell.windowId)
     }
     #if DEBUG || SOLARA_PERF_TRACE
     let chromeTrace = LayoutTrace.begin("layoutChrome", shell.windowId)

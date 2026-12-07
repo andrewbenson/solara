@@ -27,6 +27,7 @@ export function useThemeTokens(theme: Theme): Record<string, string> {
 
 export type NativeBarHandle = {
   focus(): Promise<void>;
+  claimFocus?(generation: number): Promise<boolean>;
   applyMenu(choice: NewTabMenuChoice): Promise<void>;
   type(text: string): Promise<void>;
   clear(): Promise<void>;
@@ -52,7 +53,11 @@ export function useNativeBar({
   driverId: string;
   focusTag: string;
 }) {
-  const claim = () => claimFocusTag(windowId, focusTag, () => findNodeHandle(ref.current as never));
+  const claim = () => claimFocusTag(windowId, focusTag, () => {
+    const handle = ref.current;
+    if (handle?.claimFocus) return (generation) => handle.claimFocus!(generation);
+    return findNodeHandle(handle as never);
+  });
 
   const driverState = useRef<Record<string, unknown>>({ items: [] });
   const refreshState = () => void ref.current?.driverState().then((s) => (driverState.current = JSON.parse(s) as Record<string, unknown>), () => {});
@@ -86,13 +91,14 @@ export function useNativeBar({
     ...fallbackProbes,
     onJourney: (e: Event<{ mark: string; tabId?: string; query?: string; generation?: string; at?: number }>) => {
       const mark = e.nativeEvent.mark;
-      if (mark === "committed") journeyBarCommitted(tabId);
+      const currentTab = e.nativeEvent.tabId ?? tabId;
+      if (mark === "committed") journeyBarCommitted(currentTab);
       else if (mark === "focused") {
         claim();
-        journeyBarFocused(tabId);
+        journeyBarFocused(currentTab);
       } else if (mark === "keystroke") journeyKeystroke(e.nativeEvent.tabId ?? tabId, e.nativeEvent.query, e.nativeEvent.generation);
       else if (mark === "suggestions") journeySuggestions(e.nativeEvent.tabId ?? tabId, e.nativeEvent.query, e.nativeEvent.generation, e.nativeEvent.at);
-      else if (mark === "navigate") journeyNavigate(tabId);
+      else if (mark === "navigate") journeyNavigate(currentTab);
       else if (mark === "queryInvalidated") journeyQueryInvalidated(e.nativeEvent.tabId ?? tabId, e.nativeEvent.generation);
     },
     onLatency: (e: Event<{ ms: number; query?: string; generation?: string }>) => sampleOmniboxLatency(e.nativeEvent.ms, e.nativeEvent.query, e.nativeEvent.generation),

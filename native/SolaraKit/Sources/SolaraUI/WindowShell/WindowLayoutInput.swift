@@ -125,7 +125,7 @@ public struct CommandPanelProjection: Equatable, Sendable {
   public let centred: Bool
   public let developer: Bool
 
-  init(window: BrowserWindow, tab: Tab?, settings: Settings, ui: WindowUi?) {
+  public init(window: BrowserWindow, tab: Tab?, settings: Settings, ui: WindowUi?) {
     let panel = ui?.json["panel"]
     let target = panel?["newTab"]
     url = tab?.url ?? ""

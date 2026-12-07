@@ -258,7 +258,14 @@ public final class AppUpdater: NSObject {
     return (scheme == "https" || scheme == "http") && !key.isEmpty
   }
 
+  #if SOLARA_PROBES
+  public private(set) var startRequests = 0
+  #endif
+
   public func start() {
+    #if SOLARA_PROBES
+    startRequests += 1
+    #endif
     #if canImport(Sparkle)
     rememberChannel()
     guard !started, isConfigured else { return }

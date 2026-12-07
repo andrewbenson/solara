@@ -145,6 +145,7 @@ public enum NativeLaunchScheduler {
       return true
     }
     NativeWindowShell.install()
+    NativeLaunchSetup.install()
   }
 
   public static func saveLaunchLook(_ store: Store) async {
@@ -168,6 +169,43 @@ public enum NativeLaunchScheduler {
       catch { NSLog("[favicons] couldn't remove %@: %@", name, error.localizedDescription) }
     }
   }
+}
+
+@MainActor
+public enum NativeLaunchSetup {
+  private static var installed = false
+  private static var steps: [String] = []
+
+  static func install() {
+    guard !installed else { return }
+    installed = true
+    if ReactNativeLaunch.startsThisLaunch {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 5) { MainActor.assumeIsolated { installSteps() } }
+    } else {
+      DispatchQueue.main.async { MainActor.assumeIsolated { installSteps() } }
+    }
+  }
+
+  public nonisolated static func runtimeCreatingModules() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { installSteps() } }
+  }
+
+  private static func installSteps() {
+    guard installed, steps.isEmpty else { return }
+    run("solaraCore", SolaraCoreLaunch.install)
+    run("tabPool") { TabPoolHost.shared.startAtLaunch() }
+    run("shell", ShellLaunch.install)
+    run("app", AppLaunch.install)
+  }
+
+  private static func run(_ name: String, _ step: () -> Void) {
+    step()
+    steps.append(name)
+  }
+
+  #if SOLARA_PROBES
+  public static var probeSteps: [String] { steps }
+  #endif
 }
 
 @MainActor

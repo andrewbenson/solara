@@ -5,16 +5,7 @@ public class ChromeUIModule: Module {
     Name("SolaraChromeUI")
     Events("onActionPopup", "onActionShortcut")
 
-    OnCreate {
-      SolaraCoreHost.chromeUIHandler = { [weak self] name, payload in
-        SolaraCoreEventTaps.send(name, payload)
-        switch name {
-        case "actionPopup": self?.sendEvent("onActionPopup", payload)
-        case "actionShortcut": self?.sendEvent("onActionShortcut", payload)
-        default: break
-        }
-      }
-    }
+    OnCreate { SolaraCoreLaunch.chromeUI.attach(self) }
 
     #if DEBUG
     AsyncFunction("devSelectDevice") { (id: Int, option: Int) in

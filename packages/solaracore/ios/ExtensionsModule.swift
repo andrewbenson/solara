@@ -5,11 +5,7 @@ public class ExtensionsModule: Module {
     Name("SolaraExtensions")
     Events("onChanged")
 
-    OnCreate {
-      SolaraCoreServices.extensionsHandler = { [weak self] name, payload in
-        if name == "changed" { self?.sendEvent("onChanged", payload) }
-      }
-    }
+    OnCreate { SolaraCoreLaunch.extensions.attach(self) }
 
     AsyncFunction("list") { (profile: String, promise: Promise) in
       SolaraCoreServices.listExtensions(profile: profile) { promise.resolve($0) }

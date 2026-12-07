@@ -30,6 +30,7 @@ public class SettingsModule: Module {
     Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated", "onHistoryMigrationEvaluated")
 
     OnCreate {
+      NativeLaunchSetup.runtimeCreatingModules()
       NativeBookmarkLaunch.select()
       let projectionSink = SettingsEventSink(module: self)
       self.bookmarkProjectionObserver = NotificationCenter.default.addObserver(forName: NativeBookmarkOwner.projectionChanged, object: nil, queue: nil) { _ in

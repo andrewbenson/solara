@@ -381,6 +381,75 @@ public enum DocumentStore {
   }
 }
 
+final class ShellEvents: @unchecked Sendable {
+  private let lock = NSLock()
+  private weak var module: Module?
+
+  func attach(_ module: Module) { lock.withLock { self.module = module } }
+
+  func send(_ name: String, _ body: [String: Any]) {
+    lock.withLock { module }?.sendEvent(name, body)
+  }
+}
+
+@MainActor
+public enum ShellLaunch {
+  nonisolated static let shell = ShellEvents()
+  private static let owner = NSObject()
+  private static var installed = false
+  private static var observers: [(NotificationCenter, NSObjectProtocol)] = []
+  private static var flagsMonitor: Any?
+
+  public static func install() {
+    guard !installed else { return }
+    installed = true
+    _ = installTextFieldSelectAll
+    _ = installInputSourceKeys
+    _ = installScrollViewInsetFix
+    _ = installOutsidePressMonitor
+    _ = installWindowMoveFallback
+    let shell = shell
+    MenuTarget.shared.handler = { command, arg, windowId in
+      if command == "closeTab", WindowManager.shared.closeForeignKeyWindow() { return }
+      if let generation = FocusHandoff.shared.takeBegun() {
+        FocusHandoff.shared.cancel(generation, restoringSource: true)
+      }
+      #if DEBUG
+      shell.send("onCommand", ["command": command, "arg": arg as Any, "windowId": windowId as Any])
+      #endif
+    }
+    FocusHandoff.shared.install()
+    NSApp.mainMenu = MainMenu.build()
+    MainMenu.refresh()
+    MainMenu.watchBackTab()
+    let center = NotificationCenter.default
+    observers.append((center, center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+      WindowManager.shared.becameActive()
+    }))
+    observeForSidebar()
+    TabNumberHintMonitor.shared.start(owner: ObjectIdentifier(owner))
+  }
+
+  private static func observeForSidebar() {
+    let shell = shell
+    let emit: (String) -> Void = { type in shell.send("onAppEvent", ["type": type]) }
+    let quiet = { NSApp.modalWindow == nil && !NSApp.windows.contains { $0.attachedSheet != nil || $0.isSheet && $0.isVisible } }
+    let workspace = NotificationCenter.default
+    observers.append((workspace, workspace.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+      if quiet() { _ = NativeMenuCommands.switcherRelease?(); emit("resignActive") }
+    }))
+    let distributed = DistributedNotificationCenter.default()
+    observers.append((distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+      if quiet() { emit("screenLocked") }
+    }))
+    SwitcherHold.onRelease = { if NativeMenuCommands.switcherRelease?() != true { emit("switcherReleased") } }
+    flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+      if SwitcherHold.released(by: event.modifierFlags) { SwitcherHold.onRelease?() }
+      return event
+    }
+  }
+}
+
 public class ShellModule: Module {
   static func documentURL(_ name: String) throws -> URL {
     let dir: URL
@@ -395,8 +464,6 @@ public class ShellModule: Module {
   }
 
   private var appearanceObservation: NSKeyValueObservation?
-  private var sidebarObservers: [(NotificationCenter, NSObjectProtocol)] = []
-  private var flagsMonitor: Any?
   private var switcherMonitor: Any?
   private var dragEscapeMonitor: Any?
   private let switcherPointer = SwitcherPointer()
@@ -406,59 +473,29 @@ public class ShellModule: Module {
     Events("onCommand", "onWindowEvent", "onAppEvent")
 
     OnCreate {
-      _ = installTextFieldSelectAll
-      _ = installInputSourceKeys
-      _ = installScrollViewInsetFix
-      _ = installOutsidePressMonitor
-      _ = installWindowMoveFallback
+      ShellLaunch.shell.attach(self)
       DispatchQueue.main.async { [weak self] in
-        MenuTarget.shared.handler = { command, arg, windowId in
-          if command == "closeTab", WindowManager.shared.closeForeignKeyWindow() { return }
-          if let generation = FocusHandoff.shared.takeBegun() {
-            FocusHandoff.shared.cancel(generation, restoringSource: true)
-          }
-          #if DEBUG
-          self?.sendEvent("onCommand", [
-            "command": command, "arg": arg as Any, "windowId": windowId as Any,
-          ])
-          #endif
-        }
         WindowManager.shared.emit = { name, body in self?.sendEvent(name, body) }
-        FocusHandoff.shared.install()
         if let queue = RCTGetUIManagerQueue() {
           FocusHandoff.shared.afterPendingUI = { block in queue.async { DispatchQueue.main.async(execute: block) } }
         }
         LeftEdgeWatcher.shared.emit = { name, body in self?.sendEvent(name, body) }
         ShellMenus.emit = { name, body in self?.sendEvent(name, body) }
         WindowManager.shared.runtime = self.map(ObjectIdentifier.init)
-        NSApp.mainMenu = MainMenu.build()
-        MainMenu.refresh()
-        MainMenu.watchBackTab()
-        let activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-          WindowManager.shared.becameActive()
-        }
-        self?.sidebarObservers.append((NotificationCenter.default, activation))
         self?.appearanceObservation = NSApp.observe(\.effectiveAppearance) { _, _ in
           self?.sendEvent("onAppEvent", ["type": "appearance", "dark": ShellModule.isDark])
         }
-        self?.observeForSidebar()
-        if let self { TabNumberHintMonitor.shared.start(owner: ObjectIdentifier(self)) }
       }
     }
 
     OnDestroy { [weak self] in
       guard let self else { return }
-      for (center, token) in self.sidebarObservers { center.removeObserver(token) }
-      self.sidebarObservers = []
-      if let monitor = self.flagsMonitor { NSEvent.removeMonitor(monitor) }
-      self.flagsMonitor = nil
       if let monitor = self.switcherMonitor { NSEvent.removeMonitor(monitor) }
       self.switcherMonitor = nil
       if let monitor = self.dragEscapeMonitor { NSEvent.removeMonitor(monitor) }
       self.dragEscapeMonitor = nil
       let gone = ObjectIdentifier(self)
       DispatchQueue.main.async {
-        TabNumberHintMonitor.shared.stop(owner: gone)
         WindowManager.shared.runtimeGone(gone)
         if WindowManager.shared.runtime == nil { LeftEdgeWatcher.shared.reset() }
       }
@@ -775,24 +812,6 @@ public class ShellModule: Module {
       Events("onRegionDoubleClick", "onRegionClick")
       Prop("titleBarDoubleClick") { (view: WindowDragRegion, on: Bool) in view.titleBarDoubleClick = on }
       Prop("clickable") { (view: WindowDragRegion, on: Bool) in view.clickable = on }
-    }
-  }
-
-  private func observeForSidebar() {
-    let emit: (String) -> Void = { [weak self] type in self?.sendEvent("onAppEvent", ["type": type]) }
-    let quiet = { NSApp.modalWindow == nil && !NSApp.windows.contains { $0.attachedSheet != nil || $0.isSheet && $0.isVisible } }
-    let workspace = NotificationCenter.default
-    sidebarObservers.append((workspace, workspace.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
-      if quiet() { _ = NativeMenuCommands.switcherRelease?(); emit("resignActive") }
-    }))
-    let distributed = DistributedNotificationCenter.default()
-    sidebarObservers.append((distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
-      if quiet() { emit("screenLocked") }
-    }))
-    SwitcherHold.onRelease = { if NativeMenuCommands.switcherRelease?() != true { emit("switcherReleased") } }
-    flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-      if SwitcherHold.released(by: event.modifierFlags) { SwitcherHold.onRelease?() }
-      return event
     }
   }
 

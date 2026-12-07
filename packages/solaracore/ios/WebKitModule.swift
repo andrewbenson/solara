@@ -16,9 +16,7 @@ public class WebKitModule: Module {
     Name("SolaraWebKit")
     Events("onWebKitDownload", "onWebKitPermission", "onWebKitPermissionDismissed")
 
-    OnCreate {
-      WebKitHub.shared.events = { [weak self] name, payload in self?.sendEvent(name, payload) }
-    }
+    OnCreate { SolaraCoreLaunch.webKit.attach(self) }
 
     AsyncFunction("prepareContentBlocker") { MainActor.assumeIsolated { WebKitStartup.prepareContentBlocker() } }.runOnQueue(.main)
     AsyncFunction("resolvePermission") { (id: String, result: String, remember: Bool?) in

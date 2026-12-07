@@ -385,21 +385,21 @@ The root causes, in the order the work list should take them:
 | Launch, store, quit | ran: works | ran: works | — | — | — | N0 |
 | Metro / bundle | ran: no request | ran: no request | — | — | — | N0 |
 | Windows | ran: opens, empty | ran: opens, empty (falls back to legacy) | No content: no sidebar, card or toolbar | `makeContentView` returns a plain `NSView`; `makeRootView` unset | `main.tsx`, `App.tsx`, `LegacyWindow.tsx`, `components/layout/windowLayout.ts`, `components/layout/ShellBackdrop.tsx`, `components/WindowToolbar.tsx` | N4a, N4b, N8 |
-| Tabs, pages | ran: fails | ran: fails | No tab is created in Chrome | Tab pool starts only from `TabPoolModule.OnCreate` | `LegacyContentCard.tsx`, `ContentCard.tsx`, `PaneContent.tsx`, `InlinePage.tsx`, `PooledPageProps.tsx`, `pooledPages.ts`, `lib/pagesPool.ts`, `packages/solaracore/src/WebView.tsx` | N4b, N8 |
-| Main menu, every shortcut | ran: none | ran: none | ⌘, ⌘T ⌘L ⌘F ⌘= ⌘Y ⌥⌘L ⌘1–9 match nothing | `ShellModule.OnCreate` builds the menu; it also installs FocusHandoff, the tab-number hint monitor and the window-event and appearance observers | none for the menu itself (`lib/commands.ts` only on Debug `onCommand`) | N8 |
+| Tabs, pages | ran: works (N8a) | ran: works (N8a) | — | Native launch starts the pool; with React Native off `TabPoolHost.available` no longer needs `makeRootView`, so the shell's card slot hosts the pooled page | `LegacyContentCard.tsx`, `ContentCard.tsx`, `PaneContent.tsx`, `InlinePage.tsx`, `PooledPageProps.tsx`, `pooledPages.ts`, `lib/pagesPool.ts`, `packages/solaracore/src/WebView.tsx` | N4b, N8 |
+| Main menu, every shortcut | ran: works (N8a) | ran: works (N8a) | — | `ShellLaunch.install()` builds the menu and installs FocusHandoff, the tab-number hint monitor and the activation, resign-active, screen-lock and switcher observers at native launch; `ShellModule` only bridges their events | none for the menu itself (`lib/commands.ts` only on Debug `onCommand`) | N8 |
 | Sidebar | ran: none | ran: none | `sidebarShell` null | A guest of the React Native window root; `HostedModule.OnCreate` declares the hosted kinds | `Sidebar.tsx`, `components/sidebar/{NativeSidebar.tsx,sidebarShell.ts,state.ts,actions.ts,AddressBar.tsx,nativeDrag.ts}` | N4a, N4b |
-| Omnibox, command panel | ran: fails | ran: fails | ⌘L opens nothing | No menu; panel placement is in JS | `CommandPanel.tsx`, `components/omnibox/{NativeOmniboxBar.tsx,nativeBar.tsx,nativeActions.ts}` | N5 |
-| New Tab page | ran: fails | ran: fails | ⌘T adds no tab | No menu; New Tab is a React Native pane | `NewTabPage.tsx`, `components/ntp/*` | N6b |
-| Find | ran: fails | ran: fails | ⌘F opens nothing | No menu, no page | `FindBar.tsx`, `components/layout/PaneOverlays.tsx` | N6a |
-| Zoom | ran: fails | ran: fails | ⌘= does nothing | No menu, no page | `components/site/ZoomHost.tsx`, `PaneOverlays.tsx` | N6a |
+| Omnibox, command panel | ran: fails | ran: fails | ⌘L reaches its command, but nothing opens | Panel placement is in JS | `CommandPanel.tsx`, `components/omnibox/{NativeOmniboxBar.tsx,nativeBar.tsx,nativeActions.ts}` | N5 |
+| New Tab page | ran: tab added | ran: tab added | ⌘T adds a tab; its New Tab page is not drawn | New Tab is a React Native pane | `NewTabPage.tsx`, `components/ntp/*` | N6b |
+| Find | ran: opens | ran: opens | ⌘F sets the tab's find state; Escape doesn't close it | The bar is in JS | `FindBar.tsx`, `components/layout/PaneOverlays.tsx` | N6a |
+| Zoom | ran: works | ran: works | — (the popover's anchor is still JS) | — | `components/site/ZoomHost.tsx`, `PaneOverlays.tsx` | N6a |
 | Site info | read | read | No popover | `NativeSiteControls` refreshes from `ToolbarModule.OnCreate`'s catalog emitter | `components/site/SitePanelHost.tsx` | N6a |
 | Selection search | read | read | No bar | `SettingsModule.OnCreate` starts `NativeSelectionTools` | `components/site/SelectionHost.tsx` | N6a |
-| Sad tab | ran: fails | ran: fails | No page to crash | No page host | `components/layout/sadTabState.ts`, `PaneOverlays.tsx` | N6b |
+| Sad tab | ran: fails | ran: fails | The pooled page crashes; no sad tab shows | Overlay state is JS | `components/layout/sadTabState.ts`, `PaneOverlays.tsx` | N6b |
 | Status bubble, pane overlays | read | read | No overlays | `NativePaneOverlays.start()` runs only in `MediaModule.OnCreate` | `PaneContent.tsx`, `PaneOverlays.tsx`, `components/layout/nativePaneOverlays.ts` | N6b |
 | Swipe | read | read | No pages to swipe between | No page host | `components/layout/{SwipeOverlay.tsx,swipeMotion.ts}` | N6b |
-| History | ran: fails | ran: fails | ⌘Y opens nothing | No menu | `components/layout/{HistoryPopover.tsx,history.ts}`, `lib/history.ts` | N6b |
-| Downloads | ran: fails | ran: fails | ⌥⌘L opens nothing; download events have no listener | No menu; `SolaraCoreServices.downloadsHandler` is set only in `CefModule.OnCreate` | `Downloads.tsx` | N6b |
-| Settings window | ran: fails | ran: fails | ⌘, opens nothing (other routes untried) | No menu | — | N8 |
+| History | ran: works | ran: works | — | — | `components/layout/{HistoryPopover.tsx,history.ts}`, `lib/history.ts` | N6b |
+| Downloads | ran: opens | ran: opens | ⌥⌘L opens the panel; download events reach no JS listener | `SolaraCoreLaunch.install()` sets the downloads handler at launch (N8a); the projection is `Downloads.tsx` | `Downloads.tsx` | N6b |
+| Settings window | ran: works (N8a) | ran: works (N8a) | — | — | — | N8 |
 | Settings actions | read | read | Privacy, passwords and CSV, autofill, sync and memory actions call JS | `SettingsJS.swift` | `components/settings/native/{privacy,passwords,autofill,sync,resources}.ts` | N1 |
 | Onboarding | ran: fails | ran: fails | A first launch shows no onboarding (`onboarding.state.active` false) | The start or resume decision is JS | `components/onboarding/{state.ts,OnboardingOverlay.tsx,sites.ts}` | N2 |
 | Little Solara | read | read | Never installed | `NativeLittleSolara.install()` runs only in `MediaModule.OnCreate`; it is hosted in `LegacyContentCard` | `components/littleSolara/{LittleSolaraWindow.tsx,SmallChrome.tsx}`, `SmallWindowCard.tsx` | N7 |
@@ -407,11 +407,17 @@ The root causes, in the order the work list should take them:
 | Sync, pairing | read | read | No sync on stable; pairing never bootstraps | `SyncModule.OnCreate` (`PairingServices.bootstrap`); `StoreModule.OnCreate` registers the store with pairing | `sync/{engine.ts,adapters.ts,pinned.ts,pairingNative.ts}` | N2, N3 |
 | Bookmarks | read | read | The bookmark owner never starts | `NativeBookmarkLaunch.start()` runs only in `SettingsModule.OnCreate` (`select()` also runs from the launch scheduler) | `store/bookmarks.ts`, `lib/bookmarkWriter.ts` | N8 |
 | Extensions | read | read | No toolbar actions, commands or popups | `ToolbarModule.OnCreate`, `SettingsModule.OnCreate` (catalog, search engines, tabs, sheets), `ExtensionsModule`, `ChromeUIModule` | none beyond the event listeners | N8 |
-| Updates | read | read | No update checks | `AppUpdater.shared.start()` (with `AppIcons.restore`, `DockTile.relabel`) runs only in `AppModule.OnCreate` | `lib/pendingUpdate.ts` | N8 |
-| Engine events, system state | read | read | Engine, tab-strip, permission and content-blocker events have no handler | `CefModule.OnCreate` sets them, and starts `SystemState`; `WebKitModule.OnCreate` sets WebKit's | `components/pageEvents.ts`, `packages/solaracore/src/{engine,module,native}.ts` | N8 |
+| Updates | ran: started (N8a) | ran: started (N8a) | — | `AppLaunch.install()` at native launch | `lib/pendingUpdate.ts` | N8 |
+| Engine events, system state | ran: set (N8a) | ran: set (N8a) | — | `SolaraCoreLaunch.install()` sets the engine, tab-strip, download, permission, content-blocker, Chrome UI, extension and WebKit handlers and starts `SystemState`; the modules attach as their JS sinks | `components/pageEvents.ts`, `packages/solaracore/src/{engine,module,native}.ts` | N8 |
 
 Slice N8 is where everything an Expo module's `OnCreate` installs moves to native launch, before the factory becomes
 optional. Moving the main menu and the tab pool first would turn most rows above from failing to testable.
+
+N8a part 1 moved the main menu and the shell's observers, the tab pool, the updater and the SolaraCore, Chrome UI,
+extension and WebKit handlers to `NativeLaunchSetup` (`NativeLaunchWork.swift`), which `NativeLaunchScheduler.install()`
+runs once whether React Native starts or not: the handlers before React Native's host, the rest on the next main-queue
+turn, in the order their modules registered. Each module's `OnCreate` now only attaches itself as the event sink for
+JS. `rn-off-test.mjs` checks them (`native-setup-*`) and the rows above marked N8a.
 
 ### JS store-mirror readers, recounted
 

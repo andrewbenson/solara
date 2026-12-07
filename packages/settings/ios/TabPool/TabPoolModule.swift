@@ -14,12 +14,11 @@ public class TabPoolModule: Module {
         MainActor.assumeIsolated {
           guard let context = sink.module?.appContext else { return }
           let runtimeID = PageIssuer.runtimeID(for: context)
-          TabPoolHost.shared.emit = { name, body in
+          TabPoolHost.shared.attachRuntime { name, body in
             guard let module = sink.module, module.appContext?._runtime != nil else { return nil }
             module.sendEvent(name, body)
             return runtimeID
           }
-          TabPoolHost.shared.start()
         }
       }
     }

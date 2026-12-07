@@ -46,7 +46,7 @@ enum NativeWindowShell {
   }
 
   nonisolated static var nativeLayout: Bool {
-    LaunchSwitches.shared.isOn(.nativeWindowLayout) && mainOnTop
+    LaunchSwitches.shared.isOn(.nativeWindowLayout) && NativePaneRoots.available && mainOnTop
   }
 
   nonisolated static var legacyLayoutReason: String? {

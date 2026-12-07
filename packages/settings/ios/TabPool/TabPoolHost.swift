@@ -10,8 +10,12 @@ import SolaraUI
 final class TabPoolHost {
   static let shared = TabPoolHost()
 
-  nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && NativePaneRoots.available && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch
+  nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && hostsPanes && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch
     && ProcessInfo.processInfo.environment["SOLARA_TAB_POOL"] != "0" }
+
+  nonisolated private static var hostsPanes: Bool {
+    NativePaneRoots.available || NativePaneRoots.enabled && !ReactNativeLaunch.startsThisLaunch
+  }
 
   var emit: (@MainActor (String, [String: Any]) -> UUID?)?
   var pageEventObservers: [@MainActor (String, String, [String: Any]) -> Void] = []
@@ -47,6 +51,19 @@ final class TabPoolHost {
   private var placeholderPagesAllowed: Set<String> = []
   private var scheduledFollows: Set<PageIdentity> = []
   private let shellNSWindows = NSMapTable<NSString, NSWindow>.strongToWeakObjects()
+
+  var started: Bool { pool != nil }
+  private var startsWithRuntime = false
+
+  func startAtLaunch() {
+    guard ReactNativeLaunch.startsThisLaunch, emit == nil else { return start() }
+    startsWithRuntime = true
+  }
+
+  func attachRuntime(_ emit: @escaping @MainActor (String, [String: Any]) -> UUID?) {
+    self.emit = emit
+    if startsWithRuntime { start() }
+  }
 
   func start() {
     guard pool == nil else { return }
@@ -764,6 +781,8 @@ final class TabPoolCommits: @unchecked Sendable {
 @MainActor
 public enum TabPoolRead {
   public static var available: Bool { TabPoolHost.available }
+
+  public static var started: Bool { TabPoolHost.shared.started }
 
   public static func live(_ tabId: String) -> Bool? {
     guard TabPoolHost.available else { return nil }

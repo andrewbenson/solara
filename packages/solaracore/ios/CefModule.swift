@@ -18,34 +18,74 @@ public enum SolaraCoreEventTaps {
   }
 }
 
+public final class ModuleEvents: @unchecked Sendable {
+  private let lock = NSLock()
+  private weak var module: Module?
+
+  public init() {}
+
+  public func attach(_ module: Module) { lock.withLock { self.module = module } }
+
+  public func send(_ name: String, _ body: [String: Any]) {
+    lock.withLock { module }?.sendEvent(name, body)
+  }
+}
+
+@MainActor
+public enum SolaraCoreLaunch {
+  nonisolated static let engine = ModuleEvents()
+  nonisolated static let extensions = ModuleEvents()
+  nonisolated static let chromeUI = ModuleEvents()
+  nonisolated static let webKit = ModuleEvents()
+  private static var installed = false
+
+  public static func install() {
+    guard !installed else { return }
+    installed = true
+    let engine = engine
+    SolaraCoreEngineBridge.setEventHandler { topic, json in engine.send("onEngineEvent", ["topic": topic, "payload": json]) }
+    SolaraCoreTabStrip.setHandler { tx in
+      engine.send("onTabStrip", tx)
+      SolaraCoreEventTaps.send("tabStrip", tx)
+    }
+    SolaraCoreServices.downloadsHandler = { download in engine.send("onDownload", download) }
+    SolaraCoreHost.eventHandler = { name, payload in
+      SolaraCoreEventTaps.send(name, payload)
+      switch name {
+      case "profileLoaded": engine.send("onProfileLoaded", payload)
+      case "permission": engine.send("onPermission", payload)
+      case "permissionDismissed": engine.send("onPermissionDismissed", payload)
+      case "download": engine.send("onDownload", payload)
+      case "contentBlocker": engine.send("onContentBlocker", payload)
+      default: break
+      }
+    }
+    SystemState.shared.onChange = { state in engine.send("onSystemState", state) }
+    SystemState.shared.start()
+    let extensions = extensions
+    SolaraCoreServices.extensionsHandler = { name, payload in
+      if name == "changed" { extensions.send("onChanged", payload) }
+    }
+    let chromeUI = chromeUI
+    SolaraCoreHost.chromeUIHandler = { name, payload in
+      SolaraCoreEventTaps.send(name, payload)
+      switch name {
+      case "actionPopup": chromeUI.send("onActionPopup", payload)
+      case "actionShortcut": chromeUI.send("onActionShortcut", payload)
+      default: break
+      }
+    }
+    let webKit = webKit
+    WebKitHub.shared.events = { name, payload in webKit.send(name, payload) }
+  }
+}
+
 public class CefModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraCEF")
     Events("onDownload", "onPermission", "onPermissionDismissed", "onContentBlocker", "onSystemState", "onEngineEvent", "onTabStrip", "onProfileLoaded")
 
-    OnCreate {
-      SolaraCoreEngineBridge.setEventHandler { [weak self] topic, json in self?.sendEvent("onEngineEvent", ["topic": topic, "payload": json]) }
-      SolaraCoreTabStrip.setHandler { [weak self] tx in
-        self?.sendEvent("onTabStrip", tx)
-        SolaraCoreEventTaps.send("tabStrip", tx)
-      }
-      SolaraCoreServices.downloadsHandler = { [weak self] download in self?.sendEvent("onDownload", download) }
-      SolaraCoreHost.eventHandler = { [weak self] name, payload in
-        SolaraCoreEventTaps.send(name, payload)
-        switch name {
-        case "profileLoaded": self?.sendEvent("onProfileLoaded", payload)
-        case "permission": self?.sendEvent("onPermission", payload)
-        case "permissionDismissed": self?.sendEvent("onPermissionDismissed", payload)
-        case "download": self?.sendEvent("onDownload", payload)
-        case "contentBlocker": self?.sendEvent("onContentBlocker", payload)
-        default: break
-        }
-      }
-      DispatchQueue.main.async {
-      }
-      SystemState.shared.onChange = { [weak self] state in self?.sendEvent("onSystemState", state) }
-      SystemState.shared.start()
-    }
+    OnCreate { SolaraCoreLaunch.engine.attach(self) }
 
     AsyncFunction("notificationControl") { (payload: [String: Any], promise: Promise) in
       MainActor.assumeIsolated { SolaraCoreNotifications.control(payload) { promise.resolve($0) } }

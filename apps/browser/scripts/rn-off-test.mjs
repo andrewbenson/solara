@@ -19,7 +19,9 @@ listener this script owns, so any request React Native makes for its bundle or t
   control  the switch unset: React Native starts and asks the listener for its bundle at least once, so the zero the
            off leg asserts proves something
   off      SOLARA_REACT_NATIVE=0: React Native never starts (storeUnavailable.state's reactNativeStarted, the
-           "[launch] React Native is off" line), a window opens, its tab loads a page from a local server (the server
+           "[launch] React Native is off" line), native launch has started the tab pool, set the engine, Chrome UI,
+           extension and downloads handlers and started the updater (storeUnavailable.state's nativeSetup), a window
+           opens, its tab loads a page from a local server (the server
            sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, nothing asks the
            listener or :8081 for anything, and Quit ends the process within 15 s with no crash report or teardown
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
@@ -56,23 +58,11 @@ const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
 const rep = reporter(join(scratch, "rn-off-test.log"), { name: `rn-off-test (${layout} layout)` });
 const q = JSON.stringify;
 
-const NO_PAGE_HOST = "no page host: the legacy window's card (LegacyContentCard) mounts the page view in React Native, and the native pool (TabPoolHost) only starts from TabPoolModule's OnCreate, so the tab is never created in Chrome (N4b, N8)";
-const NO_MENU = "no main menu: NSApp.mainMenu = MainMenu.build() runs only in ShellModule's OnCreate, so no shortcut matches a menu item (N8)";
 const NO_SIDEBAR = "no sidebar: the window's content is the plain view WindowHost.makeContentView returns without the factory; the native sidebar shell is a guest of the React Native window root (N4a, N4b)";
 const COMMON = {
-  "tab-loads-a-page": NO_PAGE_HOST,
-  "settings-opens": NO_MENU,
-  "audit-main-menu": NO_MENU,
   "audit-sidebar": NO_SIDEBAR,
-  "audit-page-hosted": NO_PAGE_HOST,
-  "audit-tab-switch": `${NO_MENU}; the second page would also need a page host`,
-  "audit-new-tab": `${NO_MENU}; the New Tab page is also hosted by a React Native pane (NewTabPage.tsx)`,
-  "audit-omnibox": `${NO_MENU}; the command panel's placement is also CommandPanel.tsx (N5)`,
-  "audit-find": `${NO_MENU}; Find's bar is also PaneOverlays/FindBar.tsx (N6a)`,
-  "audit-zoom": `${NO_MENU} and no page to zoom; the zoom popover's anchor is also ZoomHost.tsx (N6a)`,
-  "audit-history": `${NO_MENU}; the History page would also need a page host (N6b)`,
-  "audit-sad-tab": `${NO_PAGE_HOST}; with no page there is no renderer to crash`,
-  "audit-downloads": `${NO_MENU}; the panel's projection still comes from Downloads.tsx (N6b)`,
+  "audit-omnibox": "⌘L reaches its command through the native menu, but nothing opens: the command panel's placement is CommandPanel.tsx (N5)",
+  "audit-sad-tab": "the pooled page crashes, but no sad tab shows: its overlay state is components/layout/sadTabState.ts and PaneOverlays.tsx (N6b)",
   "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
 };
 const NATIVE_FALLS_BACK = "the native layout falls back to the legacy path (\"pane guest factory unavailable\": NativePaneRoots needs WindowHost.makeRootView, which only the React Native factory provides)";
@@ -113,6 +103,7 @@ const listenMetro = async () => {
   const seen = [];
   const server = createTcpServer((socket) => {
     seen.push(Date.now());
+    socket.on("error", () => {});
     socket.once("data", (d) => seen.push(String(d).split("\r\n")[0]));
     socket.end("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
   });
@@ -228,6 +219,14 @@ async function runLaunch(mode) {
         const w = browserWindow(snap);
         return { visible: w.visible, frame: w.frame, chromeWindowNumber: w.chromeWindowNumber, shell: w.shell !== null };
       });
+      const setup = async (what, accept) => {
+        const state = await until(`native launch set up ${what}`, () => app.probe("storeUnavailable.state", {}, { timeout: 5000 }), (s) => accept(s.nativeSetup ?? {}), 10000);
+        return state.nativeSetup;
+      };
+      await check("native-setup-tab-pool", () => setup("the tab pool", (n) => n.tabPool === true));
+      await check("native-setup-engine-events", () => setup("the engine event handlers", (n) => n.engineEvents === true && n.chromeUI === true && n.extensions === true));
+      await check("native-setup-downloads", () => setup("the downloads handler", (n) => n.downloadsHandler === true));
+      await check("native-setup-updater", () => setup("the updater", (n) => n.updaterStarts > 0));
       await check("tab-loads-a-page", async () => {
         const url = pages.url(`${pageName}-1`);
         await until("the page server saw the active tab's request", async () => pages.hits, (h) => h.includes(`/${pageName}-1`), off ? 20000 : 60000);

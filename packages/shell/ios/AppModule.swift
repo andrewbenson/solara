@@ -6,6 +6,19 @@ extension Bundle {
   public var productName: String { object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Solara" }
 }
 
+@MainActor
+public enum AppLaunch {
+  private static var installed = false
+
+  public static func install() {
+    guard !installed else { return }
+    installed = true
+    AppIcons.restore()
+    DockTile.relabel()
+    AppUpdater.shared.start()
+  }
+}
+
 public class AppModule: Module {
   private var pendingObserver: NSObjectProtocol?
 
@@ -25,14 +38,6 @@ public class AppModule: Module {
     AsyncFunction("launchChromeCommittedAt") { () -> Double? in
       MainActor.assumeIsolated { LaunchAdmission.chromeCommittedAt }
     }.runOnQueue(.main)
-
-    OnCreate {
-      DispatchQueue.main.async {
-        AppIcons.restore()
-        DockTile.relabel()
-        AppUpdater.shared.start()
-      }
-    }
 
     AsyncFunction("updaterState") { () -> [String: Any] in AppUpdater.shared.state }.runOnQueue(.main)
     AsyncFunction("checkForUpdates") { AppUpdater.shared.checkForUpdates(nil) }.runOnQueue(.main)

@@ -296,7 +296,7 @@ export async function launch(app, dataDir, port, instrumentation = {}) {
   if (pidsOf(binary).length) throw new Error(`an instance of ${app} is already running`);
   const env = {
     ...instrumentation,
-    SOLARA_BACKGROUND: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_DATA_DIR: dataDir, SOLARA_REMOTE_DEBUGGING_PORT: String(port),
+    SOLARA_REACT_NATIVE: "1", SOLARA_BACKGROUND: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_DATA_DIR: dataDir, SOLARA_REMOTE_DEBUGGING_PORT: String(port),
     SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT ?? 8081}`,
     SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS ?? "1",
     ...(process.env.SOLARA_SWITCHES ? { SOLARA_SWITCHES: process.env.SOLARA_SWITCHES } : {}),

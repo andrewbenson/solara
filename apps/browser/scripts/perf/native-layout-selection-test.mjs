@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const bench = args.includes("--bench");

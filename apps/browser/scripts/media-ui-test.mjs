@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
-import { launch, reporter, screenLocked, screenLockedPending, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, screenLocked, screenLockedPending, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 import { mediaPickerFrames } from "./lib/media-picker-frames.mjs";
 

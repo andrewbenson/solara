@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, ...args] = process.argv.slice(2);
 if (!appPath) {

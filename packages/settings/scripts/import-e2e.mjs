@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch] = process.argv.slice(2).map((p) => path.resolve(p));
 if (!app || !scratch || app.startsWith("/Applications/")) {

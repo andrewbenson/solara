@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { attach, binaryOf, binaryPids, freePort, isAlive, launch, listenerPids, processInfo, sleep, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
+import { attach, binaryOf, binaryPids, freePort, isAlive, launchWithReactNative as launch, listenerPids, processInfo, sleep, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 import { rekeyPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const USAGE = `usage:

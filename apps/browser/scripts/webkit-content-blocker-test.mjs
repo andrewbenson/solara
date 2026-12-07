@@ -196,7 +196,7 @@ const webKitRSS = () => {
 };
 const launch = async (fresh) => {
   webKitBefore = new Set(webKitProcesses().map((row) => row.pid));
-  const command = ['90', join(repo, 'scripts/agent/ac'), 'launch', appPath, '--data', data, '--js', `127.0.0.1:${metroPort}`, '--as', 'ub33', '--onboarded', '--env', 'SOLARA_NATIVE_SHELL=1', '--env', 'SOLARA_SHELL_PANES=1', '--env', 'SOLARA_NATIVE_PAGES_POOL=1', '--env', 'SOLARA_TAB_POOL=1', '--env', 'SOLARA_TEST_SCRIPT_POPUPS=1', '--env', `SOLARA_DOWNLOADS_DIR=${downloads}`, '--switch', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'];
+  const command = ['90', join(repo, 'scripts/agent/ac'), 'launch', appPath, '--data', data, '--js', `127.0.0.1:${metroPort}`, '--as', 'ub33', '--onboarded', '--env', 'SOLARA_REACT_NATIVE=1', '--env', 'SOLARA_NATIVE_SHELL=1', '--env', 'SOLARA_SHELL_PANES=1', '--env', 'SOLARA_NATIVE_PAGES_POOL=1', '--env', 'SOLARA_TAB_POOL=1', '--env', 'SOLARA_TEST_SCRIPT_POPUPS=1', '--env', `SOLARA_DOWNLOADS_DIR=${downloads}`, '--switch', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'];
   if (fresh) command.push('--session', typeof fresh === 'string' ? fresh : fixtureFile);
   const start = Date.now();
   await exec('timeout', command, { encoding: 'utf8', timeout: 95000 });

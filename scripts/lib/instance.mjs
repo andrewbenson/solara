@@ -506,6 +506,8 @@ class Instance {
   snapshot(args = {}, options = {}) { return this.probe("state.snapshot", args, options); }
 
   eval(body, { timeout = 20000 } = {}) {
+    if (this.reactNative === false)
+      return Promise.reject(new Error("the JS harness requires a launch with SOLARA_REACT_NATIVE=1; use native probes or page DevTools for a default launch"));
     const run = this.evalQueue.then(() => this.#eval(body, timeout));
     this.evalQueue = run.catch(() => {});
     return run;
@@ -618,6 +620,10 @@ export function bundledJsRefusal(app, { js = "pinned", ready } = {}) {
   return `${app} has no bundled JS, so with js: "none" nothing would answer ready(): use a Release build, or drop js: "none" to load JS from Metro on METRO_PORT`;
 }
 
+export function launchWithReactNative(app, opts = {}) {
+  return launch(app, { ...opts, env: { ...opts.env, SOLARA_REACT_NATIVE: "1" } });
+}
+
 export async function launch(app, opts = {}) {
   app = resolve(app);
   const installed = (path) => /^\/Applications\/[^/]+\.app(\/|$)/.test(path);
@@ -626,7 +632,10 @@ export async function launch(app, opts = {}) {
   if (opts.urls?.length && (opts.env?.SOLARA_ACCEPT_EXTERNAL_URLS ?? "1") !== "1")
     throw new Error("refusing to hand URLs to a hidden instance without SOLARA_ACCEPT_EXTERNAL_URLS=1: it would forward them to the owner's running app");
   app = realPath(app);
-  const jsRefusal = bundledJsRefusal(opts.runsFrom ? realPath(resolve(opts.runsFrom)) : app, opts);
+  const reactNative = (Object.hasOwn(opts.env ?? {}, "SOLARA_REACT_NATIVE")
+    ? opts.env.SOLARA_REACT_NATIVE : process.env.SOLARA_REACT_NATIVE) === "1";
+  const jsMode = opts.js ?? (reactNative ? "pinned" : "none");
+  const jsRefusal = reactNative && bundledJsRefusal(opts.runsFrom ? realPath(resolve(opts.runsFrom)) : app, { ...opts, js: jsMode });
   if (jsRefusal) throw new Error(jsRefusal);
   const gate = await holdUiGate(uiGateKey(app));
   const data = resolve(opts.data ?? join(process.env.TMPDIR ?? "/tmp", `ac-instance-${process.pid}-${Date.now()}`));
@@ -656,7 +665,6 @@ export async function launch(app, opts = {}) {
   const busy = listenerPids(port);
   if (busy.length) throw new Error(`DevTools port ${port} is already in use by pid ${busy.join(", ")}`);
   const metroPort = Number(opts.metroPort ?? process.env.METRO_PORT ?? 8081);
-  const jsMode = opts.js ?? "pinned";
   let js = { mode: jsMode, metroPort };
   if (jsMode === "pinned") {
     const kept = previous?.js;
@@ -701,12 +709,12 @@ export async function launch(app, opts = {}) {
     await killSpawned(spawned);
     throw e;
   }
-  const instance = new Instance({ app: runsFrom, binary, data, probeData: canonicalData, port, log, launchedAt, js, keepData: opts.keepData === true, ...owned, meta: opts.meta ?? {} });
+  const instance = new Instance({ app: runsFrom, binary, data, probeData: canonicalData, port, log, launchedAt, js, reactNative, keepData: opts.keepData === true, ...owned, meta: opts.meta ?? {} });
   try {
     gateNote(gate.state, { watch: owned.pid, data, ...holdNote(gate.key) });
     instance.save();
     launched.set(instance.pid, instance);
-    if (opts.ready !== false)
+    if (reactNative && opts.ready !== false)
       await instance.ready(typeof opts.ready === "string" ? { test: opts.ready } : typeof opts.ready === "object" ? opts.ready : {});
     return instance;
   } catch (error) {

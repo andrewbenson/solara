@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg] = process.argv.slice(2);
 assert.ok(appArg && scratchArg, "usage: node settings-utilities-test.mjs <Debug app> <scratch directory>");

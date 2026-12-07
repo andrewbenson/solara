@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-tab-commands-test.mjs <Debug app> <fresh output directory>");

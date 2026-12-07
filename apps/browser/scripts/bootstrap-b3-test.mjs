@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, outputPath, control] = process.argv.slice(2);
 assert.ok(appPath && outputPath && (!control || control === "--closed-sidebar"),

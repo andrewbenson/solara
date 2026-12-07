@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const app = process.argv[2];
 if (!app) throw new Error("usage: node unread-badges-test.mjs <Debug app> <evidence directory>");

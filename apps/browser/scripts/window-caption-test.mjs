@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: "string" } } });
 if (positionals.length !== 1 || !values.out) {

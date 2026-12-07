@@ -38,8 +38,8 @@ SOLARA_TEST_STORE_OPEN_FAIL=openFailed|noFolder|safeOpenFailed.
                 onboarding.json or release-notes.json from the reload through a graceful quit, after real changes,
                 with no safe-mode backstop in the shell) and the store-unavailable window shows in its inert context
   savesNothingRefused
-                session.json {"version":99} with SOLARA_TEST_START_RN_WHEN_UNAVAILABLE=1, so React Native starts over a
-                store that never opened: the same checks from launch through quit
+                session.json {"version":99} with SOLARA_REACT_NATIVE=1: the native recovery window opens,
+                React Native stays off, and the saved session is unchanged through quit.
 
   snapshotNull / snapshotInvalid
                 an active native store returns nil / malformed JSON through SOLARA_TEST_STORE_SNAPSHOT_FAIL; JS freezes
@@ -54,8 +54,8 @@ SOLARA_TEST_STORE_OPEN_FAIL=openFailed|noFolder|safeOpenFailed.
                 within 20 s every time, whichever way the app delegate arrived ("set before AppKit finished launching" or
                 "launched"); the log counts both, since only the first is the race this leg is for
 
---naive-control inverts the two savesNothing legs: run them against a bundle whose persist.ts lacks the
-startPersistence guard, and each must log at least one attempted write, or the run proves nothing.
+--naive-control inverts savesNothingReload: a bundle whose persist.ts lacks the startPersistence guard
+must log at least one attempted write, or the run proves nothing.
 
 ac.native.state() returns null for frozen, failed or absent native snapshots. Refusal legs use the named dev-only
 ac.persistence.refusalChecks to exercise real fallback mutations; they still require zero writes and unchanged files.
@@ -101,7 +101,7 @@ const defaultsRead = (suite, key) => {
 const start = async (data, { suite, seam, env = {}, files, fresh = false, js = "none", ready = false } = {}) => {
   const app = await launch(appPath, {
     data, fresh, onboarded: true, js, ready, files,
-    env: { SOLARA_REACT_NATIVE: js === "none" ? "0" : "1",
+    env: { SOLARA_REACT_NATIVE: js === "none" ? null : "1",
       ...(js === "none" && process.env.METRO_PORT ? { SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT}` } : {}), ...(suite ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } : {}), ...(seam ? { SOLARA_TEST_STORE_OPEN_FAIL: seam } : {}), ...env },
   });
   running.add(app);
@@ -586,21 +586,13 @@ try {
     const before = '{"version":99}';
     const app = await start(data, {
       fresh: true, suite: suiteFor("savesNothingRefused"), files: { "session.json": before },
-      js: "pinned", ready: "return !!globalThis.ac?.native", env: { SOLARA_REACT_NATIVE: "1", SOLARA_TEST_START_RN_WHEN_UNAVAILABLE: "1" },
+      env: { SOLARA_REACT_NATIVE: "1" },
     });
-    await awaitSavesNothing(app, 0);
-    if (!naiveControl) {
-      const state = await readState(app);
-      rep.log(q(state));
-      assert.equal(state.reactNativeStarted, true, "the seam started React Native");
-      assert.equal(state.storeOpened, false);
-      assert.equal(state.context, "inert");
-    }
-    assert.equal(await makeChanges(app), true, "the session took real changes");
+    onlyTheWindow(await settled(app));
     const how = await stop(app);
     assert.equal(how.how, "quit", `a graceful quit: ${q(how)}`);
-    judgeAttempts(attemptsIn(app.output()), "from launch through quit");
-    if (!naiveControl) assert.equal(readFileSync(join(data, "session.json"), "utf8"), before, "session.json is byte-identical");
+    assert.deepEqual(attemptsIn(app.output()), [], "no JavaScript persistence attempts");
+    assert.equal(readFileSync(join(data, "session.json"), "utf8"), before, "session.json is byte-identical");
   });
 } finally {
   for (const app of [...running]) {

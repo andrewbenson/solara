@@ -5,7 +5,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { isAlive, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { shortcutPage } from "../../../scripts/lib/fixture-html.mjs";
 import { sampleShortcutHandoff } from "./lib/shortcut-handoff-timing.mjs";
 

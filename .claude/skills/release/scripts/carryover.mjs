@@ -2,7 +2,7 @@ import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
 
 const [phase, app, home, port, origin, extra, out] = process.argv.slice(2);
 const here = path.dirname(new URL(import.meta.url).pathname);

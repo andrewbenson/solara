@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { assertSidebarPosition, sidebarPosition, sidebarSession } from "./sidebar-position-test.mjs";
 import { readNativeWork, readSidebarRealization, sidebarWorkCounts, validateWindowContract } from "./perf/native-work.mjs";
 

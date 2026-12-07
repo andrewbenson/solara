@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, screenLocked, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, screenLocked, sleep } from "../../../scripts/lib/instance.mjs";
 
 const LEGS = ["H1-quit", "H1-uptime", "H2-early-window", "M1-token"];
 const HELP = `usage: node apps/browser/scripts/s7b-repro.mjs <Debug Solara.app> [leg…] [--list] [--keep-data]

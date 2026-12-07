@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { validateNativeWork, validateWindowContract } from "./perf/native-work.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { inflateSync } from "node:zlib";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));

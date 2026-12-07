@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = "node apps/browser/scripts/newtab-notices-test.mjs <Debug Solara.app> <scratch> [--baseline]\n--baseline requires a frozen pre-port RN bundle; it refuses current native-only drawing.";
 const args = process.argv.slice(2);

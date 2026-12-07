@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { folderIsEmpty, listFolderEntries, listSyncFiles } from "./e2e-files.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
-import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { freePort, launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);

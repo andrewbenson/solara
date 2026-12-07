@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const earlyQuitCheck = "early Apple-event quit (10 launches)";
 const checks = [earlyQuitCheck, "red close button", "Shift Command W", "File Close Window", "background reopen and activation refusal", "Dock delegate and activation callback ordering", "window menu and scripting exclusion", "live page and workspace identity", "Command N creates a distinct window", "private close", "two windows keep only the last", "rapid close preserves the last live workspace in both request orders", "live Chrome beforeunload activation and quit cancellation", "hidden Chrome beforeunload quit cancellation and background-tab adoption", "simulated update termination and relaunch", "hidden Apple-event quit and relaunch under both restore preferences"];

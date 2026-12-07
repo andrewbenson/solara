@@ -14,15 +14,15 @@ const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "ne
 const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
-Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
+Solara launched with React Native off by default, read only through native probes. The Settings leg
 also uses a React Native control to exercise the existing JavaScript CSV entry points.
 Each launch is hidden, with its own data folder, and points React Native's bundle location (SOLARA_JS_LOCATION) at a
 listener this script owns, so any request React Native makes for its bundle or the packager's status is counted.
 
   control  SOLARA_REACT_NATIVE=1: React Native starts and asks the listener for its bundle at least once, so the zero the
            off leg asserts proves something
-  defaults  with both switches unset the native layout opens without contacting the bundle listener
-  off      SOLARA_REACT_NATIVE=0: React Native never starts (storeUnavailable.state's reactNativeStarted, the
+  defaults  the requested layout opens with React Native unset and no contact with the bundle listener
+  off      with SOLARA_REACT_NATIVE unset, React Native never starts (storeUnavailable.state's reactNativeStarted, the
            "[launch] React Native is off" line), native launch has started the tab pool, set the engine, Chrome UI,
            extension and downloads handlers, started the updater, Settings' services, the sidebar drag bridge and
            pairing (storeUnavailable.state's nativeSetup) and declared every hosted kind, a window
@@ -31,8 +31,8 @@ listener this script owns, so any request React Native makes for its bundle or t
            a tab, a browser window and a private window. Native counts stay zero through Quit and the bundle listener
            sees no requests. Quit ends the process within 15 s with no crash report or teardown
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
-  unavailable  React Native off takes precedence over the Debug override for a failed store open
-  safe     launch in Safe Mode, open native Settings and verify the same zero counts through quit
+  unavailable  a failed store open leaves React Native off even when explicitly enabled
+  safe     opt in to React Native, then verify Safe Mode keeps it off and opens native Settings
   layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
   newtab   ⌘T shows a focused native New Tab hero and its extras, and the hero can navigate
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
@@ -170,10 +170,10 @@ const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env 
   }) : undefined);
   const app = await launch(appPath, {
     data: join(scratch, name), fresh, onboarded, ready: false, session: saved, files, urls, js: `localhost:${metro.port}`,
-    env: { SOLARA_REACT_NATIVE: off ? "0" : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
+    env: { SOLARA_REACT_NATIVE: off ? null : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
-  rep.log(`launched pid ${app.pid} for ${name}${off ? " with SOLARA_REACT_NATIVE=0" : ""}, bundle location localhost:${metro.port}`);
+  rep.log(`launched pid ${app.pid} for ${name}${off ? " with React Native off" : ""}, bundle location localhost:${metro.port}`);
   return app;
 };
 const stop = async (app) => {
@@ -230,16 +230,13 @@ if (legs.includes("control")) {
 if (legs.includes("defaults")) {
   const metro = await listenMetro();
   const pages = await listenPages();
-  const switches = ["SOLARA_REACT_NATIVE", "SOLARA_NATIVE_WINDOW_LAYOUT"];
-  const overrides = switches.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]);
-  for (const name of switches) delete process.env[name];
   let app;
   try {
-    await check("default-native-layout-without-react-native", async () => {
-      app = await start("defaults", { metro, pages, env: { SOLARA_REACT_NATIVE: null, SOLARA_NATIVE_WINDOW_LAYOUT: null } });
+    await check("default-launch-without-react-native", async () => {
+      app = await start("defaults", { off: true, metro, pages });
       assertNoReactNative(await storeOpened(app));
-      const win = await until("the default window is visible with native layout", () => snapshot(app),
-        (state) => browserWindow(state)?.visible && browserWindow(state)?.shell?.contract?.nativeLayout, 8000);
+      const win = await until(`the default window is visible with ${layout} layout`, () => snapshot(app),
+        (state) => browserWindow(state)?.visible && browserWindow(state)?.shell?.contract?.nativeLayout === (layout === "native"), 8000);
       const quit = await stop(app);
       assert.equal(quit.how, "quit");
       assertQuitCounts(app);
@@ -247,7 +244,6 @@ if (legs.includes("defaults")) {
       return { nativeLayout: browserWindow(win).shell.contract.nativeLayout, ...noReactNative };
     });
   } finally {
-    for (const [name, value] of overrides) process.env[name] = value;
     if (app && running.has(app)) await stop(app);
     metro.close();
     pages.close();
@@ -260,7 +256,7 @@ if (legs.includes("unavailable")) {
   try {
     await check("off-store-unavailable", async () => {
       const app = await start("unavailable", { off: true, metro, pages, tabs: 0, env: {
-        SOLARA_TEST_STORE_OPEN_FAIL: "openFailed", SOLARA_TEST_START_RN_WHEN_UNAVAILABLE: "1",
+        SOLARA_TEST_STORE_OPEN_FAIL: "openFailed", SOLARA_REACT_NATIVE: "1",
       } });
       try {
         const state = await until("the native recovery window is shown with React Native off",
@@ -288,7 +284,7 @@ if (legs.includes("safe")) {
   try {
     await check("off-safe-mode", async () => {
       const app = await start("safe", { off: true, metro, pages, env: {
-        SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1",
+        SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1", SOLARA_REACT_NATIVE: "1",
       } });
       try {
         const state = await storeOpened(app);
@@ -964,7 +960,7 @@ async function runLaunch(mode) {
       await check("react-native-off", async () => {
         const state = await storeOpened(app);
         assertNoReactNative(state);
-        await until("the app logged that React Native is off", async () => app.output(), (t) => t.includes("[launch] React Native is off: SOLARA_REACT_NATIVE=0"), 10000);
+        await until("the app logged that React Native is off", async () => app.output(), (t) => t.includes("[launch] React Native is off"), 10000);
         return { storeOpened: state.storeOpened, shown: state.shown };
       });
     }

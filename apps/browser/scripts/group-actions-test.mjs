@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 import { sidebarSession } from "./sidebar-position-test.mjs";
 
 const HELP = "usage: node apps/browser/scripts/group-actions-test.mjs <Debug Solara.app> [--keep-data]\n\nA group's buttons in the sidebar and the top strip, clicked for real in hidden windows, with the close warning as a real window sheet: the header collapses and expands; its close button asks first (title, text, buttons), Cancel keeps the group, a group removed while its sheet is open is left alone when the sheet confirms, Close with Don't ask again closes it and turns the warning off, and with the warning off it closes at once; a private window's warning drops the Recently Closed hint; a pinned group's button unloads instead; a strip chip collapses; and a collapsed strip group's visible member tucks to the last-used tab of the group's profile. In a build where Swift owns these buttons, its Debug counter rises by one per press and the test requires it.";

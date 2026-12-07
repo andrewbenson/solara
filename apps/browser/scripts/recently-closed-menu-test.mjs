@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { resolve, join } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, output, mode] = process.argv.slice(2);
 assert.ok(appPath && output, "usage: node recently-closed-menu-test.mjs <Debug app> <fresh output directory>");

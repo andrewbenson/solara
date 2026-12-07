@@ -164,7 +164,7 @@ raised only by hand, with the reason in the commit. Nothing runs in CI, so the c
 ```sh
 node apps/browser/scripts/perf/ratchet.mjs run            # 90 s: bundle the tree, run the journeys once, count the Node hot paths, check
 node apps/browser/scripts/perf/ratchet.mjs run --instr    # the same, plus the instruction counter
-node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app   # a release candidate's own bundle
+node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app   # a release candidate at its native default
 node apps/browser/scripts/perf/ratchet.mjs check <report.json>          # a js-bench report you already have (several runs: the median run)
 node apps/browser/scripts/perf/ratchet.mjs lower <report.json>          # lock in the counts a change cut; prints the diff
 node apps/browser/scripts/perf/ratchet.mjs baseline       # rebuild ratchet.json (8 runs of each session, about 13 minutes, a quiet machine)
@@ -283,8 +283,8 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 ### In the release gate
 
 Step 4b of the release skill: `ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app` must print `ratchet: ok` before
-publishing. Counts need no perflab lock (they aren't timings), but run it on a Mac that isn't busy with someone's timing
-run. After a release that cut counts, `ratchet.mjs lower` and commit.
+publishing. It checks two native startup seeds and the Node micro-counts. It reports the JS-only app scenarios
+as inapplicable. Run the benchmark-bundle mode to get a JS report for `ratchet.mjs lower`.
 
 ### Node instruction counts
 
@@ -496,7 +496,7 @@ node apps/browser/scripts/perf/ratchet.mjs run --own --app "$APP" --out "$OUT/ra
 For Debug, set `APP` to the matching `Build/Products/Debug/Solara.app` and pass a matching production bundle with
 `--bundle`; the Debug app itself loads the existing Metro server. js-bench seeds and launches its own hidden scratch
 instance, and the ratchet also runs its one-tab launch. `ratchet.mjs run --app "$APP"` instead bundles the tree first;
-`--own` uses the app's embedded bundle. No ceiling should be raised just to make this first native run pass.
+`--own` leaves the app's embedded bundle idle. It checks native startup and the Node ceilings.
 
 - `*.commits`, `renders`, `hostUpdates`: React's work.
 - `storeUpdates`, `listenerMs`: the store and its subscribers.

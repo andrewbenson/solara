@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch, format, previousApp, previousPort] = process.argv.slice(2);
 if (!app || !scratch || !["v10", "v11"].includes(format) || (previousApp && (!previousPort || format !== "v10"))) {

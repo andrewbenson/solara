@@ -580,7 +580,7 @@ class Instance {
     this.instance = await launchInstance(this.app, {
       data: this.dataDir, port: this.port || undefined, js: "none", ready: false, scratchMarker: false, keepData: true,
       env: {
-        SOLARA_DRAW_WINDOWS: "1", SOLARA_UPDATE_FEED_URL: this.feed, DYLD_INSERT_LIBRARIES: dyld,
+        SOLARA_REACT_NATIVE: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_UPDATE_FEED_URL: this.feed, DYLD_INSERT_LIBRARIES: dyld,
         ...Object.fromEntries(extra.map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)])),
       },
       args: ["--mute-audio", ...(process.env.BENCH_ALLOW_NETWORK ? [] : ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]), ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])],

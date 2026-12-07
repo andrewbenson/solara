@@ -17,18 +17,10 @@ final class AppDelegate: ExpoAppDelegate {
   private var reactNativeDelegate: ExpoReactNativeFactoryDelegate?
   private var storeUnavailable: Bool { MainActor.assumeIsolated { StoreUnavailableWindow.presented } }
 
-  private var testsReactNativeWithUnavailableStore: Bool {
-    #if DEBUG
-    let environment = ProcessInfo.processInfo.environment
-    return ReactNativeLaunch.startsThisLaunch && environment["SOLARA_TEST_START_RN_WHEN_UNAVAILABLE"] == "1"
-      && environment["SOLARA_DATA_DIR"]?.isEmpty == false
-    #else
-    return false
-    #endif
-  }
+  private var startsReactNative: Bool { NativeStore.shared != nil && ReactNativeLaunch.startsThisLaunch }
 
   override func applicationWillFinishLaunching(_ notification: Notification) {
-    if ReactNativeLaunch.startsThisLaunch && (NativeStore.shared != nil || testsReactNativeWithUnavailableStore) {
+    if startsReactNative {
       super.applicationWillFinishLaunching(notification)
     }
   }
@@ -40,7 +32,10 @@ final class AppDelegate: ExpoAppDelegate {
     #if DEBUG
     let environment = ProcessInfo.processInfo.environment
     #endif
-    if !testsReactNativeWithUnavailableStore, MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) { return }
+    if MainActor.assumeIsolated({ StoreUnavailableWindow.presentIfLaunchFailed(handedOff: NativeStore.handedOff) }) {
+      NSLog("[launch] React Native is off: store unavailable")
+      return
+    }
     MainActor.assumeIsolated {
       ShellApp.saveForQuit = {
         await SyncModule.pauseForApplicationQuit()
@@ -81,7 +76,7 @@ final class AppDelegate: ExpoAppDelegate {
         refreshExtensions: NativeExtensionSync.refresh)
 
     }
-    let factory = ReactNativeLaunch.startsThisLaunch ? startReactNativeFactory() : nil
+    let factory = startsReactNative ? startReactNativeFactory() : nil
     WindowHost.makeWindow = { BrowserWindow() }
     WindowHost.makeContentView = { _ in EmptyWindowContent() }
     if let factory {
@@ -96,14 +91,13 @@ final class AppDelegate: ExpoAppDelegate {
     if let factory {
       factory.rootViewFactory.initializeReactHost(launchOptions: nil)
       super.applicationDidFinishLaunching(notification)
-    } else if ProcessInfo.processInfo.environment[ReactNativeLaunch.variable] == "0" {
-      NSLog("[launch] React Native is off: %@=0", ReactNativeLaunch.variable)
     } else {
-      NSLog("[launch] React Native is off: native window layout")
+      NSLog("[launch] React Native is off")
     }
   }
 
   private func startReactNativeFactory() -> ExpoReactNativeFactory {
+    NSLog("[launch] Starting React Native")
     let delegate = ReactNativeDelegate()
     let factory = ExpoReactNativeFactory(delegate: delegate)
     delegate.dependencyProvider = RCTAppDependencyProvider()
@@ -238,7 +232,9 @@ final class ReactNativeDelegate: ExpoReactNativeFactoryDelegate {
     }
     return RCTBundleURLProvider.sharedSettings().jsBundleURL(forBundleRoot: "index")
     #else
-    return Bundle.main.url(forResource: "main", withExtension: "jsbundle")
+    let bundle = Bundle.main.url(forResource: "main", withExtension: "jsbundle")
+    if bundle != nil { NSLog("[launch] React Native requested the bundled script") }
+    return bundle
     #endif
   }
 }

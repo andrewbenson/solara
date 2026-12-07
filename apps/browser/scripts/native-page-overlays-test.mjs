@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [appPath, output, mode = "on"] = process.argv.slice(2);
+const [appPath, output, mode = "off"] = process.argv.slice(2);
 assert.ok(appPath && output && ["on", "off"].includes(mode), "usage: node native-page-overlays-test.mjs <Debug app> <output directory> [on|off]");
 const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8" }).trim();
 assert.equal(bundleId, "network.benson.solara.dev");
@@ -23,7 +23,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   app = await launch(resolve(appPath), {
     data: join(output, "data"), probe: true, onboarded: true, ready: false, keepData: true,
-    env: { SOLARA_REACT_NATIVE: mode === "off" ? "0" : "1" },
+    env: { SOLARA_REACT_NATIVE: mode === "off" ? null : "1" },
     session: session({
       windows: [{ id: "w1", frame: [80, 80, 1100, 800], activeTabIds: { default: "a" } }],
       tabs: [{ id: "a", url: `${origin}/words`, windowId: "w1" }],

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, outputPath] = process.argv.slice(2);
 assert.ok(appPath && outputPath, "usage: node profile-sharing-target-test.mjs <Debug app> <scratch directory>");

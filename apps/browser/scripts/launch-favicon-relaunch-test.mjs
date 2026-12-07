@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, session } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session } from "../../../scripts/lib/instance.mjs";
 
 const [bundle] = process.argv.slice(2);
 assert.ok(bundle, "usage: node launch-favicon-relaunch-test.mjs <Debug Solara.app>");

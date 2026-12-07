@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { isAlive, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));

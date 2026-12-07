@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { basename, join, resolve } from "node:path";
-import { freePort, launch as launchInstance, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { freePort, launchWithReactNative as launchInstance, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, ...only] = process.argv.slice(2);
 if (!appArg || !scratchArg) {

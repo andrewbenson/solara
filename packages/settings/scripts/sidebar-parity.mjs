@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compare, canonical, facts } from "./sidebar-oracle.mjs";
-import { launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg] = process.argv.slice(2);
 if (!appArg || !scratchArg) throw new Error("usage: sidebar-parity.mjs <Debug.app> <fresh scratch>");

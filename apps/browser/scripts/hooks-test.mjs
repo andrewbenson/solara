@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { isAlive, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const app = process.argv[2] && process.argv[2] !== "--help" ? resolve(process.argv[2]) : process.argv[2];
 if (!app || app === "--help") {

@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { developerPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const argv = process.argv.slice(2);

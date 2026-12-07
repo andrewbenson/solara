@@ -40,7 +40,7 @@ import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { devtools, launch, sleep } from "../../../../scripts/lib/instance.mjs";
+import { devtools, launchWithReactNative as launch, sleep } from "../../../../scripts/lib/instance.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: opt } = parseArgs({

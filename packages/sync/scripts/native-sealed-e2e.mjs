@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch] = process.argv.slice(2);
 if (!app || !scratch) throw new Error("Usage: native-sealed-e2e.mjs <Debug app> <fresh scratch directory>");

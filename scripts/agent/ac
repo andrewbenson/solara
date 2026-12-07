@@ -11,7 +11,9 @@
 //
 // launch prints `pid port data log` and records the instance in <data>/instance.json; every other command finds it
 // there, and only ever signals that process (pid, start time and binary). The app runs hidden (SOLARA_BACKGROUND=1,
-// `open -g -n`) with Metro pinned by default (a proxy that refuses reloads: other agents' edits don't restart it).
+// `open -g -n`). By default launch waits for DevTools (no Metro). Pass --env SOLARA_REACT_NATIVE=1
+// to use the JS harness. An opted-in Debug launch pins Metro by default; use --js none for a Release bundle.
+// ac eval also accepts a native probe request as JSON on Debug builds.
 // After a quit that ends the app, quit removes a data dir under $TMPDIR/ac-* (AC_KEEP_DATA=1 keeps it); a test
 // run removes those of the instances it quit when it exits 0.
 // Launches take turns with other agents' UI tests (the uitest lock, scripts/agent/locked); your own launches share

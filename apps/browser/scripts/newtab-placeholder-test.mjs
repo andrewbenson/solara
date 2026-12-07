@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { crashReportsForInstance, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { crashReportsForInstance, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/newtab-placeholder-test.mjs <Debug app> <fresh output directory>");

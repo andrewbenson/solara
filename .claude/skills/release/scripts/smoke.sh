@@ -145,6 +145,7 @@ if [ -d "$old" ]; then
   if [ -z "${SMOKE_APP:-}" ] && [ -f "$dist/appcast.xml" ]; then
     TMPDIR="$work" "$here/update-test.sh" "$old" "$app" "$dist/appcast.xml" "$version" || status=1
   fi
+  echo "note: carryover uses the React Native fallback to drive its cross-version fixtures; the release launch checks use the native default"
   TMPDIR="$work" "$here/carryover.sh" "$old" "$app" || status=1
 fi
 
@@ -295,7 +296,7 @@ mkdir -p "$work/data/Chromium"
 printf '{"profile":{"last_used":"Profile p-work"}}' > "$work/data/Chromium/Local State"
 
 codesign --verify --deep --strict "$run_app"
-launched="$("$root/scripts/agent/ac" launch "$run_app" --data "$work/data" --port "$port" --js none --no-wait \
+launched="$(env -u SOLARA_REACT_NATIVE "$root/scripts/agent/ac" launch "$run_app" --data "$work/data" --port "$port" --js none --no-wait \
   --env SOLARA_RELEASE_NOTES=1 --env SOLARA_DRAW_WINDOWS=1 --env SOLARA_PIP_SELFTEST=close --env SOLARA_ACCEPT_EXTERNAL_URLS=1 --switch --disable-backgrounding-occluded-windows)" \
   || { echo "error: the app didn't start" >&2; exit 1; }
 pid="$(sed -n 's/^pid \([0-9]*\) .*/\1/p' <<<"$launched")"
@@ -358,7 +359,7 @@ cat > "$work/data/session.json" <<JSON
  "tabs":[$(tab t-ad-work p-work "$pages/ad.html?restored-work"),$(tab t-ad-home default "$pages/ad.html?restored-home" false w-home)],
  "groups":[],"splits":[],"closedTabs":[],"closedWindows":[],"closedGroups":[],"cleanedTabs":[]}
 JSON
-relaunched="$("$root/scripts/agent/ac" launch "$run_app" --data "$work/data" --port "$port" --js none --no-wait \
+relaunched="$(env -u SOLARA_REACT_NATIVE "$root/scripts/agent/ac" launch "$run_app" --data "$work/data" --port "$port" --js none --no-wait \
   --switch --disable-backgrounding-occluded-windows)" || { echo "FAIL  the app starts again on its own data"; status=1; }
 pid="$(sed -n 's/^pid \([0-9]*\) .*/\1/p' <<<"${relaunched:-}")"
 if [ -n "$pid" ]; then

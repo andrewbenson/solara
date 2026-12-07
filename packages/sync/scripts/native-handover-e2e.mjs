@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
 const [app, scratch, mode] = process.argv.slice(2);

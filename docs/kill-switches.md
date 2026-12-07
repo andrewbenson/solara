@@ -49,18 +49,16 @@ Read once at launch from the environment, for a bench or a bisect; each falls ba
 
 ## React Native (0.4.11)
 
-For the native window layout, Solara defaults to a Swift browser window without React Native. The sidebar, top
-strip, toolbar and pane slots use the native workspace and page pool. `SOLARA_REACT_NATIVE=1` starts React Native
-alongside the native layout. `SOLARA_NATIVE_WINDOW_LAYOUT=0` restores the legacy layout and defaults to React Native.
-`SOLARA_REACT_NATIVE=0` skips the React Native factory, host and bundle load in either layout, in Debug and Release.
-The launch log records when React Native is off. The expected failures in `apps/browser/scripts/rn-off-test.mjs`
-and the inventory track the remaining dependencies.
+React Native is off by default in both window layouts, with the page pool on or off, in Debug and Release,
+stable and nightly. Set `SOLARA_REACT_NATIVE=1` before launch to use the fallback in either layout. Debug uses Metro.
+Distribution uses the embedded `main.jsbundle`. An unset variable or any other value leaves the factory, host,
+and bundle load inactive. Safe Mode and the store-unavailable window always start without React Native.
 
 ## Sync (0.4.11)
 
 From 0.4.11 every build, stable and nightly, Debug and Release, runs sync on the Swift engine.
-`SOLARA_NATIVE_SYNC=0` runs it on the JavaScript engine stable builds used through 0.4.10 instead, in Debug and Release
-alike: a supported fallback control, not a test seam. Anything else, or the variable unset, runs Swift sync.
+To use the JavaScript sync engine from 0.4.10, set both `SOLARA_REACT_NATIVE=1` and `SOLARA_NATIVE_SYNC=0`.
+This fallback works in Debug and Release. With React Native off, only Swift sync can run.
 `NativeSyncSelection` in SolaraSync reads it once at launch, and the JS engine takes the same answer from it, so the
 two never disagree.
 
@@ -93,10 +91,11 @@ development-only `SOLARA_SYNC_REDESIGN` on, JS holds unreadable batches instead 
 repairs there. One rare case remains, as with a manual `=0`: if a batch Swift had just published (before its
 checkpoint) is the file that gets damaged, the repair removes it and can reuse its seq for different edits, which Macs
 that already applied the first batch skip.
-With React Native off (`SOLARA_REACT_NATIVE=0`) only Swift sync runs: a launch that chooses the fallback, or a damaged
+With React Native off (the default) only Swift sync runs: a launch that chooses the fallback, or a damaged
 state Swift refuses to repair, syncs nothing, logs "sync needs React Native this launch" and shows sync as unavailable.
-To fall back on a Mac where Swift sync misbehaves: `launchctl setenv SOLARA_NATIVE_SYNC 0`, then quit and reopen
-Solara; `launchctl unsetenv SOLARA_NATIVE_SYNC` and a relaunch go back to Swift.
+For launches through Finder, set both variables with `launchctl setenv SOLARA_REACT_NATIVE 1` and
+`launchctl setenv SOLARA_NATIVE_SYNC 0`, then quit and reopen Solara. Unset both variables with
+`launchctl unsetenv` and relaunch to return to the defaults.
 
 ## Developer flags (off by default, debug builds only)
 

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = "node apps/browser/scripts/group-panel-test.mjs <Debug Solara.app> <scratch dir> [--shell=0|1]";
 const args = process.argv.slice(2);

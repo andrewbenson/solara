@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, resolve, sep } from "node:path";
-import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const [appArg, outArg] = args.filter((arg) => !arg.startsWith("--"));

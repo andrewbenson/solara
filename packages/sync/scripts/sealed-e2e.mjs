@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { identity } from "../../../scripts/lib/identity.mjs";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `sealed-e2e: password sync across the SOLARA_SYNC_REDESIGN switch, between hidden instances of one build.
 

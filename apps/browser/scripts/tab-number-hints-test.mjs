@@ -82,7 +82,7 @@ try {
   if (!options.includes("--attach")) {
     const args = ["120", "scripts/agent/ac", "launch", resolve(appArg), "--data", data, "--session", fixturePath, "--onboarded", "--as", process.env.AC_LOCKED_AS ?? "th33"];
     if (process.env.METRO_PORT) args.push("--js", `127.0.0.1:${process.env.METRO_PORT}`);
-    for (const value of ["SOLARA_NATIVE_SHELL=1", "SOLARA_NATIVE_TOP_STRIP=1", "SOLARA_NATIVE_SIDEBAR=1"]) args.push("--env", value);
+    for (const value of ["SOLARA_REACT_NATIVE=1", "SOLARA_NATIVE_SHELL=1", "SOLARA_NATIVE_TOP_STRIP=1", "SOLARA_NATIVE_SIDEBAR=1"]) args.push("--env", value);
     launched = true;
     const launch = spawnSync("timeout", args, { encoding: "utf8", timeout: 125000 });
     assert.equal(launch.status, 0, launch.stdout + launch.stderr);

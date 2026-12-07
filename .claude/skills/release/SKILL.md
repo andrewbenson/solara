@@ -276,13 +276,10 @@ are counts, not timings):
 node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<version>-rc/export/Solara.app   # dist/<version>/export without an rc
 ```
 
-`--own` runs the app's own `main.jsbundle`, so it checks what ships. It must print `ratchet: ok`. It runs the launch,
-idle, command bar, tab switch, navigate, scroll and hover scenarios in a hidden instance, and a count over its ceiling
-gets one more run (a stray window event isn't a regression; a count over in both is). A failure is a real regression
-(find the commit that added the commit, render, store update or timer, and fix it) or an intended increase: raise that
-one ceiling by hand in `apps/browser/scripts/perf/ratchet.json` and say why in the commit and the release report. When
-the release made counts go down, run `ratchet.mjs lower <the run's report>` (`$TMPDIR/ac-ratchet/ratchet.json`), commit
-the lowered ceilings, and say which counts dropped. The wall-clock gate is a separate step: `docs/perf/README.md`.
+`--own` launches the release in its default native mode. The small and large session seed pages must load and
+both instances must quit within 15 s. It reports the JS app counts as inapplicable and still checks the Node
+micro-counts. It must print `ratchet: ok`. Use the benchmark-bundle mode to measure the React Native fallback.
+The wall-clock gate is a separate step in `docs/perf/README.md`.
 
 ### 4c. Perf gate: the RC against the previous stable release (stable only)
 

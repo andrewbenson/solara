@@ -93,7 +93,7 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 
 | Item | Status |
 |---|---|
-| The app starts without React Native; React Native stays bundled as a fallback, switched off | moved from After the port (rows plan 2026-11-25); acceptance: leaves no JS store-mirror reader (useBrowser, getState, subscribe) in its area (mirror plan 2026-11-23); moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): planned |
+| The app starts without React Native; React Native stays bundled as a fallback, switched off | N9 switches both layouts and all channels to the native default. See [kill switches](kill-switches.md#react-native-0411). |
 | Stable builds run the Swift sync engine, as nightly has since 0.4.9 (owner 2026-12-05); the JS engine stays as a fallback behind `SOLARA_NATIVE_SYNC=0` (docs/kill-switches.md › Sync) | done (N3): a 0.4.10 Mac's pending edits publish once after the update, beside Macs still on 0.4.10 |
 | Every open GitHub code-scanning (CodeQL) and Dependabot alert fixed, not dismissed (owner 2026-12-06): 33 CodeQL alerts, all in test drivers (URL checks by substring, code strings built from input, test-server XSS, an open redirect) and Dependabot #71 (transitive minimatch < 11.0.10) | in progress (Codex) |
 

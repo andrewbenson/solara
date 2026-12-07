@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const appPath = process.argv[2];
 if (!appPath) throw new Error("usage: node launch-scheduling-test.mjs <Debug Solara.app> [scratch]");

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `Checks native panel, sidebar and New Tab command bars on isolated local fixtures.
 Restores a saved 84-point sidebar with icons-only off and checks Cmd-L and a real field click.

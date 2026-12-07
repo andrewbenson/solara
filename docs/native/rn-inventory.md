@@ -383,7 +383,7 @@ N4b makes the native window layout the default and starts it without React Nativ
 projects sidebar rows, the top strip, toolbar and pane slots from the workspace. It applies the window backdrop,
 page appearance and pane prompt theme directly. The existing Swift sad-tab view also draws with that theme.
 `SOLARA_NATIVE_WINDOW_LAYOUT=0` selects legacy layout and
-starts React Native by default. Use `SOLARA_REACT_NATIVE=1` to run the React Native guests on the native layout.
+also starts with React Native off. Use `SOLARA_REACT_NATIVE=1` to run the React Native guests in either layout.
 The N0 audit below records the dependencies before those changes.
 
 `SOLARA_REACT_NATIVE=0` (`docs/kill-switches.md`) launches Solara with no React Native factory and no host. Audited

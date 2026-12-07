@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const options = args.filter((arg) => arg.startsWith("--"));

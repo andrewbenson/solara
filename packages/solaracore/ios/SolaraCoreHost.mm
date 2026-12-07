@@ -843,7 +843,7 @@ static void StartEarlyWindow() {
     }
     const std::set<std::string> runtime = {
         "SOLARA_ACCEPT_EXTERNAL_URLS", "SOLARA_BACKGROUND", "SOLARA_CLI_BIN_DIR",
-        "SOLARA_CLI_HOME", "SOLARA_DATA_DIR", "SOLARA_PREWARM", "SOLARA_SAFE_MODE_REQUEST",
+        "SOLARA_CLI_HOME", "SOLARA_DATA_DIR", "SOLARA_PREWARM", "SOLARA_REACT_NATIVE", "SOLARA_SAFE_MODE_REQUEST",
     };
     std::vector<std::string> remove;
     for (char **entry = *_NSGetEnviron(); entry && *entry; ++entry) {

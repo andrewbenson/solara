@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, ...rest] = process.argv.slice(2);
 assert.ok(appArg && outputArg && rest.length === 0, "usage: node apps/browser/scripts/report-bug-test.mjs <Debug app> <fresh output directory>");

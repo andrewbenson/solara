@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { identity } from "../../../../scripts/lib/identity.mjs";
@@ -458,8 +458,8 @@ function newestApp() {
 
 function jsSetup(flags, out, mark) {
   const app = flags.app ? resolve(flags.app) : newestApp();
-  let jsbundle = flags.bundle ? resolve(flags.bundle) : join(app, "Contents/Resources/main.jsbundle");
-  if (!flags.own && !flags.bundle) {
+  let jsbundle = flags.bundle ? resolve(flags.bundle) : null;
+  if (!flags.bundle) {
     const bundle = join(out, "bundle");
     mark("bundling the tree");
     sh(process.execPath, [join(here, "js-bench.mjs"), "bundle", bundle], { stdio: ["ignore", "ignore", "inherit"] });
@@ -481,6 +481,70 @@ function jsSetup(flags, out, mark) {
   return { app, scenarios, report: join(out, `${label}.json`), smallReport: join(out, `${smallLabel}.json`), args };
 }
 
+async function checkOwnBuild(flags, out, ceilings, mark) {
+  if (flags.bundle || flags.lib || flags["native-work"])
+    throw new Error("--own checks the shipped app without JS scenarios; omit --bundle, --lib and --native-work");
+  const source = flags.app ? resolve(flags.app) : newestApp();
+  if (!existsSync(join(source, "Contents/Resources/main.jsbundle")))
+    throw new Error("--own needs a Release app with its fallback bundle");
+  const [{ launch, session, sleep }, { buildSeed }, { startServer }, { resignForBench }] = await Promise.all([
+    import("../../../../scripts/lib/instance.mjs"),
+    import("./seed.mjs"),
+    import("./js-bench.mjs"),
+    import("./bench-signing.mjs"),
+  ]);
+  const work = mkdtempSync(join(out, "release-"));
+  const app = join(work, "Solara.app");
+  sh("cp", ["-cR", source, app]);
+  resignForBench(source, app);
+  const version = sh("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleShortVersionString", join(app, "Contents/Info.plist")]).trim();
+  const server = await startServer(Number(flags.port ?? 47831));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const seed of ["small", "big"]) {
+      const files = seed === "big" ? buildSeed(origin, version) : undefined;
+      if (files) delete files["perf-probe"];
+      const active = files?.["session.json"].windows[0].activeTabIds.default;
+      const url = files?.["session.json"].tabs.find((tab) => tab.id === active)?.url ?? `${origin}/small`;
+      const expected = `Page ${new URL(url).pathname.split("/").at(-1)}`;
+      const fixture = seed === "small" ? session({ tabs: [{ id: "bench", url }] }) : undefined;
+      const instance = await launch(app, {
+        data: join(work, seed), files, session: fixture, onboarded: true, js: "none", ready: false,
+        env: { SOLARA_REACT_NATIVE: null, SOLARA_RELEASE_LAUNCH: "1" },
+      });
+      let loaded = false;
+      try {
+        for (const end = Date.now() + 20000; instance.alive && Date.now() < end; await sleep(100)) {
+          const page = await instance.page((target) => target.url === url, { timeout: 1000 }).catch(() => null);
+          if (!page) continue;
+          try {
+            loaded = await page.eval(`document.readyState === "complete" && document.title === ${JSON.stringify(expected)}`,
+              { timeout: 1000 }).catch(() => false);
+          } finally {
+            page.close();
+          }
+          if (loaded) break;
+        }
+        if (!loaded) throw new Error(`${seed} seed page did not load (log: ${instance.log})`);
+        if (!instance.output().includes("[launch] React Native is off") || instance.output().includes("[launch] Starting React Native"))
+          throw new Error(`${seed} seed did not launch with React Native off (log: ${instance.log})`);
+      } finally {
+        const started = Date.now();
+        const quit = await instance.quit();
+        if (quit.how !== "quit" || Date.now() - started > 15000)
+          throw new Error(`${seed} seed did not quit within 15 s (log: ${instance.log})`);
+      }
+      mark(`PASS ${seed} seed: restored page loaded with React Native off and quit within 15 s`);
+    }
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+  const omitted = ["exact", "noisy", "stalls"].map((tier) => `${Object.keys(ceilings[tier] ?? {}).length} ${tier}`);
+  mark(`0 of ${JOURNEYS.length + 2} seeded JS scenarios ran; ${omitted.join(", ")} app ceilings are not applicable`);
+  rmSync(work, { recursive: true, force: true });
+}
+
 async function run(flags) {
   const started = Date.now();
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet"));
@@ -488,9 +552,11 @@ async function run(flags) {
   const mark = (what) => console.error(`[ratchet +${((Date.now() - started) / 1000).toFixed(0)}s] ${what}`);
   const ceilings = readCeilings();
   let setup = null;
-  if (!flags["skip-js"]) {
+  if (flags.own) {
+    await checkOwnBuild(flags, out, ceilings, mark);
+  } else if (!flags["skip-js"]) {
     setup = jsSetup(flags, out, mark);
-    mark(`running ${setup.scenarios} on ${setup.app}`);
+    mark(`running React Native benchmark scenarios ${setup.scenarios} on ${setup.app}`);
     sh(process.execPath, setup.args(1, false), { stdio: ["ignore", "ignore", "inherit"] });
     sh(process.execPath, setup.args(1, false, true), { stdio: ["ignore", "ignore", "inherit"] });
   }
@@ -516,12 +582,13 @@ async function run(flags) {
 }
 
 async function baseline(flags) {
+  if (flags.own) throw new Error("--own has no JS counters to baseline; use a benchmark bundle");
   const started = Date.now();
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet-baseline"));
   mkdirSync(out, { recursive: true });
   const mark = (what) => console.error(`[ratchet baseline +${((Date.now() - started) / 1000).toFixed(0)}s] ${what}`);
   const setup = jsSetup(flags, out, mark);
-  mark(`running ${setup.scenarios} ${flags.runs ?? 8} times on ${setup.app}`);
+  mark(`running React Native benchmark scenarios ${setup.scenarios} ${flags.runs ?? 8} times on ${setup.app}`);
   sh(process.execPath, setup.args(flags.runs ?? 8, false), { stdio: ["ignore", "ignore", "inherit"] });
   sh(process.execPath, setup.args(flags.runs ?? 8, false, true), { stdio: ["ignore", "ignore", "inherit"] });
   if (flags["measure-only"]) return console.log(`${setup.report} ${setup.smallReport}`);

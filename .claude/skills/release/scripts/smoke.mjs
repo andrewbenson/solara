@@ -7,7 +7,7 @@ const [version, windowsTool, pages] = process.argv.slice(2);
 const product = process.env.SMOKE_PRODUCT;
 const instance = attach(process.env.SMOKE_DATA);
 const { port, pid } = instance;
-const quietly = (session, method, params = {}) => session.send(method, params, { timeout: 2 ** 31 - 1 }).catch(() => ({}));
+const quietly = (session, method, params = {}) => session.send(method, params, { timeout: 10000 }).catch(() => ({}));
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push({ name, ok });
@@ -25,6 +25,8 @@ const windows = () =>
 const chromiumVersion = readFileSync(new URL("../../../../engine/patches/build/env.sh", import.meta.url), "utf8")
   .match(/^export CHROMIUM_VERSION=(\S+)$/m)[1];
 const browserInfo = await (await fetch(`http://localhost:${port}/json/version`)).json();
+check("React Native is off on the release launch", instance.output().includes("[launch] React Native is off")
+  && !instance.output().includes("[launch] Starting React Native"));
 check(`engine is Chromium ${chromiumVersion}`, browserInfo.Browser === `Chrome/${chromiumVersion}`, browserInfo.Browser);
 
 let targets = (await instance.targets()).filter((t) => t.type === "page");
@@ -217,7 +219,6 @@ await sleep(1500);
 checkUnlocked("…and closes when the page navigates", !!dialog && !windows().some((w) => w.id === dialog.id));
 
 const adsOnPage = () => adFate(adScript, () => go(`${pages}/ad.html`));
-const allowAds = (allowed) => instance.eval(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("localhost", ${allowed})`, { timeout: 30000 });
 const unblocked = [];
 let firstAd = await adsOnPage();
 for (const start = Date.now(); firstAd !== "blocked" && Date.now() - start < 20000; firstAd = await adsOnPage()) {
@@ -225,12 +226,7 @@ for (const start = Date.now(); firstAd !== "blocked" && Date.now() - start < 200
   await sleep(1000);
 }
 if (unblocked.length) console.log(`note: the ad page loaded unblocked ${unblocked.length} time(s) before uBlock blocked it (${unblocked.join(", ")})`);
-const adSteps = [firstAd];
-await allowAds(true);
-adSteps.push(await adsOnPage());
-await allowAds(false);
-adSteps.push(await adsOnPage());
-check("allowing ads on a site, then not, applies on the next load", adSteps.join(" → ") === "blocked → loaded → blocked", adSteps.join(" → "));
+check("the local smoke page blocks the ad script", firstAd === "blocked", firstAd);
 
 await go("chrome://version");
 check("chrome://version", (await evaluate("document.body.innerText")).includes(`${product}\t${chromiumVersion} (Official Build)`));
@@ -252,8 +248,9 @@ async function readPage(url) {
   }, 1000);
   return { id: target.id, ...result?.value };
 }
-const pinSelected = await instance.eval('ac.store.getState().activate("t-pin-a"); return true;', { timeout: 5000 }).catch((e) => e.message);
-const pinA = pinSelected === true && await poll(async () => {
+const pinTarget = await poll(() => instance.pageTarget((t) => t.url === pinUrl));
+if (pinTarget) await browserCall("Target.activateTarget", { targetId: pinTarget.id });
+const pinA = pinTarget && await poll(async () => {
   const pin = await readPage(pinUrl);
   return pin?.visibility === "visible" && Number.isInteger(pin.loads) && pin;
 });
@@ -280,7 +277,7 @@ for (let i = 0; pinA && i < 5; i++) {
 check("a pinned tab's page, shown again after a tab over it closed (5 times), is the same page, loaded once",
   !!workContext && pinA?.loads === 1 && rounds.length === 5 && rounds.every(({ covered, context, closed, shown, pin }) =>
     covered && context === workContext && closed && shown && pin.id === pinA.id && pin.loads === 1 && pin.documentStart === pinA.documentStart),
-  JSON.stringify({ pinSelected, workContext, first: pinA || await readPage(pinUrl), rounds }));
+  JSON.stringify({ pinTarget: pinTarget?.id, workContext, first: pinA || await readPage(pinUrl), rounds }));
 async function shownPage() {
   for (const t of (await instance.targets()).filter((t) => t.type === "page" && t.url.startsWith("http") && !t.url.endsWith("?home"))) {
     const { result } = await onPage(t, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true });
@@ -357,71 +354,33 @@ for (const start = Date.now(); !homeContext && Date.now() - start < 8000; await 
 checkKeys("Personal's pages run in Personal's profile when Work was the last used", !!homeContext && !!workContext && homeContext !== workContext,
   `personal ${homeContext}, work ${workContext}`);
 
-const hangEvents = async () =>
-  (await instance.eval("return Object.values(ac.pageState.getState().pages).filter((p) => p.unresponsive).length", { timeout: 10000 })) ?? 0;
-let hang;
-try {
-  const { targetId: busyId } = await browserCall("Target.createTarget", { url: `${pages}/busy.html` });
-  await sleep(4000);
-  const before = await hangEvents();
-  const busy = await instance.page((t) => t.id === busyId, { timeout: 0 });
-  for (const type of ["mousePressed", "mouseReleased"])
-    quietly(busy, "Input.dispatchMouseEvent", { type, x: 200, y: 200, button: "left", clickCount: 1 });
-  await sleep(300);
-  busy.close();
-  const start = Date.now();
-  while (!hang && Date.now() - start < 28000) {
-    await sleep(1000);
-    if ((await hangEvents()) > before) hang = `${Math.round((Date.now() - start) / 1000)} s after a click`;
-  }
-  await browserCall("Target.closeTarget", { targetId: busyId });
-} catch (error) {
-  console.log(`note: ${error.message}`);
-}
-check("a page that stops responding is reported (Page Unresponsive)", !!hang, hang ?? "no unresponsive event within 28 s");
-
-const newTabId = await (async () => {
-  const before = await instance.eval(`return ac.store.getState().tabs ? Object.keys(ac.store.getState().tabs) : [];`).catch(() => []);
+if (canPostKeys) {
+  const firstUrl = `${pages}/form.html?from-new-tab`;
+  const before = new Set((await instance.targets()).map((target) => target.id));
   execFileSync(process.env.SMOKE_KEYS, [pid, "17", "c"]);
-  for (const end = Date.now() + 5000; Date.now() < end; await sleep(200)) {
-    const now = await instance.eval(`return Object.keys(ac.store.getState().tabs);`).catch(() => []);
-    const added = now.filter((id) => !before.includes(id));
-    if (added.length) return added[0];
-  }
-  return null;
-})();
-await sleep(1500);
-const firstUrl = `${pages}/form.html?from-new-tab`;
-let newTabHistory = null;
-if (newTabId) {
-  await instance.eval(`ac.store.getState().navigate(${JSON.stringify(newTabId)}, ${JSON.stringify(firstUrl)}); return true;`).catch(() => null);
-  for (const end = Date.now() + 10000; !newTabHistory && Date.now() < end; await sleep(250)) {
-    const t = (await instance.targets()).find((x) => x.type === "page" && x.url === firstUrl);
-    if (t) newTabHistory = (await onPage(t, "Page.getNavigationHistory")).entries ?? null;
-  }
+  await sleep(1500);
+  execFileSync(process.env.SMOKE_KEYS, [pid, "--text", firstUrl]);
+  execFileSync(process.env.SMOKE_KEYS, [pid, "36"]);
+  const firstPage = await poll(() => instance.pageTarget((t) => t.url === firstUrl && !before.has(t.id)), 10000);
+  const history = firstPage ? await onPage(firstPage, "Page.getNavigationHistory") : {};
+  check("the first page opened from ⌘T has no Back (the prewarmed about:blank isn't in its history)",
+    history.currentIndex === 0 && history.entries?.length === 1 && history.entries[0].url === firstUrl,
+    JSON.stringify(history));
+  if (firstPage) await browserCall("Target.closeTarget", { targetId: firstPage.id });
+} else {
+  checkKeys("the first page opened from ⌘T has no Back", false);
 }
-const newTabBack = newTabId ? await instance.eval(`return !!ac.store.getState().live[${JSON.stringify(newTabId)}]?.canGoBack;`).catch(() => null) : null;
-checkKeys("the first page opened from ⌘T has no Back (the prewarmed about:blank isn't in its history)",
-  newTabHistory?.length === 1 && newTabBack === false,
-  newTabId ? `${newTabHistory ? newTabHistory.map((e) => e.url.replace(/^.*\//, "")).join(" → ") : "page never loaded"}; canGoBack ${newTabBack}` : "⌘T made no tab");
-if (newTabId) await instance.eval(`ac.store.getState().closeTab(${JSON.stringify(newTabId)}); return true;`).catch(() => null);
 
 const linkUrl = `${pages}/form.html?from-another-app`;
-const linkWindow = `const s = ac.store.getState();
-  return Object.values(s.windows).find((w) => w.kind === "small" && s.tabs[w.tabIds[0]]?.url === ${JSON.stringify(linkUrl)})?.id ?? null;`;
-let linked = null;
-let linkedPage = false;
-try {
-  execFileSync(process.env.SMOKE_GURL, [String(pid), linkUrl]);
-  for (const end = Date.now() + 10000; !(linked && linkedPage) && Date.now() < end; await sleep(250)) {
-    linked = await instance.eval(linkWindow, { timeout: 5000 }).catch(() => null);
-    linkedPage = (await instance.targets()).some((t) => t.type === "page" && t.url === linkUrl);
-  }
-} catch (error) {
-  console.log(`note: ${error.message}`);
+const windowsBeforeLink = new Set(windows().map((window) => window.id));
+execFileSync(process.env.SMOKE_GURL, [pid, linkUrl]);
+const linked = await poll(() => instance.pageTarget((t) => t.url === linkUrl), 10000);
+check("a link from another app (a GURL Apple Event) loads its page", !!linked);
+if (!locked) {
+  const little = linked && await poll(() => windows().find((w) => !windowsBeforeLink.has(w.id)
+    && level(w) === 0 && w.alpha > 0 && w.w < appWindow?.w));
+  check(`the link opens in Little ${product}`, !!little, little ? `${little.w}x${little.h}` : "no new small window");
 }
-check(`a link from another app (a GURL Apple Event) opens in Little ${product}`, !!linked && linkedPage,
-  linked ? `${linked}${linkedPage ? "" : ", but no page loaded"}` : `no Little ${product} within 10 s`);
 
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);

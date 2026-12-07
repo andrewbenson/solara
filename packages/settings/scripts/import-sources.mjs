@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, only] = process.argv.slice(2);
 if (!appArg || !scratchArg) throw new Error("usage: import-sources.mjs <Debug.app> <fresh scratch> [case,...]");

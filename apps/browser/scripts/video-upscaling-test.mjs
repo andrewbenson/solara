@@ -18,7 +18,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { attach, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,

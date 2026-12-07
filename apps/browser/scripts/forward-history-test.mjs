@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, lane = "pooled", checkOnly] = process.argv.slice(2);
 assert.ok(appArg && ["pooled", "inline"].includes(lane), "usage: forward-history-test.mjs <Debug app> [pooled|inline]");

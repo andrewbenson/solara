@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import { attach, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach, launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `usage: node settings-shift-test.mjs <Debug Solara.app> [--port N] [--attach <data dir>] [--panes a,b] [--keep]
 

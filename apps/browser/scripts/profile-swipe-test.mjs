@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { launch, listenerPids, parsePort, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, listenerPids, parsePort, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { historyPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);

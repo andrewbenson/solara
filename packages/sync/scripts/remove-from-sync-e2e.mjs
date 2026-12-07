@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 if (!process.argv[2] || resolve(process.argv[2]).startsWith("/Applications/")) {
   console.error("usage: METRO_PORT=<port> node packages/sync/scripts/remove-from-sync-e2e.mjs <Debug app under apps/browser/build-*>");

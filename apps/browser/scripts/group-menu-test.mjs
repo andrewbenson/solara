@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 import { sidebarSession } from "./sidebar-position-test.mjs";
 
 const HELP = "usage: node apps/browser/scripts/group-menu-test.mjs <Debug Solara.app> [--keep-data]\n\nA group's context menu, opened with a real right click on a sidebar header and a strip chip in hidden windows, answered through the menu's Debug hook: the rows and their order, colour, collapse, pin, duplicate, new tab, nested group, ungroup, delete and Move to Bookmark Bar each change the store as the JavaScript menu did, and while a menu is up the peek is held (native layout: the reveal hold; JS layout: menuShown) and released after. In a build where Swift owns the menu, its Debug counter rises by one per menu and the test requires it.";

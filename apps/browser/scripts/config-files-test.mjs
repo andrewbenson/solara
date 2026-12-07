@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `usage: node config-files-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data]
 

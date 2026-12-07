@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isAlive, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const app = process.argv[2];
 if (!app || app === "--help") {

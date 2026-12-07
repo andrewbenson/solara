@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, mode = "both"] = process.argv.slice(2);
 assert.ok(appArg && scratchArg && ["folders", "drive", "both"].includes(mode), "usage: node settings-live-test.mjs <Debug app> <scratch> [folders|drive|both]");

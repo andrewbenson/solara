@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, sleep } from "../../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { sidebarSession } from "../sidebar-position-test.mjs";
 import { NATIVE_WORK_REVISION, nativeWorkCounts, readNativeWork, readSidebarRealization, sidebarWorkCounts, validateNativeWork, validateWindowContract } from "./native-work.mjs";

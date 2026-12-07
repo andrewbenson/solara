@@ -48,7 +48,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSyn
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch } from "../../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch } from "../../../../scripts/lib/instance.mjs";
 import { resignForBench } from "./bench-signing.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));

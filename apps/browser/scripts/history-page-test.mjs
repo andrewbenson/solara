@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, mode] = process.argv.slice(2);
 assert.ok(appPath && [undefined, "--baseline", "--fallback"].includes(mode),

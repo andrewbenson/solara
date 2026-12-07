@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { basename, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { base32, seedCommitted } from "./committed-join-fixture.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 

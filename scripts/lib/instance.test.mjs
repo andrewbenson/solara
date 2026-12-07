@@ -109,7 +109,7 @@ test("js: \"none\" refuses a build with no bundled JS before it takes the UI gat
   try {
     const app = join(dir, "Solara.app");
     mkdirSync(join(app, "Contents/Resources"), { recursive: true });
-    await assert.rejects(launch(app, { js: "none", data: join(dir, "data") }), /has no bundled JS/);
+    await assert.rejects(launch(app, { js: "none", data: join(dir, "data"), env: { SOLARA_REACT_NATIVE: "1" } }), /has no bundled JS/);
     assert.ok(!readdirSync(dir).includes("data"));
     assert.equal(bundledJsRefusal(app, { js: "none", ready: false }), null);
     assert.equal(bundledJsRefusal(app, {}), null);

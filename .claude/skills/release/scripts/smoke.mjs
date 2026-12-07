@@ -22,6 +22,15 @@ const checkKeys = (name, ok, detail = "") =>
 const windows = () =>
   execFileSync(windowsTool, [pid], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
+function smokeUI(action, ...args) {
+  try {
+    return execFileSync(process.env.SMOKE_UI, [action, String(pid), ...args.map(String)],
+      { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
 const chromiumVersion = readFileSync(new URL("../../../../engine/patches/build/env.sh", import.meta.url), "utf8")
   .match(/^export CHROMIUM_VERSION=(\S+)$/m)[1];
 const browserInfo = await (await fetch(`http://localhost:${port}/json/version`)).json();
@@ -95,10 +104,12 @@ async function adFate(adUrl, run) {
     }
   };
   const offs = ["Network.requestWillBeSent", "Network.loadingFailed", "Network.responseReceived"].map((m) => session.on(m, listener(m)));
-  await run();
-  for (const start = Date.now(); !fate && Date.now() - start < 5000; ) await sleep(100);
-  for (const off of offs) off();
-  return fate ?? (ids.size ? "pending" : "not requested");
+  try {
+    await run();
+    return await poll(() => fate, 5000) ?? (ids.size ? "pending" : "not requested");
+  } finally {
+    for (const off of offs) off();
+  }
 }
 await send("Network.enable");
 const ad = await adFate(adRequest, () => evaluate(`fetch(${JSON.stringify(adRequest)},{mode:"no-cors"}).then(()=>"loaded",e=>"blocked")`));
@@ -218,7 +229,10 @@ await go(`${pages}/form.html`);
 await sleep(1500);
 checkUnlocked("…and closes when the page navigates", !!dialog && !windows().some((w) => w.id === dialog.id));
 
-const adsOnPage = () => adFate(adScript, () => go(`${pages}/ad.html`));
+const adPage = new URL("/ad.html", pages);
+adPage.hostname = "solara-smoke.test";
+const adsOnPage = () => adFate(adScript, () => go(adPage.href));
+await send("Network.setCacheDisabled", { cacheDisabled: true });
 const unblocked = [];
 let firstAd = await adsOnPage();
 for (const start = Date.now(); firstAd !== "blocked" && Date.now() - start < 20000; firstAd = await adsOnPage()) {
@@ -227,6 +241,39 @@ for (const start = Date.now(); firstAd !== "blocked" && Date.now() - start < 200
 }
 if (unblocked.length) console.log(`note: the ad page loaded unblocked ${unblocked.length} time(s) before uBlock blocked it (${unblocked.join(", ")})`);
 check("the local smoke page blocks the ad script", firstAd === "blocked", firstAd);
+
+const blockerRow = "Block Ads & Trackers";
+async function toggleSiteBlocker() {
+  if (!smokeUI("find", blockerRow)) {
+    if (!smokeUI("press", "Not secure")) throw new Error("could not open Site Controls");
+    if (!await poll(() => smokeUI("find", blockerRow), 3500)) throw new Error("site blocker row did not appear");
+  }
+  let off;
+  const reloaded = new Promise((done) => { off = session.on("Page.loadEventFired", () => done(true)); });
+  try {
+    return await adFate(adScript, async () => {
+      if (!smokeUI("press", blockerRow)) throw new Error("could not press the site blocker row");
+      if (!await Promise.race([reloaded, sleep(5000)])) throw new Error("site blocker did not reload the page");
+    });
+  } finally {
+    off();
+  }
+}
+
+const adSteps = [firstAd];
+let blockerError;
+try {
+  if (firstAd === "blocked") {
+    adSteps.push(await toggleSiteBlocker());
+    adSteps.push(await toggleSiteBlocker());
+  }
+} catch (error) {
+  blockerError = error.message;
+} finally {
+  await send("Network.setCacheDisabled", { cacheDisabled: false });
+}
+check("allowing ads on a site, then not, applies on the next load",
+  adSteps.join(" → ") === "blocked → loaded → blocked", [adSteps.join(" → "), blockerError].filter(Boolean).join("; "));
 
 await go("chrome://version");
 check("chrome://version", (await evaluate("document.body.innerText")).includes(`${product}\t${chromiumVersion} (Official Build)`));
@@ -345,6 +392,35 @@ check(
   closed?.preventsActivation === true && closed?.activations === 0,
   closed ? `tag ${closed.preventsActivation}, activations ${closed.activations}` : "no close click",
 );
+
+let busyId;
+let busyInput;
+let hangReport;
+let hangError;
+try {
+  const busyUrl = `${pages}/busy.html`;
+  ({ targetId: busyId } = await browserCall("Target.createTarget", { url: busyUrl }));
+  if (!busyId) throw new Error("could not open the busy page");
+  const busy = await poll(() => instance.pageTarget((target) => target.id === busyId && target.title === "Busy"), 6000);
+  if (!busy) throw new Error("busy page did not load");
+  if (smokeUI("find", "Page Unresponsive")) throw new Error("a hang was already visible before input");
+  await sleep(2700);
+  busyInput = await instance.page((target) => target.id === busyId, { timeout: 3000 });
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    void quietly(busyInput, "Input.dispatchMouseEvent", { type, x: 200, y: 200, button: "left", clickCount: 1 });
+  }
+  await sleep(300);
+  busyInput.close();
+  busyInput = null;
+  hangReport = await poll(() => smokeUI("find", "Page Unresponsive"), 23000);
+} catch (error) {
+  hangError = error.message;
+} finally {
+  busyInput?.close();
+  if (busyId) await browserCall("Target.closeTarget", { targetId: busyId });
+}
+check("a page that stops responding is reported (Page Unresponsive)", !!hangReport,
+  hangReport || hangError || "native card did not appear after input");
 
 execFileSync(process.env.SMOKE_KEYS, [pid, "18", "t"]);
 let homeContext;

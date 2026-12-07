@@ -151,6 +151,7 @@ fi
 
 swiftc -O "$here/windows.swift" -o "$work/windows" 2>/dev/null
 swiftc -O "$here/quit.swift" -o "$work/quit" 2>/dev/null
+swiftc -O "$here/smoke-ui.swift" -o "$work/smoke-ui"
 swiftc -O "$here/keys.swift" -o "$work/keys" 2>/dev/null
 swiftc -O "$here/gurl.swift" -o "$work/gurl" 2>/dev/null
 
@@ -297,7 +298,8 @@ printf '{"profile":{"last_used":"Profile p-work"}}' > "$work/data/Chromium/Local
 
 codesign --verify --deep --strict "$run_app"
 launched="$(env -u SOLARA_REACT_NATIVE "$root/scripts/agent/ac" launch "$run_app" --data "$work/data" --port "$port" --js none --no-wait \
-  --env SOLARA_RELEASE_NOTES=1 --env SOLARA_DRAW_WINDOWS=1 --env SOLARA_PIP_SELFTEST=close --env SOLARA_ACCEPT_EXTERNAL_URLS=1 --switch --disable-backgrounding-occluded-windows)" \
+  --env SOLARA_RELEASE_NOTES=1 --env SOLARA_DRAW_WINDOWS=1 --env SOLARA_PIP_SELFTEST=close --env SOLARA_ACCEPT_EXTERNAL_URLS=1 --switch --disable-backgrounding-occluded-windows \
+  --switch "--host-resolver-rules=MAP solara-smoke.test 127.0.0.1")" \
   || { echo "error: the app didn't start" >&2; exit 1; }
 pid="$(sed -n 's/^pid \([0-9]*\) .*/\1/p' <<<"$launched")"
 [ -n "$pid" ] || { echo "error: the app didn't start ($launched)" >&2; exit 1; }
@@ -305,7 +307,7 @@ sleep 8
 
 locked="$("$work/windows" --locked)"
 [ "$locked" = 1 ] && echo "note: the screen is locked; checks of window order and closing are skipped (they need an unlocked screen)"
-SMOKE_PRODUCT="$product" SMOKE_LOCKED="$locked" SMOKE_CAN_POST="$("$work/keys" --can-post)" SMOKE_DATA="$work/data" SMOKE_KEYS="$work/keys" SMOKE_GURL="$work/gurl" node "$here/smoke.mjs" "$version" "$work/windows" "$pages" || status=1
+SMOKE_PRODUCT="$product" SMOKE_LOCKED="$locked" SMOKE_CAN_POST="$("$work/keys" --can-post)" SMOKE_DATA="$work/data" SMOKE_KEYS="$work/keys" SMOKE_UI="$work/smoke-ui" SMOKE_GURL="$work/gurl" node "$here/smoke.mjs" "$version" "$work/windows" "$pages" || status=1
 
 children="$(ps -axo ppid=,pid=,comm= | awk -v p="$pid" '$1 == p { $1 = ""; $2 = ""; sub(/^ +/, ""); print }')"
 foreign="$(printf '%s\n' "$children" | grep -v "^$fw/Chromium Framework.framework/" | grep -v '^$' || true)"

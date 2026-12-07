@@ -99,7 +99,10 @@ enum JS {
       return (date.timeIntervalSince1970 * 1000).rounded() + Double(ms)
     }
     let days = daysFromCivil(year: year, month: month, day: day)
-    return Double(days) * 86_400_000 + Double(hour * 3_600_000 + minute * 60_000 + second * 1000 + ms) - Double(offsetMinutes * 60_000)
+    let dayMilliseconds: Double = Double(days) * 86_400_000
+    let timeMilliseconds: Int = hour * 3_600_000 + minute * 60_000 + second * 1_000 + ms
+    let offsetMilliseconds: Int = offsetMinutes * 60_000
+    return dayMilliseconds + Double(timeMilliseconds) - Double(offsetMilliseconds)
   }
 
   static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {

@@ -19,8 +19,9 @@ the folder refuses writes and quits: the app scope's (settings, the profile) sta
 profile scope's (bookmarks, theme, a visit) unextracted, since JS stops its cycle at the first failed write; it relaunches on the upgraded app, which must select Swift sync with
 SOLARA_NATIVE_SYNC unset, take over the pending batches and converge with B, still on JS, with one publication per
 pending edit and nothing deleted coming back. Then A falls back to JS with SOLARA_NATIVE_SYNC=0, returns to Swift, and B
-upgrades too. Last, a damaged batch file in A's data makes that launch run JS (sync.status: repair), which repairs
-it and publishes, and the next launch runs Swift again with each edit published once. --legacy-fallback launches the legacy app with SOLARA_NATIVE_SYNC=0 (when it is the upgraded build itself);
+upgrades too. Last, a damaged batch file in A's data, then an unreadable state with a batch still pending, are
+repaired by Swift in the launch that finds them (sync.status: swiftRepair "repaired"), the way JS's load repairs them,
+and every edit, the pending one included, is published once. --legacy-fallback launches the legacy app with SOLARA_NATIVE_SYNC=0 (when it is the upgraded build itself);
 otherwise it must select JS with the variable unset. --no-passwords leaves the synthetic login out.`);
   process.exit(args.includes("--help") ? 0 : 2);
 }
@@ -329,28 +330,52 @@ try {
     await verify(`${label}: edits, a rename and a delete both ways`);
   }
 
+  const repaired = (label) => until(label, async () => (await peer.A.probe("sync.status")).swiftRepair === "repaired");
   await quit("A");
   const damaged = "sync-journal-b-0061-99.nns";
   writeFileSync(resolve(scratch, "A", damaged), "garbage");
-  await start("A", upgradedApp, "unchecked");
+  await start("A", upgradedApp, "swift");
+  await repaired("Swift repairs the damaged batch in the launch that finds it");
+  assert.equal(await engine("A"), "swift", "the repair launch keeps Swift sync");
+  assert.equal(await ev("A", 'return acSync.ownership().owner;'), "native");
+  assert.ok(!readdirSync(resolve(scratch, "A")).includes(damaged), "Swift removed the damaged batch file, as JS does");
   await addBookmark("A", "after-damage");
-  await verify("A with a damaged batch file still publishes its edit");
-  assert.deepEqual(await ev("A", "return [acSync.nativeReplicaSelected(), acSync.native.nativeSyncEnabled(), acSync.ownership().owner];"),
-    [false, false, "legacy"], "a launch that finds damaged local state runs JS sync");
-  assert.equal(await engine("A"), "repair", "sync.status reports the repair launch");
-  assert.ok(!readdirSync(resolve(scratch, "A")).includes(damaged), "JS removed the damaged batch file");
-  console.log("PASS a launch that finds damaged local state runs JS, which repairs it and publishes");
+  await verify("A repairs a damaged batch in Swift and publishes its edit");
+  console.log("PASS a launch that finds a damaged batch repairs it in Swift and publishes");
+
+  setWritable(folder, false);
+  try {
+    await addBookmark("A", "pending-before-state-damage");
+    const deadline = Date.now() + 60000;
+    while (pendingBatches("A").length === 0) {
+      if (Date.now() > deadline) throw new Error("A journalled no pending batch before the state was damaged");
+      await ev("A", "return acSync.syncNow().then(() => true, () => true);");
+      await sleep(500);
+    }
+    await quit("A");
+  } finally {
+    setWritable(folder, true);
+  }
+  writeFileSync(resolve(scratch, "A", "sync-state.nns"), "damaged state");
+  await start("A", upgradedApp, "swift");
+  await repaired("Swift rebuilds from an unreadable state in the launch that finds it");
+  assert.equal(await engine("A"), "swift");
+  await verify("A rebuilt from an unreadable state publishes its pending batch and converges");
+  await until("Swift prunes the pending batch once the rebuild settles", () => pendingBatches("A").length === 0);
+  console.log("PASS an unreadable state is rebuilt in Swift with its pending batch kept and published");
+
   await quit("A");
   await start("A", upgradedApp, "swift");
   await until("the next launch takes ownership in Swift", () => ev("A", 'return acSync.ownership().owner === "native";'));
   assert.equal(await engine("A"), "swift");
+  assert.equal((await peer.A.probe("sync.status")).swiftRepair, "none", "the launch after the repair needs no repair");
   await addBookmark("A", "after-repair");
   await verify("the launch after the repair runs Swift and converges");
   const ops = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.ops);
-  for (const mark of ["after-damage", "after-repair"]) {
+  for (const mark of ["after-damage", "pending-before-state-damage", "after-repair"]) {
     assert.equal(ops.filter((op) => op.v?.u === bookmarkURL(mark)).length, 1, `${mark} was published once`);
   }
-  console.log("PASS the repair and the return to Swift published each edit once");
+  console.log("PASS the repairs and the return to Swift published each edit once");
 } finally {
   await Promise.allSettled(Object.keys(peer).map(quit));
   server.close();

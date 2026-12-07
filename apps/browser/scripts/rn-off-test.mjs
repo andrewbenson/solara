@@ -339,7 +339,8 @@ async function runNativeSync() {
   const apps = [];
   let words;
   try {
-    const [a, b] = await Promise.all(["sync-a", "sync-b"].map((name) => start(name, { off: true, metro: fakeMetro, pages, env })));
+    const [a, firstB] = await Promise.all(["sync-a", "sync-b"].map((name) => start(name, { off: true, metro: fakeMetro, pages, env })));
+    let b = firstB;
     apps.push(a, b);
     await check("sync-off-off-edit-reaches-the-other-mac", async () => {
       for (const app of [a, b]) {
@@ -359,6 +360,78 @@ async function runNativeSync() {
       assert.equal((await drive(a, "state")).devices, 2, "A lists both Macs");
       assert.equal(fakeMetro.connections(), 0, "React Native never started");
       return { fromA, fromB };
+    });
+    const relaunchB = async (extra = {}) => {
+      apps.splice(apps.indexOf(b), 1);
+      b = await start("sync-b", { off: true, metro: fakeMetro, pages, env: { ...env, ...extra }, fresh: false });
+      apps.push(b);
+      assert.equal((await storeOpened(b)).reactNativeStarted, false);
+      return b;
+    };
+    const bFiles = () => {
+      const doc = JSON.parse(readFileSync(join(b.data, "sync.json"), "utf8"));
+      const namespace = doc.v === 2 ? `sync-pairing-${doc.joinTransaction}-` : "";
+      return { device: doc.deviceId, namespace, path: (name) => join(b.data, namespace + name) };
+    };
+    const repaired = async (label) => {
+      const status = await until(`${label}: B repairs its local state in Swift`, () => b.probe("sync.status"),
+        (s) => s.engine === "swift" && s.swiftRepair === "repaired", 120000);
+      await synced(b, "the repaired B");
+      const fromA = await renameReaches(a, b, `${label} A`);
+      const fromB = await renameReaches(b, a, `${label} B`);
+      assert.equal(b.output().split("sync needs React Native this launch").length - 1, 0, "B never asks for React Native");
+      return { status, fromA, fromB };
+    };
+    const damagedLeg = (label, damage, after) => check(`sync-off-${label}-is-repaired-in-swift`, async () => {
+      assert.ok(words, "B joined A in the off/off check");
+      await stop(b);
+      const files = bFiles();
+      const left = damage(files);
+      await relaunchB();
+      const result = await repaired(label);
+      after?.(files, left);
+      return result;
+    });
+    await damagedLeg("damaged-batch", (files) => {
+      writeFileSync(files.path("sync-journal-b-0061-99.nns"), "damaged fixture");
+    }, (files) => assert.equal(existsSync(files.path("sync-journal-b-0061-99.nns")), false, "the damaged batch was removed"));
+    await damagedLeg("missing-delta", (files) => {
+      writeFileSync(files.path(`sync-state-d-${files.device}-999999-0-1.nns`), "");
+    });
+    await damagedLeg("delta-gap", (files) => {
+      writeFileSync(files.path(`sync-state-d-${files.device}-from-a-newer-build.nns`), "newer fixture");
+    }, (files) => assert.equal(existsSync(files.path(`sync-state-d-${files.device}-from-a-newer-build.nns`)), false,
+      "the unreadable delta was removed with the repaired state's compaction"));
+    await damagedLeg("unreadable-state", (files) => {
+      const before = readFileSync(files.path("sync-state.nns"));
+      writeFileSync(files.path("sync-state.nns"), "damaged state fixture");
+      return before;
+    }, (files, before) => {
+      const after = readFileSync(files.path("sync-state.nns"), "utf8");
+      assert.notEqual(after, "damaged state fixture", "the repaired state replaced the damaged one");
+      assert.ok(!before.equals(Buffer.from(after)), "the state was rewritten");
+    });
+    await check("sync-off-repair-killed-midway-resumes", async () => {
+      assert.ok(words, "B joined A in the off/off check");
+      await stop(b);
+      const files = bFiles();
+      const damaged = [files.path("sync-journal-b-0061-98.nns"), files.path("sync-journal-b-0061-99.nns")];
+      for (const path of damaged) writeFileSync(path, "damaged fixture");
+      writeFileSync(files.path("sync-state.nns"), "damaged state fixture");
+      writeFileSync(join(b.data, "sync-test-arm"), "");
+      const reached = join(b.data, "sync-test-reached");
+      rmSync(reached, { force: true });
+      await relaunchB({ SOLARA_SYNC_TEST_BOUNDARY: "repairRemoved" });
+      await until("B stops after its first repair removal", async () => existsSync(reached), (hit) => hit, 120000);
+      assert.equal(damaged.filter(existsSync).length, 1, "the kill lands between the two batch removals");
+      b.kill("SIGKILL");
+      await until("the killed B exits", async () => b.alive, (alive) => !alive, 20000);
+      running.delete(b);
+      rmSync(reached, { force: true });
+      await relaunchB();
+      const result = await repaired("killed-midway");
+      assert.equal(damaged.filter(existsSync).length, 0, "the resumed repair removed the rest");
+      return result;
     });
     const c = await start("sync-c", { off: false, metro, pages, env });
     apps.push(c);
@@ -469,7 +542,7 @@ async function runSettingsActions() {
           await stop(fallback);
         }
       });
-      await check("settings-off-sync-js-repair", async () => {
+      await check("settings-off-sync-swift-repair", async () => {
         const name = "settings-sync-repair";
         const folder = join(scratch, "repair-sync");
         mkdirSync(folder);
@@ -485,21 +558,22 @@ async function runSettingsActions() {
         } finally {
           await stop(seed);
         }
-        const before = readFileSync(metadata);
+        const before = JSON.parse(readFileSync(metadata, "utf8"));
         const damaged = join(seed.data, "sync-journal-b-0061-99.nns");
         writeFileSync(damaged, "damaged fixture");
         const repair = await start(name, { off: true, metro: fakeMetro, pages, fresh: false, env });
         try {
           assert.equal((await storeOpened(repair)).reactNativeStarted, false);
-          await until("the launch detects that JS repair is needed", () => repair.probe("sync.status"),
-            (status) => status.engine === "repair");
-          assert.equal((await storeOpened(repair)).nativeSetup?.pairing?.bootstrapped, false);
-          assert.equal(repair.output().split("sync needs React Native this launch").length - 1, 1);
+          await until("Swift repairs the damaged state without React Native", () => repair.probe("sync.status"),
+            (status) => status.engine === "swift" && status.swiftRepair === "repaired", 60000);
+          assert.equal(repair.output().split("sync needs React Native this launch").length - 1, 0);
         } finally {
           await stop(repair);
         }
-        assert.ok(before.equals(readFileSync(metadata)), "headless repair must preserve installation metadata byte for byte");
-        assert.ok(existsSync(damaged), "headless repair leaves the damaged journal for React Native");
+        const after = JSON.parse(readFileSync(metadata, "utf8"));
+        assert.deepEqual([after.deviceId, after.folder, after.installation], [before.deviceId, before.folder, before.installation],
+          "the repair keeps the installation");
+        assert.equal(existsSync(damaged), false, "Swift removed the damaged batch, as JS does");
         assert.equal(fakeMetro.connections(), 0);
       });
       native = await start("settings-native", { off: true, metro: fakeMetro, pages, env: flags });

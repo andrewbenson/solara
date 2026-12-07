@@ -51,7 +51,7 @@ public struct NativeSyncJournal: Sendable {
   ) throws {
     guard enabled else { return nil }
     guard recovery.document["enabled"] == true,
-      recovery.recordsKnown || (rebuildingMissingState && recovery.stateRead == .missing), !recovery.journalRefused,
+      recovery.recordsKnown || (rebuildingMissingState && recovery.rebuildsUnknownState), !recovery.journalRefused,
       !recovery.legacyJournalRead.holdsJournal,
       let device = recovery.document["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil
     else { throw Failure.refusedRecovery }

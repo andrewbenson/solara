@@ -23,9 +23,19 @@ public enum LocalDocuments {
     }
 
     public func readEvidence(_ name: String) throws -> Data? {
+      try PairingPOSIXDurableIO().readDurablyIfPresent(evidenceURL(name), limit: Int.max)
+    }
+
+    public func removeEvidence(_ name: String) throws {
+      guard name.range(of: #"\A(?:sync-pairing-[0-9a-f]{64}-)?sync-(?:journal-b-[0-9a-f-]+|state-d-[0-9A-Za-z-]+)\.nns\z"#, options: .regularExpression) != nil
+      else { throw Failure.refused }
+      try PairingPOSIXDurableIO().removeDurably(evidenceURL(name))
+    }
+
+    private func evidenceURL(_ name: String) throws -> URL {
       let pattern = #"\A(?:sync-pairing-[0-9a-f]{64}-)?sync-(?:journal\.nns|journal-b-[0-9a-f-]+\.nns|state-d-[0-9A-Za-z-]+\.nns)\z"#
       guard name.range(of: pattern, options: .regularExpression) != nil else { throw Failure.refused }
-      return try PairingPOSIXDurableIO().readDurablyIfPresent(directory.appendingPathComponent(name), limit: Int.max)
+      return directory.appendingPathComponent(name, isDirectory: false)
     }
 
     public func insert(_ data: Data, at name: String) throws {

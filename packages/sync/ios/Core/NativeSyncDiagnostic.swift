@@ -20,6 +20,9 @@ enum NativeSyncDiagnostic: String, CaseIterable {
   case retirementRefused = "Swift retirement refused"
   case repairWithJavaScript = "damaged local state: this launch runs JS sync to repair it"
   case repairTooLate = "damaged local state: JS repair refused, the engine was already chosen"
+  case repairInSwift = "damaged local state: Swift repairs it this launch"
+  case repairedInSwift = "damaged local state: Swift repaired it"
+  case repairUnfinished = "damaged local state: Swift repaired it but left superseded deltas"
 
   private static let log = OSLog(subsystem: Bundle.main.bundleIdentifier ?? "Solara", category: "native-sync")
 

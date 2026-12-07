@@ -7,6 +7,12 @@ public enum NativeSyncEngine: String, Sendable {
   case repair
 }
 
+public enum NativeSyncDamagedStateRepair: String, Sendable {
+  case none
+  case pending
+  case repaired
+}
+
 public final class NativeSyncLatch: Sendable {
   private let decision = OSAllocatedUnfairLock<NativeSyncEngine?>(initialState: nil)
   private let swiftByDefault: Bool

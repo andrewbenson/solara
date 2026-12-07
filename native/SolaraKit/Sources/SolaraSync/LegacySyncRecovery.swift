@@ -82,6 +82,7 @@ public struct LegacySyncRecovery: Sendable {
   public let stateRead: LegacySyncLocalRead
   public let legacyJournalRead: LegacySyncLocalRead
   public let removals: [String]
+  public let repairing: Bool
 
   public static func load(
     document: JSONObject,
@@ -89,6 +90,7 @@ public struct LegacySyncRecovery: Sendable {
     batches: [String],
     sealedPasswords: Bool,
     now: Double,
+    repairing: Bool = false,
     open: (String, LocalDocuments.Kind, String?) throws -> LegacySyncLocalRead
   ) throws -> Self {
     try Task.checkCancellation()
@@ -135,7 +137,7 @@ public struct LegacySyncRecovery: Sendable {
           index = id.index
         }
         replayed = LegacySyncDeltaName(device: device, generation: n, epoch: epoch, index: index)
-      } else if !state.holdsJournal {
+      } else if !state.holdsJournal || (repairing && state != .unavailable) {
         removals.append(contentsOf: deltas ?? [])
       }
     }
@@ -231,8 +233,13 @@ public struct LegacySyncRecovery: Sendable {
       unverified: OrderedSet((expected.elements + scopes.keys.map(JSKey.init))).elements.map(\.text),
       deltaGeneration: replayed, highestGeneration: highest, deltasSupported: deltas != nil, gap: gap,
       recordsKnown: state.value != nil && !gap && !malformedState, journalRefused: refused,
-      sealedPasswords: sealedPasswords, stateRead: state, legacyJournalRead: legacy, removals: malformedState || malformedJournal ? [] : removals
+      sealedPasswords: sealedPasswords, stateRead: state, legacyJournalRead: legacy,
+      removals: malformedState || malformedJournal ? [] : removals, repairing: repairing && !malformedState && !malformedJournal
     )
+  }
+
+  var rebuildsUnknownState: Bool {
+    stateRead == .missing || (repairing && stateRead != .unavailable)
   }
 
   public enum RecoveryError: Error {

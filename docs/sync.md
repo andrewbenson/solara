@@ -561,8 +561,12 @@ password ledger and a join committed but not yet bootstrapped. JS taking over fr
 0.4.10 → 0.4.11 path: a JS Mac with unpublished edits (a rename, a delete, an add, settings, the profile, its theme
 and a visit) updates to Swift beside a Mac still on JS, publishes each edit once, and converges, then falls back and
 returns. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
-runs JS sync for that launch, which repairs it as before, and the next launch runs Swift (docs/kill-switches.md ›
-Sync).
+is repaired by Swift in that same launch, exactly as JS's load repairs it (`NativeSyncCheckpointStorage.admitLive`
+with `repairing`, `LegacySyncRecovery.load` with `repairing`), and stays on Swift; only a damage Swift refuses to
+touch runs JS for that launch (docs/kill-switches.md › Sync). `upgrade-handover-e2e.mjs` repairs a damaged batch and
+then an unreadable state holding a pending batch, and `rn-off-test.mjs sync` repairs a damaged batch, an empty delta
+of a lost compaction, an unparsable delta and an unreadable state with React Native off, and a repair killed between
+two removals.
 
 Swift drives Swift sync by itself, the same with React Native on or off (`SyncModule.startNativeSync`, run by native
 launch's `sync` step). It decides the engine (one decision per launch, which JS's `decideSyncEngine` awaits too), and when the latch picks Swift it waits for the workspace store, makes
@@ -573,10 +577,10 @@ presentation, remote tabs included. Turning sync on, joining, Stop, Delete Sync 
 completion all go to that owner, which then refreshes and schedules. JS never claims, schedules or runs a Swift cycle:
 with React Native on it waits for the owner (`nativeSyncStarted`), forwards its actions to it, and mirrors what Swift
 sends (`nativeSyncPresentation`, `nativeSyncProjection`) into `useSync` and its copy of `sync.json` for its callers; a
-React Native reload doesn't touch the owner. With React Native off a launch whose latch picks JS (the `=0` fallback or a
-repair) syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in Settings; a
-repair launch leaves the damaged state untouched for the next launch with React Native on, so until Swift can repair it
-itself, a Mac that stays on React Native off keeps choosing repair and doesn't sync.
+React Native reload doesn't touch the owner. A damaged local state is repaired by the owner's first cycle, the same with
+React Native on or off. With React Native off a launch whose latch picks JS (the `=0` fallback, or a damaged state Swift
+refuses to repair) syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in
+Settings, and leaves the state untouched for a launch with React Native on.
 
 ## Cycle
 

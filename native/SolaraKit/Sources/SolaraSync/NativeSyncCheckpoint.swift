@@ -55,7 +55,7 @@ public actor NativeSyncCheckpoint {
     compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool
   ) throws {
     guard enabled else { return nil }
-    guard recovery.recordsKnown || (rebuildingMissingState && recovery.stateRead == .missing),
+    guard recovery.recordsKnown || (rebuildingMissingState && recovery.rebuildsUnknownState),
       !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
       case .admitted(let doc) = LegacySyncMetadata(metadata),
       doc["enabled"] == true, let device = doc["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil,

@@ -251,6 +251,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           let engine = NativeSyncSelection.latch.decided
           response = ["id": id, "protocol": 1, "result": ["engine": engine?.rawValue ?? "undecided", "repair": engine == .repair,
+            "swiftRepair": SyncModule.damagedStateRepair.rawValue,
             "status": SyncModule.presentation?["status"] as? String ?? "unavailable"]]
         case "sync.enable":
           guard request.args.isEmpty, let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"], !folder.isEmpty else { throw ProbeFailure.invalidArgument }

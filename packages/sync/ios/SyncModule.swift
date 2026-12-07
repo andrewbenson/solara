@@ -73,6 +73,8 @@ public class SyncModule: Module {
   @MainActor private static var presentationStreams: [UUID: AsyncStream<String>.Continuation] = [:]
   @MainActor private static var presentationJSON = "{}"
   @MainActor public private(set) static var presentation: [String: Any]?
+  @MainActor public private(set) static var damagedStateRepair: NativeSyncDamagedStateRepair = .none
+  @MainActor private static var damagedInstallation: String?
   @MainActor private var presentedInstallation = UUID().uuidString
   @MainActor private var presentedDevice: String?
   @MainActor private var presentedGeneration: Int?
@@ -1860,7 +1862,9 @@ public class SyncModule: Module {
           boundary: Self.nativeSyncBoundary(directory: directory))
         let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
         failure = .recoveryFailed
-        let admission = try await storage.admitLive(sealedPasswords: sealed, now: now)
+        let admission = try await storage.admitLive(
+          sealedPasswords: sealed, now: now,
+          repairing: Self.damagedStateRepair == .pending && !sealed && Self.damagedInstallation == Self.installationIdentity(metadata))
         try requireNativeSync(admitted)
         let recovery = admission.recovery
         var document = recovery.document
@@ -1919,12 +1923,21 @@ public class SyncModule: Module {
         anchor.withLock { $0 = fence }
         let pruning = recovery.journal.filter { scope, _ in result.recoveryMemory?.canPrune(scope: scope) == true }
         failure = .checkpointFailed
-        try await admission.checkpoint.save(document: document, pruning: pruning)
+        let generation = try await admission.checkpoint.save(document: document, pruning: pruning)
         try requireNativeSync(admitted)
         let refused = result.scopes.values.reduce(0) { $0 + ($1["wireRefusals"]?.array?.count ?? 0) }
         if refused > 0 { NativeSyncDiagnostic.wireRefused.log(count: refused) }
         replica.update(result)
         session.checkpointSaved()
+        if Self.damagedStateRepair == .pending {
+          Self.damagedStateRepair = .repaired
+          if Self.damagedInstallation == Self.installationIdentity(metadata),
+            (try? await storage.removeSupersededDeltas(sealedPasswords: sealed, generation: generation.number)) != nil {
+            NativeSyncDiagnostic.repairedInSwift.log()
+          } else {
+            NativeSyncDiagnostic.repairUnfinished.log(type: .error)
+          }
+        }
         let saved = try JSONValue.parseBookmark(DocumentStore.readDurable("sync.json") ?? "", strictSyntax: true)
         return NativeSyncReplica.projection(saved: saved, result: result, heldPasswords: replica.adapters.heldPasswords, ledgerPause: ledgerPause)
       }
@@ -1965,19 +1978,33 @@ public class SyncModule: Module {
   }
 
   private static func decideSyncEngineOnce() async -> String {
-    if NativeSyncSelection.latch.undecidedSwift, !LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false),
-      await takeoverVerdict() == .damaged {
-      if NativeSyncSelection.latch.repairWithJavaScript() {
-        NativeSyncDiagnostic.repairWithJavaScript.log(type: .error)
-      } else {
-        NativeSyncDiagnostic.repairTooLate.log(type: .error)
+    let latch = NativeSyncSelection.latch
+    if latch.undecidedSwift || latch.decided == .swift, !LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false),
+      case let (storage, installation)? = await takeoverStorage() {
+      let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
+      if await storage.takeoverVerdict(now: now) == .damaged {
+        if await storage.repairable(sealedPasswords: false, now: now), latch.engine == .swift {
+          await MainActor.run {
+            damagedInstallation = installation
+            damagedStateRepair = .pending
+          }
+          NativeSyncDiagnostic.repairInSwift.log(type: .error)
+        } else if latch.repairWithJavaScript() {
+          NativeSyncDiagnostic.repairWithJavaScript.log(type: .error)
+        } else {
+          NativeSyncDiagnostic.repairTooLate.log(type: .error)
+        }
       }
     }
-    return NativeSyncSelection.latch.engine.rawValue
+    return latch.engine.rawValue
   }
 
-  private static func takeoverVerdict() async -> NativeSyncCheckpointStorage.TakeoverVerdict {
-    let storage: NativeSyncCheckpointStorage? = await withCheckedContinuation { done in
+  private static func installationIdentity(_ metadata: JSONObject) -> String {
+    JSONValue.array([metadata["deviceId"] ?? .null, metadata["joinTransaction"] ?? .null, metadata["setupAt"] ?? .null]).text()
+  }
+
+  private static func takeoverStorage() async -> (NativeSyncCheckpointStorage, String)? {
+    await withCheckedContinuation { done in
       work.async {
         guard !SolaraCoreHost.safeMode, let metadata = DocumentStore.readDurable("sync.json"),
           case .admitted(let document) = LegacySyncMetadata(.contents(metadata)), document["enabled"] == true,
@@ -1985,11 +2012,9 @@ public class SyncModule: Module {
           let entropy = keyStore.load(account: device), entropy.count == 32,
           let directory = try? DocumentStore.directoryURL()
         else { return done.resume(returning: nil) }
-        done.resume(returning: try? NativeSyncCheckpointStorage(directory: directory, entropy: entropy))
+        done.resume(returning: (try? NativeSyncCheckpointStorage(directory: directory, entropy: entropy)).map { ($0, installationIdentity(document)) })
       }
     }
-    guard let storage else { return .indeterminate }
-    return await storage.takeoverVerdict(now: (Date().timeIntervalSince1970 * 1000).rounded(.down))
   }
 
   @MainActor private func recoverSyncCheckpoint() async -> Bool {

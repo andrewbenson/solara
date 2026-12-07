@@ -13,6 +13,9 @@ final class NativeSyncDiagnosticTests: XCTestCase {
       "Swift retirement refused",
       "damaged local state: this launch runs JS sync to repair it",
       "damaged local state: JS repair refused, the engine was already chosen",
+      "damaged local state: Swift repairs it this launch",
+      "damaged local state: Swift repaired it",
+      "damaged local state: Swift repaired it but left superseded deltas",
     ]
     XCTAssertEqual(
       Set(NativeSyncDiagnostic.allCases.map { $0.message(count: 7) }),

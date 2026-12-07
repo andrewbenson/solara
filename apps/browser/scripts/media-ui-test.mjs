@@ -438,11 +438,11 @@ try {
   await rep.check("cli-pill-timing", async () => {
 
     const samples = await run(`
-      const indicator = globalThis.acCli.indicator;
+      const indicator = (shown) => globalThis.expo.modules.SolaraMedia.devSetCliIndicator(shown);
       const out = [];
       const sample = (until) => performance.now() >= until ? Promise.resolve() : first("media.cliPill").then((row) => { if (row) out.push(row); return settle(16); }).then(() => sample(until));
-      indicator.setState({ shown: true });
-      return sample(performance.now() + 260).then(() => { indicator.setState({ shown: false }); return sample(performance.now() + 320); }).then(() => out);`, 10000);
+      indicator(true);
+      return sample(performance.now() + 260).then(() => { indicator(false); return sample(performance.now() + 320); }).then(() => out);`, 10000);
     const on = samples.filter((s) => s.shown);
     const off = samples.filter((s) => !s.shown);
     if (!on.length || !off.length) throw new Error(`no samples: ${JSON.stringify(samples.slice(0, 3))}`);
@@ -453,7 +453,7 @@ try {
     const left = await run(`return settle(100).then(() => first("media.cliPill"))`);
     if (left) throw new Error(`a hidden pill stays mounted: ${JSON.stringify(left)}`);
     await untilSnapshot("CLI pill unmounted", (window) => window?.media?.["media.cliPill"]?.length === 0);
-    await run(`globalThis.acCli.indicator.setState({ shown: true }); return true;`);
+    await run(`return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(true).then(() => true);`);
     try {
       const pill = await until("CLI pill row at rest", `return first("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null);`, 3000);
       await crossCheckMedia("CLI pill rows and labels at rest", "media.cliPill", [pill]);
@@ -461,25 +461,25 @@ try {
       assert.equal(pill.stopClipped, false);
       assert.equal(pill.labels.stop, "Stop");
     } finally {
-      await run(`globalThis.acCli.indicator.setState({ shown: false }); return true;`);
+      await run(`return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(false).then(() => true);`);
       await sleep(320);
     }
     const pane = await (async () => {
       if (!shell) return null;
-      await run(`globalThis.acCli.indicator.setState({ shown: true }); return true;`);
+      await run(`return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(true).then(() => true);`);
       try {
         const where = await inPane("media.cliPill", "cliPill");
         if (prompts && (await run(`return acPerf.findFibers("CliControlPill", 5).length;`))) throw new Error("RN still mounts CliControlPill");
         return where;
       } finally {
-        await run(`globalThis.acCli.indicator.setState({ shown: false }); return true;`);
+        await run(`return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(false).then(() => true);`);
       }
     })();
     return { samples: samples.length, frame: on.at(-1).frame, peak, pane };
   });
   await rep.check("cli-pill-auto-hide", async () => {
     if (!shell) return { skipped: "RN-hosted: the pill rides RN's native-driver transforms, which its AppKit frame doesn't show" };
-    await run(`ac.store.getState().updateSettings({ hideToolbarWhileScrolling: true }); globalThis.acCli.indicator.setState({ shown: true }); return true;`);
+    await run(`ac.store.getState().updateSettings({ hideToolbarWhileScrolling: true }); return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(true).then(() => true);`);
     try {
       await until("pill shown", `return first("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null);`, 3000);
       await sleep(600);
@@ -510,7 +510,7 @@ try {
       });
       return { rest, samples: frames.length, pageTops: tops, slot: slid };
     } finally {
-      await run(`globalThis.acCli.indicator.setState({ shown: false }); ac.store.getState().updateSettings({ hideToolbarWhileScrolling: false }); return true;`);
+      await run(`ac.store.getState().updateSettings({ hideToolbarWhileScrolling: false }); return globalThis.expo.modules.SolaraMedia.devSetCliIndicator(false).then(() => true);`);
       await sleep(400);
     }
   });

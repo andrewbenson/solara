@@ -5,8 +5,6 @@ import { webviews } from "../../lib/webviews";
 import type { Theme } from "../../lib/theme";
 import { addNativeSettingsHandlers } from "../settings/nativeSettings";
 import { patchPage } from "./pageState";
-import { cliCommand, cliProduct, useCliIndicator } from "../../lib/cliControl";
-import { mediaTheme } from "../media/nativeMedia";
 
 const VERSION = 1;
 type HistoryMenuIdentity = { instance: number; document: string | null };
@@ -93,7 +91,7 @@ export function useNativePaneOverlay(active: boolean, windowId: string, tabId: s
 
 export type PageFrame = [number, number, number, number];
 
-const promptWindows: Record<string, { theme?: object; panes: Record<string, Record<string, unknown>> }> = {};
+const promptWindows: Record<string, { panes: Record<string, Record<string, unknown>> }> = {};
 
 type PanePromptClaim = { native: boolean; hint: Record<string, unknown> };
 const panePromptClaims: Record<string, PanePromptClaim[]> = {};
@@ -114,24 +112,6 @@ function publishPrompts() {
     promptsQueued = false;
     publishSettingsTopic("pane.prompts", { v: VERSION, windows: promptWindows });
   });
-}
-
-export function useNativePaneCliPill(active: boolean, windowId: string, theme: Theme) {
-  const cliShown = useCliIndicator((s) => s.shown);
-  const key = JSON.stringify({ cli: { shown: cliShown, command: cliCommand(), product: cliProduct(), theme: mediaTheme(theme) } });
-  useEffect(() => {
-    if (!active) return;
-    (promptWindows[windowId] ??= { panes: {} }).theme = JSON.parse(key);
-    publishPrompts();
-  }, [active, windowId, key]);
-  useEffect(
-    () => () => {
-      if (!active) return;
-      delete promptWindows[windowId];
-      publishPrompts();
-    },
-    [active, windowId],
-  );
 }
 
 export function useNativePanePromptsPane(windowId: string, tabId: string, native: boolean, hint: Record<string, unknown>) {

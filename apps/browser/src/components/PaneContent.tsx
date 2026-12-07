@@ -53,10 +53,7 @@ export function PageOverlays({
     urlLeft: geometry.urlLeft,
     newTabShown,
     popupSide: toolbar ? "right" : "left",
-    ...(nativePrompts && {
-      zoom,
-      cliPill,
-    }),
+    ...(nativePrompts && { zoom }),
   });
   return (
     <>

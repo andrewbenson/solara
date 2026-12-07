@@ -2,6 +2,7 @@ import { SwipeArea, swipeHaptic, type SwipeAreaHandle, type SwipeEvent } from "@
 import { pageCommandReceipt, SolaraHostedView, sendPaneSwipe, windowShellActive, windowNativeLayout, publishSettingsTopic } from "@solara/settings";
 import { memo, useEffect, useRef, useState } from "react";
 import { Image, StyleSheet } from "react-native";
+import { pagesPooledIn } from "../../lib/pagesPool";
 import { useTheme } from "../../lib/theme";
 import { currentWindowPreferences } from "./windowLayout";
 import { NEW_TAB_MARK } from "../primitives";
@@ -40,7 +41,9 @@ const navigationFeed = new NativeLayoutFeed<NativePanePresentation<NavigationPre
 
 export function SwipeOverlay(props: { tabId: string; windowId: string; nativeAllowed?: boolean }) {
   const [native] = useState(() => windowNativeLayout(props.windowId));
-  return native ? <NativeNavigationHistory tabId={props.tabId} windowId={props.windowId} /> : <LegacySwipeOverlay {...props} />;
+  const [pooled] = useState(() => props.nativeAllowed !== false && pagesPooledIn(props.windowId));
+  if (native) return <NativeNavigationHistory tabId={props.tabId} windowId={props.windowId} />;
+  return pooled ? null : <LegacySwipeOverlay {...props} />;
 }
 
 function NativeNavigationHistory({ tabId, windowId }: { tabId: string; windowId: string }) {

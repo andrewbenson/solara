@@ -13,7 +13,6 @@ import { NativeBookmarksBar } from "./bookmarks/NativeBookmarksBar";
 import { NO_TOOLBAR, splitGeometry, toolbarGeometry, type Rect, type ToolbarGeometry } from "./layout/geometry";
 import { patchPage, useFullscreenTab } from "./layout/pageState";
 import { useTabDrag } from "./layout/tabDrag";
-import { useNativePaneCliPill } from "./layout/nativePaneOverlays";
 import { SplitFallback } from "./layout/SplitFallback";
 import { useWindowShell } from "./layout/ShellBackdrop";
 import { dropPaneStatusStyle, paneRootDrawn, publishPaneStatusStyle, subscribePaneFeed } from "./layout/paneFeed";
@@ -68,7 +67,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const [paneRoots] = useState(() => windowPaneRootsActive(windowId));
   const [pooled] = useState(() => pagesPooledIn(windowId));
   const cardTheme = useTheme();
-  useNativePaneCliPill(true, windowId, cardTheme);
   useSplitToolbarTheme(windowId, cardTheme, pooled ? undefined : { fullscreenTab: fullscreenTab ?? null, covered: !!peekId, toolbar: !addressInSidebar && !small, small });
 
   const { panes } = useMemo(() => {

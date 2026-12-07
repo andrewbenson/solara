@@ -28,6 +28,7 @@ final class NativeAppStartup {
   private var pending: [[String: Any]] = []
   private var onboardingRequestId: String?
   private var onboardingExpiry: Task<Void, Never>?
+  private(set) var safeModeNoticeWindow: String?
 
   private init() {}
 
@@ -55,14 +56,11 @@ final class NativeAppStartup {
     guard !started, workspace != nil else { return }
     started = true
     self.safeMode = safeMode
-    let safeModeNotice: String?
     if NativeStore.safeModeAfterFailedLaunches, let state = workspace?.state {
-      safeModeNotice = (state.ui.focusOrder + state.windowOrder).first {
+      safeModeNoticeWindow = (state.ui.focusOrder + state.windowOrder).first {
         guard let window = state.windows[$0] else { return false }
         return !window.incognito && !window.isSmall
       }
-    } else {
-      safeModeNotice = nil
     }
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     let hasSession = OnboardingAdapter.hadSessionAtLaunch
@@ -94,7 +92,7 @@ final class NativeAppStartup {
     }
     let payload: JSONObject = [
       "onboarding": .string(action), "savedJSON": saved.map { .string($0.text()) } ?? .null,
-      "windowId": JSONValue(presentationWindow(nil)), "safeModeNotice": JSONValue(safeModeNotice),
+      "windowId": JSONValue(presentationWindow(nil)),
     ]
     initialPresentation = JSONValue.object(payload).text()
   }

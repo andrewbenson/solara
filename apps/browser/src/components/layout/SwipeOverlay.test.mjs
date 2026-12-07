@@ -10,7 +10,7 @@ const source = readFileSync(new URL("./SwipeOverlay.tsx", import.meta.url), "utf
 const motion = await import("./swipeMotion.ts");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function harness(inShell = false, nativeLayout = false) {
+function harness(inShell = false, nativeLayout = false, pooled = false) {
   const h = { messages: [], navigation: [], effects: [], timers: new Map(), nextTimer: 0, time: 0, cells: [], cursor: 0, history: [{ title: "Two", url: "https://two.invalid", key: "two", offset: -1 }, { title: "One", url: "https://one.invalid", key: "one", offset: -2 }] };
   h.document = "document-a";
   h.window = { profileId: "work", paneTabIds: ["a"] };
@@ -34,6 +34,7 @@ function harness(inShell = false, nativeLayout = false) {
     "@solara/solaracore": { SwipeArea: "SwipeArea", swipeHaptic() {} },
     "@solara/settings": { SolaraHostedView: "HostedView", windowShellActive: () => inShell, windowNativeLayout: () => nativeLayout, pageCommandReceipt: () => h.document, sendPaneSwipe: (...args) => h.messages.push(args) },
     "@solara/shell": { Surface: "Surface", Symbol: "Symbol", VisualEffect: "VisualEffect" },
+    "../../lib/pagesPool": { pagesPooledIn: () => pooled },
     "../../lib/theme": { useTheme: () => ({ dark: false, textPrimary: "#111111", textSecondary: "#777777" }) },
     "./windowLayout": { currentWindowPreferences: () => h.window },
     "../primitives": { Favicon: "Favicon", NewTabIcon: "NewTabIcon", NEW_TAB_MARK: 42 },
@@ -50,7 +51,7 @@ function harness(inShell = false, nativeLayout = false) {
     clearTimeout(id) { h.timers.delete(id); },
   };
   new vm.Script(code).runInNewContext({ exports: module.exports, module, require: (id) => mocks[id] ?? {}, __DEV__: false, ...clock });
-  h.render = (nativeAllowed = true) => { h.cursor = 0; const element = module.exports.SwipeOverlay({ tabId: "a", windowId: "little", nativeAllowed }); return element.type(element.props); };
+  h.render = (nativeAllowed = true) => { h.cursor = 0; const element = module.exports.SwipeOverlay({ tabId: "a", windowId: "little", nativeAllowed }); return element ? element.type(element.props) : null; };
   h.swipe = (phase, distance = 0, dy = 0) => h.render().props.children[0].props.onSwipe({ phase, direction: "back", distance, dy });
   h.layout = () => h.render().props.children[0].props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } });
   h.advance = async (milliseconds) => {
@@ -139,6 +140,13 @@ test("an unmounted gesture cannot deliver a delayed destination list to its repl
   assert.deepEqual(plain(h.messages.at(-1)[2]), { op: "dismiss", delay: 0 });
 });
 
+
+test("a pooled pane leaves its gesture to Swift and mounts no SwipeArea", () => {
+  const h = harness(true, false, true);
+  assert.equal(h.render(), null);
+  assert.deepEqual(h.messages, []);
+  assert.equal(harness(true, false, true).render(false)?.props.children[0].type, "SwipeArea");
+});
 
 test("native layout keeps only a headless history compatibility feed", () => {
   const h = harness(true, true);

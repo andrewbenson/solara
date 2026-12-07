@@ -6,7 +6,6 @@ import {
   attachNativeAppPresentation,
 } from "@solara/settings";
 import { startOnboardingInWindow, resumeOnboarding } from "../components/onboarding/state";
-import { showToast } from "../components/layout/toasts";
 import { openUrls } from "./actions";
 
 let presentationStarted = false;
@@ -38,10 +37,7 @@ export function attachAppPresentation() {
       console.warn(`[appIntegration] ${action} presentation failed`, error);
     }
   });
-  return attachNativeAppPresentation().then(async ({ onboarding, savedJSON, windowId, safeModeNotice }) => {
-    if (safeModeNotice) showToast(safeModeNotice, "Solara started in safe mode", "Your tabs are kept and come back the next time it opens normally.", {
-      icon: "shield", sticky: true, key: "safe-mode", action: { title: "OK", run: () => {} },
-    });
+  return attachNativeAppPresentation().then(async ({ onboarding, savedJSON, windowId }) => {
     if (onboarding !== "none" && !windowId) {
       console.warn("[appIntegration] no window for automatic onboarding");
     } else {

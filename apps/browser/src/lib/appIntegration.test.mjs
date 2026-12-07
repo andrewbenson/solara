@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 
 const appURL = new URL("./appIntegration.ts", import.meta.url).href;
 const f = globalThis.appIntegrationTest = {
-  state: {}, startup: [], help: [], cancelled: [], notices: [],
+  state: {}, startup: [], help: [], cancelled: [],
 };
 const fake = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const sources = {
@@ -25,7 +25,6 @@ const sources = {
     export const resumeOnboarding = (saved, id) => { f.startup.push(["resume", saved, id]); };
   `,
   "../../test-fixtures/workspace/legacyWorkspace": `export const useBrowser = { getState: () => { const f = globalThis.appIntegrationTest; if (f.mirrorUnavailable) throw new Error("mirror unavailable"); return f.state; } };`,
-  "../components/layout/toasts": `export const showToast = (id, title) => { globalThis.appIntegrationTest.notices.push([id, title]); };`,
   "./actions": `export const openUrls = (urls, id) => { globalThis.appIntegrationTest.help.push(["urls", urls, id]); };`,
 };
 const hooks = registerHooks({
@@ -46,12 +45,11 @@ test("native launch guards and presentation report completion after onboarding",
   assert.deepEqual(f.startup, []);
   f.mirrorUnavailable = true;
   try {
-    f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}', windowId: "native-window", safeModeNotice: "safe-window" });
+    f.resolveStartup({ onboarding: "resume", savedJSON: '{"startedAt":1,"step":"tabs"}', windowId: "native-window" });
     await startup;
   } finally {
     f.mirrorUnavailable = false;
   }
-  assert.deepEqual(f.notices, [["safe-window", "Solara started in safe mode"]]);
   assert.deepEqual(f.startup, [["resume", { startedAt: 1, step: "tabs" }, "native-window"], ["complete"]]);
 });
 

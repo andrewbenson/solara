@@ -111,6 +111,7 @@ public enum NativeLaunchScheduler {
           environment: environment["SOLARA_SWITCHES"], cache: switches, name: "focusedWindowFirst"))
         if !store.config.safeMode, !SolaraCoreHost.safeMode { NativeLiveEngine.shared.start() }
         NativeAppStartup.shared.start(safeMode: store.config.safeMode)
+        if let windowId = NativeAppStartup.shared.safeModeNoticeWindow { NativeSplitChrome.showSafeModeToast(windowId: windowId) }
       }
       if !SolaraCoreHost.safeMode {
         DispatchQueue.main.async {

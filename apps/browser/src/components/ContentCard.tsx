@@ -3,7 +3,6 @@ import { useState } from "react";
 import { useTheme } from "../lib/theme";
 import { useWindowId } from "../store/hooks";
 import { useNativeWindowPreferences } from "./layout/windowLayout";
-import { useNativePaneCliPill } from "./layout/nativePaneOverlays";
 import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { FrozenPage } from "./layout/frozenPage";
 import { NativePaneFallback, useNativePaneFallbacks } from "./layout/NativePaneFallback";
@@ -24,7 +23,6 @@ function NativeContentGuests() {
   const windowId = useWindowId();
   const panes = useNativeWindowPreferences(windowId, (value) => value?.paneTabIds);
   const theme = useTheme();
-  useNativePaneCliPill(true, windowId, theme);
   useSplitToolbarTheme(windowId, theme);
   const fallbacks = useNativePaneFallbacks(windowId);
   const tabIds = panes ?? [];

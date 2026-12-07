@@ -88,6 +88,7 @@ enum NativePaneOverlays {
     HostedSadTab.register()
     NativePageOverlays.shared.start()
     NativePageStatus.shared.start()
+    NativePageSwipes.shared.start()
     HostedSwipeCapsule.register()
     HostedFrozenPage.register()
     PanePrompts.start()
@@ -196,6 +197,7 @@ enum NativePaneOverlays {
         HostedSadTab.describe(windowId),
         ["tabs": NativePageOverlays.shared.snapshot(windowId)],
         ["tabs": NativePageStatus.shared.snapshot(windowId)],
+        ["tabs": NativePageSwipes.shared.snapshot(windowId)],
         ["tabs": NativeHistoryMenu.shared.snapshot(windowId)],
         HostedSwipeCapsule.describe(windowId),
         HostedFrozenPage.describe(windowId),
@@ -862,11 +864,7 @@ final class PaneOverlayHost {
       }
       for (tabId, entry) in navigationSwipes {
         if let history = entry.describeMenu(inWindow) { tabs[tabId, default: [:]]["history"] = history }
-        let c = entry.capsule
-        let s = c.sample()
-        tabs[tabId, default: [:]]["swipe"] = ["shown": c.shown, "active": c.active, "direction": c.direction.rawValue, "confirmed": c.confirmed,
-          "items": c.items?.map(\.title) ?? NSNull(), "selected": c.selected, "frame": inWindow(c, s.frame), "area": inWindow(c, c.bounds),
-          "radius": s.radius, "opacity": s.opacity, "scale": s.scale, "iconScale": s.iconScale, "list": s.list, "pill": s.pill]
+        tabs[tabId, default: [:]]["swipe"] = entry.describeCapsule(inWindow)
       }
       let card = NativeWindowShell.host(windowId)?.shell.card
       let layer = PaneOverlays.shared.layer(windowId: windowId)
@@ -921,13 +919,29 @@ public enum PaneOverlayRead {
   public static func statusBubble(windowId: String, tabId: String) -> [String: Any]? {
     NativePageStatus.shared.snapshot(windowId)[tabId]?["statusBubble"] as? [String: Any]
   }
+
+  public static func swipe(windowId: String, tabId: String) -> [String: Any]? {
+    (NativePaneOverlays.snapshot(windowId)?["tabs"] as? [String: [String: Any]])?[tabId]?["swipe"] as? [String: Any]
+  }
+
+  public static func cliPill(windowId: String, tabId: String) -> [String: Any]? {
+    (NativePaneOverlays.snapshot(windowId)?["tabs"] as? [String: [String: Any]])?[tabId]?["cliPill"] as? [String: Any]
+  }
+
+  public static func toast(windowId: String) -> [String: Any]? {
+    NativeSplitChrome.toastSnapshot(windowId)
+  }
+
+  public static func setCliIndicator(shown: Bool) {
+    CliPillIndicator.shared.set(shown: shown, product: Bundle.main.productName, command: Bundle.main.productName.lowercased())
+  }
 }
 #endif
 
 @MainActor
-private final class NativeNavigationSwipe {
+final class NativeNavigationSwipe {
   let registration: PageRegistration
-  private let windowId: String
+  let windowId: String
   private let generation: UInt64
   private let compatibilityURL: String
   private let target = NativeSwipeTarget(frame: .zero)
@@ -974,7 +988,8 @@ private final class NativeNavigationSwipe {
       && TabPoolHost.shared.windowOf(registration.tabID) == windowId && pageCurrent
   }
 
-  func place(input: NSView?, drawing: NSView?, presentation: [String: Any], state: BrowserState, revision: Int, presentationRevision: UInt64) {
+  func place(input: NSView?, drawing: NSView?, presentation: [String: Any], state: BrowserState, revision: Int, presentationRevision: UInt64,
+    engineHistory: (back: Bool, forward: Bool)? = nil) {
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("navigationPlace", "\(windowId) \(registration.tabID)")
     #endif
@@ -992,11 +1007,13 @@ private final class NativeNavigationSwipe {
     let history = historyFacts(pageID)
     let tab = state.tabs[registration.tabID]
     let opener = tab?.openerId.flatMap { state.tabs[$0] }
-    let openerBack = history.historyKnown && live != nil && opener?.windowId == windowId && opener?.profileId == tab?.profileId
+    let openerBack = history.historyKnown && (live != nil || engineHistory != nil) && opener?.windowId == windowId && opener?.profileId == tab?.profileId
       && state.peeks[windowId]?.tabId != registration.tabID && Splits.splitOf(state, registration.tabID) == nil
       && !state.inPinnedContainer(registration.tabID)
-    target.canSwipeBack = !history.newTabShown && (live?.canGoBack == true || history.backToNewTab || NativeEngineCommands.hasBack(pageID) || openerBack)
-    target.canSwipeForward = history.newTabShown || live?.canGoForward == true
+    let canGoBack = live?.canGoBack == true || engineHistory?.back == true
+    let canGoForward = live?.canGoForward == true || engineHistory?.forward == true
+    target.canSwipeBack = !history.newTabShown && (canGoBack || history.backToNewTab || NativeEngineCommands.hasBack(pageID) || openerBack)
+    target.canSwipeForward = history.newTabShown || canGoForward
     controller.profileId = tab?.profileId ?? ""
     if let theme = presentation["theme"] as? [String: Any] {
       controller.theme = SwipeCapsuleTheme(dark: theme["dark"] as? Bool ?? false, textPrimary: theme["textPrimary"] as? String ?? "#000000D9", textSecondary: theme["textSecondary"] as? String ?? "#00000080")
@@ -1129,6 +1146,16 @@ private final class NativeNavigationSwipe {
   }
 
   #if DEBUG
+    func describeCapsule(_ inWindow: (NSView, CGRect) -> [Double]) -> [String: Any] {
+      let c = capsule
+      let s = c.sample()
+      return ["shown": c.shown, "active": c.active, "direction": c.direction.rawValue, "confirmed": c.confirmed,
+        "items": c.items?.map(\.title) ?? NSNull(), "selected": c.selected, "frame": inWindow(c, s.frame), "area": inWindow(c, c.bounds),
+        "radius": s.radius, "opacity": s.opacity, "scale": s.scale, "iconScale": s.iconScale, "list": s.list, "pill": s.pill,
+        "current": current, "canSwipeBack": target.canSwipeBack, "canSwipeForward": target.canSwipeForward,
+        "registration": registration.registrationGeneration]
+    }
+
     func describeMenu(_ inWindow: (NSView, CGRect) -> [Double]) -> [String: Any]? {
       menu?.describe(inWindow)
     }

@@ -116,7 +116,7 @@ export const nativeInstallCli = (reason: string) =>
   native?.installCli ? native.installCli(reason) : Promise.reject(new Error("native services are off"));
 
 export type AppIntegrationPresentation = { action: "showOnboarding" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
-export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null; safeModeNotice?: string | null };
+export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null };
 
 export const onAppIntegrationPresentation = (listener: (event: AppIntegrationPresentation) => void): EventSubscription | null =>
   native?.addListener("onAppIntegrationPresentation", listener) ?? null;

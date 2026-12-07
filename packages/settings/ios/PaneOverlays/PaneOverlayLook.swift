@@ -15,6 +15,8 @@ enum PaneOverlayLook {
     let goButton: String
     let goButtonText: String
     let toolbarHover: String
+    let toolbarPressed: String
+    let urlPill: String
     let rowHover: String
     let accent: String
     let control: String
@@ -24,13 +26,13 @@ enum PaneOverlayLook {
   private static let darkTokens = Tokens(
     textPrimary: "#FFFFFF", textSecondary: "#FFFFFF80", icon: "#F7F5FFC6", panel: "#2A2A2A",
     panelBorder: "rgba(255,255,255,0.1)", panelShadowOpacity: 0.5, goButton: "#DCCBD8", goButtonText: "#1A1418",
-    toolbarHover: "rgba(255,255,255,0.1)", rowHover: "rgba(255,255,255,0.07)", accent: "#0A84FF",
+    toolbarHover: "rgba(255,255,255,0.1)", toolbarPressed: "rgba(255,255,255,0.18)", urlPill: "rgba(255,255,255,0.07)", rowHover: "rgba(255,255,255,0.07)", accent: "#0A84FF",
     control: "rgba(255,255,255,0.1)", controlBorder: "rgba(255,255,255,0.08)")
 
   private static let lightTokens = Tokens(
     textPrimary: "#000000", textSecondary: "#00000080", icon: "#000000C6", panel: "#FFFFFF",
     panelBorder: "rgba(0,0,0,0.1)", panelShadowOpacity: 0.18, goButton: "#0F182C", goButtonText: "#FFFFFF",
-    toolbarHover: "rgba(0,0,0,0.06)", rowHover: "rgba(15,24,44,0.05)", accent: "#007AFF",
+    toolbarHover: "rgba(0,0,0,0.06)", toolbarPressed: "rgba(0,0,0,0.1)", urlPill: "rgba(0,0,0,0.05)", rowHover: "rgba(15,24,44,0.05)", accent: "#007AFF",
     control: "#FFFFFF", controlBorder: "rgba(0,0,0,0.14)")
 
   private static var shownDark: [String: Bool] = [:]
@@ -58,6 +60,16 @@ enum PaneOverlayLook {
     return ["dark": dark, "textPrimary": t.textPrimary, "textSecondary": t.textSecondary, "icon": t.icon, "panel": t.panel,
       "panelBorder": t.panelBorder, "panelShadowOpacity": t.panelShadowOpacity, "goButton": t.goButton,
       "goButtonText": t.goButtonText, "prompt": prompt]
+  }
+
+  static func media(_ windowId: String) -> [String: Any]? {
+    guard let dark = dark(windowId) else { return nil }
+    let t = dark ? darkTokens : lightTokens
+    return ["dark": dark, "panelShadowOpacity": t.panelShadowOpacity, "colors": [
+      "panel": t.panel, "panelBorder": t.panelBorder, "textPrimary": t.textPrimary, "textSecondary": t.textSecondary,
+      "icon": t.icon, "accent": t.accent, "rowHover": t.rowHover, "toolbarHover": t.toolbarHover,
+      "toolbarPressed": t.toolbarPressed, "urlPill": t.urlPill, "goButton": t.goButton, "goButtonText": t.goButtonText,
+    ]]
   }
 
   private static var onChange: ((String) -> Void)?

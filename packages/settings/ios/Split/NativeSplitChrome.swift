@@ -135,6 +135,7 @@ enum NativeSplitChrome {
   }
 
   private static func render(_ state: BrowserState) {
+    for windowId in Array(pendingNativeToasts.keys) { showPendingToast(windowId) }
     for guest in emptyGuests.allObjects { guest.updateEmpty(state) }
     for (id, view) in views where owners[id] == nil {
       if view.superview == nil {
@@ -251,6 +252,7 @@ enum NativeSplitChrome {
     if supplied == nil, let state = NativeStoreHandle.store?.state { view.update(state: state) }
     if let notice = windows(SettingsJS.shared.latestValue(noticeTopic))?[windowId] { view.setNotice(SplitToastSpec(notice)) }
     views[windowId] = view
+    if pendingNativeToasts[windowId] != nil { DispatchQueue.main.async { showPendingToast(windowId) } }
     return view
   }
 
@@ -300,6 +302,7 @@ enum NativeSplitChrome {
     if let state = NativeStoreHandle.store?.state { view.update(state: state) }
     if let toast = jsToasts[windowId] { setToast(toast, windowId: windowId) }
     if let notice = windows(SettingsJS.shared.latestValue(noticeTopic))?[windowId] { view.setNotice(SplitToastSpec(notice)) }
+    if pendingNativeToasts[windowId] != nil { DispatchQueue.main.async { showPendingToast(windowId) } }
     return view
   }
 
@@ -486,6 +489,14 @@ enum NativeSplitChrome {
   static func bookmarksView(_ windowId: String) -> BookmarksBarView? { owners[windowId]?.bookmarksView }
 
   static func frozenSnapshot(_ windowId: String) -> [String: Any]? { owners[windowId]?.describeFrozenPages() }
+
+  static func toastSnapshot(_ windowId: String) -> [String: Any]? {
+    let chrome = NativeWindowShell.nativeLayoutActive(windowId) ? owners[windowId]?.chrome : views[windowId]
+    guard let chrome, chrome.window != nil, var toast = chrome.sample()["toast"] as? [String: Any],
+      let frame = toast["frame"] as? [Double], frame.count == 4 else { return nil }
+    toast["frame"] = PanePopoverWrap.inWindow(chrome, CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]))
+    return toast
+  }
   #endif
 
   private static var nativeToastActions: [Int: () -> Void] = [:]
@@ -500,6 +511,24 @@ enum NativeSplitChrome {
     if let prior = shownToasts[windowId], prior >= 0 { toastHidden(prior, windowId: windowId) }
     setToast(toast, windowId: windowId)
     if shownToasts[windowId] == toast.id { nativeToastActions[toast.id] = action }
+  }
+
+  static let safeModeToast = -1_000_000
+
+  static func showSafeModeToast(windowId: String) {
+    pendingNativeToasts[windowId] = SplitToastSpec(id: safeModeToast, title: "Solara started in safe mode",
+      message: "Your tabs are kept and come back the next time it opens normally.", icon: "shield", action: "OK", sticky: true)
+    showPendingToast(windowId)
+  }
+
+  private static var pendingNativeToasts: [String: SplitToastSpec] = [:]
+
+  private static func showPendingToast(_ windowId: String) {
+    guard let toast = pendingNativeToasts[windowId] else { return }
+    guard NativeStoreHandle.store?.state.windows[windowId] != nil else { pendingNativeToasts[windowId] = nil; return }
+    guard view(windowId) != nil else { return }
+    pendingNativeToasts[windowId] = nil
+    showNativeToast(toast, windowId: windowId, action: {})
   }
 
   static func hideNativeToast(_ id: Int, windowId: String) {

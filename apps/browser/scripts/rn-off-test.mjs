@@ -618,6 +618,25 @@ async function runLaunch(mode) {
     }
     if (runsAudit) {
       await audit(app, pages);
+      await check("audit-toast", async () => {
+        const suite = `solara-rn-off-safe-${process.pid}-${mode}-${Date.now()}`;
+        execFileSync("defaults", ["write", suite, "SolaraLaunchSwitchFailedLaunches", "-int", "2"]);
+        const safe = await start(`${mode}-safe-mode`, { off, metro, pages, tabs: 1, env: { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } });
+        try {
+          await storeOpened(safe);
+          const safeWindow = (s) => s.windows?.find((x) => x.kind === "browser" && x.visible);
+          const toastIn = (s) => safeWindow(s)?.overlays?.find((o) => o.kind === "toast" && o.title === "Solara started in safe mode" && o.appear >= 0.99);
+          const snap = await until("a launch after two failed ones shows the safe-mode toast", () => snapshot(safe), toastIn);
+          const toast = toastIn(snap);
+          const win = safeWindow(snap);
+          assert.ok(toast.frame.width > 0 && toast.frame.x >= 0 && toast.frame.x + toast.frame.width <= win.frame.width && toast.frame.y >= 0 &&
+            toast.frame.y + toast.frame.height <= win.frame.height, `the toast sits in the window: ${q(toast.frame)} in ${q(win.frame)}`);
+          return { frame: toast.frame, title: toast.title };
+        } finally {
+          await stop(safe).catch(() => {});
+          try { execFileSync("defaults", ["delete", suite], { stdio: "ignore" }); } catch {}
+        }
+      });
       await check("audit-onboarding", async () => {
         const fresh = await start(`${mode}-onboarding`, { off, metro, pages, onboarded: false, tabs: 0, env: { SOLARA_ONBOARDING: "1" } });
         try {
@@ -1016,6 +1035,41 @@ async function audit(app, pages) {
     await until("Reload closes the sad tab", w, (x) => !overlay(x, "sadTab"));
     await until("and reloads the page", async () => served(), (n) => n > before);
     return { frame: sad.frame, controls: sad.controls.map((c) => c.id) };
+  });
+  await check("audit-cli-pill", async () => {
+    await selectFirst();
+    await openControls("cliIndicatorOn");
+    let pill;
+    try {
+      const win = await until("a CLI connection shows the pill on the active page", w, (x) => overlay(x, "cliPill")?.progress >= 0.99);
+      pill = overlay(win, "cliPill");
+      assert.ok(inside(pill.frame, pill.area), `the pill sits in its pane: ${q(pill.frame)} in ${q(pill.area)}`);
+    } finally {
+      await openControls("cliIndicatorOff");
+    }
+    await until("the pill leaves once the CLI disconnects", w, (x) => !x?.overlays?.some((item) => item.kind === "cliPill"));
+    return { frame: pill.frame, area: pill.area };
+  });
+  await check("audit-swipe", async () => {
+    await selectFirst();
+    await t1At(`/${pageName}-1`);
+    await onPage(`/${pageName}-1`, async (page) => {
+      const [x, y] = await page.eval(`(() => { const r = document.querySelector("a").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    });
+    await t1At("/linked");
+    const steps = [{ phase: "began", dx: 0, atMs: 0 }, ...Array.from({ length: 8 }, (_, i) => ({ phase: "changed", dx: 20, atMs: 16 * (i + 1) })),
+      { phase: "ended", dx: 0, atMs: 1200 }].map((step) => ({ dy: 0, ...step, timestampMs: step.atMs }));
+    const win0 = await w();
+    const swiping = app.probe("input.swipe", { windowId: "w1", x: Math.round(win0.frame.width / 2), y: Math.round(win0.frame.height / 2), steps, ignorePreference: true }, { timeout: 8000 });
+    const shown = await until("a back swipe shows the capsule", w, (x) => overlay(x, "swipe")?.confirmed === true);
+    const capsule = overlay(shown, "swipe");
+    const result = await swiping;
+    assert.ok(result.where?.target, `the swipe reached a native target: ${q(result.where)}`);
+    assert.ok(inside(capsule.frame, capsule.area), `the capsule sits in its pane: ${q(capsule.frame)} in ${q(capsule.area)}`);
+    await t1At(`/${pageName}-1`);
+    await until("the capsule fades once the swipe ends", w, (x) => !overlay(x, "swipe"));
+    return { frame: capsule.frame, area: capsule.area, target: result.where.target };
   });
   await auditOmnibox(app, pages);
   if (jsonFile) writeFileSync(jsonFile, JSON.stringify(outcomes, null, 2));

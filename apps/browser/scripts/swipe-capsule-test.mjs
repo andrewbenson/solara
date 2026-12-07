@@ -14,7 +14,8 @@ if (!appArg) {
 
 The back-swipe capsule on a tab that went ONE, TWO, THREE on local pages, drawn by the inline native host and then under the native shell
 (SOLARA_NATIVE_SHELL=1: SwipeCapsuleView in the pane overlay container on top of the shell's card).
-SwipeOverlay keeps the gesture and sends the same commands to each native host. The same simulated gestures in both: one kept moving past the threshold
+Under the native shell Swift's NativeNavigationSwipe owns the gesture on the pooled page in both layouts, and React Native mounts no gesture
+owner for it; inline, SwipeOverlay keeps it. Real scroll events arrive through the input.swipe probe. The same simulated gestures in both: one kept moving past the threshold
 shows the confirmed 82 pt capsule centred on the page at the rubber-banded offset, and cancelling it navigates
 nowhere; one held still past the threshold turns into the 200 wide destination list (2 rows of 38 plus 8 above and
 below, its first row centred on the page), and ending it goes back one entry. The inline and shell frames match within
@@ -121,7 +122,7 @@ const readHaptics = async () => {
 const got = {};
 
 try {
-  for (const inputRoute of process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" ? ["native"] : ["js", "native"]) {
+  for (const inputRoute of ["native"]) {
   const prefix = inputRoute === "js" ? "" : "native-input-";
   for (const nativeShell of [false, true]) {
     const tag = prefix + (nativeShell ? "native" : "inline");
@@ -136,8 +137,8 @@ try {
       await until(`page ${page}`, `return title() === ${JSON.stringify(page.toUpperCase())} || null;`, 15000);
     }
     await sleep(600);
-    if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" && nativeShell) {
-      assert.equal(await run(`return acPerf.findFibers("LegacySwipeOverlay", 500).filter((fiber) => fiber.memoizedProps.tabId === "a").length;`), 0, "native navigation mounts no legacy gesture owner");
+    if (nativeShell) {
+      assert.equal(await run(`return acPerf.findFibers("LegacySwipeOverlay", 500).filter((fiber) => fiber.memoizedProps.tabId === "a").length;`), 0, "a pooled page mounts no React Native gesture owner");
     }
     const shown = (s) => s.native?.frame ?? s.rn;
     const gestureSample = async (steps, at) => {

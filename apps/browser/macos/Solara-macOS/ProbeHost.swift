@@ -368,9 +368,14 @@ final class ProbeHost {
       return ["frame": SidebarRefusalProbe.row(windowId: windowId, id: id) as Any? ?? NSNull()]
     case "pane.controls":
       guard Set(request.args.keys) == ["windowId", "kind"], let kind = request.args["kind"] as? String,
-        ["siteControls", "zoom", "historyBack", "historyForward"].contains(kind), let tabId = store.state.activeTabId(windowId)
+        ["siteControls", "zoom", "historyBack", "historyForward", "cliIndicatorOn", "cliIndicatorOff"].contains(kind),
+        let tabId = store.state.activeTabId(windowId)
       else { throw ProbeFailure.invalidArgument }
       try checkAction(request, window: window)
+      if kind.hasPrefix("cliIndicator") {
+        PaneOverlayRead.setCliIndicator(shown: kind == "cliIndicatorOn")
+        return ["opened": true]
+      }
       if kind.hasPrefix("history") {
         return ["opened": PaneOverlayRead.openHistory(windowId: windowId, tabId: tabId, back: kind == "historyBack")]
       }
@@ -719,6 +724,20 @@ final class ProbeHost {
           if let bubble = PaneOverlayRead.statusBubble(windowId: id, tabId: tabId), bubble["mounted"] as? Bool == true {
             overlays.append(Self.statusBubbleOverlay(bubble, tabId: tabId, text: safeURL(bubble["text"] as? String ?? "")))
           }
+          if let swipe = PaneOverlayRead.swipe(windowId: id, tabId: tabId), swipe["shown"] as? Bool == true {
+            overlays.append(["id": "swipe.\(tabId)", "kind": "swipe", "tabId": tabId, "visible": true,
+              "confirmed": swipe["confirmed"] ?? NSNull(), "direction": swipe["direction"] ?? NSNull(),
+              "items": (swipe["items"] as? [String])?.count ?? 0, "list": swipe["list"] ?? NSNull(),
+              "frame": Self.rect(swipe["frame"]), "area": Self.rect(swipe["area"])])
+          }
+          if let pill = PaneOverlayRead.cliPill(windowId: id, tabId: tabId) {
+            overlays.append(["id": "cliPill.\(tabId)", "kind": "cliPill", "tabId": tabId, "visible": pill["shown"] as? Bool == true,
+              "progress": pill["progress"] ?? NSNull(), "frame": Self.rect(pill["pill"]), "area": Self.rect(pill["frame"])])
+          }
+        }
+        if let toast = PaneOverlayRead.toast(windowId: id) {
+          overlays.append(["id": "toast", "kind": "toast", "visible": true, "title": toast["title"] ?? NSNull(),
+            "appear": toast["appear"] ?? NSNull(), "frame": Self.rect(toast["frame"])])
         }
         if let downloads = DownloadsPanelRead.panel(windowId: id) { overlays.append(Self.downloadsOverlay(downloads)) }
         let focusedURL = OmniboxRead.focusedURL(windowId: id).map { source -> [String: Any] in

@@ -11,7 +11,8 @@ if (!appArg) {
   console.error(`usage: node sad-tab-test.mjs <Debug Solara.app> [--keep-data]
 
 The native sad tab over a local page through inline hosting, the browser overlay, and the pooled page events.
-Crash and unresponsive controls keep the same frames, clear their page state when clicked, and release their hosts.
+Crash and unresponsive controls keep the same frames, clear their page state when clicked (a pooled pane's Wait clears Swift's
+hang state; JS's follows Chrome's onResponsive), and release their hosts.
 The pooled leg uses a real renderer crash and hang. Little Solara checks Reload, Wait, and Exit Page through its
 inline native host. Every mode saves an in-process PNG beside the log.`);
   process.exit(2);
@@ -157,7 +158,7 @@ try {
         measured[tag][i] = got;
         const action = i === 0 ? "Reload" : "Wait";
         await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(got.controls[action]))}).then(() => true);`);
-        await until(`${action} clears it`, `const p = page(); return !p.crashed && !p.unresponsive || null;`, 3000);
+        if (!pooled || i === 0) await until(`${action} clears it`, `const p = page(); return !p.crashed && !p.unresponsive || null;`, 3000);
         await until("the native overlay goes", `return native().then((d) => !d?.tabs?.a?.sadTab || d.tabs.a.sadTab.hidden || null);`, 3000);
         await untilSnapshot("the sad tab leaves the native snapshot", (state) => !nativeSad(state)?.visible);
         if (pooled && i === 1) await until("the native model clears the hang", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.sadTab || d.tabs.a.sadTab.hidden || null);`, 3000);

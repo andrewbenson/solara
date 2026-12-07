@@ -62,6 +62,8 @@ for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--l
 const legs = picked.length ? picked : DEFAULT_LEGS;
 const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" ? "native" : "legacy";
 const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
+const downloadsDir = join(scratch, "downloads");
+mkdirSync(downloadsDir);
 const rep = reporter(join(scratch, "rn-off-test.log"), { name: `rn-off-test (${layout} layout)` });
 const q = JSON.stringify;
 
@@ -69,7 +71,6 @@ const NO_SIDEBAR = "no sidebar: the window's content is the plain view WindowHos
 const COMMON = {
   "audit-sidebar": NO_SIDEBAR,
   "audit-omnibox": "⌘L reaches its command through the native menu, but nothing opens: the command panel's placement is CommandPanel.tsx (N5)",
-  "audit-sad-tab": "the pooled page crashes, but no sad tab shows: its overlay state is components/layout/sadTabState.ts and PaneOverlays.tsx (N6b)",
   "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
 };
 const NATIVE_FALLS_BACK = "the native layout falls back to the legacy path (\"pane guest factory unavailable\": NativePaneRoots needs WindowHost.makeRootView, which only the React Native factory provides)";
@@ -121,6 +122,10 @@ const listenPages = async () => {
   const hits = [];
   const server = createServer((req, res) => {
     hits.push(req.url);
+    if (req.url.startsWith("/download")) {
+      res.writeHead(200, { "content-type": "text/plain", "content-disposition": 'attachment; filename="rn-off.txt"' });
+      return res.end("rn-off download");
+    }
     const name = req.url.slice(1).replace(/[^a-z0-9-]/gi, "") || "page";
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><title>${name}</title><p id="ready" tabindex="0">${name}</p><a href="/linked">link</a>`);
@@ -159,7 +164,7 @@ const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env 
   }) : undefined;
   const app = await launch(appPath, {
     data: join(scratch, name), fresh, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
-    env: { SOLARA_REACT_NATIVE: off ? "0" : null, ...env },
+    env: { SOLARA_REACT_NATIVE: off ? "0" : null, SOLARA_DOWNLOADS_DIR: downloadsDir, ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} for ${name}${off ? " with SOLARA_REACT_NATIVE=0" : ""}, bundle location localhost:${metro.port}`);
@@ -636,18 +641,90 @@ async function audit(app, pages) {
     const snap = await until("⌘Y opens the History page in a tab", () => snapshot(app), (s) => s.tabs?.some((t) => /:\/\/history\b/.test(t.url)));
     return { handledBy: pressed.handledBy, tab: snap.tabs.find((t) => /:\/\/history\b/.test(t.url)).url };
   });
+  const downloadsPanel = (win) => win?.overlays?.find((o) => o.kind === "downloads");
+  const inside = (inner, outer) => inner && outer && inner.width > 0 && inner.height > 0 && inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 &&
+    inner.x + inner.width <= outer.x + outer.width + 0.5 && inner.y + inner.height <= outer.y + outer.height + 0.5;
+  const centre = (frame) => ({ x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) });
+  const clickAt = (frame) => app.probe("input.click", { windowId: "w1", ...centre(frame) }, { timeout: 5000 });
+  const selectFirst = async () => {
+    const win = await w();
+    if (win?.selectedTabId === "t1") return;
+    const digit = win.tabIds.indexOf("t1") + 1;
+    assert.ok(digit > 0 && digit < 9, `t1 is among the first eight tabs: ${q(win.tabIds)}`);
+    await press(app, String(digit), [18, 19, 20, 21, 23, 22, 26, 28][digit - 1], ["command"], { send: true });
+    await until("tab t1 is selected", w, (x) => x?.selectedTabId === "t1");
+  };
+  const onPage = async (path, fn) => {
+    const page = await app.page(path, { timeout: 10000 });
+    try {
+      return await fn(page);
+    } finally {
+      page.close();
+    }
+  };
+  const t1At = (path) => until(`t1 shows ${path}`, () => snapshot(app), (s) => s.tabs?.find((t) => t.id === "t1")?.url?.endsWith(path));
   await check("audit-downloads", async () => {
-    const pressed = await press(app, "l", 37, ["command", "option"], inPage);
-    const snap = await until("⌥⌘L opens Downloads", () => snapshot(app), (s) => browserWindow(s)?.overlays?.some((o) => o.kind === "downloads"));
+    await selectFirst();
+    await onPage(`/${pageName}-1`, (page) => page.eval(`location.href = "/download.txt"; true`));
+    await until("the download finishes", () => snapshot(app), (s) => s.downloads?.finished > 0, 15000);
+    let pressed = null;
+    if (!downloadsPanel(await w())) pressed = await press(app, "l", 37, ["command", "option"], inPage);
+    const win = await until("Downloads shows the finished download", w, (x) => downloadsPanel(x)?.list?.height > 0);
+    const panel = downloadsPanel(win);
+    assert.ok(inside(panel.frame, { x: 0, y: 0, width: win.frame.width, height: win.frame.height }), `the panel sits in the window: ${q(panel.frame)} in ${q(win.frame)}`);
     await press(app, "\u001b", 53, [], inPage);
-    return { handledBy: pressed.handledBy, overlays: browserWindow(snap).overlays.map((o) => o.kind) };
+    await until("Escape closes Downloads", w, (x) => !downloadsPanel(x));
+    return { handledBy: pressed?.handledBy ?? "opened by the download", frame: panel.frame, list: panel.list };
+  });
+  await check("audit-history-menu", async () => {
+    await selectFirst();
+    await onPage(`/${pageName}-1`, (page) => page.eval(`location.href = "/${pageName}-back"; true`));
+    await t1At(`/${pageName}-back`);
+    await openControls("historyBack");
+    const win = await until("the back history menu shows", w, (x) => overlay(x, "history")?.opacity === 1);
+    const menu = overlay(win, "history");
+    assert.equal(Math.round(menu.frame.width), 300, `the menu is 300 wide: ${q(menu.frame)}`);
+    assert.ok(inside(menu.frame, menu.area), `the menu sits in its pane: ${q(menu.frame)} in ${q(menu.area)}`);
+    const row = menu.controls.find((c) => c.id === `${pageName}-1`);
+    assert.ok(row, `the menu lists ${pageName}-1: ${q(menu.controls.map((c) => c.id))}`);
+    await clickAt(row.frame);
+    await t1At(`/${pageName}-1`);
+    await until("choosing a row closes the menu", w, (x) => !overlay(x, "history"));
+    await openControls("historyForward");
+    const again = await until("the forward history menu shows", w, (x) => overlay(x, "history")?.opacity === 1);
+    await clickOutside(overlay(again, "history").area);
+    await until("a click outside closes it", w, (x) => !overlay(x, "history"));
+    return { frame: menu.frame, area: menu.area, rows: menu.controls.map((c) => c.id) };
+  });
+  await check("audit-status-bubble", async () => {
+    await selectFirst();
+    await t1At(`/${pageName}-1`);
+    const seen = await onPage(`/${pageName}-1`, async (page) => {
+      const [x, y] = await page.eval(`(() => { const r = document.querySelector("a").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      const win = await until("hovering a link shows the status bubble", w, (x) => overlay(x, "statusBubble")?.text?.endsWith("/linked"));
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 400, y: 400 });
+      return overlay(win, "statusBubble");
+    });
+    assert.ok(inside(seen.frame, seen.area), `the bubble sits in its pane: ${q(seen.frame)} in ${q(seen.area)}`);
+    assert.ok(seen.area.y + seen.area.height - (seen.frame.y + seen.frame.height) < 24 && seen.frame.x - seen.area.x < 24, `the bubble sits at the pane's bottom left: ${q(seen)}`);
+    await until("leaving the link hides it", w, (x) => !overlay(x, "statusBubble"));
+    return { frame: seen.frame, area: seen.area, text: seen.text };
   });
   await check("audit-sad-tab", async () => {
-    const page = await app.page(`/${pageName}-1`, { timeout: 10000 });
-    await page.send("Page.crash").catch(() => {});
-    page.close();
-    const snap = await until("a crashed tab shows the sad tab", () => snapshot(app), (s) => browserWindow(s)?.overlays?.some((o) => o.kind === "sadTab"));
-    return { overlays: browserWindow(snap).overlays.map((o) => o.kind) };
+    await selectFirst();
+    const served = () => pages.hits.filter((h) => h === `/${pageName}-1`).length;
+    const before = served();
+    await onPage(`/${pageName}-1`, (page) => page.send("Page.crash").catch(() => {}));
+    const win = await until("a crashed tab shows the sad tab", w, (x) => overlay(x, "sadTab")?.mode === "crashed");
+    const sad = overlay(win, "sadTab");
+    assert.ok(inside(sad.frame, { x: 0, y: 0, width: win.frame.width, height: win.frame.height }), `the sad tab sits in the window: ${q(sad.frame)}`);
+    const reload = sad.controls.find((c) => c.id === "Reload");
+    assert.ok(reload, `the sad tab has Reload: ${q(sad.controls)}`);
+    await clickAt(reload.frame);
+    await until("Reload closes the sad tab", w, (x) => !overlay(x, "sadTab"));
+    await until("and reloads the page", async () => served(), (n) => n > before);
+    return { frame: sad.frame, controls: sad.controls.map((c) => c.id) };
   });
   if (jsonFile) writeFileSync(jsonFile, JSON.stringify(outcomes, null, 2));
 }

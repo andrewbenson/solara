@@ -71,7 +71,7 @@ final class AppDelegate: ExpoAppDelegate {
     WindowHost.makeWindow = { BrowserWindow() }
     WindowHost.makeContentView = { [weak factory] windowId in
       (factory?.rootViewFactory as? ExpoReactRootViewFactory)?.superView(
-        withModuleName: "main", initialProperties: ["windowId": windowId, "kind": WindowHost.openingKinds[windowId] ?? "browser"], launchOptions: nil) ?? NSView()
+        withModuleName: "main", initialProperties: ["windowId": windowId, "kind": WindowHost.openingKinds[windowId] ?? "browser"], launchOptions: nil) ?? WindowRootWithoutReactNative()
     }
     if let factory {
       WindowHost.makeRootView = { [weak factory] module, props in
@@ -177,4 +177,8 @@ final class ReactNativeDelegate: ExpoReactNativeFactoryDelegate {
     return Bundle.main.url(forResource: "main", withExtension: "jsbundle")
     #endif
   }
+}
+
+private final class WindowRootWithoutReactNative: NSView {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

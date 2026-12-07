@@ -118,9 +118,10 @@ async function fixture() {
 test("navigation updates the native page guest without redrawing sibling overlays", async () => {
   const f = await fixture();
   try {
-    const overlays = ["StatusBubble", "CastHost"];
+    const overlays = ["NavigationOverlays", "CastHost"];
     const before = Object.fromEntries(overlays.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
+    assert.equal(f.renders.StatusBubble ?? 0, 0, "Swift draws a pooled pane's status bubble");
     await f.update({ tabs: { a: { url: "https://two.invalid" } } });
     assert.deepEqual(Object.fromEntries(overlays.map((name) => [name, f.renders[name]])), before);
     await f.update({ tabs: { a: { url: "" } } });
@@ -135,9 +136,9 @@ test("focus and layout parent renders do not redraw unchanged native page guests
     const guests = ["NewTabPage"];
     const before = Object.fromEntries(guests.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
-    const overlaysBefore = f.renders.StatusBubble;
+    const overlaysBefore = f.renders.NavigationOverlays;
     await f.update({ focused: "b" });
-    assert.equal(f.renders.StatusBubble, overlaysBefore);
+    assert.equal(f.renders.NavigationOverlays, overlaysBefore);
     await f.render();
     assert.deepEqual(Object.fromEntries(guests.map((name) => [name, f.renders[name]])), before);
     await f.update({ fullscreen: "a" });

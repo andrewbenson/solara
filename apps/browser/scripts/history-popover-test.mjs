@@ -12,9 +12,11 @@ if (!appArg) {
   console.error(`usage: node history-popover-test.mjs <Debug Solara.app> [--keep-data]
 
 The back button's history popover on a tab that went ONE, TWO, THREE on local pages, under RN's shell (RN hosting
-the native panel) and then the native one (SOLARA_NATIVE_SHELL=1: HistoryPanelView's PopoverView in the pane overlay
-container on top of the shell's card, framed to the page area RN measures). Each native card is 300 wide, is anchored to the back button in its pane, and lists TWO and ONE in order. The fallback layout uses the hosted placement. The native layout opens the card with a right-click on its real Back button; a click on ONE through the window goes back two entries and closes it; reopened, a click on the
-page outside the card closes it without navigating.`);
+the native panel) and then the native one (SOLARA_NATIVE_SHELL=1: HistoryPanelView's PopoverView over the page area, which
+Swift opens from a right-click on the real Back button in both layouts). Each native card is 300 wide, is anchored to the back
+button in its pane, and lists TWO and ONE in order; the legacy layout's card sits where React Native placed it. A click on
+ONE through the window goes back two entries and closes it; reopened, a click on the page outside the card closes it without
+navigating.`);
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
@@ -99,7 +101,7 @@ try {
     else if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1") assert.equal(nativeLayout, true);
     const navigationAnchors = () => until("Back and page anchors", `return anchors().then((a) => a?.["button:back"] && a["page:a"] ? a : null);`);
     const openMenu = async () => {
-      if (nativeLayout) {
+      if (nativeShell) {
         const anchor = (await navigationAnchors())["button:back"];
         await run(`return act(${number}, "click:${centre(anchor).join(",")},right");`);
       } else if (!(await run(`return globalThis.acSwipe.history.open("a", -1).then(() => !!menu());`))) {
@@ -109,7 +111,7 @@ try {
 
     await rep.check(`${tag}-opens`, async () => {
       await openMenu();
-      const area = nativeLayout ? (await navigationAnchors())["page:a"]
+      const area = nativeShell ? (await navigationAnchors())["page:a"]
         : await until("the popover's area", `const [f] = fibers("HistoryPopover"); return f ? measure(f) : null;`);
       if (!nativeShell) {
         const hosted = await until("the hosted panel", `const f = acPerf.findFibers("NativePanelView", 50).find((p) => p.memoizedProps.kind === "history"); return f ? JSON.parse(f.memoizedProps.state) : null;`);
@@ -118,7 +120,6 @@ try {
         return seen.rn;
       }
       const d = await until("the native history popover", historyShown, 3000);
-      if (!nativeLayout && (!d.top || !d.inCard)) throw new Error(`the overlay container is not the card's top child: ${JSON.stringify(d)}`);
       const h = d.tabs.a.history;
       const rn = seen.rn;
       assert.ok(near(h.frame, area), `history area ${h.frame} vs page ${area}`);

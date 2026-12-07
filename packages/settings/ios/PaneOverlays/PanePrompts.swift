@@ -113,6 +113,7 @@ enum PanePrompts {
     }
     _ = SettingsJS.shared.observe(topic) { value in applyWindows(value) }
     applyWindows(SettingsJS.shared.latestValue(topic))
+    PaneOverlayLook.start { NativePaneOverlays.refresh($0) }
     NativePaneOverlays.registerInline()
   }
 
@@ -425,9 +426,13 @@ enum PanePrompts {
     return true
   }
 
+  private static func look(_ windowId: String) -> [String: Any]? {
+    PaneOverlayLook.theme(windowId)?["prompt"] as? [String: Any]
+  }
+
   static func choosers(in windowId: String, paneWidth: (String) -> Double?) -> [(tabId: String, id: Int, json: String)] {
-    guard let window = windows[windowId], let look = (window["theme"] as? [String: Any])?["prompt"] as? [String: Any] else { return [] }
-    let panes = window["panes"] as? [String: [String: Any]] ?? [:]
+    guard let look = look(windowId) else { return [] }
+    let panes = windows[windowId]?["panes"] as? [String: [String: Any]] ?? [:]
     return tabs(in: windowId, where: { $0.chooser != nil }).sorted().compactMap { tabId in
       guard profileIsShown(tabId, windowId), let page = pages[tabId], let chooser = page.chooser, panes[tabId]?["newTabShown"] as? Bool != true else { return nil }
       let left = PanePromptSpecs.promptLeft(urlLeft: urlLeft(tabId) ?? 0, paneWidth: paneWidth(tabId) ?? 0, width: PanePromptSpecs.deviceChooserWidth)
@@ -437,16 +442,21 @@ enum PanePrompts {
   }
 
   static func sadTabAction(_ windowId: String, _ tabId: String, _ action: SadTabAction) {
+    guard let binding = active(tabId), let issuer = PageIssuer.shared else { return }
     if var page = pages[tabId] {
       if action == .reload { page.crashed = false } else { page.unresponsive = false }
       pages[tabId] = page
       changed(tabId)
     }
-    js("pane.sadTab", windowId, tabId, action.rawValue)
+    let command: PageCommand = action == .reload ? .reload : .resolveUnresponsive(action == .exit)
+    issuer.store.sequence {
+      guard issuer.binding(tabId: tabId)?.identity == binding.identity, issuer.isCurrent(binding) else { return }
+      issuer.issueInScope(tabId: tabId, identity: binding.identity, command: command) { _ in }
+    }
   }
 
   static func sadTab(_ windowId: String, _ tabId: String) -> SadTabState? {
-    guard owns(tabId), let mode = pages[tabId]?.sadMode, let theme = windows[windowId]?["theme"] as? [String: Any] else { return nil }
+    guard owns(tabId), let mode = pages[tabId]?.sadMode, let theme = PaneOverlayLook.theme(windowId) else { return nil }
     var object = theme
     object["mode"] = mode.rawValue
     return encode(object).flatMap(SadTabState.decode)
@@ -508,8 +518,8 @@ enum PanePrompts {
   }
 
   static func prompts(in windowId: String, paneWidth: (String) -> Double?) -> [Shown] {
-    guard let window = windows[windowId], let look = (window["theme"] as? [String: Any])?["prompt"] as? [String: Any] else { return [] }
-    let panes = window["panes"] as? [String: [String: Any]] ?? [:]
+    guard let look = look(windowId) else { return [] }
+    let panes = windows[windowId]?["panes"] as? [String: [String: Any]] ?? [:]
     var shown: [Shown] = []
     let asking = Set(tabs(in: windowId, where: { $0.password != nil || $0.autofill != nil || $0.externalApp != nil || $0.permission != nil || !$0.popups.isEmpty }))
     for tabId in asking.union(engineOffers.compactMap { $0.value.scope.tab.windowId == windowId ? $0.key : nil }).sorted() {

@@ -48,6 +48,7 @@ export function PageOverlays({
   const promptAnchor = usePaneOverlayAnchors((s) => s.panePrompts?.[windowId]?.includes(tabId) === true);
   const shareAnchor = usePaneOverlayAnchors((s) => s["media.sharePicker"]?.[windowId]?.includes(tabId) === true);
   const nativeCli = nativePrompts;
+  const [nativeStatus] = useState(() => !peek && panePromptsNativeIn(windowId));
   useNativePanePromptsPane(windowId, tabId, nativePrompts, {
     urlLeft: geometry.urlLeft,
     newTabShown,
@@ -59,9 +60,11 @@ export function PageOverlays({
   });
   return (
     <>
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, statusStyle]}>
-        <StatusBubble tabId={tabId} windowId={windowId} />
-      </Animated.View>
+      {!nativeStatus && (
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, statusStyle]}>
+          <StatusBubble tabId={tabId} windowId={windowId} />
+        </Animated.View>
+      )}
       {!nativePrompts && <SadTab tabId={tabId} nativeAllowed={!peek} />}
       {cliPill && !nativeCli && <CliControlPill tabId={tabId} style={statusStyle} nativeAllowed={!peek} />}
       {promptAnchor && <SolaraHostedView kind="panePrompts" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}

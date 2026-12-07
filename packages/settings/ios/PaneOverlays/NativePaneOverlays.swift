@@ -87,6 +87,7 @@ enum NativePaneOverlays {
   static func start() {
     HostedSadTab.register()
     NativePageOverlays.shared.start()
+    NativePageStatus.shared.start()
     HostedSwipeCapsule.register()
     HostedFrozenPage.register()
     PanePrompts.start()
@@ -194,6 +195,8 @@ enum NativePaneOverlays {
       let hosted = [
         HostedSadTab.describe(windowId),
         ["tabs": NativePageOverlays.shared.snapshot(windowId)],
+        ["tabs": NativePageStatus.shared.snapshot(windowId)],
+        ["tabs": NativeHistoryMenu.shared.snapshot(windowId)],
         HostedSwipeCapsule.describe(windowId),
         HostedFrozenPage.describe(windowId),
         NativeSplitChrome.frozenSnapshot(windowId),
@@ -431,7 +434,9 @@ final class PaneOverlayHost {
 
   private func promptSlot(_ tabId: String) -> NSView? { NativePaneOverlays.promptSlot(windowId, tabId) }
 
-  private func slot(_ tabId: String) -> NSView? { PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native) }
+  private func paneSlot(_ tabId: String) -> NSView? { PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native) }
+
+  private func slot(_ tabId: String) -> NSView? { paneSlot(tabId) ?? NativePageStatus.slot(windowId, tabId) }
 
   private func entry(_ value: Any?, kind: String, tabId: String) -> Data? {
     guard let object = (value as? [String: Any])?[kind] as? [String: Any] else { return nil }
@@ -718,7 +723,8 @@ final class PaneOverlayHost {
     guard !stopped else { return }
     reconcileNavigationSwipes()
     for (tabId, view) in sadTabs {
-      Self.place(view, in: slot(tabId), bottom: true)
+      let pane = paneSlot(tabId)
+      Self.place(view, in: pane ?? slot(tabId), bottom: pane != nil)
       view.isHidden = view.superview == nil || view.showing == nil
     }
     let prompting = Set(prompts.values.map(\.tabId)).union(choosers.keys)
@@ -901,6 +907,19 @@ public enum PaneOverlayRead {
 
   public static func sadTab(windowId: String, tabId: String) -> [String: Any]? {
     (NativePaneOverlays.snapshot(windowId)?["tabs"] as? [String: [String: Any]])?[tabId]?["sadTab"] as? [String: Any]
+  }
+
+  public static func openHistory(windowId: String, tabId: String, back: Bool) -> Bool {
+    guard NativeWindowShell.nativeLayoutActive(windowId) else {
+      return NativeHistoryMenu.shared.open(windowId: windowId, tabId: tabId, back: back, anchor: nil)
+    }
+    guard let host = NativePaneOverlays.host(windowId) else { return false }
+    host.openNavigationMenu(tabId, direction: back ? .back : .forward)
+    return true
+  }
+
+  public static func statusBubble(windowId: String, tabId: String) -> [String: Any]? {
+    NativePageStatus.shared.snapshot(windowId)[tabId]?["statusBubble"] as? [String: Any]
   }
 }
 #endif

@@ -61,10 +61,19 @@ enum NativeToolbarActions {
     case "back", "forward":
       let back = click.id == "back"
       if click.kind == .menu {
-        guard let host = NativePaneOverlays.host(windowId), NativeWindowShell.nativeLayoutActive(windowId) else { return false }
+        guard NativeWindowShell.nativeLayoutActive(windowId) else {
+          let slot = NativePageStatus.slot(windowId, tabId)
+          let anchor = (source as? ToolbarView).flatMap { toolbar -> CGFloat? in
+            guard let rect = toolbar.layoutAnchors[back ? "button:back" : "button:forward"], let slot else { return nil }
+            return slot.convert(CGPoint(x: rect.midX, y: rect.midY), from: toolbar).x
+          }
+          return NativeHistoryMenu.shared.open(windowId: windowId, tabId: tabId, back: back, anchor: anchor)
+        }
+        guard let host = NativePaneOverlays.host(windowId) else { return false }
         host.openNavigationMenu(tabId, direction: back ? .back : .forward)
         return true
       }
+      NativeHistoryMenu.shared.dismiss()
       NativePaneOverlays.host(windowId)?.closeNavigationMenu(tabId)
       let disposition = ToolbarActionCommand.historyDisposition(click)
       if disposition == .current {

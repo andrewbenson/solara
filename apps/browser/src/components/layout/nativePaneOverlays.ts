@@ -116,19 +116,9 @@ function publishPrompts() {
   });
 }
 
-export function useNativePanePromptsTheme(active: boolean, windowId: string, theme: Theme, form: { accent: string; control: string; controlBorder: string }) {
-  const { dark, textPrimary, textSecondary, panel, panelBorder, panelShadowOpacity, goButton, goButtonText, toolbarHover, rowHover, icon } = theme;
-  const prompt = {
-    dark: !!dark,
-    theme: { textPrimary, textSecondary, toolbarHover, rowHover, icon, accent: form.accent },
-    control: form.control,
-    controlBorder: form.controlBorder,
-    goButton,
-    goButtonText,
-  };
+export function useNativePaneCliPill(active: boolean, windowId: string, theme: Theme) {
   const cliShown = useCliIndicator((s) => s.shown);
-  const cli = { shown: cliShown, command: cliCommand(), product: cliProduct(), theme: mediaTheme(theme) };
-  const key = JSON.stringify({ dark, textPrimary, textSecondary, icon, panel, panelBorder, panelShadowOpacity, goButton, goButtonText, prompt, cli });
+  const key = JSON.stringify({ cli: { shown: cliShown, command: cliCommand(), product: cliProduct(), theme: mediaTheme(theme) } });
   useEffect(() => {
     if (!active) return;
     (promptWindows[windowId] ??= { panes: {} }).theme = JSON.parse(key);

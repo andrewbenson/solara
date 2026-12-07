@@ -355,9 +355,12 @@ final class ProbeHost {
       return ["frame": SidebarRefusalProbe.row(windowId: windowId, id: id) as Any? ?? NSNull()]
     case "pane.controls":
       guard Set(request.args.keys) == ["windowId", "kind"], let kind = request.args["kind"] as? String,
-        ["siteControls", "zoom"].contains(kind), let tabId = store.state.activeTabId(windowId)
+        ["siteControls", "zoom", "historyBack", "historyForward"].contains(kind), let tabId = store.state.activeTabId(windowId)
       else { throw ProbeFailure.invalidArgument }
       try checkAction(request, window: window)
+      if kind.hasPrefix("history") {
+        return ["opened": PaneOverlayRead.openHistory(windowId: windowId, tabId: tabId, back: kind == "historyBack")]
+      }
       return ["opened": PaneOverlayRead.openControls(tabId: tabId, kind: kind)]
     case "input.click":
       guard Set(request.args.keys) == ["windowId", "x", "y"],
@@ -689,6 +692,9 @@ final class ProbeHost {
           if let site = PaneOverlayRead.site(windowId: id, tabId: tabId) { overlays.append(Self.popover(site, kind: "siteControls", tabId: tabId)) }
           if let history = PaneOverlayRead.history(windowId: id, tabId: tabId) { overlays.append(Self.popover(history, kind: "history", tabId: tabId)) }
           if let sadTab = PaneOverlayRead.sadTab(windowId: id, tabId: tabId) { overlays.append(Self.sadTabOverlay(sadTab, tabId: tabId)) }
+          if let bubble = PaneOverlayRead.statusBubble(windowId: id, tabId: tabId), bubble["mounted"] as? Bool == true {
+            overlays.append(Self.statusBubbleOverlay(bubble, tabId: tabId, text: safeURL(bubble["text"] as? String ?? "")))
+          }
         }
         if let downloads = DownloadsPanelRead.panel(windowId: id) { overlays.append(Self.downloadsOverlay(downloads)) }
         let focusedURL = OmniboxRead.focusedURL(windowId: id).map { source -> [String: Any] in
@@ -1057,6 +1063,12 @@ final class ProbeHost {
       "visible": !(source["hidden"] as? Bool ?? true), "mode": source["mode"] ?? NSNull(),
       "frame": rect(source["frame"]),
       "controls": controls.keys.sorted().map { ["id": $0, "frame": rect(controls[$0])] }]
+  }
+
+  private static func statusBubbleOverlay(_ source: [String: Any], tabId: String, text: Any) -> [String: Any] {
+    ["id": "statusBubble.\(tabId)", "kind": "statusBubble", "tabId": tabId, "visible": !(source["hidden"] as? Bool ?? true),
+      "text": text, "frame": rect(source["bubble"]), "area": rect(source["area"]),
+      "pinnedTrailing": source["pinnedTrailing"] ?? NSNull(), "expanded": source["expanded"] ?? NSNull()]
   }
 
   private static func downloadsOverlay(_ source: [String: Any]) -> [String: Any] {

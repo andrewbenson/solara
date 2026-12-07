@@ -101,11 +101,8 @@ test("native strip widths publish only changes and retire with their window", as
 test("native peek popover rectangles replace and retire with their window batch", async () => {
   const layout = await import("./windowLayout.ts");
   layout.applyNativeWindowAnchors({ ...batch(1, 1), windowId: "peek-room", anchors: { content: [8, 6, 1264, 788], "peekPopover:zoom": [840, 8, 236, 0] } });
-  assert.deepEqual(layout.useNativePopoverAnchors.getState()["peek-room"], { zoom: [840, 8, 236, 0] });
   layout.applyNativeWindowAnchors({ ...batch(1, 2), windowId: "peek-room" });
-  assert.deepEqual(layout.useNativePopoverAnchors.getState()["peek-room"], {});
   layout.dropNativeWindowAnchors("peek-room");
-  assert.equal(layout.useNativePopoverAnchors.getState()["peek-room"], undefined);
 });
 
 
@@ -116,7 +113,7 @@ test("tour row motion and revision changes leave guest anchor subscribers quiet"
   const initial = { ...batch(1, 1), windowId, anchors: { window: [0, 0, 1000, 700], content: [10, 6, 500, 700], url: [200, 6, 300, 41], "tour:tabs": [10, 100, 170, 30] } };
   layout.applyNativeWindowAnchors(initial);
   let changes = 0;
-  const stores = [layout.useNativeWindowBounds, layout.useCardAnchors, layout.useUrlAnchors, layout.useNativePopoverAnchors, measured.useWidths];
+  const stores = [layout.useNativeWindowBounds, layout.useCardAnchors, layout.useUrlAnchors, measured.useWidths];
   const stops = stores.map((store) => store.subscribe(() => changes++));
   layout.applyNativeWindowAnchors({ ...initial, generation: 2, storeRevision: 2, anchors: { ...initial.anchors, "tour:tabs": [10, 50, 170, 30] } });
   assert.equal(changes, 0);

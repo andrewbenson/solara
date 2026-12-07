@@ -183,7 +183,6 @@ public struct WindowGuestProjection: Equatable, Sendable {
   public let neighbouringEngineProfiles: [String]
   public let hasDownloads: Bool
   public let downloadsOpen: Bool
-  public let findByTab: [String: FindState]
 
   public init?(state: BrowserState, windowId: String, nativeRail: Bool, legacyGuest: Bool, includePageMounts: Bool = false) {
     guard let window = state.windows[windowId] else { return nil }
@@ -211,13 +210,6 @@ public struct WindowGuestProjection: Equatable, Sendable {
     let peek = state.peeks[windowId].flatMap { state.tabs[$0.tabId]?.windowId == windowId ? $0.tabId : nil }
     paneTabIds = panes
     peekTabId = peek
-    var visibleFind: [String: FindState] = [:]
-    if includePageMounts {
-      for id in panes + (peek.map { [$0] } ?? []) {
-        visibleFind[id] = PageMountProjection.openFind(state, windowId: windowId, tabId: id, paneTabIds: panes)
-      }
-    }
-    findByTab = visibleFind
   }
 
   public func toolbarTabIds(windowToolbar: Bool) -> [String] {

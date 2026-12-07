@@ -84,20 +84,3 @@ test("the compatibility sidebar keeps placement and history menu presentation ca
   await send(3, "sidebar.addressAnchors", ["w", { field: [12, 30, 200, 28], "ext:x": [100, 30, 28, 28] }]);
   assert.deepEqual(f.effects, [["history", "a", -1], ["anchor", "w", { left: 12, top: 30, width: 200, sidebar: { height: 28 } }]]);
 });
-
-test("site panel supplies placement and requests its page context from the native owner", () => {
-  const f = fixture();
-  Object.assign(f.modules, {
-    "@solara/settings": { ...f.modules["@solara/settings"], NativeSitePanelView: "NativeSitePanelView" },
-    "../overlayGates": { siteControlsMounted: (open, latched) => open || latched },
-    "../omnibox/nativeBar": { useThemeTokens: () => ({}) },
-    "../layout/pageState": { usePage: (id, select) => select({ security: null, blocked: 0, mediaAccess: null }) },
-    "../../../test-fixtures/workspace/legacyWorkspace": { useBrowser: () => { throw new Error("the site panel must not read the workspace mirror"); } },
-  });
-  const { SiteControls } = compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
-  const panel = SiteControls({ tabId: "a", open: true, top: 8, right: 8 });
-  assert.deepEqual(JSON.parse(panel.props.request), {
-    tabId: "a", open: true, top: 8, right: 8, dark: false, theme: {}, security: null, blocked: 0,
-    camera: false, microphone: false,
-  });
-});

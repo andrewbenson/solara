@@ -205,7 +205,6 @@ enum NativeWindowShell {
       "engineProfile": projection.engineProfile,
       "neighbouringEngineProfiles": projection.neighbouringEngineProfiles, "hasDownloads": projection.hasDownloads,
       "downloadsOpen": projection.downloadsOpen,
-      "findByTab": projection.findByTab.mapValues { JSONValue.object($0.json).foundation },
       "paneTabIds": projection.paneTabIds, "split": projection.split.map { JSONValue.object($0.json).foundation } ?? NSNull(),
       "peekTabId": projection.peekTabId as Any? ?? NSNull(),
       "pageMounts": projection.pageMounts.map { JSONValue.object($0.json).foundation } ?? NSNull()]
@@ -397,6 +396,7 @@ final class ShellHost {
     }
     #endif
     if shell.reactOnTop, root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
+    if !ReactNativeLaunch.startsThisLaunch { root.isHidden = true }
     shell.mount(.react, root)
     let center = NotificationCenter.default
     let appeared = Notification.Name("RCTContentDidAppearNotification")
@@ -828,6 +828,7 @@ extension ShellHost {
       }
       lastLayoutInput = input
       lastChildAnchors = children
+      if changed { NativePageOverlays.shared.schedule() }
       if changed || toolbarBecameReady, layoutReader != nil { sendLayoutAnchors(toolbarReady: toolbarReady) }
       return
     }
@@ -838,6 +839,7 @@ extension ShellHost {
     }
     layoutGeneration += 1
     guard layoutAnchors.publish(WindowAnchorBatch(snapshot: snapshot, anchors: children)) else { return }
+    NativePageOverlays.shared.schedule()
     lastLayoutInput = input
     lastChildAnchors = children
     if layoutReader != nil { sendLayoutAnchors(toolbarReady: toolbarReady) }
@@ -931,6 +933,10 @@ extension ShellHost {
       guard let anchor = batch.anchors["tour:" + entry.value] else { return }
       result[entry.key] = shell.convert(anchor, to: root)
     }
+  }
+
+  func panePopoverAnchor(_ kind: String) -> CGPoint? {
+    layoutAnchors.current?.anchors["peekPopover:\(kind)"]?.origin
   }
 
   func anchorPayload() -> [String: Any]? {

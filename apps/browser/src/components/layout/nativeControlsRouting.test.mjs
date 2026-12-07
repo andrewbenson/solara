@@ -68,18 +68,6 @@ function fixture() {
 
 
 
-test("inline zoom supplies theme and placement to the native lifecycle owner", () => {
-  const f = fixture();
-  const { ZoomPopover } = compile("apps/browser/src/components/site/ZoomHost.tsx", f.modules);
-  const view = ZoomPopover({ tabId: "a", top: 8, right: 8 });
-  assert.equal(view.type, "NativePanelView");
-  assert.deepEqual(JSON.parse(view.props.state).popover, { width: 236, top: 8, left: null, right: 8 });
-  f.effects.length = 0;
-  assert.equal(view.props.onPanelEvent, undefined);
-  assert.equal(JSON.parse(view.props.state).tabId, "a");
-  assert.deepEqual(f.effects, []);
-});
-
 test("inline history forwards native modifier actions and keeps background opens visible", () => {
   const f = fixture();
   const { HistoryPopover } = compile("apps/browser/src/components/layout/HistoryPopover.tsx", f.modules);

@@ -5,7 +5,6 @@ type StatusStyle = Animated.WithAnimatedValue<ViewStyle> | undefined;
 type Owned<T> = { owner: object; value: T };
 
 const statusStyles = new Map<string, Owned<StatusStyle>>();
-const overCard = new Map<string, Owned<string | undefined>>();
 const drawn = new Map<string, Set<object>>();
 const listeners = new Set<() => void>();
 const changed = () => {
@@ -38,14 +37,6 @@ export function dropPaneStatusStyle(tabId: string, owner: object) {
   drop(statusStyles, tabId, owner);
 }
 
-export function publishPopoversOverCard(windowId: string, owner: object, tabId: string | undefined) {
-  publish(overCard, windowId, owner, tabId, (a, b) => a === b);
-}
-
-export function dropPopoversOverCard(windowId: string, owner: object) {
-  drop(overCard, windowId, owner);
-}
-
 export function markPaneRootDrawn(tabId: string, owner: object, isDrawn: boolean) {
   const owners = drawn.get(tabId) ?? new Set<object>();
   if (owners.has(owner) === isDrawn) return;
@@ -58,12 +49,8 @@ export function markPaneRootDrawn(tabId: string, owner: object, isDrawn: boolean
 
 export const paneStatusStyle = (tabId: string) => statusStyles.get(tabId)?.value;
 
-export const popoversOverCard = (windowId: string) => overCard.get(windowId)?.value;
-
 export const paneRootDrawn = (tabId: string) => !!drawn.get(tabId)?.size;
 
 export const usePaneStatusStyle = (tabId: string) => useSyncExternalStore(subscribePaneFeed, () => paneStatusStyle(tabId));
-
-export const usePopoversOverCard = (windowId: string) => useSyncExternalStore(subscribePaneFeed, () => popoversOverCard(windowId));
 
 export const usePaneRootDrawn = (tabId: string) => useSyncExternalStore(subscribePaneFeed, () => paneRootDrawn(tabId));

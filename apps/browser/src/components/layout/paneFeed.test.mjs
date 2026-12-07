@@ -15,16 +15,6 @@ test("a window that let a tab go can't clear what the tab's new window published
   assert.equal(feed.paneStatusStyle("t"), undefined);
 });
 
-test("a remounted card keeps its over-card tab when the old card's cleanup runs late", () => {
-  const [old, fresh] = [{}, {}];
-  feed.publishPopoversOverCard("w", old, "a");
-  feed.publishPopoversOverCard("w", fresh, "b");
-  feed.dropPopoversOverCard("w", old);
-  assert.equal(feed.popoversOverCard("w"), "b");
-  feed.dropPopoversOverCard("w", fresh);
-  assert.equal(feed.popoversOverCard("w"), undefined);
-});
-
 test("a tab stays drawn by its pane root while any of its pane roots is up", () => {
   const [leaving, arriving] = [{}, {}];
   feed.markPaneRootDrawn("t", leaving, true);

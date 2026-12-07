@@ -86,11 +86,25 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
-        case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click":
+        case "input.click" where request.args["asKey"] as? Bool == true:
+          guard Set(request.args.keys) == ["windowId", "x", "y", "asKey"],
+            let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
+            let x = Self.number(request.args["x"]), let y = Self.number(request.args["y"])
+          else { throw ProbeFailure.invalidArgument }
+          guard NativeStoreHandle.store?.state.windows[windowId] != nil, let window = WindowHost.window(id: windowId),
+            let bounds = window.contentView?.bounds else { throw ProbeFailure.windowGone }
+          guard x >= 0, y >= 0, x < bounds.width, y < bounds.height else { throw ProbeFailure.invalidArgument }
+          try checkAction(request, window: window)
+          let expires = request.expiresAtMs
+          ShortcutRead.click(windowId: windowId, x: x, y: y) { result in
+            self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: expires)
+          }
+          continue
+        case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
         case "settings.actions":
@@ -331,6 +345,12 @@ final class ProbeHost {
       guard Set(request.args.keys) == ["windowId", "id"], let id = request.args["id"] as? String,
         !id.isEmpty, id.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
       return ["frame": SidebarRefusalProbe.row(windowId: windowId, id: id) as Any? ?? NSNull()]
+    case "pane.controls":
+      guard Set(request.args.keys) == ["windowId", "kind"], let kind = request.args["kind"] as? String,
+        ["siteControls", "zoom"].contains(kind), let tabId = store.state.activeTabId(windowId)
+      else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      return ["opened": PaneOverlayRead.openControls(tabId: tabId, kind: kind)]
     case "input.click":
       guard Set(request.args.keys) == ["windowId", "x", "y"],
         let x = Self.number(request.args["x"]), let y = Self.number(request.args["y"]),
@@ -657,6 +677,8 @@ final class ProbeHost {
         var overlays = selections
         for tabId in model.tabIds {
           if let zoom = PaneOverlayRead.zoom(windowId: id, tabId: tabId) { overlays.append(Self.popover(zoom, kind: "zoom", tabId: tabId)) }
+          if let find = PaneOverlayRead.find(windowId: id, tabId: tabId) { overlays.append(Self.popover(find, kind: "find", tabId: tabId)) }
+          if let site = PaneOverlayRead.site(windowId: id, tabId: tabId) { overlays.append(Self.popover(site, kind: "siteControls", tabId: tabId)) }
           if let history = PaneOverlayRead.history(windowId: id, tabId: tabId) { overlays.append(Self.popover(history, kind: "history", tabId: tabId)) }
           if let sadTab = PaneOverlayRead.sadTab(windowId: id, tabId: tabId) { overlays.append(Self.sadTabOverlay(sadTab, tabId: tabId)) }
         }
@@ -795,7 +817,8 @@ final class ProbeHost {
           "pinned": tab.pinned, "tileFolderId": Self.dragString(tab.tileFolder?.id), "pinnedAsRow": tab.pinnedAsRow ?? false, "loading": NSNull(), "live": Self.value(TabPoolRead.live(id)),
           "visible": NSNull(), "zoom": tab.zoom,
           "find": ["open": state.find[id]?.json["open"]?.truthy ?? false,
-            "query": String((state.find[id]?.json["query"]?.string ?? "").prefix(512))]]
+            "query": String((state.find[id]?.json["query"]?.string ?? "").prefix(512)),
+            "count": Self.value(state.find[id]?.json["count"]?.int), "active": state.find[id]?.json["active"]?.int ?? 0]]
       }
       var groups: [[String: Any]] = []
       for id in tabDrag ? state.groups.keys.sorted() : [] {
@@ -878,7 +901,7 @@ final class ProbeHost {
           "fileDropSequence": Self.dragSequence(FileDragRead.results.last?["sequence"]) ?? 0,
           "calendar": readPages ? PageCalendarRead.snapshot() as Any : NSNull(), "hoverStats": HoverStatsRead.snapshot(), "hoverStatsLive": HoverStatsRead.current(),
           "windows": windows, "tabs": tabs, "downloads": ["count": state.downloads.count, "finished": state.downloads.filter { $0.state == "finished" }.count, "ids": state.downloads.map(\.id)], "profiles": profiles, "profileOrder": state.profileOrder, "pages": pages["pages"] ?? NSNull(), "pageFrames": pages["frames"] ?? NSNull(), "chromeWindows": chromeWindows,
-          "capabilities": ["available": ["windows.frame", "windows.chromeWindowNumber", "windows.accessibilityLayers", "windows.focusedURL", "windows.omnibox", "windows.split", "windows.tour", "windows.folderPanel", "windows.iconPicker", "windows.shell", "windows.sidebarShell", "windows.sidebarChromeMetrics", "windows.sidebarAddressBar", "windows.hoverCard", "windows.reactBlockers", "windows.dropTargets", "windows.viewFrames", "windows.hitSlot", "windows.hitView", "windows.firstResponder", "windows.textFieldCount", "windows.media", "windows.media.labels", "windows.mediaKinds", "windows.paneOverlays", "poolAvailable", "onboarding", "newTabAvailable", "windowDragCount", "swipeSimulation", "haptics", "videoUpscaling", "savedLogin", "tabs.url", "tabs.title", "tabs.customTitle", "tabs.customIcon", "tabs.zoom", "windows.overlays.selection", "windows.overlays.zoom", "windows.overlays.history", "windows.overlays.downloads", "windows.overlays.sadTab", "downloads.count", "downloads.finished", "windows.settings.layout", "windows.settings.search", "windows.toolbarStates", "hostedKinds", "windows.hoverPresentation", "windows.hoverPresentationTrace", "windows.hoverLayout", "tabs.pinned", "tabs.pinnedAsRow", "windows.shellHover", "hoverStats", "hoverStatsLive", "windows.toolbarHosts", "windows.shortcuts", "windows.shortcutTable", "windows.shortcuts.focusTrace", "snapshot.fields", "windows.shortcutFields", "windows.omnibox.value", "windows.panelOpen", "windows.sidebarOpen", "windows.activeTabIds", "tabs.find", "windows.sidePanel", "windows.sheet", "sidePanelLiveViews", "settings.extensionSidePanelWidth", "profileOrder", "chromeWindows", "windows.pager", "windows.profilePager", "swipeSimulation.trace", "swipeSimulation.completedTraces", "pages", "calendar", "windows.bookmarks", "downloads.ids", "profiles", "pageFrames", "windows.topStrip", "windows.stripPoints", "windows.sidebarDrag", "windows.savedFrame", "windows.screenFrame", "tabs.tileFolderId", "groups", "splits", "dragPreview", "tabDrag", "fileDragURLs", "fileDropResults", "windows.dragPoints", "fileDropSequence"],
+          "capabilities": ["available": ["windows.frame", "windows.chromeWindowNumber", "windows.accessibilityLayers", "windows.focusedURL", "windows.omnibox", "windows.split", "windows.tour", "windows.folderPanel", "windows.iconPicker", "windows.shell", "windows.sidebarShell", "windows.sidebarChromeMetrics", "windows.sidebarAddressBar", "windows.hoverCard", "windows.reactBlockers", "windows.dropTargets", "windows.viewFrames", "windows.hitSlot", "windows.hitView", "windows.firstResponder", "windows.textFieldCount", "windows.media", "windows.media.labels", "windows.mediaKinds", "windows.paneOverlays", "poolAvailable", "onboarding", "newTabAvailable", "windowDragCount", "swipeSimulation", "haptics", "videoUpscaling", "savedLogin", "tabs.url", "tabs.title", "tabs.customTitle", "tabs.customIcon", "tabs.zoom", "windows.overlays.selection", "windows.overlays.zoom", "windows.overlays.find", "windows.overlays.siteControls", "windows.overlays.history", "windows.overlays.downloads", "windows.overlays.sadTab", "downloads.count", "downloads.finished", "windows.settings.layout", "windows.settings.search", "windows.toolbarStates", "hostedKinds", "windows.hoverPresentation", "windows.hoverPresentationTrace", "windows.hoverLayout", "tabs.pinned", "tabs.pinnedAsRow", "windows.shellHover", "hoverStats", "hoverStatsLive", "windows.toolbarHosts", "windows.shortcuts", "windows.shortcutTable", "windows.shortcuts.focusTrace", "snapshot.fields", "windows.shortcutFields", "windows.omnibox.value", "windows.panelOpen", "windows.sidebarOpen", "windows.activeTabIds", "tabs.find", "windows.sidePanel", "windows.sheet", "sidePanelLiveViews", "settings.extensionSidePanelWidth", "profileOrder", "chromeWindows", "windows.pager", "windows.profilePager", "swipeSimulation.trace", "swipeSimulation.completedTraces", "pages", "calendar", "windows.bookmarks", "downloads.ids", "profiles", "pageFrames", "windows.topStrip", "windows.stripPoints", "windows.sidebarDrag", "windows.savedFrame", "windows.screenFrame", "tabs.tileFolderId", "groups", "splits", "dragPreview", "tabDrag", "fileDragURLs", "fileDropResults", "windows.dragPoints", "fileDropSequence"],
             "partial": ["tabs.live"], "unavailable": ["windows.occluded", "windows.selectedTabIds", "windows.spaces", "windows.panes", "windows.focus", "windows.views", "tabs.loading", "tabs.visible"]]]
         return ["id": request.id, "protocol": 1, "result": Self.project(result, fields: request.args["fields"] as? [String])]
       }
@@ -1015,6 +1038,7 @@ final class ProbeHost {
     let labels = kind == "zoom" ? ["Zoom In (⌘+)"] : controls.keys.filter { $0 != "Show Full History" }.sorted()
     return ["id": "\(kind).\(tabId)", "kind": kind, "tabId": tabId,
       "visible": !(source["hidden"] as? Bool ?? true), "opacity": source["opacity"] ?? NSNull(),
+      "permissions": source["permissions"] ?? [], "visiblePermissions": source["visiblePermissions"] ?? [],
       "frame": rect(source["card"]), "area": rect(source["frame"]),
       "controls": labels.compactMap { label in controls[label].map { ["id": label, "frame": rect($0)] } }]
   }

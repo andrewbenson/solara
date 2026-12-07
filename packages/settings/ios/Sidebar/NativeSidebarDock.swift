@@ -48,8 +48,14 @@ enum NativeSidebarDock {
   static func setReactPeekRight(_ windowId: String, _ right: CGFloat) {
     let railRight = NativeWindowShell.host(windowId)?.shell.frames.sidebar?.maxX
     let rail = NativeWindowShell.host(windowId)?.shell.railFraction == 1
-    reactPeekRight[windowId] = right > 0 ? (rail ? railRight ?? right : right) : nil
+    let next = right > 0 ? (rail ? railRight ?? right : right) : nil
+    if reactPeekRight[windowId] != next {
+      reactPeekRight[windowId] = next
+      NativePageOverlays.shared.schedule()
+    }
   }
+
+  static func legacyPeekEdge(_ windowId: String) -> CGFloat? { reactPeekRight[windowId] }
 
   static func peekCovers(_ windowId: String, point: CGPoint) -> Bool {
     if !NativeWindowShell.nativeLayoutActive(windowId), let right = reactPeekRight[windowId], point.x < right { return true }

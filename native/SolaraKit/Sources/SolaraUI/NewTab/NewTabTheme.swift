@@ -27,6 +27,10 @@ public struct NewTabTheme: Equatable, Sendable {
 
   public static let keys = NewTabThemeTokens.keys
 
+  public static func standardTokens(dark: Bool) -> [String: String] {
+    dark ? NewTabThemeTokens.dark : NewTabThemeTokens.light
+  }
+
   public init(dark: Bool, tokens: [String: String]) {
     let defaults = dark ? NewTabThemeTokens.dark : NewTabThemeTokens.light
     func c(_ key: String) -> CSSColor { tokens[key].flatMap { CSSColor($0) } ?? CSSColor(defaults[key]!)! }

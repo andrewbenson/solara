@@ -187,6 +187,13 @@ final class NativePageView: NSView {
   override var isFlipped: Bool { true }
 
   static let live = NSHashTable<NativePageView>.weakObjects()
+
+  static func inlinePane(tabId: String, window: NSWindow) -> NSView? {
+    live.allObjects.first {
+      $0.inlineTabId == tabId && $0.window === window && !$0.isHiddenOrHasHiddenAncestor
+    }?.superview?.superview
+  }
+
   private var historyMutation: UUID?
   private var clearAdmission: NativeLibraryWindowAdmission?
   private var clearTarget: NativeLibraryTarget?
@@ -220,6 +227,13 @@ final class NativePageView: NSView {
     bindBookmarkScope()
     bindDownloadsScope()
     consumeClearDataRequest()
+    if inline { NativePageOverlays.shared.schedule() }
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    let changed = newSize != frame.size
+    super.setFrameSize(newSize)
+    if inline, changed { NativePageOverlays.shared.schedule() }
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
@@ -434,6 +448,7 @@ final class NativePageView: NSView {
     inlineStore = nil
     inlineTabId = tabId
     bindInlinePage()
+    NativePageOverlays.shared.schedule()
   }
 
   private func bindInlinePage() {

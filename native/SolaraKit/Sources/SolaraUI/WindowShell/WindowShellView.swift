@@ -904,6 +904,7 @@ public final class WindowShellView: FrameLayoutView {
       local = frame
     }
     if view.frame != local { view.frame = local }
+    guard slot != .react else { return }
     view.isHidden = (slot == .sidePanel && frames.sidePanel == nil) || (slot == .sidebar && frames.sidebar == nil) || (slot == .topStrip && frames.topStrip == nil) || (slot == .navigation && !input.chromeNavigationRow)
   }
 }

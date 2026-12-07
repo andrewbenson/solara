@@ -1163,6 +1163,10 @@ public enum ShortcutRead {
   }
 
   #if DEBUG
+  public static func click(windowId: String, x: Double, y: Double, done: @escaping ([String: Any]) -> Void) {
+    KeyEquivalents.click(windowId: windowId, ["x": x, "y": y], done)
+  }
+
   public static func press(windowId: String, key: String, modifiers: [String], keyCode: Int, focus: String?, send: Bool, done: @escaping (String?) -> Void) {
     var press: [String: Any] = ["key": key, "modifiers": modifiers, "keyCode": keyCode, "asKey": true, "send": send]
     if let focus { press["focus"] = focus }

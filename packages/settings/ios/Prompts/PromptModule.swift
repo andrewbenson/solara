@@ -120,15 +120,10 @@ final class NativePanelView: ExpoView {
   var kind = "" { didSet { if kind != oldValue { apply() } } }
   private var json = ""
   private var applied = ""
-  private var zoom: ZoomPanelView?
-  private var zoomObserver: UUID?
   private var history: HistoryPanelView?
   private var markUri: String?
   private var popover: PopoverView?
 
-  isolated deinit {
-    if let zoomObserver { NativeSelectionTools.stopObserving(zoomObserver) }
-  }
 
   override var isFlipped: Bool { true }
 
@@ -159,36 +154,6 @@ final class NativePanelView: ExpoView {
     applied = key
     defer { placePopover(data) }
     switch kind {
-    case "zoom":
-      guard var state = try? JSONDecoder().decode(ZoomPanelState.self, from: data) else { return }
-      let body = zoom ?? make { ZoomPanelView(frame: .zero) }
-      zoom = body
-      if zoomObserver == nil {
-        zoomObserver = NativeSelectionTools.observe { [weak self] in
-          guard let self else { return }
-          self.applied = ""
-          self.apply()
-        }
-      }
-      let tabId = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["tabId"] as? String
-      let identity = tabId.flatMap { PageIssuer.shared?.binding(tabId: $0)?.identity }
-      body.onEvent = { e in
-        switch e {
-        case .step(let step):
-          guard let tabId else { return }
-          NativeSelectionTools.zoom(tabId, identity: identity, step: Double(step))
-        }
-      }
-      if let tabId = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["tabId"] as? String {
-        state.zoom = NativeStoreHandle.store?.state.tabs[tabId]?.zoom ?? 1
-      }
-      let revision = tabId.map { NativeSelectionTools.zoomRevision($0) } ?? 0
-      popover?.isHidden = tabId.map { !NativeSelectionTools.zoomShown($0) } ?? true
-      popover?.onDismiss = {
-        guard let tabId else { return }
-        NativeSelectionTools.dismissZoom(tabId, revision: revision)
-      }
-      body.update(state)
     case "history":
       guard let state = try? JSONDecoder().decode(HistoryPanelState.self, from: data) else { return }
       let body = history ?? make { HistoryPanelView(frame: .zero) }
@@ -225,7 +190,6 @@ final class NativePanelView: ExpoView {
 
   private func make<Body: NSView>(_ build: () -> Body) -> Body {
     let body = build()
-    if let zoom = body as? ZoomPanelView { zoom.onHeight = { [weak self] h in self?.reportHeight(h) } }
     if let data = json.data(using: .utf8), PanelPopover.placement(data) != nil {
       let made = PopoverView(body: body)
       made.autoresizingMask = [.width, .height]

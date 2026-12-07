@@ -165,7 +165,6 @@ export const useNativeWindowBounds = create<Record<string, readonly [number, num
 export const useCardAnchors = create<Record<string, CardAnchor>>()(() => ({}));
 
 export const nativeWindowAnchorFeed = new WindowLayoutAnchorFeed();
-export const useNativePopoverAnchors = create<Record<string, Record<string, readonly [number, number, number, number]>>>()(() => ({}));
 
 export function setCardAnchor(windowId: string, anchor: CardAnchor) {
   if (nativeWindowAnchorFeed.active(windowId)) return;
@@ -186,9 +185,6 @@ export function setToolbarExtensionsWidth(windowId: string, width: number) {
 }
 
 export function applyNativeWindowAnchors(batch: WindowLayoutAnchors) {
-  const popovers = Object.fromEntries(Object.entries(batch.anchors).filter(([name]) => name.startsWith("peekPopover:")).map(([name, rect]) => [name.slice("peekPopover:".length), rect]));
-  const old = useNativePopoverAnchors.getState()[batch.windowId];
-  if (JSON.stringify(old) !== JSON.stringify(popovers)) useNativePopoverAnchors.setState({ [batch.windowId]: popovers });
   setNativeMeasuredWidths({ [`window-strip|${batch.windowId}`]: batch.stripAvailableWidth });
   const bounds = batch.anchors.window;
   if (bounds && JSON.stringify(useNativeWindowBounds.getState()[batch.windowId]) !== JSON.stringify(bounds)) useNativeWindowBounds.setState({ [batch.windowId]: bounds });
@@ -209,11 +205,6 @@ function dropUrlAnchor(windowId: string) {
 
 export function dropNativeWindowAnchors(windowId: string) {
   useNativeWindowBounds.setState((state) => {
-    const next = { ...state };
-    delete next[windowId];
-    return next;
-  }, true);
-  useNativePopoverAnchors.setState((state) => {
     const next = { ...state };
     delete next[windowId];
     return next;

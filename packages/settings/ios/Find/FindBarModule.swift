@@ -21,51 +21,65 @@ public class FindBarModule: Module {
     }.runOnQueue(.main)
     #endif
 
-    View(NativeFindBarView.self) {
-      Prop("windowId") { (view: NativeFindBarView, id: String) in MainActor.assumeIsolated { view.windowId = id } }
-      Prop("tabId") { (view: NativeFindBarView, id: String) in MainActor.assumeIsolated { view.tabId = id } }
-      Prop("state") { (view: NativeFindBarView, v: String) in MainActor.assumeIsolated { view.setState(v) } }
-    }
   }
 }
 
-final class NativeFindBarView: ExpoView {
-  let bar = FindBarView(frame: .zero)
-  var windowId = "" { didSet { if windowId != oldValue { surface = UUID() } } }
-  var tabId = "" { didSet { if tabId != oldValue { surface = UUID() } } }
+@MainActor
+final class NativeFindBarView: PanePopoverWrap {
+  private let panel = FindBarPanel(frame: .zero)
+  var bar: FindBarView { panel.bar }
+  let windowId: String
+  let tabId: String
   private let initialFocusRequest = Int(Date().timeIntervalSince1970 * 1000)
-  private var json = ""
   private var replacement = ""
   private var note: String?
   private var noteError = false
   private var noteTask: Task<Void, Never>?
   private var surface = UUID()
 
-  override var isFlipped: Bool { true }
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    bar.autoresizingMask = [.width, .height]
-    bar.frame = bounds
+  init(windowId: String, tabId: String) {
+    self.windowId = windowId
+    self.tabId = tabId
+    super.init(frame: .zero)
+    autoresizingMask = [.width, .height]
     bar.onEvent = { [weak self] event in self?.handle(event) }
     bar.allowsFocus = { [weak self] request in
       self?.context() != nil && NativeWorkspaceCommands.findFocusAllowed(request)
     }
-    addSubview(bar)
+    addSubview(panel)
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     surface = UUID()
   }
 
-  func setState(_ next: String) {
-    guard next != json, var state = FindBarState.decode(next) else { return }
-    json = next
-    if state.focusRequest == 0 { state.focusRequest = initialFocusRequest }
-    state.note = note
-    state.noteError = noteError
-    bar.update(state)
+  func update(_ find: JSONObject, look: NativePageOverlays.Appearance) {
+    func tooltip(_ title: String, command: String) -> String {
+      ShortcutsAdapter.hint(command).map { "\(title) (\($0))" } ?? title
+    }
+    let theme = look.tokens
+    let request = find["focusRequest"]?.int ?? 0
+    let state = FindBarState(query: find["query"]?.string ?? "", count: find["count"]?.int,
+      active: find["active"]?.int ?? 0, replace: find["replace"]?.bool == true,
+      note: note, noteError: noteError, focusRequest: request == 0 ? initialFocusRequest : request,
+      previousTooltip: tooltip("Previous", command: "findPrevious"), nextTooltip: tooltip("Next", command: "findNext"),
+      dark: look.dark, theme: theme)
+    panel.setSurface(fill: look.panel, border: look.panelBorder, dark: look.dark)
+    if bar.state != state { bar.update(state) }
+    fitPanel()
+  }
+
+  override func setFrameSize(_ size: NSSize) {
+    super.setFrameSize(size)
+    fitPanel()
+  }
+
+  private func fitPanel() {
+    panel.frame = CGRect(x: bounds.width - 352, y: 10, width: 340, height: bar.height + 1)
+    panel.layoutSubtreeIfNeeded()
   }
 
   private func context() -> (Store, JSONObject)? {
@@ -146,7 +160,9 @@ final class NativeFindBarView: ExpoView {
   #if DEBUG
   static func inspect(_ root: NSView, tabId: String) -> [String: Any]? {
     if let view = root as? NativeFindBarView, view.tabId == tabId, !view.isHiddenOrHasHiddenAncestor, let state = view.bar.state {
-      return ["query": state.query, "count": state.count.map { $0 as Any } ?? NSNull(), "active": state.active,
+      return ["card": PanePopoverWrap.inWindow(view.bar, view.bar.bounds), "frame": PanePopoverWrap.inWindow(view, view.bounds),
+        "surface": PanePopoverWrap.inWindow(view.panel, view.panel.bounds),
+        "hidden": false, "opacity": view.panel.presentedOpacity, "query": state.query, "count": state.count.map { $0 as Any } ?? NSNull(), "active": state.active,
         "dark": state.dark, "note": state.note.map { $0 as Any } ?? NSNull(), "noteError": state.noteError]
     }
     return root.subviews.lazy.compactMap { inspect($0, tabId: tabId) }.first

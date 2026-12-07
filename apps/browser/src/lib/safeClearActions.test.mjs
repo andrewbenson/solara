@@ -1,54 +1,13 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
-const ts = createRequire(import.meta.url)("typescript");
-
-function compile(path, modules) {
-  const exports = {};
-  const { outputText } = ts.transpileModule(source(path), {
-    fileName: path,
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  });
-  new Function("require", "exports", outputText)((name) => modules[name] ?? {}, exports);
-  return exports;
-}
-
-function fixture(mode) {
-  const effects = [];
-  const state = {
-    windows: { w: { profileId: "work" } },
-    tabs: { tab: { id: "tab", windowId: "w", profileId: "work", url: "https://example.test" } },
-  };
-  const nativeStore = { nativeSafeMode: () => mode !== null, nativeSafeModeAfterFailedLaunches: () => mode === "failedLaunches" };
-  const modules = {
-    "@solara/solaracore": {
-      clearSiteData: async (...args) => { effects.push(["site", ...args]); return { cookies: 2, storage: true }; },
-    },
-    zustand: { create: () => () => ({}) },
-    react: { memo: (value) => value },
-    "react-native": { StyleSheet: { hairlineWidth: 1 } },
-    "react/jsx-runtime": {},
-    "../../store/browser": { useBrowser: { getState: () => state } },
-    "../../../store/browser": { useBrowser: { getState: () => state } },
-    "../../store/nativeStore": nativeStore,
-    "../../../store/nativeStore": nativeStore,
-  };
-  return { effects, state, modules, nativeStore };
-}
-
-for (const mode of ["option", "failedLaunches", null]) {
-  test(`the site panel installs no JavaScript clear or reload route in mode ${mode}`, () => {
-    const f = fixture(mode);
-    f.modules["../settings/nativeSettings"] = {
-      addNativeSettingsHandlers: () => { throw new Error("site choices belong to the native page owner"); },
-    };
-    compile("apps/browser/src/components/site/SitePanelHost.tsx", f.modules);
-    assert.deepEqual(f.effects, []);
-  });
-}
-
+test("the site panel has no JavaScript host for clear or reload", () => {
+  assert.equal(existsSync(new URL("../components/site/SitePanelHost.tsx", import.meta.url)), false);
+  const panel = source("packages/settings/ios/Services/NativeSiteControls.swift");
+  assert.match(panel, /case \.clear: Task \{ await clearData\(\) \}/);
+});
 
 test("native privacy settings reach the selected site in safe and normal mode", () => {
   const privacy = source("native/SolaraKit/Sources/SolaraUI/Settings/Panes/PrivacySheets.swift");

@@ -85,14 +85,11 @@ try {
 
   await rep.check("one-root-for-the-active-tab", async () => until("a's root", shownOnly(["a"]), 15000));
 
-  await rep.check("the-pane-root-draws-the-page-overlays", async () => {
+  const bar = (window, tab) => `return expo.modules.SolaraFindBar.devFindBar(${JSON.stringify(window)}, ${JSON.stringify(tab)});`;
+  await rep.check("the-active-pane-has-a-native-find-bar", async () => {
     await run(`S().setFind("a", { open: true, query: "one" }); return true;`);
     try {
-      return await until("find bar in the pane root", `
-        const owners = (f) => { const out = []; for (let c = f.return; c; c = c.return) { const n = acPerf.nameOf(c.type); if (n === "PaneRoot" || n === "ContentCard") out.push(n); } return out; };
-        const bars = acPerf.findFibers("FindBarPanel", 20).map(owners);
-        const seen = ["PaneRoot", "PaneContent", "PageOverlays", "FindBar"].map((n) => [n, acPerf.findFibers(n, 20).length]);
-        return bars.length === 1 && bars[0][0] === "PaneRoot" && !bars[0].includes("ContentCard") ? bars : roots().then((r) => ({ waiting: true, bars, seen, roots: r }));`);
+      return await until("find bar in the native pane", bar("w1", "a"));
     } finally {
       await run(`S().setFind("a", { open: false, query: "" }); return true;`);
     }
@@ -140,21 +137,17 @@ try {
   });
 
   await rep.check("a-tab-without-a-pane-root-keeps-its-overlays", async () => {
-    const owner = (tabId, want) => `
-      const owners = (f) => { const out = []; for (let c = f.return; c; c = c.return) { const n = acPerf.nameOf(c.type); if (n === "PaneRoot" || n === "ContentCard") out.push(n); } return out; };
-      const bars = acPerf.findFibers("FindBarPanel", 20).filter((f) => f.memoizedProps.tabId === ${JSON.stringify(tabId)}).map(owners);
-      return bars.length === 1 && bars[0][0] === ${JSON.stringify(want)} ? bars[0][0] : { waiting: true, bars };`;
     await run(`return globalThis.expo.modules.SolaraWindowShell.devRefusePaneRoot("c", true);`);
     try {
       await run(`S().activate("c"); S().setFind("c", { open: true, query: "three" }); return true;`);
-      const refused = await until("c's find bar from the main root", owner("c", "ContentCard"));
+      const refused = await until("c's native find bar without a pane root", bar("w1", "c"));
       const native = await run(`return roots().then((r) => r.native);`);
       if (native.c) throw new Error(`refused root: drawn by ${refused}, native ${JSON.stringify(native)}`);
       await run(`return globalThis.expo.modules.SolaraWindowShell.devRefusePaneRoot("c", false);`);
       await run(`S().activate("a"); return true;`);
       await sleep(200);
       await run(`S().activate("c"); return true;`);
-      const allowed = await until("c's find bar from its pane root", owner("c", "PaneRoot"));
+      const allowed = await until("c's native find bar with a pane root", bar("w1", "c"));
       return { refused, allowed };
     } finally {
       await run(`S().setFind("c", { open: false, query: "" }); return globalThis.expo.modules.SolaraWindowShell.devRefusePaneRoot("c", false);`);
@@ -162,9 +155,10 @@ try {
   });
 
   await rep.check("a-tab-moved-to-another-window-keeps-one-find-bar-and-its-status-slide", async () => {
-    const bars = `return acPerf.findFibers("FindBarPanel", 20).filter((f) => f.memoizedProps.tabId === "c").map((f) => { for (let c = f.return; c; c = c.return) { const n = acPerf.nameOf(c.type); if (n === "PaneRoot" || n === "ContentCard") return n; } return "?"; });`;
+    const bars = `return Promise.all(Object.keys(S().windows).map(async (id) =>
+      await expo.modules.SolaraFindBar.devFindBar(id, "c") ? id : null)).then((windows) => windows.filter(Boolean));`;
     await run(`S().updateSettings({ hideToolbarWhileScrolling: true }); S().activate("c"); S().setFind("c", { open: true, query: "three" }); return true;`);
-    await until("c's find bar", `${bars.replace("return ", "const b = ")} return b.length === 1 ? b : null;`);
+    await until("c's find bar", bar("w1", "c"));
     await run(`return globalThis.expo.modules.SolaraWindowShell.devLatePaneTeardown(2);`);
     let to;
     const counts = [];
@@ -176,7 +170,7 @@ try {
       await run(`return globalThis.expo.modules.SolaraWindowShell.devLatePaneTeardown(0);`);
     }
     const settled = counts.slice(-6);
-    if (settled.some((b) => b.length !== 1 || b[0] !== "PaneRoot")) throw new Error(`c's find bars after the move, old teardown last: ${JSON.stringify(counts)}`);
+    if (settled.some((b) => b.length !== 1 || b[0] !== to)) throw new Error(`c's find bars after the move, old teardown last: ${JSON.stringify(counts)}`);
     if (counts.some((b) => b.length > 1)) throw new Error(`a duplicate find bar after the move: ${JSON.stringify(counts)}`);
     await run(`S().setFind("c", { open: false, query: "" }); return true;`);
     await until("c's pane root in the new window", `

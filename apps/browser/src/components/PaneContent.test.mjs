@@ -80,14 +80,14 @@ async function fixture() {
       }), (a, b) => !!a && !!b && Object.keys(a).every((key) => a[key] === b[key])),
     },
     "./layout/geometry": { NO_TOOLBAR: {}, toolbarGeometry: () => ({ urlLeft: 100 }) },
-    "./layout/paneFeed": { usePaneStatusStyle() {}, usePopoversOverCard() {}, markPaneRootDrawn() {} },
+    "./layout/paneFeed": { usePaneStatusStyle() {}, markPaneRootDrawn() {} },
     "./layout/nativePaneOverlays": { useNativePaneHint() {}, useNativePanePopups() {}, useNativePanePromptsPane() {} },
     "./layout/controls": { POPOVER_MARGIN: 8 },
   };
   state.popover = {};
   for (const [module, names] of [
-    ["./NewTabPage", ["NewTabPage"]], ["./EmptyCard", ["EmptyCard"]], ["./FindBar", ["FindBar"]],
-    ["./layout/PaneOverlays", ["StatusBubble", "SadTab"]], ["./site/SitePanelHost", ["SiteControls"]],
+    ["./NewTabPage", ["NewTabPage"]], ["./EmptyCard", ["EmptyCard"]],
+    ["./layout/PaneOverlays", ["StatusBubble", "SadTab"]],
     ["./layout/SwipeOverlay", ["NavigationOverlays"]],
   ]) modules[module] = Object.fromEntries(names.map((name) => [name, leaf(name)]));
   const exports = {};
@@ -118,7 +118,7 @@ async function fixture() {
 test("navigation updates the native page guest without redrawing sibling overlays", async () => {
   const f = await fixture();
   try {
-    const overlays = ["StatusBubble", "SiteControls", "CastHost"];
+    const overlays = ["StatusBubble", "CastHost"];
     const before = Object.fromEntries(overlays.map((name) => [name, f.renders[name]]));
     for (const count of Object.values(before)) assert.ok(count > 0);
     await f.update({ tabs: { a: { url: "https://two.invalid" } } });

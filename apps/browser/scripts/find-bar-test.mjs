@@ -60,20 +60,9 @@ const fixture = session({
 });
 const helpers = `
 const S = () => ac.store.getState();
-const bars = (id) => acPerf.findFibers("FindBarPanel", 50).filter((f) => f.memoizedProps.tabId === id && f.child);
-const descendants = (root) => { const out = []; const visit = (f) => { if (!f) return; out.push(f); visit(f.child); visit(f.sibling); }; visit(root.child); return out; };
-const rendering = (id) => Promise.all(bars(id).map((bar) => {
-  const nodes = descendants(bar);
-  const native = nodes.find((f) => typeof f.memoizedProps?.state === "string" &&
-    (f.memoizedProps?.tabId === id || typeof f.memoizedProps?.onFindEvent === "function"));
-  const findBar = globalThis.expo.modules.SolaraFindBar;
-  const state = findBar?.devFindBar ? findBar.devFindBar(bar.memoizedProps.windowId, id) : native?.memoizedProps.state;
-  return Promise.resolve(state).then((value) => ({
-    native: !!native, state: value ? JSON.parse(value) : null,
-    rnFields: nodes.filter((f) => typeof f.memoizedProps?.onChangeText === "function").length,
-  }));
-}));
-const measure = (id) => new Promise((done) => { let node = bars(id)[0]?.child; while (node && typeof node.stateNode?.measureInWindow !== "function") node = node.child; if (!node) return done(null); node.stateNode.measureInWindow((x,y,w,h) => done([x,y,w,h])); });
+const getBar = (id) => globalThis.expo.modules.SolaraFindBar.devFindBar(S().tabs[id].windowId, id).then((value) => value ? JSON.parse(value) : null);
+const rendering = (id) => getBar(id).then((state) => state ? [{ native: true, state, rnFields: 0 }] : []);
+const measure = (id) => getBar(id).then((state) => state?.surface ?? null);
 `;
 const evidence = { baseline, app: resolve(appArg), viewport: [1280, 800], findCrop: [340, 40], littleViewport: [900, 640], input: "AppKit devKeyEquivalent send:true and devClick; no simulated native find events", foregroundBefore: frontApp(), bundle: frozenBundle ? { path: resolve(bundleArg), sha256: createHash("sha256").update(frozenBundle).digest("hex"), bytes: frozenBundle.length, assets: existsSync(assetRoot) ? assetRoot : null } : null, legs: [] };
 let instance = null;
@@ -164,12 +153,12 @@ const exerciseReplacement = async (leg) => {
   await rep.check(`${leg}/replace-noneditable-note`, async () => {
     await pageEval("a", '(document.activeElement.blur(), true)');
     await press("w1", "f", 3, ["command", "option"]);
-    await until("replace mounted", 'return S().find.a?.replace && bars("a").length ? true : null;');
+    await until("replace mounted", 'return S().find.a?.replace ? getBar("a") : null;');
     await query("w1", "a", "needle", 3);
     await clickInFind("w1", "a", 70, 60);
     await type("w1", "x");
     await clickInFind("w1", "a", 270, 60);
-    const shown = await until("noneditable replacement note", 'return rendering("a").then(([r]) => { const text = bars("a").flatMap(descendants).flatMap((f) => typeof f.memoizedProps?.children === "string" ? [f.memoizedProps.children] : []); return r?.state?.note === "Not in a text field" || text.includes("Not in a text field") ? { r, text } : null; });');
+    const shown = await until("noneditable replacement note", 'return rendering("a").then(([r]) => { return r?.state?.note === "Not in a text field" ? { r, text: [] } : null; });');
     return { shown, capture: await capture(leg, "main-replace-noneditable", "w1", "a", 79) };
   });
   await press("w1", "\u001b", 53);
@@ -183,7 +172,7 @@ const exerciseReplacement = async (leg) => {
     await pageEval("a", '(() => { document.querySelector("p").textContent = "Editable fixture"; const input = document.querySelector("input"); input.value = "needle needle"; input.focus(); input.setSelectionRange(0,0); return input.value; })()');
     await sample("input-focused");
     await press("w1", "f", 3, ["command", "option"]);
-    await until("replace mounted", 'return S().find.a?.replace && bars("a").length ? true : null;');
+    await until("replace mounted", 'return S().find.a?.replace ? getBar("a") : null;');
     await sample("find-replace-focused");
     await press("w1", "a", 0, ["command"]);
     await type("w1", "needle");
@@ -275,7 +264,7 @@ const exercise = async (leg, label, windowId, tabId) => {
   }
   await rep.check(`${leg}/${label}/escape-returns-page-focus`, async () => {
     const result = await press(windowId, "\u001b", 53);
-    await until("find closed", `return S().find[${JSON.stringify(tabId)}]?.open === false && bars(${JSON.stringify(tabId)}).length === 0 ? true : null;`);
+    await until("find closed", `return getBar(${JSON.stringify(tabId)}).then((bar) => S().find[${JSON.stringify(tabId)}]?.open === false && !bar ? true : null);`);
     const focused = await until("page focus after close", `return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 }).then((r) => /RenderWidgetHostViewCocoa/.test(r.firstResponder) ? r : null);`);
     return { result, focused };
   });
@@ -290,14 +279,12 @@ try {
       instance = await launch(resolve(appArg), { ...(frozenBundle ? { js: `127.0.0.1:${server.address().port}` } : {}), data: join(out, leg, "data"), fresh: true, session: fixture, onboarded: true, probe: true, env, ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acPerf && !!ac.shell.devKeyEquivalent" });
       await until("fixture page", "return S().tabs.a?.title === 'FIND FIXTURE' ? true : null;", 15000);
       evidence.legs.push({ leg, pid: instance.pid, toolbarAvailable: await run("return globalThis.expo.modules.SolaraToolbar.available();") });
-      if (leg === "legacy") {
+      {
         const peek = await run(`return S().openPeek("a", ${JSON.stringify(url("peek"))});`);
         await until("peek fixture", `return S().tabs[${JSON.stringify(peek)}]?.title === 'FIND FIXTURE' ? true : null;`, 15000);
         await exercise(leg, "peek", "w1", peek);
         await run('ac.peek.dismissPeek("w1"); return true;');
         await until("peek closed", 'return !S().peeks.w1 ? true : null;');
-      } else {
-        rep.log("Native pooled Peek has no FindBar mount before this migration; find presentation there is outside this driver.");
       }
       await exercise(leg, "main", "w1", "a");
       await exerciseReplacement(leg);

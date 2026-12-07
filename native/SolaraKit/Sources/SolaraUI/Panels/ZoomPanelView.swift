@@ -4,6 +4,12 @@ public struct ZoomPanelState: Decodable, Equatable, Sendable {
   public var zoom: Double
   public var dark: Bool
   public var theme: [String: String]
+
+  public init(zoom: Double, dark: Bool, theme: [String: String]) {
+    self.zoom = zoom
+    self.dark = dark
+    self.theme = theme
+  }
 }
 
 public enum ZoomPanelEvent: Equatable, Sendable {

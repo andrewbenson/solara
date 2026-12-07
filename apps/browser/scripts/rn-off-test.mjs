@@ -119,7 +119,7 @@ const listenPages = async () => {
     hits.push(req.url);
     const name = req.url.slice(1).replace(/[^a-z0-9-]/gi, "") || "page";
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(`<!doctype html><title>${name}</title><p id="ready">${name}</p><a href="/linked">link</a>`);
+    res.end(`<!doctype html><title>${name}</title><p id="ready" tabindex="0">${name}</p><a href="/linked">link</a>`);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { url: (name) => `http://127.0.0.1:${server.address().port}/${name}`, hits, close: () => server.close() };
@@ -149,7 +149,10 @@ const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
 const running = new Set();
 let auditing = false;
 const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true }) => {
-  const fixture = fresh && tabs ? session({ tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })) }) : undefined;
+  const fixture = fresh && tabs ? session({
+    tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
+    settings: { showSelectionSearch: true },
+  }) : undefined;
   const app = await launch(appPath, {
     data: join(scratch, name), fresh, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
     env: { SOLARA_REACT_NATIVE: off ? "0" : null, ...env },
@@ -472,23 +475,70 @@ async function audit(app, pages) {
     const snap = await snapshot(app);
     return { handledBy: pressed.handledBy, tabs: win.tabIds.length, newTabAvailable: snap.newTabAvailable, hostedKinds: snap.hostedKinds };
   });
+  const overlay = (window, kind) => window?.overlays?.find((item) => item.tabId === "t1" && item.kind === kind && item.visible);
+  const openControls = (kind) => app.probe("pane.controls", { windowId: "w1", kind }, { timeout: 5000 });
+  const clickOutside = async (area) => {
+    const clicked = await app.probe("input.click", {
+      windowId: "w1", x: area.x + area.width / 2, y: area.y + area.height / 2, asKey: true,
+    }, { timeout: 5000 });
+    assert.match(clicked.hit ?? "", /PopoverView/, `outside click reached ${q(clicked)}`);
+  };
   await check("audit-zoom", async () => {
     await press(app, "1", 18, ["command"], inPage);
     await until("tab t1 is selected", w, (x) => x?.selectedTabId === "t1");
     const pressed = await press(app, "=", 24, ["command"], inPage);
-    const zoomed = async () => {
-      const s = await snapshot(app);
-      return { zoom: s.tabs?.find((t) => t.id === "t1")?.zoom, overlays: browserWindow(s)?.overlays?.map((o) => o.kind), handledBy: pressed.handledBy };
-    };
-    const seen = await until("⌘= zooms the page", zoomed, (z) => z.zoom > 1);
-    await press(app, "0", 29, ["command"], inPage);
-    return seen;
+    try {
+      await openControls("zoom");
+      const seen = await until("⌘= zooms the page and the zoom popover is visible", () => snapshot(app), (s) =>
+        s.tabs?.find((t) => t.id === "t1")?.zoom > 1 && overlay(browserWindow(s), "zoom")?.opacity === 1);
+      await clickOutside(overlay(browserWindow(seen), "zoom").area);
+      await until("zoom popover closes", w, (win) => !overlay(win, "zoom"));
+      return { handledBy: pressed.handledBy, overlay: overlay(browserWindow(seen), "zoom") };
+    } finally {
+      await press(app, "0", 29, ["command"], inPage);
+    }
   });
   await check("audit-find", async () => {
     const pressed = await press(app, "f", 3, ["command"], inPage);
-    const snap = await until("⌘F opens Find", () => snapshot(app), (s) => s.tabs?.find((t) => t.id === "t1")?.find?.open);
-    await press(app, "\u001b", 53, [], inPage);
-    return { handledBy: pressed.handledBy, paneOverlays: browserWindow(snap).paneOverlays };
+    try {
+      const win = await until("⌘F shows the Find bar", w, (win) => overlay(win, "find")?.opacity === 1);
+      await press(app, "\u001b", 53, [], { send: true });
+      await until("Escape closes Find", w, (win) => !overlay(win, "find"));
+      return { handledBy: pressed.handledBy, overlay: overlay(win, "find") };
+    } finally {
+      const state = await snapshot(app);
+      if (state.tabs?.find((tab) => tab.id === "t1")?.find?.open) await press(app, "\u001b", 53, [], inPage);
+    }
+  });
+  await check("audit-site-info", async () => {
+    await openControls("siteControls");
+    const win = await until("Site Controls shows loaded permissions", w, (win) => overlay(win, "siteControls")?.permissions.includes("camera"));
+    await clickOutside(overlay(win, "siteControls").area);
+    await until("Site Controls closes", w, (win) => !overlay(win, "siteControls"));
+    return { overlay: overlay(win, "siteControls") };
+  });
+  await check("audit-selection-search", async () => {
+    const page = await app.page(`/${pageName}-1`, { timeout: 10000 });
+    try {
+      await page.eval(`(() => {
+        const word = document.querySelector("#ready");
+        word.focus({ preventScroll: true });
+        const opts = { bubbles: true, button: 0 };
+        document.dispatchEvent(new MouseEvent("mousedown", opts));
+        const range = document.createRange();
+        range.selectNodeContents(word);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        document.dispatchEvent(new MouseEvent("mouseup", opts));
+        return true;
+      })()`);
+      const win = await until("the selection search bar appears", w, (win) => overlay(win, "selection")?.opacity === 1);
+      await page.eval("getSelection().removeAllRanges(); true");
+      await until("clearing the selection closes its bar", w, (win) => !overlay(win, "selection"));
+      return { overlay: overlay(win, "selection") };
+    } finally {
+      page.close();
+    }
   });
   await check("audit-omnibox", async () => {
     const pressed = await press(app, "l", 37, ["command"], inPage);

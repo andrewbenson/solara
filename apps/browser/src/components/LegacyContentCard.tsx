@@ -10,7 +10,6 @@ import { nativeWrite } from "../store/nativeStore";
 import { useWindowId } from "../store/hooks";
 import type { Tab } from "../store/types";
 import { NativeBookmarksBar } from "./bookmarks/NativeBookmarksBar";
-import { POPOVER_MARGIN } from "./layout/controls";
 import { NO_TOOLBAR, splitGeometry, toolbarGeometry, type Rect, type ToolbarGeometry } from "./layout/geometry";
 import { patchPage, useFullscreenTab } from "./layout/pageState";
 import { useTabDrag } from "./layout/tabDrag";
@@ -18,12 +17,12 @@ import { useNativePanePromptsTheme } from "./layout/nativePaneOverlays";
 import { useFormColors } from "./settings/controls";
 import { SplitFallback } from "./layout/SplitFallback";
 import { useWindowShell } from "./layout/ShellBackdrop";
-import { dropPaneStatusStyle, dropPopoversOverCard, paneRootDrawn, publishPaneStatusStyle, publishPopoversOverCard, subscribePaneFeed } from "./layout/paneFeed";
+import { dropPaneStatusStyle, paneRootDrawn, publishPaneStatusStyle, subscribePaneFeed } from "./layout/paneFeed";
 import { nativeSplitPanes } from "./layout/nativeSplitChrome";
 import { SplitToolbarPageFacts, useSplitToolbarTheme } from "./layout/SplitToolbarPageFacts";
 import { dockMoving, useDockMotion, usePeekEdge } from "./layout/dockMotion";
 import { FrozenPage } from "./layout/frozenPage";
-import { setCardAnchor, setUrlAnchor, useCardAnchors, useNativePopoverAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths } from "./layout/windowLayout";
+import { setCardAnchor, setUrlAnchor, useCardAnchors, useAddressBarInSidebar, useNativeWindowPreferences, useToolbarExtensionsWidths } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
 import { SmallWindowCard } from "./SmallWindowCard";
 import { NativeDisplayShareBand } from "./media/NativeDisplayShareBand";
@@ -34,7 +33,7 @@ import { useNativeWindowAnchors } from "./layout/shellLayout";
 import { InlinePeekSlot } from "./peek/InlinePeekSlot";
 import { TabWebView } from "./InlinePage";
 import { PooledPageProps } from "./PooledPageProps";
-import { PageOverlays, BesidePeekPopovers } from "./PaneContent";
+import { PageOverlays } from "./PaneContent";
 
 
 export function LegacyContentCard({ small }: { small: boolean }) {
@@ -63,7 +62,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [measuredOrigin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   const nativeAnchors = useNativeWindowAnchors(windowId);
-  const nativePopovers = useNativePopoverAnchors((state) => nativeAnchors ? state[windowId] : undefined);
   const nativeContent = useCardAnchors((state) => nativeAnchors ? state[windowId] : undefined);
   const origin = useMemo(() => nativeContent ? { x: nativeContent.left, y: nativeContent.top } : measuredOrigin, [nativeContent, measuredOrigin]);
   const container = useRef<View>(null);
@@ -156,16 +154,8 @@ export function LegacyContentCard({ small }: { small: boolean }) {
     [windowId],
   );
 
-  const windowToolbar = !split && !fullscreenTab && !addressInSidebar && !small;
   const peekEdge = usePeekEdge(windowId);
-  const activeRect = activeId ? panes[activeId] : undefined;
-  const popoversOverCard = peekEdge !== undefined && addressInSidebar && !small && !fullscreenTab && origin && activeRect ? activeId : undefined;
-  const [feedOwner] = useState(() => ({}));
-  useLayoutEffect(() => {
-    if (paneRoots) publishPopoversOverCard(windowId, feedOwner, popoversOverCard);
-  }, [paneRoots, windowId, popoversOverCard]);
-  useEffect(() => () => dropPopoversOverCard(windowId, feedOwner), [windowId]);
-
+  const windowToolbar = !split && !fullscreenTab && !addressInSidebar && !small;
   return (
     <View
       nativeID="solara-page-content"
@@ -207,7 +197,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
               neighbour={page.neighbour}
               updateFrozenBar={updateFrozenBar}
               windowToolbar={windowToolbar}
-              popovers={tabId !== popoversOverCard}
               peekShown={!!peekId}
               nativePane={shell && nativeSplitPanes && !!split?.tabIds.includes(tabId)}
               paneRoots={paneRoots}
@@ -223,16 +212,6 @@ export function LegacyContentCard({ small }: { small: boolean }) {
       )}
       {shell && nativeSplitPanes && split && size.width > 0 &&
         split.tabIds.map((tabId) => <SplitToolbarPageFacts key={tabId} tabId={tabId} />)}
-      {size.width > 0 && popoversOverCard && origin && activeRect && peekEdge !== undefined && (
-        <BesidePeekPopovers
-          tabId={popoversOverCard}
-          left={Math.max(activeRect.x, peekEdge - origin.x) + POPOVER_MARGIN}
-          top={activeRect.y + POPOVER_MARGIN}
-          room={size.width}
-          placements={nativePopovers}
-          origin={origin}
-        />
-      )}
       {!shell && <SplitFallback windowId={windowId} peekRight={peekEdge} />}
       {!small && !pooled && <InlinePeekSlot windowId={windowId} />}
     </View>
@@ -261,7 +240,6 @@ const TabPane = memo(function TabPane({
   neighbour,
   updateFrozenBar,
   windowToolbar,
-  popovers,
   peekShown,
   nativePane,
   paneRoots,
@@ -288,7 +266,6 @@ const TabPane = memo(function TabPane({
   neighbour: boolean;
   updateFrozenBar: (tabId: string, height: number) => void;
   windowToolbar: boolean;
-  popovers: boolean;
   peekShown: boolean;
   nativePane: boolean;
   paneRoots: boolean;
@@ -390,7 +367,6 @@ const TabPane = memo(function TabPane({
                 fullscreen={fullscreen}
                 newTabShown={newTabShown}
                 statusStyle={statusStyle}
-                popovers={popovers}
                 cliPill={!peekShown && (fullscreen || focused || !inSplit)}
               />
             )}

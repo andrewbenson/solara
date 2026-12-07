@@ -390,10 +390,10 @@ The root causes, in the order the work list should take them:
 | Sidebar | ran: none | ran: none | `sidebarShell` null | A guest of the React Native window root; `HostedModule.OnCreate` declares the hosted kinds | `Sidebar.tsx`, `components/sidebar/{NativeSidebar.tsx,sidebarShell.ts,state.ts,actions.ts,AddressBar.tsx,nativeDrag.ts}` | N4a, N4b |
 | Omnibox, command panel | ran: fails | ran: fails | ⌘L reaches its command, but nothing opens | Panel placement is in JS | `CommandPanel.tsx`, `components/omnibox/{NativeOmniboxBar.tsx,nativeBar.tsx,nativeActions.ts}` | N5 |
 | New Tab page | ran: tab added | ran: tab added | ⌘T adds a tab; its New Tab page is not drawn | New Tab is a React Native pane | `NewTabPage.tsx`, `components/ntp/*` | N6b |
-| Find | ran: opens | ran: opens | ⌘F sets the tab's find state; Escape doesn't close it | The bar is in JS | `FindBar.tsx`, `components/layout/PaneOverlays.tsx` | N6a |
-| Zoom | ran: works | ran: works | — (the popover's anchor is still JS) | — | `components/site/ZoomHost.tsx`, `PaneOverlays.tsx` | N6a |
-| Site info | read (N8a: set up) | read (N8a: set up) | No popover | `NativeSiteControls` refreshes from the extension catalog emitter `ToolbarLaunch` sets at native launch (N8a); placement is JS | `components/site/SitePanelHost.tsx` | N6a |
-| Selection search | read (N8a: set up) | read (N8a: set up) | No bar | `SettingsLaunch` starts `NativeSelectionTools` at native launch (N8a); placement is JS | `components/site/SelectionHost.tsx` | N6a |
+| Find | native | native | The Swift Find bar and page commands use the active pane | Native launch starts the pane overlay host (N8a) | none for the bar | N6a |
+| Zoom | native | native | The Swift zoom popover anchors to the active pane | Native launch starts the pane overlay host (N8a) | none for the popover | N6a |
+| Site info | native | native | The Swift popover displays the page's permissions | `ToolbarLaunch` sets the extension catalog emitter at native launch (N8a) | none for the popover | N6a |
+| Selection search | native | native | The Swift bar follows selections in the active page | `SettingsLaunch` starts `NativeSelectionTools` at native launch (N8a) | none for the bar | N6a |
 | Sad tab | ran: fails | ran: fails | The pooled page crashes; no sad tab shows | Overlay state is JS | `components/layout/sadTabState.ts`, `PaneOverlays.tsx` | N6b |
 | Status bubble, pane overlays | read (N8a: set up) | read (N8a: set up) | No overlays | `MediaLaunch` runs `NativePaneOverlays.start()` at native launch (N8a); overlays are still placed by JS panes | `PaneContent.tsx`, `PaneOverlays.tsx`, `components/layout/nativePaneOverlays.ts` | N6b |
 | Swipe | read | read | No pages to swipe between | No page host | `components/layout/{SwipeOverlay.tsx,swipeMotion.ts}` | N6b |

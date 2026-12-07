@@ -7,18 +7,13 @@ import { panePromptsNativeIn } from "../lib/pagesPool";
 import { nativeForwardOverlay } from "@solara/store";
 import { useNativeTabProjection } from "../store/workspaceReads";
 import { CliControlPill } from "./CliControlPill";
-import { FindBar } from "./FindBar";
-import { POPOVER_MARGIN } from "./layout/controls";
 import { NO_TOOLBAR, splitGeometry, toolbarGeometry, type ToolbarGeometry } from "./layout/geometry";
-import { patchPage, useFullscreenTab, usePages } from "./layout/pageState";
+import { patchPage, useFullscreenTab } from "./layout/pageState";
 import { SadTab, StatusBubble } from "./layout/PaneOverlays";
 import { useNativePanePromptsPane } from "./layout/nativePaneOverlays";
-import { markPaneRootDrawn, usePaneStatusStyle, usePopoversOverCard } from "./layout/paneFeed";
+import { markPaneRootDrawn, usePaneStatusStyle } from "./layout/paneFeed";
 import { nativeAddressBarInSidebar, useNativeWindowPreferences } from "./layout/windowLayout";
 import { NewTabPage } from "./NewTabPage";
-import { SiteControls } from "./site/SitePanelHost";
-import { ZOOM_POPOVER_WIDTH, ZoomPopover } from "./site/ZoomHost";
-import { SelectionHost } from "./site/SelectionHost";
 import { NavigationOverlays } from "./layout/SwipeOverlay";
 
 
@@ -34,7 +29,6 @@ export function PageOverlays({
   fullscreen,
   newTabShown,
   statusStyle,
-  popovers = true,
   cliPill = false,
   peek = false,
   nativePrompts = false,
@@ -46,16 +40,13 @@ export function PageOverlays({
   fullscreen: boolean;
   newTabShown: boolean;
   statusStyle?: Animated.WithAnimatedValue<ViewStyle>;
-  popovers?: boolean;
   cliPill?: boolean;
   peek?: boolean;
   nativePrompts?: boolean;
 }) {
-  const popover = usePages((s) => s.popover[tabId] ?? null);
   const zoom = useNativeTabProjection(tabId, (t) => t?.zoom ?? 1);
   const promptAnchor = usePaneOverlayAnchors((s) => s.panePrompts?.[windowId]?.includes(tabId) === true);
   const shareAnchor = usePaneOverlayAnchors((s) => s["media.sharePicker"]?.[windowId]?.includes(tabId) === true);
-  const popoverSide = toolbar ? { right: POPOVER_MARGIN } : { left: POPOVER_MARGIN };
   const nativeCli = nativePrompts;
   useNativePanePromptsPane(windowId, tabId, nativePrompts, {
     urlLeft: geometry.urlLeft,
@@ -68,19 +59,15 @@ export function PageOverlays({
   });
   return (
     <>
-      <FindBar tabId={tabId} windowId={windowId} />
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, statusStyle]}>
         <StatusBubble tabId={tabId} windowId={windowId} />
       </Animated.View>
       {!nativePrompts && <SadTab tabId={tabId} nativeAllowed={!peek} />}
       {cliPill && !nativeCli && <CliControlPill tabId={tabId} style={statusStyle} nativeAllowed={!peek} />}
-      {popovers && <SiteControls tabId={tabId} open={popover === "siteControls"} {...popoverSide} top={POPOVER_MARGIN} />}
-      {popovers && popover === "zoom" && <ZoomPopover tabId={tabId} {...popoverSide} top={POPOVER_MARGIN} nativeAllowed={!peek} />}
       {promptAnchor && <SolaraHostedView kind="panePrompts" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       {shareAnchor && <SolaraHostedView kind="media.sharePicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       {(peek || !windowShellActive(windowId)) && <SolaraHostedView kind="media.castPicker" windowId={windowId} state={tabId} pointerEvents="box-none" style={StyleSheet.absoluteFill} />}
       <NavigationOverlays tabId={tabId} windowId={windowId} geometry={geometry} peek={peek} />
-      {!nativePrompts && <SelectionHost tabId={tabId} nativeAllowed={!peek} />}
     </>
   );
 }
@@ -108,7 +95,6 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
   const [nativePrompts] = useState(() => panePromptsNativeIn(windowId));
   const [nativeLayout] = useState(() => windowNativeLayout(windowId));
   const statusStyle = usePaneStatusStyle(tabId);
-  const overCard = usePopoversOverCard(windowId);
   const [feedOwner] = useState(() => ({}));
   const drawing = shown && !nativeFallback;
   useLayoutEffect(() => {
@@ -145,7 +131,6 @@ export function PaneContent({ windowId, tabId, shown, nativeFallback = false }: 
           fullscreen={fullscreen}
           newTabShown={newTabShown}
           statusStyle={statusStyle}
-          popovers={overCard !== tabId}
           cliPill={!peekShown && (fullscreen || focused || !inSplit)}
           nativePrompts={nativePrompts}
         />
@@ -165,17 +150,3 @@ const NativePageContent = memo(function NativePageContent({ windowId, tabId, inS
   }, [blank, tabId]);
   return blank && !inSplit && !emptyCard ? <NewTabPage key={tabId} windowId={windowId} tabId={tabId} toolbar={toolbar} /> : null;
 });
-
-export function BesidePeekPopovers({ tabId, left, top, room, placements, origin }: { tabId: string; left: number; top: number; room: number; placements?: Record<string, readonly [number, number, number, number]>; origin: { x: number; y: number } }) {
-  const popover = usePages((s) => s.popover[tabId] ?? null);
-  const fit = (key: string, width: number) => {
-    const rect = placements?.[key];
-    return rect ? { left: rect[0] - origin.x, top: rect[1] - origin.y } : { left: Math.max(POPOVER_MARGIN, Math.min(left, room - width - POPOVER_MARGIN)), top };
-  };
-  return (
-    <>
-      <SiteControls tabId={tabId} open={popover === "siteControls"} {...fit("siteControls", 288)} />
-      {popover === "zoom" && <ZoomPopover tabId={tabId} {...fit("zoom", ZOOM_POPOVER_WIDTH)} />}
-    </>
-  );
-}

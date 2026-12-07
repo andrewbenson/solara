@@ -18,7 +18,6 @@ final class NativeSiteControls {
   var extensions: NativeSiteControlsContribution? { didSet { refresh() } }
   var translate: NativeSiteControlsContribution? { didSet { refresh() } }
   private var menus: [WeakSiteMenu] = []
-  private var parked: [ObjectIdentifier: NativeSiteMenu] = [:]
   private var started = false
   private var blockerObserver: NSObjectProtocol?
   private var mediaListener: UUID?
@@ -65,32 +64,6 @@ final class NativeSiteControls {
     startWhenReady()
   }
 
-  func reusableMenu(tabId: String, window: NSWindow) -> NativeSiteMenu? {
-    guard let menu = menus.reversed().lazy.compactMap(\.value).first(where: { $0.canRehost(tabId: tabId, window: window) }) else { return nil }
-    parked[ObjectIdentifier(menu)] = nil
-    return menu
-  }
-
-  func park(_ menu: NativeSiteMenu, anchor: NSView, window: NSWindow) -> Bool {
-    guard let tabId = menu.tabId, let root = window.contentView, menu.canRehost(tabId: tabId, window: window) else { return false }
-    let id = ObjectIdentifier(menu)
-    let frame = anchor.convert(anchor.bounds, to: root)
-    let popover = menu.popover
-    parked[id] = menu
-    menu.onClosed = { [weak self, weak popover] in
-      popover?.removeFromSuperview()
-      self?.parked[id] = nil
-    }
-    popover.autoresizingMask = []
-    root.addSubview(popover, positioned: .above, relativeTo: nil)
-    popover.frame = frame
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak menu] in
-      guard let self, let menu, self.parked[id] === menu else { return }
-      menu.dismiss()
-    }
-    return true
-  }
-
   private func refreshBlockerStatus() {
     menus.removeAll { $0.value == nil }
     for menu in menus { menu.value?.refreshBlockerStatus() }
@@ -102,6 +75,10 @@ final class NativeSiteControls {
   }
 
   #if DEBUG
+  func overlayDescription(windowId: String, tabId: String) -> [String: Any]? {
+    menus.lazy.compactMap { $0.value?.overlayDescription(windowId: windowId, tabId: tabId) }.first
+  }
+
   func describe(windowId: String) -> String {
     let cards = menus.compactMap { $0.value?.describe(windowId: windowId) }
     guard let data = try? JSONSerialization.data(withJSONObject: cards) else { return "[]" }
@@ -137,7 +114,7 @@ final class NativeSiteMenu {
   let body = SitePanelView(frame: .zero)
   let popover: PopoverView
   var onClosed: (() -> Void)?
-  private let popoverRevision: UInt64
+  let revision: UInt64
   private var input: JSONValue
   private var context: JSONValue = [:]
   private var session = SiteControlsSession()
@@ -154,7 +131,7 @@ final class NativeSiteMenu {
 
   init(input: JSONValue) {
     self.input = input
-    popoverRevision = NativeSelectionTools.zoomRevision(input["tabId"]?.string ?? "")
+    revision = NativeSelectionTools.zoomRevision(input["tabId"]?.string ?? "")
     popover = PopoverView(body: body)
     popover.autoresizingMask = [.width, .height]
     body.favicons = NewTabNetwork.favicons
@@ -165,6 +142,17 @@ final class NativeSiteMenu {
   }
 
   #if DEBUG
+  func overlayDescription(windowId: String, tabId: String) -> [String: Any]? {
+    guard self.tabId == tabId, describe(windowId: windowId) != nil else { return nil }
+    var value = PanePopoverWrap.describe(popover, body: body)
+    value["permissions"] = settings?.object?.keys.sorted() ?? []
+    value["visiblePermissions"] = displayed?.items.compactMap { item in
+      guard let id = item.id, id.hasPrefix("perm:") else { return nil }
+      return String(id.dropFirst("perm:".count))
+    } ?? []
+    return value
+  }
+
   func describe(windowId: String) -> [String: Any]? {
     guard !closed, context["windowId"]?.string == windowId, body.window != nil, !body.isHiddenOrHasHiddenAncestor else { return nil }
     let frame = popover.cardFrame
@@ -173,10 +161,6 @@ final class NativeSiteMenu {
   #endif
 
   var tabId: String? { input["tabId"]?.string }
-
-  func canRehost(tabId: String, window: NSWindow) -> Bool {
-    self.tabId == tabId && popover.window === window && matches(context, scope: scope)
-  }
 
   func update(_ next: JSONValue) {
     guard !closed else { return }
@@ -198,7 +182,7 @@ final class NativeSiteMenu {
     guard !closed else { return }
     close()
     guard let tabId = input["tabId"]?.string, NativeSelectionTools.popoverSnapshot()[tabId] == "siteControls",
-      NativeSelectionTools.zoomRevision(tabId) == popoverRevision else { return }
+      NativeSelectionTools.zoomRevision(tabId) == revision else { return }
     _ = NativeSelectionTools.setPopover(tabId, value: nil)
   }
 
@@ -397,7 +381,7 @@ final class NativeSiteMenu {
 
   private func matches(_ captured: JSONValue, scope: PageActionScope?) -> Bool {
     guard !closed, let id = captured["tabId"]?.string, NativeSelectionTools.popoverSnapshot()[id] == "siteControls",
-      NativeSelectionTools.zoomRevision(id) == popoverRevision else { return false }
+      NativeSelectionTools.zoomRevision(id) == revision else { return false }
     if !NativeStoreHandle.ownsWorkspace {
       return scope == nil && ["tabId", "windowId", "profileId", "url", "pageEngine", "navigationSeq", "mount"].allSatisfy { context[$0] == captured[$0] }
     }

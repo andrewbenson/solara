@@ -86,7 +86,7 @@ enum NativePaneOverlays {
 
   static func start() {
     HostedSadTab.register()
-    HostedSelectionBar.register()
+    NativePageOverlays.shared.start()
     HostedSwipeCapsule.register()
     HostedFrozenPage.register()
     PanePrompts.start()
@@ -193,14 +193,15 @@ enum NativePaneOverlays {
       }
       let hosted = [
         HostedSadTab.describe(windowId),
-        HostedSelectionBar.describe(windowId),
+        ["tabs": NativePageOverlays.shared.snapshot(windowId)],
         HostedSwipeCapsule.describe(windowId),
         HostedFrozenPage.describe(windowId),
         NativeSplitChrome.frozenSnapshot(windowId),
       ].compactMap { $0 }
       for entry in hosted {
+        guard let entries = entry["tabs"] as? [String: [String: Any]], !entries.isEmpty else { continue }
         var tabs = value?["tabs"] as? [String: [String: Any]] ?? [:]
-        for (tabId, overlays) in entry["tabs"] as? [String: [String: Any]] ?? [:] {
+        for (tabId, overlays) in entries {
           tabs[tabId, default: [:]].merge(overlays) { _, inline in inline }
         }
         if value == nil { value = ["top": false, "inCard": false] }
@@ -218,7 +219,7 @@ enum NativePaneOverlays {
 }
 
 @MainActor
-final class PanePopoverWrap: NSView {
+class PanePopoverWrap: NSView {
   var onLeave: (() -> Void)?
   var onReturn: (() -> Void)?
   var onResize: (() -> Void)?
@@ -250,6 +251,27 @@ final class PanePopoverWrap: NSView {
     super.viewDidUnhide()
     if window != nil { onReturn?() }
   }
+
+  #if DEBUG
+  static func inWindow(_ view: NSView, _ rect: CGRect) -> [Double] {
+    let frame = view.convert(rect, to: nil)
+    let height = view.window?.contentView?.bounds.height ?? 0
+    return [frame.minX, height - frame.maxY, frame.width, frame.height]
+  }
+
+  static func describe(_ popover: PopoverView, body: NSView) -> [String: Any] {
+    var controls: [String: [Double]] = [:]
+    func walk(_ view: NSView) {
+      if view.accessibilityRole() == .button, let label = view.accessibilityLabel() {
+        controls[label] = inWindow(view, view.bounds)
+      }
+      view.subviews.forEach(walk)
+    }
+    walk(body)
+    return ["hidden": popover.isHiddenOrHasHiddenAncestor, "frame": inWindow(popover, popover.bounds),
+      "card": inWindow(popover, popover.cardFrame), "opacity": popover.presentedOpacity, "controls": controls]
+  }
+  #endif
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
@@ -389,10 +411,8 @@ final class PaneOverlayHost {
   let windowId: String
   private var stopped = false
   private var sadTabs: [String: SadTabView] = [:]
-  private var zooms: [String: PanePopover<ZoomPanelView>] = [:]
   private var histories: [String: PanePopover<HistoryPanelView>] = [:]
   private var historyInstances: [String: Int] = [:]
-  private var selections: [String: SelectionBarView] = [:]
   private var cliPills: [String: CliControlPillView] = [:]
   private var swipes: [String: (wrap: PanePopoverWrap, capsule: SwipeCapsuleView)] = [:]
   private var navigationSwipes: [String: NativeNavigationSwipe] = [:]
@@ -421,38 +441,19 @@ final class PaneOverlayHost {
   func refresh() { apply(fromJS) }
 
   func shows(_ tabId: String) -> Bool {
-    sadTabs[tabId] != nil || selections[tabId] != nil || cliPills[tabId] != nil || prompts.values.contains { $0.tabId == tabId } || choosers.values.contains { $0.tabId == tabId }
+    sadTabs[tabId] != nil || cliPills[tabId] != nil || prompts.values.contains { $0.tabId == tabId } || choosers.values.contains { $0.tabId == tabId }
   }
 
   func apply(_ tabs: [String: Any]) {
     guard !stopped else { return }
     fromJS = tabs
     var sad = Set<String>()
-    var zoomed = Set<String>()
     var listed = Set<String>()
-    var selected = Set<String>()
     var piloted = Set<String>()
     for (tabId, value) in tabs {
       if !PanePrompts.owns(tabId), let data = entry(value, kind: "sadTab", tabId: tabId), let json = String(data: data, encoding: .utf8), let state = SadTabState.decode(json), state.mode != nil {
         sad.insert(tabId)
         (sadTabs[tabId] ?? makeSadTab(tabId)).update(state)
-      }
-      if NativeSelectionTools.zoomShown(tabId), let data = entry(value, kind: "zoom", tabId: tabId), var state = try? JSONDecoder().decode(ZoomPanelState.self, from: data), let placement = PanelPopover.placement(data) {
-        zoomed.insert(tabId)
-        let zoom = zooms[tabId] ?? makeZoom(tabId)
-        state.zoom = NativeStoreHandle.store?.state.tabs[tabId]?.zoom ?? 1
-        let identity = PageIssuer.shared?.binding(tabId: tabId)?.identity
-        let revision = NativeSelectionTools.zoomRevision(tabId)
-        zoom.popover.onDismiss = { NativeSelectionTools.dismissZoom(tabId, revision: revision) }
-        zoom.body.onEvent = { event in
-          if case .step(let step) = event { NativeSelectionTools.zoom(tabId, identity: identity, step: Double(step)) }
-        }
-        zoom.body.update(state)
-        zoom.popover.set(placement: placement, dark: state.dark)
-      }
-      if let data = entry(value, kind: "selection", tabId: tabId), let theme = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let state = NativeSelectionTools.state(tabId, theme: theme) {
-        selected.insert(tabId)
-        (selections[tabId] ?? makeSelection(tabId)).update(state)
       }
       if let data = entry(value, kind: "history", tabId: tabId), let state = try? JSONDecoder().decode(HistoryPanelState.self, from: data), let placement = PanelPopover.placement(data) {
         listed.insert(tabId)
@@ -480,10 +481,6 @@ final class PaneOverlayHost {
     for found in PanePrompts.cliPills(in: windowId) {
       piloted.insert(found.tabId)
       (cliPills[found.tabId] ?? makeCliPill(found.tabId)).update(found.state)
-    }
-    for found in PanePrompts.selections(in: windowId) {
-      selected.insert(found.tabId)
-      (selections[found.tabId] ?? makeSelection(found.tabId)).update(found.state)
     }
     for tabId in PanePrompts.sadTabs(in: windowId) {
       guard let state = PanePrompts.sadTab(windowId, tabId) else { continue }
@@ -536,14 +533,6 @@ final class PaneOverlayHost {
     for (tabId, view) in sadTabs where !sad.contains(tabId) {
       view.removeFromSuperview()
       sadTabs[tabId] = nil
-    }
-    for (tabId, zoom) in zooms where !zoomed.contains(tabId) {
-      zoom.wrap.removeFromSuperview()
-      zooms[tabId] = nil
-    }
-    for (tabId, bar) in selections where !selected.contains(tabId) {
-      bar.removeFromSuperview()
-      selections[tabId] = nil
     }
     for (tabId, history) in histories where !listed.contains(tabId) {
       history.wrap.removeFromSuperview()
@@ -617,24 +606,6 @@ final class PaneOverlayHost {
       PanePrompts.chooserAction(self.windowId, tabId, chooserId, event)
     }
     return chooser
-  }
-
-  private func makeZoom(_ tabId: String) -> PanePopover<ZoomPanelView> {
-    let zoom = PanePopover(ZoomPanelView(frame: .zero))
-    zoom.body.onHeight = { [weak zoom] h in zoom?.setHeight(h) }
-    zoom.wrap.autoresizingMask = [.width, .height]
-    zooms[tabId] = zoom
-    return zoom
-  }
-
-  private func makeSelection(_ tabId: String) -> SelectionBarView {
-    let bar = SelectionBarView(frame: .zero)
-    bar.onSearch = { click in
-      NativeSelectionTools.search(tabId, click: ["metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt])
-    }
-    bar.autoresizingMask = [.width, .height]
-    selections[tabId] = bar
-    return bar
   }
 
   private func makeHistory(_ tabId: String) -> PanePopover<HistoryPanelView> {
@@ -727,18 +698,14 @@ final class PaneOverlayHost {
     navigationSwipes.values.forEach { $0.stop() }
     navigationSwipes = [:]
     sadTabs.values.forEach { $0.removeFromSuperview() }
-    zooms.values.forEach { $0.wrap.removeFromSuperview() }
     histories.values.forEach { $0.wrap.removeFromSuperview() }
-    selections.values.forEach { $0.removeFromSuperview() }
     cliPills.values.forEach { $0.removeFromSuperview() }
     swipes.values.forEach { $0.wrap.removeFromSuperview() }
     prompts.values.forEach { $0.popover.wrap.removeFromSuperview() }
     choosers.values.forEach { $0.popover.wrap.removeFromSuperview() }
     sadTabs = [:]
-    zooms = [:]
     histories = [:]
     historyInstances = [:]
-    selections = [:]
     cliPills = [:]
     swipes = [:]
     prompts = [:]
@@ -754,7 +721,6 @@ final class PaneOverlayHost {
       Self.place(view, in: slot(tabId), bottom: true)
       view.isHidden = view.superview == nil || view.showing == nil
     }
-    for (tabId, zoom) in zooms { zoom.place(in: slot(tabId)) }
     let prompting = Set(prompts.values.map(\.tabId)).union(choosers.keys)
     NativePaneOverlays.updatePromptDemand(windowId, tabs: prompting.filter { NativePaneOverlays.nativePromptSlot(windowId, $0) == nil })
     for entry in prompts.values {
@@ -766,10 +732,6 @@ final class PaneOverlayHost {
     }
     for (tabId, history) in histories { history.place(in: slot(tabId)) }
     for (tabId, pill) in cliPills { Self.place(pill, in: slot(tabId), bottom: false) }
-    for (tabId, bar) in selections {
-      Self.place(bar, in: slot(tabId), bottom: false)
-      bar.isHidden = bar.superview == nil
-    }
     for (tabId, entry) in swipes {
       Self.place(entry.wrap, in: slot(tabId), bottom: false)
       entry.capsule.frame = entry.wrap.bounds
@@ -863,7 +825,6 @@ final class PaneOverlayHost {
       for (tabId, view) in sadTabs {
         tabs[tabId, default: [:]]["sadTab"] = ["mode": (view.showing?.rawValue).map { $0 as Any } ?? NSNull(), "hidden": view.isHiddenOrHasHiddenAncestor, "frame": inWindow(view, view.bounds), "controls": view.controlFrames.mapValues { inWindow(view, $0) }]
       }
-      for (tabId, zoom) in zooms { tabs[tabId, default: [:]]["zoom"] = zoom.describe(inWindow) }
       for entry in prompts.values {
         let info: [String: Any]
         switch entry.kind {
@@ -887,10 +848,6 @@ final class PaneOverlayHost {
         info["focused"] = share.wrap.window.map { window in (window.firstResponder as? NSView).map { $0 === share.popover || $0.isDescendant(of: share.popover) } ?? false } ?? false
         tabs[tabId, default: [:]]["sharePicker"] = info
       }
-      for (tabId, bar) in selections {
-        tabs[tabId, default: [:]]["selection"] = ["hidden": bar.isHiddenOrHasHiddenAncestor, "area": inWindow(bar, bar.bounds), "bar": bar.barFrame.map { inWindow(bar, $0) } ?? NSNull(),
-          "button": bar.buttonFrame.map { inWindow(bar, $0) } ?? NSNull(), "above": bar.above, "opacity": bar.presentedOpacity]
-      }
       for (tabId, entry) in swipes {
         let c = entry.capsule
         let s = c.sample()
@@ -907,7 +864,7 @@ final class PaneOverlayHost {
       }
       let card = NativeWindowShell.host(windowId)?.shell.card
       let layer = PaneOverlays.shared.layer(windowId: windowId)
-      return ["top": layer != nil && card?.subviews.last === layer, "inCard": !(sadTabs.isEmpty && zooms.isEmpty && histories.isEmpty && swipes.isEmpty && selections.isEmpty && cliPills.isEmpty && casts.isEmpty && shares.isEmpty) && layer != nil && layer?.superview === card, "tabs": tabs]
+      return ["top": layer != nil && card?.subviews.last === layer, "inCard": !(sadTabs.isEmpty && histories.isEmpty && swipes.isEmpty && cliPills.isEmpty && casts.isEmpty && shares.isEmpty) && layer != nil && layer?.superview === card, "tabs": tabs]
     }
   #endif
 }
@@ -915,6 +872,19 @@ final class PaneOverlayHost {
 #if DEBUG && SOLARA_PROBES
 @MainActor
 public enum PaneOverlayRead {
+  public static func openControls(tabId: String, kind: String) -> Bool {
+    NativeSelectionTools.setPopover(tabId, value: kind)[tabId] == kind
+  }
+
+  public static func find(windowId: String, tabId: String) -> [String: Any]? {
+    guard let root = WindowHost.contentView(windowId) else { return nil }
+    return NativeFindBarView.inspect(root, tabId: tabId)
+  }
+
+  public static func site(windowId: String, tabId: String) -> [String: Any]? {
+    NativeSiteControls.shared.overlayDescription(windowId: windowId, tabId: tabId)
+  }
+
   public static func snapshot(windowId: String) -> [String: Any]? { NativePaneOverlays.snapshot(windowId) }
 
   public static func selection(windowId: String, tabId: String) -> [String: Any]? {

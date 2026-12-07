@@ -99,11 +99,9 @@ const HELPERS = `
 const S = () => ac.store.getState();
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
-const hostOf = (fiber) => { let f = fiber; while (f && !(f.stateNode && f.stateNode.measureInWindow)) f = f.child; return f && f.stateNode; };
-const measure = (fiber) => new Promise((r) => { const n = hostOf(fiber); return n ? n.measureInWindow((x, y, w, h) => r([x, y, w, h])) : r(null); });
-const first = (name) => { const f = acPerf.findFibers(name, 50).find((f) => !!f.child); return f ? measure(f) : Promise.resolve(null); };
+const findFrame = () => expo.modules.SolaraFindBar.devFindBar("w1", "a").then((raw) => raw ? JSON.parse(raw).surface : null);
 const patchA = (p) => acLayout.pages.setState((s) => ({ pages: { ...s.pages, a: { ...(s.pages.a || {}), ...p } } }));
-const openControls = () => JSON.parse(expo.modules.SolaraSitePanel.devPanels("w1")).filter((menu) => menu.tabId === "a" && Math.abs(menu.card[2] - 288) < 0.5).length;
+const siteCards = () => JSON.parse(expo.modules.SolaraSitePanel.devPanels("w1")).filter((menu) => menu.tabId === "a" && Math.abs(menu.card[2] - 288) < 0.5);
 const shot = (p) => ac.shell.devSnapshotWindow("w1", p);
 const pillFrame = () => globalThis.expo.modules.SolaraMedia.probe("media.cliPill", "w1").then(JSON.parse).then((rows) => rows.find((row) => row.opacity > 0.99)?.frame ?? null);
 const statusShift = () => {
@@ -227,12 +225,12 @@ try {
       await run(`S().activate("a"); S().setFind("a", { open: true, query: "selectable" }); patchA({ status: "https://example.com/a-link" }); acCli.indicator.setState({ shown: true }); return true;`);
       await untilSnapshot("the left pane is selected", (state) => state.windows[0]?.selectedTabId === "a");
       await sleep(1200);
-      g.split = { find: await until("find bar", `return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`), pages };
+      g.split = { find: await until("find bar", `return findFrame();`), pill: await until("native CLI pill", `return pillFrame();`), pages };
       await snap("split");
       const id = await run(`return Object.keys(S().splits)[0];`);
       await run(`S().updateSplit(${JSON.stringify(id)}, { sizes: [0.35, 0.65] }); return true;`);
       await sleep(1000);
-      g["split-resized"] = { find: await run(`return first("FindBarPanel");`), pill: await until("native CLI pill", `return pillFrame();`) };
+      g["split-resized"] = { find: await run(`return findFrame();`), pill: await until("native CLI pill", `return pillFrame();`) };
       g["split-resized"].pages = await splitPages();
       assert.ok(g["split-resized"].pages.a.frame[2] < g.split.pages.a.frame[2], "the left pane shrinks");
       assert.ok(g["split-resized"].pages.b.frame[2] > g.split.pages.b.frame[2], "the right pane grows");
@@ -268,7 +266,7 @@ try {
       await run(`S().updateSettings({ addressBar: "sidebar" }); if (S().windows.w1.sidebarOpen) S().toggleSidebar("w1"); return true;`);
       await sleep(1200);
       await run(`acLayout.pages.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", "siteControls") }); return true;`);
-      await until("site controls open", `return openControls() >= 1 || null;`);
+      await until("site controls open", `return siteCards().length === 1 || null;`);
       const counts = await run(`
         const out = [];
         const rnPeek = acLayout.peek.w1;
@@ -276,8 +274,7 @@ try {
         if (!rnPeek && !edge) throw new Error("no dock peek for w1");
         const show = () => (rnPeek ? Promise.resolve(rnPeek.show()) : edge("w1", { x: 2, y: 300 }));
         const hide = () => (rnPeek ? Promise.resolve(rnPeek.hide()) : edge("w1", null));
-        const beside = () => acPerf.findFibers("BesidePeekPopovers", 10).length;
-        const sample = (n) => n ? frame().then(() => { out.push([openControls(), beside()]); return sample(n - 1); }) : Promise.resolve(out);
+        const sample = (n) => n ? frame().then(() => { const cards = siteCards(); out.push([cards.length, cards[0]?.card[0] ?? 0]); return sample(n - 1); }) : Promise.resolve(out);
         return show().then(() => sample(rnPeek ? 30 : 90)).then((o) => hide().then(() => o));`);
       await run(`acLayout.pages.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", null) }); return true;`);
       const bad = counts.filter(([n]) => n !== 1);

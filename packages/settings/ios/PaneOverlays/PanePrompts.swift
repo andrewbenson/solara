@@ -207,7 +207,7 @@ enum PanePrompts {
   static func holds(_ windowId: String) -> Bool { !tabs(in: windowId) { $0.shown != PanePromptPage().shown }.isEmpty }
 
   static func draws(_ windowId: String) -> Bool {
-    if holds(windowId) || !selections(in: windowId).isEmpty { return true }
+    if holds(windowId) { return true }
     guard let window = windows[windowId] else { return false }
     if engineOffers.values.contains(where: { $0.scope.tab.windowId == windowId }) { return true }
     return ((window["theme"] as? [String: Any])?["cli"] as? [String: Any])?["shown"] as? Bool == true || (cliHideUntil[windowId] ?? 0) > ProcessInfo.processInfo.systemUptime
@@ -342,17 +342,6 @@ enum PanePrompts {
 
   private static func closePopups(_ tabId: String) {
     if NativeSelectionTools.popoverSnapshot()[tabId] == "popups" { _ = NativeSelectionTools.setPopover(tabId, value: nil) }
-  }
-
-  static func selections(in windowId: String) -> [(tabId: String, state: SelectionBarState)] {
-    guard let window = windows[windowId], let theme = window["theme"] as? [String: Any],
-      let store = NativeStoreHandle.store else { return [] }
-    let tabs = store.state.tabs
-    return NativeSelectionTools.shownSelectionTabIds.compactMap { tabId in
-      guard tabs[tabId]?.windowId == windowId, owns(tabId),
-        let state = NativeSelectionTools.state(tabId, theme: theme) else { return nil }
-      return (tabId, state)
-    }
   }
 
   private static func anchoredTab(_ browserId: Int) -> String? {

@@ -13,6 +13,21 @@ public struct FindBarState: Decodable, Equatable, Sendable {
   public var dark: Bool
   public var theme: [String: String]
 
+  public init(query: String, count: Int?, active: Int, replace: Bool, note: String?, noteError: Bool,
+    focusRequest: Int, previousTooltip: String, nextTooltip: String, dark: Bool, theme: [String: String]) {
+    self.query = query
+    self.count = count
+    self.active = active
+    self.replace = replace
+    self.note = note
+    self.noteError = noteError
+    self.focusRequest = focusRequest
+    self.previousTooltip = previousTooltip
+    self.nextTooltip = nextTooltip
+    self.dark = dark
+    self.theme = theme
+  }
+
   public static func decode(_ json: String) -> FindBarState? {
     guard let data = json.data(using: .utf8) else { return nil }
     return try? JSONDecoder().decode(FindBarState.self, from: data)

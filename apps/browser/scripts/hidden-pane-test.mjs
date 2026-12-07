@@ -169,7 +169,6 @@ try {
       url: t(() => audit.props("UrlField", "b")[0]?.props.tab.url ?? audit.native("b").map((n) => n.url && n.url.host + n.url.hoverTrail)[0]),
       zoom: t(() => audit.props("ZoomIndicator", "b")[0]?.props.zoom ?? audit.native("b").map((n) => { const z = (n.url?.trailing ?? []).find((t) => t.id === "zoom"); return z ? Number(z.tooltip.match(/([0-9]+)%/)[1]) / 100 : 1; })[0]),
       loading: t(() => audit.props("ReloadButton", "b")[0]?.props.loading ?? audit.native("b").map((n) => (n.left ?? []).find((b) => b.id === "reload")?.icon === "xmark")[0]),
-      find: t(() => audit.props("FindBar", "b")[0]?.rendered),
       prompt: t(() => paneShown && !audit.props("PermissionPrompt", "b").some((p) => p.rendered)),
     }));`);
   const nativeShown = await untilSnapshot("B's visible toolbar", (s) => s.windows[0]?.selectedTabId === "b" && (!s.windows[0]?.shell?.contract?.nativeLayout || s.windows[0]?.toolbarStates?.b?.hidden === false));
@@ -183,7 +182,9 @@ try {
   check("shown: the URL it loaded while hidden", typeof shown.url === "string" && shown.url.includes("HiddenLoad"), shown.url);
   check("shown: its zoom", shown.zoom === 1.5, String(shown.zoom));
   check("shown: loading", shown.loading === true, String(shown.loading));
-  check("shown: the find bar opened while hidden", shown.find === true);
+  await untilSnapshot("B's retained Find bar", (s) => s.windows[0]?.overlays.some((overlay) =>
+    overlay.kind === "find" && overlay.tabId === "b" && overlay.visible));
+  check("shown: the find bar opened while hidden", true);
   check("shown: the permission prompt that came while hidden", shown.prompt === true);
   const shownSnapshot = await untilSnapshot("B shown with its native permission prompt", (s) => s.windows[0]?.selectedTabId === "b" && (!shown.nativeToolbarCount || !!s.windows[0]?.toolbarStates?.b) && s.windows[0]?.paneOverlays?.tabs?.b?.permission?.hidden === false);
   const shownTab = shownSnapshot.tabs.find((t) => t.id === "b");

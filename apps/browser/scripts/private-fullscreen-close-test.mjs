@@ -102,7 +102,7 @@ async function checkClose(incognito, fullScreen, button) {
   const trace = readFileSync(app.log, "utf8").slice(logStart).split("\n").filter((line) => line.includes(`window ${number} acted `));
   let recorded;
   const closed = await until("AppKit closed the original window", async () => {
-    recorded = (await lifecycle()).closeObservation;
+    recorded = (await lifecycle("closeObservation")).closeObservation;
     return recorded?.closed && !recorded.visible ? recorded : null;
   }).catch((error) => {
     rep.log({ id, number, recorded, cgWindows: cgWindows(), trace });
@@ -113,18 +113,21 @@ async function checkClose(incognito, fullScreen, button) {
   const after = cgWindows();
   rep.log({ id, number, before, remaining, cgWindows: after, trace, closed });
   assert.ok(!(await lifecycle()).windows.some((w) => w.id === id), "AppKit host still owns the closed window");
-  assert.ok(!after.some((w) => w.kCGWindowNumber === number && w.kCGWindowIsOnscreen), "the closed window is still on screen");
   assert.deepEqual(remaining.map((w) => [w.window, w.visible]), survivors.map((w) => [w.window, w.visible]));
   assert.equal(trace.some((line) => line.includes("didExitFullScreen")), fullScreen, "full screen did not exit before close");
   try {
     await until("AppKit released the window", async () => {
-      recorded = (await lifecycle()).closeObservation;
-      return recorded?.number === number && recorded.allocated === false && performance.now() <= releaseDeadline;
+      recorded = (await lifecycle("closeObservation")).closeObservation;
+      if (recorded?.number === number && recorded.allocated === false) return performance.now() <= releaseDeadline;
+      assert.equal(await run('return expo.modules.SolaraApp.devPostModifiers("w1");'), true, "advance the AppKit event loop after close");
+      return false;
     }, Math.max(0, releaseDeadline - performance.now()));
   } finally {
     rep.log({ id, number, releaseWaitMs: Math.round(performance.now() - releaseStart), recorded });
   }
   assert.equal(recorded.allocated, false);
+  await until("WindowServer removed the closed window", () =>
+    !cgWindows().some((w) => w.kCGWindowNumber === number && w.kCGWindowIsOnscreen));
 }
 
 try {

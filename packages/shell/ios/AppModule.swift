@@ -179,7 +179,7 @@ public class AppModule: Module {
 
     AsyncFunction("devWindowLifecycle") { (action: String, foregroundPolicy: Bool) -> [String: Any] in
       #if DEBUG
-      return WindowManager.shared.devWindowLifecycle(action, foregroundPolicy: foregroundPolicy)
+      return autoreleasepool { WindowManager.shared.devWindowLifecycle(action, foregroundPolicy: foregroundPolicy) }
       #else
       return ["error": "DEV builds only"]
       #endif

@@ -118,8 +118,13 @@ try {
       assert.deepEqual(watched.closeObservation, { number, closed: false, visible: true, allocated: true });
       const input = await run(`return ac.shell.devClick(${jsLiteral(id)}, { x: ${x}, y: ${y}, asKey: true, queued: true });`);
       assert.ok(!input.error, JSON.stringify(input));
-      await until("private AppKit window closed", `return lifecycle().then(({ closeObservation: w }) => w?.number === ${number} && w.closed && !w.visible && w);`);
-      await until("private AppKit window released", `return lifecycle().then(({ closeObservation: w }) => w?.number === ${number} && !w.allocated && w);`, 20000);
+      await until("private AppKit window closed", `return lifecycle("closeObservation").then(({ closeObservation: w }) => w?.number === ${number} && w.closed && !w.visible && w);`);
+      await until("private AppKit window released", `
+        return lifecycle("closeObservation").then(({ closeObservation: window }) => {
+          if (window?.number === ${number} && !window.allocated) return window;
+          return expo.modules.SolaraApp.devPostModifiers("w1").then(() => null);
+        });
+      `, 20000);
       assert.equal(await run(`return S().windows[${jsLiteral(id)}] == null;`), true, "private workspace is gone");
       assert.equal(await run(`return !!S().windows.w1;`), true, "the normal window survives");
     } finally {

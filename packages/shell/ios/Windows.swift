@@ -271,6 +271,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     case "activation":
       NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
     case "inventory": break
+    case "closeObservation":
+      return ["closeObservation": devCloseObservation?.state as Any? ?? NSNull()]
     case let watch where watch.hasPrefix("watchClose:"):
       guard let window = windows[String(watch.dropFirst("watchClose:".count))] else { return ["error": "no window to watch"] }
       devCloseObservation = DevCloseObservation(window)

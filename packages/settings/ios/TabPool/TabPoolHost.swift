@@ -71,7 +71,7 @@ final class TabPoolHost {
     if let slotObserver { NotificationCenter.default.removeObserver(slotObserver) }
     let pool = TabViewPool(make: { [weak self] tabId, windowId in self?.makePage(tabId, windowId) })
     pool.preparePlacement = { [weak self] in self?.preparePlacement() }
-    pool.nativePlacement = { NativeWindowShell.nativeLayoutActive($0) }
+    pool.nativePlacement = { NativeWindowShell.nativeLayoutActive($0) || NativeWindowShell.host($0)?.shell.ownsPaneSlots == true }
     pool.hiddenContainer = { NativeWindowShell.hiddenPages($0) }
     pool.onPlaced = { [weak self] places in
       #if DEBUG
@@ -447,7 +447,8 @@ final class TabPoolHost {
     guard let state else { return }
     var seen: Set<String> = []
     for windowId in NativeWindowShell.activeWindowIds {
-      guard !NativeWindowShell.nativeLayoutActive(windowId), let shell = NativeWindowShell.host(windowId)?.shell, let window = state.windows[windowId] else { continue }
+      guard !NativeWindowShell.nativeLayoutActive(windowId), let shell = NativeWindowShell.host(windowId)?.shell,
+        !shell.ownsPaneSlots, let window = state.windows[windowId] else { continue }
       seen.insert(windowId)
       let active = window.activeTabIds[window.profileId]
       let slot = active.flatMap { PaneOverlays.shared.container(windowId: windowId, tabId: $0, layer: .native)?.superview }

@@ -18,7 +18,7 @@ enum NativeSidebarShell {
   }
 
   static func register() {
-    guard enabled, !NativeWindowShell.nativeLayout, observer == nil else { return }
+    guard enabled, ReactNativeLaunch.startsThisLaunch, !NativeWindowShell.nativeLayout, observer == nil else { return }
     HostedViews.register(topic) { _ in nil }
     observer = SettingsJS.shared.observe(topic) { value in receive(value) }
     shellAppeared = NotificationCenter.default.addObserver(forName: Notification.Name("RCTContentDidAppearNotification"), object: nil, queue: .main) { note in
@@ -901,7 +901,7 @@ final class NativeLayoutChrome {
   }
 
   private func layoutInput(_ state: BrowserState) -> WindowLayoutInput? {
-    if let host = NativeWindowShell.host(shell.windowId), host.ownsNativeLayout { return host.makeLayoutInput() }
+    if let host = NativeWindowShell.host(shell.windowId) { return host.makeLayoutInput() }
     return WindowLayoutInput(state: state, windowId: shell.windowId, bounds: shell.bounds, presentation: shell.input)
   }
 

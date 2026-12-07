@@ -513,6 +513,7 @@ final class NativeLaunchReadiness {
   private weak var mountCoordinator: AnyObject?
   private var mountWatcher: LaunchMountWatcher?
   private var ownerReady = false
+  private let requiresGuest: Bool
   private var guestReady = false
   private var committing = false
   private var stopped = false
@@ -524,12 +525,13 @@ final class NativeLaunchReadiness {
   var revision: (() -> Int)?
   var onStop: (() -> Void)?
 
-  init(windowId: String, generation: UInt64, shell: NSView, root: NSView) {
+  init(windowId: String, generation: UInt64, shell: NSView, root: NSView?) {
     NativeLaunchWork.install()
     token = NativeLaunchWork.scheduler.begin(windowId: windowId, generation: generation)
     self.shell = shell
     self.root = root
-    observeMounting(root)
+    requiresGuest = root != nil
+    if let root { observeMounting(root) }
     let center = NotificationCenter.default
     for name in [Notification.Name("RCTContentDidAppearNotification"), PaneOverlays.changed] {
       observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -566,8 +568,8 @@ final class NativeLaunchReadiness {
   }
 
   func refresh() {
-    guard !stopped, !committed, !committing, let shell, let root, let ownerWindow,
-      shell.window === ownerWindow, root.window === ownerWindow,
+    guard !stopped, !committed, !committing, let shell, let ownerWindow,
+      shell.window === ownerWindow, guestAttached(to: ownerWindow),
       NativeStoreHandle.opened, NativeStoreHandle.store != nil else { return }
     let scheduler = NativeLaunchWork.scheduler
     guard scheduler.reach(.store, window: token), ownerReady, scheduler.reach(.owner, window: token),
@@ -575,7 +577,7 @@ final class NativeLaunchReadiness {
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("windowSlotsReady", token.id)
     #endif
-    guard guestReady, LaunchGuestReadiness.contains(in: root, windowId: token.id) else { return }
+    guard hasReadyGuest() else { return }
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("windowGuestReady", token.id)
     #endif
@@ -598,15 +600,15 @@ final class NativeLaunchReadiness {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           guard let self, !self.stopped, !self.committed else { return }
-          guard let shell = self.shell, let root = self.root, let ownerWindow = self.ownerWindow,
-            shell.window === ownerWindow, root.window === ownerWindow else {
+          guard let shell = self.shell, let ownerWindow = self.ownerWindow,
+            shell.window === ownerWindow, self.guestAttached(to: ownerWindow) else {
             self.committing = false
             return
           }
           FrameUpdates.flush()
           self.flushShellLayout(shell)
-          guard shell.window === ownerWindow, root.window === ownerWindow,
-            self.coherent?() == true, LaunchGuestReadiness.contains(in: root, windowId: self.token.id),
+          guard shell.window === ownerWindow, self.guestAttached(to: ownerWindow),
+            self.coherent?() == true, self.hasReadyGuest(),
             self.guestsReady?() != false, (self.revision?() ?? 0) == revision else {
             self.committing = false
             self.refresh()
@@ -653,7 +655,7 @@ final class NativeLaunchReadiness {
     let trace = LayoutTrace.begin("windowRevealShellLayout", token.id)
     defer { LayoutTrace.end(trace) }
     #endif
-    if NativeWindowShell.nativeLayoutActive(token.id), let shell = view as? WindowShellView {
+    if let shell = view as? WindowShellView, NativeWindowShell.nativeLayoutActive(token.id) || shell.ownsPaneSlots {
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.event("windowRevealLayoutMode", "\(token.id) frame")
       #endif
@@ -664,6 +666,16 @@ final class NativeLaunchReadiness {
       #endif
       view.layoutSubtreeIfNeeded()
     }
+  }
+
+  private func guestAttached(to window: NSWindow) -> Bool {
+    !requiresGuest || root?.window === window
+  }
+
+  private func hasReadyGuest() -> Bool {
+    guard requiresGuest else { return true }
+    guard guestReady, let root else { return false }
+    return LaunchGuestReadiness.contains(in: root, windowId: token.id)
   }
 
   private func observeMounting(_ root: NSView) {

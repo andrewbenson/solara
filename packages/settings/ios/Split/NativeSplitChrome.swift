@@ -26,6 +26,11 @@ enum NativeSplitChrome {
   private static var toolbarStyles: [String: ToolbarPresenter.Style] = [:]
   private static var toolbarPageFacts: [String: ToolbarPresenter.PageFacts] = [:]
   private static var lastToolbarPageFacts: [String: String] = [:]
+  private struct PageFeedback: Equatable {
+    var insecure: String?
+    var capture: ToolbarPresenter.Input.Capture?
+  }
+  private static var pageFeedback: [PageRegistration: PageFeedback] = [:]
   private static var toolbars: [String: [String: ToolbarState]] = [:]
   private static var toolbarPresenters: [String: [String: NativeToolbarPresenter]] = [:]
   private static let favicons: SidebarFavicons = {
@@ -73,6 +78,34 @@ enum NativeSplitChrome {
     _ = SettingsJS.shared.observe(noticeTopic) { value in applyNotice(value) }
 
     if panesEnabled { _ = SettingsJS.shared.observe(toolbarFactsTopic) { value in applyToolbarPageFacts(value) } }
+    if !ReactNativeLaunch.startsThisLaunch {
+      PageRegistry.shared.observe { event in
+        if case .retired(let registration) = event { pageFeedback[registration] = nil }
+      }
+      PageIssuer.lifecycleObservers.append { issuer, binding, event, payload in
+        guard issuer.store === NativeStoreHandle.store, let registration = binding.registration else { return }
+        let previous = pageFeedback[registration] ?? PageFeedback()
+        var feedback = previous
+        switch event {
+        case "onSecurity":
+          feedback.insecure = payload["chromium"]?.string
+        case "onMediaAccess":
+          let camera = payload["camera"]?.bool == true
+          let microphone = payload["microphone"]?.bool == true
+          let screen = payload["screen"]?.bool == true
+          feedback.capture = camera || microphone || screen ? .init(camera: camera, microphone: microphone, screen: screen) : nil
+        case "onDiscarded", "onCrashed", "onPagePhysicalReplaced":
+          feedback = PageFeedback()
+        default: return
+        }
+        guard previous != feedback else { return }
+        pageFeedback[registration] = feedback
+        issuer.afterIngress {
+          guard let id = issuer.store.state.tabs[binding.tabId]?.windowId else { return }
+          NativeWindowShell.host(id)?.projectSplitToolbars()
+        }
+      }
+    }
     #if DEBUG
     _ = SettingsJS.shared.observe("split.dev") { value in SplitChromeDevRun.start(value, views) }
     #endif
@@ -521,7 +554,17 @@ enum NativeSplitChrome {
     }
   }
 
-  static func projectToolbars(windowId: String, projection: WindowGuestProjection, windowToolbar: Bool, toolbarHidden: Bool) {
+  static func ownsPaneLayout(_ windowId: String) -> Bool { owners[windowId] != nil }
+
+  static func setNativeTheme(_ windowId: String, dark: Bool, tokens: [String: String]) {
+    toolbarStyles[windowId] = ToolbarPresenter.Style(dark: dark, tokens: tokens)
+    var theme: [String: Any] = tokens
+    theme["dark"] = dark
+    owners[windowId]?.setTheme(SplitChromeTheme(theme), covered: false)
+  }
+
+  static func projectToolbars(windowId: String, projection: WindowGuestProjection, windowToolbar: Bool, toolbarHidden: Bool,
+    nativeInput: WindowLayoutInput? = nil) {
     guard panesEnabled, let style = toolbarStyles[windowId] else { return }
     let tabIds = projection.toolbarTabIds(windowToolbar: windowToolbar)
     for (tabId, presenter) in toolbarPresenters[windowId] ?? [:] where !tabIds.contains(tabId) {
@@ -544,12 +587,20 @@ enum NativeSplitChrome {
         }
         toolbarPresenters[windowId, default: [:]][tabId] = presenter
       }
+      let facts = nativeInput.map { input in
+        let pageId = NativeStoreHandle.store?.state.tabs[tabId]?.pageIn ?? tabId
+        let feedback = PageIssuer.shared?.binding(tabId: pageId)?.registration.flatMap { pageFeedback[$0] }
+        return ToolbarPresenter.PageFacts(fullscreenTabs: input.fullscreenTabId.map { [$0] } ?? [],
+          insecure: feedback?.insecure, capture: feedback?.capture, popups: PanePrompts.popupCounts()[tabId] ?? 0,
+          popover: NativeSelectionTools.popoverSnapshot()[tabId])
+      } ?? toolbarPageFacts[tabId]
       presenter.update(ToolbarPresenter.windowInput(windowId: windowId, tabId: tabId,
-        windowToolbar: projection.split == nil, toolbarHidden: toolbarHidden, style: style, facts: toolbarPageFacts[tabId]))
+        windowToolbar: projection.split == nil, toolbarHidden: toolbarHidden, style: style, facts: facts))
     }
   }
 
   static func endToolbars(_ windowId: String) {
+    if !ReactNativeLaunch.startsThisLaunch { toolbarStyles[windowId] = nil }
     guard let presenters = toolbarPresenters.removeValue(forKey: windowId) else { return }
     for presenter in presenters.values { presenter.end() }
   }
@@ -720,7 +771,7 @@ final class NativePaneLayoutHost {
         let paneFrozenTrace = LayoutTrace.begin("paneFrozen", shell.windowId)
         #endif
         frozenStates = NativePinnedPageCommands.presentations(windowId: shell.windowId)
-    placeFrozen()
+        placeFrozen()
         #if DEBUG || SOLARA_PERF_TRACE
         LayoutTrace.end(paneFrozenTrace)
         #endif
@@ -788,7 +839,6 @@ final class NativePaneLayoutHost {
   func setFrozen(_ next: [String: [String: Any]]) {
     guard !stopped else { return }
     frozenStates = next
-    frozenStates = NativePinnedPageCommands.presentations(windowId: shell.windowId)
     placeFrozen()
   }
 

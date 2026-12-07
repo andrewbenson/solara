@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "off", "audit", "settings", "sync", "calibrate"];
-const DEFAULT_LEGS = ["control", "off", "audit", "settings"];
+const LEGS = ["control", "defaults", "off", "layout", "audit", "settings", "sync", "calibrate"];
+const DEFAULT_LEGS = ["control", "defaults", "off", "layout", "audit", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
@@ -17,8 +17,9 @@ also uses a React Native control to exercise the existing JavaScript CSV entry p
 Each launch is hidden, with its own data folder, and points React Native's bundle location (SOLARA_JS_LOCATION) at a
 listener this script owns, so any request React Native makes for its bundle or the packager's status is counted.
 
-  control  the switch unset: React Native starts and asks the listener for its bundle at least once, so the zero the
+  control  SOLARA_REACT_NATIVE=1: React Native starts and asks the listener for its bundle at least once, so the zero the
            off leg asserts proves something
+  defaults  with both switches unset the native layout opens without contacting the bundle listener
   off      SOLARA_REACT_NATIVE=0: React Native never starts (storeUnavailable.state's reactNativeStarted, the
            "[launch] React Native is off" line), native launch has started the tab pool, set the engine, Chrome UI,
            extension and downloads handlers, started the updater, Settings' services, the sidebar drag bridge and
@@ -27,6 +28,7 @@ listener this script owns, so any request React Native makes for its bundle or t
            sees the request, Chrome lists the target and the store hosts it), ⌘, opens Settings, nothing asks the
            listener or :8081 for anything, and Quit ends the process within 15 s with no crash report or teardown
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
+  layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
@@ -42,8 +44,7 @@ listener this script owns, so any request React Native makes for its bundle or t
 
 A check that fails today for a known reason is an expected failure (XFAIL, with its reason in EXPECTED) and keeps the
 run green; one that then passes fails the run with "drop the xfail", so the list only ever shrinks. Run it with
-SOLARA_NATIVE_WINDOW_LAYOUT unset and =1: the two layouts host window content differently, and the expected failures
-are listed per layout.`;
+SOLARA_NATIVE_WINDOW_LAYOUT=0 and =1 to check both layout paths.`;
 
 const args = process.argv.slice(2);
 if (args.includes("--list")) {
@@ -63,30 +64,22 @@ assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vis
 for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--list)`);
 const legs = picked.length ? picked : DEFAULT_LEGS;
 const omniboxOnly = args.includes("--omnibox-only");
-const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1" ? "native" : "legacy";
+const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "0" ? "legacy" : "native";
 const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
 const downloadsDir = join(scratch, "downloads");
 mkdirSync(downloadsDir);
 const rep = reporter(join(scratch, "rn-off-test.log"), { name: `rn-off-test (${layout} layout)` });
 const q = JSON.stringify;
 
-const NO_SIDEBAR = "no sidebar: the window's content is the plain view WindowHost.makeContentView returns without the factory; the native sidebar shell is a guest of the React Native window root (N4a, N4b)";
-const COMMON = {
-  "audit-sidebar": NO_SIDEBAR,
+const EXPECTED = {
   "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
 };
-const NATIVE_FALLS_BACK = "the native layout falls back to the legacy path (\"pane guest factory unavailable\": NativePaneRoots needs WindowHost.makeRootView, which only the React Native factory provides)";
-const EXPECTED = {
-  legacy: COMMON,
-  native: Object.fromEntries(Object.entries(COMMON).map(([name, reason]) => [name, `${NATIVE_FALLS_BACK}; ${reason}`])),
-};
-const expected = EXPECTED[layout];
 const outcomes = [];
 
 let calibrating = false;
 const check = async (checkName, fn) => {
   const name = calibrating ? `calibrate:${checkName}` : checkName;
-  const reason = calibrating ? undefined : expected[checkName];
+  const reason = calibrating ? undefined : EXPECTED[checkName];
   let error = null;
   let evidence;
   const t0 = Date.now();
@@ -159,17 +152,17 @@ const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
 
 const running = new Set();
 let auditing = false;
-const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true }) => {
-  const fixture = fresh && tabs ? session({
+const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true, fixture }) => {
+  const saved = fixture ?? (fresh && tabs ? session({
+    tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
     settings: {
       showSelectionSearch: true,
       developerMode: { default: { on: [], off: ["127.0.0.1"], reload: "reload" } },
     },
-    tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
-  }) : undefined;
+  }) : undefined);
   const app = await launch(appPath, {
-    data: join(scratch, name), fresh, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
-    env: { SOLARA_REACT_NATIVE: off ? "0" : null, SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
+    data: join(scratch, name), fresh, onboarded, ready: false, session: saved, js: `localhost:${metro.port}`,
+    env: { SOLARA_REACT_NATIVE: off ? "0" : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} for ${name}${off ? " with SOLARA_REACT_NATIVE=0" : ""}, bundle location localhost:${metro.port}`);
@@ -194,7 +187,7 @@ if (legs.includes("control")) {
     try {
       await check("control-react-native-starts", async () => {
         const state = await storeOpened(app);
-        assert.equal(state.reactNativeStarted, true, "React Native starts with the switch unset");
+        assert.equal(state.reactNativeStarted, true, "React Native starts when explicitly enabled");
         await until("React Native asked the listener for its bundle", async () => metro.connections(), (n) => n > 0, 30000);
         return { connections: metro.connections(), requests: metro.requests().slice(0, 4) };
       });
@@ -207,10 +200,35 @@ if (legs.includes("control")) {
   }
 }
 
+if (legs.includes("defaults")) {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  const switches = ["SOLARA_REACT_NATIVE", "SOLARA_NATIVE_WINDOW_LAYOUT"];
+  const overrides = switches.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]);
+  for (const name of switches) delete process.env[name];
+  let app;
+  try {
+    await check("default-native-layout-without-react-native", async () => {
+      app = await start("defaults", { metro, pages, env: { SOLARA_REACT_NATIVE: null, SOLARA_NATIVE_WINDOW_LAYOUT: null } });
+      assert.equal((await storeOpened(app)).reactNativeStarted, false);
+      const win = await until("the default window is visible with native layout", () => snapshot(app),
+        (state) => browserWindow(state)?.visible && browserWindow(state)?.shell?.contract?.nativeLayout, 8000);
+      assert.equal(metro.connections(), 0);
+      return { nativeLayout: browserWindow(win).shell.contract.nativeLayout };
+    });
+  } finally {
+    for (const [name, value] of overrides) process.env[name] = value;
+    if (app) await stop(app);
+    metro.close();
+    pages.close();
+  }
+}
+
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
 if (legs.includes("settings")) await runSettingsActions();
 if (legs.includes("sync")) await runNativeSync();
+if (legs.includes("layout")) await runLayout();
 if (legs.includes("calibrate")) {
   calibrating = true;
   await runLaunch("calibrate");
@@ -605,6 +623,108 @@ async function auditOmnibox(app, pages) {
   });
 }
 
+async function runLayout() {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  const open = (name, fixture) => start(name, { off: true, metro, pages, fixture });
+  const read = async (app, options = {}) => browserWindow(await snapshot(app, options));
+  const row = (app, id, windowId = "w1") => until(`visible sidebar row ${id}`, async () =>
+    (await app.probe("sidebar.row", { windowId, id })).frame, (frame) => frame?.width > 0 && frame.height > 0, 8000);
+  const clickRow = (app, frame, windowId = "w1") => app.probe("input.click", {
+    windowId, x: frame.x + Math.min(frame.width / 2, 60), y: frame.y + frame.height / 2,
+  });
+  const pageIn = (app, rect) => until("Chromium receives hits inside the card",
+    () => read(app, { hitPoint: [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2] }),
+    (win) => /RenderWidgetHostViewCocoa|WebContentsViewCocoa/.test(win?.hitView ?? ""), 8000);
+  let app;
+  try {
+    const pageURL = (id) => pages.url(id).replace("127.0.0.1", "localhost");
+    app = await open("layout-single", session({ tabs: ["t1", "t2"].map((id) => ({ id, url: pageURL(id) })) }));
+    const launchState = await storeOpened(app);
+    await check("layout-selected", async () => {
+      const win = await read(app);
+      assert.equal(launchState.reactNativeStarted, false);
+      assert.equal(win?.shell?.contract?.nativeLayout, layout === "native");
+      assert.ok(!win.shell.contract.slots.some(([slot]) => slot === "react"), "the shell mounted without a React root");
+    });
+    await check("layout-sidebar", async () => {
+      await row(app, "t1");
+      const frame = await row(app, "t2");
+      assert.equal((await clickRow(app, frame)).delivered, true);
+      await until("click selects t2", () => read(app), (win) => win?.selectedTabId === "t2", 8000);
+    });
+    await check("layout-page-in-card", async () => {
+      const win = await until("the window has a card", () => read(app), (win) => win?.shell?.card?.[2] > 0, 8000);
+      const shown = await pageIn(app, win.shell.card);
+      assert.ok(shown.toolbarHosts.length > 0 || shown.sidebarAddressBar, "navigation chrome is mounted");
+      return { card: win.shell.card, hit: shown.hitView };
+    });
+    await check("layout-pane-prompt", async () => {
+      const { selectedTabId: id } = await read(app);
+      const page = await app.page(pageURL(id), { timeout: 10000 });
+      try {
+        await until("the permission fixture is loaded", () => page.eval("document.readyState === 'complete' && document.title"),
+          (title) => title === id, 8000);
+        await page.eval("navigator.geolocation.getCurrentPosition(() => {}, (error) => { window.rnOffPermissionError = error.message; }); true",
+          { userGesture: true });
+        const prompt = (win) => win?.paneOverlays?.tabs?.[id]?.permission;
+        const card = await until("the permission card is shown", async () => ({
+          prompt: prompt(await read(app)),
+          error: await page.eval("window.rnOffPermissionError ?? null"),
+        }), ({ prompt }) => prompt?.hidden === false && prompt?.controls?.["Don't Allow"], 8000);
+        return { frame: card.prompt.frame };
+      } finally {
+        page.close();
+      }
+    });
+    await stop(app);
+    app = await open("layout-split", session({
+      tabs: ["t1", "t2"].map((id) => ({ id, url: pages.url(`split-${id}`) })),
+      splits: [{ id: "split", windowId: "w1", tabIds: ["t1", "t2"], orientation: "horizontal", sizes: [0.5, 0.5] }],
+    }));
+    await check("layout-split", async () => {
+      const leaves = (win) => win?.split?.leaves;
+      const win = await until("both split pane slots are shown", () => read(app),
+        (win) => ["t1", "t2"].every((id) => leaves(win)?.[id]?.window?.[2] > 0 && leaves(win)[id].hidden === false), 8000);
+      for (const id of ["t1", "t2"]) await pageIn(app, leaves(win)[id].window);
+      return leaves(win);
+    });
+    await stop(app);
+    const shared = { url: pages.url("shared"), pinned: true, pinnedAsRow: true, pinKey: "holder" };
+    app = await open("layout-frozen", session({
+      windows: [{ id: "w1" }, { id: "w2", activeTabIds: { default: "other" } }],
+      tabs: [{ ...shared, id: "holder", windowId: "w1" }, { ...shared, id: "copy", windowId: "w2", unloaded: true },
+        { id: "other", windowId: "w2", url: pages.url("other") }],
+      settings: { shareTabsAcrossWindows: true },
+    }));
+    await check("layout-frozen-page", async () => {
+      const page = await app.page(pages.url("shared"), { timeout: 10000 });
+      try {
+        await until("the shared page has painted", () => page.eval("document.readyState === 'complete' && document.title"),
+          (title) => title === "shared", 8000);
+      } finally {
+        page.close();
+      }
+      const copyRow = await row(app, "copy", "w2");
+      assert.equal((await clickRow(app, copyRow, "w2")).delivered, true);
+      await until("the live page moved to w2", () => snapshot(app),
+        (state) => state.tabs?.some((tab) => tab.id === "holder" && tab.windowId === "w2"), 12000);
+      const cover = await until("the shared tab has a native frozen cover",
+        async () => (await read(app))?.paneOverlays?.tabs?.copy?.frozenPage,
+        (view) => view?.copyId === "copy" && view.frame[2] > 0 && view.frame[3] > 0, 8000);
+      const [x, y, width, height] = cover.frame;
+      const hit = await read(app, { hitPoint: [x + width / 2, y + height / 2] });
+      assert.match(hit?.hitView ?? "", /FrozenPageView/);
+      return { frame: cover.frame, hasImage: cover.hasImage };
+    });
+    assert.equal(metro.connections(), 0, "layout legs never contacted the bundle listener");
+  } finally {
+    if (app && running.has(app)) await stop(app);
+    metro.close();
+    pages.close();
+  }
+}
+
 async function audit(app, pages) {
   auditing = true;
   await storeOpened(app);
@@ -613,10 +733,6 @@ async function audit(app, pages) {
   await check("audit-main-menu", async () => {
     const snap = await until("the main menu has Settings… on ⌘,", () => snapshot(app, { windowId: "w1", shortcutTable: ["Settings"] }), (s) => browserWindow(s)?.shortcutTable?.some((i) => i.command === "openSettings"), 8000);
     return { items: browserWindow(snap).shortcutTable };
-  });
-  await check("audit-sidebar", async () => {
-    const win = await until("the sidebar is drawn", w, (x) => x?.sidebarShell && x.sidebarOpen);
-    return { sidebarShell: Object.keys(win.sidebarShell).slice(0, 6) };
   });
   await check("audit-page-hosted", async () => {
     const snap = await until("the active tab's page is hosted in the window", () => snapshot(app, { pages: true }), (s) => s.tabs?.find((t) => t.id === "t1")?.live && browserWindow(s)?.chromeWindowNumber);

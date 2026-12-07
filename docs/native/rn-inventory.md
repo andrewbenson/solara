@@ -358,6 +358,13 @@ These need a separate dependency closure check before 1.0.0. No package deletion
 
 ## Launching without React Native (0.4.11 N0)
 
+N4b makes the native window layout the default and starts it without React Native. The Swift browser shell
+projects sidebar rows, the top strip, toolbar and pane slots from the workspace. It applies the window backdrop,
+page appearance and pane prompt theme directly. The existing Swift sad-tab view also draws with that theme.
+`SOLARA_NATIVE_WINDOW_LAYOUT=0` selects legacy layout and
+starts React Native by default. Use `SOLARA_REACT_NATIVE=1` to run the React Native guests on the native layout.
+The N0 audit below records the dependencies before those changes.
+
 `SOLARA_REACT_NATIVE=0` (`docs/kill-switches.md`) launches Solara with no React Native factory and no host. Audited
 2026-12-06 on `dfae1ab1d` plus N0, with `apps/browser/scripts/rn-off-test.mjs` (Debug, hidden, native probes only) in both
 layouts, and by reading the code. "Ran" means the driver exercised it; "read" means the row comes from the code.

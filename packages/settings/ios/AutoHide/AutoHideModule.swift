@@ -331,6 +331,7 @@ enum AutoHideHost {
   static func install(_ snapshot: WindowLayoutSnapshot) {
     let windowId = snapshot.input.windowId
     guard let state = store?.state ?? NativeStoreHandle.store?.state else { return }
+    let nativePaneLayout = NativeWindowShell.nativeLayoutActive(windowId) || NativeSplitChrome.ownsPaneLayout(windowId)
     let window = entry(windowId)
     let visible = snapshot.toolbarModes.keys.filter {
       snapshot.input.hideToolbarWhileScrolling && snapshot.fullscreenTabId == nil && (snapshot.toolbars[$0]?.height ?? 0) > 0
@@ -342,7 +343,7 @@ enum AutoHideHost {
     for id in window.legacyTops.subtracting(present) {
       setLegacyTop(nil, viewport: nil, windowId: windowId, tabId: id)
     }
-    if !NativeWindowShell.nativeLayoutActive(windowId) { window.legacyTops = present }
+    if !nativePaneLayout { window.legacyTops = present }
     for (id, mode) in snapshot.toolbarModes {
       guard let top = snapshot.shownTops[id] else { continue }
       window.views[id]?.value?.bookmarksHeight = Double(snapshot.input.bookmarksBarHeights[id] ?? 0)
@@ -351,7 +352,7 @@ enum AutoHideHost {
         let toolbarState = toolbar.state, toolbarState.tabId == id, toolbar.window != nil,
         let identity = ToolbarPageIdentity.resolve(windowId: windowId, tabId: id, state: state) else {
         remove(windowId: windowId, tabId: id)
-        if !NativeWindowShell.nativeLayoutActive(windowId) {
+        if !nativePaneLayout {
           setLegacyTop(top, viewport: top, windowId: windowId, tabId: id)
         }
         window.views[id]?.value?.deliver(top: top, viewport: top, onFrame: mountedToolbar?.sitsOnWindowFrame == true, strip: false)
@@ -398,7 +399,7 @@ enum AutoHideHost {
   private static func applyFrame(_ pane: Pane, windowId: String, tabId: String) {
     guard let frame = pane.frame, let toolbar = pane.toolbar, toolbar.state?.tabId == tabId else { return }
     toolbar.setAutoHide(opacity: frame.controlsOpacity, scale: frame.toolbarScale, lift: -frame.toolbarLift, interactive: frame.interactive)
-    if NativeWindowShell.nativeLayoutActive(windowId) {
+    if NativeWindowShell.nativeLayoutActive(windowId) || NativeSplitChrome.ownsPaneLayout(windowId) {
       NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
     } else {
       setLegacyTop(frame.liveTop, viewport: pane.strip.viewportTop, windowId: windowId, tabId: tabId)

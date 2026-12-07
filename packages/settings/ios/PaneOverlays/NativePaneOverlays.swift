@@ -163,7 +163,7 @@ enum NativePaneOverlays {
     let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
     for (windowId, host) in hosts where windows[windowId] == nil {
       host.apply([:])
-      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId) {
+      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId), !NativeSplitChrome.ownsPaneLayout(windowId) {
         hosts[windowId] = nil
         host.stop()
       }

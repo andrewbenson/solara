@@ -982,7 +982,42 @@ enum PanePrompts {
     for windowId in Set(windows.keys) { NativePaneOverlays.refresh(windowId) }
   }
 
+  static func setNativeTheme(_ windowId: String, dark: Bool, tokens: [String: String]) {
+    var theme: [String: Any] = tokens
+    theme["dark"] = dark
+    theme["panelShadowOpacity"] = dark ? 0.5 : 0.18
+    var controls = tokens
+    controls["accent"] = dark ? "#0A84FF" : "#007AFF"
+    theme["prompt"] = [
+      "dark": dark, "theme": controls,
+      "control": dark ? "#FFFFFF1A" : "#FFFFFF",
+      "controlBorder": dark ? "#FFFFFF14" : "#00000024",
+      "goButton": tokens["goButton"] ?? "#0F182C", "goButtonText": tokens["goButtonText"] ?? "#FFFFFF",
+    ] as [String: Any]
+    windows[windowId, default: [:]]["theme"] = theme
+    NativePaneOverlays.refresh(windowId)
+  }
+
+  static func projectNativePanes(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
+    let windowId = snapshot.input.windowId
+    guard windows[windowId] != nil else { return }
+    let panes: [String: [String: JSONValue]] = snapshot.pages.keys.reduce(into: [:]) { panes, tabId in
+      let left = NativeSplitChrome.toolbar(windowId: windowId, tabId: tabId)?.state?.geometry.urlLeft ?? 0
+      let newTab = state.tabs[tabId]?.url.isEmpty == true && NativeStoreHandle.store?.forwardOverlay(tabId) != nil
+      panes[tabId] = ["urlLeft": .number(left), "newTabShown": .bool(newTab)]
+    }
+    guard (windows[windowId]?["nativePanes"] as? [String: [String: JSONValue]]) != panes else { return }
+    windows[windowId]?["nativePanes"] = panes
+    windows[windowId]?["panes"] = panes.mapValues { $0.mapValues(\.foundation) }
+    NativePaneOverlays.refresh(windowId)
+  }
+
+  static func endNativeWindow(_ windowId: String) {
+    windows[windowId] = nil
+  }
+
   private static func applyWindows(_ value: Any?) {
+    guard ReactNativeLaunch.startsThisLaunch else { return }
     windows = ((value as? [String: Any])?["windows"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
     for (windowId, window) in windows {
       let shown = ((window["theme"] as? [String: Any])?["cli"] as? [String: Any])?["shown"] as? Bool == true

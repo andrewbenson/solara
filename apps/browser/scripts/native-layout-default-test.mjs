@@ -10,7 +10,7 @@ const appPath = resolve(appArg);
 const output = resolve(outputArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8" }).trim(), "network.benson.solara.dev");
 const distribution = mode === "--distribution";
-const nativeLayout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1";
+const nativeLayout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT !== "0";
 for (const key of ["SOLARA_NATIVE_SHELL", "SOLARA_SHELL_PANES", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_SHELL_MAIN_TOP", "SOLARA_NATIVE_TOP_STRIP", "SOLARA_TAB_POOL"]) {
   assert.equal(process.env[key], undefined, `layout acceptance requires no ${key} override`);
 }
@@ -19,7 +19,7 @@ let app;
 try {
   app = await launch(appPath, {
     data: join(output, "data"), fresh: true, onboarded: true, probe: true, keepData: true,
-    env: distribution ? { SOLARA_RELEASE_LAUNCH: "1" } : {},
+    env: { SOLARA_REACT_NATIVE: "1", ...(distribution ? { SOLARA_RELEASE_LAUNCH: "1" } : {}) },
     session: session({ windows: [{ id: "w1", activeTabIds: { default: "a" } }], tabs: [{ id: "a", url: "about:blank", title: "Default layout" }] }),
     ready: `return (${distribution} || !!globalThis.acPerf) && globalThis.expo.modules.SolaraWindowShell.active("w1");`,
   });

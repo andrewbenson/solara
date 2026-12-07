@@ -4,6 +4,7 @@ import SolaraShell
 import ExpoModulesCore
 import Foundation
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 import Synchronization
 import SolaraUI
@@ -46,14 +47,14 @@ enum NativeWindowShell {
   }
 
   nonisolated static var nativeLayout: Bool {
-    LaunchSwitches.shared.isOn(.nativeWindowLayout) && NativePaneRoots.available && mainOnTop
+    LaunchSwitches.shared.isOn(.nativeWindowLayout) && (NativePaneRoots.available || !ReactNativeLaunch.startsThisLaunch) && mainOnTop
   }
 
   nonisolated static var legacyLayoutReason: String? {
     if !enabled { return "native shell disabled" }
     if !NativeStoreHandle.opened { return "native workspace not opened" }
     if !LaunchSwitches.shared.isOn(.nativeWindowLayout) { return "native layout switch or prerequisite disabled" }
-    if !NativePaneRoots.available { return "pane guest factory unavailable" }
+    if ReactNativeLaunch.startsThisLaunch, !NativePaneRoots.available { return "pane guest factory unavailable" }
     if !mainOnTop { return "native page pool unavailable" }
     return nil
   }
@@ -113,7 +114,7 @@ enum NativeWindowShell {
       #if DEBUG || SOLARA_PERF_TRACE
       let rootTrace = LayoutTrace.begin("windowRoot", windowId)
       #endif
-      let root = makeWithFallback(windowId)
+      let root = ReactNativeLaunch.startsThisLaunch ? makeWithFallback(windowId) : nil
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(rootTrace)
       let shellTrace = LayoutTrace.begin("windowShell", windowId)
@@ -321,10 +322,13 @@ final class ShellHost {
   private let windowGeneration: UInt64
   private var layoutState: BrowserState?
   private var guestProjection: WindowGuestProjection?
+  private let usesNativeGuests: Bool
+  private var guestTheme: ThemeScopeProjection?
+  private var guestPageProps: [String: [String: String]] = [:]
 
   private func publishPreferences(_ state: BrowserState) {
     guard let next = WindowGuestProjection(state: state, windowId: shell.windowId,
-      nativeRail: ownsNativeLayout || profilePager != nil, legacyGuest: !ownsNativeLayout, includePageMounts: true),
+      nativeRail: ownsNativeLayout || usesNativeGuests || profilePager != nil, legacyGuest: !ownsNativeLayout && !usesNativeGuests, includePageMounts: true),
       guestProjection != next else { return }
     guestProjection = next
     NativeWindowShell.publishPreferences(next, windowId: shell.windowId, generation: windowGeneration, revision: layoutRevision)
@@ -340,10 +344,12 @@ final class ShellHost {
     sendLayoutAnchors(toolbarReady: layoutToolbarReady)
   }
 
-  func projectSplitToolbars() {
+  func projectSplitToolbars(_ input: WindowLayoutInput? = nil) {
     guard !layoutStopped, let guestProjection else { return }
     NativeSplitChrome.projectToolbars(windowId: shell.windowId, projection: guestProjection,
-      windowToolbar: ownsNativeLayout, toolbarHidden: !ownsNativeLayout && shell.input.addressBarInSidebar)
+      windowToolbar: ownsNativeLayout || usesNativeGuests,
+      toolbarHidden: !ownsNativeLayout && shell.input.addressBarInSidebar,
+      nativeInput: usesNativeGuests ? input ?? lastLayoutInput : nil)
   }
 
   private var layoutRevision = -1
@@ -365,8 +371,9 @@ final class ShellHost {
   #endif
   var onClose: (() -> Void)?
 
-  init(windowId: String, generation: UInt64, nativeLayout: Bool, root: NSView) {
+  init(windowId: String, generation: UInt64, nativeLayout: Bool, root: NSView?) {
     ownsNativeLayout = nativeLayout
+    usesNativeGuests = root == nil && TabPoolHost.available
     windowGeneration = generation
     legacyLayoutAnchors = WindowAnchors(windowId: windowId, windowGeneration: generation)
     shell = WindowShellView(windowId: windowId, reactOnTop: NativeWindowShell.mainOnTop)
@@ -396,20 +403,21 @@ final class ShellHost {
       return (!host.probeStopped, subscriptions)
     }
     #endif
-    if shell.reactOnTop, root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
-    if !ReactNativeLaunch.startsThisLaunch { root.isHidden = true }
-    shell.mount(.react, root)
-    let center = NotificationCenter.default
-    let appeared = Notification.Name("RCTContentDidAppearNotification")
-    observers.append(
-      center.addObserver(forName: appeared, object: root, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self, !self.layoutStopped else { return }
-          self.keepContentSized()
-          center.post(name: appeared, object: self.shell)
-        }
-      })
-    keepContentSized()
+    if let root {
+      if shell.reactOnTop, root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
+      shell.mount(.react, root)
+      let center = NotificationCenter.default
+      let appeared = Notification.Name("RCTContentDidAppearNotification")
+      observers.append(
+        center.addObserver(forName: appeared, object: root, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated {
+            guard let self, !self.layoutStopped else { return }
+            self.keepContentSized()
+            center.post(name: appeared, object: self.shell)
+          }
+        })
+      keepContentSized()
+    }
     shell.onWindow = { [weak self] window in
       self?.watchClose(of: window)
       self?.profilePager?.windowChanged()
@@ -436,16 +444,18 @@ final class ShellHost {
       self.sidePanel?.place()
       self.scheduleLayoutProjection()
     }
-    if ownsNativeLayout, let store = NativeStoreHandle.store {
+    if ownsNativeLayout || usesNativeGuests {
       layoutChrome = NativeLayoutChrome(windowId: windowId, shell: shell, generation: generation)
       NativeSidebarShell.column(windowId)?.host.view.onLayoutAnchorsChange = { [weak self] in self?.layoutGeometryChanged() }
       paneLayout = NativeSplitChrome.adopt(shell: shell, generation: generation)
+    }
+    if ownsNativeLayout, let store = NativeStoreHandle.store {
       let controller = WindowLayoutController(shell: shell, generation: generation, store: store)
       layoutController = controller
       controller.onState = { [weak self] state, revision in
         guard let self, !self.layoutStopped else { return }
         self.applyLayoutState(state, revision: revision)
-        self.layoutChrome?.apply(state: state, revision: revision)
+        if !self.usesNativeGuests { self.layoutChrome?.apply(state: state, revision: revision) }
         NativePaneRoots.storeChanged()
       }
       controller.onRemoved = { [weak self] in self?.onClose?() }
@@ -502,6 +512,7 @@ final class ShellHost {
     let generation = windowGeneration
     NativeWindowShell.endPreferences(windowId, generation: generation)
     NativeSplitChrome.endToolbars(windowId)
+    if usesNativeGuests { PanePrompts.endNativeWindow(windowId) }
     MeetingAlertHost.windowEnded(windowId, in: shell.overlay)
     NativeTabPickers.windowEnded(shell.windowId, in: shell.overlay)
     NativeSidebarHoverCard.windowEnded(shell.windowId)
@@ -676,7 +687,7 @@ extension ShellHost {
 
   func applyLayoutState(_ state: BrowserState, revision: Int) {
     guard !layoutStopped, revision >= layoutRevision, state.windows[shell.windowId] != nil else { return }
-    if ownsNativeLayout, revision == layoutRevision { return }
+    if (ownsNativeLayout || usesNativeGuests), revision == layoutRevision { return }
     #if DEBUG || SOLARA_PERF_TRACE
     let trace = LayoutTrace.begin("layoutState", "\(shell.windowId) \(revision)")
     defer { LayoutTrace.end(trace) }
@@ -689,7 +700,53 @@ extension ShellHost {
     shell.setCommandPanelModal(shown: state.windowUi[shell.windowId]?.panelOpen == true)
     NativeSidebarDock.dock(shell.windowId)?.peek.recheck()
     publishPreferences(state)
+    if usesNativeGuests {
+      updateNativeGuests(state)
+      layoutChrome?.apply(state: state, revision: revision)
+    }
     scheduleLayoutProjection()
+  }
+
+  private func updateNativeGuests(_ state: BrowserState) {
+    let id = shell.windowId
+    let next = ThemeScopeProjection.project(state, windowId: id)
+    if next != guestTheme, let data = try? JSONEncoder().encode(next.backdrop),
+      var backdrop = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+      guestTheme = next
+      backdrop["vibrancy"] = true
+      backdrop["colors"] = next.windowTint
+      backdrop["angle"] = 180
+      backdrop["grainScale"] = 1
+      backdrop["grainOpacity"] = next.dark ? 0.006 : 0.05
+      if let json = NativeTopStrip.json(backdrop) { setBackdrop(json) }
+      let look = state.windows[id].map {
+        NativeLayoutAppearance(state: state, profileId: $0.profileId, incognito: $0.incognito)
+      }
+      var tokens = look?.tokens ?? [:]
+      tokens["goButton"] = next.dark ? "#DCCBD8" : "#0F182C"
+      tokens["goButtonText"] = next.dark ? "#1A1418" : "#FFFFFF"
+      NativeSplitChrome.setNativeTheme(id, dark: next.dark, tokens: tokens)
+      PanePrompts.setNativeTheme(id, dark: next.dark, tokens: tokens)
+    }
+    guard let mounts = guestProjection?.pageMounts else { return }
+    let card = next.dark ? 18.0 / 255 : 1.0
+    let opacity = next.dark ? 0.5 : 0.7
+    guard let top = next.windowTint.first.map(ThemeMath.hexColor),
+      let bottom = next.windowTint.last.map(ThemeMath.hexColor) else { return }
+    let backdrop = ThemeMath.colorHex(.init(
+      r: opacity * card + (1 - opacity) * (top.r + bottom.r) / 2,
+      g: opacity * card + (1 - opacity) * (top.g + bottom.g) / 2,
+      b: opacity * card + (1 - opacity) * (top.b + bottom.b) / 2))
+    let ids = guestProjection?.paneTabIds ?? []
+    var props: [String: [String: String]] = [:]
+    for tabId in ids + (guestProjection?.peekTabId.map { [$0] } ?? []) {
+      guard let tab = state.tabs[tabId] else { continue }
+      let color = mounts.entries[tabId]?.pageColor ?? mounts.peekPageColor ?? "plum"
+      let page = ["pageColor": color, "contentsBackgroundColor": backdrop, "shownUrl": toEngineUrl(tab.url)]
+      props[tabId] = page
+      if guestPageProps[tabId] != page { TabPoolHost.shared.setPageProps(tabId, page) }
+    }
+    guestPageProps = props
   }
 
   func layoutGeometryChanged(_ origin: StaticString = #function, line: Int = #line) {
@@ -717,7 +774,7 @@ extension ShellHost {
     guard let base = WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
       sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
-      addressBarInSidebar: ownsNativeLayout ? nil : shell.input.addressBarInSidebar) else { return nil }
+      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar) else { return nil }
     var ids = base.split?.tabIds ?? base.selectedTabId.map { [$0] } ?? []
     if let peek = state.peeks[shell.windowId]?.tabId { ids.append(peek) }
     if let held = commandHold {
@@ -740,7 +797,7 @@ extension ShellHost {
     return WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
       sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
-      addressBarInSidebar: ownsNativeLayout ? nil : shell.input.addressBarInSidebar, pageFacts: facts, windowFullscreen: spacesFullscreen, windowTransitioning: spacesTransitioning,
+      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar, pageFacts: facts, windowFullscreen: spacesFullscreen, windowTransitioning: spacesTransitioning,
       toolbarHolds: AutoHideHost.holds(windowId: shell.windowId, tabIds: ids).union(commandHold.map { [$0] } ?? []))
   }
 
@@ -760,7 +817,7 @@ extension ShellHost {
     #endif
     guard !layoutStopped else { return }
     layoutProjectionPending = false
-    layoutCollectingAnchors = ownsNativeLayout
+    layoutCollectingAnchors = ownsNativeLayout || shell.ownsPaneSlots
     defer {
       layoutCollectingAnchors = false
       launchReadiness?.refresh()
@@ -775,7 +832,7 @@ extension ShellHost {
     LayoutTrace.end(chromeTrace)
     let subtreeTrace = LayoutTrace.begin("layoutShellSubtree", shell.windowId)
     #endif
-    if ownsNativeLayout { shell.layoutFrameIfNeeded() } else { shell.layoutSubtreeIfNeeded() }
+    if ownsNativeLayout || shell.ownsPaneSlots { shell.layoutFrameIfNeeded() } else { shell.layoutSubtreeIfNeeded() }
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.end(subtreeTrace)
     let inputTrace = LayoutTrace.begin("layoutMakeInput", shell.windowId)
@@ -786,7 +843,7 @@ extension ShellHost {
     #endif
     guard let input = madeInput else { return }
     if !ownsNativeLayout { NativeSplitChrome.applyLegacyPresentation(input) }
-    projectSplitToolbars()
+    projectSplitToolbars(input)
     if input.presentation.chromeNavigationRow {
       SidebarAddressBridge.install()
       let navigation = SidebarAddressBars.shared.navigationView(shell.windowId)
@@ -797,7 +854,10 @@ extension ShellHost {
       SidebarAddressBars.shared.removeNavigationView(shell.windowId)
     }
     let snapshot = WindowLayoutSnapshot.of(input, generation: layoutGeneration + 1)
-    if let state = layoutState { paneLayout?.install(snapshot, state: state) }
+    if let state = layoutState {
+      paneLayout?.install(snapshot, state: state)
+      if usesNativeGuests { PanePrompts.projectNativePanes(snapshot, state: state) }
+    }
     NativeToolbarPresenter.refreshLayout(windowId: shell.windowId, fullscreen: snapshot.fullscreenTabId != nil)
     AutoHideHost.install(snapshot)
     if let state = layoutState { NativePeek.install(state, shell: shell, fullscreenTabId: snapshot.fullscreenTabId) }

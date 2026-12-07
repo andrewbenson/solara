@@ -37,7 +37,7 @@ Read once at launch from the environment, for a bench or a bisect; each falls ba
 
 | Variable | Off means |
 |---|---|
-| `SOLARA_NATIVE_WINDOW_LAYOUT=0` | Browser windows use the default legacy React Native layout for this launch. Set `SOLARA_NATIVE_WINDOW_LAYOUT=1` to opt into the native layout in a distribution or development build with the required shell and pane capabilities. |
+| `SOLARA_NATIVE_WINDOW_LAYOUT=0` | Browser windows use the legacy layout for this launch. The native layout is on by default in development and distribution builds with the required shell and pane capabilities. |
 | `SOLARA_EARLY_WINDOW_FIRST=off` | the launch tab starts before the early window is made, as before (`SolaraCoreHost.mm`) |
 | `SOLARA_LAUNCH_SPARE_RENDERER=off` | no spare renderer is started for the launch tab; its navigation launches one |
 | `SOLARA_SCRIPT_LOADER_AT_ONCE=off` | a content-script loader made after extensions are ready waits one task to start (engine) |
@@ -49,13 +49,12 @@ Read once at launch from the environment, for a bench or a bisect; each falls ba
 
 ## React Native (0.4.11)
 
-`SOLARA_REACT_NATIVE=0` launches Solara without React Native, in Debug and Release builds alike: a supported fallback
-control, not a test seam. The app delegate reads it once at launch (`ReactNativeLaunch` in SolaraModel) and then never
-creates the React Native factory or its host, so no JS bundle is loaded and nothing asks Metro for one; a window's
-content view is then a plain native view and `WindowHost.makeRootView` stays unset. It logs `[launch] React Native is
-off: SOLARA_REACT_NATIVE=0`. Anything else, or the variable unset, starts React Native as before. What still needs React
-Native is the work list `apps/browser/scripts/rn-off-test.mjs` keeps (its expected failures) and
-`docs/native/rn-inventory.md` › "Launching without React Native".
+For the native window layout, Solara defaults to a Swift browser window without React Native. The sidebar, top
+strip, toolbar and pane slots use the native workspace and page pool. `SOLARA_REACT_NATIVE=1` starts React Native
+alongside the native layout. `SOLARA_NATIVE_WINDOW_LAYOUT=0` restores the legacy layout and defaults to React Native.
+`SOLARA_REACT_NATIVE=0` skips the React Native factory, host and bundle load in either layout, in Debug and Release.
+The launch log records when React Native is off. The expected failures in `apps/browser/scripts/rn-off-test.mjs`
+and the inventory track the remaining dependencies.
 
 ## Sync (0.4.11)
 

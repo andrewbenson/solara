@@ -28,7 +28,7 @@ public enum LaunchSwitch: String, CaseIterable, Sendable {
   ]
   static let developmentOnly: Set<LaunchSwitch> = [.syncRedesign, .nativeBookmarks]
   public static let onByDefault: Set<LaunchSwitch> = [
-    .nativeShell, .nativeTopStrip, .nativeBookmarksBar, .nativeBookmarks,
+    .nativeWindowLayout, .nativeShell, .nativeTopStrip, .nativeBookmarksBar, .nativeBookmarks,
     .shellPanes, .nativePagesPool, .shellMainTop,
   ]
 
@@ -70,7 +70,7 @@ public struct LaunchSwitches: Sendable {
     var environment: [LaunchSwitch: Bool] = [:]
     let ownDataFolder = env["SOLARA_DATA_DIR"].map { !$0.isEmpty } ?? false
     for name in LaunchSwitch.allCases where (!LaunchSwitch.developmentOnly.contains(name) || (ownDataFolder && !distribution))
-      && (!distribution || !LaunchSwitch.onByDefault.contains(name)) {
+      && (!distribution || name == .nativeWindowLayout || !LaunchSwitch.onByDefault.contains(name)) {
       if let value = env[name.rawValue].flatMap(Self.parse) { environment[name] = value }
     }
     self.environment = environment

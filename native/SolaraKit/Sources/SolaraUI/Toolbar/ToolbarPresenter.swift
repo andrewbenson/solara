@@ -45,6 +45,12 @@ public struct ToolbarPresenter {
       var camera: Bool?
       var microphone: Bool?
       var screen: Bool?
+
+      public init(camera: Bool, microphone: Bool, screen: Bool) {
+        self.camera = camera
+        self.microphone = microphone
+        self.screen = screen
+      }
     }
 
   }
@@ -57,6 +63,20 @@ public struct ToolbarPresenter {
     let darkStripes: String?
     let update: ToolbarUpdateState?
     let card: String?
+
+    public init(dark: Bool, tokens: [String: String], update: ToolbarUpdateState? = nil) {
+      let secondary = tokens["textSecondary"] ?? "#808080"
+      self.palette = ToolbarPaletteState(background: nil, text: tokens["textPrimary"] ?? "#000000",
+        secondary: secondary, icon: tokens["icon"] ?? secondary, iconDisabled: tokens["iconDisabled"] ?? secondary,
+        hover: tokens["toolbarHover"] ?? "#80808026", pressed: tokens["toolbarPressed"] ?? "#8080804D",
+        pill: tokens["toolbarHover"] ?? "#80808026", divider: tokens["divider"] ?? "#80808026")
+      self.accent = tokens["accent"] ?? "#4A77D4"
+      self.dark = dark
+      self.lightStripes = nil
+      self.darkStripes = nil
+      self.update = update
+      self.card = tokens["card"]
+    }
   }
 
   public struct PageFacts: Decodable, Sendable {
@@ -72,6 +92,21 @@ public struct ToolbarPresenter {
     let newTabShown: Bool
     let backToNewTab: Bool
     let historyKnown: Bool
+
+    public init(fullscreenTabs: [String], insecure: String?, capture: Input.Capture?, popups: Int, popover: String?) {
+      self.fullscreenTabs = fullscreenTabs
+      self.historyHeld = nil
+      self.insecure = insecure
+      self.editing = false
+      self.editRequest = 0
+      self.popups = popups
+      self.capture = capture
+      self.popover = popover
+      self.progress = nil
+      self.newTabShown = false
+      self.backToNewTab = false
+      self.historyKnown = false
+    }
   }
 
   public static func windowInput(windowId: String, tabId: String, windowToolbar: Bool, toolbarHidden: Bool, style: Style, facts: PageFacts?) -> Input {

@@ -2,11 +2,14 @@ import Testing
 @testable import SolaraModel
 
 @Suite struct ReactNativeLaunchTests {
-  @Test func reactNativeStartsUnlessTheSwitchIsZero() {
-    #expect(ReactNativeLaunch.starts(environment: [:]))
-    #expect(ReactNativeLaunch.starts(environment: ["SOLARA_REACT_NATIVE": "1"]))
-    #expect(ReactNativeLaunch.starts(environment: ["SOLARA_REACT_NATIVE": ""]))
-    #expect(!ReactNativeLaunch.starts(environment: ["SOLARA_REACT_NATIVE": "0"]))
+  @Test func nativeLayoutDefaultsToNoReactNative() {
+    #expect(!ReactNativeLaunch.starts(environment: [:], nativeWindowLayout: true))
+    #expect(ReactNativeLaunch.starts(environment: [:], nativeWindowLayout: false))
+    #expect(ReactNativeLaunch.starts(environment: ["SOLARA_TAB_POOL": "0"], nativeWindowLayout: true))
+    for nativeWindowLayout in [true, false] {
+      #expect(ReactNativeLaunch.starts(environment: ["SOLARA_REACT_NATIVE": "1"], nativeWindowLayout: nativeWindowLayout))
+      #expect(!ReactNativeLaunch.starts(environment: ["SOLARA_REACT_NATIVE": "0"], nativeWindowLayout: nativeWindowLayout))
+    }
   }
 
   @Test func theSwitchIsNamedForTheEnvironment() {

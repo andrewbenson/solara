@@ -581,7 +581,7 @@ try {
     const before = '{"version":99}';
     const app = await start(data, {
       fresh: true, suite: suiteFor("savesNothingRefused"), files: { "session.json": before },
-      js: "pinned", ready: "return !!globalThis.ac?.native", env: { SOLARA_TEST_START_RN_WHEN_UNAVAILABLE: "1" },
+      js: "pinned", ready: "return !!globalThis.ac?.native", env: { SOLARA_REACT_NATIVE: "1", SOLARA_TEST_START_RN_WHEN_UNAVAILABLE: "1" },
     });
     await awaitSavesNothing(app, 0);
     if (!naiveControl) {

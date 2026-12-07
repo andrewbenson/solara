@@ -84,8 +84,10 @@ final class AppDelegate: ExpoAppDelegate {
     NativeHooks.start()
     if let factory {
       factory.rootViewFactory.initializeReactHost(launchOptions: nil)
-    } else {
+    } else if ProcessInfo.processInfo.environment[ReactNativeLaunch.variable] == "0" {
       NSLog("[launch] React Native is off: %@=0", ReactNativeLaunch.variable)
+    } else {
+      NSLog("[launch] React Native is off: native window layout")
     }
 
     super.applicationDidFinishLaunching(notification)

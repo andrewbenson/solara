@@ -564,12 +564,15 @@ feel remain owner visual checks.
 
 ## Native layout default cutover (Patch 11, API 64)
 
-`node apps/browser/scripts/native-layout-default-test.mjs <Debug app> <fresh scratch directory>` launches
-without layout/shell/pool overrides. It requires the native ownership probe, one ShellHost/controller and store
+`node apps/browser/scripts/native-layout-default-test.mjs <Debug app> <fresh scratch directory>` enables
+React Native for fiber inspection and leaves the layout, shell and pool switches at their defaults. It requires the native ownership probe, one ShellHost/controller and store
 subscription, a genuinely pooled page, no legacy RN layout/gesture fibers and no empty RN pointer blockers in
 sidebar/top modes. `nativeLayoutCutover.test.mjs` audits entry-point imports and JSX; it does not replace runtime
 acceptance. `swipe-capsule-test` selects native input by default; `SOLARA_NATIVE_WINDOW_LAYOUT=0` retains its
 explicit legacy JS/native input matrix.
+
+`rn-off-test.mjs` covers the default launch without React Native and checks browser chrome and pane placement with
+React Native explicitly off in each layout. Run React Native drivers with `SOLARA_REACT_NATIVE=1`.
 
 The complete legacy path remains for explicit development overrides, workspace-off and Little Solara;
 `docs/native/rn-inventory.md` records its callers and matrix. No deleted registration is inferred from pixels.

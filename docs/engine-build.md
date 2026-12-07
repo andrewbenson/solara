@@ -1,8 +1,8 @@
 # Building the engine from source
 
 Solara runs on SolaraCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
-`env.sh`), plus **Helium** 0.22.4 (helium-chromium) and 0.22.4.1 (helium-macos) minus a short skip list, then our
+layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 158.0.8127.107** (`CHROMIUM_VERSION` in
+`env.sh`), plus **Helium** 0.22.6 (helium-chromium) and 0.22.6.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
 ([below](#cefs-117-patches)), and the seams of theirs SolaraCore used are our own hooks H1–H6
@@ -648,6 +648,30 @@ applied them before Helium): `0005-disable-default-extensions` (without its `web
 leaves out stay out, as before: `disable-download-quarantine` (Chrome quarantines every download itself, with
 `com.apple.quarantine` and its source URL in `kMDItemWhereFroms`), `prefs-always-prompt-for-download-directory`
 (Chrome's default, save to Downloads without asking, is Solara's) and `enable-extra-locales`.
+
+### 0.22.4 → 0.22.6 (Chromium 158.0.8127.107, 2026-12-06)
+
+Built on workhorse-studio-macos for 0.4.11, with the .88 `out/`, stage marker and series base kept beside the tree as
+`*.88-aside`. Helium's guard passed with the same four allowances and all 392 of its patches applied without fuzz. The
+Safe Storage patches and `ac_safe_storage.mm` are unchanged. Four of our patches changed:
+
+- **`chromium-component-updater-security-only`.** Helium 0.22.6 moved CRLSet to its own opencrlset component, signed
+  with its own key and served by its component server under its own CUP key. The patch puts back Google's CRLSet: the
+  CRLSet id in the allowed list, Google's key hash in `crl_set_component_installer.cc`, every component held to
+  `CRX3_WITH_PUBLISHER_PROOF`, and CUP with Chromium's key (no `GetCupKey` override). Its `configurator_impl.cc` hunk is
+  gone: Helium no longer turns CUP off there.
+- **`chromium-extension-updates`.** Helium now routes extension updates through its services with a minimal request,
+  a major-only browser version and CUP off. The patch makes `chrome_update_client_config.cc` upstream's again, with the
+  update URL on clients2.google.com.
+- **`chromium-webstore-direct`.** Helium no longer turns `CanUseUpdateService` off but gates it on its services URL;
+  the patch's `extension_updater.cc` hunk restores upstream's Web Store check.
+- **`chromium-helium-branding`.** Context for Helium's new flags; "Solara flag." on the new Container tabs and
+  Scrollable horizontal tab strip flags; the dead Component update server URL flag removed; and Helium's component
+  server literal replaced by the services placeholder host.
+
+`series.py apply` reported `chromium-auto-pip-setting-inherits-in-incognito.patch` as already applied when it wasn't
+(its context matches another `Register` call); `series.py check` caught it. helium-macos now builds with
+`enable_swiftshader=false`; `gn_defines.sh` doesn't set it, so SwiftShader stays at Chromium's default.
 
 ### 0.21.2 → 0.22.4 (Chromium 158.0.8127.88, 2026-11-24)
 

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, r
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [bundle, only] = process.argv.slice(2);
@@ -20,7 +21,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 let app;
 let restore;
 let passed = false;
-const lifecycle = (action) => app.eval(`return expo.modules.SolaraApp.devWindowLifecycle(${JSON.stringify(action)}, false);`);
+const lifecycle = (action) => app.eval(evalWithArgs((action) => expo.modules.SolaraApp.devWindowLifecycle(action, false), action));
 
 async function until(label, read, timeout = 8000) {
   const deadline = Date.now() + timeout;
@@ -87,7 +88,10 @@ async function expectRecovery() {
 }
 
 async function selectRecovery(action) {
-  await app.eval(`setTimeout(() => expo.modules.SolaraApp.devWindowLifecycle(${JSON.stringify(action)}, false), 250); return true;`);
+  await app.eval(evalWithArgs((action) => {
+    setTimeout(() => expo.modules.SolaraApp.devWindowLifecycle(action, false), 250);
+    return true;
+  }, action));
   await until("quit did not exit after the recovery choice", () => app.exited, 15000);
   await app.quit();
   if (app.output().includes("Teardown watchdog expired")) console.log("Engine teardown watchdog fired after native approval");

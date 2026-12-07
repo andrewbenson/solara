@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evidenceFiles, findLeaks, phraseFor, readEvidenceFile, secretNeedles } from "./lib/pairing-scan.mjs";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
 import { launch, reporter, screenLocked, sleep } from "../../../scripts/lib/instance.mjs";
 
@@ -343,15 +344,17 @@ async function mixedPairing() {
   const removal = await settleSync("J offers to remove the remote profile", peers,
     () => joining.eval('return acSync.useSync.getState().remoteProfiles.find(({ name }) => name === "Mixed removal fixture")'),
     (row) => !!row?.removal?.token);
-  await until("J accepts the removal while sync is idle", () => joining.eval(`
-    const remove = () => acSync.removeRemoteProfile(${JSON.stringify(removal.syncId)}, ${JSON.stringify(removal.removal.token)});
+  await until("J accepts the removal while sync is idle", () => joining.eval(evalWithArgs((syncId, token) => {
+    const remove = () => acSync.removeRemoteProfile(syncId, token);
     return acSync.nativeReplicaSelected()
       ? acSync.native.nativeSyncOwnership().then(({ inFlight }) => !inFlight && remove())
-      : remove();`), Boolean);
+      : remove();
+  }, removal.syncId, removal.removal.token)), Boolean);
   await settleSync("the removal settles on both Macs", peers, async () => [
-    await trusted.app.eval(`return acSync.doc().scopes.app?.records[${JSON.stringify(`prof:${removal.syncId}`)}]?.v === null`),
+    await trusted.app.eval(evalWithArgs((key) => acSync.doc().scopes.app?.records[key]?.v === null, `prof:${removal.syncId}`)),
     syncDocument(joining.data).removing,
-    await joining.eval(`return acSync.useSync.getState().remoteProfiles.some(({ syncId }) => syncId === ${JSON.stringify(removal.syncId)})`),
+    await joining.eval(evalWithArgs((id) =>
+      acSync.useSync.getState().remoteProfiles.some(({ syncId }) => syncId === id), removal.syncId)),
   ], ([tombstone, removing, offered]) => tombstone && !removing?.length && !offered);
   assert.equal(await trusted.app.eval('return Object.values(ac.store.getState().profiles).some(({ name }) => name === "Mixed removal fixture")'), true,
     "removing from sync preserves the trusted Mac's local profile");

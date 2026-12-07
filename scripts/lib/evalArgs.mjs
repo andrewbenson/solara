@@ -6,3 +6,7 @@ export function jsLiteral(value) {
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 }
+
+export function evalWithArgs(fn, ...args) {
+  return `return (${fn.toString()})(...JSON.parse(${jsLiteral(JSON.stringify(args))}));`;
+}

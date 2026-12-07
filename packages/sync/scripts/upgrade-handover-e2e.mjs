@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
@@ -97,23 +98,36 @@ async function addBookmark(name, mark) {
   return ev(name, `return ac.bookmarks.addBookmark({ profileId: "default", title: ${js(title(mark))}, url: ${js(bookmarkURL(mark))} }).then(() => true);`);
 }
 
-const nodeId = (name, mark) => `Object.values(ac.store.getState().bookmarks.nodes).find((n) => n.url === ${js(bookmarkURL(mark))})?.id`;
-
 async function renameBookmark(name, mark, next) {
   bookmarks.set(mark, next);
-  return ev(name, `return ac.bookmarks.updateBookmark("default", ${nodeId(name, mark)}, { title: ${js(next)} }).then(() => true);`);
+  return ev(name, evalWithArgs((url, title) => {
+    const id = Object.values(ac.store.getState().bookmarks.nodes).find((node) => node.url === url)?.id;
+    return ac.bookmarks.updateBookmark("default", id, { title }).then(() => true);
+  }, bookmarkURL(mark), next));
 }
 
 async function removeBookmark(name, mark) {
   bookmarks.delete(mark);
-  return ev(name, `return ac.bookmarks.removeBookmark("default", ${nodeId(name, mark)}).then(() => true);`);
+  return ev(name, evalWithArgs((url) => {
+    const id = Object.values(ac.store.getState().bookmarks.nodes).find((node) => node.url === url)?.id;
+    return ac.bookmarks.removeBookmark("default", id).then(() => true);
+  }, bookmarkURL(mark)));
 }
 
 async function visit(name, url) {
   historyURLs.push(url);
-  const tab = await ev(name, `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${js(url)} });`);
-  await until(`${name} records the visit to ${url}`, () => ev(name, `return (ac.store.history ? ac.store.history("default") : Promise.resolve(ac.store.getState().history.default ?? [])).then((rows) => rows.some((e) => e.url === ${js(url)}));`), false);
-  await ev(name, `ac.store.getState().closeTab(${js(tab)}); return true;`);
+  const tab = await ev(name, evalWithArgs((url) => {
+    const s = ac.store.getState();
+    return s.newTab(s.windowOrder[0], { url });
+  }, url));
+  await until(`${name} records the visit to ${url}`, () => ev(name, evalWithArgs((url) => {
+    const rows = ac.store.history ? ac.store.history("default") : ac.store.getState().history.default ?? [];
+    return Promise.resolve(rows).then((entries) => entries.some((row) => row.url === url));
+  }, url)), false);
+  await ev(name, evalWithArgs((tab) => {
+    ac.store.getState().closeTab(tab);
+    return true;
+  }, tab));
 }
 
 const loginMatches = (name) => ev(name, `

@@ -25,6 +25,8 @@ const recent = "https://history-fixture.test/recent";
 const selected = "https://history-fixture.test/selected";
 const single = "https://history-fixture.test/single";
 const older = "https://history-fixture.test/older";
+const hasURL = (urls, expected) =>
+  urls.some((url) => URL.canParse(url) && new URL(url).href === expected);
 const now = Date.now();
 let app;
 
@@ -70,7 +72,7 @@ try {
   const select = async (url, refocus = null) => {
     const shown = await until("History rows did not appear", async () => {
       const history = await page();
-      return history?.shown.includes(url) && history;
+      return history && hasURL(history.shown, url) && history;
     });
     assert.equal(await evaluate(`return expo.modules.SolaraPages.devHistorySelect(${jsLiteral(shown.tabId)}, ${jsLiteral(url)})`), true);
     if (!refocus) assert.equal(await action("deleteSelected"), true);
@@ -94,13 +96,13 @@ try {
   await rep.check("switching profiles during the native confirmation leaves both profiles intact", async () => {
     await select(selected);
     assert.deepEqual((await page()).selected, [selected]);
-    assert.ok((await rows("")).includes(selected));
+    assert.ok(hasURL(await rows(""), selected));
     await move(other);
     await until("profile did not switch", () => evaluate(`return ac.store.getState().windows[${jsLiteral(windowId)}].profileId === ${jsLiteral(other)}`));
     assert.equal(await action("confirm"), true);
     await until("stale confirmation did not close", async () => !await action("confirmationOpen"));
     await sleep(250);
-    for (const engine of ["", otherEngine]) assert.ok((await rows(engine)).includes(selected));
+    for (const engine of ["", otherEngine]) assert.ok(hasURL(await rows(engine), selected));
     await move("default");
     await openHistory();
   });
@@ -121,29 +123,29 @@ try {
     assert.equal(await action("confirm"), true);
     await until("confirmation did not close", async () => !await action("confirmationOpen"));
     await sleep(350);
-    assert.ok((await rows("")).includes(selected));
-    assert.ok((await rows(otherEngine)).includes(selected));
+    assert.ok(hasURL(await rows(""), selected));
+    assert.ok(hasURL(await rows(otherEngine), selected));
     assert.equal(await action("openClear"), true);
     await focus(second);
     await focus(windowId);
     assert.equal(await action("clearHistory"), false);
-    assert.ok((await rows("")).includes(recent));
-    assert.ok((await rows(otherEngine)).includes(recent));
+    assert.ok(hasURL(await rows(""), recent));
+    assert.ok(hasURL(await rows(otherEngine), recent));
   });
 
   await rep.check("current selected and single removal wait for the original profile's deletion", async () => {
     await select(selected);
-    assert.ok((await rows("")).includes(selected));
+    assert.ok(hasURL(await rows(""), selected));
     assert.equal(await action("confirm"), true);
     await until("selected delete did not finish", async () => {
       const shown = await page();
-      return shown?.selected.length === 0 && !shown.shown.includes(selected) && !(await rows("")).includes(selected);
+      return shown?.selected.length === 0 && !hasURL(shown.shown, selected) && !hasURL(await rows(""), selected);
     });
     assert.equal(await action("remove", single), true);
-    await until("single delete did not finish", async () => !(await rows("")).includes(single));
+    await until("single delete did not finish", async () => !hasURL(await rows(""), single));
     const retained = await rows(otherEngine);
-    assert.ok(retained.includes(selected));
-    assert.ok(retained.includes(single));
+    assert.ok(hasURL(retained, selected));
+    assert.ok(hasURL(retained, single));
   });
 
   await rep.check("the current last-hour history clear retains older visits, cookies and the other profile", async () => {
@@ -154,10 +156,10 @@ try {
     assert.equal(await action("clearHistory"), true);
     await until("the acknowledged clear did not close and refresh", async () => {
       const shown = await page();
-      return shown?.clearOpen === false && shown.shown.includes(older) && !shown.shown.includes(recent);
+      return shown?.clearOpen === false && hasURL(shown.shown, older) && !hasURL(shown.shown, recent);
     });
-    assert.ok((await rows("")).includes(older));
-    assert.ok((await rows(otherEngine)).includes(recent));
+    assert.ok(hasURL(await rows(""), older));
+    assert.ok(hasURL(await rows(otherEngine), recent));
     for (const path of untouched) assert.equal(readFileSync(path, "utf8"), "other profile fixture");
     await evaluate(`ac.store.getState().activate(${jsLiteral(web)}); return true`);
     assert.equal(await hasCookie(), true);
@@ -172,9 +174,9 @@ try {
     const args = JSON.stringify({ id: other, kinds: ["history"], since: now - 3_600_000 });
     const result = await evaluate(`return expo.modules.SolaraSettings.devSettingsWrites("clear", ${jsLiteral(args)}).then(JSON.parse)`);
     assert.equal(result.cleared, true);
-    assert.ok(!(await rows(otherEngine)).includes(recent));
-    assert.ok((await rows(otherEngine)).includes(older));
-    assert.ok((await rows("")).includes(older));
+    assert.ok(!hasURL(await rows(otherEngine), recent));
+    assert.ok(hasURL(await rows(otherEngine), older));
+    assert.ok(hasURL(await rows(""), older));
   });
 
   await rep.check("quit begins before confirmation and leaves both profiles intact on relaunch", async () => {
@@ -191,8 +193,8 @@ try {
     await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
     assert.equal(await evaluate('return expo.modules.SolaraCEF.ensureProfile("")'), true);
     assert.equal(await evaluate('return expo.modules.SolaraCEF.ensureProfile(' + jsLiteral(otherEngine) + ')'), true);
-    assert.ok((await rows("")).includes(older));
-    assert.ok((await rows(otherEngine)).includes(older));
+    assert.ok(hasURL(await rows(""), older));
+    assert.ok(hasURL(await rows(otherEngine), older));
   });
 
 
@@ -256,7 +258,7 @@ try {
       ac.pages.openInternalPage("history", id); return true`);
     await until("migrated row did not appear in History", async () => {
       const result = await evaluate("return expo.modules.SolaraPages.devPages()");
-      return JSON.parse(result).pages.some((page) => page.kind === "history" && page.shown.includes(removed));
+      return JSON.parse(result).pages.some((page) => page.kind === "history" && hasURL(page.shown, removed));
     });
     assert.equal(await evaluate(`return expo.modules.SolaraPages.devHistoryMutation(${jsLiteral(id)}, "remove", ${jsLiteral(removed)})`), true);
     await until("native removal did not finish", async () => (await visits(removed)) === null);

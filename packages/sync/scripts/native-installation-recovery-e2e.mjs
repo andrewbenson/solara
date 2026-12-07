@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
@@ -383,10 +384,12 @@ try {
           await joining.ready(acReady);
           await paired(joining, data, device);
           await until("the native replica is idle", () => evaluate(joining, "return acSync.native.nativeSyncOwnership().then((status) => !status.inFlight)"), joining);
-          removed = await evaluate(joining, `const row = acSync.useSync.getState().remoteProfiles.find(({ name }) => name === ${JSON.stringify(extraProfile)});
-            return row && { id: row.syncId, token: row.removal.token };`);
+          removed = await evaluate(joining, evalWithArgs((profile) => {
+            const row = acSync.useSync.getState().remoteProfiles.find(({ name }) => name === profile);
+            return row && { id: row.syncId, token: row.removal.token };
+          }, extraProfile));
           assert.ok(removed?.id);
-          void evaluate(joining, `return acSync.removeRemoteProfile(${JSON.stringify(removed.id)}, ${JSON.stringify(removed.token)});`, 30000).catch(() => {});
+          void evaluate(joining, evalWithArgs(({ id, token }) => acSync.removeRemoteProfile(id, token), removed), 30000).catch(() => {});
         } else if (step === "pairing-onboarding-completed") {
           await joining.ready(acReady);
           await paired(joining, data, device);
@@ -405,7 +408,8 @@ try {
         const restarted = await start(data, folder);
         const receipts = await paired(restarted, data, device);
         if (removed) {
-          await until("retiring the remote profile completes", () => evaluate(restarted, `return !acSync.useSync.getState().remoteProfiles.some(({ name }) => name === ${JSON.stringify(extraProfile)})`), restarted);
+          await until("retiring the remote profile completes", () => evaluate(restarted, evalWithArgs((profile) =>
+            !acSync.useSync.getState().remoteProfiles.some(({ name }) => name === profile), extraProfile)), restarted);
           await assertMarkedPublication(restarted, device, `prof:${removed.id}`, true);
         }
         if (step === "pairing-onboarding-completed") assert.equal(doc(data).bootstrap?.phase, "onboarding-completed");

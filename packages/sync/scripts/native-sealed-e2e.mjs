@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch] = process.argv.slice(2);
@@ -105,7 +106,8 @@ try {
   assert.equal(await localCount(), count);
   await until("ledger and SQLite agree before the mass edit", () => {
     const saved = readLedger().profiles[""];
-    return evaluate(`return acSync.native.readPasswordsWithMark("").then((read) => read?.mark === ${JSON.stringify(`${saved.L}@${saved.t}`)} && /^[0-9]+@[0-9]+$/.test(read.mark))`);
+    return evaluate(evalWithArgs((mark) => acSync.native.readPasswordsWithMark("")
+      .then((read) => read?.mark === mark && /^[0-9]+@[0-9]+$/.test(read.mark)), `${saved.L}@${saved.t}`));
   });
   console.log("PASS Swift migrates a live v1 sealed ledger and preserves a malformed ledger byte for byte");
 

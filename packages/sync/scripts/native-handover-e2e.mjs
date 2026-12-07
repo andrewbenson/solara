@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
@@ -38,7 +39,8 @@ const ownership = 'return Promise.resolve(expo.modules.SolaraSyncAdapter.nativeS
 const updated = 'return acSync.syncNow().then(() => acSync.useSync.getState().status === "updated");';
 const files = () => listSyncFiles(folder).sort();
 const metadata = () => JSON.parse(readFileSync(resolve(data, "sync.json"), "utf8"));
-const added = (title) => `return Object.values(ac.store.getState().bookmarks.nodes).some((n) => n.title === ${JSON.stringify(title)})`;
+const added = (title) => evalWithArgs((title) =>
+  Object.values(ac.store.getState().bookmarks.nodes).some((node) => node.title === title), title);
 async function assertSelection(label, expected) {
   const selection = await evaluate("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() };");
   assert.deepEqual(selection, { js: expected, swift: expected }, `${label} sync selection`);
@@ -47,7 +49,8 @@ async function assertSelection(label, expected) {
 
 async function edit(title) {
   const before = files().length;
-  await evaluate(`return ac.bookmarks.addBookmark({ profileId: "default", url: "${host}/${title}", title: "${title}" }).then(() => true);`);
+  await evaluate(evalWithArgs((url, title) =>
+    ac.bookmarks.addBookmark({ profileId: "default", url, title }).then(() => true), `${host}/${title}`, title));
   const end = Date.now() + 45_000;
   while (Date.now() < end) {
     await evaluate(updated);

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 
 const [data, mode] = process.argv.slice(2);
 assert.ok(data && ["safe", "normal"].includes(mode), "usage: draft-sleep-probe.mjs <data> <safe|normal>");
@@ -10,7 +11,7 @@ const ac = fileURLToPath(new URL("../../../scripts/agent/ac", import.meta.url));
 const evaluate = (body) => JSON.parse(execFileSync(ac, ["eval", data, body, "--timeout", "6000"], { encoding: "utf8", timeout: 9500 }));
 const server = createServer((request, response) => {
   response.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
-  response.end(`<!doctype html><title>${request.url}</title><input id="draft" value="old">`);
+  response.end(`<!doctype html><title>${escapeHtml(request.url)}</title><input id="draft" value="old">`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const base = `http://127.0.0.1:${server.address().port}`;

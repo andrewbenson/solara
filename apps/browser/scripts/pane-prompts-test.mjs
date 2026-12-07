@@ -58,7 +58,7 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/bounce") {
     req.resume();
-    res.writeHead(303, { location: `https://${url.searchParams.get("to")}.test:${tlsServer.address().port}/saved` });
+    res.writeHead(303, { location: "/saved" });
     return res.end();
   }
   res.writeHead(200, { "content-type": "text/html" });
@@ -67,7 +67,7 @@ const server = createServer((req, res) => {
   if (url.pathname === "/done") return res.end(page("Done", "signed in"));
   const field = (id, autocomplete, label) => `<label>${label} <input id="${id}" name="${id}" autocomplete="${autocomplete}"></label><br>`;
   if (url.pathname === "/address")
-    return res.end(page("Address", `<form action="${url.searchParams.has("bounce") ? `/bounce?to=${url.searchParams.get("bounce")}` : "/saved"}" method="post">${field("name", "name", "Name")}${field("street", "street-address", "Street")}${field("city", "address-level2", "City")}${field("state", "address-level1", "State")}${field("zip", "postal-code", "ZIP")}${field("country", "country-name", "Country")}<button id="go">Save</button></form>`));
+    return res.end(page("Address", `<form action="${url.searchParams.has("bounce") ? "/bounce" : "/saved"}" method="post">${field("name", "name", "Name")}${field("street", "street-address", "Street")}${field("city", "address-level2", "City")}${field("state", "address-level1", "State")}${field("zip", "postal-code", "ZIP")}${field("country", "country-name", "Country")}<button id="go">Save</button></form>`));
   if (url.pathname === "/saved") {
     req.resume();
     return res.end(page("Saved", "saved"));
@@ -550,24 +550,36 @@ try {
     if (args.includes("--autofill-lifetimes")) {
       let serial = 0;
       let formBase = secureBase;
+      const redirectURL = `https://autofill-redirect.test:${tlsServer.address().port}/saved`;
       const towns = [];
       const addressSaved = (town, profile = "") => run(`return C.listAddresses(${jsLiteral(profile)}).then((r) => (r?.addresses ?? []).some((x) => x.city === ${jsLiteral(town)}));`);
       const addressCount = () => run(`return C.listAddresses("").then((r) => (r?.addresses ?? []).length).catch(() => null);`);
       const current = () => run(`return prompts().then((p) => p.autofill ?? null);`);
       const autofillOffer = (what = "the address offer") => until(what, `const w = ac.store.getState().tabs.a?.windowId;
         return prompts().then((p) => p.autofill?.kind === "saveAddress" ? promptIn(w, "autofill").then((card) => card ? p.autofill : null) : null);`, 12000);
-      const sendAddress = async (bounce = null) => {
+      const sendAddress = async (redirect = false) => {
         const n = ++serial;
         const town = `Fixtureville ${process.pid % 1000} ${n}`;
         towns.push(town);
         formBase = `https://f${process.pid % 1000}x${n}.test:${tlsServer.address().port}`;
-        const url = `${formBase}/address?n=${n}${bounce ? `&bounce=${bounce}` : ""}`;
+        const url = `${formBase}/address?n=${n}${redirect ? "&bounce=1" : ""}`;
         await run(`ac.store.getState().navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
         await until("the address form", `return ac.store.getState().tabs.a?.url === ${jsLiteral(url)} && ac.store.getState().tabs.a?.title === "Address" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
         await until("no earlier offer left", async () => (await current()) ? null : true, 5000);
         const target = await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 5000);
         const cdp = await devtools(target);
         try {
+          const redirected = redirect ? Promise.withResolvers() : null;
+          if (redirected) {
+            cdp.on("Fetch.requestPaused", ({ requestId }) => {
+              cdp.send("Fetch.fulfillRequest", {
+                requestId,
+                responseCode: 303,
+                responseHeaders: [{ name: "Location", value: redirectURL }],
+              }).then(redirected.resolve, redirected.reject);
+            });
+            await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${formBase}/bounce` }] });
+          }
           for (const [id, text] of [["name", `Fixture Person ${n}`], ["street", `${n} Fixture Lane`], ["city", town], ["state", "IL"], ["zip", "62701"], ["country", "United States"]]) {
             await cdp.send("Runtime.evaluate", { expression: `document.getElementById(${jsLiteral(id)}).value = ""; document.getElementById(${jsLiteral(id)}).focus()` });
             await cdp.send("Input.insertText", { text });
@@ -575,11 +587,14 @@ try {
           const box = JSON.parse(await cdp.eval("JSON.stringify(document.getElementById('go').getBoundingClientRect())"));
           const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, button: "left", clickCount: 1 };
           await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
-          await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
+          await Promise.all([
+            cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 }),
+            until("the form sent", `return ac.store.getState().tabs.a?.title === "Saved" && !ac.store.getState().live.a?.isLoading || null;`, 15000),
+            redirected?.promise,
+          ]);
         } finally {
           cdp.close();
         }
-        await until("the form sent", `return ac.store.getState().tabs.a?.title === "Saved" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
         return town;
       };
       const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
@@ -628,11 +643,11 @@ try {
       });
 
       await lifetime("cross-origin-redirect-saves", async () => {
-        const town = await sendAddress(`r${process.pid % 1000}x${serial + 1}`);
+        const town = await sendAddress(true);
         const source = formBase;
         const shown = await autofillOffer("the offer after a cross-origin redirect");
         const landed = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
-        if (!landed?.includes(`://r${process.pid % 1000}x`)) throw new Error("the submission did not land on the other origin");
+        if (!URL.canParse(landed) || new URL(landed).href !== redirectURL) throw new Error("the submission did not land on the other origin");
         if (!(await run(`return M.devPromptMatches("a", "autofill", ${jsLiteral(source)});`))) throw new Error("the card does not name the form's own origin");
         await answerOwnAutofill(shown, town);
         return { saved: true, sourceOrigin: true };

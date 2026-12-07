@@ -225,7 +225,7 @@ final class NativeCommandBarFocus {
   private var destinationHasFocus: Bool {
     switch plan.destination {
     case .hero:
-      return NativeNewTabView.commandHasFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId)
+      return NativeNewTabHost.commandHasFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId)
     case .panel, .sidebar, .newTab:
       return NativeOmniboxView.commandHasFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId,
         newTab: plan.destination == .newTab, text: plan.text)
@@ -300,7 +300,7 @@ final class NativeCommandBarFocus {
       }
       return
     case .hero:
-      destination = NativeNewTabView.commandFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId)
+      destination = NativeNewTabHost.commandFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId)
     case .panel, .sidebar, .newTab:
       destination = NativeOmniboxView.commandFocus(windowId: plan.windowId, tabId: plan.tabId, profileId: plan.profileId, newTab: plan.destination == .newTab, text: plan.text)
     }

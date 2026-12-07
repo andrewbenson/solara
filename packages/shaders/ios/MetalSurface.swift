@@ -1,7 +1,6 @@
-import ExpoModulesCore
 import MetalKit
 
-class MetalSurface: ExpoView, MTKViewDelegate {
+class MetalSurface: NSView, MTKViewDelegate {
   static let device = MTLCreateSystemDefaultDevice()!
   static let queue = device.makeCommandQueue()!
 
@@ -12,8 +11,9 @@ class MetalSurface: ExpoView, MTKViewDelegate {
   class var fragmentName: String { fatalError("override") }
   class var premultipliedOutput: Bool { false }
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  required override init(frame: NSRect = .zero) {
+    super.init(frame: frame)
+    wantsLayer = true
     metalView.delegate = self
     metalView.colorPixelFormat = .bgra8Unorm
     metalView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
@@ -24,6 +24,8 @@ class MetalSurface: ExpoView, MTKViewDelegate {
     pipeline = Self.makePipeline()
     Self.live.append(Weak(self))
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   private struct Weak { weak var view: MetalSurface?; init(_ v: MetalSurface) { view = v } }
   private static var live: [Weak] = []
@@ -75,6 +77,8 @@ class MetalSurface: ExpoView, MTKViewDelegate {
     bytes.withUnsafeBytes { data.update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: bytes.count) }
     return rep
   }
+
+  override var isFlipped: Bool { true }
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

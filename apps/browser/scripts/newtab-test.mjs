@@ -364,6 +364,11 @@ try {
     await snapshot("native in-place navigation", (state) => state.tabs.some((t) => t.id === "a" && t.url === destination && t.profileId === "default") && state.windows.some((w) => w.id === "w1" && w.selectedTabId === "a" && w.tabIds.length === 3));
     await observeEnter("after in-place navigation");
     await checkedView("w2", "b", "Fixture", { title: "Fixture Beryl", absentTitle: "Fixture Aster" });
+    const windows = (await app.snapshot({})).windows.filter(({ id }) => id === "w1" || id === "w2");
+    assert.equal(windows.length, 2);
+    const numbers = windows.map(({ chromeWindowNumber }) => chromeWindowNumber);
+    assert.ok(numbers.every(Number.isInteger));
+    assert.equal(new Set(numbers).size, 2);
     return { tabId: "a", url: destination, tabCount: before.length };
   });
 } catch (error) {

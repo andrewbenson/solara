@@ -102,7 +102,7 @@ enum NativeToolTour {
     func topLeft(_ rect: CGRect) -> CGRect {
       root.isFlipped ? rect : CGRect(x: rect.minX, y: root.bounds.height - rect.maxY, width: rect.width, height: rect.height)
     }
-    if let ntp = NativeNewTabView.tourView(windowId: windowId, tabId: tabId), ntp.window === root.window {
+    if let ntp = NativeNewTabHost.tourView(windowId: windowId, tabId: tabId), ntp.window === root.window {
       result["commandBar"] = ntp.hero.convert(ntp.hero.barFrame, to: root)
       result["split"] = ntp.convert(ntp.bounds, to: root)
     }

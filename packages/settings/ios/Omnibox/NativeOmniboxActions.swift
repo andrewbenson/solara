@@ -35,7 +35,7 @@ enum NativeOmniboxActions {
       guard store.state.tabs[model.tabId]?.url.isEmpty == true else { return }
       DispatchQueue.main.async {
         guard current(model, store: store, generation: generation), store.state.windowUi[model.windowId]?.panelOpen != true else { return }
-        _ = NativeNewTabView.focusHero(windowId: model.windowId, tabId: model.tabId)
+        _ = NativeNewTabHost.focusHero(windowId: model.windowId, tabId: model.tabId)
       }
     }
     controller.performExtension = { suggestion, model in
@@ -157,6 +157,14 @@ enum NativeOmniboxActions {
     }
   }
 
+  #if DEBUG
+  private static var chipSelection: (windowId: String, tabId: String, targetId: String, expires: TimeInterval)?
+
+  static func armChipSelection(windowId: String, tabId: String, targetId: String) {
+    chipSelection = (windowId, tabId, targetId, ProcessInfo.processInfo.systemUptime + 5)
+  }
+  #endif
+
   static func openChip(_ model: HeroBarModel, in view: NSView) {
     guard let store = NativeStoreHandle.store else { return }
     let state = store.state
@@ -167,11 +175,22 @@ enum NativeOmniboxActions {
     var choices = tabs.map { ("tab:\($0.id)", $0.title.isEmpty ? displayUrl($0.url) : $0.title, true) }
     if !choices.isEmpty { choices.append(("", "", true)) }
     choices.append(("files", "Open File…", true))
-    menu(choices, in: view) { [weak model, weak view] choice in
+    let choose: (String) -> Void = { [weak model, weak view] choice in
       guard let model, current(model, store: store, generation: generation), model.editingSession == session else { return }
       if choice.hasPrefix("tab:") { model.events.switchTo(String(choice.dropFirst(4)), "", .current) }
       if choice == "files" { openFiles(model, in: view) }
     }
+    #if DEBUG
+    if let selection = chipSelection, selection.windowId == model.windowId, selection.tabId == model.tabId {
+      chipSelection = nil
+      let id = "tab:\(selection.targetId)"
+      if selection.expires > ProcessInfo.processInfo.systemUptime, choices.contains(where: { $0.0 == id }) {
+        choose(id)
+        return
+      }
+    }
+    #endif
+    menu(choices, in: view, choose: choose)
   }
 
   private static func openFiles(_ model: HeroBarModel, in view: NSView?) {

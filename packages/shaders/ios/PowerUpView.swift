@@ -1,4 +1,3 @@
-import ExpoModulesCore
 import MetalKit
 
 final class PowerUpView: MetalSurface {
@@ -32,8 +31,8 @@ final class PowerUpView: MetalSurface {
   private var time: Float = 0
   private let finishTime: Float = 3.75
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  required init(frame: NSRect = .zero) {
+    super.init(frame: frame)
     metalView.preferredFramesPerSecond = 60
     if let filterClass = NSClassFromString("CAFilter") as? NSObject.Type,
        let blur = filterClass.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?
@@ -42,6 +41,8 @@ final class PowerUpView: MetalSurface {
       metalView.layer?.filters = [blur]
     }
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   func setPalette(_ value: [String]) {
     let srgb: [SIMD4<Float>]
@@ -82,8 +83,6 @@ final class PowerUpView: MetalSurface {
     super.setFrameSize(newSize)
     layoutHalo()
   }
-
-  override var isFlipped: Bool { true }
 
   func replay() {
     time = 0
@@ -142,11 +141,13 @@ final class HaloView: MetalSurface {
   private var time: Float = 0
   private let finishTime: Float = 2
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  required init(frame: NSRect = .zero) {
+    super.init(frame: frame)
     metalView.preferredFramesPerSecond = 60
     metalView.isPaused = true
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   func setColors(_ srgb: [SIMD4<Float>]) {
     guard let first = srgb.first else { return }
@@ -482,5 +483,9 @@ public enum PowerUpViews {
     view.cornerRadius = Float(cornerRadius)
     view.setHaloFrame(halo)
     return view
+  }
+
+  public static func setHalo(_ frame: CGRect, on view: NSView) {
+    (view as? PowerUpView)?.setHaloFrame(frame)
   }
 }

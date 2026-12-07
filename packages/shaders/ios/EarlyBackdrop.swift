@@ -15,7 +15,7 @@ public final class EarlyBackdrop: NSObject {
       view.custom = theme(props)
       return view
     }
-    let view = WindowBackdropView(appContext: nil)
+    let view = WindowBackdropView()
     if let colors = props["colors"] as? [String], !colors.isEmpty { view.setColors(colors) }
     view.setTint { $0 = tint }
     if let angle = (props["angle"] as? NSNumber)?.doubleValue { view.setAngle(angle) }

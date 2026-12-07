@@ -87,7 +87,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
@@ -105,7 +105,7 @@ final class ProbeHost {
             self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: expires)
           }
           continue
-        case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls":
+        case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls", "newTab.armChip":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
         case "sync.drive":
@@ -367,6 +367,12 @@ final class ProbeHost {
       guard Set(request.args.keys) == ["windowId", "id"], let id = request.args["id"] as? String,
         !id.isEmpty, id.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
       return ["frame": SidebarRefusalProbe.row(windowId: windowId, id: id) as Any? ?? NSNull()]
+    case "newTab.armChip":
+      guard Set(request.args.keys) == ["windowId", "tabId"], let targetId = request.args["tabId"] as? String,
+        !targetId.isEmpty, targetId.utf8.count <= 128, let tabId = store.state.activeTabId(windowId),
+        store.state.tabs[targetId]?.windowId == windowId else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      return ["armed": NewTabRead.armChipSelection(windowId: windowId, tabId: tabId, targetId: targetId)]
     case "pane.controls":
       guard Set(request.args.keys) == ["windowId", "kind"], let kind = request.args["kind"] as? String,
         ["siteControls", "zoom", "historyBack", "historyForward", "cliIndicatorOn", "cliIndicatorOff"].contains(kind),
@@ -692,11 +698,14 @@ final class ProbeHost {
     for attempt in 0..<2 {
       let state = initial.state
       let ids = wanted == "settings" ? [] : wanted.map { [$0] } ?? state.windowOrder
+      let engineWindows = SolaraCoreHost.chromeWindows
       var windows: [[String: Any]] = try ids.compactMap { id in
         guard let model = state.windows[id] else { return nil }
         let window = WindowHost.window(id: id)
-        let chrome = SolaraCoreHost.chromeWindows.first { entry in
-          if let number = entry["window"] as? Int, number == window?.windowNumber { return true }
+        let exactChrome = window.flatMap { window in
+          engineWindows.first { ($0["window"] as? Int) == window.windowNumber }
+        }
+        let chrome = exactChrome ?? engineWindows.first { entry in
           guard entry["hasRoot"] as? Bool == true, let text = entry["frame"] as? String else { return false }
           let frame = NSRectFromString(text)
           if let window { return abs(frame.minX - window.frame.minX) < 2 && abs(frame.width - window.frame.width) < 2 }
@@ -840,6 +849,7 @@ final class ProbeHost {
           "reactBlockers": Self.value(blockerStep.flatMap { WindowShellRead.reactBlockers(windowId: id, step: $0) }),
           "dropTargets": dropSamples, "viewFrames": frames, "hitSlot": Self.value(hitSlot), "hitView": Self.value(hitView),
           "firstResponder": Self.value(responder),
+          "newTab": Self.value(model.activeTabIds[model.profileId].flatMap { NewTabRead.snapshot(windowId: id, tabId: $0) }),
           "shortcuts": shortcuts || shortcutTrace ? ShortcutRead.snapshot(windowId: id, focusTrace: shortcutTrace) as Any : NSNull(),
           "shortcutTable": shortcutTitles.map { ShortcutRead.table(titles: $0) } ?? [], "shortcutFields": shortcutFields,
           "sidebarDrag": tabDrag ? Self.value(SidebarDragRead.snapshot(windowId: id).map(Self.sidebarDrag)) : NSNull(), "dragPoints": dragPointSamples,

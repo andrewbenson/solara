@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "little-solara", "settings", "sync", "calibrate"];
-const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "little-solara", "settings"];
+const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "little-solara", "settings", "sync", "calibrate"];
+const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "little-solara", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
@@ -32,6 +32,7 @@ listener this script owns, so any request React Native makes for its bundle or t
   unavailable  React Native off takes precedence over the Debug override for a failed store open
   safe     launch in Safe Mode, open native Settings and verify the same zero counts through quit
   layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
+  newtab   ⌘T shows a focused native New Tab hero and its extras, and the hero can navigate
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
   little-solara  open an outside link in Little Solara, use its native chrome, expand and close
@@ -157,7 +158,7 @@ const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
 
 const running = new Set();
 let auditing = false;
-const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true, fixture, urls, settings = {} }) => {
+const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true, fixture, files, urls, settings = {} }) => {
   const saved = fixture ?? (fresh && tabs ? session({
     tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
     settings: {
@@ -167,7 +168,7 @@ const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env 
     },
   }) : undefined);
   const app = await launch(appPath, {
-    data: join(scratch, name), fresh, onboarded, ready: false, session: saved, urls, js: `localhost:${metro.port}`,
+    data: join(scratch, name), fresh, onboarded, ready: false, session: saved, files, urls, js: `localhost:${metro.port}`,
     env: { SOLARA_REACT_NATIVE: off ? "0" : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
@@ -315,6 +316,7 @@ if (legs.includes("safe")) {
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
 if (legs.includes("little-solara")) await runLittleSolara();
+if (legs.includes("newtab")) await runNewTab();
 if (legs.includes("settings")) await runSettingsActions();
 if (legs.includes("sync")) await runNativeSync();
 if (legs.includes("layout")) await runLayout();
@@ -706,6 +708,102 @@ async function runSettingsActions() {
         rmSync(join(app.data, leaf), { force: true });
       }
     }
+    pages.close();
+  }
+}
+
+async function runNewTab() {
+  const pages = await listenPages();
+  const metro = await listenMetro();
+  let app;
+  try {
+    app = await start("newtab", {
+      off: true, metro, pages,
+      fixture: session({
+        tabs: [{ id: "t1", url: pages.url("newtab-1"), title: "Fixture tab" }],
+        settings: { newTabOpens: "page", searchEngine: "custom", customSearchUrl: pages.url("results?q=%s"), searchSuggestions: false },
+      }),
+      files: {
+        "onboarding.json": { version: 1, completedAt: 1, defaultBrowserTrialStartedAt: Date.now() - 8 * 86400000 },
+        "release-notes.json": { version: 1, lastVersion: "1.0", pending: { version: "1.0", since: Date.now() } },
+      },
+    });
+    const win = async () => browserWindow(await snapshot(app, { windowId: "w1" }));
+    const hero = async () => (await win())?.newTab;
+    const open = async () => {
+      const previous = (await win())?.selectedTabId;
+      await press(app, "t", 17, ["command"], inPage);
+      return until("⌘T shows the native hero as first responder", async () => {
+        const window = await win();
+        return { tabId: window?.selectedTabId, firstResponder: window?.firstResponder, hero: window?.newTab };
+      }, (view) => view.tabId !== previous && view.hero?.focused && /NSTextView|FieldEditor/.test(view.firstResponder ?? ""));
+    };
+    const type = async (text) => {
+      for (const char of text) await press(app, char, 0, [], sendKey);
+    };
+    const click = ([x, y, width, height]) => app.probe("input.click", { windowId: "w1", x: x + width / 2, y: y + height / 2, asKey: true }, { timeout: 10000 });
+    const ready = await check("newtab-hero", async () => {
+      assertNoReactNative(await storeOpened(app));
+      await until("the initial page loads", async () => pages.hits, (hits) => hits.includes("/newtab-1"));
+      assert.equal((await win()).shell?.contract?.nativeLayout, layout === "native");
+      const opened = await open();
+      assert.notEqual(opened.tabId, "t1");
+      assert.equal(opened.hero.markCount, 3, "all mark layers are loaded from the app bundle");
+      return { tabId: opened.tabId, firstResponder: opened.firstResponder, frame: opened.hero.frame, markCount: opened.hero.markCount };
+    });
+    if (!ready) return;
+    await check("newtab-notices", async () => {
+      const shown = await until("check-in, Personalize and release postcard show on the new tab", hero,
+        (page) => page?.checkIn?.visible && page.personalize?.active && page.postcard?.active);
+      const postcard = shown.postcard.controls.find((control) => control.label.startsWith("What's new"));
+      assert.ok(postcard?.frame?.[2] > 0, "the postcard has an open control");
+      await click(postcard.frame);
+      const article = await until("the release notes page opens", hero, (page) => page?.releaseNotes?.active);
+      const close = article.releaseNotes.controls.find((control) => control.label === "Close release notes" && control.frame[2] < 100);
+      assert.ok(close?.frame?.[2] > 0, "the release notes page has a close control");
+      await click(close.frame);
+      await until("closing the release notes returns focus to the hero", hero, (page) => page?.focused && !page.releaseNotes?.active);
+      return { checkIn: shown.checkIn.visible, personalize: shown.personalize.active, version: article.releaseNotes.version };
+    });
+    await check("newtab-search", async () => {
+      const tabId = (await hero()).tabId;
+      const query = "fixture search";
+      const searchPath = "/results?q=fixture%20search";
+      await type(query);
+      await until("the hero offers a search suggestion", hero,
+        (page) => page?.typed === query && page.suggestions.some((row) => row.kind === "search" && row.url.endsWith(searchPath)));
+      await press(app, "\r", 36, [], sendKey);
+      await until("Return in the hero loads the search", async () => pages.hits, (hits) => hits.includes(searchPath));
+      assert.equal((await win()).selectedTabId, tabId);
+      return { tabId, query };
+    });
+    await check("newtab-tab-suggestion", async () => {
+      await open();
+      await type("newtab-1");
+      const offered = await until("the hero offers the initial tab", hero,
+        (page) => page?.suggestions.some((row) => row.tabId === "t1"));
+      const index = offered.suggestions.findIndex((row) => row.tabId === "t1");
+      for (let i = 0; i < index; i++) await press(app, "\uf701", 125, [], sendKey);
+      await press(app, "\r", 36, [], sendKey);
+      await until("choosing the suggestion activates the existing tab", win, (view) => view?.selectedTabId === "t1");
+      return { tabId: "t1" };
+    });
+    await check("newtab-open-chip", async () => {
+      await open();
+      const { frame } = await hero();
+      assert.deepEqual(await app.probe("newTab.armChip", { windowId: "w1", tabId: "t1" }), { armed: true });
+      await click([frame.x + 13, frame.y + frame.height - 46, 130, 32]);
+      await until("the Open a tab or file chip switches to the chosen tab", win, (view) => view?.selectedTabId === "t1");
+      return { tabId: "t1" };
+    });
+    await check("newtab-uses-no-react-native", async () => {
+      const counts = assertNoReactNative(await storeOpened(app));
+      assert.equal(metro.connections(), 0);
+      return counts;
+    });
+  } finally {
+    if (app) await stop(app);
+    metro.close();
     pages.close();
   }
 }

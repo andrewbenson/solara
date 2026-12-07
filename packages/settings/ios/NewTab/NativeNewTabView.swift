@@ -7,10 +7,66 @@ import SolaraStore
 import SolaraUI
 
 final class NativeNewTabView: ExpoView {
-  private static var introReceipts = NewTabIntroReceipts()
-  private static let live = NSHashTable<NativeNewTabView>.weakObjects()
+  let host = NativeNewTabHost(frame: .zero)
 
-  static func tourView(windowId: String, tabId: String) -> NativeNewTabView? {
+  static let events = [
+    "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
+    "onLatency", "onBarLayout", "onDriverState", "onIntro",
+  ]
+
+  let onOpen = EventDispatcher()
+  let onSwitch = EventDispatcher()
+  let onAction = EventDispatcher()
+  let onExtension = EventDispatcher()
+  let onRemoveHistory = EventDispatcher()
+  let onChosen = EventDispatcher()
+  let onOpenChip = EventDispatcher()
+  let onDictate = EventDispatcher()
+  let onContextMenu = EventDispatcher()
+  let onJourney = EventDispatcher()
+  let onLatency = EventDispatcher()
+  let onBarLayout = EventDispatcher()
+  let onDriverState = EventDispatcher()
+  let onIntro = EventDispatcher()
+  private lazy var dispatchers = [
+    "onOpen": onOpen,
+    "onSwitch": onSwitch,
+    "onAction": onAction,
+    "onExtension": onExtension,
+    "onRemoveHistory": onRemoveHistory,
+    "onChosen": onChosen,
+    "onOpenChip": onOpenChip,
+    "onDictate": onDictate,
+    "onContextMenu": onContextMenu,
+    "onJourney": onJourney,
+    "onLatency": onLatency,
+    "onBarLayout": onBarLayout,
+    "onDriverState": onDriverState,
+    "onIntro": onIntro,
+  ]
+
+  override var isFlipped: Bool { true }
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    host.onEvent = { [weak self] name, payload in self?.dispatchers[name]?(payload) }
+    host.frame = bounds
+    host.autoresizingMask = [.width, .height]
+    addSubview(host)
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let hit = super.hitTest(point)
+    return hit === self ? nil : hit
+  }
+}
+
+@MainActor
+final class NativeNewTabHost: NSView {
+  private static var introReceipts = NewTabIntroReceipts()
+  private static let live = NSHashTable<NativeNewTabHost>.weakObjects()
+
+  static func tourView(windowId: String, tabId: String) -> NativeNewTabHost? {
     live.allObjects.first {
       $0.windowId == windowId && $0.tabId == tabId && $0.window != nil &&
         !$0.isHiddenOrHasHiddenAncestor && !$0.hero.barFrame.isEmpty
@@ -56,25 +112,7 @@ final class NativeNewTabView: ExpoView {
     return view.hero
   }
 
-  static let events = [
-    "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
-    "onLatency", "onBarLayout", "onDriverState", "onIntro",
-  ]
-
-  let onOpen = EventDispatcher()
-  let onSwitch = EventDispatcher()
-  let onAction = EventDispatcher()
-  let onExtension = EventDispatcher()
-  let onRemoveHistory = EventDispatcher()
-  let onChosen = EventDispatcher()
-  let onOpenChip = EventDispatcher()
-  let onDictate = EventDispatcher()
-  let onContextMenu = EventDispatcher()
-  let onJourney = EventDispatcher()
-  let onLatency = EventDispatcher()
-  let onBarLayout = EventDispatcher()
-  let onDriverState = EventDispatcher()
-  let onIntro = EventDispatcher()
+  var onEvent: (String, [String: Any]) -> Void = { _, _ in }
   var driven = false
 
   let hero = NewTabHeroView(frame: .zero)
@@ -120,8 +158,8 @@ final class NativeNewTabView: ExpoView {
 
   override var isFlipped: Bool { true }
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  override init(frame: NSRect) {
+    super.init(frame: frame)
     Self.live.add(self)
     hero.autoresizingMask = [.width, .height]
     hero.frame = bounds
@@ -134,16 +172,18 @@ final class NativeNewTabView: ExpoView {
     hero.requestIntro = { [weak self] in
       guard let self, let context = self.currentContext, context.active else { return nil }
       let claimed = Self.introReceipts.claim(tabId: context.identity.tabId)
-      if claimed { self.onIntro([:]) }
+      if claimed { self.onEvent("onIntro", [:]) }
       return claimed
     }
     hero.focusAllowed = { [weak self] in
       guard let self, self.canFocusHero else { return false }
       return NativeCommandBarFocus.allowsAutomaticFocus(windowId: self.windowId, tabId: self.tabId)
     }
-    hero.onBarLayout = { [weak self] height, heading in self?.onBarLayout(["height": height, "headingHeight": heading]) }
+    hero.onBarLayout = { [weak self] height, heading in self?.onEvent("onBarLayout", ["height": height, "headingHeight": heading]) }
     addSubview(hero)
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
@@ -226,46 +266,46 @@ final class NativeNewTabView: ExpoView {
     }
     e.open = { [weak self] url, disposition in
       guard let self, self.interactiveModel != nil else { return }
-      self.onOpen(["url": url, "disposition": disposition.rawValue, "nativeActions": false])
+      self.onEvent("onOpen", ["url": url, "disposition": disposition.rawValue, "nativeActions": false])
     }
     e.switchTo = { [weak self] tab, url, disposition in
       guard let self, self.interactiveModel != nil else { return }
-      self.onSwitch(["tabId": tab, "url": url, "disposition": disposition.rawValue, "nativeActions": false])
+      self.onEvent("onSwitch", ["tabId": tab, "url": url, "disposition": disposition.rawValue, "nativeActions": false])
     }
     e.runAction = { [weak self] id in
       guard let self, self.interactiveModel != nil else { return }
-      self.onAction(["id": id, "nativeActions": false])
+      self.onEvent("onAction", ["id": id, "nativeActions": false])
     }
     e.runExtension = { [weak self] s in
       guard let self, self.interactiveModel != nil else { return }
-      self.onExtension(["suggestion": NewTabJSON.suggestion(s)])
+      self.onEvent("onExtension", ["suggestion": NewTabJSON.suggestion(s)])
     }
     e.removeHistory = { [weak self] url in
       guard let self, self.interactiveModel != nil else { return }
-      self.onRemoveHistory(["url": url])
+      self.onEvent("onRemoveHistory", ["url": url])
     }
-    e.chosen = { [weak self] s in self?.onChosen(["suggestion": s.map(NewTabJSON.suggestion) ?? NSNull()]) }
+    e.chosen = { [weak self] s in self?.onEvent("onChosen", ["suggestion": s.map(NewTabJSON.suggestion) ?? NSNull()]) }
     e.openChip = { [weak self] in
       guard let self, let model = self.interactiveModel else { return }
       if self.actions.ownsActions { NativeOmniboxActions.openChip(model, in: self.hero) }
-      else { self.onOpenChip(["nativeActions": false]) }
+      else { self.onEvent("onOpenChip", ["nativeActions": false]) }
     }
     e.dictate = { [weak self] in
       guard let self, self.interactiveModel != nil else { return }
-      self.onDictate([:])
+      self.onEvent("onDictate", [:])
     }
     e.contextMenu = { [weak self] hasSelection, hasValue in
       guard let self, self.interactiveModel != nil else { return }
-      self.onContextMenu(["hasSelection": hasSelection, "hasValue": hasValue])
+      self.onEvent("onContextMenu", ["hasSelection": hasSelection, "hasValue": hasValue])
     }
     e.journey = { [weak self] mark in
       guard let self else { return }
       if mark == .focused, self.interactiveModel?.field?.hasFocus == true {
         NativeCommandBarFocus.didFocus(windowId: self.windowId, tabId: self.tabId, profileId: self.profileId, destination: self.hero, hero: true)
       }
-      self.onJourney(["mark": mark.rawValue])
+      self.onEvent("onJourney", ["mark": mark.rawValue])
     }
-    e.latency = { [weak self] ms in self?.onLatency(["ms": ms]) }
+    e.latency = { [weak self] ms in self?.onEvent("onLatency", ["ms": ms]) }
     if FieldTimingMarks.queryProbeEnabled {
       let journey = e.journey
       e.journey = { mark in if mark != .keystroke && mark != .suggestions { journey(mark) } }
@@ -273,8 +313,8 @@ final class NativeNewTabView: ExpoView {
       e.queryJourney = { [weak self] mark, tabId, query, generation, ms in
         guard let self else { return }
         if mark == .keystroke { FieldTimingMarks.atPresent("omnibox:\(tabId):\(generation)", "suggest") }
-        self.onJourney(["mark": mark.rawValue, "tabId": tabId, "query": query, "generation": generation, "at": Date().timeIntervalSince1970 * 1000])
-        if let ms { self.onLatency(["ms": ms, "query": query, "generation": generation]) }
+        self.onEvent("onJourney", ["mark": mark.rawValue, "tabId": tabId, "query": query, "generation": generation, "at": Date().timeIntervalSince1970 * 1000])
+        if let ms { self.onEvent("onLatency", ["ms": ms, "query": query, "generation": generation]) }
       }
     }
     e.keyShown = { [weak self] in
@@ -283,7 +323,7 @@ final class NativeNewTabView: ExpoView {
     }
     e.changed = { [weak self] in
       guard let self, self.driven else { return }
-      self.onDriverState(["json": self.driverStateJSON()])
+      self.onEvent("onDriverState", ["json": self.driverStateJSON()])
     }
     return actions.decorate(e, model: { [weak self] in self?.interactiveModel })
   }

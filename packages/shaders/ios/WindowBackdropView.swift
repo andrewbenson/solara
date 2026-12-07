@@ -19,11 +19,13 @@ final class WindowBackdropView: MetalSurface {
   private var tint = WindowTreatmentView.Tint()
   private var custom = ThemeGradient()
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  required init(frame: NSRect = .zero) {
+    super.init(frame: frame)
     metalView.isPaused = true
     metalView.enableSetNeedsDisplay = true
   }
+
+  required init?(coder: NSCoder) { fatalError() }
 
   @objc var fullScreenBackdropSignature: String { "\(uniforms)|\(tint)|\(custom)|\(treatment != nil)" }
   @objc var fullScreenBackdropOpacity: CGFloat { treatment == nil ? alphaValue : 1 }

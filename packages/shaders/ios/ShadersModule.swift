@@ -28,26 +28,26 @@ public class WindowBackdropModule: Module {
 
     AsyncFunction("holdKeyLook") { (on: Bool) in WindowTreatmentView.holdsKeyLook = on }.runOnQueue(.main)
 
-    View(WindowBackdropView.self) {
-      Prop("colors") { (view: WindowBackdropView, colors: [String]) in view.setColors(colors) }
-      Prop("vibrancy") { (view: WindowBackdropView, on: Bool) in view.setVibrancy(on) }
-      Prop("tintColor") { (view: WindowBackdropView, hex: String) in
+    View(WindowBackdropHost.self) {
+      Prop("colors") { (view: WindowBackdropHost, colors: [String]) in view.surface.setColors(colors) }
+      Prop("vibrancy") { (view: WindowBackdropHost, on: Bool) in view.surface.setVibrancy(on) }
+      Prop("tintColor") { (view: WindowBackdropHost, hex: String) in
         if let c = SIMD4<Float>(hex: hex) {
-          view.setTint { $0.color = NSColor(displayP3Red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1) }
+          view.surface.setTint { $0.color = NSColor(displayP3Red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1) }
         }
       }
-      Prop("tintAlpha") { (view: WindowBackdropView, v: Double) in view.setTint { $0.alpha = v } }
-      Prop("tintLightness") { (view: WindowBackdropView, v: Double) in view.setTint { $0.lightness = v } }
-      Prop("angle") { (view: WindowBackdropView, deg: Double) in view.setAngle(deg) }
-      Prop("grainOpacity") { (view: WindowBackdropView, v: Double) in view.set(\.grainOpacity, Float(v)) }
-      Prop("grainScale") { (view: WindowBackdropView, v: Double) in view.set(\.grainScale, Float(v)) }
-      Prop("themeColors") { (view: WindowBackdropView, flat: [Double]) in view.setCustom { $0.colors = ThemeGradient.parse(flat) } }
-      Prop("themeOpacity") { (view: WindowBackdropView, v: Double) in view.setCustom { $0.opacity = v } }
-      Prop("themeBaseAlpha") { (view: WindowBackdropView, v: Double) in view.setCustom { $0.baseAlpha = v } }
-      Prop("themeGrain") { (view: WindowBackdropView, v: Double) in view.setCustom { $0.grain = v } }
-      Prop("themeTexture") { (view: WindowBackdropView, v: String) in view.setCustom { $0.texture = v } }
-      Prop("themeAppearance") { (view: WindowBackdropView, v: String) in view.setCustom { $0.appearance = v } }
-      Prop("themeAngle") { (view: WindowBackdropView, v: Double) in view.setCustom { $0.angle = v } }
+      Prop("tintAlpha") { (view: WindowBackdropHost, v: Double) in view.surface.setTint { $0.alpha = v } }
+      Prop("tintLightness") { (view: WindowBackdropHost, v: Double) in view.surface.setTint { $0.lightness = v } }
+      Prop("angle") { (view: WindowBackdropHost, deg: Double) in view.surface.setAngle(deg) }
+      Prop("grainOpacity") { (view: WindowBackdropHost, v: Double) in view.surface.set(\.grainOpacity, Float(v)) }
+      Prop("grainScale") { (view: WindowBackdropHost, v: Double) in view.surface.set(\.grainScale, Float(v)) }
+      Prop("themeColors") { (view: WindowBackdropHost, flat: [Double]) in view.surface.setCustom { $0.colors = ThemeGradient.parse(flat) } }
+      Prop("themeOpacity") { (view: WindowBackdropHost, v: Double) in view.surface.setCustom { $0.opacity = v } }
+      Prop("themeBaseAlpha") { (view: WindowBackdropHost, v: Double) in view.surface.setCustom { $0.baseAlpha = v } }
+      Prop("themeGrain") { (view: WindowBackdropHost, v: Double) in view.surface.setCustom { $0.grain = v } }
+      Prop("themeTexture") { (view: WindowBackdropHost, v: String) in view.surface.setCustom { $0.texture = v } }
+      Prop("themeAppearance") { (view: WindowBackdropHost, v: String) in view.surface.setCustom { $0.appearance = v } }
+      Prop("themeAngle") { (view: WindowBackdropHost, v: Double) in view.surface.setCustom { $0.angle = v } }
     }
   }
 }
@@ -70,14 +70,30 @@ public class PowerUpModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraPowerUp")
 
-    View(PowerUpView.self) {
-      Prop("palette") { (view: PowerUpView, v: [String]) in view.setPalette(v) }
-      Prop("speed") { (view: PowerUpView, v: Double) in view.speed = Float(v) }
-      Prop("origin") { (view: PowerUpView, v: Double) in view.origin = Float(v) }
-      Prop("cornerRadius") { (view: PowerUpView, v: Double) in view.cornerRadius = Float(v) }
-      Prop("haloFrame") { (view: PowerUpView, v: [Double]) in
-        view.setHaloFrame(v.count == 4 && v[2] > 0 && v[3] > 0 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : nil)
+    View(PowerUpHost.self) {
+      Prop("palette") { (view: PowerUpHost, v: [String]) in view.surface.setPalette(v) }
+      Prop("speed") { (view: PowerUpHost, v: Double) in view.surface.speed = Float(v) }
+      Prop("origin") { (view: PowerUpHost, v: Double) in view.surface.origin = Float(v) }
+      Prop("cornerRadius") { (view: PowerUpHost, v: Double) in view.surface.cornerRadius = Float(v) }
+      Prop("haloFrame") { (view: PowerUpHost, v: [Double]) in
+        view.surface.setHaloFrame(v.count == 4 && v[2] > 0 && v[3] > 0 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : nil)
       }
     }
   }
+}
+
+private final class WindowBackdropHost: MetalSurfaceHost<WindowBackdropView> {}
+private final class PowerUpHost: MetalSurfaceHost<PowerUpView> {}
+
+private class MetalSurfaceHost<Surface: MetalSurface>: ExpoView {
+  let surface = Surface(frame: .zero)
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    surface.autoresizingMask = [.width, .height]
+    surface.frame = bounds
+    addSubview(surface)
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

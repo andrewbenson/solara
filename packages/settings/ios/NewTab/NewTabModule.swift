@@ -49,45 +49,45 @@ public class NewTabModule: Module {
     View(NativeNewTabView.self) {
       Events(NativeNewTabView.events)
 
-      Prop("windowId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.windowId = v } }
-      Prop("tabId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.tabId = v } }
-      Prop("onboarding") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.hero.onboarding = v ?? false } }
-      Prop("under") { (view: NativeNewTabView, v: Double?) in MainActor.assumeIsolated { view.hero.under = v ?? 0 } }
-      Prop("dark") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.dark = v ?? false } }
-      Prop("theme") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.themeTokens = v ?? [:] } }
-      Prop("offline") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.hero.fetcher = v == true ? nil : NewTabNetwork.fetcher } }
-      Prop("driven") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.driven = v ?? false } }
-      Prop("marks") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.marks = v ?? [:] } }
+      Prop("windowId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.host.windowId = v } }
+      Prop("tabId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.host.tabId = v } }
+      Prop("onboarding") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.hero.onboarding = v ?? false } }
+      Prop("under") { (view: NativeNewTabView, v: Double?) in MainActor.assumeIsolated { view.host.hero.under = v ?? 0 } }
+      Prop("dark") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.dark = v ?? false } }
+      Prop("theme") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.host.themeTokens = v ?? [:] } }
+      Prop("offline") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.hero.fetcher = v == true ? nil : NewTabNetwork.fetcher } }
+      Prop("driven") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.driven = v ?? false } }
+      Prop("marks") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.host.marks = v ?? [:] } }
 
-      OnViewDidUpdateProps { (view: NativeNewTabView) in MainActor.assumeIsolated { view.propsDidUpdate() } }
+      OnViewDidUpdateProps { (view: NativeNewTabView) in MainActor.assumeIsolated { view.host.propsDidUpdate() } }
 
-      AsyncFunction("focus") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.focusHero() } }.runOnQueue(.main)
+      AsyncFunction("focus") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.host.focusHero() } }.runOnQueue(.main)
 
       AsyncFunction("applyMenu") { (view: NativeNewTabView, choice: String) in
-        MainActor.assumeIsolated { if let c = HeroMenuChoice(rawValue: choice) { view.hero.model?.apply(c) } }
+        MainActor.assumeIsolated { if let c = HeroMenuChoice(rawValue: choice) { view.host.hero.model?.apply(c) } }
       }.runOnQueue(.main)
 
       AsyncFunction("type") { (view: NativeNewTabView, text: String) in
-        MainActor.assumeIsolated { view.hero.model?.driverType(text) }
+        MainActor.assumeIsolated { view.host.hero.model?.driverType(text) }
       }.runOnQueue(.main)
 
-      AsyncFunction("clear") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.hero.model?.reset() } }.runOnQueue(.main)
+      AsyncFunction("clear") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.host.hero.model?.reset() } }.runOnQueue(.main)
 
       AsyncFunction("key") { (view: NativeNewTabView, key: String, mods: [String: Bool]?) in
-        MainActor.assumeIsolated { _ = view.hero.model?.driverKey(key, mods ?? [:]) }
+        MainActor.assumeIsolated { _ = view.host.hero.model?.driverKey(key, mods ?? [:]) }
       }.runOnQueue(.main)
 
       AsyncFunction("select") { (view: NativeNewTabView, start: Int, end: Int) in
-        MainActor.assumeIsolated { view.hero.model?.selectionChanged(TextSelection(start: start, end: end)) }
+        MainActor.assumeIsolated { view.host.hero.model?.selectionChanged(TextSelection(start: start, end: end)) }
       }.runOnQueue(.main)
 
-      AsyncFunction("submit") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.hero.model?.submit() } }.runOnQueue(.main)
+      AsyncFunction("submit") { (view: NativeNewTabView) in MainActor.assumeIsolated { view.host.hero.model?.submit() } }.runOnQueue(.main)
 
       AsyncFunction("driverState") { (view: NativeNewTabView) -> String in
-        MainActor.assumeIsolated { view.driverStateJSON() }
+        MainActor.assumeIsolated { view.host.driverStateJSON() }
       }.runOnQueue(.main)
 
-      AsyncFunction("measure") { (view: NativeNewTabView) -> [String: Double] in MainActor.assumeIsolated { view.measure() } }.runOnQueue(.main)
+      AsyncFunction("measure") { (view: NativeNewTabView) -> [String: Double] in MainActor.assumeIsolated { view.host.measure() } }.runOnQueue(.main)
     }
   }
 }
@@ -95,5 +95,30 @@ public class NewTabModule: Module {
 #if SOLARA_PROBES
 public enum NewTabRead {
   public static var available: Bool { NativeSettingsHandle.active }
+
+  #if DEBUG
+  @MainActor public static func armChipSelection(windowId: String, tabId: String, targetId: String) -> Bool {
+    guard NativeNewTabHost.tourView(windowId: windowId, tabId: tabId)?.canFocusHero == true else { return false }
+    NativeOmniboxActions.armChipSelection(windowId: windowId, tabId: tabId, targetId: targetId)
+    return true
+  }
+  #endif
+
+  @MainActor public static func snapshot(windowId: String, tabId: String) -> [String: Any]? {
+    guard !ReactNativeLaunch.startsThisLaunch, let view = NativeNewTabHost.tourView(windowId: windowId, tabId: tabId),
+      let model = view.hero.model else { return nil }
+    var snapshot: [String: Any] = [
+      "tabId": tabId, "focused": model.field?.hasFocus == true, "frame": view.measure(),
+      "typed": String(model.typed.prefix(512)), "markCount": view.hero.markImages.count,
+      "suggestions": model.items.prefix(20).map(NewTabJSON.suggestion),
+    ]
+    #if DEBUG
+    snapshot["checkIn"] = HostedCheckInBanner.drive(windowId, "snapshot", nil)
+    snapshot["personalize"] = HostedPersonalize.drive(windowId, "snapshot", nil)
+    snapshot["postcard"] = HostedPostcard.drive(windowId, HostedPostcard.postcardKind, "snapshot", nil)
+    snapshot["releaseNotes"] = HostedPostcard.drive(windowId, HostedPostcard.pageKind, "snapshot", nil)
+    #endif
+    return snapshot
+  }
 }
 #endif

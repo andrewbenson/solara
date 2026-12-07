@@ -728,6 +728,7 @@ final class NativePaneLayoutHost {
   private var paintedTokens: [String: Int] = [:]
   private var bookmarks: BookmarksBarHost?
   private var libraryPages: [String: NativePageView] = [:]
+  private var newTabPage: NativeNewTabPage?
   private var features: PaneOverlayHost?
   private var featuresInstalled = false
   #if DEBUG
@@ -786,6 +787,7 @@ final class NativePaneLayoutHost {
         let paneOverlaysTrace = LayoutTrace.begin("paneOverlays", shell.windowId)
         #endif
         overlays.install(snapshot, state: state)
+        if !ReactNativeLaunch.startsThisLaunch { placeNewTab(snapshot, state: state) }
         #if DEBUG || SOLARA_PERF_TRACE
         LayoutTrace.end(paneOverlaysTrace)
         #endif
@@ -826,6 +828,26 @@ final class NativePaneLayoutHost {
     self.theme = theme
     self.covered = covered
     NativeWindowShell.host(shell.windowId)?.scheduleLayoutProjection()
+  }
+
+  private func placeNewTab(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
+    let windowId = shell.windowId
+    guard snapshot.input.split == nil, state.settings.string("newTabOpens") != "commandBar",
+      let tabId = snapshot.input.selectedTabId,
+      let model = state.windows[windowId],
+      NewTabContext.resolve(state, windowId: windowId, tabId: tabId)?.active == true,
+      let slot = PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native),
+      slot.window != nil, !slot.isHiddenOrHasHiddenAncestor else {
+      newTabPage?.stop()
+      newTabPage = nil
+      return
+    }
+    if newTabPage?.host.tabId != tabId {
+      newTabPage?.stop()
+      newTabPage = NativeNewTabPage(windowId: windowId, tabId: tabId)
+    }
+    let under = snapshot.input.layout.addressBarInSidebar ? ShellMetrics.toolbarHeight : 0
+    newTabPage?.project(state, window: model, under: under, in: slot)
   }
 
   private func placeLibraryPages(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
@@ -919,6 +941,8 @@ final class NativePaneLayoutHost {
   func stop() {
     guard !stopped else { return }
     stopped = true
+    newTabPage?.stop()
+    newTabPage = nil
     for view in libraryPages.values { view.removeFromSuperview() }
     libraryPages.removeAll()
     TabDragSession.unregister(zone)

@@ -11,6 +11,8 @@
 		3FF132665BBAFDDFE46449C0 /* DisableFusebox.mm in Sources */ = {isa = PBXBuildFile; fileRef = E9A15241E979C9B4F4BB79D8 /* DisableFusebox.mm */; };
 		514201522437B4B40078DB4F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 514201512437B4B40078DB4F /* Assets.xcassets */; };
 		6AFA04B3BADCFAB2D5E0529A /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5B616A5F60952076D0F8358 /* AppDelegate.swift */; };
+		6C96C95BC8CBBF15652C0001 /* solara in Resources */ = {isa = PBXBuildFile; fileRef = 6C96C95BC8CBBF15652C0101 /* solara */; };
+		6C96C95BC8CBBF15652C0002 /* app-icon-solara.png in Resources */ = {isa = PBXBuildFile; fileRef = 6C96C95BC8CBBF15652C0102 /* app-icon-solara.png */; };
 		793DD2DF8D4FBD44ADF01157 /* BrowserWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECCA23360FAE34CDF7FD998D /* BrowserWindow.swift */; };
 		8BCF4D4113B3117AB0BC70B7 /* libPods-Solara-macOS.a in Frameworks */ = {isa = PBXBuildFile; fileRef = C1D4F94ED9B4A4D62FC468D0 /* libPods-Solara-macOS.a */; };
 		8F617A53519DD1FCC02CBCA4 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE21821D6B4527B7E023B602 /* main.swift */; };
@@ -27,6 +29,8 @@
 		514201562437B4B40078DB4F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		514201592437B4B40078DB4F /* Solara.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Solara.entitlements; sourceTree = "<group>"; };
 		6BFBFB605DF6F35370DCDEB9 /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-Solara-macOS/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
+		6C96C95BC8CBBF15652C0101 /* solara */ = {isa = PBXFileReference; lastKnownFileType = folder; name = solara; path = ../assets/solara; sourceTree = SOURCE_ROOT; };
+		6C96C95BC8CBBF15652C0102 /* app-icon-solara.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "app-icon-solara.png"; path = "../assets/app-icon-solara.png"; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000002 /* ProbeHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeHost.swift; sourceTree = "<group>"; };
 		A1D3E7F00C0FF1D3E7F00001 /* Identity.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Identity.xcconfig; sourceTree = "<group>"; };
 		B061BE5464342E57C82A2F6C /* Pods-Solara-macOS.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Solara-macOS.debug.xcconfig"; path = "Target Support Files/Pods-Solara-macOS/Pods-Solara-macOS.debug.xcconfig"; sourceTree = "<group>"; };
@@ -80,6 +84,8 @@
 			isa = PBXGroup;
 			children = (
 				514201512437B4B40078DB4F /* Assets.xcassets */,
+				6C96C95BC8CBBF15652C0102 /* app-icon-solara.png */,
+				6C96C95BC8CBBF15652C0101 /* solara */,
 				514201562437B4B40078DB4F /* Info.plist */,
 				514201592437B4B40078DB4F /* Solara.entitlements */,
 				DE21821D6B4527B7E023B602 /* main.swift */,
@@ -190,6 +196,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				514201522437B4B40078DB4F /* Assets.xcassets in Resources */,
+				6C96C95BC8CBBF15652C0002 /* app-icon-solara.png in Resources */,
+				6C96C95BC8CBBF15652C0001 /* solara in Resources */,
 				2FF0A6F31D6FB76878E63C5F /* PrivacyInfo.xcprivacy in Resources */,
 				EB6C4E3A222E6D1BF85AB612 /* Solara.sdef in Resources */,
 			);

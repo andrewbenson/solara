@@ -937,7 +937,7 @@ enum NativeWorkspaceCommands {
     }
   }
 
-  static func newTabViewReady(_ view: NativeNewTabView) {
+  static func newTabViewReady(_ view: NativeNewTabHost) {
     let readyTab = view.tabId
     DispatchQueue.main.async { TabPoolHost.shared.allowPlaceholderPage(readyTab) }
     guard let wanted = newTabFocus[view.windowId], wanted.tabId == view.tabId, let window = view.window else { return }
@@ -1005,7 +1005,7 @@ enum NativeWorkspaceCommands {
   }
 
   private static func findNewTab(in view: NSView) {
-    if let view = view as? NativeNewTabView { newTabViewReady(view) }
+    if let view = view as? NativeNewTabHost { newTabViewReady(view) }
     for child in view.subviews { findNewTab(in: child) }
   }
 

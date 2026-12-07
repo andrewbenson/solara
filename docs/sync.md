@@ -564,10 +564,25 @@ returns. A launch that finds its local state damaged (a batch or delta file empt
 runs JS sync for that launch, which repairs it as before, and the next launch runs Swift (docs/kill-switches.md ›
 Sync).
 
+Swift drives Swift sync by itself, the same with React Native on or off (`SyncModule.startNativeSync`, run by native
+launch's `sync` step). It decides the engine (one decision per launch, which JS's `decideSyncEngine` awaits too), and when the latch picks Swift it waits for the workspace store, makes
+one owner with its own `SyncSession` and claims it. That owner schedules every cycle (`NativeSyncScheduler`: 15 s after
+the last one, a busy backoff, 500 ms after wake and after a profile the last cycle waited for loads, 3 s after a theme
+acknowledgement, at once after an installation change or a pairing request), runs it in Swift and publishes Settings'
+presentation, remote tabs included. Turning sync on, joining, Stop, Delete Sync Data, Remove from Sync and pairing
+completion all go to that owner, which then refreshes and schedules. JS never claims, schedules or runs a Swift cycle:
+with React Native on it waits for the owner (`nativeSyncStarted`), forwards its actions to it, and mirrors what Swift
+sends (`nativeSyncPresentation`, `nativeSyncProjection`) into `useSync` and its copy of `sync.json` for its callers; a
+React Native reload doesn't touch the owner. With React Native off a launch whose latch picks JS (the `=0` fallback or a
+repair) syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in Settings; a
+repair launch leaves the damaged state untouched for the next launch with React Native on, so until Swift can repair it
+itself, a Mac that stays on React Native off keeps choosing repair and doesn't sync.
+
 ## Cycle
 
-The engine (`apps/browser/src/sync/engine.ts`) runs a cycle 15 s after the last one, 3 s after a
-bookmark, settings, profile or group edit, and on Sync Now. A cycle:
+The JS engine (`apps/browser/src/sync/engine.ts`, the `=0` fallback and repair launches) runs a cycle 15 s after the
+last one, 3 s after a bookmark, settings, profile or group edit, and on Sync Now; Swift sync's triggers are under
+"Which engine runs". A cycle:
 1. Checks the chain folder: gone means reset elsewhere; the folder missing means offline.
 2. Syncs the app scope and links profiles.
 3. Syncs each synced profile's scope, publishing, flushing, pulling, and then publishing and

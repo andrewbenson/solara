@@ -15,11 +15,15 @@ public class SyncModule: Module {
     if ReactNativeLaunch.startsThisLaunch { return NativeSyncSelection.enabled }
     return NativeSyncSelection.latch.decided == .swift
   }
-  @MainActor private static var headlessOwner: SyncModule?
-  @MainActor private static var headlessStoreObserver: Int?
-  @MainActor private static var headlessStartPending = false
-  @MainActor private static var headlessNeedsReactNative = false
-  @MainActor private var isHeadless: Bool { Self.headlessOwner === self }
+  @MainActor private static var driverOwner: SyncModule?
+  @MainActor private static weak var expoInstance: SyncModule?
+  @MainActor private static var driverStoreObserver: Int?
+  @MainActor private static var driverStartPending = false
+  @MainActor private static var driverDeclined = false
+  @MainActor private static var driverClaimed: Bool?
+  @MainActor private static var driverWaiters: [CheckedContinuation<Bool, Never>] = []
+  @MainActor private var isDriver: Bool { Self.driverOwner === self }
+  @MainActor private var driver: SyncModule { Self.driverOwner ?? self }
   private let state = KeyState.shared
   private static let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
@@ -30,14 +34,13 @@ public class SyncModule: Module {
   @MainActor private static var prepared = false
 
   @MainActor public static func prepareAtLaunch() {
-    guard !prepared, ReactNativeLaunch.startsThisLaunch || headlessOwner != nil else { return }
+    guard !prepared, ReactNativeLaunch.startsThisLaunch || driverOwner != nil else { return }
     prepared = true
     let pairing = PairingServices.shared
-    if let headlessOwner {
-      pairing.onRequest = { [weak headlessOwner] in Task { @MainActor in await headlessOwner?.resumeHeadlessSync() } }
-    } else {
-      let events = events
-      pairing.onRequest = { events.send("pairingInstallationReady", [:]) }
+    let events = events
+    pairing.onRequest = {
+      events.send("pairingInstallationReady", [:])
+      Task { @MainActor in await driverOwner?.resumeDriver() }
     }
     pairing.onKeyAvailable = { account, entropy in KeyState.shared.set(entropy, account: account) }
     pairing.bootstrap(dataDirectory: pairingDataDirectory, defaultFolder: defaultFolder, keys: pairingKeyStore,
@@ -46,8 +49,8 @@ public class SyncModule: Module {
   }
 
   @MainActor public static func installAtLaunch() {
-    guard ReactNativeLaunch.startsThisLaunch else { return startWithoutReactNative() }
-    installPairingAdmission()
+    if ReactNativeLaunch.startsThisLaunch { installPairingAdmission() }
+    startNativeSync()
   }
 
   @MainActor private static func installPairingAdmission() {
@@ -60,7 +63,6 @@ public class SyncModule: Module {
   @MainActor private var nativeLifecyclePermit: NativeSyncPermit?
   @MainActor private var nativeLifecycleBusy: Bool { nativeLifecyclePermit != nil }
   @MainActor private var nativeReadyTransaction: String?
-  @MainActor private static weak var syncSessionRuntime: ExpoRuntime?
   @MainActor private static var activeSyncSession: SyncSession?
   @MainActor private static var legacyLifecycleRecovery: Task<Bool, Never>?
   @MainActor private static var syncStoreAvailable: () -> Bool = { false }
@@ -139,8 +141,7 @@ public class SyncModule: Module {
     device: String, ledgerPrefix: String, forced: Bool, memory: NativeSyncAdapterMemory,
     intents: NativeExtensionIntents, ownerAdmitted: @escaping @Sendable () -> Bool, durableApply: any SyncDurableApply
   ) -> NativeSyncCycleHost? {
-    let runtime = appContext?._runtime
-    guard Self.nativeInstallationEnabled, isHeadless || (runtime != nil && Self.syncSessionRuntime === runtime),
+    guard Self.nativeInstallationEnabled, isDriver,
       let session = syncSession, Self.activeSyncSession === session, session.ownsSync, Self.syncStoreAvailable(),
       let store = Self.nativeSyncStore(), let services = Self.nativeSyncServices, let storeFence = Self.syncStoreFence(),
       let installation = state.admittedKey(for: device),
@@ -156,7 +157,7 @@ public class SyncModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSyncAdapter")
 
-    Events("pairingInstallationReady", "nativeSyncCycle", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
+    Events("pairingInstallationReady", "nativeSyncProjection", "nativeSyncPresentation", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
 
     AsyncFunction("decideSyncEngine") { () async -> String in
       await Self.decideSyncEngine()
@@ -168,83 +169,89 @@ public class SyncModule: Module {
       DispatchQueue.main.async { self.publishPresentation(json) }
     }
 
-    AsyncFunction("prepareNativeSync") { () async -> Bool in
-      let prepared = await self.prepareSyncSession()
-      if !prepared && SyncSession.enabled { NativeSyncDiagnostic.swiftClaimRefused.log(type: .error) }
-      return prepared
+    AsyncFunction("nativeSyncStarted") { () async -> Bool in
+      await Self.nativeSyncStarted()
     }
 
-    AsyncFunction("claimNativeSync") { (drained: Bool) async -> Bool in
-      await self.claimSyncSession(drained)
+    Function("nativeSyncPresentation") { () -> [String: Any]? in
+      let read = { @MainActor in Self.driverOwner == nil ? nil : Self.presentation.map { ["status": $0["status"] ?? NSNull(), "error": $0["error"] ?? NSNull()] } }
+      if Thread.isMainThread { return MainActor.assumeIsolated { read() } }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated { read() } }
     }
 
-    AsyncFunction("scheduleNativeSync") { (delay: Int) async in
-      await self.syncSession?.schedule(delay)
+    AsyncFunction("addNativeRemoteProfile") { (id: String) async -> Bool in
+      await Self.addFromSettings(id)
     }
 
     AsyncFunction("runNativeSync") { () async in
-      await self.syncSession?.syncNow()
+      await self.driver.syncSession?.syncNow()
     }
 
     AsyncFunction("pauseNativeSync") { (interrupt: Bool) async in
-      await self.pauseSyncSession(interrupt: interrupt)
+      await self.driver.pauseSyncSession(interrupt: interrupt)
     }
 
     AsyncFunction("resumeNativeSync") { () async in
-      await self.syncSession?.resume()
-    }
-
-    AsyncFunction("computeNativeSyncCycle") { (ticket: String, forced: Bool, redesign: Bool) async -> String? in
-      await self.computeNativeSyncCycle(ticket: ticket, forced: forced, redesign: redesign)
+      await self.driver.syncSession?.resume()
     }
 
     AsyncFunction("resolveNativeHeldPasswords") { (profile: String, restore: Bool) async -> Bool in
-      await self.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
+      await self.driver.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
     }
 
     AsyncFunction("setNativeTypeSynced") { (type: String, enabled: Bool) async -> Bool in
-      await self.setTypeFromOwner(type, enabled: enabled)
+      await self.driver.setTypeFromOwner(type, enabled: enabled)
     }
 
     AsyncFunction("setNativeProfileSynced") { (profile: String, enabled: Bool) async -> Bool in
-      await self.setProfileFromOwner(profile, enabled: enabled)
+      await self.driver.setProfileFromOwner(profile, enabled: enabled)
     }
 
     AsyncFunction("refreshNativeInstallation") { () async -> String in
-      await self.refreshNativeInstallation()
+      await self.driver.refreshNativeInstallation()
     }
 
     AsyncFunction("createNativeInstallation") { (folder: String, inspectionID: String?) async -> [String: Any] in
-      await self.createNativeInstallation(folder: folder, inspectionID: inspectionID)
+      let owner = await self.driver
+      let result = await owner.createNativeInstallation(folder: folder, inspectionID: inspectionID)
+      if result["ok"] as? Bool == true { await owner.installationChanged() }
+      return result
     }
 
     AsyncFunction("recoverNativeInstallation") { (folder: String, phrase: String) async -> [String: Any] in
-      await self.recoverNativeInstallation(folder: folder, phrase: phrase)
+      let owner = await self.driver
+      let result = await owner.recoverNativeInstallation(folder: folder, phrase: phrase)
+      if result["ok"] as? Bool == true { await owner.installationChanged() }
+      return result
     }
 
     Function("removeNativeRemoteProfile") { (id: String, token: String?) -> Bool in
-      if Thread.isMainThread { return MainActor.assumeIsolated { self.removeNativeRemoteProfile(id, token: token) } }
-      return DispatchQueue.main.sync { self.removeNativeRemoteProfile(id, token: token) }
+      let remove = { @MainActor in
+        let owner = self.driver
+        guard owner.removeNativeRemoteProfile(id, token: token) else { return false }
+        owner.installationChanged()
+        return true
+      }
+      if Thread.isMainThread { return MainActor.assumeIsolated { remove() } }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated { remove() } }
     }
 
     AsyncFunction("stopNativeInstallation") { (deleteData: Bool, redesign: Bool) async -> Bool in
-      await self.stopNativeInstallation(deleteData: deleteData, redesign: redesign)
+      let owner = await self.driver
+      let stopped = await owner.stopNativeInstallation(deleteData: deleteData, redesign: redesign)
+      if stopped { await owner.installationChanged() }
+      return stopped
     }
 
     AsyncFunction("completeNativePairing") { (transaction: String) async -> Bool in
-      await self.completeNativePairing(transaction)
+      let owner = await self.driver
+      let complete = await owner.completeNativePairing(transaction)
+      if complete { await owner.installationChanged() }
+      return complete
     }
 
     AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
-      await self.retireNativeSync(redesign: redesign)
-    }
-
-    AsyncFunction("acceptNativeSyncCycle") { (ticket: String) async -> Bool in
-      await self.syncSession?.accept(ticket) ?? false
-    }
-
-    AsyncFunction("finishNativeSyncCycle") { (ticket: String, outcome: String, busy: Double) async in
-      await self.syncSession?.finish(ticket, outcome: outcome, busy: busy)
+      await self.driver.retireNativeSync(redesign: redesign)
     }
 
     Function("nativeSyncMetadataAdmitted") {
@@ -278,18 +285,18 @@ public class SyncModule: Module {
 
     AsyncFunction("simulateNativeSyncSleep") { (asleep: Bool) async in
       await MainActor.run {
-        guard Self.dataDirectory != nil, self.syncSession != nil else { return }
+        guard Self.dataDirectory != nil, self.driver.syncSession != nil else { return }
         NSWorkspace.shared.notificationCenter.post(
           name: asleep ? NSWorkspace.willSleepNotification : NSWorkspace.didWakeNotification, object: nil)
       }
     }
 
     AsyncFunction("holdNativeSyncRetirement") { () async in
-      await self.holdNativeSyncRetirement()
+      await self.driver.holdNativeSyncRetirement()
     }
 
     AsyncFunction("nativeSyncOwnership") { () async -> [String: Any] in
-      await self.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
+      await self.driver.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
     }
     #endif
 
@@ -311,10 +318,13 @@ public class SyncModule: Module {
       PairingServices.shared.moduleAttached()
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          if Self.presentationOwner !== self { Self.owner.revoke() }
-          Self.presentationOwner = self
-          Self.publishPresentation(nil)
-          Self.installPairingAdmission()
+          Self.expoInstance = self
+          if Self.driverDeclined {
+            if Self.presentationOwner !== self { Self.owner.revoke() }
+            Self.presentationOwner = self
+            Self.publishPresentation(nil)
+          }
+          Self.installAtLaunch()
         }
       }
     }
@@ -948,152 +958,220 @@ public class SyncModule: Module {
   }
 
   @MainActor private func installationChanged() {
-    if isHeadless {
-      publishHeadlessPresentation()
-      Task { await resumeHeadlessSync() }
-    } else {
-      sendEvent("nativeSyncInstallationChanged", [:])
-    }
+    guard isDriver else { return sendEvent("nativeSyncInstallationChanged", [:]) }
+    publishDriverPresentation()
+    Self.events.send("nativeSyncInstallationChanged", [:])
+    Task { await resumeDriver() }
   }
 
-  @MainActor private static func startWithoutReactNative() {
-    guard !ReactNativeLaunch.startsThisLaunch, headlessOwner == nil,
-          !headlessStartPending, !headlessNeedsReactNative else { return }
+  @MainActor private func notify(_ event: String, _ body: [String: Any]) {
+    guard isDriver else { return sendEvent(event, body) }
+    Self.events.send(event, body)
+    if event == "nativeSyncThemeAcknowledged" { Task { await syncSession?.schedule(3_000) } }
+  }
+
+  @MainActor public static func startNativeSync() {
+    guard driverOwner == nil, !driverStartPending, !driverDeclined else { return }
     let latch = NativeSyncSelection.latch
     if latch.undecidedSwift || latch.decided == .swift {
       guard syncStoreAvailable() else {
-        if headlessStoreObserver == nil {
-          headlessStoreObserver = NativeStoreHandle.subscribeLifecycle(deliverInitial: false) { startWithoutReactNative() }
+        if driverStoreObserver == nil {
+          driverStoreObserver = NativeStoreHandle.subscribeLifecycle(deliverInitial: false) { startNativeSync() }
         }
         return
       }
     }
-    if let observer = headlessStoreObserver {
+    if let observer = driverStoreObserver {
       NativeStoreHandle.unsubscribeLifecycle(observer)
-      headlessStoreObserver = nil
+      driverStoreObserver = nil
     }
-    headlessStartPending = true
+    driverStartPending = true
     Task { @MainActor in
       let engine = await decideSyncEngine()
-      headlessStartPending = false
-      guard engine == NativeSyncEngine.swift.rawValue else {
-        headlessNeedsReactNative = true
-        NSLog("[sync] sync needs React Native this launch")
-        return
-      }
-      guard syncStoreAvailable() else { return startWithoutReactNative() }
-      attachHeadlessSync()
+      driverStartPending = false
+      guard engine == NativeSyncEngine.swift.rawValue else { return declineNativeSync(engine) }
+      guard syncStoreAvailable() else { return startNativeSync() }
+      attachNativeSync()
     }
   }
 
-  @MainActor private static func attachHeadlessSync() {
+  @MainActor private static func declineNativeSync(_ engine: String) {
+    driverDeclined = true
+    settleDriverStart(false)
+    if ReactNativeLaunch.startsThisLaunch {
+      if let instance = expoInstance, presentationOwner !== instance {
+        owner.revoke()
+        presentationOwner = instance
+      }
+      return
+    }
+    NSLog("[sync] sync needs React Native this launch")
+    publishPresentation(["enabled": false, "status": "unavailable", "error": engine == NativeSyncEngine.repair.rawValue
+      ? "This Mac's sync data needs a repair that runs only with React Native on. Sync is paused until then."
+      : "Sync is set to the JavaScript engine, which needs React Native. Sync is paused this launch."])
+  }
+
+  @MainActor private static func settleDriverStart(_ claimed: Bool) {
+    driverClaimed = claimed
+    let waiters = driverWaiters
+    driverWaiters.removeAll()
+    for waiter in waiters { waiter.resume(returning: claimed) }
+  }
+
+  @MainActor private static func nativeSyncStarted() async -> Bool {
+    if let driverClaimed { return driverClaimed }
+    return await withCheckedContinuation { driverWaiters.append($0) }
+  }
+
+  @MainActor private static func attachNativeSync() {
     if LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false) { sealed.latch() }
     let owner = SyncModule(appContext: AppContext())
-    headlessOwner = owner
+    driverOwner = owner
+    if presentationOwner !== owner { Self.owner.revoke() }
     presentationOwner = owner
     prepareAtLaunch()
-    PairingServices.shared.moduleAttached()
+    if !ReactNativeLaunch.startsThisLaunch { PairingServices.shared.moduleAttached() }
     installPairingAdmission()
     let session = SyncSession(eligible: syncStoreAvailable) { [weak owner] event, body in
       guard let owner else { return }
       if event == "nativeSyncCycle", let ticket = body["ticket"] as? String {
         let forced = body["forcePasswords"] as? Bool == true
-        Task { await owner.runHeadlessSync(ticket: ticket, forced: forced) }
+        Task { await owner.runDriverCycle(ticket: ticket, forced: forced) }
       } else if event == "nativeSyncStalled" {
-        owner.publishHeadlessPresentation(status: "stalled", error: "The native sync cycle ended before it completed.")
+        owner.publishDriverPresentation(status: "stalled", error: "The native sync cycle ended before it completed.")
+        Self.events.send("nativeSyncStalled", body)
       }
     }
     owner.syncSession = session
     activeSyncSession = session
+    var storeWasAvailable = true
+    driverStoreObserver = NativeStoreHandle.subscribeLifecycle(deliverInitial: false) { [weak owner] in
+      let available = syncStoreAvailable()
+      defer { storeWasAvailable = available }
+      guard available, !storeWasAvailable else { return }
+      Task { await owner?.resumeDriver() }
+    }
+    SolaraCoreEventTaps.observers.append { [weak owner] name, payload in
+      guard name == "profileLoaded", let engine = payload["profile"] as? String else { return }
+      owner?.engineLoaded(engine)
+    }
     Task {
-      guard (try? await session.claim(legacyDrained: true)) == true else { return }
-      await owner.resumeHeadlessSync()
+      if ShellApp.quitGeneration > 0 { await session.setQuitting(true) }
+      let claimed = (try? await session.claim(legacyDrained: true)) == true
+      if claimed {
+        NativeSyncDiagnostic.swiftClaimed.log()
+      } else {
+        NativeSyncDiagnostic.swiftClaimRefused.log(type: .error)
+      }
+      settleDriverStart(claimed)
+      guard claimed else { return }
+      await owner.resumeDriver()
     }
   }
 
-  @MainActor private func resumeHeadlessSync() async {
+  @MainActor private func engineLoaded(_ engine: String) {
+    guard driverWaitingEngines.remove(engine) != nil else { return }
+    Task { await syncSession?.schedule(500) }
+  }
+
+  @MainActor private func resumeDriver() async {
+    guard isDriver, syncSession?.admitsSettings == true else { return }
     let result = await refreshNativeInstallation()
     switch result {
     case "off":
-      headlessProjection = nil
-      publishHeadlessPresentation(status: "off")
+      driverProjection = nil
+      publishDriverPresentation(status: "off")
     case "ready", "pairing":
-      publishHeadlessPresentation()
+      publishDriverPresentation()
       await syncSession?.schedule(0)
     case "locked":
-      publishHeadlessPresentation(status: "locked", error: "Enter your recovery phrase to keep syncing on this Mac.")
+      publishDriverPresentation(status: "locked", error: "Enter your recovery phrase to keep syncing on this Mac.")
     case "unavailable":
-      publishHeadlessPresentation(status: "unavailable", error: Self.pairingRecoveryMessage)
+      publishDriverPresentation(status: "unavailable", error: Self.pairingRecoveryMessage)
     default:
       break
     }
   }
 
-  @MainActor private var headlessProjection: JSONValue?
-  @MainActor private var headlessSetup: Double?
-  @MainActor private var headlessGeneration = 0
+  @MainActor private var driverProjection: JSONValue?
+  @MainActor private var driverSetup: Double?
+  @MainActor private var driverGeneration = 0
+  @MainActor private var driverWaitingEngines = Set<String>()
 
   private static let pairingRecoveryMessage = "Sync needs recovery in a version of Solara that supports this joining transaction. Nothing has been sent."
 
-  @MainActor private func publishHeadlessPresentation(status: String? = nil, error: String? = nil) {
-    guard isHeadless else { return }
+  @MainActor private func publishDriverPresentation(status: String? = nil, error: String? = nil) {
+    guard isDriver else { return }
     let doc = try? NativeSyncInstallationDocument()
     let enabled = doc?.enabled == true
     let setup = doc?.fields["setupAt"]?.number
-    if headlessSetup != setup || presentedDevice != doc?.device {
-      headlessSetup = setup
-      headlessGeneration += 1
-      headlessProjection = nil
+    if driverSetup != setup || presentedDevice != doc?.device {
+      driverSetup = setup
+      driverGeneration += 1
+      driverProjection = nil
     }
-    let projection = headlessProjection
+    let projection = driverProjection
     let scope = syncSession?.replica.removalScope.map(ScopeState.init(json:))
     var fields = NativeSyncSettingsProjection.fields(doc: doc, projection: projection, scope: scope, store: Self.nativeSyncStore())
     fields["status"] = .string(status ?? (doc == nil ? "unavailable" : !enabled ? "off" : projection == nil ? "starting" : "updated"))
-    fields["generation"] = .number(Double(headlessGeneration))
+    fields["generation"] = .number(Double(driverGeneration))
     let wireError = fields["status"] == "updated" && projection?["wireRefused"] == true
       ? "Solara skipped synced items with identifiers this Mac can’t read. Other items are still syncing." : nil
     fields["error"] = (error ?? wireError).map(JSONValue.string)
     publishPresentation(JSONValue.object(fields).text())
+    Self.events.send("nativeSyncPresentation", ["status": fields["status"]?.string ?? "unavailable", "error": fields["error"]?.string ?? NSNull()])
   }
 
-  @MainActor private func runHeadlessSync(ticket: String, forced: Bool) async {
-    guard let session = syncSession, session.accept(ticket) else { return }
+  @MainActor private func runDriverCycle(ticket: String, forced: Bool) async {
+    guard let session = syncSession, session.accept(ticket) else {
+      syncSession?.finish(ticket, outcome: "idle", busy: 0)
+      return
+    }
     var outcome = "idle"
     defer { session.finish(ticket, outcome: outcome, busy: 0) }
+    guard !nativeLifecycleBusy else { outcome = "retry"; return }
     guard let doc = try? NativeSyncInstallationDocument(), doc.enabled,
           doc.paired || doc.device.flatMap({ state.admittedKey(for: $0) }) != nil else { return }
     let result = await computeNativeSyncCycle(ticket: ticket, forced: forced, redesign: Self.sealed.latched)
     guard session.allowsIO(ticket), Self.activeSyncSession === session, Self.syncStoreAvailable() else { outcome = "interrupted"; return }
     let projection = result.flatMap { try? JSONValue.parseBookmark($0, strictSyntax: true) }.flatMap(NativeWireKeys.decodeValue)
+    if let result { Self.events.send("nativeSyncProjection", ["projection": result]) }
     switch projection?["status"]?.string {
     case "updated":
-      headlessProjection = projection
-      publishHeadlessPresentation()
+      driverProjection = projection
+      driverWaitingEngines = Set((projection?["waiting"]?.array ?? []).compactMap(\.string))
+      publishDriverPresentation()
       outcome = "ok"
     case "pairing-ready":
-      publishHeadlessPresentation(status: "starting")
+      publishDriverPresentation(status: "starting")
       await session.schedule(0)
       outcome = "ok"
     case "unavailable":
-      publishHeadlessPresentation(status: "offline")
+      publishDriverPresentation(status: "offline")
+      outcome = "retry"
     case "pairing-offline":
-      publishHeadlessPresentation(status: "offline", error: "Waiting for the synced default profile and its required data.")
+      publishDriverPresentation(status: "offline", error: "Waiting for the synced default profile and its required data.")
       outcome = "retry"
     case "missing":
-      publishHeadlessPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
+      publishDriverPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
     case "reset":
-      publishHeadlessPresentation(status: "reset", error: "This device is out of sync. Sync may have been reset from another device.")
+      publishDriverPresentation(status: "reset", error: "This device is out of sync. Sync may have been reset from another device.")
     case "pairing-stalled":
-      publishHeadlessPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
+      publishDriverPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
       outcome = "retry"
     default:
-      publishHeadlessPresentation(status: "stalled", error: "Solara couldn't complete the Swift sync cycle.")
+      publishDriverPresentation(status: "stalled", error: "Solara couldn't complete the Swift sync cycle.")
       outcome = "retry"
     }
   }
 
+  @MainActor private static func startedSettingsOwner() async -> SyncModule? {
+    if driverOwner != nil, driverClaimed == nil { _ = await nativeSyncStarted() }
+    return settingsOwner
+  }
+
   @MainActor public static func createFromSettings(folder: String, inspectionID: String?) async -> String? {
-    guard let owner = settingsOwner else { return "Sync storage is unavailable." }
+    guard let owner = await startedSettingsOwner() else { return "Sync storage is unavailable." }
     let result = await owner.createNativeInstallation(folder: folder, inspectionID: inspectionID)
     guard settingsOwner === owner else { return "Sync changed while the folder was checked. Try again." }
     guard result["ok"] as? Bool == true else { return result["error"] as? String ?? "Sync could not be turned on." }
@@ -1102,7 +1180,7 @@ public class SyncModule: Module {
   }
 
   @MainActor public static func recoverFromSettings(folder: String, phrase: String) async -> [String: Any] {
-    guard let owner = settingsOwner else { return ["error": "unavailable"] }
+    guard let owner = await startedSettingsOwner() else { return ["error": "unavailable"] }
     let result = await owner.recoverNativeInstallation(folder: folder, phrase: phrase)
     guard settingsOwner === owner else { return ["error": "interrupted"] }
     if result["ok"] as? Bool == true { owner.installationChanged() }
@@ -1184,7 +1262,7 @@ public class SyncModule: Module {
   }
 
   @MainActor private static func profileThemeAcknowledgement(_ profile: String, afterPlacement: Bool) -> (@MainActor @Sendable () -> Bool)? {
-    guard ReactNativeLaunch.startsThisLaunch || headlessOwner != nil,
+    guard ReactNativeLaunch.startsThisLaunch || driverOwner != nil,
           !SolaraCoreHost.safeMode, syncStoreAvailable(), let fence = syncStoreFence(),
           let store = nativeSyncStore(), store.state.profiles[profile] != nil,
           !Ids.isIncognitoProfile(profile) else { return nil }
@@ -1222,7 +1300,7 @@ public class SyncModule: Module {
         current.fields["profiles"] = .object(links)
         try current.save(admitted: admitted)
         if let id = currentLink["syncId"]?.string, let device = current.device {
-          owner?.sendEvent("nativeSyncThemeAcknowledged", ["profile": profile, "syncId": id, "deviceId": device])
+          owner?.notify("nativeSyncThemeAcknowledged", ["profile": profile, "syncId": id, "deviceId": device])
         }
         return true
       }
@@ -1325,7 +1403,7 @@ public class SyncModule: Module {
   }
 
   @MainActor private func beginNativeLifecycle() -> (@Sendable () -> Bool)? {
-    guard !nativeLifecycleBusy, let fence = nativeInstallationFence() else { return nil }
+    guard !nativeLifecycleBusy, ShellApp.quitGeneration <= 0, let fence = nativeInstallationFence() else { return nil }
     let permit = NativeSyncPermit()
     nativeLifecyclePermit = permit
     return { fence() && permit.admitted }
@@ -1874,7 +1952,19 @@ public class SyncModule: Module {
     return { _ in }
   }
 
+  @MainActor private static var engineDecision: Task<String, Never>?
+
   static func decideSyncEngine() async -> String {
+    let decision = await MainActor.run { () -> Task<String, Never> in
+      if let engineDecision { return engineDecision }
+      let task = Task.detached { await decideSyncEngineOnce() }
+      engineDecision = task
+      return task
+    }
+    return await decision.value
+  }
+
+  private static func decideSyncEngineOnce() async -> String {
     if NativeSyncSelection.latch.undecidedSwift, !LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false),
       await takeoverVerdict() == .damaged {
       if NativeSyncSelection.latch.repairWithJavaScript() {
@@ -1947,35 +2037,6 @@ public class SyncModule: Module {
     } else if interrupt {
       await Self.activeSyncSession?.pause(interrupt: true)
     }
-  }
-
-  @MainActor private func prepareSyncSession() async -> Bool {
-    guard SyncSession.enabled, Self.syncStoreAvailable(), !SolaraCoreHost.safeMode,
-      let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime
-    else { return false }
-    await Self.activeSyncSession?.close()
-    return appContext?._runtime === runtime && Self.syncSessionRuntime !== runtime
-  }
-
-  @MainActor private func claimSyncSession(_ drained: Bool) async -> Bool {
-    guard await prepareSyncSession(), let runtime = appContext?._runtime, Self.syncSessionRuntime !== runtime else {
-      if SyncSession.enabled { NativeSyncDiagnostic.swiftClaimRefused.log(type: .error) }
-      return false
-    }
-    Self.syncSessionRuntime = runtime
-    let session = SyncSession(eligible: Self.syncStoreAvailable) { [weak self] event, body in
-      self?.sendEvent(event, body)
-    }
-    syncSession = session
-    Self.activeSyncSession = session
-    if ShellApp.quitGeneration > 0 { await session.setQuitting(true) }
-    let claimed = (try? await session.claim(legacyDrained: drained)) == true
-    if claimed {
-      NativeSyncDiagnostic.swiftClaimed.log()
-    } else {
-      NativeSyncDiagnostic.swiftClaimRefused.log(type: .error)
-    }
-    return claimed
   }
 
   private static func pairingGeneration(_ value: Double) throws -> UInt64 {
@@ -2110,6 +2171,14 @@ private enum NativeSyncSettingsProjection {
       }.map(JSONValue.string)
     }
     let scopes = projection["document"]?["scopes"]?.object ?? [:]
+    fields["remoteTabRecords"] = .object(JSONObject(links.compactMap { id, link -> (String, JSONValue)? in
+      guard link["enabled"] == true, let syncId = link["syncId"]?.string,
+            let records = scopes["p:\(syncId)"]?["records"]?.object else { return nil }
+      return (id, .array(records.compactMap { key, record -> JSONValue? in
+        guard key.jsStartsWith("tabs:"), let value = record["v"], !value.isNull else { return nil }
+        return ["deviceId": .string(key.jsSlice(5)), "name": value["n"] ?? .null, "tabs": value["tabs"] ?? .array([])]
+      }))
+    }))
     var seen = JSMap<Double>()
     for (_, scope) in scopes {
       for (id, value) in scope["seen"]?.object ?? [:] {

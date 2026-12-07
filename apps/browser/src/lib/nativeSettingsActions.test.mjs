@@ -11,15 +11,16 @@ for (const pane of ["Privacy", "Autofill", "Passwords"]) {
   });
 }
 
-test("a React Native off launch admits Swift Sync only after engine selection", () => {
+test("native launch admits Swift Sync only after engine selection, with React Native on or off", () => {
   const sync = source("../../../../packages/sync/ios/SyncModule.swift");
   const launch = source("../../../../packages/settings/ios/WindowShell/NativeLaunchWork.swift");
   const delegate = source("../../macos/Solara-macOS/AppDelegate.swift");
   assert.match(sync, /return NativeSyncSelection\.latch\.decided == \.swift/);
-  assert.match(sync, /await decideSyncEngine\(\)[\s\S]*?guard engine == NativeSyncEngine\.swift\.rawValue[\s\S]*?attachHeadlessSync\(\)/);
+  assert.match(sync, /await decideSyncEngine\(\)[\s\S]*?guard engine == NativeSyncEngine\.swift\.rawValue[\s\S]*?attachNativeSync\(\)/);
+  assert.match(sync, /public static func installAtLaunch\(\) \{[\s\S]*?startNativeSync\(\)\n  \}/);
+  assert.doesNotMatch(sync, /ReactNativeLaunch\.startsThisLaunch, (headless|driver)Owner == nil/);
   assert.match(launch, /\("sync", SyncModule\.installAtLaunch\)/);
-  assert.match(sync, /func installAtLaunch\(\)[^}]*return startWithoutReactNative\(\)/);
-  assert.doesNotMatch(delegate, /startWithoutReactNative|NativeSettingsWindow\.install/);
+  assert.doesNotMatch(delegate, /startWithoutReactNative|startNativeSync|NativeSettingsWindow\.install/);
   assert.match(adapter("Sync"), /SyncModule\.addFromSettings\(syncId\)/);
 });
 

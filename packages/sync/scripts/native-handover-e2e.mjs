@@ -65,7 +65,7 @@ try {
   if (fallback) await assertSelection("SOLARA_NATIVE_SYNC unset", true);
   assert.equal(await evaluate(`return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`), true);
   await poll(updated, "Initial sync did not finish");
-  const swiftReplica = await evaluate('return typeof acSync.native.computeNativeSyncCycle === "function";');
+  const swiftReplica = await evaluate('return typeof acSync.native.nativeSyncStarted === "function";');
   if (startsNative) {
     await poll('return expo.modules.SolaraSyncAdapter.nativeSyncOwnership().then((state) => state.completed > 0)', "Swift received no cycle completion");
     await evaluate('return Promise.all(Array.from({length: 12}, () => acSync.syncNow())).then(() => true)');

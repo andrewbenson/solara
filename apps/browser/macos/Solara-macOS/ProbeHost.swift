@@ -86,7 +86,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
@@ -107,6 +107,14 @@ final class ProbeHost {
         case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
+        case "sync.drive":
+          guard let action = request.args["action"] as? String, SyncDriveProbe.actions.contains(action) else { throw ProbeFailure.invalidArgument }
+          let args = request.args
+          Task {
+            let result = await SyncDriveProbe.run(action, args)
+            self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
+          }
+          continue
         case "settings.actions":
           guard request.args.keys.count == 1, let action = request.args["action"] as? String,
                 ["privacy", "autofill", "passwords", "sync", "memory"].contains(action) else { throw ProbeFailure.invalidArgument }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "off", "audit", "settings", "calibrate"];
+const LEGS = ["control", "off", "audit", "settings", "sync", "calibrate"];
 const DEFAULT_LEGS = ["control", "off", "audit", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>]
 
@@ -30,6 +30,10 @@ listener this script owns, so any request React Native makes for its bundle or t
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
+  sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
+           joins with A's recovery phrase, a profile rename on each reaches the other), then a third with React Native
+           on, its JS from Metro on METRO_PORT, joins, swaps renames with A and keeps syncing while its JS thread is
+           blocked for 25 s: Swift drives sync without JS either way
   calibrate  not run by default: the same window, tab, Settings and audit checks with React Native on, its JS from
            Metro on METRO_PORT, and no expected failures; every check must pass there, or it can't tell when a later
            slice fixes its feature
@@ -195,9 +199,90 @@ if (legs.includes("control")) {
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
 if (legs.includes("settings")) await runSettingsActions();
+if (legs.includes("sync")) await runNativeSync();
 if (legs.includes("calibrate")) {
   calibrating = true;
   await runLaunch("calibrate");
+}
+
+async function runNativeSync() {
+  const pages = await listenPages();
+  const fakeMetro = await listenMetro();
+  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const folder = join(scratch, "native-sync-folder");
+  mkdirSync(folder);
+  const env = { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_REDESIGN: "0", SOLARA_TEST_REAUTH: "granted" };
+  const drive = (app, action, args = {}) => app.probe("sync.drive", { action, ...args }, { timeout: 60000 });
+  const synced = (app, what) => until(`${what} finishes a Swift cycle`, () => drive(app, "state"),
+    (s) => s.enabled === true && s.status === "updated" && s.lastSyncedAt > 0, 120000);
+  const renameReaches = async (from, to, label) => {
+    const name = `${label} ${Date.now()}`;
+    await drive(from, "rename", { name });
+    await until(`${label}'s rename arrives`, () => drive(to, "state"), (s) => s.profileName === name, 120000);
+    return name;
+  };
+  const apps = [];
+  let words;
+  try {
+    const [a, b] = await Promise.all(["sync-a", "sync-b"].map((name) => start(name, { off: true, metro: fakeMetro, pages, env })));
+    apps.push(a, b);
+    await check("sync-off-off-edit-reaches-the-other-mac", async () => {
+      for (const app of [a, b]) {
+        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        await until("the launch selects Swift sync", () => app.probe("sync.status"), (s) => s.engine === "swift", 60000);
+      }
+      const enabled = await a.probe("sync.enable", {}, { timeout: 60000 });
+      assert.equal(enabled.enabled, true, `A turns sync on: ${q(enabled.failure)}`);
+      await synced(a, "A");
+      ({ words } = await drive(a, "words"));
+      assert.ok(Array.isArray(words) && words.length === 24, "A shows its recovery phrase");
+      const joined = await drive(b, "recover", { phrase: words.join(" ") });
+      assert.equal(joined.ok, true, `B joins with A's phrase: ${q(joined.error)}`);
+      await synced(b, "B");
+      const fromA = await renameReaches(a, b, "Native A");
+      const fromB = await renameReaches(b, a, "Native B");
+      assert.equal((await drive(a, "state")).devices, 2, "A lists both Macs");
+      assert.equal(fakeMetro.connections(), 0, "React Native never started");
+      return { fromA, fromB };
+    });
+    const c = await start("sync-c", { off: false, metro, pages, env });
+    apps.push(c);
+    await c.ready();
+    await check("sync-off-on-edit-reaches-the-other-mac", async () => {
+      assert.ok(words, "A's phrase from the off/off check");
+      const joined = await drive(c, "recover", { phrase: words.join(" ") });
+      assert.equal(joined.ok, true, `C joins with A's phrase: ${q(joined.error)}`);
+      await synced(c, "C");
+      await until("A and C agree on the profile name after the join", async () => [(await drive(a, "state")).profileName, (await drive(c, "state")).profileName],
+        ([fromA, fromC]) => fromA === fromC, 120000);
+      return { fromA: await renameReaches(a, c, "Off to on"), fromC: await renameReaches(c, a, "On to off") };
+    });
+    await check("sync-on-runs-while-js-is-blocked", async () => {
+      if (!(await drive(c, "state")).enabled) {
+        const enabled = await c.probe("sync.enable", {}, { timeout: 60000 });
+        assert.equal(enabled.enabled, true, `C turns sync on by itself: ${q(enabled.failure)}`);
+      }
+      await synced(c, "C");
+      const before = (await drive(c, "state")).lastSyncedAt;
+      const blocked = c.eval("const end = Date.now() + 25000; while (Date.now() < end) {} return true;", { timeout: 60000 }).catch(() => false);
+      const during = await until("a Swift cycle completes while JS is blocked", () => drive(c, "state"), (s) => s.lastSyncedAt > before, 22000);
+      assert.equal(await blocked, true, "the JS thread was blocked for the whole wait");
+      return { before, during: during.lastSyncedAt };
+    });
+    await check("sync-on-recovers-after-a-cancelled-quit", async () => {
+      const cancelled = await c.eval("return globalThis.expo.modules.SolaraApp.devWindowLifecycle('cancelQuit', false)", { timeout: 30000 });
+      assert.ok(!cancelled?.error, `the quit was admitted and cancelled: ${q(cancelled?.error)}`);
+      const refreshed = await until("Settings can refresh sync after the cancel", () => c.eval("return acSync.native.refreshNativeInstallation()", { timeout: 30000 }), (r) => r !== "busy", 10000);
+      assert.notEqual(refreshed, "busy", "a cancelled quit leaves Settings refused");
+      const before = (await drive(c, "state")).lastSyncedAt;
+      const after = await until("a cycle runs after the cancelled quit", () => drive(c, "state"), (s) => s.lastSyncedAt > before, 40000);
+      return { refreshed, before, after: after.lastSyncedAt };
+    });
+  } finally {
+    for (const app of apps) await stop(app).catch((e) => rep.log(`couldn't quit ${app.data}: ${e.message}`));
+    fakeMetro.close();
+    pages.close();
+  }
 }
 
 async function runSettingsActions() {

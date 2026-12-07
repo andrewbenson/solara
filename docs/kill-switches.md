@@ -85,6 +85,9 @@ launch. With the development-only `SOLARA_SYNC_REDESIGN` on, JS holds unreadable
 no repair launch is offered there. One rare case remains, as with a manual `=0`: if a batch Swift had just published
 (before its checkpoint) is the file that gets damaged, JS removes it and can reuse its seq for different edits, which
 Macs that already applied the first batch skip.
+With React Native off (`SOLARA_REACT_NATIVE=0`) only Swift sync runs: a launch that chooses the fallback or a repair
+syncs nothing, logs "sync needs React Native this launch" and shows sync as unavailable, and a repair waits for a
+launch with React Native on.
 To fall back on a Mac where Swift sync misbehaves: `launchctl setenv SOLARA_NATIVE_SYNC 0`, then quit and reopen
 Solara; `launchctl unsetenv SOLARA_NATIVE_SYNC` and a relaunch go back to Swift.
 

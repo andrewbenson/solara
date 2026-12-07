@@ -11,6 +11,7 @@ export type FolderInfo = {
   hasSyncData: boolean;
 };
 
+export type SyncPresentationStatus = "off" | "starting" | "updating" | "updated" | "stalled" | "offline" | "locked" | "reset" | "unavailable";
 export type CreationInspection = { id: string; folder: string; candidates: string[]; completeness: string };
 
 export type PhraseResult =
@@ -28,8 +29,6 @@ export type SealedLogin = { origin: string; username: string; s: string; created
 export type MarkedLogins = { logins: SealedLogin[]; mark: string | null };
 export type LocalKind = "state" | "journal";
 export type SealedValue = { o: string; u: string; s: string };
-
-type NativeSyncRequest = { ticket: string; forcePasswords: boolean };
 
 type SyncNative = {
   nativeSyncEnabled?(): boolean;
@@ -51,21 +50,19 @@ type SyncNative = {
   retireNativeSync?(redesign: boolean): Promise<boolean>;
   resolveNativeHeldPasswords?(profile: string, restore: boolean): Promise<boolean>;
   nativeSyncTestSealed?(): boolean;
-  computeNativeSyncCycle?(ticket: string, forced: boolean, redesign: boolean): Promise<string | null>;
-  prepareNativeSync?(): Promise<boolean>;
-  claimNativeSync?(legacyDrained: boolean): Promise<boolean>;
-  scheduleNativeSync?(delay: number): Promise<void>;
+  nativeSyncStarted?(): Promise<boolean>;
+  nativeSyncPresentation?(): { status?: SyncPresentationStatus; error?: string | null } | null;
+  addNativeRemoteProfile?(syncId: string): Promise<boolean>;
   runNativeSync?(): Promise<void>;
   pauseNativeSync?(interrupt: boolean): Promise<void>;
   resumeNativeSync?(): Promise<void>;
-  acceptNativeSyncCycle?(ticket: string): Promise<boolean>;
-  finishNativeSyncCycle?(ticket: string, outcome: string, busyWrites: number): Promise<void>;
   addListener?: {
     (event: "pairingInstallationReady", listener: () => void): { remove(): void };
     (event: "nativeSyncStalled", listener: (request?: { ticket?: string }) => void): { remove(): void };
     (event: "nativeSyncThemeAcknowledged", listener: (result: { profile: string; syncId: string; deviceId: string }) => void): { remove(): void };
     (event: "nativeSyncInstallationChanged", listener: () => void): { remove(): void };
-    (event: "nativeSyncCycle", listener: (request: NativeSyncRequest) => void): { remove(): void };
+    (event: "nativeSyncProjection", listener: (event: { projection: string }) => void): { remove(): void };
+    (event: "nativeSyncPresentation", listener: (event: { status: SyncPresentationStatus; error?: string | null }) => void): { remove(): void };
   };
   invalidatePairing?(reason: "stop" | "folder" | "forget" | "rekey"): void;
   folderInfo(path: string | null): Promise<FolderInfo>;

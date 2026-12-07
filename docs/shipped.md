@@ -304,3 +304,11 @@ version's rows, the native data layer among them, moved to 0.4.6.
 | Bootstrap, shared store adapters, app services, launch look and quit in Swift (B1 to B6) | shipped |
 | Every open GitHub security alert fixed | shipped 2026-12-03 |
 | The JavaScript mirror of the store is gone (R1, R2) | shipped |
+
+## 0.4.11: React Native off by default (shipped 2026-12-07, v0.4.11)
+
+| Item | Status |
+|---|---|
+| The app starts without React Native; React Native stays bundled as a fallback, switched off | shipped (N9, 57e1a7c2): no React Native on any channel or layout; the native window layout is the default (d6c5b16d). See [kill switches](kill-switches.md#react-native-0411). |
+| Stable builds run the Swift sync engine, as nightly has since 0.4.9 (owner 2026-12-05); the JS engine stays as a fallback behind `SOLARA_NATIVE_SYNC=0` (docs/kill-switches.md › Sync) | shipped (d9a2ba51, f2174237; Swift repairs damaged local state itself, 081d124e): a 0.4.10 Mac's pending edits publish once after the update, beside Macs still on 0.4.10 |
+| Every open GitHub code-scanning (CodeQL) and Dependabot alert fixed, not dismissed (owner 2026-12-06): 33 CodeQL alerts, all in test drivers (URL checks by substring, code strings built from input, test-server XSS, an open redirect) and Dependabot #71 (transitive minimatch < 11.0.10) | shipped (35ca9a79, 4ecfdb5e) |

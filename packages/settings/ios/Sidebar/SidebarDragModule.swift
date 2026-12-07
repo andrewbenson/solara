@@ -224,6 +224,7 @@ final class NativeSidebarDrag: SidebarDragBridge {
     probe["lastDrop"] = NativeTabDrag.shared.lastDrop
     #if DEBUG
     probe["windowTicks"] = NativeTabDrag.shared.windowTicks
+    probe["transferStartedAt"] = NativeTabDrag.shared.transferStartedAt
     #endif
     let json = (try? JSONSerialization.data(withJSONObject: probe)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
     lock.withLock { snapshots[windowId] = json }

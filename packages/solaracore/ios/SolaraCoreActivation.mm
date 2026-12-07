@@ -300,11 +300,11 @@ void MakeKey(NSWindow *window) {
   PostKey(window, true);
 }
 
-void KeyWindowLeaving(NSWindow *window) {
+void KeyWindowLeft(NSWindow *window) {
   if (window != gKeyWindow) return;
   gKeyWindow = nil;
   if (gAppActive) PostKey(window, false);
-  if (gSuppressCloseFocus) return;
+  if (gSuppressCloseFocus || gKeyWindow) return;
   for (NSWindow *next in NSApp.orderedWindows)
     if (next != window && next.visible && next.canBecomeKeyWindow) return MakeKey(next);
 }
@@ -316,13 +316,13 @@ void FakeKeyWindows() {
   Swizzle(NSWindow.class, @selector(isKeyWindow), ^BOOL(NSWindow *window) { return gAppActive && window == gKeyWindow; });
   auto orderOut = (void (*)(id, SEL, id))method_getImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderOut:)));
   Swizzle(NSWindow.class, @selector(orderOut:), ^(NSWindow *window, id sender) {
-    KeyWindowLeaving(window);
     orderOut(window, @selector(orderOut:), sender);
+    KeyWindowLeft(window);
   });
   auto close = (void (*)(id, SEL))method_getImplementation(class_getInstanceMethod(NSWindow.class, @selector(close)));
   Swizzle(NSWindow.class, @selector(close), ^(NSWindow *window) {
-    KeyWindowLeaving(window);
     close(window, @selector(close));
+    KeyWindowLeft(window);
   });
 }
 

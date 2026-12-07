@@ -182,6 +182,11 @@ final class TabPoolHost {
     pool?.reconcile()
   }
 
+  func placeTransferredPages() {
+    pool?.reconcile()
+    SolaraCoreWebView.drainPainting()
+  }
+
   func schedulePagePlacement() {
     FrameUpdates.schedule(self) { [weak self] in self?.pool?.reconcileIfNeeded() }
   }

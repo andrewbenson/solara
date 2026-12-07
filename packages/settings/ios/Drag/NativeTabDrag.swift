@@ -29,6 +29,7 @@ final class NativeTabDrag {
   private var lastTick = -TimeInterval.infinity
   #if DEBUG
   private(set) var windowTicks = 0
+  private(set) var transferStartedAt: TimeInterval?
   #endif
   private(set) var lastDrop: [String: Any] = [:]
 
@@ -304,6 +305,9 @@ final class NativeTabDrag {
       !store.memory.closingWindows.contains(source) else { return false }
     let original = store.state
     guard TabDragSession.hasSourceTabs(tabIds, from: source, in: original) else { return false }
+    #if DEBUG
+    transferStartedAt = ProcessInfo.processInfo.systemUptime
+    #endif
     var commands = [Command("moveTabsToWindow", [JSONValue(tabIds), .string(target)])]
     if let before {
       let anchor = before.flatMap { original.tabs[$0]?.windowId == target ? $0 : nil }
@@ -311,6 +315,7 @@ final class NativeTabDrag {
     }
     guard (try? store.dispatch(commands, origin: .native)) != nil,
       tabIds.allSatisfy({ store.state.tabs[$0]?.windowId == target }) else { return false }
+    if store.state.windows[source] == nil { TabPoolHost.shared.placeTransferredPages() }
     NativeWorkspaceCommands.materializeChanges(before: original, after: store.state)
     FrameUpdates.flush()
     return true

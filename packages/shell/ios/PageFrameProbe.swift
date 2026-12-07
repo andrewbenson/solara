@@ -100,14 +100,22 @@ enum PageFrameProbe {
     ]
   }
 
-  static func trace(_ window: NSWindow, seconds: Double, done: @escaping @MainActor ([[String: Any]]) -> Void) {
+  static func trace(_ window: NSWindow, closing: NSWindow?, seconds: Double, done: @escaping @MainActor ([[String: Any]]) -> Void) {
     guard let root = window.contentView else { return done([]) }
     let start = CACurrentMediaTime()
     var samples: [[String: Any]] = []
-    let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { timer in
+    let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak closing] timer in
       MainActor.assumeIsolated {
         var sample = frame(root)
         sample["t"] = Int((CACurrentMediaTime() - start) * 1000)
+        sample["uptime"] = ProcessInfo.processInfo.systemUptime
+        let sourceVisible = closing?.isVisible == true
+        sample["sourceVisible"] = sourceVisible
+        if sourceVisible, let source = closing, let root = source.contentView {
+          let layer = root.superview?.layer
+          sample["sourceAlpha"] = source.alphaValue * CGFloat(layer?.presentation()?.opacity ?? layer?.opacity ?? 1)
+          sample["sourceDrawn"] = frame(root)["topDrawn"]
+        }
         samples.append(sample)
         if CACurrentMediaTime() - start >= seconds {
           timer.invalidate()

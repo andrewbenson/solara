@@ -1888,6 +1888,7 @@ void HandOffTab(SolaraCoreTab *tab) {
   BOOL _showInactive;
   BOOL _announced;
   BOOL _appCloseInFlight;
+  id _closeObserver;
   __weak SolaraCoreTab *_chromeActive;
   void (^_revealCancelledClose)(void);
   NSString *_deferredFocusShortcut;
@@ -2110,23 +2111,39 @@ NSMapTable<SolaraCoreProfile *, SolaraCoreWindowController *> *StandaloneWindows
     _coreWindow = coreWindow;
     coreWindow.delegate = self;
     __weak SolaraCoreWindowController *weakSelf = self;
-    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
-                                                    object:coreWindow.window
-                                                     queue:nil
-                                                usingBlock:^(NSNotification *) {
-                                                  if (SolaraCoreWindowController *c = weakSelf) {
-                                                    objc_setAssociatedObject(c, kProfileSelectionClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                                                    objc_setAssociatedObject(c, kProfileSelectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                                                    [SolaraCoreTabStrip windowClosed:c];
-                                                    if (c.appWindowId.length && SolaraCoreServices.extensionTabsHandler)
-                                                      SolaraCoreServices.extensionTabsHandler(@{
-                                                        @"action" : @"windowCloseCommitted", @"appWindow" : c.appWindowId,
-                                                        @"chromeWindow" : c->_chromeToken ?: @""
-                                                      });
-                                                  }
-                                                }];
+    _closeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
+                                                                      object:coreWindow.window
+                                                                       queue:nil
+                                                                  usingBlock:^(NSNotification *note) {
+      [weakSelf didCloseWindow:note.object];
+    }];
   }
   return self;
+}
+
+- (void)dealloc {
+  if (_closeObserver) [NSNotificationCenter.defaultCenter removeObserver:_closeObserver];
+}
+
+- (void)didCloseWindow:(NSWindow *)window {
+  if (_closeObserver) [NSNotificationCenter.defaultCenter removeObserver:_closeObserver];
+  _closeObserver = nil;
+  objc_setAssociatedObject(self, kProfileSelectionClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(self, kProfileSelectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [SolaraCoreTabStrip windowClosed:self];
+  if (self.appWindowId.length && SolaraCoreServices.extensionTabsHandler)
+    SolaraCoreServices.extensionTabsHandler(@{
+      @"action" : @"windowCloseCommitted", @"appWindow" : self.appWindowId,
+      @"chromeWindow" : _chromeToken ?: @""
+    });
+  __weak NSWindow *closedWindow = window;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSWindow *closed = closedWindow;
+    if (!closed || [SolaraCoreWindowController forNSWindow:closed] != self) return;
+    [self.root removeFromSuperview];
+    self.root = nil;
+    [Controllers() removeObjectForKey:closed];
+  });
 }
 
 - (SolaraCoreWebView *)viewFor:(SolaraCoreTab *)tab {

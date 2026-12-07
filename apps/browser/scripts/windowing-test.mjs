@@ -6,17 +6,18 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node windowing-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data]");
+  console.error("usage: node windowing-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data] [--no-recording]");
   process.exit(2);
 }
 const appPath = resolve(appArg);
 const port = args.find((a) => a.startsWith("--port="))?.slice(7);
 const keep = args.includes("--keep-data");
+const noRecording = args.includes("--no-recording");
 const scratch = mkdtempSync(join(tmpdir(), "ac-windowing-"));
 const data = join(scratch, "data");
 const rep = reporter(join(scratch, "windowing-test.log"), { name: "windowing-test" });
@@ -27,34 +28,68 @@ const page = (bg, ink, title) => `<!doctype html><title>${title}</title><body st
 const server = createServer((req, res) => {
   const blue = req.url.startsWith("/blue");
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(blue ? page("#1d3557", "#f1faee", "Blue post") : page("#ece6da", "#141210", "Official gazette"));
+  res.end(req.url === "/moving" ? page("#592d3e", "#f1faee", "Moving page")
+    : blue ? page("#1d3557", "#f1faee", "Blue post") : page("#ece6da", "#141210", "Official gazette"));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
+
+const screen = JSON.parse(spawnSync("osascript", ["-l", "JavaScript", "-e",
+  'ObjC.import("AppKit"); JSON.stringify($.NSScreen.mainScreen.visibleFrame)'], { encoding: "utf8", timeout: 5000 }).stdout);
+const { origin: { x: screenX, y: screenY }, size: { width: screenWidth, height: screenHeight } } = screen;
+const firstWidth = Math.max(720, Math.min(1000, screenWidth - 780));
+const firstHeight = Math.max(460, Math.min(700, screenHeight - 40));
+const secondWidth = 720;
+const secondHeight = 460;
 
 const tab = (id, windowId, url, createdAt) => ({ id, windowId, url, title: url ? id : "", createdAt, lastActiveAt: createdAt });
 const fixture = () => session({
   profiles: [{ id: "default", name: "Personal", color: "plum" }],
   settings: { tabLayout: "sidebar" },
   windows: [
-    { id: "w1", tabIds: ["n1", "g1", "b1", "n2"], activeTabIds: { default: "g1" }, frame: [40, 222, 1000, 700] },
-    { id: "w2", tabIds: ["m1"], activeTabIds: { default: "m1" }, frame: [1060, 332, 440, 500] },
+    { id: "w1", tabIds: ["n1", "g1", "b1", "n2"], activeTabIds: { default: "g1" }, frame: [screenX + 20, screenY + 20, firstWidth, firstHeight] },
+    { id: "w2", tabIds: ["m1"], activeTabIds: { default: "m1" }, frame: [screenX + screenWidth - secondWidth - 20, screenY + 40, secondWidth, secondHeight] },
   ],
   focusedWindowId: "w2",
-  tabs: [tab("n1", "w1", "", 1), tab("g1", "w1", `${base}/gazette`, 2), tab("b1", "w1", `${base}/blue`, 3), tab("n2", "w1", "", 4), tab("m1", "w2", `${base}/blue?moved`, 5)],
+  tabs: [tab("n1", "w1", "", 1), tab("g1", "w1", `${base}/gazette`, 2), tab("b1", "w1", `${base}/blue`, 3), tab("n2", "w1", "", 4), tab("m1", "w2", `${base}/moving`, 5)],
 });
 
 let app = null;
 const HELPERS = `
 const C = globalThis.expo.modules.SolaraCEF;
 const st = () => ac.store.getState();
-const win = (id) => C.chromeWindows().then((ws) => { const f = st().windows[id].frame; const w = ws.filter((w) => w.hasRoot).find((w) => { const r = w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0] - f[0]) < 2 && Math.abs(r[2] - f[2]) < 2; }); return w && w.window; });
+const A = globalThis.expo.modules.SolaraApp;
+const lifecycle = (action = "inventory") => A.devWindowLifecycle(action, false);
+const actual = (id) => lifecycle().then(({ windows }) => windows.find((w) => w.id === id));
+const win = (id) => actual(id).then((w) => w.number);
 const act = (id, a) => win(id).then((n) => C.devWindow(n, a));
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+const postDrag = (number, points) => {
+  const events = [["down", points[0]]];
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i - 1], [nextX, nextY] = points[i];
+    for (let step = 1; step <= 12; step++) {
+      events.push(["dragged", [x + (nextX - x) * step / 12, y + (nextY - y) * step / 12]]);
+    }
+  }
+  events.push(["up", points.at(-1)]);
+  const start = performance.now();
+  return events.reduce((chain, [type, point], i) => chain
+    .then(() => i && settle(Math.max(0, start + 150 + i * 16 - performance.now())))
+    .then(() => C.devWindow(number, "mouse:" + type + ":" + point.join(","))), Promise.resolve());
+};
 `;
 const run = (body) => app.eval(`${HELPERS}\n${body}`);
 const closeWindowsBut = (ids) =>
   run(`const keep = ${JSON.stringify(ids)}; Object.keys(st().windows).filter((id) => !keep.includes(id)).forEach((id) => st().closeWindow(id)); return settle(500);`);
+const rowPoint = async (windowId, tabId) => {
+  const row = await run(`return expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`);
+  assert.ok(row?.width > 0 && row.height > 0, `${tabId} has a laid-out sidebar row in ${windowId}`);
+  const point = [Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2)];
+  const hit = await run(`return act(${JSON.stringify(windowId)}, "hit:${point.join(",")}");`);
+  assert.match(hit, /\bTabRowView\b/, `${tabId}'s sidebar row is hittable`);
+  return point;
+};
 
 const recorderSource = join(dirname(fileURLToPath(import.meta.url)), "windowing-rec.swift");
 const recorder = join(scratch, "windowing-rec");
@@ -65,36 +100,48 @@ const screenLocked = () =>
 
 const ENTRANCE_FRAMES = 20;
 
-async function record(seconds, during) {
+async function record(seconds, during, number) {
   const file = join(data, `frames-${Date.now()}.jsonl`);
-  const child = spawn(recorder, [String(app.pid), String(seconds), file], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(recorder, [String(app.pid), String(seconds), file, ...(number ? [String(number)] : [])], { stdio: ["ignore", "pipe", "pipe"] });
   let said = "";
   child.stdout.on("data", (d) => (said += d));
   child.stderr.on("data", (d) => rep.log(`recorder: ${String(d).trim()}`));
   const done = new Promise((r) => child.on("exit", r));
   for (const start = Date.now(); !said.includes("started") && Date.now() - start < 8000; await sleep(20)) if (child.exitCode !== null) break;
-  if (!said.includes("started")) {
-    child.kill("SIGKILL");
-    return null;
+  try {
+    if (said.includes("started")) await sleep(300);
+    await during();
+    const deadline = setTimeout(() => child.kill("SIGKILL"), (seconds + 10) * 1000);
+    deadline.unref();
+    const exit = await done;
+    clearTimeout(deadline);
+    if (exit !== 0 || !existsSync(file)) {
+      rep.log(`recorder on ${number ?? "display"}: ${said.trim() || "no output"}`);
+      return null;
+    }
+    const display = said.match(/^started ([\d.-]+) ([\d.-]+) ([\d.]+) ([\d.]+)/m)?.slice(1).map(Number);
+    const frames = readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => {
+      const f = JSON.parse(l);
+      return { t: f.t, w: f.w, h: f.h, g: Buffer.from(f.g, "base64") };
+    });
+    return frames.length > 1 && display ? Object.assign(frames, { display, window: number != null }) : null;
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
   }
-  await sleep(300);
-  await during();
-  const ended = await Promise.race([done, sleep((seconds + 10) * 1000).then(() => "timeout")]);
-  if (ended === "timeout") child.kill("SIGKILL");
-  if (!existsSync(file)) return null;
-  const frames = readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => {
-    const f = JSON.parse(l);
-    return { t: f.t, w: f.w, h: f.h, g: Buffer.from(f.g, "base64") };
-  });
-  return frames.length > 10 ? frames : null;
 }
 
-const regionOf = (frame, H, inset = { left: 0, top: 0, right: 0, bottom: 0 }) => ({
-  x: Math.round((frame[0] + inset.left) / 8),
-  y: Math.round((H - frame[1] - frame[3] + inset.top) / 8),
-  w: Math.round((frame[2] - inset.left - inset.right) / 8),
-  h: Math.round((frame[3] - inset.top - inset.bottom) / 8),
-});
+function regionOf(frame, frames, { left, top, right, bottom }) {
+  const [x, y, width, height] = frames.display;
+  const { w, h } = frames[0];
+  if (frames.window) frame = [0, 0, width, height];
+  const x0 = Math.round((frame[0] + left - x) * w / width);
+  const y0 = Math.round((height - frame[1] - frame[3] + top - y) * h / height);
+  const x1 = Math.round((frame[0] + frame[2] - right - x) * w / width);
+  const y1 = Math.round((height - frame[1] - bottom - y) * h / height);
+  assert.ok(x0 >= 0 && y0 >= 0 && x1 <= w && y1 <= h && x0 < x1 && y0 < y1,
+    `capture region outside recorded display: ${JSON.stringify({ frame, display: frames.display, inset: [left, top, right, bottom] })}`);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
 const crop = (f, r) => {
   const out = new Uint8Array(r.w * r.h);
   for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) out[y * r.w + x] = f.g[(r.y + y) * f.w + r.x + x] ?? 0;
@@ -157,13 +204,14 @@ function readPng(path) {
   }
   return { width, height, channels, data: out };
 }
-function snapshotGrey(path, [x0, y0, x1, y1]) {
+function snapshotGrey(path, width, [x0, y0, x1, y1]) {
   const png = readPng(path);
+  const scale = png.width / width;
   const r = { w: Math.round((x1 - x0) / 8), h: Math.round((y1 - y0) / 8) };
   const out = new Uint8Array(r.w * r.h);
   for (let y = 0; y < r.h; y++)
     for (let x = 0; x < r.w; x++) {
-      const i = ((y0 + y * 8 + 4) * 2 * png.width + (x0 + x * 8 + 4) * 2) * png.channels;
+      const i = (Math.floor((y0 + y * 8 + 4) * scale) * png.width + Math.floor((x0 + x * 8 + 4) * scale)) * png.channels;
       out[y * r.w + x] = Math.round(0.2126 * png.data[i] + 0.7152 * png.data[i + 1] + 0.0722 * png.data[i + 2]);
     }
   return Object.assign(out, { r });
@@ -176,17 +224,17 @@ async function newWindowInProcess(ids) {
     const poll = () => C.chromeWindows().then((ws) => {
       const w = ws.find((w) => !before.has(w.window));
       if (w && w.alpha === 1) { at = Date.now() - t0; return ac.shell.devSnapshotWindow(id, ${JSON.stringify(shots[0])}); }
-      return Date.now() - t0 > 3000 ? false : poll();
+      return Date.now() - t0 > 3000 ? false : settle(16).then(poll);
     });
     return C.chromeWindows().then((ws) => { before = new Set(ws.map((w) => w.window)); t0 = Date.now(); return ac.actions.openWindow(); })
       .then((created) => { id = created; return poll(); })
       .then((saved) => saved && settle(1500).then(() => ac.shell.devSnapshotWindow(id, ${JSON.stringify(shots[1])})))
-      .then((saved) => ({ id, at, saved, frame: st().windows[id] && st().windows[id].frame }));`);
+      .then((saved) => actual(id).then((w) => ({ id, at, saved, frame: w?.frame })));`);
   assert.ok(shown.id && !ids.includes(shown.id), "a new window");
   assert.ok(shown.at !== null, "the window never turned opaque");
   assert.ok(shown.saved, "devSnapshotWindow failed");
   const box = [8, 40, 180, shown.frame[3] - 40];
-  const [first, settled] = shots.map((path) => snapshotGrey(path, box));
+  const [first, settled] = shots.map((path) => snapshotGrey(path, shown.frame[2], box));
   const off = diff(first, settled);
   rep.log(`opaque ${shown.at} ms after openWindow; its sidebar then ${off.toFixed(1)} levels from settled (in-process snapshots)`);
   if (off >= 6) dump("new-window", [first, settled], first.r);
@@ -213,6 +261,18 @@ async function check(name, fn) {
   }
 }
 
+async function nativeSwitches(order) {
+  const samples = await run(`
+    const frames = A.devPageFrameTrace("w1", 4, null);
+    ${JSON.stringify(order)}.forEach((id, i) => setTimeout(() => ac.actions.switchToTab(id), 200 + i * 400));
+    return frames;`);
+  assert.ok(samples.length > 20, "native page trace sampled the switch");
+  assert.ok(order.every((id) => samples.some((frame) => frame.top === id && frame.topDrawn)), "each page drew on top");
+  const missing = samples.filter((frame) => !order.includes(frame.top) || !frame.topDrawn);
+  assert.deepEqual(missing.slice(0, 5), [], "every native sample shows a drawn Chromium page");
+  rep.log(`native page trace: ${samples.length} samples; screen pixels unavailable`);
+}
+
 try {
   const built = spawnSync("swiftc", ["-O", recorderSource, "-o", recorder], { encoding: "utf8" });
   if (built.status !== 0) rep.log(`(no recorder: ${built.stderr.trim().split("\n")[0]})`);
@@ -223,11 +283,13 @@ try {
   const initialTabs = Object.fromEntries(initial.windows.map((w) => [w.id, w.tabIds]));
   assert.deepEqual(initialTabs.w1, ["n1", "g1", "b1", "n2"], "native w1 tab order");
   assert.deepEqual(initialTabs.w2, ["m1"], "native w2 tab order");
-  let probe = null;
-  if (!existsSync(recorder)) noScreen = "no frame recorder (swiftc failed)";
+  const layout = await run(`return expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((shell) => shell.nativeLayout);`);
+  if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT != null) assert.equal(layout, process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1", "requested window layout");
+  rep.log(`native window layout: ${layout}`);
+  if (noRecording) noScreen = "screen recording disabled for this run";
+  else if (!existsSync(recorder)) noScreen = "no frame recorder (swiftc failed)";
   else if (screenLocked()) noScreen = "needs unlocked screen: it is locked, WindowServer records nothing";
-  else if (!(probe = await record(0.5, async () => {}))) noScreen = "needs a recordable screen: the recorder got no frames (display asleep?)";
-  const H = probe ? probe[0].h * 8 : 0;
+  else if (!(await record(0.8, async () => {}))) noScreen = "the recorder got no frames";
   if (noScreen) rep.log(`(frames can't be recorded: ${noScreen})`);
   const saveInProcess = async (name, windowId) => {
     if (!noScreen) return;
@@ -239,13 +301,23 @@ try {
   await saveInProcess("initial-w2", "w2");
 
   await check("tab switches show the old page or the new one, never a blank or half-drawn page", async () => {
-    if (noScreen) return noScreen;
-    const frame = await run(`return st().windows.w1.frame;`);
     await run(`ac.actions.switchToTab("b1"); return settle(1500).then(() => { ac.actions.switchToTab("g1"); return settle(1000); });`);
+    if (noScreen) return nativeSwitches(["g1", "b1", "g1", "b1", "g1"]);
+    const { frame, number } = await run(`return actual("w1");`);
     const order = ["b1", "g1", "n2", "b1", "n1", "g1", "b1", "n2", "g1", "b1", "g1", "n1", "b1", "g1", "n2", "b1", "n2", "g1", "b1", "g1"];
-    const frames = await record(9.5, () => run(`${JSON.stringify(order)}.forEach((id, i) => setTimeout(() => ac.actions.switchToTab(id), i * 400)); return 1;`));
-    assert.ok(frames, "no frames");
-    const region = regionOf(frame, H, { left: 200, top: 56, right: 16, bottom: 16 });
+    const frames = await record(9.5, async () => {
+      const trace = await run(`
+        const take = (ids) => {
+          const frames = A.devPageFrameTrace("w1", 4.1, null);
+          ids.forEach((id, i) => setTimeout(() => ac.actions.switchToTab(id), 100 + i * 400));
+          return frames;
+        };
+        return take(${JSON.stringify(order.slice(0, 10))}).then((first) =>
+          take(${JSON.stringify(order.slice(10))}).then((second) => [first, second]));`);
+      writeFileSync(join(scratch, "switch-frames.json"), JSON.stringify(trace));
+    }, number);
+    if (!frames) return nativeSwitches(["g1", "b1", "g1", "b1", "g1"]);
+    const region = regionOf(frame, frames, { left: 240, top: 80, right: 24, bottom: 24 });
     const found = glitches(frames, region);
     if (found.length > 4) dump("tab-switches", found.crops, region);
     assert.ok(found.length <= 4, `${found.length} frames match neither tab: ${JSON.stringify(found)}`);
@@ -258,9 +330,13 @@ try {
       let frames;
       let created;
       frames = await record(2.5, async () => { created = await run(`return ac.actions.openWindow();`); });
-      assert.ok(frames && created && !ids.includes(created), "a new window");
-      const frame = await run(`return st().windows["${created}"].frame;`);
-      const r = regionOf(frame, H, { left: 8, top: 40, right: frame[2] - 180, bottom: 40 });
+      assert.ok(created && !ids.includes(created), "a new window");
+      if (!frames) {
+        await closeWindowsBut(ids);
+        return await newWindowInProcess(ids);
+      }
+      const { frame } = await run(`return actual(${JSON.stringify(created)});`);
+      const r = regionOf(frame, frames, { left: 8, top: 40, right: frame[2] - 180, bottom: 40 });
       const crops = frames.map((f) => crop(f, r));
       const first = crops.findIndex((c, i) => i > 0 && diff(c, crops[0]) > 4);
       assert.ok(first > 0, "the window never showed");
@@ -279,29 +355,28 @@ try {
   });
 
   await check("a tab torn off into a new window: its old window shows its next tab soon", async () => {
-    if (noScreen) return noScreen;
-    const w1 = await run(`return st().windows.w1.frame;`);
-    await run(`ac.actions.switchToTab("b1"); return settle(500);`);
-    let row = null;
-    for (let y = 40; y <= 320 && row === null; y += 12) {
-      await run(`return act("w1", "click:60,${y}").then(() => settle(250));`);
-      if ((await run(`return st().windows.w1.activeTabIds.default;`)) === "g1") row = y;
-    }
-    assert.ok(row !== null, "g1's row in w1's tab list");
+    const { frame: w1, number } = await run(`return actual("w1");`);
     await run(`ac.actions.switchToTab("b1"); return settle(800).then(() => { ac.actions.switchToTab("g1"); return settle(1200); });`);
+    const [x, row] = await rowPoint("w1", "g1");
     const ids = await run(`return Object.keys(st().windows);`);
     const target = [w1[2] + 300, w1[3] - 50];
-    const path = `60,${row};60,${row + 20};${w1[2] - 100},${row + 60};${target.join(",")};${target[0] + 2},${target[1] + 2};${target.join(",")}`;
-    let frames, torn;
+    const path = `${x},${row};${x},${row + 20};${w1[2] - 100},${row + 60};${target.join(",")};${target[0] + 2},${target[1] + 2};${target.join(",")}`;
+    let frames, torn, native;
+    const tear = () => run(`
+      const frames = A.devPageFrameTrace("w1", 3.5, null);
+      return act("w1", "drag:${path}").then(() => frames);`);
+    const go = async () => { native = await tear(); };
     try {
-      frames = await record(5, () => run(`return act("w1", "drag:${path}").then(() => settle(${6 * 12 * 16 + 1500}));`));
+      frames = noScreen ? (await go(), null) : await record(5, go, number);
       torn = (await run(`return Object.values(st().windows).map((w) => [w.id, w.tabIds]);`)).find(([id]) => !ids.includes(id));
     } finally {
       await closeWindowsBut(ids);
     }
     assert.ok(torn && torn[1].includes("g1"), "g1 in a new window");
-    assert.ok(frames, "no frames");
-    const page = regionOf(w1, H, { left: 200, top: 56, right: 16, bottom: 16 });
+    const next = await run(`return st().windows.w1.activeTabIds.default;`);
+    assert.ok(next !== "g1" && native.at(-1)?.top === next && native.at(-1).topDrawn, "w1 shows its next live page");
+    if (!frames) return;
+    const page = regionOf(w1, frames, { left: 240, top: 80, right: 24, bottom: 24 });
     const crops = frames.map((f) => crop(f, page));
     const blank = crops.filter((c) => sd(c) < 3);
     rep.log(`${blank.length} frames of w1's page blank`);
@@ -314,24 +389,38 @@ try {
     const strips = () => run(`return C.tabStrips().then((tx) => tx.strips.flatMap((s) => s.tabs).filter((t) => t.key === "m1").map((t) => t.browser));`);
     const [browser] = await strips();
     assert.ok(browser, "m1 is live");
-    const w2 = await run(`return st().windows.w2.frame;`);
-    const w1 = await run(`return st().windows.w1.frame;`);
-    const rowPoint = async (windowId, tabId) => {
-      const row = await run(`return expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`);
-      assert.ok(row?.width > 0 && row.height > 0, `${tabId} has a laid-out sidebar row in ${windowId}`);
-      const point = [Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2)];
-      const hit = await run(`return act(${JSON.stringify(windowId)}, "hit:${point.join(",")}");`);
-      assert.match(hit, /\bTabRowView\b/, `${tabId}'s sidebar row is hittable`);
-      return point;
-    };
+    const url = `${base}/moving`;
+    const movingTargets = async () => (await app.targets()).filter((target) => target.type === "page" && target.url === url);
+    const documents = await Promise.all((await movingTargets()).map(async (target) => {
+      const cdp = await devtools(target);
+      try {
+        const nonce = await cdp.eval("window.transferNonce = document.title = 'moving-' + Math.random().toString(36).slice(2); window.transferNonce");
+        return { id: target.id, nonce };
+      } finally {
+        cdp.close();
+      }
+    }));
+    assert.ok(documents.length > 0 && documents.every(({ nonce }) => nonce), "the moving page stored a document nonce");
+    const original = await app.ready({ timeout: 5000, test: `return ${JSON.stringify(documents)}.find(({ nonce }) => ac.store.getState().tabs.m1?.title === nonce);` });
+    await run(`ac.actions.focus("w2"); return settle(300);`);
+    const { frame: w2, number: sourceWindow } = await run(`return actual("w2");`);
+    const { frame: w1, number: targetWindow } = await run(`return actual("w1");`);
     const source = await rowPoint("w2", "m1");
     const destination = await rowPoint("w1", "b1");
     const target = [w1[0] + destination[0] - w2[0], w2[1] + w2[3] - w1[1] - w1[3] + destination[1]];
-    const path = [source, [source[0], source[1] + 30], [-300, source[1] + 80], [target[0] + 30, target[1]], target,
-      [target[0] + 2, target[1] + 2], target].map((point) => point.join(",")).join(";");
-    const go = () => run(`return act("w2", "drag:${path}").then(() => settle(${7 * 12 * 16 + 1200}));`);
-    const frames = noScreen ? (await go(), null) : await record(4.5, go);
-    drop = { frames, w1, w2 };
+    const path = [source, [source[0] + 10, source[1] + 6], [-60, source[1]], target, [target[0] + 2, target[1] + 2], target];
+    let trace;
+    const go = async () => {
+      trace = await run(`
+        const frames = A.devPageFrameTrace("w1", 3.5, "w2");
+        return settle(200).then(() => postDrag(${sourceWindow}, ${JSON.stringify(path)})).then(() => frames);`);
+    };
+    const frames = noScreen ? (await go(), null) : await record(4.5, go, targetWindow);
+    const drag = await run(`return expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse)
+      .then((state) => ({ lastDrop: state?.lastDrop, transferStartedAt: state?.transferStartedAt }));`);
+    drop = { frames, w1, samples: trace, ...drag };
+    writeFileSync(join(scratch, "drop-frames.json"), JSON.stringify({ samples: trace, ...drag }));
+    rep.log({ source, target, w1, w2, drag });
     const after = await run(`return Object.values(st().windows).map((w) => [w.id, w.tabIds]);`);
     assert.deepEqual(after.find(([id]) => id === "w2"), undefined, `w2 closed: ${JSON.stringify(after)}`);
     assert.ok(after.find(([id]) => id === "w1")[1].includes("m1"), `m1 in w1: ${JSON.stringify(after)}`);
@@ -339,27 +428,37 @@ try {
     assert.equal(native.windows.find((w) => w.id === "w1")?.tabIds.includes("m1"), true, "native w1 owns m1");
     await sleep(800);
     assert.deepEqual(await strips(), [browser], "the same live tab, not a new one");
+    const targetsAfter = await movingTargets();
+    rep.log({ movingTargetBefore: original.id, movingTargetsAfter: targetsAfter.map(({ id }) => id) });
+    const targetAfter = targetsAfter.find(({ id }) => id === original.id);
+    assert.ok(targetAfter, "the move kept m1's DevTools target");
+    const cdp = await devtools(targetAfter);
+    try {
+      assert.equal(await cdp.eval("window.transferNonce"), original.nonce, "the move kept the same live document");
+    } finally {
+      cdp.close();
+    }
     await saveInProcess("after-drop-w1", "w1");
   });
 
   await check("a window's last tab dropped onto another window: the emptied window goes at once, the page shows at once", async () => {
-    if (noScreen) return noScreen;
-    assert.ok(drop?.frames, "no frames of the drop");
-    const { frames, w1, w2 } = drop;
-    const r = regionOf(w2, H, { left: 8, top: 8, right: 8, bottom: 8 });
-    const crops = frames.map((f) => crop(f, r));
-    const gone = crops.findIndex((c) => mean(c) <= 3);
-    assert.ok(gone > 0, "w2 went");
-    let held = gone - 1;
-    while (held >= 2 && !(diff(crops[held], crops[held - 1]) <= 4 && diff(crops[held], crops[held - 2]) <= 4)) held--;
-    const was = crops[held];
-    const between = crops.filter((c, i) => i > held && diff(c, was) > 4 && mean(c) > 3);
-    if (between.length > 0) {
-      rep.log(`w2's place, frame by frame (levels from w2 as it was at the drop, mean): ${crops.map((c) => `${diff(c, was).toFixed(0)}/${mean(c).toFixed(0)}`).join(" ")}`);
-      dump("emptied-window", [was, ...between], r);
-    }
-    assert.equal(between.length, 0, `${between.length} frames of w2 neither as it was nor gone`);
-    const page = regionOf(w1, H, { left: 200, top: 56, right: 16, bottom: 16 });
+    assert.ok(drop?.samples?.length > 20, "native trace sampled the drop");
+    const { frames, w1, samples, transferStartedAt } = drop;
+    assert.ok(Number.isFinite(transferStartedAt), "native drag transferred the tab");
+    assert.ok(samples[0].sourceVisible && samples[0].sourceDrawn, "the source starts visible with its live page");
+    const gone = samples.findIndex((frame) => !frame.sourceVisible);
+    assert.ok(gone > 0, "the original AppKit window went away");
+    assert.ok(samples.slice(0, gone).every((frame) => frame.sourceDrawn && frame.sourceAlpha >= 0.99), "the source stayed drawn and opaque until it closed");
+    const moved = samples.findIndex((frame) => frame.top === "m1" && frame.topDrawn);
+    assert.ok(moved >= 0, "the moved page drew on top in the destination");
+    const closedAfter = (samples[gone].uptime - transferStartedAt) * 1000;
+    const shownAfter = (samples[moved].uptime - samples[gone].uptime) * 1000;
+    rep.log(`source hidden ${closedAfter.toFixed(0)} ms after the native drop; transferred page drawn ${shownAfter.toFixed(0)} ms from source close`);
+    assert.ok(closedAfter >= 0 && closedAfter <= 150, "the original window closes immediately on the native drop");
+    assert.ok(shownAfter <= 250, "the moved page draws within the page hold interval");
+    assert.ok(samples.every((frame) => frame.topDrawn && ["b1", "m1"].includes(frame.top)), "the destination keeps showing a drawn page throughout the transfer");
+    if (!frames) return;
+    const page = regionOf(w1, frames, { left: 240, top: 80, right: 24, bottom: 24 });
     const pages = frames.map((f) => crop(f, page));
     const blank = pages.filter((c) => sd(c) < 3);
     if (blank.length > 1) dump("dropped-page", pages.filter((c, i) => pages.slice(Math.max(0, i - 1), i + 2).some((n) => sd(n) < 3)), page);

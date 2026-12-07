@@ -398,11 +398,12 @@ public class AppModule: Module {
       #endif
     }.runOnQueue(.main)
 
-    AsyncFunction("devPageFrameTrace") { (windowId: String, seconds: Double, promise: Promise) in
+    AsyncFunction("devPageFrameTrace") { (windowId: String, seconds: Double, closingWindowId: String?, promise: Promise) in
       #if DEBUG
       MainActor.assumeIsolated {
         guard let window = WindowManager.shared.windows[windowId] else { return promise.resolve([]) }
-        PageFrameProbe.trace(window, seconds: min(max(seconds, 0.05), 5)) { promise.resolve($0) }
+        let closingWindow = closingWindowId.flatMap { WindowManager.shared.windows[$0] }
+        PageFrameProbe.trace(window, closing: closingWindow, seconds: min(max(seconds, 0.05), 5)) { promise.resolve($0) }
       }
       #else
       promise.resolve([])

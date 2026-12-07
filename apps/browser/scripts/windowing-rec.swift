@@ -3,10 +3,11 @@ import CoreImage
 import ScreenCaptureKit
 
 let args = CommandLine.arguments
-guard args.count == 4, let pid = Int32(args[1]), let seconds = Double(args[2]) else {
-  FileHandle.standardError.write("usage: windowing-rec <pid> <seconds> <out.jsonl>\n".data(using: .utf8)!)
+guard (4...5).contains(args.count), let pid = Int32(args[1]), let seconds = Double(args[2]) else {
+  FileHandle.standardError.write("usage: windowing-rec <pid> <seconds> <out.jsonl> [window]\n".data(using: .utf8)!)
   exit(2)
 }
+let target = args.count == 5 ? CGWindowID(args[4]) : nil
 let out = FileHandle(forWritingAtPath: args[3]) ?? {
   FileManager.default.createFile(atPath: args[3], contents: nil)
   return FileHandle(forWritingAtPath: args[3])!
@@ -38,23 +39,36 @@ let recorder = Recorder()
 Task {
   do {
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    guard let display = content.displays.first else { print("no display"); exit(1) }
-    let mine = { (all: [SCWindow]) in all.filter { $0.owningApplication?.processID == pid } }
+    guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { print("no main display"); exit(1) }
+    let mine = { (all: [SCWindow]) in
+      all.filter { $0.owningApplication?.processID == pid && (target == nil || $0.windowID == target) }
+    }
+    let filter: SCContentFilter
+    let bounds: CGRect
+    if let target {
+      guard let window = mine(content.windows).first else { print("no window \(target)"); exit(1) }
+      filter = SCContentFilter(desktopIndependentWindow: window)
+      bounds = CGRect(origin: .zero, size: window.frame.size)
+    } else {
+      filter = SCContentFilter(display: display, including: mine(content.windows))
+      bounds = display.frame
+    }
     let config = SCStreamConfiguration()
-    config.width = display.width / 8
-    config.height = display.height / 8
+    config.width = Int(bounds.width) / 8
+    config.height = Int(bounds.height) / 8
     config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
     config.showsCursor = false
     config.queueDepth = 8
-    let stream = SCStream(filter: SCContentFilter(display: display, including: mine(content.windows)), configuration: config, delegate: nil)
+    config.ignoreShadowsSingleWindow = true
+    let stream = SCStream(filter: filter, configuration: config, delegate: nil)
     try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames"))
     try await stream.startCapture()
-    print("started"); fflush(stdout)
+    print("started \(bounds.minX) \(bounds.minY) \(bounds.width) \(bounds.height)"); fflush(stdout)
     var known = Set(mine(content.windows).map(\.windowID))
     let end = Date().addingTimeInterval(seconds)
     while Date() < end {
       try await Task.sleep(nanoseconds: 30_000_000)
-      guard let now = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { continue }
+      guard target == nil, let now = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { continue }
       let windows = mine(now.windows)
       let ids = Set(windows.map(\.windowID))
       if ids != known {

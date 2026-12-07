@@ -35,7 +35,8 @@ const cgWindows = () => JSON.parse(execFileSync("osascript", ["-l", "JavaScript"
     .map(({ kCGWindowNumber, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowAlpha, kCGWindowBounds }) =>
       ({ kCGWindowNumber, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowAlpha, kCGWindowBounds })));
 `], { timeout: 20000, encoding: "utf8" }));
-const pressClose = (id) => run(`return ac.shell.devKeyEquivalent(${JSON.stringify(id)}, { key: "w", keyCode: 13, modifiers: ["command"], focus: "window", asKey: true });`);
+const pressClose = (id) => run(`return expo.modules.SolaraApp.devPostKey(${JSON.stringify(id)}, "w", 13, ["command"])
+  .then((posted) => posted ? { posted } : { error: "could not post Command-W" });`);
 const until = async (label, read, ms = 8000) => {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -68,7 +69,7 @@ async function closeButton({ id, tab, number }) {
   const x = Math.round(row.x + row.width - 17);
   assert.equal(await run(`return ac.shell.devSetPointer(${JSON.stringify(id)}, { x: ${x}, y: ${y} });`), true);
   await until("sidebar close button hit target", async () => (await act(number, `hit:${x},${y}`)).includes("SidebarIconButton"));
-  return run(`return expo.modules.SolaraApp.devClick(${JSON.stringify(id)}, { x: ${x}, y: ${y}, asKey: true });`);
+  return run(`return expo.modules.SolaraApp.devClick(${JSON.stringify(id)}, { x: ${x}, y: ${y}, asKey: true, queued: true });`);
 }
 
 async function checkClose(incognito, fullScreen, button) {

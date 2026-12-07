@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
@@ -31,7 +32,7 @@ const url = (n) => `${origin}/${n}`;
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
   tabs: [
-    { id: "p", url: url("pinned"), title: "pinned", pinned: true },
+    { id: "p", url: url("pinned"), title: "pinned", pinned: true, unloaded: true },
     { id: "a", url: url("one"), title: "one" },
     { id: "b", url: url("two"), title: "two" },
   ],
@@ -43,15 +44,16 @@ const S = () => ac.store.getState();
 const regular = (w) => S().windows[w] ? S().windows[w].tabIds.filter((id) => S().tabs[id]?.profileId === S().windows[w].profileId && !S().tabs[id].pinned && !Object.values(S().groups).some((g) => g.pinned && g.tabIds.includes(id))) : null;
 const activeOf = (w) => S().windows[w].activeTabIds[S().windows[w].profileId];
 const closeActive = (w) => ac.runCommand({ command: "closeTab", arg: null, windowId: w });
+const lifecycle = (action = "inventory") => expo.modules.SolaraApp.devWindowLifecycle(action, false);
 `;
 let app = null;
 const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
 const until = async (what, body, ms = 10000) => {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   let last;
-  while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
-    if (last && !last.error) return last;
+  while (performance.now() < end) {
+    last = await run(body, Math.ceil(end - performance.now())).catch((e) => ({ error: String(e.message ?? e) }));
+    if (performance.now() <= end && last && !last.error) return last;
     await sleep(150);
   }
   throw new Error(`${what}: never true (last ${JSON.stringify(last)})`);
@@ -76,7 +78,9 @@ try {
       await sleep(500);
       steps.push(await run(`return { open: !!S().windows.w1, urls: regular("w1")?.map((id) => S().tabs[id].url) ?? null };`));
     }
-    await run(`S().activate(regular("w1")[0]); return true;`);
+    const empty = await until("New Tab page with the pinned tile kept",
+      `const ids = regular("w1"); return ids?.length === 1 && S().tabs[ids[0]].url === "" && ids[0];`);
+    await run(`S().activate(${jsLiteral(empty)}); return true;`);
     await run(`closeActive("w1"); return true;`);
     await sleep(800);
     const end = await run(`return { open: !!S().windows.w1, urls: regular("w1")?.map((id) => S().tabs[id].url) ?? null, pinned: S().tabs.p?.windowId };`);
@@ -95,6 +99,32 @@ try {
     await run(`closeActive(${jsLiteral(w)}); return true;`);
     await until("window closed", `return S().windows[${jsLiteral(w)}] ? null : true;`);
     return { window: w, firstWindowStillOpen: await run(`return !!S().windows.w1;`) };
+  });
+
+  await rep.check("closing the last private tab with its sidebar button releases the window within 20 s", async () => {
+    await run(`ac.runCommand({ command: "newIncognitoWindow", arg: null, windowId: "w1" }); return true;`);
+    const { id, tab } = await until("new private window", `
+      const w = Object.values(S().windows).find((window) => window.incognito && window.tabIds.length === 1);
+      return w && { id: w.id, tab: w.tabIds[0] };`);
+    const row = await until("private tab row", `return ac.sidebarRows.measureRow(${jsLiteral(id)}, ${jsLiteral(tab)});`);
+    const { number } = await until("visible private AppKit window", `
+      return lifecycle().then((state) => state.windows.find((w) => w.id === ${jsLiteral(id)} && w.number > 0 && w.visible));`);
+    const x = Math.round(row.x + row.width - 17);
+    const y = Math.round(row.y + row.height / 2);
+    assert.equal(await run(`return ac.shell.devSetPointer(${jsLiteral(id)}, { x: ${x}, y: ${y} });`), true);
+    try {
+      await until("private tab close button", `return expo.modules.SolaraCEF.devWindow(${number}, "hit:${x},${y}").then((hit) => hit.includes("SidebarIconButton"));`);
+      const watched = await run(`return lifecycle(${jsLiteral(`watchClose:${id}`)});`);
+      assert.deepEqual(watched.closeObservation, { number, closed: false, visible: true, allocated: true });
+      const input = await run(`return ac.shell.devClick(${jsLiteral(id)}, { x: ${x}, y: ${y}, asKey: true, queued: true });`);
+      assert.ok(!input.error, JSON.stringify(input));
+      await until("private AppKit window closed", `return lifecycle().then(({ closeObservation: w }) => w?.number === ${number} && w.closed && !w.visible && w);`);
+      await until("private AppKit window released", `return lifecycle().then(({ closeObservation: w }) => w?.number === ${number} && !w.allocated && w);`, 20000);
+      assert.equal(await run(`return S().windows[${jsLiteral(id)}] == null;`), true, "private workspace is gone");
+      assert.equal(await run(`return !!S().windows.w1;`), true, "the normal window survives");
+    } finally {
+      await run(`return ac.shell.devSetPointer(${jsLiteral(id)}, null);`);
+    }
   });
 
   await rep.check("New Window opens on the profile of the window it's chosen in", async () => {

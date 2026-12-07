@@ -884,7 +884,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       }
       return
     }
-    if replacement == nil, !smallIds.contains(id), window.isKeyWindow { nextKeyWindow(after: window)?.makeKey() }
+    if replacement == nil, !smallIds.contains(id), !privateIds.contains(id), window.isKeyWindow { nextKeyWindow(after: window)?.makeKey() }
     if let replacement, replacement != id, let successor = windows[replacement] {
       return whenRevealed(replacement) {
         DispatchQueue.main.asyncAfter(deadline: .now() + WindowMotion.Style.little.entranceDuration) { [weak self, weak successor] in

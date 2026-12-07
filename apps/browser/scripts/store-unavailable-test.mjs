@@ -250,18 +250,19 @@ const snapshotFailure = async (name, failure) => {
   const changed = await app.eval(`const p = ac.persistence;
     const refusalWindow = p.refusalChecks.exerciseDownloads();
     p.sync.setTypeSynced("tabs", false); p.sync.setTypeSynced("tabs", true);
-    p.onboarding.startOnboarding(refusalWindow); p.onboarding.saveIntroMusicMuted(true);
+    void expo.modules.SolaraApp.devWorkspaceMenuCommand(refusalWindow, "showOnboarding", null);
     return expo.modules.SolaraApp.devWindowLifecycle("cancelQuit", false).then((cancelled) => {
       p.refusalChecks.exerciseWindowAfterCancel();
       p.flushPersistence();
-      return Promise.all([p.sync.stopSync(), p.sync.turnOnSync(${q(join(data, "sync"))})]).then(() => ({
-        cancelled, latch: p.persistenceRefused(), onboarding: p.onboarding.useOnboarding.getState().windowId,
+      return Promise.all([p.sync.stopSync(), p.sync.turnOnSync(${q(join(data, "sync"))}),
+        expo.modules.SolaraSettings.devOnboarding("state")]).then(([, , onboarding]) => ({
+        cancelled, latch: p.persistenceRefused(), onboarding: JSON.parse(onboarding).active,
         sync: p.sync.useSync.getState().status }));
     });`);
   assert.equal(changed.cancelled.error, undefined, "the native quit was admitted and cancelled");
   assert.equal(changed.latch, true, "cancelled-quit resume cannot clear the latch");
   assert.equal(changed.sync, "unavailable", "sync stays held");
-  assert.equal(changed.onboarding, null, "onboarding stays held");
+  assert.equal(changed.onboarding, false, "onboarding stays held");
   await assertRefused();
   assert.deepEqual(await settledSnapshotFiles(app, data), before, "mutations and resume preserve every settled file hash");
   assert.equal(databaseState(data), logicalBefore);

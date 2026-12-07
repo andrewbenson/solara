@@ -86,11 +86,6 @@ flushPersistence();
 console.error = error;
 console.warn = warn;
 
-const onboarding = await import("../../components/onboarding/state.ts");
-const windowId = useBrowser.getState().createWindow({});
-onboarding.startOnboarding(windowId);
-const onboardingStarted = onboarding.useOnboarding.getState().windowId === windowId;
-
 let syncState = null;
 if (persistenceRefused()) {
   const { useSync, startSync } = await import("../../sync/engine.ts");
@@ -113,6 +108,5 @@ process.stdout.write(JSON.stringify({
   alerts: globalThis.acTestAlerts.length,
   freezes: globalThis.acTestFreezes ?? 0,
   flushes: globalThis.acTestFlushes ?? 0,
-  onboardingStarted,
 }));
 process.exit(0);

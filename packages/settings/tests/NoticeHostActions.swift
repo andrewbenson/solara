@@ -4,6 +4,7 @@ import SolaraUI
 
 @MainActor
 enum NativeOnboarding {
+  static let didChange = Notification.Name("SolaraOnboardingPresentationChanged")
   static func isActive(in windowId: String) -> Bool { false }
 }
 

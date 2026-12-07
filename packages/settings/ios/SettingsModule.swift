@@ -22,7 +22,6 @@ enum SettingsLaunch {
   static func install() {
     let settings = settings
     NativeBookmarkLaunch.start()
-    PairingAdapter.install()
     PictureInPictureAdapter.install()
     NativeMediaPreferences.start()
     NativeExtensionSearchEngines.start()
@@ -70,7 +69,7 @@ public class SettingsModule: Module {
       }
     }.runOnQueue(.main)
 
-    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onAppIntegrationPresentation", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated", "onHistoryMigrationEvaluated")
+    Events("onEngineBackChanged", "onPanePopoversChanged", "onPopupCountsChanged", "onPaneOverlayAnchorsChanged", "onBookmarkProjectionChanged", "onSettingsCall", "onBookmarkWriterState", "onFaviconInvalidated", "onHistoryMigrationEvaluated")
 
     OnCreate {
       NativeLaunchSetup.runtimeCreatingModules()
@@ -104,7 +103,6 @@ public class SettingsModule: Module {
       let owner = ObjectIdentifier(self)
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          NativeAppStartup.shared.disconnect(owner: owner)
           SettingsModule.disconnectSettings(owner: owner)
         }
       }
@@ -236,25 +234,6 @@ public class SettingsModule: Module {
     Function("servicesActive") { () -> Bool in
       NativeCliControl.active
     }
-
-    AsyncFunction("attachAppPresentation") { () -> String in
-      let owner = ObjectIdentifier(self)
-      let sink = SettingsEventSink(module: self)
-      return MainActor.assumeIsolated {
-        NativeAppStartup.shared.attach(owner: owner) { event in
-          sink.module?.sendEvent("onAppIntegrationPresentation", event)
-        }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("completeAppStartup") {
-      let owner = ObjectIdentifier(self)
-      MainActor.assumeIsolated { NativeAppStartup.shared.complete(owner: owner) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("cancelOnboardingReplay") { (requestId: String) in
-      MainActor.assumeIsolated { NativeAppStartup.shared.cancelOnboardingReplay(requestId) }
-    }.runOnQueue(.main)
 
     AsyncFunction("installCli") { (reason: String, promise: Promise) in
       nonisolated(unsafe) let reply = promise

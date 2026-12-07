@@ -6,7 +6,6 @@ import { NativeOmniboxBar } from "./components/omnibox/NativeOmniboxBar";
 import { ContentCard } from "./components/ContentCard";
 import { DownloadsSurface } from "./components/Downloads";
 import { requireNativeViewManager } from "expo-modules-core";
-import { OnboardingOverlay } from "./components/onboarding";
 import { useFullscreenTab } from "./components/layout/pageState";
 import { TOP_CARD_INSET, TOP_STRIP_HEIGHT, TopStripPeek, TopTabStrip } from "./components/layout/TopTabStrip";
 import { useWindowLayoutPreferences } from "./components/layout/windowLayout";
@@ -47,7 +46,6 @@ export function LegacyWindow() {
       </DockedLayout>}
       <NativeOmniboxBar />
       {!shell && <DownloadsSurface windowId={windowId} />}
-      <OnboardingOverlay />
     </View>
   );
 }

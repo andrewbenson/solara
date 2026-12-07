@@ -12,7 +12,6 @@ type Event<T> = NativeSyntheticEvent<T & { nativeActions?: boolean }>;
 export type NativeNewTabProps = ViewProps & {
   windowId: string;
   tabId: string;
-  onboarding: boolean;
   under: number;
   dark: boolean;
   theme: Record<string, string>;

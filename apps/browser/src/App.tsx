@@ -5,10 +5,8 @@ import { StyleSheet, View } from "react-native";
 import { NativeOmniboxBar } from "./components/omnibox/NativeOmniboxBar";
 import { ContentCard } from "./components/ContentCard";
 import { isUtilityWindowId } from "./components/settings/windows";
-import { OnboardingOverlay } from "./components/onboarding";
 import { NativeTopStripFeed } from "./components/layout/NativeTopStrip";
 import { NativeSidebar } from "./components/sidebar/NativeSidebar";
-import { useShellModal } from "./components/layout/shellModal";
 import { ShellBackdrop } from "./components/layout/ShellBackdrop";
 import { ThemeScope } from "./lib/theme";
 import { WindowContext } from "./store/hooks";
@@ -42,7 +40,6 @@ function NativeBrowserWindow({ windowId }: { windowId: string }) {
       <ShellBackdrop shell />
       <NativeLayoutGuests windowId={windowId} />
       <NativeOmniboxBar />
-      <OnboardingOverlay />
     </View>
   );
 }
@@ -59,6 +56,5 @@ function NativeLayoutGuests({ windowId }: { windowId: string }) {
 }
 
 function NativeShellModal({ windowId }: { windowId: string }) {
-  useShellModal(windowId);
   return null;
 }

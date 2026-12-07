@@ -190,32 +190,6 @@ final class OnboardingDiscoveryAdapter: OnboardingDiscovering {
 }
 
 @MainActor
-struct HostedContent {
-  var view: NSView
-  var onUnmount: () -> Void
-}
-
-@MainActor
-enum HostedViews {
-  private static var makers: [String: (String, String) -> HostedContent?] = [:]
-  static func register(_ kind: String, _ make: @escaping (String) -> HostedContent?) {
-    register(kind) { windowId, _ in make(windowId) }
-  }
-  static func register(_ kind: String, _ make: @escaping (String, String) -> HostedContent?) {
-    makers[kind] = make
-  }
-  static var mount = 0
-  static var events: [(windowId: String, name: String, session: Double?)] = []
-  static func send(_ kind: String, windowId: String, _ name: String, _ payload: [String: Any]) {
-    events.append((windowId, name, payload["session"] as? Double))
-  }
-  static func make(_ kind: String, windowId: String, state: String = "") -> HostedContent? {
-    mount += 1
-    return makers[kind]?(windowId, JSONValue.object(["requestId": .string(state), "session": .number(Double(mount))]).text())
-  }
-}
-
-@MainActor
 enum PowerUpViews {
   static func make(palette: [String], speed: Double, origin: Double, cornerRadius: Double, halo: CGRect?) -> NSView { NSView() }
 }
@@ -269,4 +243,28 @@ enum NativeLaunchWork {
   static func cancel(_ token: UUID) {
     preconditionFailure("The isolated onboarding host must not cancel first-window work")
   }
+}
+
+@MainActor
+enum WindowHost {
+  static var windows: [String: NSWindow] = [:]
+  static func window(id: String) -> NSWindow? { windows[id] }
+  static func embeddedContent(of window: NSWindow) -> NSView? { nil }
+}
+
+@MainActor
+enum NativeWindowShell {
+  struct Host { var shell: WindowShellView }
+  static func host(_ id: String) -> Host? { nil }
+  static func overlay(_ id: String) -> NSView? { nil }
+}
+
+@MainActor
+enum NativeWorkspaceWindows {
+  static func materializeChanges(before: BrowserState, after: BrowserState) {}
+}
+
+@MainActor
+enum NativeNewTabHost {
+  static func onboardingChanged(_ id: String) {}
 }

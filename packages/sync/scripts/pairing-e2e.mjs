@@ -161,7 +161,9 @@ async function joiningMac(name, folder, env = {}) {
   if (mixed) {
     await until("J can open native onboarding", () => app.eval(`
       const onboarding = globalThis.acOnboarding;
-      if (!onboarding || !globalThis.expo?.modules?.SolaraHosted?.kinds().includes("onboarding")) return false;
+      const settings = globalThis.expo?.modules?.SolaraSettings;
+      if (!onboarding) return settings?.devOnboarding("state").then((state) => JSON.parse(state).active === true);
+      if (!globalThis.expo?.modules?.SolaraHosted?.kinds().includes("onboarding")) return false;
       if (!onboarding.store.getState().windowId) onboarding.start();
       return !!onboarding.store.getState().windowId;`), Boolean);
   }

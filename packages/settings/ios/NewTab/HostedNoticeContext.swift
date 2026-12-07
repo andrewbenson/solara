@@ -14,7 +14,7 @@ final class HostedNoticeContext {
   private var sourceReceipt: UUID?
   private var presentationId = UUID().uuidString
   private var tabId: String?
-  private var onboarding = false
+  private var onboardingObservation: NSObjectProtocol?
   var onChange: () -> Void = {}
 
   init(windowId: String, explicitPage: Bool = false) {
@@ -29,6 +29,13 @@ final class HostedNoticeContext {
 
   func observe() {
     lifecycle = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.bind() }
+    onboardingObservation = NotificationCenter.default.addObserver(forName: NativeOnboarding.didChange, object: nil, queue: .main) { [weak self] note in
+      let id = note.object as? String
+      MainActor.assumeIsolated {
+        guard let self, id == self.windowId else { return }
+        self.onChange()
+      }
+    }
   }
 
   private func bind() {
@@ -49,8 +56,7 @@ final class HostedNoticeContext {
 
   func project(_ payload: JSONObject, receipt: UUID, receiptKey: String, postcard: Bool = false) -> String? {
     tabId = payload["tabId"]?.string
-    onboarding = payload["onboarding"]?.bool == true
-    guard let store, store === workspace, let tabId, !onboarding,
+    guard let store, store === workspace, let tabId,
       !NativeOnboarding.isActive(in: windowId) else { identity = nil; return nil }
     let state = store.state
     guard let context = NewTabNoticeContext.resolve(state, windowId: windowId, tabId: tabId,
@@ -77,7 +83,7 @@ final class HostedNoticeContext {
   }
 
   func current(_ receipt: String) -> NewTabNoticeContext? {
-    guard let store, store === workspace, let tabId, receipt == presentationId, !onboarding,
+    guard let store, store === workspace, let tabId, receipt == presentationId,
       !NativeOnboarding.isActive(in: windowId),
       let current = NewTabNoticeContext.resolve(store.state, windowId: windowId, tabId: tabId,
         explicitPage: explicitPage, closing: store.memory.closingWindows), current.identity == identity else { return nil }
@@ -87,6 +93,8 @@ final class HostedNoticeContext {
   func stop() {
     if let subscription { store?.unsubscribe(subscription) }
     if let lifecycle { NativeStoreHandle.unsubscribeLifecycle(lifecycle) }
+    if let onboardingObservation { NotificationCenter.default.removeObserver(onboardingObservation) }
+    onboardingObservation = nil
     store = nil
     subscription = nil
     lifecycle = nil

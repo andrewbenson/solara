@@ -16,5 +16,5 @@ test("startup owns CLI binding and the default browser offer without the JS comp
   assert.match(launch, /startup\.install[\s\S]*NativeCliControl\.shared\.bind\(store: store, isCurrent: isCurrent\)/);
   assert.match(launch, /startup\.install[\s\S]*NativeAppStartup\.shared\.scheduleFirstWindow\(isCurrent: isCurrent\)/);
   assert.match(launch, /NativeCliControl\.shared\.unbind\(\)/);
-  assert.doesNotMatch(read("./appIntegration.ts"), /completeNativeAppStartup\(useOnboarding/);
+  assert.doesNotMatch(read("../main.tsx"), /attachAppPresentation/);
 });

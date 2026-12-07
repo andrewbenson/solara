@@ -13,7 +13,6 @@ import { shellColumnFitsAddressBar } from "../sidebar/NativeSidebar";
 import { useSidebarUi } from "../sidebar/state";
 import { peekHeld, watchPeekHolds } from "./peekHold";
 import { useShellLayoutPush } from "./shellLayout";
-import { useShellModal } from "./shellModal";
 import {
   ARC_HIDE_MS,
   devDocks,
@@ -176,7 +175,6 @@ export function DockedLayout({
   const { dock, away } = nativeDock ? shellDock : rnDock;
   const peekRight = usePeekEdge(windowId);
   useShellLayoutPush(windowId, dock, { sidebarWidth: width, topTabs, fullscreen, addressBarInSidebar: addressBar, away, peekRight }, nativeDock);
-  useShellModal(windowId);
   const left = useMemo(
     () =>
       dock.interpolate({

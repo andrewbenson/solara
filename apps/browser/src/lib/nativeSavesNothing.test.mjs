@@ -28,7 +28,6 @@ for (const state of ["inactive", "refused", "safeRefused", "frozen", "nullSnapsh
     assert.ok(r.errors.some((e) => e.includes("saves nothing")), r.errors.join("\n"));
     assert.equal(r.presented.length, 1, "the native window is asked for once");
     assert.equal(r.alerts, 0, "no Alert when the native window shows");
-    assert.equal(r.onboardingStarted, false, "onboarding doesn't start, so its native session never writes onboarding.json");
   });
 }
 

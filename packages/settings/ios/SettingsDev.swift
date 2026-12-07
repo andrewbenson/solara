@@ -9,6 +9,7 @@ import SolaraModel
 import SolaraStore
 import SolaraUI
 
+#if SOLARA_PROBES
 @MainActor
 public enum SettingsActionProbe {
   public static func run(_ action: String) async -> [String: Bool] {
@@ -138,6 +139,8 @@ public enum SettingsActionProbe {
     return nil
   }
 }
+
+#endif
 
 @MainActor
 enum SettingsDev {

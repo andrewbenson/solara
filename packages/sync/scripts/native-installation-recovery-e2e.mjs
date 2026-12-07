@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { base32, seedCommitted } from "./committed-join-fixture.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
 const [app, scratch, ...options] = process.argv.slice(2);
@@ -59,19 +60,6 @@ const marker = (data) => file(data, "sync-test-reached");
 const evaluate = (instance, body, timeout = 6000) => instance.eval(body, { timeout });
 const sync = (instance) => evaluate(instance, "void acSync.syncNow(); return true");
 const acReady = { timeout: 45000, test: 'return globalThis.acSync?.ownership().owner === "native"' };
-const base32 = (data) => {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
-  let bits = 0;
-  let value = 0;
-  let result = "";
-  for (const byte of data) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) { bits -= 5; result += alphabet[(value >> bits) & 31]; }
-  }
-  return bits ? result + alphabet[(value << (5 - bits)) & 31] : result;
-};
-
 async function until(label, predicate, instance, timeout = 35000) {
   const end = Date.now() + timeout;
   do {
@@ -160,32 +148,6 @@ function withholdDefault(folder, root, publications) {
     rmSync(partial);
     for (const path of hidden) renameSync(file(saved, basename(path)), path);
   };
-}
-
-function seedCommitted(data, folder, trusted) {
-  const directory = file(data, "Application Support/sync-pairing");
-  mkdirSync(directory, { recursive: true });
-  const cid = readdirSync(folder).find((name) => /^[a-z2-7]{26}$/.test(name));
-  assert.ok(cid, "the trusted chain exists");
-  const stats = statSync(folder, { bigint: true });
-  const transaction = randomBytes(32);
-  const device = base32(randomBytes(16));
-  const installation = {
-    transaction: transaction.toString("base64"), cid, device,
-    folderIdentity: Buffer.from(`${stats.dev}:${stats.ino}`).toString("base64"),
-    generation: 1,
-  };
-  const decisionName = `installation-${base32(createHash("sha256").update(transaction).digest())}-1.json`;
-  json(file(directory, decisionName), { installation, disposition: "admitted" });
-  json(file(directory, "host-installation.json"), {
-    version: 1, installation, folder, route: "onboarding", priorState: "0:ztntfp",
-    stopGeneration: 0, handle: randomBytes(16).toString("hex"), keySaved: true, initialized: false, ready: false,
-  });
-  const key = readFileSync(file(trusted, `sync-key-${doc(trusted).deviceId}`));
-  assert.equal(key.length, 32, "fixture key has the expected size");
-  writeFileSync(file(data, `sync-key-${device}`), key, { mode: 0o600 });
-  key.fill(0);
-  return device;
 }
 
 const create = (instance, folder) => evaluate(instance, `return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`, 25000);

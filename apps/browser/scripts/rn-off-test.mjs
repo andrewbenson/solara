@@ -5,11 +5,13 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { seedCommitted } from "../../../packages/sync/scripts/committed-join-fixture.mjs";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "little-solara", "settings", "sync", "calibrate"];
-const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "little-solara", "settings"];
+const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings", "sync", "calibrate"];
+const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
@@ -35,6 +37,7 @@ listener this script owns, so any request React Native makes for its bundle or t
   newtab   ⌘T shows a focused native New Tab hero and its extras, and the hero can navigate
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
+  onboarding  finish a fresh setup, resume a committed join, show the safe-mode notice and deliver an external URL
   little-solara  open an outside link in Little Solara, use its native chrome, expand and close
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
   sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
@@ -76,9 +79,7 @@ mkdirSync(downloadsDir);
 const rep = reporter(join(scratch, "rn-off-test.log"), { name: `rn-off-test (${layout} layout)` });
 const q = JSON.stringify;
 
-const EXPECTED = {
-  "audit-onboarding": "onboarding never starts: whether to start or resume it is decided in components/onboarding/state.ts, which never runs (N2)",
-};
+const EXPECTED = {};
 const outcomes = [];
 
 let calibrating = false;
@@ -193,6 +194,9 @@ const assertQuitCounts = (app) => {
 };
 const snapshot = (app, args = {}) => app.snapshot(args, { timeout: 10000 });
 const browserWindow = (snap) => snap.windows?.find((w) => w.id === "w1");
+const safeModeWindow = (state) => state.windows?.find((window) => window.kind === "browser" && window.visible);
+const safeModeToast = (state) => safeModeWindow(state)?.overlays?.find((overlay) =>
+  overlay.kind === "toast" && overlay.title === "Solara started in safe mode" && overlay.appear >= 0.99);
 const press = (app, key, keyCode, modifiers = ["command"], how = {}) => app.probe("input.key", { windowId: "w1", key, modifiers, keyCode, ...how }, { timeout: 10000 });
 const inPage = { focus: "page", send: true };
 const sendKey = { responder: true };
@@ -315,6 +319,7 @@ if (legs.includes("safe")) {
 
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
+if (legs.includes("onboarding")) await runOnboarding();
 if (legs.includes("little-solara")) await runLittleSolara();
 if (legs.includes("newtab")) await runNewTab();
 if (legs.includes("settings")) await runSettingsActions();
@@ -409,6 +414,132 @@ async function runLittleSolara() {
     if (app) await stop(app).catch(() => {});
     metro.close();
     pages.close();
+  }
+}
+
+async function runOnboarding() {
+  const pages = await listenPages();
+  const metro = await listenMetro();
+  const defaults = { off: true, metro, pages };
+  const onboardingEnv = {
+    SOLARA_ONBOARDING: "1", SOLARA_SYNC_DEFAULT_FOLDER: join(scratch, "onboarding-sync"),
+    SOLARA_SYNC_REDESIGN: "0", SOLARA_TEST_REAUTH: "granted",
+  };
+  mkdirSync(onboardingEnv.SOLARA_SYNC_DEFAULT_FOLDER);
+  try {
+    await check("onboarding-fresh-finish", async () => {
+      const app = await start("onboarding-fresh", { ...defaults, onboarded: false, tabs: 0, env: onboardingEnv });
+      try {
+        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        const first = await until("a first launch shows onboarding", async () => (await snapshot(app)).onboarding,
+          (s) => s?.state?.active === true && s.state.visible === true && s.probeSyncRoute === "setup");
+        assert.equal(first.state.step, "intro");
+        await app.probe("onboarding.next");
+        await sleep(600);
+        const click = async (label) => {
+          const { frame } = await until(`the ${label} control is on screen`, () => app.probe("onboarding.control", { label }),
+            (control) => control.found);
+          const result = await app.probe("input.click", { windowId: first.state.windowId, x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2 });
+          assert.equal(result.delivered, true, `the window receives the ${label} click`);
+        };
+        await click("Starting fresh");
+        await until("Starting fresh is selected", async () => JSON.parse(readFileSync(join(app.data, "onboarding.json"))).source,
+          (source) => source === "fresh");
+        await click("Continue");
+        const layout = await until("the Continue button advances onboarding", async () => (await snapshot(app)).onboarding.state,
+          (state) => state.step === "layout");
+        const steps = [];
+        for (let state = layout; state.active && steps.length < 40;) {
+          steps.push(state.step);
+          state = await app.probe("onboarding.next");
+        }
+        assert.ok(steps.includes("outro"), "the flow reaches the outro");
+        await until("onboarding disappears after finishing", () => snapshot(app), (s) => s.onboarding?.state?.active === false);
+        const saved = await until("onboarding completion is saved", async () => JSON.parse(readFileSync(join(app.data, "onboarding.json"))),
+          (doc) => doc.completedAt > 0 && doc.step === "outro");
+        assert.equal(saved.source, "fresh");
+        return { step: saved.step, source: saved.source, completed: true };
+      } finally {
+        await stop(app);
+      }
+    });
+    await check("onboarding-resumed-join", async () => {
+      const trusted = await start("onboarding-trusted", { ...defaults, env: onboardingEnv });
+      const joiningData = join(scratch, "onboarding-joining");
+      mkdirSync(joiningData, { mode: 0o700 });
+      writeFileSync(join(joiningData, ".solara-probe-scratch"), "", { mode: 0o600 });
+      try {
+        await storeOpened(trusted);
+        await until("the trusted fixture's Swift installation service is ready", () => trusted.probe("sync.status"),
+          (state) => state.engine === "swift" && state.status === "off");
+        const enabled = await trusted.probe("sync.enable", {}, { timeout: 30000 });
+        assert.equal(enabled.enabled, true, `the trusted fixture creates a Swift installation (${enabled.failure})`);
+        await until("the trusted fixture publishes its initial profile", () => trusted.probe("sync.drive", { action: "state" }),
+          (state) => state.enabled === true && state.status === "updated" && state.lastSyncedAt > 0, 45000);
+        seedCommitted(joiningData, onboardingEnv.SOLARA_SYNC_DEFAULT_FOLDER, trusted.data);
+      } finally {
+        await stop(trusted);
+      }
+      const app = await start("onboarding-joining", {
+        ...defaults, fresh: false, onboarded: false, tabs: 0, env: onboardingEnv,
+        files: { "onboarding.json": { version: 1, startedAt: 1, completedAt: null, step: "source" } },
+      });
+      try {
+        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        const joined = await until("the committed join resumes in onboarding", async () => {
+          const { state, probeSyncRoute } = (await snapshot(app)).onboarding;
+          return { active: state.active, route: probeSyncRoute };
+        }, (s) => s.active === true && s.route === "joined", 60000);
+        await app.probe("onboarding.sync", { action: "continueBrowser" });
+        await until("the joined flow enters the browser", () => snapshot(app), (s) => s.onboarding?.state?.active === false);
+        const completed = await until("joined browser entry is durable", async () => JSON.parse(readFileSync(join(app.data, "onboarding.json"))),
+          (doc) => doc.joinedEnteredBrowser === true && doc.completedAt > 0);
+        return { route: joined.route, entered: completed.joinedEnteredBrowser };
+      } finally {
+        await stop(app);
+      }
+    });
+    await check("safe-mode-notice", async () => {
+      const app = await start("onboarding-safe-mode", { ...defaults, onboarded: false, env: { SOLARA_TEST_FAILED_LAUNCHES: "1", SOLARA_ONBOARDING: "1" } });
+      try {
+        const state = await storeOpened(app);
+        assert.equal(state.safeModeReason, "failedLaunches");
+        assert.equal(state.reactNativeStarted, false);
+        const visible = await until("the safe-mode notice is visible", () => snapshot(app), safeModeToast);
+        assert.equal(visible.onboarding.state.active, false);
+        assert.equal(existsSync(join(app.data, "onboarding.json")), false);
+        return { visible: true, reason: state.safeModeReason };
+      } finally {
+        await stop(app);
+      }
+    });
+    await check("external-link-profile", async () => {
+      const url = pages.url("external-link");
+      const workspace = session({
+        profiles: ["Personal", "Work"], windows: [{ profileId: "work" }],
+        tabs: [{ id: "t1", url: pages.url("work-start") }], settings: { openLinksInLittleSolara: false },
+      });
+      const app = await start("onboarding-external-link", { ...defaults, fixture: workspace, urls: [url] });
+      try {
+        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        const opened = await until("the launch URL opens in the Work profile", () => snapshot(app),
+          (s) => s.tabs?.some((tab) => tab.url === url && tab.profileId === "work"));
+        await until("the external page loads", async () => pages.hits, (hits) => hits.includes("/external-link"));
+        const binary = join(scratch, "gurl");
+        execFileSync("swiftc", [fileURLToPath(new URL("../../../.claude/skills/release/scripts/gurl.swift", import.meta.url)), "-o", binary], { timeout: 30000 });
+        const next = pages.url("external-running");
+        execFileSync(binary, [String(app.pid), next], { timeout: 15000 });
+        await until("the running app opens the external URL in Work", () => snapshot(app),
+          (s) => s.tabs?.some((tab) => tab.url === next && tab.profileId === "work"));
+        return { profileId: opened.tabs.find((tab) => tab.url === url).profileId };
+      } finally {
+        await stop(app);
+      }
+    });
+    assert.equal(metro.connections(), 0, "onboarding and external links never started React Native");
+  } finally {
+    pages.close();
+    metro.close();
   }
 }
 
@@ -881,22 +1012,17 @@ async function runLaunch(mode) {
     if (runsAudit) {
       await audit(app, pages);
       await check("audit-toast", async () => {
-        const suite = `solara-rn-off-safe-${process.pid}-${mode}-${Date.now()}`;
-        execFileSync("defaults", ["write", suite, "SolaraLaunchSwitchFailedLaunches", "-int", "2"]);
-        const safe = await start(`${mode}-safe-mode`, { off, metro, pages, tabs: 1, env: { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } });
+        const safe = await start(`${mode}-safe-mode`, { off, metro, pages, tabs: 1, env: { SOLARA_TEST_FAILED_LAUNCHES: "1" } });
         try {
           await storeOpened(safe);
-          const safeWindow = (s) => s.windows?.find((x) => x.kind === "browser" && x.visible);
-          const toastIn = (s) => safeWindow(s)?.overlays?.find((o) => o.kind === "toast" && o.title === "Solara started in safe mode" && o.appear >= 0.99);
-          const snap = await until("a launch after two failed ones shows the safe-mode toast", () => snapshot(safe), toastIn);
-          const toast = toastIn(snap);
-          const win = safeWindow(snap);
+          const snap = await until("a launch after two failed ones shows the safe-mode toast", () => snapshot(safe), safeModeToast);
+          const toast = safeModeToast(snap);
+          const win = safeModeWindow(snap);
           assert.ok(toast.frame.width > 0 && toast.frame.x >= 0 && toast.frame.x + toast.frame.width <= win.frame.width && toast.frame.y >= 0 &&
             toast.frame.y + toast.frame.height <= win.frame.height, `the toast sits in the window: ${q(toast.frame)} in ${q(win.frame)}`);
           return { frame: toast.frame, title: toast.title };
         } finally {
           await stop(safe).catch(() => {});
-          try { execFileSync("defaults", ["delete", suite], { stdio: "ignore" }); } catch {}
         }
       });
       await check("audit-onboarding", async () => {
@@ -1122,6 +1248,10 @@ async function audit(app, pages) {
   await check("audit-main-menu", async () => {
     const snap = await until("the main menu has Settings… on ⌘,", () => snapshot(app, { windowId: "w1", shortcutTable: ["Settings"] }), (s) => browserWindow(s)?.shortcutTable?.some((i) => i.command === "openSettings"), 8000);
     return { items: browserWindow(snap).shortcutTable };
+  });
+  await check("audit-sidebar", async () => {
+    const win = await until("the sidebar is drawn", w, (x) => x?.sidebarShell && x.sidebarOpen);
+    return { sidebarShell: Object.keys(win.sidebarShell).slice(0, 6) };
   });
   await check("audit-page-hosted", async () => {
     const snap = await until("the active tab's page is hosted in the window", () => snapshot(app, { pages: true }), (s) => s.tabs?.find((t) => t.id === "t1")?.live && browserWindow(s)?.chromeWindowNumber);

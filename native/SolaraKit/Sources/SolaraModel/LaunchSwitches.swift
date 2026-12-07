@@ -182,6 +182,15 @@ public struct LaunchSwitches: Sendable {
     confirmSafeMode: () -> Bool = { true }
   ) -> LaunchSwitches {
     let probe = LaunchSwitches(environment: env, defaults: nil, distribution: distribution, skipStored: false)
+    #if DEBUG
+    if !distribution, counting, env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false,
+      env["SOLARA_TEST_FAILED_LAUNCHES"] == "1" {
+      var fixture = probe
+      fixture.safeMode = true
+      fixture.safeModeAfterFailedLaunches = true
+      return fixture
+    }
+    #endif
     if !probe.usesDefaults { return probe }
     var switches = LaunchSwitches(environment: env, defaults: defaults, distribution: distribution, skipStored: false)
     if counting, takeSafeModeRequest(environment: env, defaults: defaults) {

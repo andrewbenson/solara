@@ -5,7 +5,6 @@ import { layout, useTheme } from "../lib/theme";
 import { NewTabExtras } from "./ntp";
 import { NativeNewTabHero, type HeroLayout } from "./ntp/NativeNewTabHero";
 import { DIA_OFFSET, newTabBarTop } from "./ntp/newTabLayout";
-import { useOnboarding } from "./onboarding/state";
 
 const BAR_HEIGHT = 112;
 const MARKS = {
@@ -47,7 +46,6 @@ export function NewTabPage(props: { windowId: string; tabId: string; toolbar?: b
 
 function NativeNewTabPage({ windowId, tabId, toolbar = true }: { windowId: string; tabId: string; toolbar?: boolean }) {
   const theme = useTheme();
-  const onboarding = useOnboarding((s) => s.windowId === windowId);
   const [size, setSize] = useState<Size | null>(null);
   const [hero, setHero] = useState<HeroLayout>({ height: BAR_HEIGHT, headingHeight: 0 });
   const [playIntro, setPlayIntro] = useState(false);
@@ -71,14 +69,13 @@ function NativeNewTabPage({ windowId, tabId, toolbar = true }: { windowId: strin
       <NativeNewTabHero
         windowId={windowId}
         tabId={tabId}
-        onboarding={onboarding}
         onIntro={() => setPlayIntro(true)}
         under={under}
         theme={theme}
         marks={marksFor(theme.profileColor === "incognito" ? "neutral" : theme.profileColor)}
         onLayout={setHero}
       />
-      {size && bar && <NewTabExtras windowId={windowId} tabId={tabId} onboarding={onboarding} />}
+      {size && bar && <NewTabExtras windowId={windowId} tabId={tabId} />}
     </View>
   );
 }

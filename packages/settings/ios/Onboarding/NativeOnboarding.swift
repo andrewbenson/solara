@@ -9,51 +9,71 @@ import SwiftUI
 
 @MainActor
 enum NativeOnboarding {
-  static let kind = "onboarding"
+  nonisolated static var enabled: Bool { NativeSettingsWindow.enabled }
+  static let didChange = Notification.Name("SolaraOnboardingPresentationChanged")
+  private(set) static var session: OnboardingSession?
+  private static var mount: HostedMount?
+  private static weak var surface: NSView?
+  private static weak var modalShell: WindowShellView?
+  private static var closeObservation: NSObjectProtocol?
+  static var isActive: Bool { session?.model.isActive == true }
+  static func isActive(in windowId: String) -> Bool { session?.model.isActive(in: windowId) == true }
 
-  nonisolated static var enabled: Bool {
-    NativeSettingsWindow.enabled
+  static func presentationParent(_ windowId: String) -> NSView? {
+    guard let window = WindowHost.window(id: windowId) else { return nil }
+    if let overlay = NativeWindowShell.overlay(windowId) { return overlay }
+    if ReactNativeLaunch.startsThisLaunch, let guest = WindowHost.embeddedContent(of: window) { return guest }
+    return window.contentView
   }
 
-  private static var sessions: [OnboardingSession] = []
-  static var isActive: Bool { sessions.contains { $0.model.isActive } }
-  static func isActive(in windowId: String) -> Bool {
-    sessions.contains { $0.model.isActive(in: windowId) }
-  }
-
-  static func register() {
-    guard enabled else { return }
+  static func present(windowId: String, replay: Bool) {
+    guard enabled, let settings = NativeSettingsHandle.model,
+      let parent = presentationParent(windowId), let window = parent.window else { return }
+    end()
     #if DEBUG
     OnboardingProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
     #endif
-    HostedViews.register(kind) { windowId, state in
-      let presentation = (try? JSONValue.parse(state))?.object
-      let requestId = presentation?["requestId"]?.string ?? ""
-      let mount = presentation?["session"]?.number
-      guard let settings = NativeSettingsHandle.model else {
-        NativeAppStartup.shared.cancelOnboardingReplay(requestId)
-        if let mount { HostedViews.send(kind, windowId: windowId, "dismissed", ["session": mount]) }
-        return nil
-      }
-      let session = OnboardingSession(windowId: windowId, settings: settings, replayRequestId: requestId,
-        activate: { current, request in
-          guard sessions.last === current else { return nil }
-          let replay = NativeAppStartup.shared.takeOnboardingReplay(request)
-          guard request == nil || replay else { return nil }
-          for previous in sessions where previous !== current { previous.end() }
-          return replay
-        },
-        onDismiss: { current in
-          guard sessions.last === current, let mount else { return }
-          HostedViews.send(kind, windowId: windowId, "dismissed", ["session": mount])
-        })
-      sessions.append(session)
-      session.refreshWindow()
-      return HostedContent(view: session.view, onUnmount: {
-        session.end()
-        sessions.removeAll { $0 === session }
-      })
+    NativeToolTour.end()
+    NativeNewTabNotices.shared.closePage()
+    let current = OnboardingSession(windowId: windowId, settings: settings, replay: replay, onDismiss: { current in
+      guard session === current else { return }
+      end()
+    })
+    guard current.model.isActive else { return current.end() }
+    session = current
+    let layer = NSView(frame: parent.bounds)
+    layer.autoresizingMask = [.width, .height]
+    parent.addSubview(layer, positioned: .above, relativeTo: nil)
+    surface = layer
+    mount = HostedMount(content: HostedContent(view: current.view), in: layer, window: window)
+    let shell = NativeWindowShell.host(windowId)?.shell
+    modalShell = shell
+    shell?.setModal("onboarding", shown: true)
+    shell?.coverChanged()
+    closeObservation = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+      MainActor.assumeIsolated { end() }
     }
+    changed(windowId)
+  }
+
+  static func end() {
+    guard let current = session else { return }
+    session = nil
+    if let closeObservation { NotificationCenter.default.removeObserver(closeObservation) }
+    closeObservation = nil
+    mount?.end()
+    mount = nil
+    surface?.removeFromSuperview()
+    modalShell?.setModal("onboarding", shown: false)
+    modalShell?.coverChanged()
+    modalShell = nil
+    current.end()
+    changed(current.windowId)
+  }
+
+  private static func changed(_ windowId: String) {
+    NativeNewTabHost.onboardingChanged(windowId)
+    NotificationCenter.default.post(name: didChange, object: windowId)
   }
 
   static func resumeCommittedJoinAtLaunch() {
@@ -67,7 +87,7 @@ enum NativeOnboarding {
   #if DEBUG
   static func drive(_ action: String, _ argument: String?) -> String {
     guard enabled else { return #"{"error":"native onboarding is off"}"# }
-    guard let model = sessions.last?.model else { return #"{"active":false}"# }
+    guard let model = session?.model else { return #"{"active":false}"# }
     switch action {
     case "go":
       let parts = (argument ?? "").split(separator: ":").map(String.init)
@@ -79,13 +99,13 @@ enum NativeOnboarding {
     case "finish": model.finish()
     case "state": break
     case "control":
-      guard let host = sessions.last?.view, let content = host.window?.contentView,
+      guard let host = session?.view, let content = host.window?.contentView,
         let control = OnboardingProbe.control(argument ?? "", in: host) else { return #"{"found":false}"# }
       let frame = content.convert(control.bounds, from: control)
       let top = content.isFlipped ? frame.minY : content.bounds.height - frame.maxY
       return json(["found": true, "frame": [frame.minX, top, frame.width, frame.height]])
     case "find":
-      guard let view = sessions.last?.view, let window = view.window, let content = window.contentView else { return #"{"error":"no window"}"# }
+      guard let view = session?.view, let window = view.window, let content = window.contentView else { return #"{"error":"no window"}"# }
       guard let row = OnboardingProbe.rows[argument ?? ""] else { return #"{"found":false}"# }
       let local = view.isFlipped ? row.frame : NSRect(x: row.frame.minX, y: view.bounds.height - row.frame.maxY, width: row.frame.width, height: row.frame.height)
       let inContent = content.convert(view.convert(local, to: nil), from: nil)
@@ -93,21 +113,22 @@ enum NativeOnboarding {
       return json(["found": true, "value": row.on ? "1" : "0", "enabled": !row.disabled, "frame": [inContent.minX, top, inContent.width, inContent.height]])
     default: return #"{"error":"unknown action"}"#
     }
-    return json(["active": model.isActive, "step": model.step.rawValue, "sub": model.sub, "windowId": sessions.last?.windowId ?? ""])
+    let visible = session?.view.window?.isVisible == true && session?.view.isHiddenOrHasHiddenAncestor == false
+    return json(["active": model.isActive, "visible": visible, "step": model.step.rawValue, "sub": model.sub, "windowId": session?.windowId ?? ""])
   }
 
   #endif
 
   #if SOLARA_PROBES
   static var probeSync: [String: Any] {
-    guard enabled, let model = sessions.last?.model else { return [:] }
+    guard enabled, let model = session?.model else { return [:] }
     var read: [String: Any] = ["probeSyncRoute": routeName(model.syncRoute), "probeSyncCandidates": model.candidates.count]
     if case .joining(.comparing(let code, _)) = model.syncRoute { read["probeSyncCode"] = code }
     return read
   }
 
   static func probeSyncAction(_ action: String, cid: String?) -> String? {
-    guard enabled, let model = sessions.last?.model else { return nil }
+    guard enabled, let model = session?.model else { return nil }
     switch action {
     case "choose":
       guard let cid, model.candidates.contains(where: { $0.cid == cid }) else { return nil }
@@ -189,15 +210,12 @@ final class OnboardingSession {
   private var ended = false
   private var started = false
   private var didDismiss = false
-  private let replayRequestId: String?
-  private let activate: ((OnboardingSession, String?) -> Bool?)?
+  private let replay: Bool
   private let onDismiss: ((OnboardingSession) -> Void)?
 
-  init(windowId: String, settings: SettingsModel, replayRequestId: String? = nil,
-    activate: ((OnboardingSession, String?) -> Bool?)? = nil, onDismiss: ((OnboardingSession) -> Void)? = nil) {
+  init(windowId: String, settings: SettingsModel, replay: Bool = false, onDismiss: ((OnboardingSession) -> Void)? = nil) {
     self.windowId = windowId
-    self.replayRequestId = replayRequestId.flatMap { $0.isEmpty ? nil : $0 }
-    self.activate = activate
+    self.replay = replay
     self.onDismiss = onDismiss
     adapter = OnboardingAdapter(windowId: windowId, settings: settings)
     model = OnboardingModel(
@@ -209,7 +227,7 @@ final class OnboardingSession {
     hosting.safeAreaRegions = []
     view = hosting
     adapter.onboardingWindow = { [weak self] in self?.view.window }
-    if activate == nil { refreshWindow() }
+    refreshWindow()
   }
 
   func refreshWindow() {
@@ -220,18 +238,6 @@ final class OnboardingSession {
     }
     model.refreshSettings()
     guard !started else { return }
-    let replay: Bool
-    if let activate {
-      guard let accepted = activate(self, replayRequestId) else {
-        dismissed()
-        end()
-        return
-      }
-      replay = accepted
-    } else {
-      replay = NativeAppStartup.shared.takeOnboardingReplay(replayRequestId)
-      guard replayRequestId == nil || replay else { return end() }
-    }
     started = true
     begin(replayRequested: replay)
   }
@@ -259,6 +265,8 @@ final class OnboardingSession {
       model.start(windowId: windowId, step: step ?? .intro)
     } else if committed != nil {
       model.maybeStart(windowId: windowId)
+    } else if saved?["startedAt"] == nil {
+      model.maybeStart(windowId: windowId)
     } else if step == nil || step == .intro {
       let firstRun = saved?["startedAt"] is NSNumber || !adapter.hasSessionDocument()
       model.start(windowId: windowId, step: .intro, isFirstRunOnboarding: firstRun)
@@ -277,7 +285,6 @@ final class OnboardingSession {
   func end() {
     guard !ended else { return }
     ended = true
-    if !started, let replayRequestId { NativeAppStartup.shared.cancelOnboardingReplay(replayRequestId) }
     guard started else { return adapter.dispose() }
     model.leaveSetup()
     adapter.stopIntroMusic(fade: 0.2)
@@ -313,13 +320,17 @@ struct OnboardingPowerUp: NSViewRepresentable {
 @MainActor
 public enum OnboardingRead {
   public static func snapshot() -> [String: Any] {
-    func object(_ raw: String) -> [String: Any] {
-      guard let data = raw.data(using: .utf8) else { return [:] }
-      return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-    }
     let label = "Set \(Bundle.main.productName) as default browser"
     return ["state": object(NativeOnboarding.drive("state", nil)),
       "defaultBrowserRow": object(NativeOnboarding.drive("find", label))].merging(NativeOnboarding.probeSync) { current, _ in current }
+  }
+
+  public static func advance() -> [String: Any] { object(NativeOnboarding.drive("next", nil)) }
+
+  public static func control(_ label: String) -> [String: Any] { object(NativeOnboarding.drive("control", label)) }
+
+  private static func object(_ raw: String) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] ?? [:]
   }
 
   public static func sync(action: String, cid: String?) -> String? {

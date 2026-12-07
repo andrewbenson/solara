@@ -66,6 +66,12 @@ final class NativeNewTabHost: NSView {
   private static var introReceipts = NewTabIntroReceipts()
   private static let live = NSHashTable<NativeNewTabHost>.weakObjects()
 
+  static func onboardingChanged(_ windowId: String) {
+    for view in live.allObjects where view.windowId == windowId {
+      view.hero.onboarding = NativeOnboarding.isActive(in: windowId)
+    }
+  }
+
   static func tourView(windowId: String, tabId: String) -> NativeNewTabHost? {
     live.allObjects.first {
       $0.windowId == windowId && $0.tabId == tabId && $0.window != nil &&
@@ -117,7 +123,9 @@ final class NativeNewTabHost: NSView {
 
   let hero = NewTabHeroView(frame: .zero)
   private lazy var actions = NativeOmniboxActions.controller(view: { [weak self] in self?.hero })
-  var windowId = ""
+  var windowId = "" {
+    didSet { hero.onboarding = NativeOnboarding.isActive(in: windowId) }
+  }
   var tabId = ""
   private(set) var profileId = ""
   private var observedStore: Store?

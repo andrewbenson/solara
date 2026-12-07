@@ -61,6 +61,7 @@ public enum NativeLaunchScheduler {
     }
     NativeLaunchWork.install()
     NativeSettingsWindow.install()
+    PairingAdapter.install()
     NativeLegacyHistoryMigration.start()
     NativeBookmarkLaunch.select()
     let integration = NativeAppIntegration.shared
@@ -90,7 +91,6 @@ public enum NativeLaunchScheduler {
       warmup.start(store: store, isCurrent: isCurrent)
       integration.start(store: store, isCurrent: isCurrent)
       NativeCliControl.shared.bind(store: store, isCurrent: isCurrent)
-      NativeAppStartup.shared.scheduleFirstWindow(isCurrent: isCurrent)
       let history = NativeLaunchWork.afterFirstWindow("native.historyCatalog") {
         Task { @MainActor in
           guard isCurrent() else { return }
@@ -110,8 +110,12 @@ public enum NativeLaunchScheduler {
         NativeWorkspaceWindows.start(focusedFirst: EarlyLaunchTabProvider.resolve(
           environment: environment["SOLARA_SWITCHES"], cache: switches, name: "focusedWindowFirst"))
         if !store.config.safeMode, !SolaraCoreHost.safeMode { NativeLiveEngine.shared.start() }
-        NativeAppStartup.shared.start(safeMode: store.config.safeMode)
-        if let windowId = NativeAppStartup.shared.safeModeNoticeWindow { NativeSplitChrome.showSafeModeToast(windowId: windowId) }
+        Task { @MainActor in
+          if !store.config.safeMode { await SyncModule.prepareOnboardingPairing() }
+          guard isCurrent() else { return }
+          NativeAppStartup.shared.start(safeMode: store.config.safeMode)
+          NativeAppStartup.shared.scheduleFirstWindow(isCurrent: isCurrent)
+        }
       }
       if !SolaraCoreHost.safeMode {
         DispatchQueue.main.async {

@@ -276,6 +276,12 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     refresh()
   }
 
+  func waitForInitialRefresh() async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      worker.async { continuation.resume() }
+    }
+  }
+
   func refresh(periodic: Bool = false) {
     lock.lock()
     guard !shutdown, !periodic || periodicAdmitted || demanded || recoveryRequired || pendingStops > 0, let bootstrap else { lock.unlock(); return }

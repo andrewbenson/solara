@@ -85,7 +85,7 @@ final class ProbeHost {
         switch request.command {
         case "probe.hello":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
-          var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
+          var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
           capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip"]
           #endif
@@ -239,6 +239,13 @@ final class ProbeHost {
           response = ["id": id, "protocol": 1, "result": ["artifact": artifact,
             "width": Int(content.bounds.width * scale), "height": Int(content.bounds.height * scale), "scale": scale,
             "tabDrag": dragBefore, "consistent": consistent]]
+        case "onboarding.next":
+          guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
+          response = ["id": id, "protocol": 1, "result": OnboardingRead.advance()]
+        case "onboarding.control":
+          guard Set(request.args.keys) == ["label"], let label = request.args["label"] as? String,
+            !label.isEmpty, label.utf8.count <= 64 else { throw ProbeFailure.invalidArgument }
+          response = ["id": id, "protocol": 1, "result": OnboardingRead.control(label)]
         case "onboarding.sync":
           let keys = Set(request.args.keys)
           guard keys == ["action"] || keys == ["action", "cid"],

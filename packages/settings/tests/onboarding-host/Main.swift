@@ -77,15 +77,19 @@ struct HostRegressionTests {
     }
     let settings = SettingsModel(store: Store())
     let startup = NativeAppStartup.shared
-    let originalPresentation = NSObject()
-    let replacementPresentation = NSObject()
-    let owner = ObjectIdentifier(originalPresentation)
-    let replacementOwner = ObjectIdentifier(replacementPresentation)
+    func attachWindow(_ id: String) {
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+      WindowHost.windows[id] = window
+      NativeSettingsHandle.model = settings
+    }
     if !["nativeWindowFacts", "waitingHostUsesItsOwnWindow"].contains(test) {
       var state = BrowserState()
       for id in ["A", "B", "w1", "launch-window", "intro-window", "join-window", "requested-window"] {
         state.windows[id] = BrowserWindow(id: id, profileId: "default", incognito: false, frame: nil, createdAt: 0)
       }
+      state.windowOrder = ["A", "B", "w1", "launch-window", "intro-window", "join-window", "requested-window"]
       let workspace = Store(state: state)
       NativeStoreHandle.opened = true
       NativeStoreHandle.ownedWorkspaceAtLaunch = true
@@ -94,7 +98,7 @@ struct HostRegressionTests {
     }
     switch test {
     case "waitingHostUsesItsOwnWindow":
-      let host = OnboardingSession(windowId: "w1", settings: settings)
+      let host = OnboardingSession(windowId: "w1", settings: settings, replay: true)
       expect(!host.model.isActive && DocumentStore.read("onboarding.json") == nil, "the host must not start before readiness")
       var state = BrowserState()
       state.windows["other"] = BrowserWindow(id: "other", profileId: "default", incognito: false, frame: nil, createdAt: 0)
@@ -163,58 +167,36 @@ struct HostRegressionTests {
       adapter.dispose()
       NativeStoreHandle.resolve = { ready }
       expect(adapter.resolveWindowId(nil) == nil, "a disposed adapter cannot reacquire facts")
-    case "dismissalKeepsOwnPresentationId":
-      NativeSettingsHandle.model = settings
-      NativeOnboarding.register()
-      var events: [[String: Any]] = []
-      startup.start(safeMode: false)
-      _ = startup.attach(owner: owner) { events.append($0) }
-      startup.complete(owner: owner)
-      _ = startup.perform("showOnboarding", windowId: "B")
-      let firstId = events.last?["requestId"] as? String ?? ""
-      let first = HostedViews.make("onboarding", windowId: "B", state: firstId)
-      _ = startup.perform("showOnboarding", windowId: "B")
-      let secondId = events.last?["requestId"] as? String ?? ""
-      let second = HostedViews.make("onboarding", windowId: "B", state: secondId)
-      expect(!firstId.isEmpty && !secondId.isEmpty && firstId != secondId, "the two mounted presentations must have distinct IDs")
+    case "staleDismissalKeepsReplacement":
+      attachWindow("A")
+      attachWindow("B")
+      _ = startup.perform("showOnboarding", windowId: "A")
+      let first = NativeOnboarding.session
       let firstRoot = (first?.view as? NSHostingView<OnboardingHostedRoot>)?.rootView
+      _ = startup.perform("showOnboarding", windowId: "B")
+      let second = NativeOnboarding.session
       let secondRoot = (second?.view as? NSHostingView<OnboardingHostedRoot>)?.rootView
-      expect(firstRoot != nil && secondRoot != nil, "the production session must supply each hosted dismissal callback")
+      expect(firstRoot != nil && secondRoot != nil && first !== second, "each replay has its own native host")
+      expect(first?.view.superview == nil, "replacement must remove the old overlay")
       firstRoot?.onDismiss()
-      for _ in 0..<80 { await Task.yield() }
+      expect(NativeOnboarding.session === second, "stale dismissal must leave the current host mounted")
       secondRoot?.onDismiss()
-      for _ in 0..<80 { await Task.yield() }
-      let dismissals = HostedViews.events
-      expect(dismissals.count == 1, "a superseded host must not emit dismissal")
-      expect(dismissals.first?.windowId == "B" && dismissals.first?.session == 2, "dismissal belongs to the replacement mount")
-      first?.onUnmount()
-      second?.onUnmount()
       secondRoot?.onDismiss()
-      expect(HostedViews.events.count == 1, "an ended session must not emit another dismissal")
-    case "automaticDismissalHasNoPresentationId":
-      NativeSettingsHandle.model = settings
-      NativeOnboarding.register()
-      let host = HostedViews.make("onboarding", windowId: "B")
-      let root = (host?.view as? NSHostingView<OnboardingHostedRoot>)?.rootView
-      expect(root != nil, "the automatic production session must supply a hosted dismissal callback")
-      root?.onDismiss()
-      root?.onDismiss()
-      expect(HostedViews.events.count == 1 && HostedViews.events.first?.windowId == "B" && HostedViews.events.first?.session == 1,
-        "automatic dismissal must carry its mount identity once")
-      host?.onUnmount()
-    case "pendingBrowserEntryRemount", "failedBrowserEntryRemount", "pendingBrowserEntryReload", "failedBrowserEntryReload",
-      "pendingInstallRemount", "failedInstallRemount", "pendingInstallReload", "failedInstallReload":
+      expect(NativeOnboarding.session == nil && second?.view.superview == nil, "dismissal must remove the current overlay")
+    case "windowCloseRemovesOnboarding":
+      attachWindow("B")
+      _ = startup.perform("showOnboarding", windowId: "B")
+      expect(NativeOnboarding.isActive(in: "B"), "the replay must be active before the window closes")
+      NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: WindowHost.windows["B"])
+      expect(!NativeOnboarding.isActive, "closing the owning window must dismiss its overlay")
+    case "pendingBrowserEntryRemount", "failedBrowserEntryRemount", "pendingInstallRemount", "failedInstallRemount":
       let browserEntry = test.contains("BrowserEntry")
       let failed = test.hasPrefix("failed")
-      let reload = test.hasSuffix("Reload")
       let joining = HostFakeJoining()
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      startup.start(safeMode: false)
-      _ = startup.attach(owner: owner) { _ in }
-      startup.complete(owner: owner)
-      let host = OnboardingSession(windowId: "join-window", settings: settings)
+      let host = OnboardingSession(windowId: "join-window", settings: settings, replay: true)
       OnboardingDiscoveryAdapter.callbacks.last?(.found([OnboardingDiscoveryCandidate(cid: "first", lastActivity: nil)]))
       host.model.pairWithAnotherMac()
       for _ in 0..<40 { await Task.yield() }
@@ -238,37 +220,24 @@ struct HostRegressionTests {
         expect((try? JSONValue.parse(DocumentStore.read("onboarding.json")!)) == staged, "failed contents must remain staged")
         expect(host.model.syncRoute == .savingFailed, "live model must show retry after failure")
       }
-      if reload {
-        startup.disconnect(owner: owner)
-        let payload = try! JSONValue.parse(startup.attach(owner: replacementOwner) { _ in })
-        expect(payload["onboarding"]?.string == "resume", "JS reload must resume unacknowledged joined onboarding")
-        let saved = try! JSONValue.parse(payload["savedJSON"]!.string!)
-        expect(saved["joinedEnteredBrowser"]?.bool != true, "startup must not publish unacknowledged browser entry")
-      } else {
-        host.end()
-        let remount = OnboardingSession(windowId: "join-window", settings: settings)
-        for _ in 0..<40 { await Task.yield() }
-        expect(remount.model.isActive, "remount must preserve the joined retry")
-        expect(remount.model.syncRoute != .setup && remount.model.syncRoute != .discovering, "remount must offer joined recovery instead of setup")
-        expect(remount.model.syncRoute != .joined, "remount must await acknowledgment before showing joined")
-        DocumentStore.finishPending(nil)
-        for _ in 0..<80 { await Task.yield() }
-        DocumentStore.finishPending(nil)
-        for _ in 0..<80 { await Task.yield() }
-        expect(remount.model.syncRoute == .joined && !remount.model.leaving, "acknowledged recovery must offer browser entry")
-        remount.end()
-      }
       host.end()
-    case "silentBrowserEntryRetryRemount", "silentBrowserEntryRetryReload", "silentBrowserEntryRetryThenInstalled", "installedBeforeBrowserEntryRetry":
+      let remount = OnboardingSession(windowId: "join-window", settings: settings)
+      for _ in 0..<40 { await Task.yield() }
+      expect(remount.model.isActive, "remount must preserve the joined retry")
+      expect(remount.model.syncRoute != .setup && remount.model.syncRoute != .discovering, "remount must offer joined recovery instead of setup")
+      expect(remount.model.syncRoute != .joined, "remount must await acknowledgment before showing joined")
+      DocumentStore.finishPending(nil)
+      for _ in 0..<80 { await Task.yield() }
+      DocumentStore.finishPending(nil)
+      for _ in 0..<80 { await Task.yield() }
+      expect(remount.model.syncRoute == .joined && !remount.model.leaving, "acknowledged recovery must offer browser entry")
+      remount.end()
+      host.end()
+    case "silentBrowserEntryRetryRemount", "silentBrowserEntryRetryThenInstalled", "installedBeforeBrowserEntryRetry":
       let joining = HostFakeJoining()
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      if test == "silentBrowserEntryRetryReload" {
-        startup.start(safeMode: false)
-        _ = startup.attach(owner: owner) { _ in }
-        startup.complete(owner: owner)
-      }
       let scheduler = HostOnboardingScheduler()
       let adapter = OnboardingAdapter(windowId: "join-window", settings: settings)
       let model = OnboardingModel(services: adapter, store: StoreSettingsSource(model: settings), appName: "Solara", scheduler: scheduler)
@@ -300,12 +269,6 @@ struct HostRegressionTests {
         for _ in 0..<40 { await Task.yield() }
         expect(!remount.model.isActive, "silently durable browser entry must keep an approved remount in the browser")
         remount.end()
-      } else if test == "silentBrowserEntryRetryReload" {
-        startup.disconnect(owner: owner)
-        let payload = try! JSONValue.parse(startup.attach(owner: replacementOwner) { _ in })
-        expect(payload["onboarding"]?.string == "none", "silently durable browser entry must suppress automatic onboarding on reload")
-        model.leaveSetup()
-        adapter.dispose()
       } else {
         committed = "installed-token"
         joining.emit(.installed)
@@ -320,102 +283,32 @@ struct HostRegressionTests {
         model.leaveSetup()
         adapter.dispose()
       }
-    case "showOnboardingReroutesClosedWindow", "automaticMountCannotTakeShowOnboarding", "nilWindowReplayRequiresPresentation":
-      let joining = HostFakeJoining()
-      joining.committedResult = true
-      joining.committedState = .installed
-      OnboardingPairingServices.joining = { _ in joining }
-      OnboardingPairingServices.committedJoinToken = { "installed-token" }
-      let finished = OnboardingSession(windowId: "A", settings: settings)
-      for _ in 0..<80 { await Task.yield() }
-      finished.model.finishJoined()
-      for _ in 0..<80 { await Task.yield() }
-      expect(finished.model.leaving, "finished join must acknowledge browser entry")
-      finished.end()
-      NativeSettingsHandle.model = settings
-      NativeOnboarding.register()
-      var events: [[String: Any]] = []
-      startup.start(safeMode: false)
-      _ = startup.attach(owner: owner) { events.append($0) }
-      startup.complete(owner: owner)
-      startup.disconnect(owner: owner)
-      _ = startup.perform("showOnboarding", windowId: test == "nilWindowReplayRequiresPresentation" ? nil : "A")
-      expect(events.isEmpty, "disconnected presentation must remain queued")
-      let presentedWindow = test == "automaticMountCannotTakeShowOnboarding" ? "A" : "B"
+    case "showOnboardingReroutesClosedWindow":
+      attachWindow("B")
       var current = NativeStoreHandle.store!.state
-      if test == "showOnboardingReroutesClosedWindow" { current.windows["A"] = nil }
-      current.windowOrder = [presentedWindow]
+      current.windows["A"] = nil
+      current.windowOrder = ["B"]
       let replacement = Store(state: current)
       NativeStoreHandle.resolve = { replacement }
-      var presented: HostedContent?
-      _ = startup.attach(owner: replacementOwner) { event in
-        guard event["action"] as? String == "showOnboarding" else { return }
-        events.append(event)
-        expect(event["windowId"] as? String == presentedWindow, "native delivery must target the current window")
-        if test != "showOnboardingReroutesClosedWindow" {
-          let automatic = HostedViews.make("onboarding", windowId: presentedWindow)
-          let state = try! JSONValue.parse(NativeOnboarding.drive("state", nil))
-          expect(state["active"]?.bool == false, "automatic mount before presentation must remain inactive")
-          automatic?.onUnmount()
-        }
-        presented = HostedViews.make("onboarding", windowId: presentedWindow, state: event["requestId"] as? String ?? "")
-      }
-      startup.complete(owner: replacementOwner)
-      for _ in 0..<80 { await Task.yield() }
-      expect(events.count == 1, "reconnect must deliver one explicit presentation")
-      let state = try! JSONValue.parse(NativeOnboarding.drive("state", nil))
-      expect(state["active"]?.bool == true, "presentation mount must open the replay on its resolved window")
-      expect(state["step"]?.string == "intro", "presentation replay must open at intro")
-      expect(state["windowId"]?.string == presentedWindow, "presentation must target the resolved mount window")
-      presented?.onUnmount()
-      for windowId in ["A", "B"] {
-        let automatic = HostedViews.make("onboarding", windowId: windowId)
-        for _ in 0..<80 { await Task.yield() }
-        let state = try! JSONValue.parse(NativeOnboarding.drive("state", nil))
-        expect(state["active"]?.bool == false, "no stale replay may remain for automatic mount of \(windowId)")
-        automatic?.onUnmount()
-      }
-    case "supersededReplayCannotMount", "disconnectedReplayCannotMount", "unavailableReplayCannotMount":
-      let joining = HostFakeJoining()
-      joining.committedResult = true
-      joining.committedState = .installed
-      OnboardingPairingServices.joining = { _ in joining }
-      OnboardingPairingServices.committedJoinToken = { "installed-token" }
-      let finished = OnboardingSession(windowId: "A", settings: settings)
-      for _ in 0..<80 { await Task.yield() }
-      finished.model.finishJoined()
-      for _ in 0..<80 { await Task.yield() }
-      expect(finished.model.leaving, "finished join must acknowledge browser entry")
-      finished.end()
-      NativeSettingsHandle.model = settings
-      NativeOnboarding.register()
-      var events: [[String: Any]] = []
-      startup.start(safeMode: false)
-      _ = startup.attach(owner: owner) { events.append($0) }
-      startup.complete(owner: owner)
       _ = startup.perform("showOnboarding", windowId: "A")
-      let oldId = events.last?["requestId"] as? String ?? ""
-      expect(!oldId.isEmpty, "each explicit presentation must carry a request ID")
-      if test == "supersededReplayCannotMount" {
-        _ = startup.perform("showOnboarding", windowId: "A")
-        expect(events.last?["requestId"] as? String != oldId, "superseding presentation must have a fresh ID")
-      } else if test == "disconnectedReplayCannotMount" {
-        startup.disconnect(owner: owner)
-      } else {
-        NativeSettingsHandle.model = nil
-        expect(HostedViews.make("onboarding", windowId: "A", state: oldId) == nil, "unavailable host must reject presentation")
-        NativeSettingsHandle.model = settings
-      }
-      let stale = HostedViews.make("onboarding", windowId: "A", state: oldId)
-      for _ in 0..<80 { await Task.yield() }
-      expect((try! JSONValue.parse(NativeOnboarding.drive("state", nil)))["active"]?.bool == false, "stale presentation must not replay")
-      stale?.onUnmount()
-      if test == "supersededReplayCannotMount" {
-        let current = HostedViews.make("onboarding", windowId: "B", state: events.last?["requestId"] as? String ?? "")
-        for _ in 0..<80 { await Task.yield() }
-        expect((try! JSONValue.parse(NativeOnboarding.drive("state", nil)))["active"]?.bool == true, "stale mount must leave the current replay available")
-        current?.onUnmount()
-      }
+      expect(NativeOnboarding.isActive(in: "B"), "replay must target the remaining browser window")
+      startup.reset()
+      expect(NativeOnboarding.session == nil, "startup cleanup must discard its installed overlay")
+    case "refusedWorkspaceWritesNothing":
+      attachWindow("A")
+      NativeStoreHandle.ownsWorkspace = false
+      DocumentStore.documents["onboarding.json"] = #"{"version":1,"startedAt":1,"step":"look"}"#
+      let before = DocumentStore.documents
+      startup.start(safeMode: false)
+      _ = startup.perform("showOnboarding", windowId: "A")
+      expect(!NativeOnboarding.isActive, "start and replay both require workspace ownership")
+      expect(DocumentStore.documents == before && DocumentStore.pending.isEmpty, "a refused workspace must leave the documents untouched")
+    case "unavailableWindowCannotMountReplay":
+      NativeSettingsHandle.model = settings
+      _ = startup.perform("showOnboarding", windowId: "A")
+      expect(!NativeOnboarding.isActive, "a store window without AppKit content cannot mount onboarding")
+      attachWindow("A")
+      expect(!NativeOnboarding.isActive, "an earlier replay cannot leak into a newly attached window")
     case "showOnboardingAfterFinishedCommittedJoin":
       let joining = HostFakeJoining()
       joining.committedResult = true
@@ -432,24 +325,16 @@ struct HostRegressionTests {
       for _ in 0..<80 { await Task.yield() }
       expect(!automatic.model.isActive, "automatic remount must preserve a finished join's browser entry")
       automatic.end()
-      NativeSettingsHandle.model = settings
-      NativeOnboarding.register()
-      var requested: HostedContent?
+      attachWindow("requested-window")
       startup.start(safeMode: false)
-      _ = startup.attach(owner: owner) { event in
-        if event["action"] as? String == "showOnboarding" {
-          requested = HostedViews.make("onboarding", windowId: event["windowId"] as? String ?? "", state: event["requestId"] as? String ?? "")
-        }
-      }
-      startup.complete(owner: owner)
       _ = startup.perform("showOnboarding", windowId: "requested-window")
       for _ in 0..<80 { await Task.yield() }
       let replay = try! JSONValue.parse(NativeOnboarding.drive("state", nil))
       expect(replay["active"]?.bool == true, "explicit Show Onboarding must open after a finished committed join")
       expect(replay["step"]?.string == "intro", "explicit Show Onboarding must begin the tour at intro")
-      let replayModel = (requested?.view as? NSHostingView<OnboardingHostedRoot>)?.rootView.model
+      let replayModel = NativeOnboarding.session?.model
       expect(replayModel?.syncRoute == .setup, "explicit Show Onboarding must open the setup tour")
-      requested?.onUnmount()
+      NativeOnboarding.end()
       let subsequent = OnboardingSession(windowId: "requested-window", settings: settings)
       for _ in 0..<80 { await Task.yield() }
       expect(!subsequent.model.isActive, "explicit replay request must be consumed by its first host mount")
@@ -457,13 +342,15 @@ struct HostRegressionTests {
     case "firstLaunchStartupKeepsIntroAndHostWindow":
       NativeStoreHandle.hadSessionAtLaunch = false
       DocumentStore.documents["session.json"] = "{}"
+      var state = NativeStoreHandle.store!.state
+      state.windowOrder = ["launch-window"]
+      let workspace = Store(state: state)
+      NativeStoreHandle.resolve = { workspace }
+      attachWindow("launch-window")
       startup.start(safeMode: false)
-      let raw = startup.attach(owner: owner) { _ in }
-      let payload = try! JSONValue.parse(raw)
-      expect(payload["onboarding"]?.string == "start", "native startup should admit first launch")
+      guard let host = NativeOnboarding.session else { fatalError("startup must mount first-run onboarding") }
       let saved = DocumentStore.read("onboarding.json").flatMap { try? JSONValue.parse($0) }
-      expect(saved?["startedAt"]?.number != nil, "startup must persist startedAt before mount")
-      let host = OnboardingSession(windowId: "launch-window", settings: settings)
+      expect(saved?["startedAt"]?.number != nil, "startup must persist startedAt with the native presentation")
       expect(host.model.syncRoute == .discovering, "first card must wait for discovery")
       OnboardingDiscoveryAdapter.callbacks.last?(.empty)
       expect(host.model.step == .intro, "first launch should reveal intro, got \(host.model.step)")
@@ -473,7 +360,7 @@ struct HostRegressionTests {
       host.end()
     case "showOnboardingWithOnlySessionForcesIntro":
       DocumentStore.documents["session.json"] = "{}"
-      let host = OnboardingSession(windowId: "requested-window", settings: settings)
+      let host = OnboardingSession(windowId: "requested-window", settings: settings, replay: true)
       expect(host.model.isActive, "explicit host mount must force onboarding")
       expect(host.model.windowId == "requested-window", "explicit host window must be honored")
       expect(host.model.syncRoute == .setup, "session-only explicit replay must remain in setup")
@@ -542,12 +429,10 @@ struct HostRegressionTests {
       joining.committedState = .installed
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { "replacement-token" }
-      NativeSettingsHandle.model = settings
+      attachWindow("A")
       DocumentStore.documents["onboarding.json"] = #"{"version":1,"startedAt":1,"completedAt":100,"joinedCompletionToken":"old-token","joinedEnteredBrowser":true}"#
       startup.start(safeMode: false)
-      let raw = startup.attach(owner: owner) { _ in }
-      let payload = try! JSONValue.parse(raw)
-      expect(payload["onboarding"]?.string == "resume", "a different committed join must resume its joined route")
+      expect(NativeOnboarding.isActive(in: "A"), "a different committed join must resume its joined route")
       expect(joining.committedCallbacks.count == 1, "launch must observe a replacement committed join")
       for _ in 0..<80 { await Task.yield() }
       let saved = try? JSONValue.parse(DocumentStore.read("onboarding.json") ?? "{}")
@@ -564,9 +449,7 @@ struct HostRegressionTests {
       NativeSettingsHandle.model = settings
       DocumentStore.documents["onboarding.json"] = #"{"version":1,"startedAt":1,"completedAt":100,"joinedEnteredBrowser":true}"#
       startup.start(safeMode: false)
-      let raw = startup.attach(owner: owner) { _ in }
-      let payload = try! JSONValue.parse(raw)
-      expect(payload["onboarding"]?.string == "none", "early browser entry must suppress onboarding at launch")
+      expect(!NativeOnboarding.isActive, "early browser entry must suppress onboarding at launch")
       expect(joining.committedCallbacks.count == 1, "launch must consult committedJoin without mounting onboarding")
       committed = "installed-token"
       joining.emitCommitted(.installed)
@@ -580,7 +463,7 @@ struct HostRegressionTests {
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      var host: OnboardingSession? = OnboardingSession(windowId: "join-window", settings: settings)
+      var host: OnboardingSession? = OnboardingSession(windowId: "join-window", settings: settings, replay: true)
       OnboardingDiscoveryAdapter.callbacks.last?(.found([OnboardingDiscoveryCandidate(cid: "first", lastActivity: nil)]))
       host?.model.pairWithAnotherMac()
       for _ in 0..<40 { await Task.yield() }
@@ -588,8 +471,9 @@ struct HostRegressionTests {
       expect(host?.model.syncRoute == .joining(.approved), "pairing must reach approved, got \(String(describing: host?.model.syncRoute))")
       weak let retainedModel = host?.model
       joining.committedResult = true
+      let priorObservers = joining.committedCallbacks.count
       host?.end()
-      expect(joining.committedCallbacks.count >= 2, "unmount must hand over to committedJoin")
+      expect(joining.committedCallbacks.count == priorObservers + 1, "unmount must hand over to committedJoin")
       expect(retainedModel?.isActive == false, "unmount must detach the approved model from its window")
       host = nil
       for _ in 0..<40 { await Task.yield() }
@@ -606,7 +490,7 @@ struct HostRegressionTests {
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      let host = OnboardingSession(windowId: "join-window", settings: settings)
+      let host = OnboardingSession(windowId: "join-window", settings: settings, replay: true)
       OnboardingDiscoveryAdapter.callbacks.last?(.found([OnboardingDiscoveryCandidate(cid: "first", lastActivity: nil)]))
       host.model.pairWithAnotherMac()
       for _ in 0..<40 { await Task.yield() }
@@ -652,7 +536,7 @@ struct HostRegressionTests {
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      let host = OnboardingSession(windowId: "join-window", settings: settings)
+      let host = OnboardingSession(windowId: "join-window", settings: settings, replay: true)
       OnboardingDiscoveryAdapter.callbacks.last?(.found([OnboardingDiscoveryCandidate(cid: "first", lastActivity: nil)]))
       host.model.pairWithAnotherMac()
       for _ in 0..<40 { await Task.yield() }
@@ -678,7 +562,7 @@ struct HostRegressionTests {
       var committed: String?
       OnboardingPairingServices.joining = { _ in joining }
       OnboardingPairingServices.committedJoinToken = { committed }
-      let host = OnboardingSession(windowId: "join-window", settings: settings)
+      let host = OnboardingSession(windowId: "join-window", settings: settings, replay: true)
       OnboardingDiscoveryAdapter.callbacks.last?(.found([OnboardingDiscoveryCandidate(cid: "first", lastActivity: nil)]))
       host.model.pairWithAnotherMac()
       for _ in 0..<40 { await Task.yield() }

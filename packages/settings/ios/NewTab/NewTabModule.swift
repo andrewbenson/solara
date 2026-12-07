@@ -51,7 +51,6 @@ public class NewTabModule: Module {
 
       Prop("windowId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.host.windowId = v } }
       Prop("tabId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.host.tabId = v } }
-      Prop("onboarding") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.hero.onboarding = v ?? false } }
       Prop("under") { (view: NativeNewTabView, v: Double?) in MainActor.assumeIsolated { view.host.hero.under = v ?? 0 } }
       Prop("dark") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.dark = v ?? false } }
       Prop("theme") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.host.themeTokens = v ?? [:] } }

@@ -20,9 +20,6 @@ type NativeSettingsModule = {
   openSplitPane?(windowId: string, options: string): string | null;
   openLinkInSplit?(sourceTabId: string, url: string, adoptId: string | null): void;
   presentStoreUnavailable?(detail: string): boolean;
-  attachAppPresentation(): Promise<string>;
-  completeAppStartup(): Promise<void>;
-  cancelOnboardingReplay(requestId: string): Promise<void>;
   installCli?(reason: string): Promise<Record<string, unknown>>;
   navigate(pane: string | null, profileId: string | null, detail: string | null): Promise<void>;
   focusSearch(): Promise<void>;
@@ -56,7 +53,6 @@ type NativeSettingsModule = {
   addListener(event: "onPopupCountsChanged", listener: (event: { values: Record<string, number> }) => void): EventSubscription;
   addListener(event: "onPaneOverlayAnchorsChanged", listener: (event: { values: PaneOverlayAnchors }) => void): EventSubscription;
   addListener(event: "onPanePopoversChanged", listener: (event: { values: Record<string, PanePopoverKind> }) => void): EventSubscription;
-  addListener(event: "onAppIntegrationPresentation", listener: (event: AppIntegrationPresentation) => void): EventSubscription;
   addListener(event: "onBookmarkProjectionChanged", listener: (event: Record<string, never>) => void): EventSubscription;
   addListener(event: "onBookmarkWriterState", listener: (state: BookmarkWriterState) => void): EventSubscription;
   addListener(event: "onHistoryMigrationEvaluated", listener: () => void): EventSubscription;
@@ -114,23 +110,6 @@ export function nativeServicesActive(): boolean {
 
 export const nativeInstallCli = (reason: string) =>
   native?.installCli ? native.installCli(reason) : Promise.reject(new Error("native services are off"));
-
-export type AppIntegrationPresentation = { action: "showOnboarding" | "openURL"; windowId?: string | null; url?: string; requestId?: string };
-export type AppStartupResult = { onboarding: "none" | "start" | "resume"; savedJSON: string | null; windowId: string | null };
-
-export const onAppIntegrationPresentation = (listener: (event: AppIntegrationPresentation) => void): EventSubscription | null =>
-  native?.addListener("onAppIntegrationPresentation", listener) ?? null;
-
-export async function attachNativeAppPresentation(): Promise<AppStartupResult> {
-  if (!native) throw new Error("native app startup unavailable");
-  return JSON.parse(await native.attachAppPresentation()) as AppStartupResult;
-}
-
-export const completeNativeAppStartup = (): Promise<void> =>
-  native?.completeAppStartup() ?? Promise.reject(new Error("native app startup unavailable"));
-
-export const cancelNativeOnboardingReplay = (requestId: string): Promise<void> =>
-  native?.cancelOnboardingReplay(requestId) ?? Promise.reject(new Error("native app startup unavailable"));
 
 export function setNativePreferredImportSource(browserId: string | null): void {
   try {

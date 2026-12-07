@@ -10,7 +10,6 @@ export type HeroLayout = { height: number; headingHeight: number };
 export function NativeNewTabHero({
   windowId,
   tabId,
-  onboarding,
   onIntro,
   under,
   theme,
@@ -19,7 +18,6 @@ export function NativeNewTabHero({
 }: {
   windowId: string;
   tabId: string;
-  onboarding: boolean;
   onIntro(): void;
   under: number;
   theme: Theme;
@@ -36,7 +34,6 @@ export function NativeNewTabHero({
       style={StyleSheet.absoluteFill}
       windowId={windowId}
       tabId={tabId}
-      onboarding={onboarding}
       onIntro={onIntro}
       under={under}
       dark={!!theme.dark}

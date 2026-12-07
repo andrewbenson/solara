@@ -96,7 +96,6 @@ export function startDevHarness() {
       return { ...require("./persist") as typeof import("./persist"), ...require("./persistLatch") as typeof import("./persistLatch"),
         refusalChecks: require("./devRefusalChecks") as typeof import("./devRefusalChecks"),
         ownsWorkspace: require("../store/nativeStore").nativeOwnsWorkspace as typeof import("../store/nativeStore").nativeOwnsWorkspace,
-        onboarding: require("../components/onboarding/state") as typeof import("../components/onboarding/state"),
         sync: require("../sync/engine") as typeof import("../sync/engine") };
     },
   });

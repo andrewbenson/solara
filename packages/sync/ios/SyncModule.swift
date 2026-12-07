@@ -972,6 +972,14 @@ public class SyncModule: Module {
     if event == "nativeSyncThemeAcknowledged" { Task { await syncSession?.schedule(3_000) } }
   }
 
+  @MainActor public static func prepareOnboardingPairing() async {
+    guard syncStoreAvailable() else { return }
+    prepareAtLaunch()
+    startNativeSync()
+    _ = await nativeSyncStarted()
+    await PairingServices.shared.waitForInitialRefresh()
+  }
+
   @MainActor public static func startNativeSync() {
     guard driverOwner == nil, !driverStartPending, !driverDeclined else { return }
     let latch = NativeSyncSelection.latch
@@ -1067,6 +1075,7 @@ public class SyncModule: Module {
       }
       settleDriverStart(claimed)
       guard claimed else { return }
+      await PairingServices.shared.waitForInitialRefresh()
       await owner.resumeDriver()
     }
   }

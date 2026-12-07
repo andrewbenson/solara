@@ -22,13 +22,7 @@ globalThis.acTestNativeModules = {
     },
   },
 };
-const { setWindowLayout } = await import("../components/onboarding/state.ts");
 const { pagesDrivers } = await import("../components/pages/devDrivers.ts");
-
-test("onboarding sends only the requested native window layout", () => {
-  setWindowLayout("w1", "top");
-  assert.deepEqual(sent.splice(0), [{ name: "setWindowLayout", args: ["w1", "top"] }]);
-});
 
 test("the tile folder driver sends one native command", () => {
   assert.equal(pagesDrivers.tileFolders.make(["one", "two"]), "folder-native");

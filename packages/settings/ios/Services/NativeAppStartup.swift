@@ -10,13 +10,8 @@ import SolaraUI
 final class NativeAppStartup {
   static let shared = NativeAppStartup()
   private var installed = false
-  private var initialPresentation: String?
   private var started = false
-  private var safeMode = false
-  private var presentationOwner: ObjectIdentifier?
-  private var completed = false
   private var firstWindowCleanup: (@MainActor () -> Void)?
-  private var updated = false
   private static var development: Bool {
     #if DEBUG
     true
@@ -24,12 +19,6 @@ final class NativeAppStartup {
     false
     #endif
   }
-  private var presentation: (([String: Any]) -> Void)?
-  private var pending: [[String: Any]] = []
-  private var onboardingRequestId: String?
-  private var onboardingExpiry: Task<Void, Never>?
-  private(set) var safeModeNoticeWindow: String?
-
   private init() {}
 
   func install() {
@@ -40,91 +29,40 @@ final class NativeAppStartup {
     }
   }
 
-  private func onboardingSaved() -> JSONValue? {
-    let saved = read("onboarding.json")
-    guard let token = OnboardingPairingServices.committedJoinToken?() else { return saved }
-    if saved?["joinedEnteredBrowser"]?.bool == true, saved?["joinedCompletionToken"]?.string == nil { return saved }
-    guard saved?["joinedCompletionToken"]?.string != token || saved?["joinedEnteredBrowser"]?.bool != true else { return saved }
-    return .object(AppStartupPolicy.onboardingDocument(saved: saved, patch: [
-      "startedAt": saved?["startedAt"] ?? .number(Self.now),
-      "joinedCompletionToken": .string(token),
-      "joinedEnteredBrowser": false,
-    ]))
-  }
-
   func start(safeMode: Bool) {
     guard !started, workspace != nil else { return }
     started = true
-    self.safeMode = safeMode
-    if NativeStore.safeModeAfterFailedLaunches, let state = workspace?.state {
-      safeModeNoticeWindow = (state.ui.focusOrder + state.windowOrder).first {
-        guard let window = state.windows[$0] else { return false }
-        return !window.incognito && !window.isSmall
-      }
+    if NativeStore.safeModeAfterFailedLaunches, let id = presentationWindow(nil, regular: true) {
+      NativeSplitChrome.showSafeModeToast(windowId: id)
     }
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     let hasSession = OnboardingAdapter.hadSessionAtLaunch
-    let hosted = NativeOnboarding.enabled
-    if !safeMode, hosted { NativeOnboarding.resumeCommittedJoinAtLaunch() }
-    if !hosted { NSLog("[appIntegration] automatic onboarding unavailable: native onboarding host is off") }
     let tracked = AppStartupPolicy.version(
       current: version, saved: read(NativeNewTabNotices.releaseDocument), hasSession: hasSession, refused: false,
       safeMode: safeMode, development: Self.development, forcePostcard: Self.debugEnvironment("SOLARA_WHATS_NEW"),
       now: Self.now, knownVersions: NewTabNoticeCatalog.versions)
-    updated = tracked.updated
     if let document = tracked.document { save(NativeNewTabNotices.releaseDocument, document) }
     NativeNewTabNotices.shared.start(version: version, pending: tracked.pending, refused: false)
-    let saved = onboardingSaved()
+    let saved = read(OnboardingAdapter.document)
+    let committedJoin = OnboardingPairingServices.committedJoinToken?()
     let onboarding = AppStartupPolicy.onboarding(
       saved: saved, hasSession: hasSession, refused: false, safeMode: safeMode,
-      hosted: hosted,
-      development: Self.development, force: Self.debugEnvironment("SOLARA_ONBOARDING"),
-        committedJoinToken: OnboardingPairingServices.committedJoinToken?())
-    var action = "none"
-    switch onboarding {
-    case .none: break
-    case .start:
-      save("onboarding.json", AppStartupPolicy.onboardingDocument(saved: saved, patch: ["startedAt": .number(Self.now)]))
-      action = "start"
-    case .resume: action = "resume"
-    case .complete:
-      save("onboarding.json", AppStartupPolicy.onboardingDocument(saved: saved, patch: ["completedAt": .number(Self.now)]))
-    }
-    let payload: JSONObject = [
-      "onboarding": .string(action), "savedJSON": saved.map { .string($0.text()) } ?? .null,
-      "windowId": JSONValue(presentationWindow(nil)),
-    ]
-    initialPresentation = JSONValue.object(payload).text()
-  }
-
-  func attach(owner: ObjectIdentifier, presentation: @escaping ([String: Any]) -> Void) -> String {
-    presentationOwner = owner
-    self.presentation = presentation
-    if let initialPresentation { return initialPresentation }
-    let saved = started ? onboardingSaved() : nil
-    let decision = AppStartupPolicy.onboarding(
-      saved: saved, hasSession: OnboardingAdapter.hadSessionAtLaunch, refused: workspace == nil, safeMode: safeMode,
       hosted: NativeOnboarding.enabled, development: Self.development, force: Self.debugEnvironment("SOLARA_ONBOARDING"),
-      committedJoinToken: OnboardingPairingServices.committedJoinToken?())
-    return JSONValue.object([
-      "onboarding": .string(started && decision == .resume ? "resume" : "none"),
-      "windowId": JSONValue(presentationWindow(nil)),
-      "savedJSON": saved.map { .string($0.text()) } ?? .null,
-    ]).text()
-  }
-
-  func complete(owner: ObjectIdentifier) {
-    guard presentationOwner == owner else { return }
-    initialPresentation = nil
-    let first = !completed
-    completed = true
-    let waiting = pending
-    pending = []
-    for event in waiting { emit(event) }
-    guard first, AppStartupPolicy.opensReleaseNotes(
-      updated: updated, development: Self.development, isolated: Self.isolated, force: ProcessInfo.processInfo.environment["SOLARA_RELEASE_NOTES"] == "1")
-    else { return }
-    _ = perform("releaseNotes", windowId: nil)
+      committedJoinToken: committedJoin)
+    switch onboarding {
+    case .none:
+      if !safeMode, NativeOnboarding.enabled, committedJoin != nil { NativeOnboarding.resumeCommittedJoinAtLaunch() }
+    case .start, .resume:
+      if !NativeOnboarding.isActive, let id = presentationWindow(nil) {
+        NativeOnboarding.present(windowId: id, replay: false)
+      }
+    case .complete:
+      save(OnboardingAdapter.document, AppStartupPolicy.onboardingDocument(saved: saved, patch: ["completedAt": .number(Self.now)]))
+    }
+    if AppStartupPolicy.opensReleaseNotes(updated: tracked.updated, development: Self.development,
+      isolated: Self.isolated, force: ProcessInfo.processInfo.environment["SOLARA_RELEASE_NOTES"] == "1") {
+      _ = perform("releaseNotes", windowId: nil)
+    }
   }
 
   func scheduleFirstWindow(isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
@@ -145,49 +83,16 @@ final class NativeAppStartup {
     firstWindowCleanup = nil
   }
 
-  func disconnect(owner: ObjectIdentifier) {
-    guard presentationOwner == owner else { return }
-    presentationOwner = nil
-    presentation = nil
-    if let onboardingRequestId { cancelOnboardingReplay(onboardingRequestId) }
-  }
-
   func reset() {
     cancelFirstWindow()
-    if let presentationOwner { disconnect(owner: presentationOwner) }
-    else if let onboardingRequestId { cancelOnboardingReplay(onboardingRequestId) }
-    pending.removeAll()
-    initialPresentation = nil
+    NativeOnboarding.end()
     started = false
-    completed = false
-    updated = false
-  }
-
-  func cancelOnboardingReplay(_ requestId: String) {
-    guard onboardingRequestId == requestId else { return }
-    onboardingRequestId = nil
-    onboardingExpiry?.cancel()
-    onboardingExpiry = nil
-    pending.removeAll { $0["requestId"] as? String == requestId }
-  }
-
-  func takeOnboardingReplay(_ requestId: String?) -> Bool {
-    guard let requestId, onboardingRequestId == requestId else { return false }
-    cancelOnboardingReplay(requestId)
-    return true
   }
 
   func perform(_ command: String, windowId: String?) -> Bool {
     switch command {
     case "showOnboarding":
-      if let onboardingRequestId { cancelOnboardingReplay(onboardingRequestId) }
-      let requestId = UUID().uuidString
-      onboardingRequestId = requestId
-      onboardingExpiry = Task { [weak self] in
-        do { try await Task.sleep(for: .seconds(60)) } catch { return }
-        self?.cancelOnboardingReplay(requestId)
-      }
-      emit(["action": command, "windowId": windowId as Any? ?? NSNull(), "requestId": requestId])
+      if let id = presentationWindow(windowId) { NativeOnboarding.present(windowId: id, replay: true) }
     case "toolTour":
       if let id = presentationWindow(windowId) { NativeToolTour.start(windowId: id) }
     case "endToolTour":
@@ -236,17 +141,16 @@ final class NativeAppStartup {
   }
 
   private func open(_ url: String, windowId: String?) {
-    guard let store = workspace else {
-      unavailable("opening help URL through JS")
-      return emit(["action": "openURL", "url": url, "windowId": windowId as Any? ?? NSNull()])
-    }
+    guard let store = workspace else { return unavailable("opening help URL") }
     do {
-      let state = store.state
-      if let target = state.resolveWindowId(windowId), state.windows[target]?.incognito != true {
+      let before = store.state
+      if let target = before.resolveWindowId(windowId, excluding: store.memory.closingWindows),
+        before.windows[target]?.incognito != true {
         _ = try store.dispatch(Command("newTab", [.string(target), ["url": .string(url)]]), origin: .native)
       } else {
         _ = try store.dispatch(Command("createWindow", [["url": .string(url)]]), origin: .native)
       }
+      NativeWorkspaceWindows.materializeChanges(before: before, after: store.state)
     } catch {
       NSLog("[appIntegration] opening help URL failed: %@", String(describing: error))
     }
@@ -257,31 +161,13 @@ final class NativeAppStartup {
     NSLog("[appIntegration] %@: %@", action, reason)
   }
 
-  private func emit(_ event: [String: Any]) {
-    let requestId = event["requestId"] as? String
-    if event["action"] as? String == "showOnboarding", requestId == nil || requestId != onboardingRequestId { return }
-    guard completed, let presentation else {
-      guard pending.count < 50 else {
-        if let requestId { cancelOnboardingReplay(requestId) }
-        return NSLog("[appIntegration] JS presentation unavailable; action queue is full")
-      }
-      pending.append(event)
-      NSLog("[appIntegration] waiting for JS presentation: %@", event["action"] as? String ?? "unknown")
-      return
-    }
-    if event["action"] as? String == "showOnboarding" {
-      var resolved = event
-      resolved["windowId"] = presentationWindow(event["windowId"] as? String) as Any? ?? NSNull()
-      presentation(resolved)
-    } else {
-      presentation(event)
-    }
-  }
-
-  private func presentationWindow(_ requested: String?) -> String? {
+  private func presentationWindow(_ requested: String?, regular: Bool = false) -> String? {
     guard let store = workspace else { return nil }
     return store.sequence {
-      store.state.resolveWindowId(requested, excluding: store.memory.closingWindows)
+      let state = store.state
+      var excluded = store.memory.closingWindows
+      if regular { excluded.formUnion(state.windows.values.lazy.filter { $0.incognito || $0.isSmall }.map(\.id)) }
+      return state.resolveWindowId(requested, excluding: excluded)
     }
   }
 

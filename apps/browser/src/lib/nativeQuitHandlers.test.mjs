@@ -31,6 +31,6 @@ for (const dev of [false, true]) test(`persistence probes remain lazy with dev $
   assert.equal(Object.hasOwn(ac, "persistence"), dev);
   if (dev) {
     void ac.persistence;
-    assert.deepEqual(required, ["./persist", "./persistLatch", "./devRefusalChecks", "../store/nativeStore", "../components/onboarding/state", "../sync/engine"]);
+    assert.deepEqual(required, ["./persist", "./persistLatch", "./devRefusalChecks", "../store/nativeStore", "../sync/engine"]);
   }
 });

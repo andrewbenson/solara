@@ -72,6 +72,7 @@ enum NativePaneOverlays {
     if NativeStoreHandle.store?.state.peeks[windowId]?.tabId == tabId,
       let peek = TabSlots.shared.container(for: .peek(windowId)), peek.window === window,
       !peek.isHiddenOrHasHiddenAncestor { return peek }
+    if let little = NativeLittleSolara.host(windowId)?.paneOverlay(tabId), little.window === window { return little }
     if let pane = PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native),
       pane.window === window, !pane.isHiddenOrHasHiddenAncestor { return pane }
     return nil
@@ -164,7 +165,8 @@ enum NativePaneOverlays {
     let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
     for (windowId, host) in hosts where windows[windowId] == nil {
       host.apply([:])
-      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId), !NativeSplitChrome.ownsPaneLayout(windowId) {
+      if !PanePrompts.draws(windowId), !NativeWindowShell.nativeLayoutActive(windowId), !NativeSplitChrome.ownsPaneLayout(windowId),
+        NativeLittleSolara.host(windowId) == nil {
         hosts[windowId] = nil
         host.stop()
       }
@@ -758,7 +760,8 @@ final class PaneOverlayHost {
   }
 
   private func reconcileNavigationSwipes() {
-    guard NativeWindowShell.nativeLayoutActive(windowId), PageIssuer.shared != nil,
+    let little = NativeLittleSolara.host(windowId)
+    guard little != nil || NativeWindowShell.nativeLayoutActive(windowId), PageIssuer.shared != nil,
       let snapshot = NativeStoreHandle.store?.snapshot else { return }
     let state = snapshot.state
     let generation = NativeWindowShell.nativeLayoutGeneration(windowId)
@@ -766,6 +769,10 @@ final class PaneOverlayHost {
     let presentations = (feed?["generation"] as? NSNumber)?.uint64Value == generation ? feed?["presentations"] as? [String: [String: Any]] ?? [:] : [:]
     let peekId = state.peeks[windowId]?.tabId
     func containers(_ tabId: String) -> (input: NSView?, drawing: NSView?) {
+      if let little {
+        let slot = little.paneOverlay(tabId)
+        return (slot, slot)
+      }
       if tabId == peekId {
         let peek = TabSlots.shared.container(for: .peek(windowId))
         return (peek, peek)
@@ -774,6 +781,7 @@ final class PaneOverlayHost {
     }
     var candidates = PaneOverlays.shared.tabIds(in: windowId)
     if let peekId { candidates.insert(peekId) }
+    if little != nil, let id = state.activeTabId(windowId) { candidates.insert(id) }
     let attached = candidates.compactMap { id -> (id: String, input: NSView, drawing: NSView?)? in
       guard state.tabs[id]?.windowId == windowId else { return nil }
       let slots = containers(id)
@@ -796,7 +804,15 @@ final class PaneOverlayHost {
         navigationSwipes[id]?.stop()
         navigationSwipes[id] = NativeNavigationSwipe(windowId: windowId, generation: generation, registration: registration, compatibilityURL: state.tabs[id]?.url ?? "")
       }
-      navigationSwipes[id]?.place(input: slots.input, drawing: slots.drawing, presentation: presentations[id] ?? [:], state: state, revision: snapshot.rev, presentationRevision: NativePaneOverlays.navigationRevision)
+      var presentation = presentations[id] ?? [:]
+      if little != nil, let window = state.windows[windowId] {
+        let look = NativeLayoutAppearance(state: state, profileId: window.profileId, incognito: window.incognito)
+        var theme: [String: Any] = look.tokens
+        theme["dark"] = look.dark
+        presentation["theme"] = theme
+      }
+      navigationSwipes[id]?.place(input: slots.input, drawing: slots.drawing, presentation: presentation, state: state,
+        revision: snapshot.rev, presentationRevision: NativePaneOverlays.navigationRevision)
     }
   }
 

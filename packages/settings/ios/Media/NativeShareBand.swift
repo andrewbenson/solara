@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SolaraStore
 import SolaraUI
 
 @MainActor
@@ -22,13 +23,14 @@ enum NativeShareBand {
     func update(_ states: [String: ShareBarState]) {
       for (tabId, state) in states {
         let clip = clips[tabId] ?? make(tabId)
-        if clip.superview == nil { NativeSplitChrome.setShareBandClip(clip, windowId: windowId, tabId: tabId) }
+        if clip.superview == nil, NativeLittleSolara.host(windowId) == nil { NativeSplitChrome.setShareBandClip(clip, windowId: windowId, tabId: tabId) }
         if targets[tabId] != state { clip.bar.update(state) }
         targets[tabId] = state
         band.target(tabId, shown: true)
       }
       for tabId in shown.subtracting(states.keys) { band.target(tabId, shown: false) }
       shown = Set(states.keys)
+      if NativeLittleSolara.host(windowId) != nil { apply(band.heights) }
     }
 
     private func make(_ tabId: String) -> ShareBandClip {
@@ -42,8 +44,13 @@ enum NativeShareBand {
     }
 
     private func apply(_ heights: [String: CGFloat]) {
-      NativeSplitChrome.setShareBands(heights, windowId: windowId)
-      NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
+      if let little = NativeLittleSolara.host(windowId) {
+        let active = NativeStoreHandle.store?.state.activeTabId(windowId)
+        little.setShareBand(active.flatMap { clips[$0] }, height: active.flatMap { heights[$0] } ?? 0)
+      } else {
+        NativeSplitChrome.setShareBands(heights, windowId: windowId)
+        NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
+      }
       for (tabId, clip) in clips where heights[tabId] == nil && !shown.contains(tabId) {
         clips[tabId] = nil
         targets[tabId] = nil
@@ -69,7 +76,7 @@ enum NativeShareBand {
 
   static func update(_ all: [String: [String: ShareBarState]]) {
     for (windowId, states) in all {
-      if windows[windowId] == nil, states.isEmpty || NativeWindowShell.host(windowId) == nil { continue }
+      if windows[windowId] == nil, states.isEmpty || NativeWindowShell.host(windowId) == nil && NativeLittleSolara.host(windowId) == nil { continue }
       let window = windows[windowId] ?? {
         let made = WindowBand(windowId: windowId)
         windows[windowId] = made

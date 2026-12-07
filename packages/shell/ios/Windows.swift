@@ -13,6 +13,7 @@ public enum WorkspaceWindowEvent: Sendable {
 }
 
 public enum WindowHost {
+  public static let littleContentReady = Notification.Name("SolaraLittleContentReady")
   @MainActor public static var createOnReopen: (() -> Void)?
   @MainActor public static var workspaceEvent: ((String, WorkspaceWindowEvent) -> Void)?
   public static var makeWindow: (() -> NSWindow)?
@@ -616,7 +617,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     let committed: () -> Void = needsReveal ? reveal : {}
     if admit, MainActor.assumeIsolated({ WindowHost.prepareContent?(id, root, committed) == true }) { return }
-    revealObservers[id] = NotificationCenter.default.addObserver(forName: Notification.Name("RCTContentDidAppearNotification"), object: root, queue: .main) { _ in
+    let contentReady = admit ? Notification.Name("RCTContentDidAppearNotification") : WindowHost.littleContentReady
+    revealObservers[id] = NotificationCenter.default.addObserver(forName: contentReady, object: root, queue: .main) { _ in
       CATransaction.begin()
       CATransaction.setCompletionBlock {
         DispatchQueue.main.async {

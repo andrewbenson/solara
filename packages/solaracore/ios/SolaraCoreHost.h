@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(class, readonly) BOOL launchedHidden;
 @property(class, readonly) BOOL testBuild;
 @property(class, readonly) BOOL isStarted;
++ (void)finishNativeLaunchLinks;
 @property(class, readonly) BOOL launchLinksReady;
 @property(class, readonly) NSNotificationName launchLinksDidBecomeReady;
 @property(class, readonly) NSArray<NSString *> *loadedProfileNames;

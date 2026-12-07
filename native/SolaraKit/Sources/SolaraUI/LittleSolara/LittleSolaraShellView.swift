@@ -18,7 +18,7 @@ public final class LittleSolaraShellView: NSView {
   public enum Slot: String, CaseIterable, Sendable {
     case backdrop
     case bar
-    case react
+    case page
     case overlay
   }
 
@@ -48,20 +48,12 @@ public final class LittleSolaraShellView: NSView {
   public var barFrame: CGRect { LittleSolaraMetrics.barFrame(in: bounds) }
   public var cardFrame: CGRect { LittleSolaraMetrics.cardFrame(in: bounds) }
 
-  @objc public var backgroundColor: NSColor? {
-    didSet { layer?.backgroundColor = backgroundColor?.cgColor }
-  }
-
   public func mount(_ slot: Slot, _ view: NSView?) {
     if let current = mounted[slot], current === view { return }
     mounted[slot]?.removeFromSuperview()
     mounted[slot] = view
     guard let view else { return }
     view.autoresizingMask = []
-    if slot == .react, view.responds(to: Selector(("setBackgroundColor:"))) {
-      if backgroundColor == nil, let fill = view.value(forKey: "backgroundColor") as? NSColor { backgroundColor = fill }
-      view.setValue(nil, forKey: "backgroundColor")
-    }
     let above = Slot.allCases.drop { $0 != slot }.dropFirst().lazy.compactMap { self.mounted[$0] }.first { $0.superview === self }
     if let above { addSubview(view, positioned: .below, relativeTo: above) } else { addSubview(view) }
     place(slot, view)
@@ -87,16 +79,8 @@ public final class LittleSolaraShellView: NSView {
     guard frame.contains(point) else { return nil }
     let local = convert(point, from: superview)
     if let hit = overlay.hitTest(local) { return hit }
-    let react = mounted[.react]
-    if let react, let hit = react.hitTest(local), !Self.passesThrough(hit, react) { return hit }
-    if barFrame.contains(local), let hit = strip.hitTest(local) { return hit }
-    return react?.hitTest(local)
-  }
-
-  public static let passThroughIdentifier = NSUserInterfaceItemIdentifier("solara.passThrough")
-
-  static func passesThrough(_ hit: NSView, _ react: NSView) -> Bool {
-    hit === react || NSStringFromClass(type(of: hit)).hasSuffix("RootContentView") || hit.identifier == passThroughIdentifier
+    if barFrame.contains(local) { return strip.hitTest(local) }
+    return mounted[.page]?.hitTest(local)
   }
 
   private func relayout() {
@@ -105,7 +89,12 @@ public final class LittleSolaraShellView: NSView {
   }
 
   private func place(_ slot: Slot, _ view: NSView) {
-    let frame = slot == .bar ? barFrame : bounds
+    let frame: CGRect
+    switch slot {
+    case .bar: frame = barFrame
+    case .page: frame = cardFrame
+    case .overlay, .backdrop: frame = bounds
+    }
     if view.frame != frame { view.frame = frame }
     if slot == .bar, bar.frame != view.bounds { bar.frame = view.bounds }
   }

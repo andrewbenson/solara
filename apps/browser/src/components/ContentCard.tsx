@@ -11,12 +11,12 @@ import { PaneContent } from "./PaneContent";
 import "./layout/devExpose";
 
 
-export function ContentCard({ small = false }: { small?: boolean }) {
+export function ContentCard() {
   const windowId = useWindowId();
   const [nativeLayout] = useState(() => windowNativeLayout(windowId));
   if (nativeLayout) return <NativeContentGuests />;
   const { LegacyContentCard } = require("./LegacyContentCard") as typeof import("./LegacyContentCard");
-  return <LegacyContentCard small={small} />;
+  return <LegacyContentCard />;
 }
 
 function NativeContentGuests() {

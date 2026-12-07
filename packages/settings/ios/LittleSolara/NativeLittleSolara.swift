@@ -13,7 +13,6 @@ import Synchronization
 enum NativeLittleSolara {
   private static var installed = false
   nonisolated private static let activeIds = Mutex<Set<String>>([])
-  private static var hasHosts = false
   private static weak var windowStore: Store?
   private static var windowSubscription: Int?
   private static var windowLifecycle: Int?
@@ -21,7 +20,6 @@ enum NativeLittleSolara {
   private static let lifetimes: ShellLifetimes<LittleSolaraHost> = {
     let lifetimes = ShellLifetimes<LittleSolaraHost> { $0.stop() }
     lifetimes.onIds = { ids in
-      hasHosts = !ids.isEmpty
       activeIds.withLock { $0 = ids }
     }
     return lifetimes
@@ -31,15 +29,14 @@ enum NativeLittleSolara {
     guard !installed, let make = WindowHost.makeContentView else { return }
     installed = true
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
-      guard hasHosts, SmallBarPageFacts.events.contains(name), NativeStoreHandle.store === issuer.store,
+      guard (SmallBarPageFacts.events.contains(name) || name == "onFullscreen"), NativeStoreHandle.store === issuer.store,
         let windowId = issuer.store.state.tabs[binding.tabId]?.windowId,
         let host = host(windowId), issuer.isCurrent(binding) else { return }
       host.receive(binding, name: name, payload: payload)
     }
     WindowHost.makeContentView = { windowId in
       guard isSmallWindow(windowId) || WindowHost.openingKinds[windowId] == "small" else { return make(windowId) }
-      let root = WindowHost.makeWindowGuest(windowId, kind: "small") ?? make(windowId)
-      let host = LittleSolaraHost(windowId: windowId, root: root)
+      let host = LittleSolaraHost(windowId: windowId)
       lifetimes.adopt(windowId, host)
       host.shell.onWindowChange = { [weak host] in
         guard let host, lifetimes.host(windowId) === host else { return }
@@ -61,6 +58,7 @@ enum NativeLittleSolara {
     install()
     WindowHost.littleWindowEvent = receiveWindowEvent
     windowLifecycle = NativeStoreHandle.subscribeLifecycle { bindWindows() }
+    if !ReactNativeLaunch.startsThisLaunch { SolaraCoreHost.finishNativeLaunchLinks() }
   }
 
   private static func bindWindows() {
@@ -103,6 +101,7 @@ enum NativeLittleSolara {
       return existing
     }
     let removed = existing.subtracting(live)
+    if !removed.isEmpty { TabPoolHost.shared.prepareCommandFocus() }
     for id in removed { WindowHost.closeBrowserWindow(id) }
     for id in ids {
       guard let window = state.windows[id], !store.memory.closingWindows.contains(id) else { continue }
@@ -166,6 +165,8 @@ enum NativeLittleSolara {
     NativeStoreHandle.store?.state.windows[windowId]?.kind == "small"
   }
 
+  static var windowIds: Set<String> { lifetimes.ids }
+
   static func host(_ windowId: String) -> LittleSolaraHost? { lifetimes.host(windowId) }
 
   nonisolated static func active(_ windowId: String) -> Bool { activeIds.withLock { $0.contains(windowId) } }
@@ -199,7 +200,10 @@ enum NativeLittleSolara {
 @MainActor
 final class LittleSolaraHost {
   let shell: LittleSolaraShellView
-  private weak var root: NSView?
+  private let pageHost = SmallWindowPageHost(frame: .zero)
+  private var pageProps: [String: String] = [:]
+  private var propsTabId: String?
+  private var paneOverlays: PaneOverlayHost?
   private let panel = NativeOmniboxView()
   private var placement: NativeOmniboxPanel?
   private var backdropJSON: String?
@@ -209,21 +213,17 @@ final class LittleSolaraHost {
   private var generation = -1
   private var subscription: Int?
   private var lifecycle: Int?
-  private let cards = NSHashTable<SmallWindowPageHost>.weakObjects()
   private var pending = false
   private var stopped = false
   private var pageRegistration: PageRegistration?
   private var facts = SmallBarPageFacts()
   private weak var attachedWindow: NSWindow?
   private var closeObserver: NSObjectProtocol?
-  private var observers: [NSObjectProtocol] = []
-  private var contentSizer: NSObjectProtocol?
   private var untrack: (() -> Void)?
 
-  init(windowId: String, root: NSView) {
+  init(windowId: String) {
     shell = LittleSolaraShellView(windowId: windowId)
-    self.root = root
-    shell.mount(.react, root)
+    shell.mount(.page, pageHost)
     shell.bar.isHidden = true
     shell.onResize = { [weak self] in
       self?.queueRefresh()
@@ -233,17 +233,6 @@ final class LittleSolaraHost {
       if let bar { NativeLittleSolara.barAction(action, windowId: windowId, bar: bar) }
     }
     untrack = NativeMedia.track(NativeMedia.smallBar, windowId, shell.bar)
-    let center = NotificationCenter.default
-    let appeared = Notification.Name("RCTContentDidAppearNotification")
-    observers.append(
-      center.addObserver(forName: appeared, object: root, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.keepContentSized()
-          center.post(name: appeared, object: self.shell)
-        }
-      })
-    keepContentSized()
   }
 
   var acceptsOverlay: Bool {
@@ -252,6 +241,15 @@ final class LittleSolaraHost {
       NativeStoreHandle.ownershipGeneration == generation else { return false }
     return store.state.windows[shell.windowId]?.isSmall == true
       && !store.memory.closingWindows.contains(shell.windowId)
+  }
+
+  func paneOverlay(_ tabId: String) -> NSView? {
+    guard acceptsOverlay, store?.state.activeTabId(shell.windowId) == tabId else { return nil }
+    return pageHost.overlay
+  }
+
+  func setShareBand(_ clip: ShareBandClip?, height: CGFloat) {
+    pageHost.setShareBand(clip, height: height)
   }
 
   func ownsPanel(_ view: NativeOmniboxView) -> Bool { panel === view }
@@ -275,6 +273,15 @@ final class LittleSolaraHost {
     } else {
       dismissOverlays()
       refresh()
+    }
+    if paneOverlays == nil { paneOverlays = NativePaneOverlays.adopt(id) }
+    pageHost.track(id)
+    TabSlots.shared.set(.card(id), container: pageHost.viewport)
+    TabPoolHost.shared.start()
+    DispatchQueue.main.async { [weak self, weak window] in
+      guard let self, let window, !self.stopped, self.shell.window === window else { return }
+      self.refresh()
+      NotificationCenter.default.post(name: WindowHost.littleContentReady, object: self.shell)
     }
     NativeDownloadsPanel.queueRefresh()
   }
@@ -321,7 +328,7 @@ final class LittleSolaraHost {
     }
     let previous = facts
     facts.receive(name, payload)
-    if previous != facts { queueRefresh() }
+    if previous != facts || name == "onFullscreen" { queueRefresh() }
   }
 
   private func queueRefresh() {
@@ -344,10 +351,12 @@ final class LittleSolaraHost {
     if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     closeObserver = nil
     attachedWindow = nil
-    for observer in observers { NotificationCenter.default.removeObserver(observer) }
-    observers = []
-    if let contentSizer { NotificationCenter.default.removeObserver(contentSizer) }
-    contentSizer = nil
+    pageHost.untrack()
+    if let paneOverlays { NativePaneOverlays.end(shell.windowId, ifHost: paneOverlays) }
+    paneOverlays = nil
+    TabSlots.shared.remove(.card(shell.windowId), container: pageHost.viewport)
+    NativeShareBand.windowEnded(shell.windowId)
+    pageHost.setShareBand(nil, height: 0)
     untrack?()
     untrack = nil
     dismissOverlays()
@@ -374,12 +383,23 @@ final class LittleSolaraHost {
       facts = SmallBarPageFacts()
     }
     let look = NativeLayoutAppearance(state: state, profileId: window.profileId, incognito: window.incognito)
-    let cardAppearanceChanged = appearance?.dark != look.dark || projectedBar?.tabId != page?.id
-    if cardAppearanceChanged {
-      for host in cards.allObjects { host.project(dark: look.dark, activeTabId: page?.id) }
-    }
     let scope = ThemeScopeProjection.project(state, windowId: id)
     updateBackdrop(scope)
+    let fullscreen = page.flatMap { PageIssuer.shared?.runtimeState(tabId: $0.id)?.fullscreen } == true
+    pageHost.project(tabId: page?.id, dark: look.dark, fullscreen: fullscreen)
+    if let page {
+      let color = state.profiles[page.tab.profileId]?.color ?? "plum"
+      let props = ["pageColor": color, "shownUrl": toEngineUrl(page.tab.url),
+        "contentsBackgroundColor": pageHost.opaqueFill(dark: look.dark, tint: scope.windowTint)]
+      if propsTabId != page.id || pageProps != props {
+        propsTabId = page.id
+        pageProps = props
+        TabPoolHost.shared.setPageProps(page.id, props)
+      }
+    } else {
+      propsTabId = nil
+      pageProps = [:]
+    }
     let ui = state.windowUi[id]
     let panelOpen = ui?.panelOpen == true
     let profile = SmallBarProfile.resolve(in: state, profileId: window.profileId) { NativeLayoutAppearance.profileSwatch($0) }
@@ -402,15 +422,7 @@ final class LittleSolaraHost {
         placement: geometry, style: style, variant: .sidebar)
     }
     panel.projectSmallPanel(placement, theme: NewTabTheme(dark: look.dark, tokens: look.tokens))
-  }
-
-  func track(_ card: SmallWindowPageHost) {
-    cards.add(card)
-    card.project(dark: appearance?.dark ?? false, activeTabId: projectedBar?.tabId)
-  }
-
-  func untrack(_ card: SmallWindowPageHost) {
-    cards.remove(card)
+    paneOverlays?.relayout()
   }
 
   private func updateBackdrop(_ next: ThemeScopeProjection) {
@@ -422,22 +434,6 @@ final class LittleSolaraHost {
     props["grainOpacity"] = next.dark ? 0.006 : 0.05
     backdropJSON = (try? JSONSerialization.data(withJSONObject: props, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
     shell.mount(.backdrop, EarlyBackdrop.make(props as NSDictionary))
-  }
-
-  private func keepContentSized() {
-    if let contentSizer { NotificationCenter.default.removeObserver(contentSizer) }
-    contentSizer = nil
-    guard let root, let content = root.subviews.first(where: { NSStringFromClass(type(of: $0)).hasSuffix("RootContentView") }) else { return }
-    content.postsFrameChangedNotifications = true
-    contentSizer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: content, queue: .main) {
-      [weak root, weak content] _ in
-      MainActor.assumeIsolated {
-        guard let root, let content, content.superview === root, root.window != nil, !root.bounds.isEmpty, content.frame.size != root.bounds.size
-        else { return }
-        root.needsLayout = true
-        content.needsLayout = true
-      }
-    }
   }
 
   private func blankBarHit() -> Any {
@@ -454,7 +450,6 @@ final class LittleSolaraHost {
       "card": rect(shell.cardFrame),
       "barShown": !shell.bar.isHidden,
       "blankBarHit": blankBarHit(),
-      "reactFill": (root?.value(forKey: "backgroundColor") as? NSColor).map { $0.description } ?? NSNull(),
       "slots": LittleSolaraShellView.Slot.allCases.compactMap { slot in shell.view(in: slot).map { [slot.rawValue, NSStringFromClass(type(of: $0))] } },
       "order": shell.subviews.map { NSStringFromClass(type(of: $0)) },
       "backdrop": backdropJSON ?? NSNull(),
@@ -463,5 +458,108 @@ final class LittleSolaraHost {
           "radius": $0.style.radius, "variant": $0.variant.rawValue] as [String: Any]
       } as Any? ?? NSNull(),
     ]
+  }
+}
+
+@MainActor
+final class SmallWindowPageHost: NSView {
+  private let card = SmallWindowCardView(frame: .zero)
+  private let innerPage = NativePageView(frame: .zero)
+  let viewport = LittleSolaraOverlayView()
+  let overlay = LittleSolaraOverlayView()
+  private var shareBand: ShareBandClip?
+  private var bandHeight: CGFloat = 0
+  private var fullscreen = false
+  #if DEBUG
+    private var tracking: UUID?
+  #endif
+
+  override var isFlipped: Bool { true }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    addSubview(card)
+    addSubview(viewport)
+    viewport.addSubview(innerPage)
+    viewport.addSubview(overlay)
+    innerPage.autoresizingMask = [.width, .height]
+    overlay.autoresizingMask = [.width, .height]
+    setAccessibilityElement(false)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  func track(_ windowId: String) {
+    #if DEBUG
+      untrack()
+      tracking = HostedSmallWindowCard.track(card, windowId: windowId, pageHost: self)
+    #endif
+  }
+
+  func untrack() {
+    #if DEBUG
+      if let tracking { HostedSmallWindowCard.untrack(tracking) }
+      tracking = nil
+    #endif
+  }
+
+  func project(tabId: String?, dark: Bool, fullscreen: Bool) {
+    self.fullscreen = fullscreen
+    innerPage.setInlineTab(tabId)
+    let next = tabId.map { SmallWindowCardState(tabId: $0, fill: fullscreen ? nil : fill(dark), radius: fullscreen ? 0 : 10) }
+    guard card.state != next else { return }
+    card.update(next)
+    card.hostContent(in: self)
+    resizeContent()
+  }
+
+  private func fill(_ dark: Bool) -> String {
+    dark ? "rgba(18,18,18,0.5)" : "rgba(255,255,255,0.7)"
+  }
+
+  func opaqueFill(dark: Bool, tint: [String]) -> String {
+    guard let card = CSSColor(fill(dark)), let a = tint.first.flatMap(CSSColor.init),
+      let b = tint.last.flatMap(CSSColor.init) else { return dark ? "#121212" : "#FFFFFF" }
+    let alpha = (card.alpha * 255).rounded() / 255
+    return "#" + zip([card.red, card.green, card.blue], zip([a.red, a.green, a.blue], [b.red, b.green, b.blue]))
+      .map { color, under in String(format: "%02X", Int((255 * (alpha * color + (1 - alpha) * (under.0 + under.1) / 2)).rounded())) }
+      .joined()
+  }
+
+  func setShareBand(_ clip: ShareBandClip?, height: CGFloat) {
+    if shareBand !== clip {
+      shareBand?.removeFromSuperview()
+      shareBand = clip
+      if let clip { addSubview(clip) }
+    }
+    bandHeight = height
+    resizeContent()
+  }
+
+  override func setFrameSize(_ size: NSSize) {
+    super.setFrameSize(size)
+    resizeContent()
+  }
+
+  override func layout() {
+    super.layout()
+    resizeContent()
+  }
+
+  private func resizeContent() {
+    if card.frame != bounds { card.frame = bounds }
+    let height = fullscreen ? 0 : min(bounds.height, bandHeight)
+    let pageFrame = NSRect(x: 0, y: height, width: bounds.width, height: bounds.height - height)
+    let bandFrame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
+    if viewport.frame != pageFrame { viewport.frame = pageFrame }
+    if let shareBand {
+      if shareBand.frame != bandFrame { shareBand.frame = bandFrame }
+      shareBand.isHidden = height == 0
+    }
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let hit = super.hitTest(point), hit !== self else { return nil }
+    return hit
   }
 }

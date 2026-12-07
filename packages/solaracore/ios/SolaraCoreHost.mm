@@ -422,6 +422,7 @@ static bool TestBuild() {
 static const char *TestSwitch(const char *name) { return TestBuild() ? getenv(name) : nullptr; }
 
 static void StartLaunchTab() {
+  if (gLaunchLinksReady) return;
   gJSStarted = true;
   NSString *dir = AppDataDirectory();
   NSDictionary *session = SavedSession(dir);
@@ -1441,6 +1442,10 @@ static void StartEarlyWindow() {
     }];
   }
   return sources;
+}
+
++ (void)finishNativeLaunchLinks {
+  dispatch_async(dispatch_get_main_queue(), ^{ StartLaunchTab(); });
 }
 
 + (BOOL)launchLinksReady {

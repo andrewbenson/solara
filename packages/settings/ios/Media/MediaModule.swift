@@ -21,17 +21,6 @@ public class MediaModule: Module {
 
     OnCreate { NativeLaunchSetup.runSoon("media") }
 
-    View(SmallWindowPageHost.self) {
-      Prop("state") { (view: SmallWindowPageHost, json: String) in
-        nonisolated(unsafe) let host = view
-        MainActor.assumeIsolated { host.setState(json) }
-      }
-      Prop("windowId") { (view: SmallWindowPageHost, id: String) in
-        nonisolated(unsafe) let host = view
-        MainActor.assumeIsolated { host.windowId = id }
-      }
-    }
-
     View(DisplayShareBarHost.self) {
       Prop("windowId") { (view: DisplayShareBarHost, value: String) in
         nonisolated(unsafe) let host = view
@@ -194,93 +183,6 @@ public class MediaModule: Module {
     AsyncFunction("probe") { (kind: String, windowId: String) -> String in
       FrameUpdates.readOnMain { NativeMedia.probe(kind: kind, windowId: windowId) }
     }.runOnQueue(.main)
-  }
-}
-
-@MainActor
-final class SmallWindowPageHost: ExpoView {
-  let card = SmallWindowCardView(frame: .zero)
-  var windowId = "" { didSet { track() } }
-  private var request: CardRequest?
-  private weak var owner: LittleSolaraHost?
-  #if DEBUG
-    private var tracking: UUID?
-  #endif
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    addSubview(card)
-    setAccessibilityElement(false)
-  }
-
-  override var isFlipped: Bool { true }
-
-  override func didAddSubview(_ subview: NSView) {
-    super.didAddSubview(subview)
-    card.hostContent(in: self)
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    track()
-  }
-
-  private func track() {
-    let host = window.flatMap { window in NativeLittleSolara.host(windowId).flatMap { $0.shell.window === window ? $0 : nil } }
-    if owner !== host {
-      owner?.untrack(self)
-      owner = host
-      host?.track(self)
-    }
-    #if DEBUG
-      if let tracking { HostedSmallWindowCard.untrack(tracking) }
-      tracking = nil
-      if window != nil, !windowId.isEmpty { tracking = HostedSmallWindowCard.track(card, windowId: windowId, pageHost: self) }
-    #endif
-  }
-
-  private struct CardRequest: Decodable {
-    let tabId: String
-    let paints: Bool
-    let radius: Double
-  }
-
-  func setState(_ json: String) {
-    request = try? JSONDecoder().decode(CardRequest.self, from: Data(json.utf8))
-    track()
-    owner?.track(self)
-    card.hostContent(in: self)
-  }
-
-  func project(dark: Bool, activeTabId: String?) {
-    let next = request.map { request in
-      let fill = request.paints && activeTabId == request.tabId ? (dark ? "rgba(18,18,18,0.5)" : "rgba(255,255,255,0.7)") : nil
-      return SmallWindowCardState(tabId: request.tabId, fill: fill, radius: request.radius)
-    }
-    if card.state != next {
-      card.update(next)
-      card.hostContent(in: self)
-    }
-  }
-
-  override func layout() {
-    super.layout()
-    card.hostContent(in: self)
-  }
-
-  override func setFrameSize(_ newSize: NSSize) {
-    super.setFrameSize(newSize)
-    card.hostContent(in: self)
-  }
-
-  override func updateLayer() {
-    super.updateLayer()
-    card.hostContent(in: self)
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    guard let hit = super.hitTest(point), hit !== self else { return nil }
-    return hit
   }
 }
 

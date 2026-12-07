@@ -112,14 +112,13 @@ try {
 
     const info = await until("the shell's bar", `return M.describeLittle(${jsLiteral(little.id)}).then(JSON.parse).then((d) => d && d.barShown && d.backdrop ? d : null);`);
     const slots = info.slots.map(([slot]) => slot).join(",");
-    if (slots !== "backdrop,bar,react,overlay") throw new Error(`slots ${slots}`);
+    if (slots !== "backdrop,bar,page,overlay") throw new Error(`slots ${slots}`);
     const [, , w, h] = info.bounds;
     if (!near(info.card, [6, 38, w - 12, h - 44])) throw new Error(`card ${info.card} in ${info.bounds}`);
     if (!near(info.bar, [0, 0, w, 38])) throw new Error(`bar ${info.bar}`);
     if (info.blankBarHit !== "SolaraUI.LittleSolaraDragStrip") throw new Error(`a click on the bar's blank part reaches ${info.blankBarHit}, not the drag strip`);
-    if (info.reactFill !== null) throw new Error(`the RN root keeps its fill over the backdrop and bar: ${info.reactFill}`);
-    const bars = await run(`return ["ShellLittleSolaraBar", "LittleSolaraBar", "NativePanelHost"].flatMap((name) => acPerf.findFibers(name, 20)).filter((fiber) => { for (let parent = fiber; parent; parent = parent.return) if (parent.type?.name === "LittleSolaraWindow") return true; return false; }).length;`);
-    if (bars) throw new Error(`Little Solara still mounts ${bars} JS bar or panel producers`);
+    const bars = await run(`return ["LittleSolaraWindow", "SmallWindowCard"].flatMap((name) => acPerf.findFibers(name, 20)).length;`);
+    if (bars) throw new Error(`Little Solara still mounts ${bars} React Native window or card producers`);
     return { slots, card: info.card, bounds: info.bounds, blankBarHit: info.blankBarHit };
   });
 
@@ -136,14 +135,10 @@ try {
         if (!near(card.frame, shell.card) || card.radius !== 10) throw new Error(`native card geometry ${JSON.stringify(card)}, shell ${JSON.stringify(shell.card)}`);
         if (card.interceptsInput || card.focusable || card.accessibilityElement) throw new Error(`the card decoration claims interaction: ${JSON.stringify(card)}`);
         if (!card.pageHosted || !card.clipsPage || card.pageRadius !== 10 || card.contentCount < 1 || !card.owner.endsWith("SmallWindowPageHost")) throw new Error(`native page host missing: ${JSON.stringify(card)}`);
-        const rn = await run(`const card = acPerf.findFibers("SmallWindowCard", 20).find((f) => f.memoizedProps.tabId === ${jsLiteral(little.tab)});
-          const style = card?.memoizedProps?.style;
-          return { found: !!card, nativeSmall: card?.memoizedProps.nativeSmall, fill: style?.backgroundColor ?? null, radius: style?.borderRadius ?? null, clip: style?.overflow ?? null };`);
-        if (!rn.found || !rn.nativeSmall || rn.fill !== null || rn.radius !== null || rn.clip !== null) throw new Error(`RN still paints or clips the small-window card: ${JSON.stringify(rn)}`);
         if (await page.eval('globalThis.smallWindowCardReceipt', { timeout: 3000 }) !== "same-page") throw new Error("changing the card fill replaced the page");
         const path = join(scratch, `little-card-${appearance}.png`);
         if (!await run(`return ac.shell.devSnapshotWindow(${jsLiteral(little.id)}, ${jsLiteral(path)});`)) throw new Error(`failed to capture ${appearance} card`);
-        evidence.push({ appearance, card, rn, path });
+        evidence.push({ appearance, card, path });
       }
       return evidence;
     } finally {

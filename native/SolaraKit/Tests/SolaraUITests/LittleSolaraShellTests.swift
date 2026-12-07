@@ -10,51 +10,40 @@ import Testing
     override var isFlipped: Bool { true }
   }
 
-  func shell() -> (LittleSolaraShellView, NSView, NSView) {
+  func shell() -> (LittleSolaraShellView, NSView) {
     let host = Flipped(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
     let shell = LittleSolaraShellView(windowId: "w")
     host.addSubview(shell)
     shell.frame = host.bounds
-    let react = Flipped()
-    react.identifier = LittleSolaraShellView.passThroughIdentifier
-    let panel = Flipped(frame: NSRect(x: 84, y: 5, width: 300, height: 200))
-    react.addSubview(panel)
-    shell.mount(.react, react)
+    let page = Flipped()
+    shell.mount(.page, page)
     shell.mount(.backdrop, Flipped())
     shell.bar.update(SmallBarState.decode(#"{"tabId":"t","icon":"favicon","url":"https://a.test/","favicon":null,"profileId":"p","host":"a.test","title":"A","loading":false,"progress":0,"hidden":false,"buttons":[{"id":"copy","icon":"link","size":14,"tooltip":"Copy Link"},{"id":"open","icon":"arrow.up.left.and.arrow.down.right","size":13,"tooltip":"Open"}],"profile":null,"theme":{"dark":true,"colors":{},"panelShadowOpacity":0.2}}"#)!)
     shell.layoutSubtreeIfNeeded()
-    return (shell, react, panel)
+    return (shell, page)
   }
 
   @Test func layoutMatchesTheEarlyWindow() {
-    let (shell, react, _) = shell()
+    let (shell, page) = shell()
     #expect(shell.barFrame == CGRect(x: 0, y: 0, width: 900, height: 38))
     #expect(shell.cardFrame == CGRect(x: 6, y: 38, width: 888, height: 596))
-    #expect(react.frame == shell.bounds)
+    #expect(page.frame == shell.cardFrame)
     #expect(shell.bar.frame.size == CGSize(width: 900, height: 38))
     #expect(LittleSolaraMetrics.lightsCenter == CGPoint(x: 20, y: 19))
-    #expect(shell.subviews.map { shell.view(in: .backdrop) === $0 ? "backdrop" : shell.view(in: .react) === $0 ? "react" : shell.overlay === $0 ? "overlay" : "bar" } == ["backdrop", "bar", "react", "overlay"])
+    #expect(shell.subviews.map { shell.view(in: .backdrop) === $0 ? "backdrop" : shell.view(in: .page) === $0 ? "page" : shell.overlay === $0 ? "overlay" : "bar" } == ["backdrop", "bar", "page", "overlay"])
   }
 
-  @Test func nativeOverlayReceivesHitsBeforeReactAndTheBar() {
-    let (shell, react, panel) = shell()
+  @Test func nativeOverlayReceivesHitsBeforeThePageAndBar() {
+    let (shell, page) = shell()
     let popup = Flipped(frame: CGRect(x: 84, y: 5, width: 201, height: 81))
     shell.overlay.addSubview(popup)
     #expect(shell.hitTest(NSPoint(x: 100, y: 20)) === popup)
+    #expect(shell.hitTest(NSPoint(x: 100, y: 60)) === popup)
     popup.removeFromSuperview()
-    #expect(shell.hitTest(NSPoint(x: 100, y: 20)) === panel)
-    let blank = shell.hitTest(NSPoint(x: 60, y: 19))
-    #expect(blank != nil && !(blank!.isDescendant(of: react)))
-  }
-
-  @Test func reactViewsWinOverTheBarAndBlankReactFallsThrough() {
-    let (shell, _, panel) = shell()
-    #expect(shell.hitTest(NSPoint(x: 100, y: 20)) === panel)
-    panel.isHidden = true
+    #expect(shell.hitTest(NSPoint(x: 100, y: 60)) === page)
     let button = shell.hitTest(NSPoint(x: 900 - 6 - 14, y: 19))
     #expect(button != nil && button!.isDescendant(of: shell.bar))
-    let blank = shell.hitTest(NSPoint(x: 60, y: 19))
-    #expect(blank != nil && !(blank!.isDescendant(of: shell.bar)) && blank !== shell.view(in: .react))
+    #expect(shell.hitTest(NSPoint(x: 60, y: 19)) is LittleSolaraDragStrip)
   }
 
   private func workspace() -> BrowserState {
@@ -159,7 +148,7 @@ import Testing
   }
 
   @Test func copyConfirmationSurvivesRefreshAndClearsWithPageReplacement() throws {
-    let (shell, _, _) = shell()
+    let (shell, _) = shell()
     var state = try #require(SmallBarState.decode(#"{"tabId":"t","icon":"favicon","url":"https://a.test/","profileId":"p","host":"a.test","title":"A","loading":false,"progress":0,"hidden":false,"buttons":[{"id":"copy","icon":"link","size":14,"tooltip":"Copy Link"}],"profile":null,"theme":{"dark":true,"colors":{},"panelShadowOpacity":0.2}}"#))
     shell.bar.showCopyConfirmation()
     #expect(shell.bar.copied)

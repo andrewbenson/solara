@@ -497,9 +497,17 @@ enum NativeDisplayCapture {
     }
     for view in inlineViews { view.update(state(view.tabID, in: view.windowID)) }
     if !lifetime.shares.isEmpty, let snapshot {
-      for (windowID, window) in snapshot.windows where NativeWindowShell.host(windowID) != nil && !window.isSmall {
+      for (windowID, window) in snapshot.windows {
+        let ids: Set<String>
+        if window.isSmall, NativeLittleSolara.host(windowID)?.acceptsOverlay == true {
+          ids = Set(snapshot.activeTabId(windowID).map { [$0] } ?? [])
+        } else if NativeWindowShell.host(windowID) != nil {
+          ids = PaneOverlays.shared.tabIds(in: windowID)
+        } else {
+          continue
+        }
         let inlineIDs = Set(inlineViews.filter { $0.windowID == windowID }.map(\.tabID))
-        for id in PaneOverlays.shared.tabIds(in: windowID) where !inlineIDs.contains(id) {
+        for id in ids.subtracting(inlineIDs) {
           if let row = state(id, in: windowID) { bands[windowID, default: [:]][id] = row }
         }
       }

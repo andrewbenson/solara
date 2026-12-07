@@ -67,7 +67,7 @@ final class TabPoolHost {
 
   func start() {
     guard pool == nil else { return }
-    guard Self.available, let store = NativeStoreHandle.store else { return startWhenSlotsChange() }
+    guard Self.available || !NativeLittleSolara.windowIds.isEmpty, let store = WorkspaceWrites.store else { return startWhenSlotsChange() }
     if let slotObserver { NotificationCenter.default.removeObserver(slotObserver) }
     let pool = TabViewPool(make: { [weak self] tabId, windowId in self?.makePage(tabId, windowId) })
     pool.preparePlacement = { [weak self] in self?.preparePlacement() }
@@ -277,11 +277,16 @@ final class TabPoolHost {
 
   private func prepareVisiblePages(_ store: Store) {
     let state = store.state
-    let windows = NativeWindowShell.activeWindowIds.filter { windowId in
+    let windows = activePageWindows.filter { windowId in
       Splits.visiblePaneIds(state, windowId: windowId).contains { id in state.tabs[id].map(needsPage) == true }
     }
     guard !windows.isEmpty else { return }
     _ = try? store.dispatch(Command("prepareVisiblePanePages", [JSONValue(windows.sorted())]), origin: .native)
+  }
+
+  private var activePageWindows: Set<String> {
+    let browserWindows = Self.available ? NativeWindowShell.activeWindowIds : []
+    return browserWindows.union(NativeLittleSolara.windowIds)
   }
 
   private func refreshInScope(_ state: BrowserState, revision: Int) {
@@ -291,9 +296,11 @@ final class TabPoolHost {
     #endif
     guard let pool else { return }
     self.state = state
-    shellWindows.formUnion(NativeWindowShell.activeWindowIds)
+    shellWindows.formUnion(activePageWindows)
     for windowId in shellWindows {
-      if let window = NativeWindowShell.host(windowId)?.shell.window { shellNSWindows.setObject(window, forKey: windowId as NSString) }
+      if let window = NativeLittleSolara.host(windowId)?.shell.window ?? NativeWindowShell.host(windowId)?.shell.window {
+        shellNSWindows.setObject(window, forKey: windowId as NSString)
+      }
     }
     for windowId in shellWindows where state.windows[windowId] == nil { holdUntilClosed(windowId, in: state) }
     shellWindows = shellWindows.filter { state.windows[$0] != nil }
@@ -354,6 +361,7 @@ final class TabPoolHost {
   static let placeholderPageDelay: TimeInterval = 0.5
 
   private func parkAwaitingShell(_ state: BrowserState, freshIds: Set<String>, held: Set<String>) -> [TabViewWanted] {
+    guard Self.available else { return [] }
     let awaiting = Set(state.windows.keys).subtracting(shellWindows).filter { NativeWindowShell.enabled && NativeWindowShell.isBrowserWindow($0) }
     let moving = TabViewWanted.from(state, windows: awaiting, isInternal: Self.isInternal, frozen: { _ in false })
       .filter { pages[$0.tabId] != nil && !freshIds.contains($0.tabId) && !held.contains($0.tabId) }

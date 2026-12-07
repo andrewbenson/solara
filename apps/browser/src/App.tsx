@@ -10,21 +10,20 @@ import { NativeTopStripFeed } from "./components/layout/NativeTopStrip";
 import { NativeSidebar } from "./components/sidebar/NativeSidebar";
 import { useShellModal } from "./components/layout/shellModal";
 import { ShellBackdrop } from "./components/layout/ShellBackdrop";
-import { LittleSolaraWindow } from "./components/littleSolara/LittleSolaraWindow";
 import { ThemeScope } from "./lib/theme";
 import { WindowContext } from "./store/hooks";
 import { useGuestLayoutPreferences } from "./components/layout/windowLayout";
 import { useNativeWindowAnchors } from "./components/layout/nativeWindowAnchors";
 
 export function WindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
-  if (isUtilityWindowId(windowId) || (kind !== "browser" && kind !== "small")) return null;
-  return <BrowserWindowRoot windowId={windowId} kind={kind} />;
+  if (isUtilityWindowId(windowId) || kind !== "browser") return null;
+  return <BrowserWindowRoot windowId={windowId} />;
 }
 
-function BrowserWindowRoot({ windowId, kind }: { windowId: string; kind: string }) {
+function BrowserWindowRoot({ windowId }: { windowId: string }) {
   return (
     <WindowContext.Provider value={windowId}>
-      <ThemeScope>{kind === "small" ? <LittleSolaraWindow /> : <BrowserWindow windowId={windowId} />}</ThemeScope>
+      <ThemeScope><BrowserWindow windowId={windowId} /></ThemeScope>
     </WindowContext.Provider>
   );
 }

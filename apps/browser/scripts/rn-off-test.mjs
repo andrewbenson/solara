@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "settings", "sync", "calibrate"];
-const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "settings"];
+const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "little-solara", "settings", "sync", "calibrate"];
+const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "audit", "little-solara", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
 
 Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
@@ -34,6 +34,7 @@ listener this script owns, so any request React Native makes for its bundle or t
   layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
+  little-solara  open an outside link in Little Solara, use its native chrome, expand and close
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
   sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
            joins with A's recovery phrase, a profile rename on each reaches the other), then a third with React Native
@@ -156,16 +157,17 @@ const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
 
 const running = new Set();
 let auditing = false;
-const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true, fixture }) => {
+const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true, fixture, urls, settings = {} }) => {
   const saved = fixture ?? (fresh && tabs ? session({
     tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })),
     settings: {
       showSelectionSearch: true,
+      ...settings,
       developerMode: { default: { on: [], off: ["127.0.0.1"], reload: "reload" } },
     },
   }) : undefined);
   const app = await launch(appPath, {
-    data: join(scratch, name), fresh, onboarded, ready: false, session: saved, js: `localhost:${metro.port}`,
+    data: join(scratch, name), fresh, onboarded, ready: false, session: saved, urls, js: `localhost:${metro.port}`,
     env: { SOLARA_REACT_NATIVE: off ? "0" : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
@@ -312,12 +314,100 @@ if (legs.includes("safe")) {
 
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
+if (legs.includes("little-solara")) await runLittleSolara();
 if (legs.includes("settings")) await runSettingsActions();
 if (legs.includes("sync")) await runNativeSync();
 if (legs.includes("layout")) await runLayout();
 if (legs.includes("calibrate")) {
   calibrating = true;
   await runLaunch("calibrate");
+}
+
+async function runLittleSolara() {
+  const metro = await listenMetro();
+  const pages = await listenPages();
+  const settings = { openLinksInLittleSolara: true, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false };
+  const launchLink = (name) => start(name, { off: true, metro, pages, settings, urls: [pages.url(name)] });
+  const small = (snap) => snap.windows?.find((w) => w.kind === "small");
+  const bar = (win) => win?.media?.["littleSolara.bar"]?.[0]?.frames;
+  const visibleSmall = (app) => until("Little Solara is visible", () => snapshot(app), (s) => small(s)?.visible);
+  const click = (app, windowId, x, y) => app.probe("input.click", { windowId, x, y, asKey: true }, { timeout: 5000 });
+  const clickControl = (app, win, control) => {
+    const [x, y, width, height] = bar(win)[control];
+    return click(app, win.id, x + width / 2, y + height / 2);
+  };
+  let app;
+  try {
+    const name = "little-link";
+    app = await launchLink(name);
+    const launchState = await storeOpened(app);
+    await check("little-solara-link-loads", async () => {
+      assert.equal(launchState.reactNativeStarted, false);
+      const url = pages.url(name);
+      const read = async () => {
+        const state = await snapshot(app);
+        const win = small(state);
+        const tab = state.tabs.find((t) => t.id === win?.selectedTabId);
+        return { win: win && { id: win.id, visible: win.visible, frame: win.frame }, tab };
+      };
+      const { win, tab } = await until("the linked page loaded in Little Solara", read, ({ win, tab }) =>
+        win?.visible && tab?.url === url && tab.title === name && tab.live, 15000);
+      assert.ok(pages.hits.includes(`/${name}`));
+      assert.equal(tab.windowId, win.id);
+      const page = await app.page((target) => target.url === pages.url(name), { timeout: 5000 });
+      try {
+        const [title, width, height] = await page.eval("[document.title, innerWidth, innerHeight]");
+        assert.equal(title, name);
+        assert.deepEqual([width, height], [win.frame.width - 12, win.frame.height - 44]);
+        return { id: win.id, tabId: tab.id, frame: win.frame, viewport: [width, height] };
+      } finally {
+        page.close();
+      }
+    });
+    await check("little-solara-chrome", async () => {
+      const state = await until("the bar exposes its three controls", () => snapshot(app), (s) => {
+        const frames = bar(small(s));
+        return frames?.field && frames?.copy && frames?.open;
+      });
+      const win = small(state);
+      assert.deepEqual(bar(win).open, [win.contentFrame.width - 34, 5, 28, 28]);
+      await clickControl(app, win, "field");
+      await until("the address field opens the panel", () => snapshot(app), (s) => small(s)?.panelOpen);
+      await click(app, win.id, win.contentFrame.width / 2, win.contentFrame.height - 40);
+      await until("clicking the page dismisses the panel", () => snapshot(app), (s) => small(s)?.panelOpen === false);
+      return { frames: bar(win) };
+    });
+    await check("little-solara-expands-page", async () => {
+      const win = small(await visibleSmall(app));
+      const page = await app.page((target) => target.url === pages.url(name), { timeout: 5000 });
+      try {
+        await page.eval("globalThis.littleSolaraReceipt = document.title");
+        await clickControl(app, win, "open");
+        const moved = await until("the same tab moves into the main window", () => snapshot(app), (s) =>
+          !s.windows.some((w) => w.id === win.id) && browserWindow(s)?.selectedTabId === win.selectedTabId &&
+          s.tabs.some((t) => t.id === win.selectedTabId && t.windowId === "w1" && t.live));
+        assert.equal(await page.eval("globalThis.littleSolaraReceipt"), name);
+        return { tabId: win.selectedTabId, window: browserWindow(moved).id };
+      } finally {
+        page.close();
+      }
+    });
+    await stop(app);
+    app = await launchLink("little-close");
+    await storeOpened(app);
+    await check("little-solara-close", async () => {
+      const win = small(await visibleSmall(app));
+      await press(app, "w", 13, ["command"], { ...inPage, windowId: win.id });
+      const closed = await until("Close removes the small window", () => snapshot(app), (s) =>
+        !s.windows.some((w) => w.id === win.id) && !s.tabs.some((t) => t.id === win.selectedTabId));
+      assert.ok(browserWindow(closed)?.visible);
+      return { id: win.id };
+    });
+  } finally {
+    if (app) await stop(app).catch(() => {});
+    metro.close();
+    pages.close();
+  }
 }
 
 async function runNativeSync() {

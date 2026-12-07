@@ -143,6 +143,86 @@ struct SidebarChromeTests {
     #expect(actions == [.installUpdate])
   }
 
+  func press(_ pill: SidebarUpdatePill, _ type: NSEvent.EventType) {
+    let event = NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    if type == .leftMouseDown { pill.mouseDown(with: event) } else { pill.mouseUp(with: event) }
+  }
+
+  @Test(arguments: [true, false]) func updatePillIsFrostedGlassUnderItsLabel(dark: Bool) throws {
+    SidebarDisplayOptions.reducesTransparencyOverride = false
+    defer { SidebarDisplayOptions.reducesTransparencyOverride = nil }
+    let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+    var next = state(update: SidebarUpdatePillState(text: "New Solara Version Available"))
+    next.dark = dark
+    next.theme = ["windowTint": "#203040", "textPrimary": dark ? "#ffffff" : "#000000"]
+    view.update(next)
+    let pill = view.updatePill
+    pill.layoutSubtreeIfNeeded()
+    let glass = try #require(pill.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+    #expect(!glass.isHidden)
+    #expect(glass.style == .regular)
+    #expect(glass.frame == pill.bounds)
+    #expect(glass.cornerRadius == 15)
+    #expect(glass.appearance?.name == (dark ? .darkAqua : .aqua))
+    let sidebar = SelectedTabTint.sidebar(next.theme, dark: dark)
+    #expect(glass.tintColor == SidebarUpdatePillMetrics.glassTint(sidebar, dark: dark))
+    let label = try #require(pill.subviews.first { $0 is NSTextField })
+    #expect(pill.subviews.firstIndex(of: glass)! < pill.subviews.firstIndex(of: label)!)
+    #expect((label as? NSTextField)?.textColor == SidebarPalette.parse(next.theme["textPrimary"]))
+    #expect(pill.solidBase.isHidden)
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: dark, hovered: false, pressed: false).cgColor)
+    #expect(pill.overlay.borderColor == SidebarUpdatePillMetrics.edge(dark: dark).cgColor)
+  }
+
+  @Test func updatePillGlassKeepsItsHoverAndPressFeedback() {
+    SidebarDisplayOptions.reducesTransparencyOverride = false
+    defer { SidebarDisplayOptions.reducesTransparencyOverride = nil }
+    let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+    var next = state(update: SidebarUpdatePillState(text: "New Solara Version Available"))
+    next.dark = true
+    view.update(next)
+    let pill = view.updatePill
+    pill.hovered = true
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: true, hovered: true, pressed: false).cgColor)
+    press(pill, .leftMouseDown)
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: true, hovered: true, pressed: true).cgColor)
+    press(pill, .leftMouseUp)
+    pill.hovered = false
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: true, hovered: false, pressed: false).cgColor)
+  }
+
+  @Test func aHiddenUpdatePillMakesNoGlass() {
+    let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+    view.update(state())
+    #expect(view.updatePill.isHidden)
+    #expect(!view.updatePill.subviews.contains { $0 is NSGlassEffectView })
+  }
+
+  @Test func updatePillWithReducedTransparencyIsAnOpaqueSidebarPlate() throws {
+    SidebarDisplayOptions.reducesTransparencyOverride = true
+    defer { SidebarDisplayOptions.reducesTransparencyOverride = nil }
+    let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+    var next = state(update: SidebarUpdatePillState(text: "New Solara Version Available"))
+    next.theme = ["windowTint": "#e0e8f0"]
+    view.update(next)
+    let pill = view.updatePill
+    let shownGlass = pill.subviews.compactMap { $0 as? NSGlassEffectView }.filter { !$0.isHidden }
+    #expect(shownGlass.isEmpty)
+    #expect(!pill.solidBase.isHidden)
+    #expect(pill.solidBase.backgroundColor == SelectedTabTint.sidebar(next.theme, dark: false).withAlphaComponent(1).cgColor)
+    #expect(pill.solidBase.backgroundColor?.alpha == 1)
+  }
+
+  @Test func toolbarUpdatePillStaysAFlatPlate() throws {
+    let pill = SidebarUpdatePill()
+    pill.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
+    pill.set(SidebarUpdatePillState(text: "Update"), color: .labelColor, dark: false)
+    pill.layoutSubtreeIfNeeded()
+    #expect(!pill.subviews.contains { $0 is NSGlassEffectView })
+    #expect(pill.solidBase.isHidden)
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: false, hovered: false, pressed: false).cgColor)
+  }
+
   @Test func chromeDecodesWithAndWithoutUpdate() {
     let base = ##"{"controls":{"title":"W","incognito":false,"profiles":1,"nameColor":"#000","downloadsOpen":false,"downloadsTooltip":"D"},"downloads":false,"addressBar":false,"dark":true,"theme":{},"dots":[],"savedWidth":190,"dropOver":false"##
     #expect(SidebarChromeState.decode(base + "}")?.update == nil)

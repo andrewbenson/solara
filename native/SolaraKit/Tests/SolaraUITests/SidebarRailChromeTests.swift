@@ -90,6 +90,24 @@ struct SidebarRailChromeTests {
     #expect(actions == [.installUpdate])
   }
 
+  @Test func railUpdateIsARoundGlassButton() throws {
+    SidebarDisplayOptions.reducesTransparencyOverride = false
+    defer { SidebarDisplayOptions.reducesTransparencyOverride = nil }
+    let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 42, height: 700))
+    view.update(state(rail: true, update: true))
+    let pill = view.updatePill
+    pill.layoutSubtreeIfNeeded()
+    let glass = try #require(pill.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+    #expect(!glass.isHidden)
+    #expect(glass.frame == NSRect(x: 0, y: 0, width: 34, height: 34))
+    #expect(glass.cornerRadius == 17)
+    #expect(glass.appearance?.name == .aqua)
+    let icon = try #require(pill.subviews.first { $0 is NSImageView && !$0.isHidden })
+    #expect(pill.subviews.firstIndex(of: glass)! < pill.subviews.firstIndex(of: icon)!)
+    pill.hovered = true
+    #expect(pill.overlay.backgroundColor == SidebarUpdatePillMetrics.fill(dark: false, hovered: true, pressed: false).cgColor)
+  }
+
   @Test func fullWidthFooterAndUpdateUseFortyPointProfileBar() {
     let view = SidebarChromeView(frame: NSRect(x: 0, y: 0, width: 240, height: 700))
     view.update(state(rail: false, update: true))

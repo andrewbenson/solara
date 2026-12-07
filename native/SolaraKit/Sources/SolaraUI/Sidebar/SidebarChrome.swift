@@ -504,7 +504,7 @@ public final class SidebarChromeView: NSView {
 
     updatePill.isHidden = state.update == nil
     if let update = state.update {
-      updatePill.set(update, color: color("textPrimary"), dark: state.dark, rail: state.rail)
+      updatePill.set(update, color: color("textPrimary"), dark: state.dark, rail: state.rail, sidebar: SelectedTabTint.sidebar(state.theme, dark: state.dark))
       let pill = SidebarUpdatePillMetrics.self
       let height = state.rail ? pill.railHeight : pill.height
       let pillWidth = state.rail ? height : max(0, width - pill.sideInset * 2)

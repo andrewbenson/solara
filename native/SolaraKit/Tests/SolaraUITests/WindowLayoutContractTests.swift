@@ -92,7 +92,11 @@ struct WindowLayoutContractTests {
     state.find["a"] = FindState(json: ["open": true, "query": "visible", "count": 2, "active": 1])
     state.find["b"] = FindState(json: ["open": true, "query": "hidden", "count": 4, "active": 1])
     func find() throws -> [String: FindState] {
-      try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true, includePageMounts: true)).findByTab
+      let guest = try #require(WindowGuestProjection(state: state, windowId: "w", nativeRail: false, legacyGuest: true, includePageMounts: true))
+      let visible = guest.paneTabIds + (guest.peekTabId.map { [$0] } ?? [])
+      return visible.reduce(into: [:]) { found, id in
+        found[id] = PageMountProjection.openFind(state, windowId: "w", tabId: id, paneTabIds: guest.paneTabIds)
+      }
     }
 
     #expect(try find()["a"] == nil)

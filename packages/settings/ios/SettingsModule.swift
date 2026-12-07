@@ -87,6 +87,9 @@ public class SettingsModule: Module {
       self.historyMigrationObserver = NotificationCenter.default.addObserver(forName: NativeLegacyHistoryMigration.didEvaluate, object: nil, queue: .main) { _ in
         projectionSink.module?.sendEvent("onHistoryMigrationEvaluated", [:])
       }
+      DispatchQueue.main.async { MainActor.assumeIsolated {
+        NativeMemoryTrim.shared.appContext = projectionSink.module?.appContext
+      } }
     }
 
     OnDestroy {

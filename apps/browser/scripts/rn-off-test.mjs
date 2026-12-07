@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "off", "audit", "calibrate"];
-const DEFAULT_LEGS = ["control", "off", "audit"];
+const LEGS = ["control", "off", "audit", "settings", "calibrate"];
+const DEFAULT_LEGS = ["control", "off", "audit", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>]
 
-Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through the native probes, never ac.*.
+Solara launched with React Native off (SOLARA_REACT_NATIVE=0), read only through native probes. The Settings leg
+also uses a React Native control to exercise the existing JavaScript CSV entry points.
 Each launch is hidden, with its own data folder, and points React Native's bundle location (SOLARA_JS_LOCATION) at a
 listener this script owns, so any request React Native makes for its bundle or the packager's status is counted.
 
@@ -28,6 +29,7 @@ listener this script owns, so any request React Native makes for its bundle or t
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
+  settings  run Settings actions with React Native off and on, with a password CSV round trip across both
   calibrate  not run by default: the same window, tab, Settings and audit checks with React Native on, its JS from
            Metro on METRO_PORT, and no expected failures; every check must pass there, or it can't tell when a later
            slice fixes its feature
@@ -146,10 +148,10 @@ const until = async (what, read, accept, ms = auditing ? 8000 : 20000) => {
 
 const running = new Set();
 let auditing = false;
-const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {} }) => {
-  const fixture = tabs ? session({ tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })) }) : undefined;
+const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env = {}, fresh = true }) => {
+  const fixture = fresh && tabs ? session({ tabs: Array.from({ length: tabs }, (_, i) => ({ id: `t${i + 1}`, url: pages.url(`${name}-${i + 1}`), title: `${name}-${i + 1}` })) }) : undefined;
   const app = await launch(appPath, {
-    data: join(scratch, name), fresh: true, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
+    data: join(scratch, name), fresh, onboarded, ready: false, session: fixture, js: `localhost:${metro.port}`,
     env: { SOLARA_REACT_NATIVE: off ? "0" : null, ...env },
   });
   running.add(app);
@@ -189,9 +191,156 @@ if (legs.includes("control")) {
 
 let pageName = "off";
 if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
+if (legs.includes("settings")) await runSettingsActions();
 if (legs.includes("calibrate")) {
   calibrating = true;
   await runLaunch("calibrate");
+}
+
+async function runSettingsActions() {
+  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const pages = await listenPages();
+  let control;
+  let native;
+  const userMarker = "settingsCSVUserFixture872";
+  const passwordMarker = "settingsCSVPasswordFixture872";
+  const fixture = { origin: "https://settings-fixture.example", user: `${userMarker},"é"`, password: `${passwordMarker}, "quoted"\r\nline` };
+  const actionChecks = ["privacy", "autofill", "passwords", "sync", "memory"];
+  const flags = { SOLARA_NATIVE_SYNC: "1", SOLARA_TEST_REAUTH: "granted" };
+  const select = (app, file) => writeFileSync(join(app.data, "file-chooser.txt"), file + "\n");
+  const run = async (app, mode) => {
+    const folder = join(app.data, "sync-fixture");
+    mkdirSync(folder);
+    for (const action of actionChecks) {
+      await check(`settings-${mode}-${action}`, async () => {
+        if (action === "passwords") {
+          writeFileSync(join(app.data, "passwords-output.csv"), "This fixture file should be replaced.\n", { mode: 0o600 });
+          select(app, join(app.data, "passwords-input.csv"));
+        }
+        if (action === "sync") select(app, folder);
+        const result = await app.probe("settings.actions", { action }, { timeout: 90000 });
+        const failed = Object.keys(result).filter((key) => result[key] !== true);
+        assert.ok(Object.keys(result).length && failed.length === 0, `failed checks: ${failed.join(", ")}`);
+        return Object.keys(result);
+      });
+    }
+  };
+  try {
+    control = await start("settings-control", { off: false, metro, pages, env: flags });
+    await control.ready();
+    const jsExport = join(control.data, "fixture-js.csv");
+    const inputReady = await check("passwords-js-export", async () => {
+      writeFileSync(jsExport, "This fixture file should be replaced.\n", { mode: 0o600 });
+      select(control, jsExport);
+      const ok = await control.eval(`
+        const cef = globalThis.expo.modules.SolaraCEF;
+        return cef.savePassword("", ${q(fixture.origin)}, ${q(fixture.user)}, ${q(fixture.password)}).then(saved => {
+          if (saved?.error) return false;
+          return cef.exportPasswords("").then(result => result.status === "succeeded")
+            .finally(() => cef.deletePassword("", ${q(fixture.origin)}, ${q(fixture.user)}));
+        });
+      `, { timeout: 20000 });
+      assert.equal(ok, true, "legacy JS API exported the fixture");
+    });
+    if (inputReady) copyFileSync(jsExport, join(control.data, "passwords-input.csv"));
+    await run(control, "on");
+    const fakeMetro = await listenMetro();
+    try {
+      await check("settings-off-sync-js-fallback", async () => {
+        const fallback = await start("settings-sync-fallback", {
+          off: true, metro: fakeMetro, pages,
+          env: { ...flags, SOLARA_NATIVE_SYNC: "0", SOLARA_SYNC_DEFAULT_FOLDER: join(scratch, "fallback-sync") },
+        });
+        try {
+          assert.equal((await storeOpened(fallback)).reactNativeStarted, false);
+          await until("the launch selects the fallback", () => fallback.probe("sync.status"),
+            (status) => status.engine === "fallback");
+          mkdirSync(join(scratch, "fallback-sync"));
+          const result = await fallback.probe("sync.enable", {}, { timeout: 20000 });
+          assert.equal(result.enabled, false, "the fallback cannot create an installation without React Native");
+          assert.equal((await storeOpened(fallback)).nativeSetup?.pairing?.bootstrapped, false);
+          assert.equal(existsSync(join(fallback.data, "sync.json")), false, "headless sync never wrote metadata");
+          assert.equal(fallback.output().split("sync needs React Native this launch").length - 1, 1);
+          assert.equal(fakeMetro.connections(), 0);
+        } finally {
+          await stop(fallback);
+        }
+      });
+      await check("settings-off-sync-js-repair", async () => {
+        const name = "settings-sync-repair";
+        const folder = join(scratch, "repair-sync");
+        mkdirSync(folder);
+        const env = { ...flags, SOLARA_SYNC_REDESIGN: "0", SOLARA_SYNC_DEFAULT_FOLDER: folder };
+        const seed = await start(name, { off: true, metro: fakeMetro, pages, env });
+        const metadata = join(seed.data, "sync.json");
+        try {
+          await storeOpened(seed);
+          await until("the Swift session is ready to create an installation", () => seed.probe("sync.status"),
+            (status) => status.engine === "swift" && status.status === "off");
+          const result = await seed.probe("sync.enable", {}, { timeout: 20000 });
+          assert.equal(result.enabled, true, `the fixture creates a native sync installation (${result.failure})`);
+        } finally {
+          await stop(seed);
+        }
+        const before = readFileSync(metadata);
+        const damaged = join(seed.data, "sync-journal-b-0061-99.nns");
+        writeFileSync(damaged, "damaged fixture");
+        const repair = await start(name, { off: true, metro: fakeMetro, pages, fresh: false, env });
+        try {
+          assert.equal((await storeOpened(repair)).reactNativeStarted, false);
+          await until("the launch detects that JS repair is needed", () => repair.probe("sync.status"),
+            (status) => status.engine === "repair");
+          assert.equal((await storeOpened(repair)).nativeSetup?.pairing?.bootstrapped, false);
+          assert.equal(repair.output().split("sync needs React Native this launch").length - 1, 1);
+        } finally {
+          await stop(repair);
+        }
+        assert.ok(before.equals(readFileSync(metadata)), "headless repair must preserve installation metadata byte for byte");
+        assert.ok(existsSync(damaged), "headless repair leaves the damaged journal for React Native");
+        assert.equal(fakeMetro.connections(), 0);
+      });
+      native = await start("settings-native", { off: true, metro: fakeMetro, pages, env: flags });
+      const state = await storeOpened(native);
+      assert.equal(state.reactNativeStarted, false);
+      if (inputReady) copyFileSync(jsExport, join(native.data, "passwords-input.csv"));
+      await run(native, "off");
+      await check("passwords-csv-round-trip", async () => {
+        const swiftExport = join(native.data, "passwords-output.csv");
+        const controlExport = join(control.data, "passwords-output.csv");
+        const original = readFileSync(jsExport);
+        assert.ok(original.equals(readFileSync(swiftExport)), "Swift export matches the JS export byte for byte");
+        assert.ok(original.equals(readFileSync(controlExport)), "React Native on produces the same bytes");
+        const matched = await control.eval(`
+          return globalThis.expo.modules.SolaraImportAdapter.importPasswordsCSV(${q(swiftExport)}).then(json => {
+            const rows = JSON.parse(json);
+            return rows.length === 1 && rows[0].url.startsWith(${q(fixture.origin)}) &&
+              rows[0].username === ${q(fixture.user)} && rows[0].password === ${q(fixture.password)};
+          });
+        `, { timeout: 10000 });
+        assert.equal(matched, true, "legacy JS API imported the Swift export");
+        assert.equal(fakeMetro.connections(), 0, "native actions did not start React Native");
+        for (const app of [control, native]) {
+          const output = app.output();
+          assert.ok(!output.includes(userMarker) && !output.includes(passwordMarker), "fixture credential contents are absent from the app log");
+          const csvFiles = readdirSync(app.data).filter((name) => name.endsWith(".csv")).sort();
+          const expected = ["passwords-input.csv", "passwords-output.csv"];
+          if (app === control) expected.unshift("fixture-js.csv");
+          assert.deepEqual(csvFiles, expected, "only the selected CSV and fixture input files remain");
+        }
+      });
+    } finally {
+      if (native) await stop(native).catch((e) => rep.log(`couldn't quit Settings native: ${e.message}`));
+      fakeMetro.close();
+    }
+  } finally {
+    if (control) await stop(control).catch((e) => rep.log(`couldn't quit Settings control: ${e.message}`));
+    for (const app of [control, native].filter(Boolean)) {
+      for (const leaf of ["fixture-js.csv", "passwords-input.csv", "passwords-output.csv"]) {
+        rmSync(join(app.data, leaf), { force: true });
+      }
+    }
+    pages.close();
+  }
 }
 
 async function runLaunch(mode) {

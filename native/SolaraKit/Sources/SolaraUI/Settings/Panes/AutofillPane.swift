@@ -39,6 +39,19 @@ public struct AddressInput: Hashable, Sendable {
   public var phone: String
   public var email: String
 
+  public init(id: String? = nil, name: String, organization: String = "", street: String = "", city: String = "", state: String = "", postalCode: String = "", country: String = "", phone: String = "", email: String = "") {
+    self.id = id
+    self.name = name
+    self.organization = organization
+    self.street = street
+    self.city = city
+    self.state = state
+    self.postalCode = postalCode
+    self.country = country
+    self.phone = phone
+    self.email = email
+  }
+
   public var fields: [String: String] {
     var fields = ["name": name, "organization": organization, "street": street, "city": city, "state": state, "postalCode": postalCode, "country": country, "phone": phone, "email": email]
     if let id { fields["id"] = id }
@@ -95,6 +108,13 @@ public struct CardInput: Hashable, Sendable {
   public var name: String
   public var expMonth: Int?
   public var expYear: Int?
+
+  public init(id: String? = nil, name: String, expMonth: Int? = nil, expYear: Int? = nil) {
+    self.id = id
+    self.name = name
+    self.expMonth = expMonth
+    self.expYear = expYear
+  }
 }
 
 public struct AutofillEnabled: Hashable, Sendable {

@@ -1,21 +1,40 @@
 import AppKit
 import SolaraCore
 import CoreGraphics
+import ExpoModulesCore
 import Foundation
+import os
 import SolaraStore
 import SolaraUI
+
+private final class WeakHeapRuntime: @unchecked Sendable {
+  private weak var context: AppContext?
+  private weak var runtime: ExpoRuntime?
+
+  init(context: AppContext, runtime: ExpoRuntime) {
+    self.context = context
+    self.runtime = runtime
+  }
+
+  func current() -> ExpoRuntime? {
+    guard let runtime, context?._runtime === runtime else { return nil }
+    return runtime
+  }
+}
 
 @MainActor
 final class NativeMemoryTrim {
   static let shared = NativeMemoryTrim()
 
+  weak var appContext: AppContext?
   private var started = false
-  private var quitting = false
+  private let quitState = OSAllocatedUnfairLock(initialState: (quitting: false, generation: 0))
+  private var quitting: Bool { quitState.withLock { $0.quitting } }
+  private var quitGeneration: Int { quitState.withLock { $0.generation } }
   private var baselineRevision = 0
   private var schedule: MemoryTrimSchedule?
   private var timer: DispatchWorkItem?
   private var generation = 0
-  private var quitGeneration = 0
   private var quitObservers: [NSObjectProtocol] = []
 
   private init() {}
@@ -43,8 +62,10 @@ final class NativeMemoryTrim {
       quitObservers.append(NotificationCenter.default.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in
         MainActor.assumeIsolated {
           let trim = NativeMemoryTrim.shared
-          trim.quitting = quitting
-          if quitting { trim.quitGeneration += 1 }
+          trim.quitState.withLock {
+            $0.quitting = quitting
+            if quitting { $0.generation += 1 }
+          }
         }
       })
     }
@@ -52,19 +73,96 @@ final class NativeMemoryTrim {
 
   private static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded(.down) }
 
-  private static var inputIdleSeconds: Double {
+  private nonisolated static var inputIdleSeconds: Double {
     guard NSRunningApplication.current.isActive else { return 3600 }
     return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
   }
 
-  private func trim() {
+  func trim(completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
     let requestedGeneration = quitGeneration
-    Task {
-      guard !quitting, quitGeneration == requestedGeneration else { return }
-      _ = try? await SettingsJS.shared.invoke("memory.compact", [], timeout: 3)
-      guard !quitting, quitGeneration == requestedGeneration else { return }
-      guard !["off", "0", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_MEMORY_TRIM_ENGINE"] ?? "") else { return }
-      SolaraCoreServices.call("ac_memory_trim", profile: "", args: nil) { @Sendable _ in }
+    var engineTrimmed = false
+    let engineTrim = DispatchWorkItem { [weak self] in
+      guard !engineTrimmed else { return }
+      engineTrimmed = true
+      guard let self, !self.quitting, self.quitGeneration == requestedGeneration else { return completion(false) }
+      guard !["off", "0", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_MEMORY_TRIM_ENGINE"] ?? "") else { return completion(false) }
+      SolaraCoreServices.call("ac_memory_trim", profile: "", args: nil) { @Sendable result in completion(result["ok"] as? Bool == true) }
+    }
+    guard !["off", "0", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_MEMORY_TRIM_HEAP"] ?? ""),
+          let runtime = appContext?._runtime else {
+      engineTrim.perform()
+      return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: engineTrim)
+    compactHeap(runtime, previous: nil, steps: 0, postponed: 0, due: nil, generation: requestedGeneration) {
+      engineTrim.perform()
+      engineTrim.cancel()
+    }
+  }
+
+  private func compactHeap(
+    _ runtime: ExpoRuntime, previous: Double?, steps: Int, postponed: Int, due: DispatchTime?,
+    generation: Int, finished: @escaping @MainActor () -> Void
+  ) {
+    guard !quitting, quitGeneration == generation, let context = appContext, context._runtime === runtime else { return finished() }
+    let quitState = quitState
+    let heapRuntime = WeakHeapRuntime(context: context, runtime: runtime)
+    runtime.schedule { @Sendable in
+      guard let runtime = heapRuntime.current(),
+            quitState.withLock({ !$0.quitting && $0.generation == generation }) else {
+        DispatchQueue.main.async { finished() }
+        return
+      }
+      let started = DispatchTime.now()
+      let late = due.map { started.uptimeNanoseconds >= $0.uptimeNanoseconds + 50_000_000 } ?? false
+      let canCollect = !late && Self.inputIdleSeconds >= 2
+      let result = Self.heapStep(runtime, previous: previous, collect: canCollect)
+      DispatchQueue.main.async {
+        guard let runtime = heapRuntime.current(), !self.quitting, self.quitGeneration == generation, self.appContext?._runtime === runtime,
+              let result else { return finished() }
+        if !canCollect {
+          guard postponed < 30 else { return finished() }
+          let next = DispatchTime.now() + 1
+          DispatchQueue.main.asyncAfter(deadline: next) {
+            guard let runtime = heapRuntime.current() else { return finished() }
+            self.compactHeap(runtime, previous: result.before, steps: steps, postponed: postponed + 1, due: next, generation: generation, finished: finished)
+          }
+        } else if result.after < result.before, steps + 1 < 8 {
+          let next = DispatchTime.now() + 0.25
+          DispatchQueue.main.asyncAfter(deadline: next) {
+            guard let runtime = heapRuntime.current() else { return finished() }
+            self.compactHeap(runtime, previous: result.after, steps: steps + 1, postponed: postponed, due: next, generation: generation, finished: finished)
+          }
+        } else {
+          finished()
+        }
+      }
+    }
+  }
+
+  private nonisolated static func heapStep(
+    _ runtime: ExpoRuntime, previous: Double?, collect: Bool
+  ) -> (before: Double, after: Double)? {
+    if let previous, !collect { return (previous, previous) }
+    func heapSize() throws -> Double? {
+      let value = try runtime.eval("""
+        typeof globalThis.gc === "function" &&
+          typeof globalThis.HermesInternal?.getInstrumentedStats === "function"
+          ? globalThis.HermesInternal.getInstrumentedStats()?.js_heapSize
+          : undefined
+        """)
+      return value.isNumber() ? value.getDouble() : nil
+    }
+    do {
+      guard let before = try previous ?? heapSize() else { return nil }
+      guard collect else { return (before, before) }
+      let collected = try runtime.eval("""
+        typeof globalThis.gc === "function" && (globalThis.gc(), true)
+        """)
+      guard collected.getBool() else { return nil }
+      return (before, try heapSize() ?? before)
+    } catch {
+      return nil
     }
   }
 

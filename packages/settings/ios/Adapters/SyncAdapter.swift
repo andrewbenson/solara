@@ -114,7 +114,10 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     else { SettingsJS.shared.fire("sync.setProfileSynced", profileId, on) }
   }
 
-  func addRemoteProfile(_ syncId: String) { SettingsJS.shared.fire("sync.addRemoteProfile", syncId) }
+  func addRemoteProfile(_ syncId: String) {
+    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.addFromSettings(syncId) } }
+    else { SettingsJS.shared.fire("sync.addRemoteProfile", syncId) }
+  }
   func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool {
     guard let installation, let confirmed = SyncModule.settingsInstallation(installation) else { return false }
     if Self.nativeInstallationEnabled { return SyncModule.removeFromSettings(syncId, token: token, installation: installation) }
@@ -208,7 +211,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   }
 
   static func badge(_ dict: [String: Any]) -> SyncProfileBadge {
-    SyncProfileBadge(name: dict.string("name") ?? "", accentHex: dict.string("accentHex") ?? "", icon: dict.string("icon"))
+    let accent = dict.string("accentHex") ?? dict.string("color").flatMap(ProfileColorValue.init(rawValue:))?.swatch ?? ProfileColorValue.plum.swatch
+    return SyncProfileBadge(name: dict.string("name") ?? "", accentHex: accent, icon: dict.string("icon"))
   }
 
   static func heldPasswords(_ dict: [String: Any]) -> SyncHeldPasswords? {

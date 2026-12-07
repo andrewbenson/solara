@@ -11,6 +11,7 @@ import SolaraProbes
 import SolaraStore
 import SolaraShell
 import SolaraSync
+import SolaraSyncAdapter
 import SolaraSettingsAdapter
 import SolaraStoreAdapter
 import SolaraUI
@@ -85,13 +86,21 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
         case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
+        case "settings.actions":
+          guard request.args.keys.count == 1, let action = request.args["action"] as? String,
+                ["privacy", "autofill", "passwords", "sync", "memory"].contains(action) else { throw ProbeFailure.invalidArgument }
+          Task {
+            let result = await SettingsActionProbe.run(action)
+            self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
+          }
+          continue
         case "input.key":
           let keys = Set(request.args.keys)
           guard keys.isSuperset(of: ["windowId", "key", "modifiers", "keyCode"]),
@@ -206,7 +215,8 @@ final class ProbeHost {
         case "sync.status":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           let engine = NativeSyncSelection.latch.decided
-          response = ["id": id, "protocol": 1, "result": ["engine": engine?.rawValue ?? "undecided", "repair": engine == .repair]]
+          response = ["id": id, "protocol": 1, "result": ["engine": engine?.rawValue ?? "undecided", "repair": engine == .repair,
+            "status": SyncModule.presentation?["status"] as? String ?? "unavailable"]]
         case "sync.enable":
           guard request.args.isEmpty, let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"], !folder.isEmpty else { throw ProbeFailure.invalidArgument }
           let probeId = id

@@ -173,6 +173,14 @@ public final class ImportService: @unchecked Sendable {
   @MainActor public static var devChosenFile: String?
   #endif
 
+  public static func readPasswordsCSV(_ path: String) async throws -> [Credential] {
+    try await withCheckedThrowingContinuation { continuation in
+      work.async {
+        continuation.resume(with: Result { try PasswordsCSV.load(ImportModule.fileURL(path)) })
+      }
+    }
+  }
+
   @MainActor public static func chooseFile(_ kind: String) async -> String? {
     #if DEBUG
     if let chosen = devChosenFile {

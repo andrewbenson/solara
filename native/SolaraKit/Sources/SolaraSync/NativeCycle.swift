@@ -390,7 +390,15 @@ private final class NativeCycle {
       }
 
       let scope = "p:\(syncIdOf(link))"
-      let state = scopes[scope] ?? freshScope(scope)
+      let state: ScopeState
+      if link["awaitRemote"] == true {
+        state = freshScope(scope, awaitRemote: true)
+        var next = link.object ?? [:]
+        next["awaitRemote"] = nil
+        links[id] = .object(next)
+      } else {
+        state = scopes[scope] ?? freshScope(scope)
+      }
       scopes[scope] = state
       let linksSaved = await checkpointBookmarkLinks()
       try Task.checkCancellation()

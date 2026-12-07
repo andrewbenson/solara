@@ -1,8 +1,4 @@
 import { nativeSettingsAvailable, publishSettingsTopic, serveNativeSettings, type SettingsHandler } from "@solara/settings";
-import { compactMemory } from "../../lib/memoryTrim";
-import { autofillHandlers } from "./native/autofill";
-import { passwordsHandlers, publishPasswords } from "./native/passwords";
-import { privacyHandlers, publishPrivacy } from "./native/privacy";
 import { syncHandlers } from "./native/sync";
 
 const handlers: Record<string, SettingsHandler> = {};
@@ -17,10 +13,6 @@ export function addNativeSettingsHandlers(added: Record<string, SettingsHandler>
   if (started) publish();
 }
 
-const coreHandlers: Record<string, SettingsHandler> = {
-  "memory.compact": () => compactMemory(),
-};
-
 function updateChecksNote() {
   return null;
 }
@@ -30,10 +22,6 @@ export function startNativeSettings(): boolean {
     bridgeStarted = true;
     Object.assign(
       handlers,
-      coreHandlers,
-      privacyHandlers,
-      passwordsHandlers,
-      autofillHandlers,
       syncHandlers,
     );
     serveNativeSettings(handlers);
@@ -42,6 +30,6 @@ export function startNativeSettings(): boolean {
   if (!nativeSettingsAvailable()) return false;
   started = true;
   publishSettingsTopic("about.updateChecksNote", updateChecksNote());
-  for (const publish of [publishPrivacy, publishPasswords, ...publishers]) publish();
+  for (const publish of publishers) publish();
   return true;
 }

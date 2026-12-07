@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SolaraCore
 import SolaraShell
 import SolaraSyncAdapter
 import Carbon
@@ -7,6 +8,136 @@ import SwiftUI
 import SolaraModel
 import SolaraStore
 import SolaraUI
+
+@MainActor
+public enum SettingsActionProbe {
+  public static func run(_ action: String) async -> [String: Bool] {
+    guard NativeStoreHandle.ownsWorkspace,
+          SolaraCoreTestHooksAllowed(),
+          let root = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"], !root.isEmpty else { return ["admitted": false] }
+    let profile = ""
+    let origin = "https://settings-fixture.example"
+    if action != "sync", action != "memory" {
+      do { try await NativeHistoryCatalog.ensureEngine(profile) }
+      catch { return ["profileReady": false] }
+    }
+    switch action {
+    case "privacy":
+      let services = PrivacyAdapter()
+      guard let blocker = await services.contentBlocker() else { return ["blocker": false] }
+      var flags: [String: Bool] = [:]
+      do {
+        try await services.setContentBlockerEnabled(!blocker.enabled)
+        flags["blocker"] = await services.contentBlocker()?.enabled == !blocker.enabled
+        try await services.setContentBlockerEnabled(blocker.enabled)
+        if let list = blocker.lists.first {
+          try await services.setFilterListEnabled(list.id, enabled: !list.enabled)
+          flags["filter"] = await services.contentBlocker()?.lists.first { $0.id == list.id }?.enabled == !list.enabled
+          try await services.setFilterListEnabled(list.id, enabled: list.enabled)
+        }
+        try await services.setContentBlockerAllowed(host: "settings-fixture.example", allowed: true)
+        flags["allowlist"] = await services.contentBlocker()?.allowedHosts.contains("settings-fixture.example") == true
+        try await services.setContentBlockerAllowed(host: "settings-fixture.example", allowed: false)
+      } catch { return ["blockerMutation": false] }
+      await services.setSiteSetting(profile: profile, origin: origin, type: .notifications, value: .block)
+      flags["siteSetting"] = await services.siteSettings(profile: profile, origin: origin)?[.notifications]?.value == .block
+      flags["siteOrigins"] = await services.siteSettingsOrigins(profile: profile).contains(origin)
+      await services.resetSiteSettings(profile: profile, origin: origin)
+      flags["siteReset"] = await services.siteSettings(profile: profile, origin: origin)?[.notifications]?.isDefault == true
+      let cleared = await services.clearSiteData(profile: profile, origin: origin)
+      flags["siteClear"] = cleared.cookies != nil && cleared.storage
+      await services.removeExternalAppAllowance(profile: profile, origin: origin, scheme: "fixture")
+      flags["appAllowances"] = await services.externalAppAllowances(profile: profile).isEmpty
+      await services.setZoom(profile: profile, host: "settings-fixture.example", zoom: 1.25)
+      flags["zoom"] = await services.zoomLevels(profile: profile)["settings-fixture.example"].map { abs($0 - 1.25) < 0.001 } == true
+      await services.setZoom(profile: profile, host: "settings-fixture.example", zoom: 1)
+      if let target = NativeLibraryTarget(profile: Settings.defaultProfileID) {
+        flags["browsingData"] = await target.clear(kinds: [.history, .siteData, .cache], since: nil) { true } == .completed
+      } else {
+        flags["browsingData"] = false
+      }
+      return flags
+    case "autofill":
+      let services = AutofillAdapter()
+      let before = await services.autofillSettings(profile: profile)
+      await services.setAutofillSettings(addresses: !before.addresses, cards: !before.cards, profile: profile)
+      let after = await services.autofillSettings(profile: profile)
+      await services.setAutofillSettings(addresses: before.addresses, cards: before.cards, profile: profile)
+      let number = "4111111111111111"
+      guard let address = await services.saveAddress(AddressInput(name: "Fixture", street: "100 Test Road", city: "Test", state: "CA", postalCode: "94001", country: "US"), profile: profile),
+            let card = await services.saveCard(CardInput(name: "Fixture", expMonth: 12, expYear: 2040), number: number, profile: profile) else {
+        return ["savedEntries": false]
+      }
+      let addressFound = await services.addresses(profile: profile).contains { $0.id == address }
+      let cardFound = await services.cards(profile: profile).contains { $0.id == card && $0.last4 == "1111" }
+      let revealed = await services.revealCardNumber(card, profile: profile) == number
+      await services.deleteAutofillEntry(address, profile: profile)
+      await services.deleteAutofillEntry(card, profile: profile)
+      let addressRemoved = await !services.addresses(profile: profile).contains { $0.id == address }
+      let cardRemoved = await !services.cards(profile: profile).contains { $0.id == card }
+      return ["preferences": before.addresses != after.addresses && before.cards != after.cards,
+              "address": addressFound && addressRemoved, "card": cardFound && cardRemoved && revealed]
+    case "passwords":
+      let services = PasswordsAdapter()
+      let input = URL(fileURLWithPath: root).appendingPathComponent("passwords-input.csv")
+      let output = URL(fileURLWithPath: root).appendingPathComponent("passwords-output.csv")
+      guard services.passwordsImportAvailable, await services.choosePasswordsCSV() == input.path else { return ["picker": false] }
+      do {
+        let entries = try await services.importPasswordsCSV(path: input.path)
+        guard entries.count == 1, let entry = entries.first, entry.url.hasPrefix(origin) else { return ["imported": false] }
+        let saved = await services.savePassword(profile: profile, origin: entry.url, username: entry.username, password: entry.password)
+        let unlocked = await services.unlockPasswords(profile: profile)
+        let listed = await services.listPasswords(profile: profile).contains { $0.username == entry.username }
+        let revealed = await services.password(profile: profile, origin: entry.url, username: entry.username) == entry.password
+        try Data((output.path + "\n").utf8).write(to: URL(fileURLWithPath: root).appendingPathComponent("file-chooser.txt"))
+        let exported = await services.exportPasswords(profile: profile)
+        await services.deletePassword(profile: profile, origin: entry.url, username: entry.username)
+        let deleted = await !services.listPasswords(profile: profile).contains { $0.username == entry.username }
+        return ["imported": saved, "unlocked": unlocked, "listed": listed, "revealed": revealed,
+                "exported": exported.status == .succeeded && exported.path == output.path, "deleted": deleted]
+      } catch { return ["imported": false] }
+    case "sync":
+      let services = SyncAdapter()
+      let initial = await services.currentSyncState()
+      guard let folder = await services.chooseSyncFolder(),
+            folder == URL(fileURLWithPath: root).appendingPathComponent("sync-fixture").path else { return ["folder": false] }
+      let wrongPhrase = await services.enterRecoveryPhrase(folder: folder, text: "fixture")
+      let inspection = await services.inspectSyncCreation(folder: folder)
+      guard await services.createSync(folder: folder, inspectionID: inspection.id) == nil else { return ["created": false] }
+      await services.syncNow()
+      guard let installed = await waitForSync(services, { $0.enabled && $0.lastSyncedAt != nil }),
+            let installation = installed.installation else { return ["synced": false] }
+      services.setTypeSynced(.history, false)
+      let type = await waitForSync(services, { $0.types[.history] == false }) != nil
+      services.setProfileSynced(Settings.defaultProfileID, false)
+      let profile = await waitForSync(services, {
+        $0.localProfiles.first(where: { $0.id == Settings.defaultProfileID })?.synced == false
+      }) != nil
+      services.resolveHeldPasswords(Settings.defaultProfileID, restore: false)
+      let stopped = await services.stopSync(deleteData: false, installation: installation)
+      let off = await waitForSync(services, { !$0.enabled }) != nil
+      return ["initial": !initial.enabled, "folder": true, "phrase": wrongPhrase == .wordCount(1),
+              "type": type, "profile": profile, "stop": stopped && off]
+    case "memory":
+      let trimmed = await withCheckedContinuation { continuation in
+        NativeMemoryTrim.shared.trim { ok in continuation.resume(returning: ok) }
+      }
+      return ["reclaimed": trimmed]
+    default:
+      return ["action": false]
+    }
+  }
+
+  @MainActor private static func waitForSync(_ services: SyncAdapter, _ matches: (SyncState) -> Bool) async -> SyncState? {
+    let end = ContinuousClock.now + .seconds(12)
+    repeat {
+      let state = await services.currentSyncState()
+      if matches(state) { return state }
+      try? await Task.sleep(for: .milliseconds(100))
+    } while ContinuousClock.now < end && !Task.isCancelled
+    return nil
+  }
+}
 
 @MainActor
 enum SettingsDev {

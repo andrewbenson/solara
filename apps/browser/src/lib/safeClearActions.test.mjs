@@ -39,14 +39,6 @@ function fixture(mode) {
 }
 
 for (const mode of ["option", "failedLaunches", null]) {
-  test(`settings privacy clear handler reaches site data in mode ${mode}`, async () => {
-    const f = fixture(mode);
-    const { privacyHandlers } = compile("apps/browser/src/components/settings/native/privacy.ts", f.modules);
-    const result = await privacyHandlers["privacy.clearSiteData"]("work", "https://example.test");
-    assert.deepEqual(result, { cookies: 2, storage: true });
-    assert.deepEqual(f.effects, [["site", "work", "https://example.test"]]);
-  });
-
   test(`the site panel installs no JavaScript clear or reload route in mode ${mode}`, () => {
     const f = fixture(mode);
     f.modules["../settings/nativeSettings"] = {

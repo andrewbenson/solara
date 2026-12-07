@@ -1572,10 +1572,10 @@ try {
       });`);
       const firstRegistration = await registration("chromium");
       const showOffer = async (id) => {
-        const offer = { id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: ["Fixture card"] };
-        if (!await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(offer)});`))
-          throw new Error("the registered page rejected its offer");
-        await until("the named offer reaches Swift", `return prompts().then((p) => p.autofill?.kind === "saveCard" || null);`);
+        const marker = `Fixture card ${id}`;
+        const offer = { id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: [marker] };
+        await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(offer)});`);
+        await until("the named offer reaches Swift", `return M.devPromptMatches("a", "autofill", ${jsLiteral(marker)});`);
         await untilSnapshot("the named offer renders a card with an answer control", window =>
           window?.paneOverlays?.tabs?.a?.autofill?.controls?.accept, "w1");
       };

@@ -14,6 +14,19 @@ struct NativeSyncSelectionTests {
     #expect(!NativeSyncSelection.resolve(override: "0"))
   }
 
+  @Test func pairingCanReadTheEnginePreferenceWithoutFixingTheLaunchChoice() {
+    let candidate = NativeSyncLatch(override: nil)
+    #expect(!candidate.usesJavaScript)
+    #expect(candidate.decided == nil)
+    #expect(candidate.repairWithJavaScript())
+    #expect(candidate.usesJavaScript)
+
+    let fallback = NativeSyncLatch(override: "0")
+    #expect(fallback.usesJavaScript)
+    #expect(fallback.decided == nil)
+    #expect(fallback.engine == .fallback)
+  }
+
   @Test func theFirstReadFixesTheEngineForTheLaunch() {
     let latch = NativeSyncLatch(override: nil)
     #expect(latch.decided == nil)

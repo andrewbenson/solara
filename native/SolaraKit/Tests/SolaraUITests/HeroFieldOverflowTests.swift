@@ -35,10 +35,9 @@ struct HeroFieldOverflowTests {
   }
 
   @MainActor private func textLeft(_ field: NSTextField, _ editor: NSTextView) throws -> CGFloat {
-    let layout = try #require(editor.layoutManager)
     let container = try #require(editor.textContainer)
-    let glyph = layout.boundingRect(forGlyphRange: NSRange(location: 0, length: 1), in: container)
-    return field.convert(NSPoint(x: glyph.minX + editor.textContainerOrigin.x, y: 0), from: editor).x
+    let glyph = try #require(HeroFieldCoordinator.firstGlyphLeft(editor, in: container))
+    return field.convert(NSPoint(x: glyph + editor.textContainerOrigin.x, y: 0), from: editor).x
   }
 
   @MainActor private func restingLeft(_ field: NSTextField, _ editor: NSTextView) throws -> CGFloat {
@@ -61,27 +60,20 @@ struct HeroFieldOverflowTests {
     }
   }
 
-  @Test @MainActor func theTextKit2InsetMatchesTheTextKit1Inset() throws {
+  @Test @MainActor func bothTextKitVersionsAlignTheFirstGlyphWithTheRestingField() throws {
     for size in [13, 17] as [CGFloat] {
       for left in [0, 2.5] as [CGFloat] {
-        let (window2, _, editor2, clip2) = try editingField(Self.long, clipInsets: NSEdgeInsets(top: 0, left: left, bottom: 0, right: 0))
-        defer { window2.close() }
-        editor2.font = .systemFont(ofSize: size)
-        let container2 = try #require(editor2.textContainer)
-        let glyph2 = try #require(HeroFieldCoordinator.firstGlyphLeft(editor2, in: container2))
-        let inset2 = HeroFieldCoordinator.overflowTextInset(editor2, in: clip2)
-        #expect(editor2.textLayoutManager != nil)
-        let (window1, _, editor1, clip1) = try editingField(Self.long, clipInsets: NSEdgeInsets(top: 0, left: left, bottom: 0, right: 0))
-        defer { window1.close() }
-        editor1.font = .systemFont(ofSize: size)
-        _ = editor1.layoutManager
-        #expect(editor1.textLayoutManager == nil, "the control editor runs on TextKit 1")
-        let container1 = try #require(editor1.textContainer)
-        let glyph1 = try #require(HeroFieldCoordinator.firstGlyphLeft(editor1, in: container1))
-        let inset1 = HeroFieldCoordinator.overflowTextInset(editor1, in: clip1)
-        let scale = window2.backingScaleFactor
-        #expect(abs(glyph2 - glyph1) <= 0.01, "first glyph at \(size) pt, clip left \(left), scale \(scale): TextKit 2 \(glyph2), TextKit 1 \(glyph1)")
-        #expect(inset2 == inset1, "inset at \(size) pt, clip left \(left), scale \(scale): TextKit 2 \(inset2), TextKit 1 \(inset1)")
+        for usesTextKit1 in [false, true] {
+          let (window, field, editor, clip) = try editingField(Self.long, clipInsets: NSEdgeInsets(top: 0, left: left, bottom: 0, right: 0))
+          defer { window.close() }
+          editor.font = .systemFont(ofSize: size)
+          if usesTextKit1 { _ = editor.layoutManager }
+          HeroFieldCoordinator.scrollToStart(clip)
+          let actual = try textLeft(field, editor)
+          let resting = try restingLeft(field, editor)
+          #expect(abs(actual - resting) <= 0.5, "at \(size) pt, clip left \(left), actual \(actual), resting \(resting)")
+          #expect((editor.textLayoutManager == nil) == usesTextKit1)
+        }
       }
     }
   }

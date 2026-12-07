@@ -1,7 +1,7 @@
 import AppKit
 import SolaraCore
 import Foundation
-import Observation
+import SolaraImportAdapter
 import SolaraOmnibox
 import SolaraUI
 
@@ -11,20 +11,13 @@ struct PasswordsImportError: LocalizedError {
 }
 
 @MainActor
-@Observable
 final class PasswordsAdapter: PasswordsServices {
-  private var importAvailable: Bool
-  @ObservationIgnored private var observer: UUID?
   let inApplicationsFolder: Bool?
 
   init() {
     let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
     let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
     inApplicationsFolder = path.hasPrefix("/Applications/") || path.hasPrefix(home + "/Applications/")
-    importAvailable = SettingsJS.shared.latestValue("passwords.importAvailable") as? Bool ?? true
-    observer = SettingsJS.shared.observe("passwords.importAvailable") { [weak self] value in
-      self?.importAvailable = value as? Bool ?? true
-    }
   }
 
   func passwordAutofill(profile: String) async -> Bool {
@@ -100,21 +93,22 @@ final class PasswordsAdapter: PasswordsServices {
     }
   }
 
-  var passwordsImportAvailable: Bool { importAvailable }
+  var passwordsImportAvailable: Bool { true }
 
   func choosePasswordsCSV() async -> String? {
-    await SettingsAdapters.js("passwords.chooseCSV") as? String
+    await ImportService.chooseFile("passwordsCSV")
   }
 
   func importPasswordsCSV(path: String) async throws -> [ImportedCredential] {
-    let result: Any?
     do {
-      result = try await SettingsAdapters.jsThrowing("passwords.importCSV", path)
-    } catch let error as SettingsJSError {
+      return try await ImportService.readPasswordsCSV(path).map {
+        ImportedCredential(url: $0.url, username: $0.username, password: $0.password)
+      }
+    } catch let error as SolaraImportAdapter.ImportError {
       throw PasswordsImportError(message: error.description)
+    } catch {
+      throw PasswordsImportError(message: error.localizedDescription)
     }
-    let list = result as? [[String: Any]] ?? []
-    return list.map { ImportedCredential(url: $0.string("url") ?? "", username: $0.string("username") ?? "", password: $0.string("password") ?? "") }
   }
 
   func copy(_ text: String) { SettingsAdapters.copyText(text) }

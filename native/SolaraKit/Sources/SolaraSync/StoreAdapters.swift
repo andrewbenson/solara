@@ -172,6 +172,19 @@ func legacyThemeOf(_ record: JSONValue) -> JSONValue? {
   return sanitizedTheme(th)
 }
 
+public enum RemoteProfileAdmission {
+  public static func add(_ remote: String, record: JSONValue, theme: JSONValue?, angles: JSONValue?,
+                         shareWith: String?, in transaction: Session) throws -> (id: String, link: JSONObject) {
+    let id = try transaction.createProfile(name: record["n"]?.string ?? "", color: record["c"]?.string,
+                                           icon: record["i"]?.string, shareWith: shareWith)
+    let patch = theme?.truthy == true ? themeFromRecord(theme, angles) ?? nil : legacyThemeOf(record)
+    if let patch { try transaction.updateProfile(id, TabUpdate(set: ["theme": patch])) }
+    var link: JSONObject = ["syncId": .string(remote), "enabled": true, "awaitRemote": true]
+    if theme?.truthy != true || themeFromRecord(theme, nil) == nil { link["themeAdopting"] = true }
+    return (id, link)
+  }
+}
+
 public func applySyncedProfilePatch(_ store: SyncStore, _ id: String, _ patch: JSONObject) throws {
   guard let profile = store.state.profiles[id] else { return }
   guard ProfileDataCleanup.validProfileId(id), ProfileDataCleanup.validProfileId(profile.id),

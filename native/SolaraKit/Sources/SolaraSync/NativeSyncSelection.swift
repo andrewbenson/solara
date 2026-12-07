@@ -24,6 +24,10 @@ public final class NativeSyncLatch: Sendable {
     }
   }
 
+  public var usesJavaScript: Bool {
+    decision.withLock { engine in engine.map { $0 != .swift } ?? !swiftByDefault }
+  }
+
   public var decided: NativeSyncEngine? { decision.withLock { $0 } }
 
   public var undecidedSwift: Bool { decision.withLock { $0 == nil && swiftByDefault } }

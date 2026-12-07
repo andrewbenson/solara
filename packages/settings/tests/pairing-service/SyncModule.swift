@@ -19,6 +19,7 @@ public enum SyncModule {
   public static func syncNowFromSettings() async { preconditionFailure(unexpectedCall) }
   public static func setTypeFromSettings(_ type: String, enabled: Bool) async -> Bool { preconditionFailure(unexpectedCall) }
   public static func setProfileFromSettings(_ id: String, enabled: Bool) async -> Bool { preconditionFailure(unexpectedCall) }
+  public static func addFromSettings(_ id: String) async -> Bool { preconditionFailure(unexpectedCall) }
   public static func removeFromSettings(_ id: String, token: String, installation: String) -> Bool { preconditionFailure(unexpectedCall) }
   public static func resolveHeldFromSettings(_ profile: String, restore: Bool) async { preconditionFailure(unexpectedCall) }
   public static func folderDetailsForSettings(_ path: String?) async -> [String: Any] { preconditionFailure(unexpectedCall) }

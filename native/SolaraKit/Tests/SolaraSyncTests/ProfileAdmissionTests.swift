@@ -15,6 +15,37 @@ private final class ProfileAdmissionStore: SyncStore {
 }
 
 struct ProfileAdmissionTests {
+  @Test func remoteProfileWithoutNameOrColorJoinsItsShareChain() throws {
+    let store = Store()
+    try store.transact(origin: .sync, fromSync: true) { session in
+      let owner = try RemoteProfileAdmission.add("owner", record: ["i": "house"], theme: nil, angles: nil,
+                                                 shareWith: nil, in: session)
+      let child = try RemoteProfileAdmission.add("child", record: ["n": "Child"], theme: nil, angles: nil,
+                                                 shareWith: owner.id, in: session)
+      let createdOwner = try #require(session.state.profiles[owner.id])
+      let createdChild = try #require(session.state.profiles[child.id])
+      #expect(createdOwner.name.hasPrefix("Profile "))
+      #expect(!createdOwner.color.isEmpty)
+      #expect(createdOwner.icon == "house")
+      #expect(createdChild.dataId == owner.id)
+      #expect(child.link["awaitRemote"] == true)
+    }
+  }
+
+  @Test func aPresetThemeSettlesAdoptionButAMissingOrNullRecordDoesNot() throws {
+    let store = Store()
+    try store.transact(origin: .sync, fromSync: true) { session in
+      for record: JSONValue? in [nil, .null, ["preset": true]] {
+        let profile = try RemoteProfileAdmission.add("remote", record: ["n": "Remote"], theme: record, angles: nil,
+                                                      shareWith: nil, in: session)
+        let isPreset = record == ["preset": true]
+        #expect(profile.link["themeAdopting"] == (isPreset ? nil : true))
+        let saved = try #require(session.state.profiles[profile.id])
+        #expect(saved.theme == (isPreset ? .null : nil))
+      }
+    }
+  }
+
   @Test(arguments: [false, true]) func refusedProfileKeysLeaveLaterKeysSettled(_ writtenKeysOnly: Bool) async {
     let store = ProfileAdmissionStore()
     let invalid = Profile(id: "Saved-MixedCase", name: "Saved", color: "blue", icon: nil, createdAt: 0)

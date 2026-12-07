@@ -11,7 +11,15 @@ import SolaraSync
 import SolaraSyncCore
 
 public class SyncModule: Module {
-  public static var nativeInstallationEnabled: Bool { NativeSyncSelection.enabled }
+  public static var nativeInstallationEnabled: Bool {
+    if ReactNativeLaunch.startsThisLaunch { return NativeSyncSelection.enabled }
+    return NativeSyncSelection.latch.decided == .swift
+  }
+  @MainActor private static var headlessOwner: SyncModule?
+  @MainActor private static var headlessStoreObserver: Int?
+  @MainActor private static var headlessStartPending = false
+  @MainActor private static var headlessNeedsReactNative = false
+  @MainActor private var isHeadless: Bool { Self.headlessOwner === self }
   private let state = KeyState.shared
   private static let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
@@ -22,18 +30,27 @@ public class SyncModule: Module {
   @MainActor private static var prepared = false
 
   @MainActor public static func prepareAtLaunch() {
-    guard !prepared else { return }
+    guard !prepared, ReactNativeLaunch.startsThisLaunch || headlessOwner != nil else { return }
     prepared = true
     let pairing = PairingServices.shared
-    let events = events
-    pairing.onRequest = { events.send("pairingInstallationReady", [:]) }
+    if let headlessOwner {
+      pairing.onRequest = { [weak headlessOwner] in Task { @MainActor in await headlessOwner?.resumeHeadlessSync() } }
+    } else {
+      let events = events
+      pairing.onRequest = { events.send("pairingInstallationReady", [:]) }
+    }
     pairing.onKeyAvailable = { account, entropy in KeyState.shared.set(entropy, account: account) }
     pairing.bootstrap(dataDirectory: pairingDataDirectory, defaultFolder: defaultFolder, keys: pairingKeyStore,
-                      safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: !NativeSyncSelection.enabled)
+                      safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: NativeSyncSelection.latch.usesJavaScript)
     work.async { removeTemporaryKits() }
   }
 
   @MainActor public static func installAtLaunch() {
+    guard ReactNativeLaunch.startsThisLaunch else { return startWithoutReactNative() }
+    installPairingAdmission()
+  }
+
+  @MainActor private static func installPairingAdmission() {
     let pairing = PairingServices.shared
     if pairingAdmission == nil { pairingAdmission = LaunchAdmission.observe { pairing.setPeriodicAdmitted($0) } }
   }
@@ -122,7 +139,8 @@ public class SyncModule: Module {
     device: String, ledgerPrefix: String, forced: Bool, memory: NativeSyncAdapterMemory,
     intents: NativeExtensionIntents, ownerAdmitted: @escaping @Sendable () -> Bool, durableApply: any SyncDurableApply
   ) -> NativeSyncCycleHost? {
-    guard SyncSession.enabled, let runtime = appContext?._runtime, Self.syncSessionRuntime === runtime,
+    let runtime = appContext?._runtime
+    guard Self.nativeInstallationEnabled, isHeadless || (runtime != nil && Self.syncSessionRuntime === runtime),
       let session = syncSession, Self.activeSyncSession === session, session.ownsSync, Self.syncStoreAvailable(),
       let store = Self.nativeSyncStore(), let services = Self.nativeSyncServices, let storeFence = Self.syncStoreFence(),
       let installation = state.admittedKey(for: device),
@@ -296,7 +314,7 @@ public class SyncModule: Module {
           if Self.presentationOwner !== self { Self.owner.revoke() }
           Self.presentationOwner = self
           Self.publishPresentation(nil)
-          Self.installAtLaunch()
+          Self.installPairingAdmission()
         }
       }
     }
@@ -869,13 +887,13 @@ public class SyncModule: Module {
       let entropy = RecoveryPhrase.generateEntropy()
       try beforeSave(account, entropy, finish.recovery)
       guard Self.keyStore.save(entropy, account: account) else { return nil }
-      if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
+      if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       do {
         try self.creation.commit(folder: url, reservation: finish) {
           let vault = SyncVault(folder: url, keys: SyncKeys(entropy: entropy))
           guard !vault.chainExists() else { throw SyncCreationAdmission.Failure.changed }
           try vault.createChain()
-          if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationChain") }
+          if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationChain") }
         }
       } catch {
         Self.keyStore.delete(account: account)
@@ -905,7 +923,7 @@ public class SyncModule: Module {
       }
       try beforeSave(account, entropy)
       guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
-      if NativeSyncSelection.enabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
+      if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       Self.owner.revoke()
       self.state.set(entropy, account: account)
       PairingServices.shared.keyActivated()
@@ -929,7 +947,150 @@ public class SyncModule: Module {
     return owner
   }
 
-  @MainActor private func installationChanged() { sendEvent("nativeSyncInstallationChanged", [:]) }
+  @MainActor private func installationChanged() {
+    if isHeadless {
+      publishHeadlessPresentation()
+      Task { await resumeHeadlessSync() }
+    } else {
+      sendEvent("nativeSyncInstallationChanged", [:])
+    }
+  }
+
+  @MainActor private static func startWithoutReactNative() {
+    guard !ReactNativeLaunch.startsThisLaunch, headlessOwner == nil,
+          !headlessStartPending, !headlessNeedsReactNative else { return }
+    let latch = NativeSyncSelection.latch
+    if latch.undecidedSwift || latch.decided == .swift {
+      guard syncStoreAvailable() else {
+        if headlessStoreObserver == nil {
+          headlessStoreObserver = NativeStoreHandle.subscribeLifecycle(deliverInitial: false) { startWithoutReactNative() }
+        }
+        return
+      }
+    }
+    if let observer = headlessStoreObserver {
+      NativeStoreHandle.unsubscribeLifecycle(observer)
+      headlessStoreObserver = nil
+    }
+    headlessStartPending = true
+    Task { @MainActor in
+      let engine = await decideSyncEngine()
+      headlessStartPending = false
+      guard engine == NativeSyncEngine.swift.rawValue else {
+        headlessNeedsReactNative = true
+        NSLog("[sync] sync needs React Native this launch")
+        return
+      }
+      guard syncStoreAvailable() else { return startWithoutReactNative() }
+      attachHeadlessSync()
+    }
+  }
+
+  @MainActor private static func attachHeadlessSync() {
+    if LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false) { sealed.latch() }
+    let owner = SyncModule(appContext: AppContext())
+    headlessOwner = owner
+    presentationOwner = owner
+    prepareAtLaunch()
+    PairingServices.shared.moduleAttached()
+    installPairingAdmission()
+    let session = SyncSession(eligible: syncStoreAvailable) { [weak owner] event, body in
+      guard let owner else { return }
+      if event == "nativeSyncCycle", let ticket = body["ticket"] as? String {
+        let forced = body["forcePasswords"] as? Bool == true
+        Task { await owner.runHeadlessSync(ticket: ticket, forced: forced) }
+      } else if event == "nativeSyncStalled" {
+        owner.publishHeadlessPresentation(status: "stalled", error: "The native sync cycle ended before it completed.")
+      }
+    }
+    owner.syncSession = session
+    activeSyncSession = session
+    Task {
+      guard (try? await session.claim(legacyDrained: true)) == true else { return }
+      await owner.resumeHeadlessSync()
+    }
+  }
+
+  @MainActor private func resumeHeadlessSync() async {
+    let result = await refreshNativeInstallation()
+    switch result {
+    case "off":
+      headlessProjection = nil
+      publishHeadlessPresentation(status: "off")
+    case "ready", "pairing":
+      publishHeadlessPresentation()
+      await syncSession?.schedule(0)
+    case "locked":
+      publishHeadlessPresentation(status: "locked", error: "Enter your recovery phrase to keep syncing on this Mac.")
+    case "unavailable":
+      publishHeadlessPresentation(status: "unavailable", error: Self.pairingRecoveryMessage)
+    default:
+      break
+    }
+  }
+
+  @MainActor private var headlessProjection: JSONValue?
+  @MainActor private var headlessSetup: Double?
+  @MainActor private var headlessGeneration = 0
+
+  private static let pairingRecoveryMessage = "Sync needs recovery in a version of Solara that supports this joining transaction. Nothing has been sent."
+
+  @MainActor private func publishHeadlessPresentation(status: String? = nil, error: String? = nil) {
+    guard isHeadless else { return }
+    let doc = try? NativeSyncInstallationDocument()
+    let enabled = doc?.enabled == true
+    let setup = doc?.fields["setupAt"]?.number
+    if headlessSetup != setup || presentedDevice != doc?.device {
+      headlessSetup = setup
+      headlessGeneration += 1
+      headlessProjection = nil
+    }
+    let projection = headlessProjection
+    let scope = syncSession?.replica.removalScope.map(ScopeState.init(json:))
+    var fields = NativeSyncSettingsProjection.fields(doc: doc, projection: projection, scope: scope, store: Self.nativeSyncStore())
+    fields["status"] = .string(status ?? (doc == nil ? "unavailable" : !enabled ? "off" : projection == nil ? "starting" : "updated"))
+    fields["generation"] = .number(Double(headlessGeneration))
+    let wireError = fields["status"] == "updated" && projection?["wireRefused"] == true
+      ? "Solara skipped synced items with identifiers this Mac can’t read. Other items are still syncing." : nil
+    fields["error"] = (error ?? wireError).map(JSONValue.string)
+    publishPresentation(JSONValue.object(fields).text())
+  }
+
+  @MainActor private func runHeadlessSync(ticket: String, forced: Bool) async {
+    guard let session = syncSession, session.accept(ticket) else { return }
+    var outcome = "idle"
+    defer { session.finish(ticket, outcome: outcome, busy: 0) }
+    guard let doc = try? NativeSyncInstallationDocument(), doc.enabled,
+          doc.paired || doc.device.flatMap({ state.admittedKey(for: $0) }) != nil else { return }
+    let result = await computeNativeSyncCycle(ticket: ticket, forced: forced, redesign: Self.sealed.latched)
+    guard session.allowsIO(ticket), Self.activeSyncSession === session, Self.syncStoreAvailable() else { outcome = "interrupted"; return }
+    let projection = result.flatMap { try? JSONValue.parseBookmark($0, strictSyntax: true) }.flatMap(NativeWireKeys.decodeValue)
+    switch projection?["status"]?.string {
+    case "updated":
+      headlessProjection = projection
+      publishHeadlessPresentation()
+      outcome = "ok"
+    case "pairing-ready":
+      publishHeadlessPresentation(status: "starting")
+      await session.schedule(0)
+      outcome = "ok"
+    case "unavailable":
+      publishHeadlessPresentation(status: "offline")
+    case "pairing-offline":
+      publishHeadlessPresentation(status: "offline", error: "Waiting for the synced default profile and its required data.")
+      outcome = "retry"
+    case "missing":
+      publishHeadlessPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
+    case "reset":
+      publishHeadlessPresentation(status: "reset", error: "This device is out of sync. Sync may have been reset from another device.")
+    case "pairing-stalled":
+      publishHeadlessPresentation(status: "stalled", error: Self.pairingRecoveryMessage)
+      outcome = "retry"
+    default:
+      publishHeadlessPresentation(status: "stalled", error: "Solara couldn't complete the Swift sync cycle.")
+      outcome = "retry"
+    }
+  }
 
   @MainActor public static func createFromSettings(folder: String, inspectionID: String?) async -> String? {
     guard let owner = settingsOwner else { return "Sync storage is unavailable." }
@@ -946,6 +1107,45 @@ public class SyncModule: Module {
     guard settingsOwner === owner else { return ["error": "interrupted"] }
     if result["ok"] as? Bool == true { owner.installationChanged() }
     return result
+  }
+
+  @MainActor public static func addFromSettings(_ id: String) async -> Bool {
+    guard let owner = settingsOwner, let session = owner.syncSession, let store = nativeSyncStore() else { return false }
+    return await owner.changeSettingsMetadata { doc, admitted in
+      var links = doc.fields["profiles"]?.object ?? [:]
+      guard let scope = session.replica.removalScope.map(ScopeState.init(json:)),
+            NativeSyncSettingsProjection.record("prof:\(id)", in: scope) != nil,
+            !links.contains(where: { key, link in
+              link["syncId"]?.string?.jsEquals(id) == true && link["retire"] != true && store.state.profiles[key] != nil
+            }) else { return false }
+      let chain = NativeSyncSettingsProjection.shareChain(id, scope: scope, links: links, store: store)
+      guard !chain.waiting else { return false }
+      let records = chain.ids.compactMap { remote in
+        NativeSyncSettingsProjection.record("prof:\(remote)", in: scope).map { (remote, $0) }
+      }
+      guard records.count == chain.ids.count else { return false }
+      let added = Set(chain.ids.map(JSKey.init))
+      let removals = (doc.fields["removing"]?.array ?? []).filter {
+        !($0["ids"]?.array ?? []).compactMap(\.string).contains { added.contains(JSKey($0)) }
+      }
+      try store.transact(origin: .sync, durable: true, fromSync: true) { transaction in
+        try transaction.transaction {
+          var sharesWith = chain.local
+          for (remote, profile) in records.reversed() {
+            let entry = try RemoteProfileAdmission.add(remote, record: profile,
+              theme: NativeSyncSettingsProjection.record("pth:\(remote)", in: scope),
+              angles: NativeSyncSettingsProjection.record("pth:\(remote):angle", in: scope),
+              shareWith: sharesWith, in: transaction)
+            links[entry.id] = .object(entry.link)
+            sharesWith = entry.id
+          }
+          doc.fields["profiles"] = .object(links)
+          doc.fields["removing"] = removals.isEmpty ? nil : .array(removals)
+          try doc.save(admitted: admitted)
+        }
+      }
+      return true
+    }
   }
 
   @MainActor public static func removeFromSettings(_ id: String, token: String, installation: String) -> Bool {
@@ -984,7 +1184,8 @@ public class SyncModule: Module {
   }
 
   @MainActor private static func profileThemeAcknowledgement(_ profile: String, afterPlacement: Bool) -> (@MainActor @Sendable () -> Bool)? {
-    guard !SolaraCoreHost.safeMode, syncStoreAvailable(), let fence = syncStoreFence(),
+    guard ReactNativeLaunch.startsThisLaunch || headlessOwner != nil,
+          !SolaraCoreHost.safeMode, syncStoreAvailable(), let fence = syncStoreFence(),
           let store = nativeSyncStore(), store.state.profiles[profile] != nil,
           !Ids.isIncognitoProfile(profile) else { return nil }
     guard let doc = try? NativeSyncInstallationDocument() else {
@@ -1049,7 +1250,7 @@ public class SyncModule: Module {
     return profileThemeAcknowledgement(profile, afterPlacement: true)
   }
 
-  @MainActor private func changeSettingsMetadata(_ edit: (inout NativeSyncInstallationDocument) -> Bool) async -> Bool {
+  @MainActor private func changeSettingsMetadata(_ edit: (inout NativeSyncInstallationDocument, @Sendable () -> Bool) throws -> Bool) async -> Bool {
     guard let admitted = nativeInstallationFence(), let session = syncSession, session.admitsSettings,
           !nativeLifecycleBusy, let before = try? NativeSyncInstallationDocument(), before.enabled else { return false }
     let deadline = ContinuousClock.now + .seconds(4)
@@ -1063,8 +1264,8 @@ public class SyncModule: Module {
             !FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path),
             doc.enabled, doc.device == before.device, doc.folder == before.folder,
             !doc.paired || nativeReadyTransaction == doc.fields["joinTransaction"]?.string,
-            let device = doc.device, let key = state.admittedKey(for: device), edit(&doc) else { return false }
-      try doc.save { admitted() && key.admitted() }
+            let device = doc.device, let key = state.admittedKey(for: device) else { return false }
+      guard try edit(&doc, { admitted() && key.admitted() }) else { return false }
       installationChanged()
       return true
     } catch { return false }
@@ -1072,23 +1273,25 @@ public class SyncModule: Module {
 
   @MainActor private func setTypeFromOwner(_ rawType: String, enabled: Bool) async -> Bool {
     guard let type = SyncDataType(rawValue: rawType) else { return false }
-    return await changeSettingsMetadata { doc in
+    return await changeSettingsMetadata { doc, admitted in
       var types = doc.fields["types"]?.object ?? [:]
       types[type.rawValue] = .bool(enabled)
       doc.fields["types"] = .object(types)
+      try doc.save(admitted: admitted)
       return true
     }
   }
 
   @MainActor private func setProfileFromOwner(_ id: String, enabled: Bool) async -> Bool {
     guard !Ids.isIncognitoProfile(id) else { return false }
-    return await changeSettingsMetadata { doc in
+    return await changeSettingsMetadata { doc, admitted in
       guard Self.nativeSyncStore()?.state.profiles[id] != nil,
             var links = doc.fields["profiles"]?.object, var link = links[id]?.object else { return false }
       link["enabled"] = .bool(enabled)
       link["retire"] = enabled ? nil : true
       links[id] = .object(link)
       doc.fields["profiles"] = .object(links)
+      try doc.save(admitted: admitted)
       return true
     }
   }
@@ -1107,12 +1310,14 @@ public class SyncModule: Module {
   }
 
   @MainActor public static func resolveHeldFromSettings(_ profile: String, restore: Bool) async {
-    guard let owner = settingsOwner else { return }
+    guard let owner = settingsOwner, let doc = try? NativeSyncInstallationDocument(), doc.enabled,
+          doc.fields["types"]?["passwords"] == true, doc.fields["profiles"]?[profile]?["enabled"] == true,
+          !doc.paired || owner.nativeReadyTransaction == doc.fields["joinTransaction"]?.string else { return }
     _ = await owner.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm)
   }
 
   @MainActor private func nativeInstallationFence() -> (@Sendable () -> Bool)? {
-    guard NativeSyncSelection.enabled, !SolaraCoreHost.safeMode, Self.syncStoreAvailable(),
+    guard Self.nativeInstallationEnabled, !SolaraCoreHost.safeMode, Self.syncStoreAvailable(),
       let session = syncSession, Self.activeSyncSession === session, session.ownsSync,
       let fence = Self.syncStoreFence() else { return nil }
     let ownership = session.ownershipPermit
@@ -1853,5 +2058,95 @@ private final class KeyState: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return _keys
+  }
+}
+
+private enum NativeSyncSettingsProjection {
+  static func record(_ key: String, in scope: ScopeState) -> JSONValue? {
+    guard let value = scope.records[BookmarkString.encode(key)]?.v, !value.isNull else { return nil }
+    return NativeWireKeys.decodeValue(value)
+  }
+
+  static func shareChain(_ id: String, scope: ScopeState, links: JSONObject, store: Store?) -> (ids: [String], local: String?, waiting: Bool) {
+    var ids = [id]
+    var current = id
+    while let owner = record("share:\(current)", in: scope)?["o"]?.string, !owner.isEmpty, !owner.jsEquals(current) {
+      if let local = links.first(where: { key, value in
+        value["syncId"]?.string?.jsEquals(owner) == true && value["retire"] != true && store?.state.profiles[key] != nil
+      })?.key { return (ids, local, false) }
+      guard record("prof:\(owner)", in: scope) != nil else { return (ids, nil, true) }
+      if let cycle = ids.firstIndex(where: { $0.jsEquals(owner) }) {
+        let first = Array(ids[cycle...]).jsSortedStrings()[0]
+        let end = ids.firstIndex(where: { $0.jsEquals(first) }) ?? cycle
+        return (Array(ids[...end]), nil, false)
+      }
+      ids.append(owner)
+      current = owner
+    }
+    return (ids, nil, false)
+  }
+
+  static func fields(doc: NativeSyncInstallationDocument?, projection: JSONValue?, scope: ScopeState?, store: Store?) -> JSONObject {
+    guard let doc else { return ["enabled": false] }
+    let links = doc.fields["profiles"]?.object ?? [:]
+    var fields: JSONObject = [
+      "enabled": .bool(doc.enabled), "folder": doc.fields["folder"] ?? .null,
+      "types": doc.fields["types"] ?? [:], "lastSyncedAt": doc.fields["lastSyncedAt"] ?? .null,
+      "profileFlags": .object(links.mapValues { $0["enabled"] ?? false }),
+    ]
+    fields["deviceId"] = doc.fields["deviceId"]
+    guard doc.enabled, let scope, let projection else { return fields }
+    fields["pending"] = projection["pending"]
+    if doc.fields["types"]?["passwords"] != false {
+      fields["heldPasswords"] = .array((projection["heldPasswords"]?.object ?? [:]).map { id, count in
+        ["profileId": .string(id), "count": count]
+      })
+      fields["passwordsError"] = projection["ledgerPause"]?.string.map { reason in
+        switch reason {
+        case "older": return "Passwords aren't syncing: this Mac's password sync records need updating and the update didn't finish."
+        case "newer": return "Passwords aren't syncing: a newer version of Solara saved this Mac's password records. Update Solara to sync passwords again."
+        default: return "Passwords aren't syncing: Solara can't read this Mac's password sync records. Everything else keeps syncing."
+        }
+      }.map(JSONValue.string)
+    }
+    let scopes = projection["document"]?["scopes"]?.object ?? [:]
+    var seen = JSMap<Double>()
+    for (_, scope) in scopes {
+      for (id, value) in scope["seen"]?.object ?? [:] {
+        if let time = value.number { seen[id] = max(seen[id] ?? 0, time) }
+      }
+    }
+    let devices: [(id: String, name: String, current: Bool, seen: Double?)] = scope.records.compactMap { key, record in
+      guard key.jsStartsWith("dev:"), let id = NativeWireKeys.decode(key.jsSlice(4)),
+            let name = record.v["n"]?.string.flatMap(NativeWireKeys.decode) else { return nil }
+      return (id, name, doc.device?.jsEquals(id) == true, seen[id])
+    }
+    fields["devices"] = .array(devices.sorted {
+      $0.current == $1.current ? ($0.seen ?? 0) > ($1.seen ?? 0) : $0.current
+    }.map { ["id": .string($0.id), "name": .string($0.name), "current": .bool($0.current), "lastSeen": $0.seen.map(JSONValue.number) ?? .null] })
+
+    let linked = Set(links.values.compactMap { $0["syncId"]?.string }.map(JSKey.init))
+    let removing = Set((doc.fields["removing"]?.array ?? []).flatMap { $0["ids"]?.array ?? [] }.compactMap(\.string).map(JSKey.init))
+    fields["remoteProfiles"] = .array(scope.records.compactMap { key, entry in
+      guard key.jsStartsWith("prof:"), let id = NativeWireKeys.decode(key.jsSlice(5)),
+            !linked.contains(JSKey(id)), !removing.contains(JSKey(id)),
+            !entry.v.isNull, let record = NativeWireKeys.decodeValue(entry.v) else { return nil }
+      let chain = shareChain(id, scope: scope, links: links, store: store)
+      var profile: JSONObject = ["syncId": .string(id), "waiting": .bool(chain.waiting)]
+      profile["name"] = record["n"]
+      profile["color"] = record["c"]
+      profile["icon"] = record["i"]
+      if chain.ids.count > 1, let name = Self.record("prof:\(chain.ids[1])", in: scope)?["n"] {
+        profile["sharesWith"] = ["name": name, "added": true]
+      } else if let local = chain.local, let name = store?.state.profiles[local]?.name {
+        profile["sharesWith"] = ["name": .string(name), "added": false]
+      }
+      if let removal = SyncProfileRemoval.offer(root: id, app: scope, links: links) {
+        let names = removal.ids.compactMap { Self.record("prof:\($0)", in: scope)?["n"] }
+        profile["removal"] = ["ids": .array(removal.ids.map(JSONValue.string)), "names": .array(names), "token": .string(removal.token)]
+      }
+      return .object(profile)
+    })
+    return fields
   }
 }

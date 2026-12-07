@@ -10,6 +10,7 @@ import Foundation
 import SolaraProbes
 import SolaraStore
 import SolaraShell
+import SolaraSync
 import SolaraSettingsAdapter
 import SolaraStoreAdapter
 import SolaraUI
@@ -82,7 +83,7 @@ final class ProbeHost {
         switch request.command {
         case "probe.hello":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
-          var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
+          var capabilities = ["probe.hello", "state.snapshot", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
           capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key"]
           #endif
@@ -202,6 +203,10 @@ final class ProbeHost {
           if keys.contains("cid") { guard let cid, cid.utf8.count == 26 else { throw ProbeFailure.invalidArgument } }
           guard let route = OnboardingRead.sync(action: action, cid: cid) else { throw ProbeFailure.notReady }
           response = ["id": id, "protocol": 1, "result": ["ok": true, "syncRoute": route]]
+        case "sync.status":
+          guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
+          let engine = NativeSyncSelection.latch.decided
+          response = ["id": id, "protocol": 1, "result": ["engine": engine?.rawValue ?? "undecided", "repair": engine == .repair]]
         case "sync.enable":
           guard request.args.isEmpty, let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"], !folder.isEmpty else { throw ProbeFailure.invalidArgument }
           let probeId = id

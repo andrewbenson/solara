@@ -12,7 +12,7 @@ import { launch, reporter, screenLocked, sleep } from "../../../scripts/lib/inst
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
-  console.log("usage: node pairing-e2e.mjs [<trusted Debug .dev Solara.app>] [<work dir>] [--joining-app=<Debug .dev Solara.app>] [--mixed] [--bundled] [--only=<case,...>] [--keep] [--require-all]\n\nTwo hidden instances share one scratch sync folder. Set METRO_PORT for live JS, or use --bundled with self-contained Debug builds. For --mixed, use one nightly and one stable build with SOLARA_NATIVE_SYNC unset, and select mixedPairing,cancelWhileComparingReturnsToFound to check both completion and Cancel. The mixed completion case uses a Debug scratch-only authentication fixture. Other cases that require real owner authentication check that Allow is refused and list the remaining owner steps. Comparison cases need an unlocked screen. --require-all fails on any skip.");
+  console.log("usage: node pairing-e2e.mjs [<trusted Debug .dev Solara.app>] [<work dir>] [--joining-app=<Debug .dev Solara.app>] [--mixed [--js=trusted|joining]] [--bundled] [--only=<case,...>] [--keep] [--require-all]\n\nTwo hidden instances share one scratch sync folder. Set METRO_PORT for live JS, or use --bundled with self-contained Debug builds. For --mixed, use one nightly and one stable build with SOLARA_NATIVE_SYNC unset, and select mixedPairing,cancelWhileComparingReturnsToFound to check both completion and Cancel: both select Swift sync. --js=trusted or --js=joining launches that Mac with SOLARA_NATIVE_SYNC=0, the JS sync fallback, to pair a JS Mac with a Swift one. The mixed completion case uses a Debug scratch-only authentication fixture. Other cases that require real owner authentication check that Allow is refused and list the remaining owner steps. Comparison cases need an unlocked screen. --require-all fails on any skip.");
   process.exit(0);
 }
 const positional = args.filter((a) => !a.startsWith("--"));
@@ -21,11 +21,14 @@ const joiningAppOption = args.find((a) => a.startsWith("--joining-app="));
 const JOINING_APP = joiningAppOption ? path.resolve(joiningAppOption.slice("--joining-app=".length)) : APP;
 const js = args.includes("--bundled") ? "none" : undefined;
 const mixed = args.includes("--mixed");
+const jsSide = args.find((a) => a.startsWith("--js="))?.slice("--js=".length);
+const jsEnv = (side) => (jsSide === side ? { SOLARA_NATIVE_SYNC: "0" } : {});
 const WORK = path.resolve(positional[1] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-pairing-e2e`);
 const only = args.find((a) => a.startsWith("--only="))?.slice(7).split(",");
 const keep = args.includes("--keep");
 const requireAll = args.includes("--require-all");
 assert.ok(!mixed || joiningAppOption, "--mixed needs --joining-app and a trusted app positional argument");
+assert.ok(jsSide === undefined || (mixed && ["trusted", "joining"].includes(jsSide)), "--js takes trusted or joining, with --mixed");
 
 fs.rmSync(WORK, { recursive: true, force: true });
 fs.mkdirSync(WORK, { recursive: true });
@@ -253,8 +256,8 @@ function needsUnlockedScreen() {
 async function pairToComparing(name, { jEnv = {}, tEnv = {} } = {}) {
   needsUnlockedScreen();
   const folder = folderWith(name, 0);
-  const trusted = await trustedMac(name, folder, tEnv);
-  const joining = await joiningMac(name, folder, jEnv);
+  const trusted = await trustedMac(name, folder, { ...tEnv, ...jsEnv("trusted") });
+  const joining = await joiningMac(name, folder, { ...jEnv, ...jsEnv("joining") });
   await needs(joining, "onboarding.sync");
   const found = await settledRoute(joining);
   assert.equal(found.syncRoute, "found", "J finds the trusted Mac's chain");
@@ -285,13 +288,13 @@ async function mixedOwners(trusted, joining) {
   const tChannel = channel(APP);
   const jChannel = channel(JOINING_APP);
   assert.deepEqual([tChannel, jChannel].sort(), ["nightly", "stable"]);
-  const trustedNightly = tChannel === "nightly";
-  assert.equal(process.env.SOLARA_NATIVE_SYNC, undefined, "channel selection has no environment override");
+  assert.equal(process.env.SOLARA_NATIVE_SYNC, undefined, "only --js sets SOLARA_NATIVE_SYNC");
   const owner = (app) => app.eval("return acSync.ownership().owner");
-  await until("the mixed replicas own their expected channels", async () => [await owner(trusted), await owner(joining)],
-    ([t, j]) => t === (trustedNightly ? "native" : "legacy") && j === (trustedNightly ? "legacy" : "native"));
-  assert.equal(await trusted.eval("return acSync.nativeReplicaSelected()"), trustedNightly);
-  assert.equal(await joining.eval("return acSync.nativeReplicaSelected()"), !trustedNightly);
+  const expected = (side) => (jsSide === side ? "legacy" : "native");
+  await until("each Mac owns sync with its expected engine", async () => [await owner(trusted), await owner(joining)],
+    ([t, j]) => t === expected("trusted") && j === expected("joining"));
+  assert.equal(await trusted.eval("return acSync.nativeReplicaSelected()"), jsSide !== "trusted");
+  assert.equal(await joining.eval("return acSync.nativeReplicaSelected()"), jsSide !== "joining");
 }
 
 async function settleSync(label, peers, read, accept) {

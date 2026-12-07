@@ -8,11 +8,13 @@ import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
 const [app, scratch, ...options] = process.argv.slice(2);
-if (!app || !scratch) throw new Error("Usage: native-installation-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<Debug app>] [--pairing-stable] [--bundled] [boundary ...]");
+if (!app || !scratch) throw new Error("Usage: native-installation-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<Debug app run with SOLARA_NATIVE_SYNC=0>] [--pairing-stable] [--from-js] [--bundled] [boundary ...]");
 const stableApp = options.find((option) => option.startsWith("--stable-app="))?.slice("--stable-app=".length);
 const pairingStable = options.includes("--pairing-stable");
+const fromJs = options.includes("--from-js");
 const js = options.includes("--bundled") ? "none" : undefined;
-const selected = options.filter((option) => !option.startsWith("--stable-app=") && !["--pairing-stable", "--bundled"].includes(option));
+const selected = options.filter((option) => !option.startsWith("--stable-app=") && !["--pairing-stable", "--bundled", "--from-js"].includes(option));
+const jsPhases = ["committed"];
 const pairingSteps = [
   "pairingInitialized", "pairingInitializationAcknowledged", "pairingCheckpointSealed",
   ...(pairingStable ? ["pairing-awaiting-profile"] : []),
@@ -29,7 +31,8 @@ const rollbackSteps = new Map([
 ]);
 const all = [...pairingSteps, ...createSteps, ...stopSteps, "installationRemoval", "stopDuringBootstrap",
   ...(stableApp ? rollbackSteps.keys() : [])];
-assert.ok(selected.every((step) => all.includes(step)), "known recovery boundaries");
+assert.ok(selected.every((step) => (fromJs ? jsPhases : all).includes(step)), "known recovery boundaries");
+assert.ok(!fromJs || (!stableApp && !pairingStable), "--from-js runs one app: JS with SOLARA_NATIVE_SYNC=0, then Swift");
 if (pairingStable) {
   assert.ok(stableApp, "--pairing-stable needs --stable-app");
   assert.equal(process.env.SOLARA_NATIVE_SYNC, undefined);
@@ -98,13 +101,13 @@ function arm(data) {
   writeFileSync(file(data, "sync-test-arm"), "");
 }
 
-async function assertMarkedPublication(instance, device, key, tombstone = false) {
+async function assertMarkedPublication(instance, device, key, tombstone = false, jsMayHavePublished = false) {
   const markers = await evaluate(instance, `return acSync.native.read(acSync.doc().folder, "app", []).then(({ files }) =>
     files.map(({ payload }) => JSON.parse(payload)).filter((batch) =>
       batch.device === ${JSON.stringify(device)} && batch.ops?.some((op) =>
         op.k === ${JSON.stringify(key)} && (op.v === null) === ${tombstone})).map((batch) => batch.publication ?? null));`);
   assert.ok(markers.length > 0, "the expected app record was published");
-  assert.ok(markers.every((marker) => marker === 1), "native app publications carry the stable takeover marker");
+  if (!jsMayHavePublished) assert.ok(markers.every((marker) => marker === 1), "native app publications carry the stable takeover marker");
 }
 
 async function crash(instance, data, boundary) {
@@ -187,7 +190,7 @@ function seedCommitted(data, folder, trusted) {
 const create = (instance, folder) => evaluate(instance, `return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`, 25000);
 const stop = (instance) => evaluate(instance, "return acSync.stopSync().then(() => true)", 30000);
 
-async function paired(instance, data, device) {
+async function paired(instance, data, device, jsMayHavePublished = false) {
   await until("the committed join reaches ready", async () => {
     const current = doc(data);
     if (!["ready", "onboarding-completed"].includes(current.bootstrap?.phase)) return false;
@@ -196,7 +199,7 @@ async function paired(instance, data, device) {
   }, instance);
   assert.ok(doc(data).deviceId === device, "restart preserves the admitted device");
   assert.equal(await evaluate(instance, "return acSync.replicaEntries().bootstrapCycles"), 0, "JS bootstrap never ran");
-  await assertMarkedPublication(instance, device, `dev:${device}`);
+  await assertMarkedPublication(instance, device, `dev:${device}`, false, jsMayHavePublished);
   const receiptDir = file(data, "Application Support/sync-pairing");
   const receipts = readdirSync(receiptDir).filter((name) => name.startsWith("host-receipt-")).sort();
   assert.ok(receipts.length > 0, "required writes have durable receipts");
@@ -209,7 +212,7 @@ async function stablePairing(data, folder, step, installed, trusted) {
   const previousReceipts = receiptFiles();
   const stable = await start(data, folder, null, {
     timeout: 45000, test: 'return globalThis.acSync?.ownership().owner === "legacy"',
-  }, stableApp, null);
+  }, stableApp, "0");
   assert.equal(await evaluate(stable, "return acSync.nativeReplicaSelected()"), false);
   let status = "starting";
   try {
@@ -278,7 +281,7 @@ async function rollback(step, data, folder) {
     : null;
   const stable = await start(data, folder, null, {
     timeout: 45000, test: 'return globalThis.acSync?.ownership().owner === "legacy"',
-  }, stableApp, null);
+  }, stableApp, "0");
   assert.equal(await evaluate(stable, "return acSync.nativeReplicaSelected()"), false);
   assert.equal(readFileSync(intentPath, "utf8"), "", "the native intent is reconciled before JS starts");
   if (stopping) {
@@ -305,12 +308,41 @@ async function rollback(step, data, folder) {
   await quit(stable);
 }
 
+async function jsBootstrapThenSwift(step, data, folder, trustedData) {
+  const trusted = await prepareTrusted(trustedData, folder);
+  await quit(trusted);
+  const device = seedCommitted(data, folder, trustedData);
+  const legacy = await start(data, folder, null, {
+    timeout: 45000, test: 'return globalThis.acSync?.ownership().owner === "legacy"',
+  }, app, "0");
+  assert.equal(await evaluate(legacy, "return acSync.nativeReplicaSelected()"), false);
+  legacy.kill("SIGKILL");
+  await until("killed instance exits", () => !legacy.alive, null, 8000);
+  await quit(legacy);
+  const killedAt = doc(data).bootstrap?.phase ?? "none";
+  const restarted = await start(data, folder, null, acReady, app, null);
+  assert.equal(await evaluate(restarted, "return acSync.nativeReplicaSelected()"), true);
+  const receipts = await paired(restarted, data, device, true);
+  assert.deepEqual(await paired(restarted, data, device, true), receipts, "another cycle does not create extra receipts");
+  assert.deepEqual(readdirSync(data).filter((name) => name.startsWith("sync-key-")), [`sync-key-${device}`]);
+  assert.equal(readdirSync(folder).filter((name) => /^[a-z2-7]{26}$/.test(name)).length, 1);
+  const devices = await evaluate(restarted, "return acSync.useSync.getState().devices.map(({ id }) => id)");
+  assert.ok(devices.length === 2 && devices.includes(device) && devices.includes(doc(trustedData).deviceId),
+    "the trusted Mac and the joiner are the only devices");
+  await quit(restarted);
+  console.log(`PASS ${step}: a join committed under JS, killed at phase ${killedAt}, then Swift finished the one installation`);
+}
+
 try {
-  for (const step of selected.length ? selected : pairingStable ? pairingSteps : all) {
+  for (const step of selected.length ? selected : fromJs ? jsPhases : pairingStable ? pairingSteps : all) {
     const root = resolve(scratch, step);
     const data = file(root, "data");
     const folder = file(root, "remote");
     const trustedData = file(root, "trusted");
+    if (fromJs) {
+      await jsBootstrapThenSwift(step, data, folder, trustedData);
+      continue;
+    }
     if (rollbackSteps.has(step)) {
       await rollback(step, data, folder);
     } else if (pairingSteps.includes(step) || step === "stopDuringBootstrap" || step === "installationRemoval") {

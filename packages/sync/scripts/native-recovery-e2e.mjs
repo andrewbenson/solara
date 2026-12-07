@@ -10,7 +10,7 @@ const stableArg = args.find((arg) => arg.startsWith("--stable-app="));
 const stableApp = stableArg?.slice("--stable-app=".length);
 const only = args.filter((arg) => arg !== "--unflushed" && arg !== stableArg);
 if (!app || !scratch || stableApp === "") {
-  throw new Error("Usage: native-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<stable app>] [--unflushed] [boundary ...]");
+  throw new Error("Usage: native-recovery-e2e.mjs <Debug app> <fresh scratch directory> [--stable-app=<app run with SOLARA_NATIVE_SYNC=0>] [--unflushed] [boundary ...]");
 }
 const boundaries = [
   "journalStaged", "journalPublished", "prepared", "stateWritten", "metadataWritten", "checkpointFinished",
@@ -48,7 +48,7 @@ async function start(boundary, stable = false) {
     ...(bundled ? { js: "none" } : {}),
     env: {
       TMPDIR: process.env.TMPDIR,
-      SOLARA_NATIVE_SYNC: stableApp ? null : process.env.SOLARA_NATIVE_SYNC ?? "1",
+      SOLARA_NATIVE_SYNC: stable ? "0" : stableApp ? null : process.env.SOLARA_NATIVE_SYNC ?? "1",
       SOLARA_SYNC_DEFAULT_FOLDER: folder,
       SOLARA_SYNC_TEST_BOUNDARY: boundary ?? null,
     },
@@ -56,7 +56,7 @@ async function start(boundary, stable = false) {
   });
   if (stableApp) {
     const selection = await evaluate("return [acSync.nativeReplicaSelected(), acSync.native.nativeSyncEnabled()];");
-    assert.deepEqual(selection, [!stable, !stable], stable ? "stable builds select JS" : "nightly builds select Swift");
+    assert.deepEqual(selection, [!stable, !stable], stable ? "SOLARA_NATIVE_SYNC=0 selects JS" : "an unset SOLARA_NATIVE_SYNC selects Swift");
   }
   if (!stable) {
     assert.equal(await evaluate('return typeof acSync.native.simulateNativeSyncSleep === "function"'), true, "sleep and boundary probes are available");

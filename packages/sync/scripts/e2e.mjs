@@ -20,7 +20,7 @@ const stablePath = stableOption?.slice("--stable-app=".length);
 const stableApp = stablePath && path.resolve(stablePath);
 if (options.some((arg) => arg !== "--mixed" && arg !== "--release" && arg !== stableOption) ||
     (stableOption && (!stableApp || !mixed)) || (release && mixed && !stableApp)) {
-  throw new Error("Expected [--release] [--mixed [--stable-app=<stable app>]] after the work directory; Release mixed runs require a stable bundle");
+  throw new Error("Expected [--release] [--mixed [--stable-app=<app for the JS peer, run with SOLARA_NATIVE_SYNC=0>]] after the work directory; Release mixed runs require that bundle");
 }
 if (release && process.env.SOLARA_NATIVE_SYNC !== undefined) throw new Error("Unset SOLARA_NATIVE_SYNC for a Release channel test");
 const swiftPeer = process.env.SOLARA_NATIVE_SYNC === "0" ? "B" : "A";
@@ -49,17 +49,15 @@ async function start(name) {
       SOLARA_SYNC_DEFAULT_FOLDER: FOLDER,
       SOLARA_TEST_REAUTH: "granted",
       ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}),
-      ...(release || stableApp ? { SOLARA_NATIVE_SYNC: null } :
-        mixed ? { SOLARA_NATIVE_SYNC: name === swiftPeer ? "1" : "0" } : {}),
+      ...(mixed ? { SOLARA_NATIVE_SYNC: name !== swiftPeer ? "0" : release || stableApp ? null : "1" } :
+        release ? { SOLARA_NATIVE_SYNC: null } : {}),
     },
     ready: { timeout: 120_000, test: 'const native=globalThis.expo.modules.SolaraSettings; const s=ac.store.getState(); return !!globalThis.acSync && Object.keys(s.windows).length > 0 && native.bookmarkWriterState().state === "owned" && !!s.bookmarksReady.default' },
   }));
   const selection = await app.eval("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() }");
   if (selection.js !== selection.swift) throw new Error(`${name}: JS and Swift disagree on sync selection`);
-  const override = mixed ? (name === swiftPeer ? "1" : "0") : release ? "1" : process.env.SOLARA_NATIVE_SYNC;
-  if ((override === "1" || override === "0") && selection.swift !== (override === "1")) {
-    throw new Error(`${name}: wrong sync switch value`);
-  }
+  const swift = mixed ? name === swiftPeer : process.env.SOLARA_NATIVE_SYNC !== "0";
+  if (selection.swift !== swift) throw new Error(`${name}: selected ${selection.swift ? "Swift" : "JS"} sync, expected ${swift ? "Swift" : "JS"}`);
   note(`${name}: JS and Swift selected ${selection.swift ? "Swift" : "JS"} sync`);
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }

@@ -33,6 +33,7 @@ type NativeSyncRequest = { ticket: string; forcePasswords: boolean };
 
 type SyncNative = {
   nativeSyncEnabled?(): boolean;
+  decideSyncEngine?(): Promise<"swift" | "fallback" | "repair">;
   setNativeTypeSynced?(type: string, enabled: boolean): Promise<boolean>;
   setNativeProfileSynced?(profile: string, enabled: boolean): Promise<boolean>;
   publishPresentation?(json: string): void;

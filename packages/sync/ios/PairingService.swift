@@ -257,11 +257,11 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     refresh()
   }
 
-  func bootstrap(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: Bool = true) {
+  func bootstrap(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool = true) {
     lock.lock()
     guard bootstrap == nil, !shutdown else { lock.unlock(); return }
     localStop = { dto, generation in try PairingInstallationHost.stopInstallation(dataDirectory: dataDirectory, dto, stopGeneration: generation) }
-    bootstrap = { [weak self] in self?.configure(dataDirectory: dataDirectory, defaultFolder: defaultFolder, keys: keys, safeMode: safeMode, legacyAcknowledgements: legacyAcknowledgements) }
+    bootstrap = { [weak self] in self?.configure(dataDirectory: dataDirectory, defaultFolder: defaultFolder, keys: keys, safeMode: safeMode, legacyAcknowledgements: legacyAcknowledgements()) }
     updateTimerLocked()
     lock.unlock()
     DispatchQueue.main.async { [weak self] in self?.installLifecycle() }
@@ -297,7 +297,7 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     }
   }
 
-  private func configure(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: Bool) {
+  private func configure(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool) {
     persistPendingStops()
     let ownerEpoch = coordinator?.configurationEpoch
     lock.lock()
@@ -362,7 +362,7 @@ public final class PairingServices: PairingJoining, CustomReflectable {
       }
       let hostChanged = hostFolderIdentity != mailbox.folderIdentity
       if hostChanged {
-        let host = PairingInstallationHost(dataDirectory: dataDirectory, folder: folder, folderIdentity: mailbox.folderIdentity, keys: keys, accounting: accounting, legacyAcknowledgements: legacyAcknowledgements)
+        let host = PairingInstallationHost(dataDirectory: dataDirectory, folder: folder, folderIdentity: mailbox.folderIdentity, keys: keys, accounting: accounting, legacyAcknowledgements: legacyAcknowledgements())
         lock.lock()
         host.projection = projection
         host.revision = storeRevision

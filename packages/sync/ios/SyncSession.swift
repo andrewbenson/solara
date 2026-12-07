@@ -16,7 +16,7 @@ final class SyncSession {
 
   enum Failure: Error { case interrupted }
 
-  nonisolated static let enabled = NativeSyncSelection.enabled
+  nonisolated static var enabled: Bool { NativeSyncSelection.enabled }
 
   let ownershipPermit = NativeSyncPermit()
   private let send: (String, [String: Any]) -> Void

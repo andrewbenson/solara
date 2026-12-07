@@ -299,7 +299,7 @@ version's rows, the native data layer among them, moved to 0.4.6.
 | Page hosting closeout: compatibility page events, compatibility Peek, tab sleep and reveal, credentials, the New Tab Forward overlay and progress, window close and the final readers (closeout slices 8 to 11, 8b, 8c) | shipped |
 | Library: bounded History search, History removal, Clear Browsing Data and Import in Swift, downloads reconciled from Chromium after relaunch (L1 to L3) | shipped |
 | Settings slice 12: the Sync pane's actions and theme acknowledgement in Swift | shipped |
-| The sync engine in Swift | shipped in nightly builds; mixed-channel pairing works both ways; stable switches to Swift sync in 0.4.11 (owner 2026-12-05) |
+| The sync engine in Swift | every build from 0.4.11 (owner 2026-12-05; nightly since 0.4.9); JS sync stays as the `SOLARA_NATIVE_SYNC=0` fallback; Macs on either engine pair and sync together |
 | Legacy migrations in Swift (M1 to M3) | shipped |
 | Bootstrap, shared store adapters, app services, launch look and quit in Swift (B1 to B6) | shipped |
 | Every open GitHub security alert fixed | shipped 2026-12-03 |

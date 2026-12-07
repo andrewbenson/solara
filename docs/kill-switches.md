@@ -56,6 +56,37 @@ off: SOLARA_REACT_NATIVE=0`. Anything else, or the variable unset, starts React 
 Native is the work list `apps/browser/scripts/rn-off-test.mjs` keeps (its expected failures) and
 `docs/native/rn-inventory.md` › "Launching without React Native".
 
+## Sync (0.4.11)
+
+From 0.4.11 every build, stable and nightly, Debug and Release, runs sync on the Swift engine.
+`SOLARA_NATIVE_SYNC=0` runs it on the JavaScript engine stable builds used through 0.4.10 instead, in Debug and Release
+alike: a supported fallback control, not a test seam. Anything else, or the variable unset, runs Swift sync.
+`NativeSyncSelection` in SolaraSync reads it once at launch, and the JS engine takes the same answer from it, so the
+two never disagree.
+
+Switching either way keeps the sync folder, the device, the key and the saved state, and loses nothing: Swift takes
+over the JS engine's saved state, outbox and journalled batches at its first claim (the path 0.4.10 stable Macs take
+when they update), and JS takes over from Swift the way a nightly Mac switched back to stable did (Swift marks the
+batches it makes `publication: 1`, and JS sends a marked batch again only when the folder doesn't hold it). One case
+can write a batch twice: a JS batch Swift republished, then a kill before Swift's checkpoint, then a fallback to JS.
+The copy has the same device, seq and operations, so other Macs apply it once (marking it instead would break Swift's
+own exact-match check, `NativeSyncJournal.receipts`). Macs on either engine sync with each other.
+
+A launch whose local sync state is damaged (a batch or delta file that is empty or won't open, a gap in the deltas, a
+state that won't read) runs JS sync, which removes or rebuilds what it can't read as it always has; the next launch
+tries Swift again. Before sync starts, JS asks native to decide (`decideSyncEngine`): off the main thread it checks the
+saved state the way Swift's takeover would, and only when every reading refuses it as damaged does it fix this launch
+to JS. A locked key, sync off, a pending checkpoint or anything else uncertain keeps Swift. The choice is made once and
+holds for the launch: whatever reads the engine first fixes it, so a decision that comes too late changes nothing and
+logs "JS repair refused". The repair launch logs "damaged local state: this launch runs JS sync to repair it" and the
+`sync.status` probe reports `repair`. Damage that appears while Swift is already running still stalls until the next
+launch. With the development-only `SOLARA_SYNC_REDESIGN` on, JS holds unreadable batches instead of removing them, so
+no repair launch is offered there. One rare case remains, as with a manual `=0`: if a batch Swift had just published
+(before its checkpoint) is the file that gets damaged, JS removes it and can reuse its seq for different edits, which
+Macs that already applied the first batch skip.
+To fall back on a Mac where Swift sync misbehaves: `launchctl setenv SOLARA_NATIVE_SYNC 0`, then quit and reopen
+Solara; `launchctl unsetenv SOLARA_NATIVE_SYNC` and a relaunch go back to Swift.
+
 ## Developer flags (off by default, debug builds only)
 
 Read through `launchEnvironment`, so a release build never sees them. A prototype lives here until the owner decides.

@@ -9,6 +9,12 @@ let started = false;
 export function startPairingSync() {
   if (started) return;
   started = true;
+  const decided = SyncNative?.decideSyncEngine?.();
+  if (decided) void decided.catch(() => undefined).then(startSelectedSync);
+  else startSelectedSync();
+}
+
+function startSelectedSync() {
   if (SyncNative?.nativeSyncEnabled?.()) {
     startSync();
     return;

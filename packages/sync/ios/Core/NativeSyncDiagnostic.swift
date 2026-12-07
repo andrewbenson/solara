@@ -18,6 +18,8 @@ enum NativeSyncDiagnostic: String, CaseIterable {
   case checkpointRecovered = "handover checkpoint recovered"
   case checkpointRecoveryRefused = "handover checkpoint recovery refused"
   case retirementRefused = "Swift retirement refused"
+  case repairWithJavaScript = "damaged local state: this launch runs JS sync to repair it"
+  case repairTooLate = "damaged local state: JS repair refused, the engine was already chosen"
 
   private static let log = OSLog(subsystem: Bundle.main.bundleIdentifier ?? "Solara", category: "native-sync")
 

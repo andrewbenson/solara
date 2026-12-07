@@ -11,7 +11,7 @@ import SolaraSync
 import SolaraSyncCore
 
 public class SyncModule: Module {
-  public static let nativeInstallationEnabled = NativeSyncSelection.enabled
+  public static var nativeInstallationEnabled: Bool { NativeSyncSelection.enabled }
   private let state = KeyState.shared
   private static let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
@@ -120,6 +120,10 @@ public class SyncModule: Module {
     Name("SolaraSyncAdapter")
 
     Events("pairingInstallationReady", "nativeSyncCycle", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
+
+    AsyncFunction("decideSyncEngine") { () async -> String in
+      await Self.decideSyncEngine()
+    }
 
     Function("nativeSyncEnabled") { SyncSession.enabled }
 
@@ -1648,6 +1652,34 @@ public class SyncModule: Module {
     }
     #endif
     return { _ in }
+  }
+
+  static func decideSyncEngine() async -> String {
+    if NativeSyncSelection.latch.undecidedSwift, !LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false),
+      await takeoverVerdict() == .damaged {
+      if NativeSyncSelection.latch.repairWithJavaScript() {
+        NativeSyncDiagnostic.repairWithJavaScript.log(type: .error)
+      } else {
+        NativeSyncDiagnostic.repairTooLate.log(type: .error)
+      }
+    }
+    return NativeSyncSelection.latch.engine.rawValue
+  }
+
+  private static func takeoverVerdict() async -> NativeSyncCheckpointStorage.TakeoverVerdict {
+    let storage: NativeSyncCheckpointStorage? = await withCheckedContinuation { done in
+      work.async {
+        guard !SolaraCoreHost.safeMode, let metadata = DocumentStore.readDurable("sync.json"),
+          case .admitted(let document) = LegacySyncMetadata(.contents(metadata)), document["enabled"] == true,
+          let wireDevice = document["deviceId"]?.string, let device = NativeWireKeys.decode(wireDevice),
+          let entropy = keyStore.load(account: device), entropy.count == 32,
+          let directory = try? DocumentStore.directoryURL()
+        else { return done.resume(returning: nil) }
+        done.resume(returning: try? NativeSyncCheckpointStorage(directory: directory, entropy: entropy))
+      }
+    }
+    guard let storage else { return .indeterminate }
+    return await storage.takeoverVerdict(now: (Date().timeIntervalSince1970 * 1000).rounded(.down))
   }
 
   @MainActor private func recoverSyncCheckpoint() async -> Bool {

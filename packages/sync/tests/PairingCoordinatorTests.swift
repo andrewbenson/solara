@@ -1637,8 +1637,7 @@ final class PairingCoordinatorTests: XCTestCase {
     rig.coordinator.tick()
     rig.mailbox.hold = nil
     rig.mailbox.release.signal()
-    RunLoop.current.run(until: Date().addingTimeInterval(0.04))
-    XCTAssertTrue(rig.mailbox.externallyVisible.contains { $0.kind == .receipt })
+    try wait { rig.mailbox.externallyVisible.contains { $0.kind == .receipt } }
     rig.time.now += 59999
     rig.coordinator.tick()
     RunLoop.current.run(until: Date().addingTimeInterval(0.02))

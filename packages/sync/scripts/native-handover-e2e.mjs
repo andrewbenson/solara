@@ -5,10 +5,10 @@ import { resolve } from "node:path";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 
-const [app, scratch, mode, stableApp] = process.argv.slice(2);
-const channelHandover = mode === "channel";
-if (!app || !scratch || !["legacy", "native", "channel"].includes(mode) || channelHandover !== Boolean(stableApp)) {
-  throw new Error("Usage: native-handover-e2e.mjs <Debug app> <fresh scratch directory> <legacy|native|channel> [stable-channel Debug app]");
+const [app, scratch, mode] = process.argv.slice(2);
+const fallback = mode === "fallback";
+if (!app || !scratch || !["legacy", "native", "fallback"].includes(mode)) {
+  throw new Error("Usage: native-handover-e2e.mjs <Debug app> <fresh scratch directory> <legacy|native|fallback>");
 }
 const startsNative = mode !== "legacy";
 const folder = resolve(scratch, "folder");
@@ -39,10 +39,10 @@ const updated = 'return acSync.syncNow().then(() => acSync.useSync.getState().st
 const files = () => listSyncFiles(folder).sort();
 const metadata = () => JSON.parse(readFileSync(resolve(data, "sync.json"), "utf8"));
 const added = (title) => `return Object.values(ac.store.getState().bookmarks.nodes).some((n) => n.title === ${JSON.stringify(title)})`;
-async function assertSelection(channel, expected) {
+async function assertSelection(label, expected) {
   const selection = await evaluate("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() };");
-  assert.deepEqual(selection, { js: expected, swift: expected }, `${channel} sync selection`);
-  console.log(`PASS ${channel} selected ${expected ? "Swift" : "JS"} in JS and Swift with the override unset`);
+  assert.deepEqual(selection, { js: expected, swift: expected }, `${label} sync selection`);
+  console.log(`PASS ${label} selected ${expected ? "Swift" : "JS"} in JS and Swift`);
 }
 
 async function edit(title) {
@@ -58,8 +58,8 @@ async function edit(title) {
 }
 
 try {
-  await start(app, channelHandover ? null : startsNative ? "1" : "0");
-  if (channelHandover) await assertSelection("nightly", true);
+  await start(app, fallback ? null : startsNative ? "1" : "0");
+  if (fallback) await assertSelection("SOLARA_NATIVE_SYNC unset", true);
   assert.equal(await evaluate(`return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`), true);
   await poll(updated, "Initial sync did not finish");
   const swiftReplica = await evaluate('return typeof acSync.native.computeNativeSyncCycle === "function";');
@@ -142,12 +142,12 @@ try {
   const saved = metadata();
   assert.equal(saved.enabled, true);
 
-  await start(stableApp ?? app, channelHandover ? null : "0");
-  if (channelHandover) await assertSelection("stable", false);
+  await start(app, "0");
+  if (fallback) await assertSelection("SOLARA_NATIVE_SYNC=0", false);
   await poll(updated, "Legacy owner did not settle after relaunch");
   assert.equal(await evaluate(added("published-before-relaunch")), true);
   const state = await evaluate(ownership);
-  if (channelHandover || state.js) {
+  if (fallback || state.js) {
     assert.equal(state.js.owner, "legacy");
     assert.ok(state.js.legacyCycles > 0);
     assert.equal(state.swift.claimed, 0);
@@ -158,12 +158,12 @@ try {
   console.log("PASS switch-off relaunch retained the installation and bookmark without adding a folder file");
   await edit("published-after-relaunch");
   console.log("PASS legacy owner published a new edit after relaunch");
-  if (channelHandover) {
+  if (fallback) {
     assert.equal((await running.quit({ timeout: 20_000 })).how, "quit");
     running = null;
     await start(app, null);
-    await assertSelection("return to nightly", true);
-    await poll(updated, "Swift owner did not settle on return to nightly");
+    await assertSelection("SOLARA_NATIVE_SYNC unset again", true);
+    await poll(updated, "Swift owner did not settle on its return");
     const returned = await evaluate(ownership);
     assert.deepEqual(returned.js, { owner: "native", legacyCycles: 0, timerArmed: false });
     assert.deepEqual(returned.entries, { ordinaryCycles: 0, bootstrapCycles: 0, baselineExtractions: 0 });
@@ -172,8 +172,8 @@ try {
     assert.equal(metadata().deviceId, saved.deviceId);
     assert.equal(await evaluate(added("published-before-relaunch")), true);
     assert.equal(await evaluate(added("published-after-relaunch")), true);
-    await edit("published-back-on-nightly");
-    console.log("PASS return to nightly retained the installation and both bookmarks and published a new edit");
+    await edit("published-back-on-swift");
+    console.log("PASS the return to Swift retained the installation and both bookmarks and published a new edit");
   }
 } finally {
   await running?.quit({ timeout: 20_000 });

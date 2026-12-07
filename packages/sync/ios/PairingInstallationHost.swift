@@ -25,7 +25,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   private let keys: PairingInstallationKeyStoring
   private let accounting: PairingAccountingStoring
   private let route: String
-  private let legacyAcknowledgements: Bool
+  private let legacyAcknowledgements: () -> Bool
   private let io: PairingDurableIO
   private let lock = NSRecursiveLock()
   private var initializedCallbacks: [(Bool) -> Void] = []
@@ -36,7 +36,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   var revision: (() -> Int?)?
   var projection: (([String: Any], [String: Any]) throws -> Any)?
 
-  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", legacyAcknowledgements: Bool = true, io: PairingDurableIO = PairingPOSIXDurableIO()) {
+  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", legacyAcknowledgements: @autoclosure @escaping () -> Bool = true, io: PairingDurableIO = PairingPOSIXDurableIO()) {
     let canonical = try? Self.canonicalDataDirectory(dataDirectory)
     let root = canonical ?? dataDirectory
     self.dataDirectory = root
@@ -370,7 +370,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
         guard value.initialized, let doc = try document().1 else { return .approved }
         return (try? validateDocument(doc, record: value, ready: true)) != nil ? .installed : .approved
       }
-      if legacyAcknowledgements, let doc = try document().1, doc["enabled"] as? Bool == true {
+      if legacyAcknowledgements(), let doc = try document().1, doc["enabled"] as? Bool == true {
         do {
           try acknowledgeInitialization(transaction: PairingMailbox.hex(value.installation.transaction), generation: value.installation.generation)
           if let bootstrap = doc["bootstrap"] as? [String: Any], let phase = bootstrap["phase"] as? String, phase == "ready" || phase == "onboarding-completed" {

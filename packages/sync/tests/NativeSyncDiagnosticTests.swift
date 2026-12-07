@@ -11,6 +11,8 @@ final class NativeSyncDiagnosticTests: XCTestCase {
       "handover to Swift completed", "handover to Swift refused",
       "handover checkpoint recovered", "handover checkpoint recovery refused",
       "Swift retirement refused",
+      "damaged local state: this launch runs JS sync to repair it",
+      "damaged local state: JS repair refused, the engine was already chosen",
     ]
     XCTAssertEqual(
       Set(NativeSyncDiagnostic.allCases.map { $0.message(count: 7) }),

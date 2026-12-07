@@ -548,6 +548,22 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
   (`macbook.and.iphone`), a submenu per device. Each lists "Recent Tabs"; picking one opens it
   in a new tab. The fallback name is "Unknown Device".
 
+## Which engine runs
+
+From 0.4.11 every build runs sync on the Swift engine (`native/SolaraKit/Sources/SolaraSync`, driven by
+`packages/sync/ios/SyncSession.swift`); before that only nightly builds did, and stable ran the TypeScript engine
+below. `SOLARA_NATIVE_SYNC=0` brings the TypeScript engine back as a fallback (docs/kill-switches.md › Sync). Both
+read and write the same folder format, `sync.json` and sealed state, so Macs on either engine sync together, and a
+Mac switching engines keeps its device and state. When Swift claims sync it takes over what JS left pending: the
+saved outbox, journalled batches (`sync-journal.nns`, `sync-journal-b-*`) published once under their own seqs, the
+password ledger and a join committed but not yet bootstrapped. JS taking over from Swift counts a batch Swift marked
+`publication: 1` as published only when the folder holds the same batch. `upgrade-handover-e2e.mjs` checks the
+0.4.10 → 0.4.11 path: a JS Mac with unpublished edits (a rename, a delete, an add, settings, the profile, its theme
+and a visit) updates to Swift beside a Mac still on JS, publishes each edit once, and converges, then falls back and
+returns. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
+runs JS sync for that launch, which repairs it as before, and the next launch runs Swift (docs/kill-switches.md ›
+Sync).
+
 ## Cycle
 
 The engine (`apps/browser/src/sync/engine.ts`) runs a cycle 15 s after the last one, 3 s after a

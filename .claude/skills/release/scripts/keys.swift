@@ -19,6 +19,7 @@ if args[2] == "--text", args.count == 4 {
       event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
       event.postToPid(pid)
     }
+    usleep(15_000)
   }
   exit(0)
 }

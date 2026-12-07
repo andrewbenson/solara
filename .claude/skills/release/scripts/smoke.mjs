@@ -368,6 +368,30 @@ check(
   logged ? `logged: ${logged.slice(0, 80)}` : menu ? `layer ${menu.layer}` : "no menu",
 );
 
+if (canPostKeys) {
+  const firstUrl = `${pages}/form.html?from-new-tab`;
+  const before = new Set((await instance.targets()).map((target) => target.id));
+  execFileSync(process.env.SMOKE_KEYS, [pid, "17", "c"]);
+  await sleep(1500);
+  execFileSync(process.env.SMOKE_KEYS, [pid, "--text", firstUrl]);
+  execFileSync(process.env.SMOKE_KEYS, [pid, "36"]);
+  let firstPage;
+  const history = await poll(async () => {
+    firstPage = await instance.pageTarget((t) => t.url === firstUrl && !before.has(t.id));
+    if (!firstPage) return null;
+    const state = await onPage(firstPage, "Page.getNavigationHistory", {}, 1000);
+    return state.entries?.[state.currentIndex]?.url === firstUrl ? state : null;
+  }, 10000);
+  const detail = history ? JSON.stringify(history) : `no committed history for a new page at ${firstUrl}; page targets: ${JSON.stringify(
+    (await instance.targets()).filter((t) => t.type === "page").map(({ id, url }) => ({ url, existedBefore: before.has(id) })),
+  )}`;
+  check("the first page opened from ⌘T has no Back (the prewarmed about:blank isn't in its history)",
+    history?.currentIndex === 0 && history.entries.length === 1, detail);
+  if (firstPage) await browserCall("Target.closeTarget", { targetId: firstPage.id });
+} else {
+  checkKeys("the first page opened from ⌘T has no Back", false);
+}
+
 await go(`${pages}/video.html`);
 await send("Runtime.evaluate", { expression: "v.play().then(() => v.requestPictureInPicture())", awaitPromise: true, userGesture: true });
 const pipClick = () => {
@@ -429,23 +453,6 @@ for (const start = Date.now(); !homeContext && Date.now() - start < 8000; await 
 }
 checkKeys("Personal's pages run in Personal's profile when Work was the last used", !!homeContext && !!workContext && homeContext !== workContext,
   `personal ${homeContext}, work ${workContext}`);
-
-if (canPostKeys) {
-  const firstUrl = `${pages}/form.html?from-new-tab`;
-  const before = new Set((await instance.targets()).map((target) => target.id));
-  execFileSync(process.env.SMOKE_KEYS, [pid, "17", "c"]);
-  await sleep(1500);
-  execFileSync(process.env.SMOKE_KEYS, [pid, "--text", firstUrl]);
-  execFileSync(process.env.SMOKE_KEYS, [pid, "36"]);
-  const firstPage = await poll(() => instance.pageTarget((t) => t.url === firstUrl && !before.has(t.id)), 10000);
-  const history = firstPage ? await onPage(firstPage, "Page.getNavigationHistory") : {};
-  check("the first page opened from ⌘T has no Back (the prewarmed about:blank isn't in its history)",
-    history.currentIndex === 0 && history.entries?.length === 1 && history.entries[0].url === firstUrl,
-    JSON.stringify(history));
-  if (firstPage) await browserCall("Target.closeTarget", { targetId: firstPage.id });
-} else {
-  checkKeys("the first page opened from ⌘T has no Back", false);
-}
 
 const linkUrl = `${pages}/form.html?from-another-app`;
 const windowsBeforeLink = new Set(windows().map((window) => window.id));

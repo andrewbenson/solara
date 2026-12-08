@@ -4,6 +4,7 @@ import SolaraCore
 import SolaraShell
 import SolaraSyncAdapter
 import Carbon
+import CryptoKit
 import SwiftUI
 import SolaraModel
 import SolaraStore
@@ -565,6 +566,219 @@ enum SecureFieldProbe {
 }
 
 #if SOLARA_PROBES
+
+@MainActor
+public enum SyncFixtureProbe {
+  public static func run(_ action: String, _ args: [String: Any]) async throws -> [String: Any] {
+    if action == "bookmark" || action == "bookmarkCount" {
+      guard let title = args["title"] as? String else { return [:] }
+      let profile = Settings.defaultProfileID
+      if action == "bookmarkCount" {
+        let snapshot = try NativeBookmarkWriter.snapshot(profile: profile)
+        let document = try JSONValue.parseBookmark(snapshot["document"] as? String ?? "{}")
+        return ["ready": snapshot["ready"] as? Bool == true,
+          "count": document["nodes"]?.object?.values.filter { $0["title"]?.string == title }.count ?? 0]
+      }
+      guard let url = args["url"] as? String else { return [:] }
+      let binding = try NativeBookmarkWriter.binding(profile: profile)
+      guard let engine = binding["engine"] as? String, let generation = binding["generation"] as? String else { return [:] }
+      let changes: JSONValue = [["method": "addBookmark", "args": [[
+        "profileId": .string(profile), "title": .string(title), "url": .string(url),
+      ]]]]
+      _ = try await NativeBookmarkWriter.submit(profile: profile, mutationsJSON: changes.text(), engine: engine,
+        generation: generation, requestID: UUID().uuidString, includeDocument: false)
+      return ["ok": true]
+    }
+    if action == "openSettings" {
+      NativeSettingsWindow.navigate(pane: "sync", profileId: nil, detail: nil)
+      WindowHost.openAuxiliary(id: "settings", kind: "settings", title: "Settings")
+      return ["number": WindowHost.window(id: "settings")?.windowNumber ?? 0]
+    }
+    if action == "deleteProfile" {
+      guard let id = args["id"] as? String else { return [:] }
+      NativeSettingsWindow.navigate(pane: "profiles", profileId: id, detail: nil)
+      let data = try JSONSerialization.data(withJSONObject: ["id": id, "confirmed": true])
+      let result = await SettingsWritesDev.drive("delete", String(decoding: data, as: UTF8.self))
+      return try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] ?? [:]
+    }
+    if action == "passwordEvidence" {
+      let rows: [(String, String)]? = await withCheckedContinuation { reply in
+        SolaraCoreServices.listPasswords(profile: "") { result in
+          let entries = result["passwords"] as? [[String: Any]]
+          reply.resume(returning: entries?.compactMap { entry in
+            guard let origin = entry["origin"] as? String, let username = entry["username"] as? String else { return nil }
+            return (origin, username)
+          })
+        }
+      }
+      guard let rows else { return [:] }
+      var items: [[String: String]] = []
+      for (origin, username) in rows {
+        guard let url = URL(string: origin), url.host?.hasSuffix(".example") == true else { return [:] }
+        let secret: String? = await withCheckedContinuation { reply in
+          SolaraCoreServices.password(profile: "", origin: origin, username: username) { value in
+            reply.resume(returning: value["password"] as? String)
+          }
+        }
+        guard let secret else { return [:] }
+        let canonical = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
+        let bytes = Data("\(canonical) \(username)=\(secret)".utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        items.append(["origin": canonical, "username": username, "digest": digest])
+      }
+      return ["items": items.sorted { ($0["origin"] ?? "", $0["username"] ?? "") < ($1["origin"] ?? "", $1["username"] ?? "") }]
+    }
+    let origin = args["origin"] as? String ?? ""
+    let username = args["username"] as? String ?? ""
+    let secret = args["secret"] as? String ?? ""
+    return await withCheckedContinuation { reply in
+      switch action {
+      case "passwordCount":
+        SolaraCoreServices.listPasswords(profile: "") { value in
+          reply.resume(returning: ["count": (value["passwords"] as? [Any])?.count ?? -1])
+        }
+      case "savePassword":
+        SolaraCoreServices.savePassword(profile: "", origin: origin, username: username, password: secret) { value in
+          reply.resume(returning: ["ok": value["ok"] as? Bool == true])
+        }
+      case "deletePassword":
+        SolaraCoreServices.deletePassword(profile: "", origin: origin, username: username) { value in
+          reply.resume(returning: ["ok": value["ok"] as? Bool == true])
+        }
+      case "matchPassword":
+        SolaraCoreServices.password(profile: "", origin: origin, username: username) { value in
+          reply.resume(returning: ["matches": value["password"] as? String == secret])
+        }
+      default: reply.resume(returning: [:])
+      }
+    }
+  }
+}
+
+@MainActor
+public enum SettingsDriverProbe {
+  public static let uiActions: Set<String> = ["open", "navigate", "switch", "state", "close", "type", "search",
+    "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture"]
+  public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
+    "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "installCli", "cliStatus", "manageExtensions"]
+  public static let importActions: Set<String> = ["state", "select", "next", "unlock", "target", "restoreArc",
+    "cancelRestoreArc", "kinds", "close", "traceReset", "profiles", "spaces", "html", "safariExport", "safariDirect"]
+
+  private static func payload(_ text: String) throws -> Any {
+    try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
+  }
+
+  private static func layoutComparison(_ text: String) throws -> [String: Any] {
+    guard let sample = try payload(text) as? [String: Any],
+      let first = sample["first"] as? [String: Any],
+      let settled = sample["settled"] as? [String: Any] else {
+      return try payload(text) as? [String: Any] ?? [:]
+    }
+    func values(_ capture: [String: Any], _ key: String) -> [String: Any] {
+      (capture[key] as? [[Any]] ?? []).reduce(into: [:]) { result, row in
+        guard row.count == 2, let name = row[0] as? String else { return }
+        result[name] = row[1]
+      }
+    }
+    let oldFrames = values(first, "frames")
+    let newFrames = values(settled, "frames")
+    let oldText = values(first, "texts")
+    let newText = values(settled, "texts")
+    let oldSwitches = values(first, "switches")
+    let newSwitches = values(settled, "switches")
+    var problems: [String] = []
+    for name in oldFrames.keys.sorted() {
+      guard let next = newFrames[name] else {
+        problems.append("disappeared: \(name)")
+        continue
+      }
+      if let before = oldFrames[name] as? [Double], let after = next as? [Double],
+        zip(before, after).contains(where: { abs($0.0 - $0.1) > 0.5 }) {
+        problems.append("moved: \(name) \(before) -> \(after)")
+      }
+    }
+    for name in newFrames.keys.sorted() where oldFrames[name] == nil { problems.append("appeared: \(name)") }
+    for name in newText.keys.sorted() {
+      if let before = oldText[name] as? String, let after = newText[name] as? String, before != after {
+        problems.append("text changed: \(String(reflecting: before)) -> \(String(reflecting: after))")
+      }
+    }
+    for name in newSwitches.keys.sorted() {
+      if let before = oldSwitches[name] as? Bool, let after = newSwitches[name] as? Bool, before != after {
+        problems.append("switch changed: \(name) \(before) -> \(after)")
+      }
+    }
+    return ["shownAfter": sample["shownAfter"] ?? NSNull(), "problemCount": problems.count,
+      "problems": problems.prefix(15).map { String($0.prefix(1024)) },
+      "firstViewCount": (first["frames"] as? [[Any]])?.count ?? 0,
+      "settledViewCount": (settled["frames"] as? [[Any]])?.count ?? 0,
+      "firstSwitchCount": (first["switches"] as? [[Any]])?.count ?? 0,
+      "settledSwitchCount": (settled["switches"] as? [[Any]])?.count ?? 0]
+  }
+
+  public static func ui(_ action: String, _ data: [String: Any]) async throws -> Any {
+    let argument = data["argument"] as? String
+    switch action {
+    case "open", "navigate", "switch":
+      guard let pane = data["pane"] as? String, SettingsPane(rawValue: pane) != nil else { return ["error": "unknown pane"] }
+      if action == "switch" {
+        let text = await withCheckedContinuation { reply in SettingsDev.switchPane(pane) { reply.resume(returning: $0) } }
+        return try layoutComparison(text)
+      }
+      let at = Date().timeIntervalSince1970 * 1000
+      NativeSettingsWindow.navigate(pane: pane, profileId: data["profileId"] as? String, detail: nil)
+      if action == "open" { WindowHost.openAuxiliary(id: "settings", kind: "settings", title: "Settings") }
+      return ["at": at]
+    case "focusSearch":
+      NativeSettingsWindow.focusSearch()
+      return true
+    case "timings":
+      return try payload(SettingsTimings.takeJSON())
+    default:
+      return try payload(SettingsDev.drive(action, argument))
+    }
+  }
+
+  public static func write(_ action: String, _ arguments: [String: Any]) async throws -> Any {
+    let data = try JSONSerialization.data(withJSONObject: arguments)
+    return try await payload(SettingsWritesDev.drive(action, String(decoding: data, as: UTF8.self)))
+  }
+
+  public static func importAction(_ action: String, _ argument: String?) async -> [String: Any] {
+    await NativeImportWindow.drive(action, argument)
+  }
+
+  public static func importLibrary() throws -> [String: Any] {
+    let engine = ""
+    let nativeHistory = NativeHistoryCatalog.catalog.history(engineProfile: engine).entries
+    let bookmarks = (try? NativeBookmarkWriter.snapshot(profile: "default")) ?? [:]
+    return ["document": bookmarks["document"] ?? NSNull(), "hasView": bookmarks["hasView"] ?? false,
+      "history": nativeHistory.map { ["url": $0.url, "visits": $0.visits] }]
+  }
+
+  public static func seedArcHolder() async throws -> [String: Any] {
+    let profile = "default"
+    let binding = try NativeBookmarkWriter.binding(profile: profile)
+    guard let engine = binding["engine"] as? String, let generation = binding["generation"] as? String else { return [:] }
+    func add(_ method: String, _ args: JSONValue) async throws -> String? {
+      let mutation: JSONValue = [["method": .string(method), "args": [args]]]
+      let result = try await NativeBookmarkWriter.submit(profile: profile, mutationsJSON: mutation.text(),
+        engine: engine, generation: generation, requestID: UUID().uuidString, includeDocument: false)
+      return (result["results"] as? String).flatMap { try? JSONValue.parseBookmark($0).array?.first?.string }
+    }
+    guard let holder = try await add("addBookmarkFolder", ["profileId": .string(profile), "title": "Fixture (Arc)"]),
+      let group = try await add("addBookmarkFolder", ["profileId": .string(profile), "parentId": .string(holder), "title": "Restore Fixture"])
+    else { return [:] }
+    _ = try await add("addBookmark", ["profileId": .string(profile), "parentId": .string(group), "title": "Reading",
+      "url": "https://restore.example/reading"])
+    return ["holder": holder]
+  }
+
+  public static func materialize(before: BrowserState, after: BrowserState) {
+    NativeWorkspaceCommands.materializeChanges(before: before, after: after)
+  }
+}
+
 @MainActor
 public enum SettingsRead {
   public static func snapshot() -> [String: Any]? {
@@ -574,4 +788,96 @@ public enum SettingsRead {
   }
 }
 #endif
+#endif
+
+#if DEBUG && SOLARA_PROBES
+@MainActor
+public enum PageDriverProbe {
+  public static func perform(_ action: String, args: [String: Any], store: Store) throws -> [String: Any] {
+    let previous = store.state
+    let windowId = args["windowId"] as? String ?? ""
+    let tabId = args["tabId"] as? String ?? ""
+    let url = args["url"] as? String ?? ""
+    func dispatch(_ name: String, _ arguments: [JSONValue]) throws -> JSONValue? {
+      let receipt = try store.dispatch(Command(name, arguments), origin: .native)
+      NativeWorkspaceCommands.materializeChanges(before: previous, after: store.state)
+      return receipt.result
+    }
+    switch action {
+    case "openTab":
+      return ["id": try dispatch("newTab", [.string(windowId), ["url": .string(url)]])?.string as Any? ?? NSNull()]
+    case "openNewTab":
+      return ["ok": NativeWorkspaceCommands.perform("newTab", windowId: windowId)]
+    case "activate":
+      _ = try dispatch("activate", [.string(tabId)])
+      return ["ok": true]
+    case "navigate":
+      _ = try dispatch("navigate", [.string(tabId), .string(url)])
+      return ["ok": true]
+    case "closeTab":
+      NativeWorkspaceCommands.closeTabs([tabId], windowId: windowId, store: store)
+      return ["ok": true]
+    case "openLittle":
+      return ["id": try dispatch("createWindow", [["small": true, "url": .string(url)]])?.string as Any? ?? NSNull()]
+    case "openPrivate":
+      return ["id": try dispatch("createWindow", [["incognito": true]])?.string as Any? ?? NSNull()]
+    case "closeWindow":
+      return ["ok": NativeWorkspaceCommands.perform("closeWindow", windowId: windowId)]
+    case "setting":
+      guard let name = args["name"] as? String, let value = args["value"] else { return [:] }
+      let wrapped = try JSONSerialization.data(withJSONObject: [name: value])
+      _ = try dispatch("updateSettings", [JSONValue.parse(wrapped)])
+      return ["ok": true]
+    case "zoom":
+      return PaneOverlayRead.zoom(windowId: windowId, tabId: tabId) ?? [:]
+    case "magnet":
+      let text = NativeDownloadMagnet.describe(windowId)
+      return (try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) as? [String: Any]) ?? [:]
+    case "downloads":
+      return ["items": previous.downloads.map { item in
+        ["id": item.id, "state": item.state as Any? ?? NSNull(), "filename": item.filename, "path": item.path,
+          "url": item.url, "offTheRecord": item.offTheRecord] as [String: Any]
+      }]
+    case "downloadsOpen":
+      return ["open": previous.windowUi[windowId]?.downloadsOpen ?? false]
+    case "removeDownload":
+      guard let id = args["id"] as? String else { return [:] }
+      _ = try dispatch("removeDownload", [.string(id)])
+      return ["ok": true]
+    case "switchProfile":
+      guard let profileId = args["profileId"] as? String else { return [:] }
+      _ = try dispatch("switchProfile", [.string(windowId), .string(profileId)])
+      return ["ok": true]
+    case "markFixture":
+      guard let id = previous.activeTabId(windowId),
+        let view = NativeNewTabHost.tourView(windowId: windowId, tabId: id) else { return ["ok": false] }
+      view.marks = Dictionary(uniqueKeysWithValues: MarkLayer.Name.allCases.map { ($0.rawValue, url) })
+      view.propsDidUpdate()
+      return ["ok": true]
+    case "hero":
+      guard let tabId = previous.activeTabId(windowId),
+        let view = NativeNewTabHost.tourView(windowId: windowId, tabId: tabId) else { return [:] }
+      return view.driverState()
+    case "notice":
+      let mode = args["mode"] as? String ?? "state"
+      let detail = args["argument"] as? String
+      if args["kind"] as? String == "checkInBanner" { return HostedCheckInBanner.drive(windowId, mode, detail) }
+      return HostedPostcard.drive(windowId, args["kind"] as? String ?? "", mode, detail)
+    case "noticeState":
+      let raw = NativeNewTabNotices.shared.drive(args["mode"] as? String ?? "state", args["argument"] as? String)
+      return try JSONSerialization.jsonObject(with: Data(raw.text().utf8)) as? [String: Any] ?? [:]
+    case "personalize":
+      return HostedPersonalize.drive(windowId, args["mode"] as? String ?? "state", args["argument"] as? String)
+    case "personalizeState":
+      let state = previous.stateJSON
+      let profiles = state["profiles"]?.object ?? [:]
+      return ["profiles": Dictionary(uniqueKeysWithValues: profiles.map { id, profile in
+        (id, profile["color"]?.string as Any? ?? NSNull())
+      }),
+        "layout": state["windows"]?[windowId]?["tabLayout"]?.string as Any? ?? NSNull()]
+    default:
+      return [:]
+    }
+  }
+}
 #endif

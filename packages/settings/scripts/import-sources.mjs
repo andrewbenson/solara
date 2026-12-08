@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { launchWithReactNative as launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, only] = process.argv.slice(2);
 if (!appArg || !scratchArg) throw new Error("usage: import-sources.mjs <Debug.app> <fresh scratch> [case,...]");
@@ -144,11 +145,14 @@ fs.mkdirSync(scratch, { recursive: true });
 
 function prepare(spec, directory) {
   const home = path.join(directory, "home");
+  const runtimeHome = path.join(directory, "app-home");
+  fs.mkdirSync(runtimeHome);
   const support = path.join(home, "Library/Application Support");
   const diaFixture = path.join(directory, "dia.json");
   fs.mkdirSync(support, { recursive: true });
   fs.writeFileSync(diaFixture, JSON.stringify(spec.type === "dia" ? fixtures[spec.fixture] : fixtures.empty));
   const env = {
+    CFFIXED_USER_HOME: runtimeHome,
     SOLARA_IMPORT_SOURCE_DIR: support,
     SOLARA_IMPORT_SAFARI_HOME: home,
     SOLARA_IMPORT_TEST_SECRET: SECRET,
@@ -200,24 +204,25 @@ function prepare(spec, directory) {
 }
 
 async function snapshot(inst) {
-  return inst.eval(`
-    const s = ac.store.getState();
-    const b = s.bookmarks ?? { nodes: {}, roots: {} };
-    const walk = (id) => { const n = b.nodes[id]; if (!n) return null; return n.kind === "folder" ? { t: n.title, c: (n.children ?? []).map(walk) } : { t: n.title, u: n.url }; };
-    const r = b.roots.default;
-    const workspace = {};
-    for (const id of s.profileOrder) {
-      workspace[s.profiles[id].name] = {
-        tabs: Object.values(s.tabs).filter((t) => t.profileId === id).map((t) => [t.url ?? t.navigation?.url ?? "", !!t.pinned, t.title ?? ""]).sort(),
-        groups: Object.values(s.groups ?? {}).filter((g) => g.profileId === id).map((g) => [g.name ?? "", (g.tabIds ?? []).length]).sort()
-      };
-    }
-    return { workspace, profiles: s.profileOrder.map((id) => s.profiles[id].name), library: {
-      bar: r ? walk(r.bar) : null, other: r ? walk(r.other) : null,
-      tabs: workspace.Personal.tabs.map((t) => t.slice(0, 2)).sort(), groups: workspace.Personal.groups,
-      history: (s.history.default ?? []).map((h) => h.url + " " + h.visits).sort()
-    } };
-  `);
+  const driver = settingsProbe(inst);
+  const s = await driver.workspace();
+  const library = await driver.library();
+  const b = JSON.parse(library.document ?? "{}");
+  const walk = (id) => {
+    const node = b.nodes?.[id];
+    if (!node) return null;
+    return node.kind === "folder" ? { t: node.title, c: (node.children ?? []).map(walk) } : { t: node.title, u: node.url };
+  };
+  const root = b.roots?.default;
+  const workspace = Object.fromEntries(s.profileOrder.map((id) => [s.profiles[id].name, {
+    tabs: Object.values(s.tabs).filter(tab => tab.profileId === id).map(tab => [tab.url ?? tab.navigation?.url ?? "", !!tab.pinned, tab.title ?? ""]).sort(),
+    groups: Object.values(s.groups).filter(group => group.profileId === id).map(group => [group.name ?? "", (group.tabIds ?? []).length]).sort(),
+  }]));
+  return { workspace, profiles: s.profileOrder.map(id => s.profiles[id].name), library: {
+    bar: root ? walk(root.bar) : null, other: root ? walk(root.other) : null,
+    tabs: workspace.Personal.tabs.map(tab => tab.slice(0, 2)).sort(), groups: workspace.Personal.groups,
+    history: library.history.map(entry => entry.url + " " + entry.visits).sort(),
+  } };
 }
 
 function diaExpected(spec) {
@@ -262,16 +267,24 @@ async function acceptance(spec) {
   });
   const evidence = { name: spec.name };
   try {
-    const drive = (action, arg = null) => inst.eval(`return expo.modules.SolaraSettings.devImport(${JSON.stringify(action)}, ${JSON.stringify(arg)})`);
+    const driver = settingsProbe(inst);
+    const drive = (action, arg) => {
+      if (["html", "safariExport"].includes(action)) {
+        const fixture = path.join(inst.data, path.basename(arg));
+        fs.cpSync(arg, fixture, { recursive: true });
+        return driver.imports(action, fixture);
+      }
+      return driver.imports(action, arg);
+    };
     assert.equal(typeof (await drive("state")).pendingWrites, "number", "Debug app required before source discovery");
-    await inst.eval('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true;');
+    await driver.write("openImport");
     await bounded(inst, () => drive("state"), (s) => s.step === "choose", "import window", 30000);
     await bounded(inst, () => snapshot(inst), (s) => s.library.bar !== null && s.library.other !== null, "initial bookmark roots", 15000);
     await drive("traceReset");
     await drive("target", "default");
     let state;
     if (spec.type === "dia") {
-      assert.ok((await drive("state")).browsers.includes("diaTabs"), "Dia reference bundle discovered");
+      await bounded(inst, () => drive("state"), (value) => value.browsers.includes("diaTabs"), "Dia reference bundle discovered", 15000);
       await drive("select", "diaTabs");
       await drive("kinds", spec.kinds);
       state = await drive("next");
@@ -290,7 +303,7 @@ async function acceptance(spec) {
       }
     } else {
       const browser = spec.type === "firefox" ? "firefox" : spec.browser;
-      assert.ok((await drive("state")).browsers.includes(browser), `${browser} fixture discovered`);
+      await bounded(inst, () => drive("state"), (value) => value.browsers.includes(browser), `${browser} fixture discovered`, 15000);
       state = await drive("select", browser);
       const kinds = spec.type === "firefox" ? "bookmarks,history,tabs" : spec.browser === "chrome" ? "bookmarks,history" : "bookmarks";
       await drive("kinds", kinds);

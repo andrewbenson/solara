@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -37,14 +38,7 @@ const fixture = session({
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const H = globalThis.expo.modules.SolaraHosted;
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const magnet = () => H.downloadMagnet("w1").then(JSON.parse);
-`;
-
 let app = null;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -62,8 +56,9 @@ try {
   app = await launch(appPath, {
     data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, probe: true,
     env: { SOLARA_DOWNLOADS_DIR: downloads },
-    ready: "return !!ac.store.getState().windows.w1",
+    ready: false,
   });
+  await pageProbe(app).waitForWindows("w1");
   rep.log(`native: pid ${app.pid}`);
   await rep.check("the native magnet flies to the downloads target and settles", () => magnetChecks(downloads));
 } finally {
@@ -78,43 +73,38 @@ async function magnetChecks(downloads) {
   const end = Date.now() + 10000;
   let mounted = null;
   while (Date.now() < end && !(mounted?.inWindow && mounted.size[0] > 0)) {
-    mounted = await run("return magnet();");
+    mounted = await pageProbe(app).magnet("w1");
     if (!(mounted?.inWindow && mounted.size[0] > 0)) await new Promise((r) => setTimeout(r, 200));
   }
   assert.ok(mounted?.inWindow && mounted.size[0] > 0, `the native magnet view is mounted and laid out (${JSON.stringify(mounted)})`);
   assert.equal(mounted.flights, 0, "nothing flew before the download");
 
-  const samples = await run(`
-    const t0 = Date.now();
-    const samples = [];
-    ac.actions.openUrls([${JSON.stringify(`${base}/file.bin`)}], "w1");
-    const loop = () => magnet().then((d) => {
-      const s = { t: Date.now() - t0, d };
-      samples.push(s);
-      const first = samples.find((x) => x.d && x.d.flights > 0);
-      if (s.t > 8000 || (first && s.t - first.t > 1400)) return samples;
-      return settle(25).then(loop);
-    });
-    return loop();
-  `, 30000);
+  const driver = pageProbe(app);
+  const t0 = Date.now();
+  const samples = [];
+  await driver.openTab("w1", `${base}/file.bin`);
+  do {
+    const sample = { t: Date.now() - t0, d: await driver.magnet("w1") };
+    samples.push(sample);
+    const first = samples.find((sample) => sample.d?.flights > 0);
+    if (sample.t > 8000 || (first && sample.t - first.t > 1400)) break;
+    await sleep(25);
+  } while (true);
   rep.log(`${samples.length} samples over ${samples.at(-1).t} ms`);
 
-  const download = await run(`
-    const t0 = Date.now();
-    const read = () => ac.store.getState().downloads.map((d) => ({ state: d.state, path: d.path, filename: d.filename }));
-    const loop = () => {
-      const list = read();
-      if (list.some((d) => d.filename) || Date.now() - t0 > 10000) return list;
-      return settle(100).then(loop);
-    };
-    return loop();
-  `, 15000);
+  const deadline = Date.now() + 10000;
+  let download;
+  do {
+    download = await driver.downloads();
+    if (download.some((item) => item.filename)) break;
+    await sleep(100);
+  } while (Date.now() < deadline);
   const got = download.find((d) => d.filename?.includes("magnet-test"));
   assert.ok(got, `the download reached the store (${JSON.stringify(download)})`);
   assert.ok(!got.path || got.path.startsWith(downloads), `downloaded to ${got.path}, not the scratch folder`);
   assert.ok(readdirSync(downloads).some((f) => f.startsWith("magnet-test")) || got.state !== "finished", "the finished file is in the scratch folder");
   const snapshot = await untilSnapshot("download in native store", (state) => state.downloads.count === download.length && state.downloads.finished === download.filter((item) => item.state === "finished").length);
-  assert.equal(snapshot.downloads.count, download.length, "native and JS download counts agree");
+  assert.equal(snapshot.downloads.count, download.length, "the summary agrees with the detailed download rows");
 
   const flight = samples.map((s) => s.d?.flight).find(Boolean);
   assert.ok(flight, "the native store update triggered a flight");

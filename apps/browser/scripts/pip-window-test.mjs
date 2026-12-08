@@ -6,19 +6,20 @@ import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const args = process.argv.slice(2);
 const positionals = args.filter((arg) => !arg.startsWith("--"));
 if (args.includes("--help") || positionals.length !== 2) {
-  console.log("usage: METRO_PORT=8106 node pip-window-test.mjs <Debug Solara.app> <output-directory> [--before | --captions-only]");
+  console.log("usage: node pip-window-test.mjs <Debug Solara.app> <output-directory> [--before | --captions-only]");
   process.exit(args.includes("--help") ? 0 : 2);
 }
 const before = args.includes("--before");
 const captionsOnly = args.includes("--captions-only");
 const output = resolve(positionals[1]);
 mkdirSync(output, { recursive: true });
-const data = mkdtempSync(join(output, "data-"));
+const data = join(mkdtempSync(join(output, "data-")), "instance");
 const rep = reporter(join(output, "pip-window-test.log"), { name: "pip-window-test" });
 const evidence = { mode: before ? "baseline" : "fixed", spaceChange: "in-process notification simulation", accessibility: "AppKit geometry permissions and external AXUIElement setter outcomes are observed when already trusted; the probe never requests permission", frontBefore: frontApp(), snapshots: [], placements: [], zoom: [], swipes: [], externalAX: [] };
 const axProbe = join(output, "pip-ax-probe");
@@ -93,8 +94,8 @@ const deadline = async (name, operation, timeout = 10000) => {
   throw new Error(`${name} timed out after ${timeout} ms; last=${JSON.stringify(last)}`);
 };
 async function startCaptionServer() {
-  const certPath = join(data, "caption-cert.pem");
-  const keyPath = join(data, "caption-key.pem");
+  const certPath = join(dirname(data), "caption-cert.pem");
+  const keyPath = join(dirname(data), "caption-key.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
     "-subj", "/CN=127.0.0.1", "-keyout", keyPath, "-out", certPath], { stdio: "ignore", timeout: 5000 });
   const cert = readFileSync(certPath);
@@ -106,9 +107,9 @@ async function startCaptionServer() {
   const spki = createHash("sha256").update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
   return `--ignore-certificate-errors-spki-list=${spki} --host-resolver-rules=MAP www.youtube.com 127.0.0.1, MAP www.netflix.com 127.0.0.1`;
 }
-const snapshots = () => app.eval("return globalThis.expo.modules.SolaraCEF.devPictureInPicture()", { timeout: 5000 });
-const nativePiP = () => app.eval('return expo.modules.SolaraMedia.probe("media.pictureInPicture", "w-pip").then(JSON.parse).then((rows) => rows["t-pip"] ?? null)', { timeout: 5000 });
-const action = (value) => app.eval(`return globalThis.expo.modules.SolaraCEF.devPictureInPictureAction(${JSON.stringify(value)})`, { timeout: 5000 });
+const snapshots = () => app.probe("media.pipWindows");
+const nativePiP = async () => (await app.probe("media.pipTabs"))["t-pip"] ?? null;
+const action = (action) => app.probe("media.pipAction", { action });
 async function current(kind) {
   return deadline(`${kind} PiP window`, async () => (await snapshots()).find((window) => window.visible && window[kind]));
 }
@@ -173,9 +174,10 @@ function rect(value) {
 }
 async function swipe() {
   const original = await current("video");
-  const windows = await app.eval("return expo.modules.SolaraCEF.chromeWindows()", { timeout: 5000 });
-  const browser = windows.find((window) => window.visible && window.hasRoot && window.canBecomeKey);
-  assert.ok(browser, "the browser has no window that can become key");
+  const state = await app.snapshot({ fields: ["windows.chromeWindowNumber", "root.chromeWindows"] });
+  const number = state.windows.find(({ id }) => id === "w-pip")?.chromeWindowNumber;
+  const browser = state.chromeWindows.find((window) => window.window === number && window.visible && window.hasRoot);
+  assert.ok(browser, "the owned browser has no visible native window");
   const focus = (number) => action(`swipeFocus${number === undefined ? "" : `:${number}`}`).then(JSON.parse);
   const initialFocus = await focus();
   const { width, height } = rect(original.frame);
@@ -410,8 +412,9 @@ async function windowChecks() {
   });
   await rep.check("PiP glass return selects the video's tab without pausing", async () => {
     await open();
-    await app.eval('const s = ac.store.getState(); const tab = s.newTab("w-pip", { url: "about:blank" }); return tab;');
-    const active = () => app.eval('const w = ac.store.getState().windows["w-pip"]; return w?.activeTabIds[w.profileId];');
+    await pageProbe(app).openTab("w-pip", "about:blank");
+    const active = async () => (await app.snapshot({ windowId: "w-pip", fields: ["windows.selectedTabId"] }))
+      .windows.find(({ id }) => id === "w-pip")?.selectedTabId;
     await deadline("another tab selected", async () => (await active()) !== "t-pip");
     await press("backToTab");
     await closed();
@@ -456,9 +459,9 @@ try {
   const url = `http://127.0.0.1:${server.address().port}/pip-window`;
   const switches = before ? undefined : await startCaptionServer();
   app = await launch(resolve(positionals[0]), {
-    data, keepData: true, metroPort: Number(process.env.METRO_PORT ?? 8106), js: "live", onboarded: true, probe: true,
+    data, keepData: true, onboarded: true, probe: true,
     session: session({ windows: [{ id: "w-pip" }], tabs: [{ id: "t-pip", url }], settings: { protectedVideoInWebKit: false } }),
-    switches, env: { SOLARA_ACCEPT_EXTERNAL_URLS: "1" }, ready: { timeout: 90000 },
+    switches, env: { SOLARA_ACCEPT_EXTERNAL_URLS: "1" }, ready: false,
   });
   page = await app.page(url);
   if (!captionsOnly) await windowChecks();

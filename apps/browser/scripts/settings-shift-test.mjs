@@ -1,13 +1,13 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import { attach, launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `usage: node settings-shift-test.mjs <Debug Solara.app> [--port N] [--attach <data dir>] [--panes a,b] [--keep]
 
@@ -17,9 +17,8 @@ is on screen and again once it has settled, and fails when anything moved, appea
 Then it checks Settings search: ⌘F focuses the field, typing finds the row, Return opens its pane, scrolls the
 row into view and highlights it, Escape clears the field.
 
-The native window (the default) is read through SolaraSettings' dev hooks: devSettingsSwitch captures every NSView's
-frame, every text view's text and every switch on the first frame a pane appears and again 1.2 s later, and
-devSettings("search") reports the query, results, highlight and the highlighted row's frame against the viewport.
+The settings.ui probe captures every NSView's frame, text and switch state when a pane appears and again
+1.2 s later. Its search result gives the query, highlight and the highlighted row's frame against the viewport.
 `;
 
 const { values: flags, positionals } = parseArgs({
@@ -32,7 +31,6 @@ if (flags.help || (!positionals[0] && !flags.attach)) {
 }
 
 const PANES = (flags.panes ?? "general,profiles,sync,tabs,appearance,privacy,passwords,autofill,extensions,search,shortcuts,liveFolders,calendar,advanced").split(",");
-const SETTLE_MS = 1200;
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
 
 const scratch = flags.attach ? null : mkdtempSync(join(tmpdir(), "ac-settings-shift-"));
@@ -40,59 +38,39 @@ const data = flags.attach ? resolve(flags.attach) : join(scratch, "data");
 const importSources = scratch && join(scratch, "import-sources");
 const rep = reporter(join(flags.attach ?? scratch, "settings-shift-test.log"), { name: "settings-shift-test" });
 
-function compare({ first, settled }) {
-  const problems = [];
-  const a = new Map(first.frames);
-  const b = new Map(settled.frames);
-  for (const [path, frame] of a) {
-    if (!b.has(path)) problems.push(`disappeared: ${path}`);
-    else if (frame && b.get(path) && frame.some((v, i) => Math.abs(v - b.get(path)[i]) > 0.5)) problems.push(`moved: ${path} ${frame.join(",")} -> ${b.get(path).join(",")}`);
-  }
-  for (const path of b.keys()) if (!a.has(path)) problems.push(`appeared: ${path}`);
-  const ta = new Map(first.texts);
-  for (const [path, text] of settled.texts) if (ta.has(path) && ta.get(path) !== text) problems.push(`text changed: ${JSON.stringify(ta.get(path))} -> ${JSON.stringify(text)}`);
-  const sa = new Map(first.switches);
-  for (const [path, on] of settled.switches) if (sa.has(path) && sa.get(path) !== on) problems.push(`switch changed: ${path} ${sa.get(path)} -> ${on}`);
-  return problems;
+const press = (key, keyCode, modifiers = []) =>
+  app.probe("input.key", { windowId: "settings", key, keyCode, modifiers, send: modifiers.length === 0 });
+async function performSearch(driver, query, id, downs) {
+  await driver.open("general");
+  await sleep(400);
+  const before = (await driver.ui("search")).focusRequest;
+  await press("f", 3, ["command"]);
+  await waitFor(() => driver.ui("search"), state => state.focusRequest !== before, 2000, "⌘F didn't focus the search field");
+  await sleep(150);
+  await driver.ui("type", query);
+  const typed = await waitFor(() => driver.ui("search"), state => state.query === query, 2000, "typing didn't reach the search field");
+  assert.equal(typed.results[downs], id, `result ${downs + 1}`);
+  for (let index = 0; index < downs; index++) await press("\uf701", 125);
+  await press("\r", 36);
+  const shown = await waitFor(() => driver.ui("search"), state => state.flash === id && state.anchor, 3000, `${id} wasn't highlighted`);
+  await sleep(600);
+  const later = await driver.ui("search");
+  const state = later?.anchor ? later : shown;
+  return { results: typed.results, nav: state.pane, frame: state.anchor, viewport: state.viewport };
 }
 
-const NATIVE_SWITCH = (pane, from, idleMs) => `
-const S = globalThis.expo.modules.SolaraSettings;
-ac.openSettings(${jsLiteral(from)});
-return new Promise((r) => setTimeout(r, ${jsLiteral(idleMs)} + 300)).then(() => S.devSettingsSwitch(${jsLiteral(pane)})).then((t) => JSON.parse(t));`;
+async function waitFor(read, accept, timeout, label) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (accept(value)) return value;
+    await sleep(30);
+  }
+  throw new Error(label);
+}
 
-const NATIVE_SEARCH = (query, id, downs = 0) => `
-const S = globalThis.expo.modules.SolaraSettings;
-const state = () => S.devSettings("search").then((t) => JSON.parse(t));
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = (test, ms) => { const end = Date.now() + ms; const loop = () => state().then((s) => (test(s) ? s : Date.now() > end ? null : wait(30).then(loop))); return loop(); };
-ac.openSettings("general");
-let before;
-return wait(400)
-  .then(state)
-  .then((s) => { before = s.focusRequest; return ac.shell.devKeyEquivalent("settings", { key: "f", keyCode: 3, modifiers: ["command"], asKey: true }); })
-  .then(() => until((s) => s.focusRequest !== before, 2000))
-  .then((focused) => {
-    if (!focused) throw new Error("⌘F didn't focus the search field");
-    return wait(150).then(() => ac.shell.devTypeKeys("settings", ${jsLiteral(query)}, 15));
-  })
-  .then(() => until((s) => s.query === ${jsLiteral(query)}, 2000))
-  .then((typed) => {
-    if (!typed) throw new Error("typing didn't reach the search field");
-    if (typed.results[${downs}] !== ${jsLiteral(id)}) throw new Error("result ${downs + 1} is " + typed.results[${downs}] + ", not ${id}");
-    const press = (key, keyCode) => ac.shell.devKeyEquivalent("settings", { key, keyCode, modifiers: [], send: true, asKey: true, wait: 30 });
-    const downs = Array.from({ length: ${downs} }).reduce((p) => p.then(() => press("\\uF701", 125)), Promise.resolve());
-    return downs.then(() => press("\\r", 36)).then(() => until((s) => s.flash === ${jsLiteral(id)} && s.anchor, 3000)).then((s) => s ? wait(600).then(state).then((later) => ({ results: typed.results, s: later && later.anchor ? later : s })) : { results: typed.results, s });
-  })
-  .then(({ results, s }) => {
-    if (!s) throw new Error("${id} wasn't highlighted");
-    return { results, nav: s.pane, frame: s.anchor, viewport: s.viewport };
-  });`;
-
-async function checkArcThemePicker(ac) {
-  const probe = (choose) => ac(`
-    return globalThis.expo.modules.SolaraSettings.devSettingsWrites("arcThemeChoices", ${jsLiteral(JSON.stringify({ id: "default", choose }))}).then(JSON.parse);
-  `);
+async function checkArcThemePicker(driver) {
+  const probe = (choose) => driver.write("arcThemeChoices", { id: "default", choose });
   const waitForChoices = async (test) => {
     const deadline = Date.now() + 8000;
     let last;
@@ -104,9 +82,9 @@ async function checkArcThemePicker(ac) {
     throw new Error(`Profile theme picker did not load the expected Arc choices: ${JSON.stringify(last)}`);
   };
 
-  await ac('ac.openSettings("profiles", "default"); return true;');
+  await driver.open("profiles", "default");
   assert.deepEqual(await waitForChoices(() => true), [], "unavailable Arc discovery");
-  await ac('ac.openSettings("general"); return true;');
+  await driver.open("general");
   await untilSnapshot("settings general before reopening the profile", (state) =>
     state.windows.some((w) => w.kind === "settings" && w.settings?.search?.pane === "general"));
 
@@ -127,7 +105,7 @@ async function checkArcThemePicker(ac) {
   const sidebar = join(importSources, "Arc", "StorableSidebar.json");
   const original = readFileSync(sidebar);
 
-  await ac('ac.openSettings("profiles", "default"); return true;');
+  await driver.open("profiles", "default");
   assert.deepEqual(await waitForChoices((choices) => choices.length > 0), [
     { id: "z", name: "Research", emoji: "🔬" },
     { id: "a", name: "Review", emoji: null },
@@ -144,20 +122,24 @@ async function checkArcThemePicker(ac) {
     folder: installation.folder, deviceId: installation.deviceId, joinTransaction: installation.transaction, stopGeneration: 0,
     installation, bootstrap: { phase: "awaiting-profile", transaction: installation.transaction, generation: 1 },
   };
-  const previousSync = await ac('return ac.shell.readDocument("sync.json");');
+  const syncPath = join(data, "sync.json");
+  const previousSync = existsSync(syncPath) ? readFileSync(syncPath, "utf8") : null;
   const waitingText = JSON.stringify(waiting);
-  await ac(`return ac.shell.saveDocument("sync.json", ${jsLiteral(waitingText)}).then(() => true);`);
+  const saveSync = (text) => {
+    writeFileSync(syncPath + ".fixture", text, { mode: 0o600 });
+    renameSync(syncPath + ".fixture", syncPath);
+  };
+  saveSync(waitingText);
   try {
     const { theme: applied } = await probe("z");
     assert.equal(applied?.mode, "auto", "the paired Mac saves a Profiles theme before Sync is ready");
     assert.equal(applied.translucency, 0);
     assert.deepEqual(applied.stops[0].color, { r: 0.86, g: 0.9, b: 0.97, a: 1 });
     assert.deepEqual(applied.dark.stops[0].color, { r: 0.08, g: 0.1, b: 0.16, a: 1 });
-    await ac(`return globalThis.expo.modules.SolaraSettings.navigate("general", null, null)
-      .then(() => globalThis.expo.modules.SolaraSettings.navigate("profiles", "default", null))
-      .then(() => true);`);
+    await driver.navigate("general");
+    await driver.navigate("profiles", "default");
     assert.deepEqual((await probe()).theme, applied, "the saved theme survives reopening Profiles");
-    assert.equal(await ac('return globalThis.expo.modules.SolaraStoreAdapter.flush(2);'), "saved");
+    assert.equal((await driver.workspace("flush")).result, "saved");
     const persisted = new DatabaseSync(join(data, "solara.sqlite"), { readOnly: true });
     try {
       const row = persisted.prepare("SELECT payload FROM profile WHERE id = ?").get("default");
@@ -165,10 +147,10 @@ async function checkArcThemePicker(ac) {
     } finally {
       persisted.close();
     }
-    assert.equal(await ac('return ac.shell.readDocument("sync.json");'), waitingText, "the pairing phase and profile link stay as seeded");
+    assert.equal(readFileSync(syncPath, "utf8"), waitingText, "the pairing phase and profile link stay as seeded");
   } finally {
-    await ac(`return Promise.resolve(${previousSync == null ? 'ac.shell.removeDocument("sync.json")'
-      : `ac.shell.saveDocument("sync.json", ${jsLiteral(previousSync)})`}).then(() => true);`);
+    if (previousSync === null) rmSync(syncPath, { force: true });
+    else saveSync(previousSync);
   }
   assert.deepEqual(readFileSync(sidebar), original, "Arc sidebar file is unchanged");
 }
@@ -184,17 +166,13 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   }
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
-async function checkProfileDeletion(ac) {
-  const settings = (action, args) => ac(
-    `return globalThis.expo.modules.SolaraSettings.devSettingsWrites(${jsLiteral(action)}, ${jsLiteral(JSON.stringify(args))}).then(JSON.parse);`,
-  );
+async function checkProfileDeletion(driver) {
+  const settings = driver.write;
   const { id } = await settings("create", { name: "Settings deletion fixture" });
   assert.ok(id, "fixture profile created");
-  await ac(`
-    const s = ac.store.getState();
-    s.switchProfile(s.windowOrder[0], ${jsLiteral(id)});
-    return globalThis.expo.modules.SolaraSettings.navigate("profiles", ${jsLiteral(id)}, null).then(() => true);
-  `);
+  const { windowOrder: [windowId] } = await driver.workspace();
+  await driver.workspace("switchProfile", { windowId, profileId: id });
+  await driver.navigate("profiles", id);
   const canceled = await settings("delete", { id, confirmed: false });
   assert.equal(canceled.direct, true);
   assert.equal(canceled.deleted, false);
@@ -214,40 +192,34 @@ try {
   app = flags.attach
     ? attach(data)
     : await launch(resolve(positionals[0]), {
-        data, port: flags.port, onboarded: true, ready: "return !!ac.openSettings",
+        data, port: flags.port, onboarded: true,
         env: { SOLARA_IMPORT_SOURCE_DIR: importSources },
       });
-  const ac = (body) => app.eval(body, { timeout: 60000 });
-  await new Promise((r) => setTimeout(r, 6000));
-
-  await ac(`
-    const cef = globalThis.expo.modules.SolaraCEF;
-    return Promise.all([
-      cef.setZoom("", "example.com", 1.25),
-      cef.setSiteSetting("", "https://example.com", "notifications", "block"),
-    ]).then(() => true, (e) => String(e));
-  `);
+  const driver = settingsProbe(app);
+  await sleep(6000);
+  await driver.workspace("siteFixtures");
 
   let from = "general";
   for (const [i, pane] of PANES.entries()) {
     const source = pane === from ? (pane === "general" ? "tabs" : "general") : from;
     await rep.check(`${pane}${i === 0 ? " (right after opening)" : ""}`, async () => {
-      const result = await ac(NATIVE_SWITCH(pane, source, i === 0 ? 0 : 500));
+      await driver.open(source);
+      await sleep((i === 0 ? 0 : 500) + 300);
+      const result = await driver.switchPane(pane);
       if (result.error) throw new Error(result.error);
-      const problems = compare(result);
-      if (problems.length) throw new Error([`${problems.length} changes after the first frame (shown ${result.shownAfter} ms after the click)`, ...problems.slice(0, 15)].join("\n"));
+      if (result.problemCount) throw new Error([`${result.problemCount} changes after the first frame (shown ${result.shownAfter} ms after the click)`, ...result.problems].join("\n"));
       const snapshot = await untilSnapshot(`native settings ${pane}`, (state) => state.windows.some((w) => w.kind === "settings" && w.settings?.layout?.pane === pane));
       const layout = snapshot.windows.find((w) => w.kind === "settings")?.settings.layout;
-      if (layout.firstViewCount !== result.first.frames.length || layout.settledViewCount !== result.settled.frames.length ||
-        layout.firstSwitchCount !== result.first.switches.length || layout.settledSwitchCount !== result.settled.switches.length) throw new Error(`native settings layout ${JSON.stringify(layout)}`);
-      return `${result.first.frames.length} views, ${result.first.switches.length} switches, shown after ${result.shownAfter} ms, nothing changed`;
+      if (layout.firstViewCount !== result.firstViewCount || layout.settledViewCount !== result.settledViewCount ||
+        layout.firstSwitchCount !== result.firstSwitchCount || layout.settledSwitchCount !== result.settledSwitchCount) throw new Error(`native settings layout ${JSON.stringify(layout)}`);
+      return `${result.firstViewCount} views, ${result.firstSwitchCount} switches, shown after ${result.shownAfter} ms, nothing changed`;
     });
     from = pane;
   }
 
   for (const [query, id, downs] of [["cookies", "privacy.blockCookieBanners", 0], ["dark", "appearance.theme", 0], ["licenses", "advanced.licenses", 0], ["password", "passwords.offerToSave", 1], ["peek", "tabs.peekModifier", 0], ["clean up", "tabs.cleanUp", 0]]) {
     await rep.check(`search "${query}"${downs ? ` ↓×${downs}` : ""} opens ${id}`, async () => {
-      const out = await ac(NATIVE_SEARCH(query, id, downs));
+      const out = await performSearch(driver, query, id, downs);
       const [, y, , h] = out.frame;
       if (out.nav !== id.split(".")[0]) throw new Error(`opened ${out.nav}`);
       const [top, bottom] = [out.viewport[1], out.viewport[1] + out.viewport[3]];
@@ -257,18 +229,15 @@ try {
       if (search.query !== query || search.pane !== out.nav || search.results.length !== out.results.length ||
         search.results.some((value, index) => value !== out.results[index]) || !near(search.anchor, out.frame) || !near(search.viewport, out.viewport))
         throw new Error(`native settings search ${JSON.stringify(search)} vs ${JSON.stringify(out)}`);
-      const cleared = await ac(`return ac.shell.devKeyEquivalent("settings", { key: "\\u001b", keyCode: 53, modifiers: [], send: true, asKey: true, wait: 30 })
-        .then(() => new Promise((r) => setTimeout(r, 200)))
-        .then(() => globalThis.expo.modules.SolaraSettings.devSettings("search"))
-        .then((text) => JSON.parse(text).query === "");`);
-      if (!cleared) throw new Error("Escape didn't clear the field");
+      await press("\u001b", 53);
+      await waitFor(() => driver.ui("search"), state => state.query === "", 2000, "Escape didn't clear the field");
       await untilSnapshot("native settings search cleared", (state) => state.windows.some((w) => w.kind === "settings" && w.settings?.search?.query === ""));
       return `${out.results.length} results, row at y ${y}`;
     });
   }
   if (importSources && PANES.includes("profiles")) {
-    await rep.check("Profiles theme picker saves an Arc theme on a paired Mac before Sync is ready", () => checkArcThemePicker(ac));
-    await rep.check("Profile deletion requires confirmation and preserves the last profile", () => checkProfileDeletion(ac));
+    await rep.check("Profiles theme picker saves an Arc theme on a paired Mac before Sync is ready", () => checkArcThemePicker(driver));
+    await rep.check("Profile deletion requires confirmation and preserves the last profile", () => checkProfileDeletion(driver));
   }
 } catch (error) {
   rep.record("setup", { error });

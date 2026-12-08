@@ -5,15 +5,14 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { devtools, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || resolve(appArg).startsWith("/Applications/") || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data" && arg !== "--baseline")) {
+if (!appArg || resolve(appArg).startsWith("/Applications/") || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data")) {
   console.error("usage: node share-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data]");
   process.exit(2);
 }
-const baseline = args.includes("--baseline");
 const keep = args.includes("--keep-data");
 const scratch = mkdtempSync(join(tmpdir(), "ac-share-"));
 const rep = reporter(join(scratch, "share-test.log"), { name: "share-test" });
@@ -63,9 +62,9 @@ const app = await launch(resolve(appArg), {
   env: { SOLARA_CONTEXT_MENU_LOG: menuLog },
   session: session({ profiles: ["Personal"], windows: [{ id: "w1", tabIds: ["t0"], activeTabIds: { default: "t0" }, frame: [60, 60, 1200, 800] }],
     tabs: [{ id: "t0", url: pageUrl, title: "Share Fixture" }] }),
-  ready: "return !!ac.store",
+  ready: false, probe: true,
 });
-const run = (body, timeout = 30000) => app.eval(body, { timeout });
+const key = (key, keyCode, modifiers) => app.probe("input.key", { windowId: "w1", key, keyCode, modifiers, focus: "page" });
 const until = async (what, test, ms = 8000) => {
   const end = Date.now() + ms;
   for (;;) {
@@ -104,7 +103,7 @@ const pick = async (id, title) => {
 
 try {
   page = await app.page("/page?id=1");
-  await until("the fixture image", async () => page.eval(`document.getElementById("img").complete && document.getElementById("img").naturalWidth === 6`));
+  await until("the fixture image", async () => page.eval(`document.getElementById("img")?.complete && document.getElementById("img").naturalWidth === 6`));
 
   await rep.check("selected text offers Share Selection after Copy, and shares the text", async () => {
     await page.eval(`getSelection().selectAllChildren(document.getElementById("quote")); true`);
@@ -153,17 +152,11 @@ try {
   });
 
   await rep.check("File › Share… (⌥⌘S) shares the page in front", async () => {
-    const stats = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${baseline}); return stats;`);
+    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
     const before = activation().length;
-    await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ key: "s", keyCode: 1, modifiers: ["command", "option"] })})`);
+    await key("s", 1, ["command", "option"]);
     const line = await shareLine(before);
     assert.ok(line.includes(`url=${origin}/page?id=1 title="Share Fixture"`), line);
-    if (!baseline) {
-      const after = await run("return ac.commandHandlers.stats();");
-      assert.equal(after.calls, stats.calls);
-      assert.equal(after.blocked, stats.blocked);
-    }
-    await run("ac.commandHandlers.setEnabled(true); return true;");
   });
 
   await rep.check("with DevTools docked on the left, the share picker opens at the click point, beside DevTools", async () => {
@@ -174,7 +167,7 @@ try {
     };
     const fullWidth = await page.eval("innerWidth");
     const undocked = windowAnchor(await pick("blank", "Share Page…"));
-    await run(`ac.webviews.get("t0").showDevTools(); return true;`);
+    await key("i", 34, ["command", "option"]);
     const target = await until("the DevTools front end", async () => (await app.targets()).find((t) => t.url.startsWith("devtools://")) ?? null);
     const front = await devtools(target);
     try {
@@ -209,12 +202,12 @@ try {
     env: { SOLARA_CONTEXT_MENU_LOG: menuLog, SOLARA_TEST_SHARE_IMAGE_STALL: "1" },
     session: session({ profiles: ["Personal"], windows: [{ id: "w1", tabIds: ["t0"], activeTabIds: { default: "t0" }, frame: [60, 60, 1200, 800] }],
       tabs: [{ id: "t0", url: pageUrl, title: "Share Fixture" }] }),
-    ready: "return !!ac.store",
+    ready: false, probe: true,
   });
   const log = () => (existsSync(join(scratch, "stalled", "activation.log")) ? readFileSync(join(scratch, "stalled", "activation.log"), "utf8").split("\n").filter(Boolean) : []);
   try {
     page = await stalled.page("/page?id=1");
-    await until("the fixture image", async () => page.eval(`document.getElementById("img").complete && document.getElementById("img").naturalWidth === 6`));
+    await until("the fixture image", async () => page.eval(`document.getElementById("img")?.complete && document.getElementById("img").naturalWidth === 6`));
     await rep.check("an image request the page never answers falls back to sharing the image's link after the deadline", async () => {
       const before = log().length;
       const started = Date.now();

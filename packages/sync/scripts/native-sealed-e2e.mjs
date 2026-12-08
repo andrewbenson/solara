@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { syncProbe, syncReady } from "./sync-probe.mjs";
 
 const [app, scratch] = process.argv.slice(2);
 if (!app || !scratch) throw new Error("Usage: native-sealed-e2e.mjs <Debug app> <fresh scratch directory>");
@@ -18,10 +18,10 @@ const keys = Array.from({ length: count }, (_, index) => `pw:${origin(index)}\n$
 let running;
 mkdirSync(folder, { recursive: true });
 
-const evaluate = (value) => running.eval(value, { timeout: 20000 });
-const localCount = () => evaluate('return expo.modules.SolaraCEF.listPasswords("").then((result) => result.passwords?.length ?? -1)');
-const held = () => evaluate("return acSync.useSync.getState().heldPasswords.default ?? 0");
-const requestCycle = () => evaluate("void acSync.syncNow(); return true;");
+const driver = () => syncProbe(running);
+const localCount = async () => (await driver().run("passwordCount")).count;
+const held = async () => (await driver().state()).heldPasswords?.find(({ profileId }) => profileId === "default")?.count ?? 0;
+const requestCycle = () => driver().sync();
 const readLedger = () => JSON.parse(readFileSync(ledgerPath, "utf8"));
 const legacyDigest = (site) => {
   const text = `${site}\0${username}\0${password}`;
@@ -41,39 +41,40 @@ async function until(label, check, timeout = 35000) {
 async function start() {
   running = await launch(resolve(app), {
     data, keepData: true, probe: true,
-    env: { SOLARA_NATIVE_SYNC: process.env.SOLARA_NATIVE_SYNC ?? "1", SOLARA_SYNC_TEST_SEALED: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder },
-    ready: { timeout: 45000, test: 'return !!globalThis.acSync && !!ac.store.getState().bookmarksReady.default' },
+    env: { SOLARA_NATIVE_SYNC: process.env.SOLARA_NATIVE_SYNC ?? "1", SOLARA_SYNC_REDESIGN: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder },
+    ready: false,
   });
-  assert.equal(await evaluate("return acSync.sealing()"), true, "native sealed mode is active");
+  await syncReady(running, async (sync) => (await sync.run("bookmarkCount", { title: "sync-ready" })).ready);
+  assert.equal((await driver().run("sealed")).sealed, true, "native sealed mode is active");
 }
 async function quit() {
   assert.equal((await running.quit({ timeout: 20000 })).how, "quit");
   running = null;
 }
 async function removeAll() {
-  await evaluate("return acSync.native.simulateNativeSyncSleep(true)");
-  await until("no cycle is in flight before the mass edit", () => evaluate("return acSync.native.nativeSyncOwnership().then((s) => s.sleeping && !s.inFlight)"));
+  await driver().sleep(true);
+  await until("no cycle is in flight before the mass edit", async () => {
+    const state = await driver().ownership();
+    return state.sleeping && !state.inFlight;
+  });
   for (let i = 0; i < count; i++) {
-    const args = JSON.stringify(["", origin(i), username]);
-    assert.equal(await evaluate(`return expo.modules.SolaraCEF.deletePassword(...${args}).then((result) => result.ok === true)`), true, "fixture deletion succeeds");
+    assert.equal((await driver().run("deletePassword", { origin: origin(i), username })).ok, true, "fixture deletion succeeds");
   }
-  await evaluate("return acSync.native.simulateNativeSyncSleep(false)");
+  await driver().sleep(false);
 }
-const publishedKeys = (removed) => evaluate(`
-  const doc = acSync.doc();
-  return acSync.native.read(doc.folder, "p:" + doc.profiles.default.syncId, []).then((listing) =>
-    new Set(listing.files.flatMap(({payload}) => JSON.parse(payload).ops ?? [])
-      .filter((op) => (op.v === null) === ${removed} && ${JSON.stringify(keys)}.includes(op.k)).map((op) => op.k)).size);
-`);
+const publishedKeys = async (removed) => {
+  const listing = await driver().evidence("default");
+  return new Set(listing.files.flatMap(({ operations }) => operations)
+    .filter((op) => op.deleted === removed && keys.includes(op.key)).map((op) => op.key)).size;
+};
 const publishedRemovals = () => publishedKeys(true);
 
 
 try {
   await start();
-  assert.equal(await evaluate(`return acSync.turnOnSync(${JSON.stringify(folder)}).then((result) => result.ok === true)`), true);
+  assert.equal((await driver().create()).ok, true);
   for (let i = 0; i < count; i++) {
-    const args = JSON.stringify(["", origin(i), username, password]);
-    assert.equal(await evaluate(`return expo.modules.SolaraCEF.savePassword(...${args}).then((result) => result.ok === true)`), true, "fixture save succeeds");
+    assert.equal((await driver().run("savePassword", { origin: origin(i), username, secret: password })).ok, true, "fixture save succeeds");
   }
   await until("sealed entries recorded", () => {
     try { return Object.keys(readLedger().profiles[""].keys).length === count; }
@@ -90,7 +91,7 @@ try {
   writeFileSync(ledgerPath, malformed);
 
   await start();
-  await until("strict admission rejects malformed legacy ledger", () => evaluate("return acSync.useSync.getState().passwordsError?.includes(\"can't read\") === true"));
+  await until("strict admission rejects malformed legacy ledger", async () => (await driver().state()).passwordsError?.includes("can't read") === true);
   assert.ok(readFileSync(ledgerPath, "utf8") === malformed, "malformed legacy bytes are preserved");
   assert.equal(await localCount(), count);
   await quit();
@@ -106,22 +107,22 @@ try {
   assert.equal(await localCount(), count);
   await until("ledger and SQLite agree before the mass edit", () => {
     const saved = readLedger().profiles[""];
-    return evaluate(evalWithArgs((mark) => acSync.native.readPasswordsWithMark("")
-      .then((read) => read?.mark === mark && /^[0-9]+@[0-9]+$/.test(read.mark)), `${saved.L}@${saved.t}`));
+    return driver().run("passwords", { username, secret: password })
+      .then(({ mark }) => mark === `${saved.L}@${saved.t}` && /^[0-9]+@[0-9]+$/.test(mark));
   });
   console.log("PASS Swift migrates a live v1 sealed ledger and preserves a malformed ledger byte for byte");
 
   await removeAll();
   await until("Settings reports the held deletions", async () => await held() === count);
   assert.equal(await publishedRemovals(), 0);
-  await evaluate('acSync.resolveHeldPasswords("default", "restore"); return true;');
+  await driver().run("resolveHeld", { restore: true });
   await until("Settings Restore restores every login", async () => await localCount() === count && await held() === 0);
   assert.equal(await publishedRemovals(), 0);
   console.log("PASS Settings Restore resolves the native owner's held deletions without publishing them");
 
   await removeAll();
   await until("Settings reports the second held deletion", async () => await held() === count);
-  await evaluate('acSync.resolveHeldPasswords("default", "confirm"); return true;');
+  await driver().run("resolveHeld", { restore: false });
   await until("Settings confirmation publishes every deletion", async () => await publishedRemovals() === count && await held() === 0);
   assert.equal(await localCount(), 0);
   console.log("PASS Settings confirmation publishes the native owner's held deletions");

@@ -3,6 +3,7 @@ import AppKit
 import CoreFoundation
 #if DEBUG
 import CryptoKit
+import SolaraShaders
 import SolaraModel
 #endif
 import SolaraCore
@@ -90,7 +91,8 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
+            "settings.ui", "settings.write", "settings.import", "settings.library", "settings.seedArcHolder", "settings.shortcuts", "settings.workspace", "page.driver", "media.pipWindows", "media.pipAction", "media.pipTabs", "media.upscaling", "media.upscalingConditions", "media.windowConditions", "sync.driver"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
@@ -162,6 +164,23 @@ final class ProbeHost {
             self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
           }
           continue
+        case "media.pipWindows", "media.pipAction", "media.pipTabs", "media.upscaling", "media.upscalingConditions", "media.windowConditions":
+          response = ["id": id, "protocol": 1, "result": try mediaDriver(request)]
+        case "page.driver":
+          response = ["id": id, "protocol": 1, "result": try pageDriver(request)]
+        case "sync.driver":
+          begin(request)
+          Task { @MainActor in
+            guard self.pending[id] != nil else { return }
+            do {
+              let result = try await self.syncDriver(request)
+              self.finish(request, response: ["id": id, "protocol": 1, "result": result])
+            } catch {
+              let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+              self.finish(request, response: ["id": id, "protocol": 1, "error": ["code": code]])
+            }
+          }
+          continue
         case "sync.drive":
           guard let action = request.args["action"] as? String, SyncDriveProbe.actions.contains(action) else { throw ProbeFailure.invalidArgument }
           let args = request.args
@@ -170,6 +189,21 @@ final class ProbeHost {
             self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
           }
           continue
+        case "settings.ui", "settings.write", "settings.import", "settings.library", "settings.seedArcHolder", "settings.shortcuts":
+          begin(request)
+          snapshotTasks[id] = Task { @MainActor in
+            defer { self.snapshotTasks[id] = nil }
+            do {
+              let result = try await self.settingsDriver(request)
+              self.finish(request, response: ["id": id, "protocol": 1, "result": result])
+            } catch {
+              let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+              self.finish(request, response: ["id": id, "protocol": 1, "error": ["code": code]])
+            }
+          }
+          continue
+        case "settings.workspace":
+          response = ["id": id, "protocol": 1, "result": try settingsWorkspace(request)]
         case "settings.actions":
           guard request.args.keys.count == 1, let action = request.args["action"] as? String,
                 ["privacy", "autofill", "passwords", "sync", "memory"].contains(action) else { throw ProbeFailure.invalidArgument }
@@ -195,7 +229,8 @@ final class ProbeHost {
           guard focus == nil || focus == "page" || focus == "window", keys.contains("focus") == (focus != nil) else { throw ProbeFailure.invalidArgument }
           let send = request.args["send"] as? NSNumber
           guard !keys.contains("send") || (send.map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false) else { throw ProbeFailure.invalidArgument }
-          guard NativeStoreHandle.store?.state.windows[windowId] != nil, let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
+          guard (windowId == "settings" ? SettingsRead.snapshot() != nil : NativeStoreHandle.store?.state.windows[windowId] != nil),
+            let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
           try checkAction(request, window: window)
           if keys.contains("responder") {
             guard let direct = request.args["responder"] as? NSNumber, CFGetTypeID(direct) == CFBooleanGetTypeID(),
@@ -397,6 +432,303 @@ final class ProbeHost {
   }
 
   #if DEBUG
+  private func settingsDriver(_ request: ProbeRequest) async throws -> Any {
+    let args = request.args
+    let action = args["action"] as? String ?? ""
+    let argument = args["argument"] as? String
+    guard action.utf8.count <= 64, argument.map({ $0.utf8.count <= 4096 }) ?? true else { throw ProbeFailure.invalidArgument }
+    try checkGate(request)
+    switch request.command {
+    case "settings.ui":
+      let keys = Set(args.keys)
+      guard keys.contains("action"), keys.isSubset(of: ["action", "argument", "pane", "profileId"]),
+        !keys.contains("argument") || argument != nil, SettingsDriverProbe.uiActions.contains(action)
+      else { throw ProbeFailure.invalidArgument }
+      if action == "pairingFixture", let argument {
+        guard let fixture = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? [String: Any]
+        else { throw ProbeFailure.invalidArgument }
+        if fixture["action"] as? String == "snapshot" {
+          guard let file = fixture["argument"] as? String,
+            let directory = ProbeFiles.realPath((file as NSString).deletingLastPathComponent),
+            directory.hasPrefix(files.dataPath + "/"), file.hasSuffix(".png"),
+            !FileManager.default.fileExists(atPath: file)
+          else { throw ProbeFailure.invalidArgument }
+        }
+      }
+      if action == "type", let window = WindowHost.window(id: "settings") { try checkAction(request, window: window) }
+      return try await SettingsDriverProbe.ui(action, args)
+    case "settings.write":
+      guard Set(args.keys) == ["action", "arguments"], let arguments = args["arguments"] as? [String: Any],
+        SettingsDriverProbe.writeActions.contains(action) else { throw ProbeFailure.invalidArgument }
+      if action == "installCli", arguments["viaJS"] as? Bool != true {
+        guard let script = ProcessInfo.processInfo.environment["SOLARA_CLI_INSTALL_SCRIPT"], isDriverFile(script)
+        else { throw ProbeFailure.invalidArgument }
+      }
+      return try await SettingsDriverProbe.write(action, arguments)
+    case "settings.import":
+      guard Set(args.keys).isSubset(of: ["action", "argument"]), SettingsDriverProbe.importActions.contains(action),
+        args["argument"] == nil || argument != nil else { throw ProbeFailure.invalidArgument }
+      if ["html", "safariExport"].contains(action) {
+        guard let argument, isDriverFile(argument) else { throw ProbeFailure.invalidArgument }
+      }
+      return await SettingsDriverProbe.importAction(action, argument)
+    case "settings.library":
+      guard args.isEmpty else { throw ProbeFailure.invalidArgument }
+      return try SettingsDriverProbe.importLibrary()
+    case "settings.seedArcHolder":
+      guard args.isEmpty else { throw ProbeFailure.invalidArgument }
+      return try await SettingsDriverProbe.seedArcHolder()
+    case "settings.shortcuts":
+      guard args.isEmpty else { throw ProbeFailure.invalidArgument }
+      return ShellMenus.menuShortcuts()
+    default:
+      throw ProbeFailure.unsupported
+    }
+  }
+
+  private func isDriverFile(_ path: String) -> Bool {
+    guard let canonical = ProbeFiles.realPath(path) else { return false }
+    return canonical == path && canonical.hasPrefix(files.dataPath + "/")
+  }
+
+  private func settingsWorkspace(_ request: ProbeRequest) throws -> [String: Any] {
+    let args = request.args
+    guard let action = args["action"] as? String,
+      let host = NativeStore.shared, let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+    let keys = Set(args.keys)
+    let before = store.state
+    try checkGate(request)
+    switch action {
+    case "state":
+      guard keys == ["action"] else { throw ProbeFailure.invalidArgument }
+      let state = before.stateJSON
+      var fields: JSONObject = [:]
+      for key in ["windows", "windowOrder", "tabs", "groups", "profiles", "profileOrder"] { fields[key] = state[key] }
+      let settings = before.settings.values
+      fields["settings"] = .object(JSONObject(["tabLayout", "defaultProfileId", "showFullUrl", "sidebarWidth", "appearance", "shortcuts",
+        "warnBeforeQuitting"].compactMap { key in settings[key].map { (key, $0) } }))
+      let response = try JSONSerialization.jsonObject(with: Data(JSONValue.object(fields).text().utf8))
+      return response as? [String: Any] ?? [:]
+    case "setConfigFallback":
+      guard keys == ["action"] else { throw ProbeFailure.invalidArgument }
+      _ = try store.dispatch(Command("updateSettings", [["showFullUrl": false, "warnBeforeQuitting": false]]), origin: .native)
+      return ["applied": true]
+    case "siteFixtures":
+      guard keys == ["action"] else { throw ProbeFailure.invalidArgument }
+      SolaraCoreServices.setZoom(1.25, profile: "", host: "example.com")
+      SolaraCoreServices.setSiteSetting("block", profile: "", origin: "https://example.com", type: "notifications")
+      return ["applied": true]
+    case "switchProfile":
+      guard keys == ["action", "windowId", "profileId"], let id = args["windowId"] as? String,
+        let profile = args["profileId"] as? String, before.windows[id] != nil, before.profiles[profile] != nil
+      else { throw ProbeFailure.invalidArgument }
+      _ = try store.dispatch(Command("switchProfile", [.string(id), .string(profile)]))
+      return ["applied": true]
+    case "layoutFixtures":
+      guard keys == ["action"], before.windows.count == 1 else { throw ProbeFailure.invalidArgument }
+      _ = try store.dispatch(Command("updateSettings", [["tabLayout": "sidebar"]]))
+      let specs: [(String, JSONValue, String?)] = [
+        ("explicitTop", [:], "top"), ("privateWindow", ["incognito": true], nil),
+        ("little", ["small": true, "url": "data:text/plain,little"], nil),
+        ("explicitSidebar", [:], "sidebar"), ("lastInherited", [:], nil),
+      ]
+      var ids: [String: String] = [:]
+      for (name, options, layout) in specs {
+        let previous = store.state
+        guard let id = try store.dispatch(Command("createWindow", [options])).result?.string else { throw ProbeFailure.notReady }
+        ids[name] = id
+        SettingsDriverProbe.materialize(before: previous, after: store.state)
+        if let layout { _ = try store.dispatch(Command("setWindowLayout", [.string(id), .string(layout)])) }
+      }
+      return ids
+    case "liveGroup":
+      guard keys == ["action", "windowId", "tabId", "url"], let windowId = args["windowId"] as? String,
+        let tabId = args["tabId"] as? String, before.tabs[tabId]?.windowId == windowId,
+        let url = args["url"] as? String, let address = URL(string: url), address.scheme == "http",
+        address.host == "127.0.0.1", address.path == "/keep", address.port != nil
+      else { throw ProbeFailure.invalidArgument }
+      guard let keep = try store.dispatch(Command("newTab", [.string(windowId), ["url": .string(url)]])).result?.string,
+        let group = try store.dispatch(Command("groupTabs", [[.string(tabId), .string(keep)], ["pinned": false, "name": "Live group"]])).result?.string
+      else { throw ProbeFailure.notReady }
+      return ["keep": keep, "group": group]
+    case "flush":
+      guard keys == ["action"] else { throw ProbeFailure.invalidArgument }
+      return ["result": String(describing: host.flush(timeout: 2))]
+    default:
+      throw ProbeFailure.unsupported
+    }
+  }
+
+  private func syncDriver(_ request: ProbeRequest) async throws -> [String: Any] {
+    guard let action = request.args["action"] as? String,
+      let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"],
+      URL(fileURLWithPath: folder).standardizedFileURL.path == folder
+    else { throw ProbeFailure.invalidArgument }
+    let args = request.args.filter { $0.key != "action" }
+    let fields: [String: Set<String>] = [
+      "state": [], "ownership": [], "sealed": [], "sleep": ["sleeping"], "create": [], "stop": [],
+      "removeProfile": ["id", "token"], "profileRecord": ["id"], "setProfile": ["id", "enabled"], "setType": ["type", "enabled"],
+      "holdRetirement": [], "retire": [], "resolveHeld": ["restore"], "passwords": ["username", "secret"], "folderEvidence": ["scope"],
+      "bookmark": ["url", "title"], "bookmarkCount": ["title"], "passwordCount": [], "savePassword": ["origin", "username", "secret"],
+      "passwordEvidence": [], "deletePassword": ["origin", "username"], "matchPassword": ["origin", "username", "secret"],
+      "deleteProfile": ["id"], "createProfiles": [], "createProfile": ["name"], "completePairing": [], "profileNames": [], "openSettings": [],
+    ]
+    guard fields[action] == Set(args.keys), args.values.allSatisfy({ value in
+      if let string = value as? String { return !string.isEmpty && string.utf8.count <= 1024 }
+      return (value as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false
+    }) else { throw ProbeFailure.invalidArgument }
+    if let origin = args["origin"] as? String {
+      guard let address = URLComponents(string: origin), address.scheme == "https", let domain = address.host,
+        (domain.hasSuffix(".invalid") || domain.hasSuffix(".example")), address.user == nil, address.password == nil
+      else { throw ProbeFailure.invalidArgument }
+    }
+    try checkGate(request)
+    switch action {
+    case "bookmark", "bookmarkCount", "passwordCount", "passwordEvidence", "savePassword", "deletePassword", "matchPassword", "deleteProfile", "openSettings":
+      return try await SyncFixtureProbe.run(action, args)
+    case "createProfile":
+      guard let store = NativeStoreHandle.store, let name = args["name"] as? String else { throw ProbeFailure.notReady }
+      let result = try store.dispatch(Command("createProfile", [["name": .string(name)]]))
+      return ["id": result.result?.string as Any? ?? NSNull()]
+    case "createProfiles":
+      guard let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+      _ = try store.dispatch(Command("createProfile", [["name": "RFS Work"]]))
+      guard let home = try store.dispatch(Command("createProfile", [["name": "RFS Home"]])).result?.string else { throw ProbeFailure.notReady }
+      _ = try store.dispatch(Command("createProfile", [["name": "RFS Kids", "shareWith": .string(home)]]))
+      return ["ok": true]
+    case "profileNames":
+      guard let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+      return ["profiles": store.state.profileOrder.compactMap { id in
+        store.state.profiles[id].map { ["id": id, "name": $0.name] }
+      }]
+    default:
+      return try await SyncModule.runSyncDriver(action, args)
+    }
+  }
+
+  private func mediaDriver(_ request: ProbeRequest) throws -> Any {
+    let args = request.args
+    let keys = Set(args.keys)
+    switch request.command {
+    case "media.pipWindows":
+      guard keys.isEmpty else { throw ProbeFailure.invalidArgument }
+      return SolaraCoreWebView.devPictureInPicture()
+    case "media.pipAction":
+      guard keys == ["action"], let action = args["action"] as? String, action.utf8.count <= 128,
+        action.range(of: #"^(zoom:(video|document)|placement:(video|document)|swipeFocus(:[0-9]{1,8})?|frame:\{\{[-0-9., ]+\}, \{[0-9., ]+\}\}|swipe:48,24,24,window|throw|chrome(?::(?:light|dark|reduced|rest|press:(?:backToTab|close|minimize|mute|playPause)))?|snapshot:(?:glass-(?:light|dark|reduced)|captions-(?:native|youtube|netflix))|drag:72,36,9,8,0)$"#,
+          options: .regularExpression) != nil else { throw ProbeFailure.invalidArgument }
+      return SolaraCoreWebView.devPictureInPictureAction(action)
+    case "media.pipTabs":
+      guard keys.isEmpty else { throw ProbeFailure.invalidArgument }
+      return MediaRead.pictureInPicture
+    case "media.upscaling":
+      guard keys.isEmpty else { throw ProbeFailure.invalidArgument }
+      return VideoUpscalingRead.snapshot()
+    case "media.upscalingConditions":
+      guard keys == ["conditions"], let conditions = args["conditions"] as? [String: NSNumber],
+        Set(conditions.keys).isSubset(of: ["lowPower", "thermalPressure"]),
+        conditions.values.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() })
+      else { throw ProbeFailure.invalidArgument }
+      SolaraCoreWebView.setVideoUpscalingTestConditions(conditions)
+      return ["ok": true]
+    case "media.windowConditions":
+      guard keys == ["tabId", "condition"], let tabId = args["tabId"] as? String,
+        let condition = args["condition"] as? String, let tab = NativeStoreHandle.store?.state.tabs[tabId],
+        let window = WindowHost.window(id: tab.windowId),
+        ["fakeOcclusion:visible", "fakeOcclusion:occluded", "fakeAppActive:0", "fakeAppActive:1"].contains(condition)
+      else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      return ACChromeWindowHost.devAction(condition, window: window) ?? ""
+    default:
+      throw ProbeFailure.unsupported
+    }
+  }
+
+  private func pageDriver(_ request: ProbeRequest) throws -> Any {
+    let args = request.args
+    guard let action = args["action"] as? String, let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+    let keys = Set(args.keys).subtracting(["action"])
+    let fields: [String: Set<String>] = [
+      "openTab": ["windowId", "url"], "openNewTab": ["windowId"], "activate": ["windowId", "tabId"],
+      "navigate": ["tabId", "url"], "openLittle": ["url"], "openPrivate": [], "closeWindow": ["windowId"],
+      "closeTab": ["windowId", "tabId"], "setting": ["name", "value"], "personalize": ["windowId", "mode", "argument"],
+      "personalizeState": ["windowId"], "magnet": ["windowId"], "downloads": [], "downloadsOpen": ["windowId"],
+      "removeDownload": ["id"], "notice": ["windowId", "kind", "mode", "argument"],
+      "noticeState": ["mode", "argument"], "hero": ["windowId"], "switchProfile": ["windowId", "profileId"],
+      "captureShaders": ["directory"], "markFixture": ["windowId", "url"], "zoom": ["windowId", "tabId"],
+      "zoomClick": ["windowId", "tabId"],
+    ]
+    guard fields[action] == keys else { throw ProbeFailure.invalidArgument }
+    if keys.contains("windowId") {
+      guard let id = args["windowId"] as? String, let window = WindowHost.window(id: id),
+        store.state.windows[id] != nil else { throw ProbeFailure.windowGone }
+      if !["downloadsOpen", "magnet", "personalizeState", "hero", "zoom"].contains(action) { try checkAction(request, window: window) }
+    }
+    if keys.contains("tabId") {
+      guard let id = args["tabId"] as? String, let tab = store.state.tabs[id],
+        args["windowId"] == nil || tab.windowId == args["windowId"] as? String else { throw ProbeFailure.tabGone }
+    }
+    if keys.contains("url") {
+      guard let url = args["url"] as? String, url.utf8.count <= 2048,
+        url == "about:blank" || Self.loopbackDocument(url) else { throw ProbeFailure.invalidArgument }
+    }
+    if action == "zoomClick" {
+      guard let windowId = args["windowId"] as? String, let tabId = args["tabId"] as? String,
+        let window = WindowHost.window(id: windowId),
+        let controls = PaneOverlayRead.zoom(windowId: windowId, tabId: tabId)?["controls"] as? [String: [Any]],
+        let frame = controls["Zoom In (⌘+)"], frame.count == 4,
+        let x = Self.number(frame[0]), let y = Self.number(frame[1]),
+        let width = Self.number(frame[2]), let height = Self.number(frame[3])
+      else { throw ProbeFailure.notReady }
+      let point = "\(x + width / 2),\(y + height / 2)"
+      Task {
+        do {
+          for event in ["moved", "down", "up"] {
+            try self.checkAction(request, window: window)
+            _ = ACChromeWindowHost.devAction("mouse:\(event):" + point, window: window)
+            try await Task.sleep(for: .milliseconds(60))
+          }
+        } catch {}
+      }
+      return ["queued": true]
+    }
+    if action == "setting" {
+      guard let name = args["name"] as? String, let value = args["value"] else { throw ProbeFailure.invalidArgument }
+      switch name {
+      case "appearance":
+        guard ["light", "dark"].contains(value as? String ?? "") else { throw ProbeFailure.invalidArgument }
+      case "littleSolaraKeepsNewTabLinks", "videoUpscaling":
+        guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw ProbeFailure.invalidArgument }
+      default: throw ProbeFailure.invalidArgument
+      }
+    }
+    if ["personalize", "notice", "noticeState"].contains(action) {
+      guard let mode = args["mode"] as? String, ["state", "key", "press", "close", "focus", "find", "hover", "fixture", "open", "queue"].contains(mode),
+        args["argument"] is NSNull || ((args["argument"] as? String)?.utf8.count ?? 257) <= 256
+      else { throw ProbeFailure.invalidArgument }
+    }
+    if action == "switchProfile" {
+      guard let id = args["profileId"] as? String, store.state.profiles[id] != nil else { throw ProbeFailure.invalidArgument }
+    }
+    if action == "captureShaders" {
+      guard let dir = args["directory"] as? String, ProbeFiles.realPath(dir) == dir,
+        dir.hasPrefix(files.dataPath + "/"), let listing = try? FileManager.default.contentsOfDirectory(atPath: dir), listing.isEmpty
+      else { throw ProbeFailure.invalidArgument }
+      return AreaLightModule.driverCapture(dir)
+    }
+    if action == "removeDownload" {
+      guard let id = args["id"] as? String, store.state.downloads.contains(where: { $0.id == id })
+      else { throw ProbeFailure.invalidArgument }
+    }
+    return try PageDriverProbe.perform(action, args: args, store: store)
+  }
+
+  private static func loopbackDocument(_ value: String) -> Bool {
+    guard let url = URLComponents(string: value), url.scheme == "http", url.port != nil,
+      url.user == nil, url.password == nil else { return false }
+    return url.host == "127.0.0.1" || url.host == "localhost"
+  }
+
   private func switchThenKey(_ request: ProbeRequest) throws {
     let args = request.args
     guard Set(args.keys) == ["windowId", "tabId", "delay", "key"],

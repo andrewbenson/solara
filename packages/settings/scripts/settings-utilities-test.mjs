@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg] = process.argv.slice(2);
 assert.ok(appArg && scratchArg, "usage: node settings-utilities-test.mjs <Debug app> <scratch directory>");
@@ -18,16 +19,26 @@ const scratch = mkdtempSync(join(scratchRoot, "ac-settings-utilities-"));
 const data = join(scratch, "data");
 const importSources = join(scratch, "import-sources");
 mkdirSync(importSources);
-const installer = join(scratch, "installer.sh");
+mkdirSync(data, { mode: 0o700 });
+writeFileSync(join(data, ".solara-probe-scratch"), "", { mode: 0o600 });
+const installer = join(data, "installer.sh");
 const installError = "Settings utility driver installer fixture";
 writeFileSync(installer, "printf '%s\\n' 'error Settings utility driver installer fixture'\nexit 1\n");
 const rep = reporter(join(scratch, "settings-utilities-test.log"), { name: "settings-utilities-test" });
 let app;
 
-const writesSource = (action, args = {}) =>
-  `globalThis.expo.modules.SolaraSettings.devSettingsWrites(${JSON.stringify(action)}, ${JSON.stringify(JSON.stringify(args))}).then(JSON.parse)`;
-const writes = (action, args) => app.eval(`return ${writesSource(action, args)}`);
-const nativeState = () => app.eval("return JSON.parse(expo.modules.SolaraStoreAdapter.snapshot()).data");
+const writes = (action, args) => settingsProbe(app).write(action, args);
+const nativeState = () => settingsProbe(app).workspace();
+async function until(read, accept, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  let latest;
+  while (Date.now() < deadline) {
+    latest = await read();
+    if (accept(latest)) return latest;
+    await sleep(80);
+  }
+  assert.fail(`Settings did not settle: ${JSON.stringify(latest)}`);
+}
 const fixtureURL = (name) => `data:text/plain,${name}`;
 const actions = [
   ["openURLs", { urls: [fixtureURL("settings-a"), fixtureURL("settings-b")] }, "Open URLs"],
@@ -71,10 +82,8 @@ try {
       SOLARA_IMPORT_DIA_BUNDLE_ID: "invalid.solara.acceptance.no-dia",
     },
   });
-  const initial = await app.ready({
-    test: `if (!globalThis.expo?.modules?.SolaraSettings?.devSettingsWrites) return false;
-      return ${writesSource("snapshot")}.then(state => state.direct && state.focusedWindow && state)`,
-  });
+  await app.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] }, ({ windows }) => !!windows[0]?.chromeWindowNumber);
+  const initial = await until(() => writes("snapshot"), state => state.direct && state.focusedWindow);
   const window = initial.windows.find(({ id }) => id === initial.focusedWindow);
   assert.ok(window && !window.incognito);
 
@@ -161,7 +170,7 @@ try {
     const out = await writes("openImport");
     assert.equal(out.direct, true);
     assert.equal(out.importOpen, true);
-    const state = await app.eval('return globalThis.expo.modules.SolaraSettings.devImport("state", null)');
+    const state = await settingsProbe(app).imports("state");
     assert.ok(["loading", "choose"].includes(state.step), JSON.stringify(state));
   });
 
@@ -173,29 +182,11 @@ try {
     const started = await writes("installCli");
     assert.equal(started.direct, true);
     assert.equal(started.cli.installing, true);
-    const settled = await app.ready({
-      timeout: 10000,
-      test: `return ${writesSource("cliStatus")}.then(state => !state.cli.installing && state)`,
-    });
+    const settled = await until(() => writes("cliStatus"), state => !state.cli.installing);
     assert.equal(settled.cli.error, installError);
   });
   await rep.check("each global tab layout choice updates the expected native windows", async () => {
-    const ids = await app.eval(`
-      const store = ac.store.getState();
-      store.updateSettings({ tabLayout: "sidebar" });
-      const explicitTop = store.createWindow({});
-      const privateWindow = store.createWindow({ incognito: true });
-      const little = store.createWindow({ small: true, url: "data:text/plain,little" });
-      const explicitSidebar = store.createWindow({});
-      const lastInherited = store.createWindow({});
-      const native = expo.modules.SolaraStoreAdapter;
-      for (const [id, layout] of [[explicitTop, "top"], [explicitSidebar, "sidebar"]]) {
-        const { rev } = JSON.parse(native.snapshot());
-        const result = JSON.parse(native.dispatchCommand(JSON.stringify({ name: "setWindowLayout", args: [id, layout] })));
-        if (result.error || result.busy) throw new Error(JSON.stringify(result));
-      }
-      return { explicitTop, privateWindow, little, explicitSidebar, lastInherited };
-    `);
+    const ids = await settingsProbe(app).workspace("layoutFixtures");
     const before = await nativeState();
     assert.equal(before.windows[ids.privateWindow]?.incognito, true);
     assert.equal(before.windows[ids.little]?.kind, "small");
@@ -217,14 +208,15 @@ try {
       assert.deepEqual(windowOverrides(state), overrides);
       if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1") {
         const expected = [[window.id, layout], [ids.lastInherited, layout], [ids.explicitTop, "top"], [ids.explicitSidebar, "sidebar"]];
-        await app.ready({
-          timeout: 10000,
-          test: `const expected = ${JSON.stringify(expected)};
-            const shell = expo.modules.SolaraWindowShell;
-            return Promise.all(expected.map(([id]) => shell.describe(id).then(JSON.parse))).then(windows =>
-              windows.every((w, i) => w?.nativeLayout && w.layout?.current &&
-                Array.isArray(w.topStrip) === (expected[i][1] === "top")));`,
-        });
+        await until(async () => Promise.all(expected.map(async ([windowId]) => {
+          const { windows } = await app.snapshot({ windowId, fields: ["windows.shell"] });
+          const chrome = await app.probe("window.caption", { windowId }).catch(error => {
+            if (error.code !== "notReady") throw error;
+            return null;
+          });
+          return { shell: windows[0]?.shell, chrome };
+        })), windows => windows.every(({ shell, chrome }, i) => shell?.contract.nativeLayout && chrome?.layout?.current &&
+          Array.isArray(shell.contract.topStrip) === (expected[i][1] === "top")));
       }
     }
   });

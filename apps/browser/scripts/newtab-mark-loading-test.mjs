@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, request } from "node:http";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchWithReactNative as launch, reporter, session } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const [appPath, ...args] = process.argv.slice(2);
 if (!appPath) {
@@ -14,7 +15,6 @@ if (!appPath) {
 
 const scratch = mkdtempSync(join(tmpdir(), "ac-newtab-marks-"));
 const rep = reporter(join(scratch, "test.log"), { name: "newtab-mark-loading-test" });
-const metroPort = Number(process.env.METRO_PORT ?? 8081);
 const pending = new Set();
 const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPn0AAAAASUVORK5CYII=", "base64");
 let holdMarks = true;
@@ -30,12 +30,7 @@ const server = createServer((req, res) => {
     server.emit("mark-request");
     return;
   }
-  const upstream = request({ host: "127.0.0.1", port: metroPort, path: req.url, method: req.method, headers: req.headers }, (response) => {
-    res.writeHead(response.statusCode, response.headers);
-    response.pipe(res);
-  });
-  upstream.on("error", () => res.destroy());
-  req.pipe(upstream);
+  res.writeHead(404).end();
 });
 const releaseMarks = () => {
   holdMarks = false;
@@ -49,14 +44,21 @@ try {
   await once(server, "listening");
   app = await launch(appPath, {
     data: join(scratch, "data"),
-    metroPort: server.address().port,
     onboarded: true,
     session: session({ tabs: [{ id: "t1", url: "data:text/html,<title>Before New Tab</title>" }] }),
   });
   await rep.check("native snapshot responds while the New Tab mark response is held", async () => {
     try {
       const requested = once(server, "mark-request", { signal: AbortSignal.timeout(10000) });
-      await Promise.all([requested, app.eval('return ac.store.getState().newTab("w1", { newTabCommand: true });')]);
+      const driver = pageProbe(app);
+      await driver.openNewTab("w1");
+      const url = `http://127.0.0.1:${server.address().port}/ntp-mark.png`;
+      await Promise.all([requested, (async () => {
+        for (const end = Date.now() + 10000; Date.now() < end; await sleep(100)) {
+          if ((await driver.run("markFixture", { windowId: "w1", url })).ok) return;
+        }
+        throw new Error("the native New Tab mark fixture was not installed");
+      })()]);
       assert.ok(pending.size > 0, "the mark fetch is in flight");
       const state = await app.snapshot({ fields: ["windows.tabIds"] }, { timeout: 1000 });
       assert.ok(pending.size > 0, "the snapshot arrived before the mark response");

@@ -2,7 +2,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
+import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const runsAt = args.indexOf("--runs");
@@ -10,7 +11,7 @@ const RUNS = runsAt >= 0 ? Number(args[runsAt + 1]) : 6;
 const variantsAt = args.indexOf("--variants");
 const ONLY = variantsAt >= 0 ? args[variantsAt + 1].split(",") : null;
 const [app, scratch] = args
-  .filter((a, i) => !a.startsWith("--") && i !== runsAt + 1 && i !== variantsAt + 1)
+  .filter((a, i) => !a.startsWith("--") && (runsAt < 0 || i !== runsAt + 1) && (variantsAt < 0 || i !== variantsAt + 1))
   .map((p) => path.resolve(p));
 if (!app || !scratch || app.startsWith("/Applications/")) {
   console.log("usage: settings-bench.mjs <Solara.app under apps/browser/build-*> <scratch dir> [--runs N]");
@@ -24,14 +25,10 @@ const VARIANTS = [
 ].filter((v) => !ONLY || ONLY.includes(v.name));
 const SETTLE_MS = 8000;
 
-const inApp = (inst, body) => inst.eval(body);
-
-const timingsCall = () => "return globalThis.expo.modules.SolaraSettings.devTimings().then((t) => JSON.parse(t))";
-
-async function waitFor(inst, variant, pane, since, seen, timeout = 10000) {
+async function waitFor(driver, pane, since, seen, timeout = 10000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    seen.push(...(await inApp(inst, timingsCall(variant))));
+    seen.push(...(await driver.ui("timings")));
     const hit = seen.find((m) => m.pane === pane && m.appeared >= since);
     if (hit) return hit;
     await sleep(50);
@@ -53,25 +50,26 @@ function footprint(pid) {
 async function oneRun(variant, run) {
   const data = path.join(scratch, `${variant.name}-${run}`, "data");
   fs.rmSync(path.dirname(data), { recursive: true, force: true });
-  const inst = await launch(app, { data, js: "none", probe: true, onboarded: true, env: variant.env });
+  const inst = await launch(app, { data, onboarded: true, env: variant.env });
+  const driver = settingsProbe(inst);
   const result = { variant: variant.name, run, panes: {} };
   const seen = [];
   try {
     await sleep(SETTLE_MS);
     result.memoryBefore = footprint(inst.pid);
-    const opened = await inApp(inst, `const t = Date.now(); ac.openSettings("general"); return t;`);
-    const general = await waitFor(inst, variant.name, "general", opened, seen);
+    const { at: opened } = await driver.open("general");
+    const general = await waitFor(driver, "general", opened, seen);
     result.open = general ? { laidOut: general.appeared - opened, committed: general.committed - opened } : null;
     await sleep(1500);
     for (let round = 0; round < 2; round++) {
       for (const pane of PANES) {
-        const at = await inApp(inst, `const t = Date.now(); ac.openSettings(${JSON.stringify(pane)}); return t;`);
-        const hit = await waitFor(inst, variant.name, pane, at, seen);
+        const { at } = await driver.open(pane);
+        const hit = await waitFor(driver, pane, at, seen);
         (result.panes[pane] ??= []).push(hit ? hit.committed - at : null);
         await sleep(400);
       }
     }
-    await inApp(inst, `ac.openSettings("general"); return true`);
+    await driver.open("general");
     await sleep(2000);
     result.memoryWithSettings = footprint(inst.pid);
   } finally {

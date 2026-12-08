@@ -6,30 +6,26 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evidenceFiles, findLeaks, phraseFor, readEvidenceFile, secretNeedles } from "./lib/pairing-scan.mjs";
-import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
 import { launch, reporter, screenLocked, sleep } from "../../../scripts/lib/instance.mjs";
+import { syncProbe } from "./sync-probe.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
-  console.log("usage: node pairing-e2e.mjs [<trusted Debug .dev Solara.app>] [<work dir>] [--joining-app=<Debug .dev Solara.app>] [--mixed [--js=trusted|joining]] [--bundled] [--only=<case,...>] [--keep] [--require-all]\n\nTwo hidden instances share one scratch sync folder. Set METRO_PORT for live JS, or use --bundled with self-contained Debug builds. For --mixed, use one nightly and one stable build with SOLARA_NATIVE_SYNC unset, and select mixedPairing,cancelWhileComparingReturnsToFound to check both completion and Cancel: both select Swift sync. --js=trusted or --js=joining launches that Mac with SOLARA_NATIVE_SYNC=0, the JS sync fallback, to pair a JS Mac with a Swift one. The mixed completion case uses a Debug scratch-only authentication fixture. Other cases that require real owner authentication check that Allow is refused and list the remaining owner steps. Comparison cases need an unlocked screen. --require-all fails on any skip.");
+  console.log("usage: node pairing-e2e.mjs [<trusted Debug .dev Solara.app>] [<work dir>] [--joining-app=<Debug .dev Solara.app>] [--mixed] [--only=<case,...>] [--keep] [--require-all]\n\nTwo hidden instances share one scratch sync folder. For --mixed, use one nightly and one stable build with SOLARA_NATIVE_SYNC unset, and select mixedPairing,cancelWhileComparingReturnsToFound to check both completion and Cancel: both select Swift sync. The mixed completion case uses a Debug scratch-only authentication fixture. Other cases that require real owner authentication check that Allow is refused and list the remaining owner steps. Comparison cases need an unlocked screen. --require-all fails on any skip.");
   process.exit(0);
 }
 const positional = args.filter((a) => !a.startsWith("--"));
 const APP = path.resolve(positional[0] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
 const joiningAppOption = args.find((a) => a.startsWith("--joining-app="));
 const JOINING_APP = joiningAppOption ? path.resolve(joiningAppOption.slice("--joining-app=".length)) : APP;
-const js = args.includes("--bundled") ? "none" : undefined;
 const mixed = args.includes("--mixed");
-const jsSide = args.find((a) => a.startsWith("--js="))?.slice("--js=".length);
-const jsEnv = (side) => (jsSide === side ? { SOLARA_NATIVE_SYNC: "0" } : {});
 const WORK = path.resolve(positional[1] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-pairing-e2e`);
 const only = args.find((a) => a.startsWith("--only="))?.slice(7).split(",");
 const keep = args.includes("--keep");
 const requireAll = args.includes("--require-all");
 assert.ok(!mixed || joiningAppOption, "--mixed needs --joining-app and a trusted app positional argument");
-assert.ok(jsSide === undefined || (mixed && ["trusted", "joining"].includes(jsSide)), "--js takes trusted or joining, with --mixed");
 
 fs.rmSync(WORK, { recursive: true, force: true });
 fs.mkdirSync(WORK, { recursive: true });
@@ -149,24 +145,14 @@ function folderWith(name, chains) {
 
 async function joiningMac(name, folder, env = {}) {
   const app = await launch(JOINING_APP, {
-    js: mixed ? js : "none",
     data: path.join(WORK, name, "J"),
     keepData: true,
     files: { "onboarding.json": { version: 1, startedAt: 1, completedAt: null } },
-    env: { SOLARA_REACT_NATIVE: mixed ? "1" : null, SOLARA_ONBOARDING: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, ...env },
+    env: { SOLARA_ONBOARDING: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, ...env },
   });
   running.add(app);
   caseEvidence(name).instances.add(app.data);
   note(`${name} J: pid ${app.pid}, DevTools ${app.port}`);
-  if (mixed) {
-    await until("J can open native onboarding", () => app.eval(`
-      const onboarding = globalThis.acOnboarding;
-      const settings = globalThis.expo?.modules?.SolaraSettings;
-      if (!onboarding) return settings?.devOnboarding("state").then((state) => JSON.parse(state).active === true);
-      if (!globalThis.expo?.modules?.SolaraHosted?.kinds().includes("onboarding")) return false;
-      if (!onboarding.store.getState().windowId) onboarding.start();
-      return !!onboarding.store.getState().windowId;`), Boolean);
-  }
   return app;
 }
 
@@ -185,11 +171,10 @@ async function needs(app, ...commands) {
 
 async function trustedMac(name, folder, env = {}, commands = ["pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.decide"]) {
   const app = await launch(APP, {
-    js: mixed ? js : "none",
     data: path.join(WORK, name, "T"),
     onboarded: true,
     keepData: true,
-    env: { SOLARA_REACT_NATIVE: mixed ? "1" : null, SOLARA_SYNC_DEFAULT_FOLDER: folder, ...env },
+    env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, ...env },
   });
   running.add(app);
   caseEvidence(name).instances.add(app.data);
@@ -259,8 +244,8 @@ function needsUnlockedScreen() {
 async function pairToComparing(name, { jEnv = {}, tEnv = {} } = {}) {
   needsUnlockedScreen();
   const folder = folderWith(name, 0);
-  const trusted = await trustedMac(name, folder, { ...tEnv, ...jsEnv("trusted") });
-  const joining = await joiningMac(name, folder, { ...jEnv, ...jsEnv("joining") });
+  const trusted = await trustedMac(name, folder, tEnv);
+  const joining = await joiningMac(name, folder, jEnv);
   await needs(joining, "onboarding.sync");
   const found = await settledRoute(joining);
   assert.equal(found.syncRoute, "found", "J finds the trusted Mac's chain");
@@ -291,18 +276,13 @@ async function mixedOwners(trusted, joining) {
   const tChannel = channel(APP);
   const jChannel = channel(JOINING_APP);
   assert.deepEqual([tChannel, jChannel].sort(), ["nightly", "stable"]);
-  assert.equal(process.env.SOLARA_NATIVE_SYNC, undefined, "only --js sets SOLARA_NATIVE_SYNC");
-  const owner = (app) => app.eval("return acSync.ownership().owner");
-  const expected = (side) => (jsSide === side ? "legacy" : "native");
-  await until("each Mac owns sync with its expected engine", async () => [await owner(trusted), await owner(joining)],
-    ([t, j]) => t === expected("trusted") && j === expected("joining"));
-  assert.equal(await trusted.eval("return acSync.nativeReplicaSelected()"), jsSide !== "trusted");
-  assert.equal(await joining.eval("return acSync.nativeReplicaSelected()"), jsSide !== "joining");
+  await until("each Mac owns sync in Swift", async () => await Promise.all(
+    [trusted, joining].map((app) => syncProbe(app).ownership())), (states) => states.every((state) => state.claimed === 1));
 }
 
 async function settleSync(label, peers, read, accept) {
   return until(label, async () => {
-    await Promise.all(peers.map((app) => app.eval("void acSync.syncNow(); return true")));
+    await Promise.all(peers.map((app) => syncProbe(app).sync()));
     return read();
   }, accept);
 }
@@ -314,10 +294,14 @@ async function mixedPairing() {
   });
   await mixedOwners(trusted.app, joining);
   assert.ok(codesMatch, "both Macs show the same code");
-  await trusted.app.eval('ac.store.getState().updateProfile("default", { name: "Trusted bootstrap profile" }); return true');
-  await settleSync("T publishes the bootstrap profile", [trusted.app], () => trusted.app.eval(`
-    const sync = acSync.doc();
-    return sync.scopes.app?.records["prof:" + sync.profiles.default?.syncId]?.v?.n === "Trusted bootstrap profile";`), (published) => published);
+  const tSync = syncProbe(trusted.app);
+  const jSync = syncProbe(joining);
+  const profileName = async (app) => (await syncProbe(app).drive("state")).profileName;
+  await tSync.drive("rename", { name: "Trusted bootstrap profile" });
+  await settleSync("T publishes the bootstrap profile", [trusted.app], async () => {
+    const id = syncDocument(trusted.app.data).profiles?.default?.syncId;
+    return id && (await tSync.run("profileRecord", { id })).name;
+  }, (name) => name === "Trusted bootstrap profile");
   assert.equal((await trusted.app.probe("pairing.trusted.decide", { decision: "allow" })).accepted, true);
   await route(joining, "joined");
   const installed = syncDocument(joining.data);
@@ -326,39 +310,34 @@ async function mixedPairing() {
   const keyFile = path.join(joining.data, `sync-key-${installed.deviceId}`);
   caseEvidence(name).keyFiles.set(keyFile, trusted.key);
   assert.equal(fs.readdirSync(joining.data).filter((entry) => entry.startsWith("sync-key-")).length, 1);
-  assert.equal(await joining.eval("return ac.store.getState().profiles.default.name"), "Trusted bootstrap profile");
+  assert.equal(await profileName(joining), "Trusted bootstrap profile");
   await act(joining, "continueBrowser");
   await until("J records its completed onboarding", () => onboardingDocument(name), (doc) => doc.joinedEnteredBrowser === true);
   const peers = [trusted.app, joining];
-  const profileName = (app) => app.eval("return ac.store.getState().profiles.default.name");
   for (const [source, target, name] of [[trusted.app, joining, "Trusted sync edit"], [joining, trusted.app, "Joining sync edit"]]) {
-    await source.eval(`ac.store.getState().updateProfile("default", { name: ${JSON.stringify(name)} }); return true`);
+    await syncProbe(source).drive("rename", { name });
     await settleSync("the other Mac receives the profile edit", peers, () => profileName(target), (value) => value === name);
   }
-  const removalProfile = await trusted.app.eval('return ac.store.getState().createProfile({ name: "Mixed removal fixture" })');
+  const fixtureName = "Mixed removal fixture";
+  const { id: removalProfile } = await tSync.run("createProfile", { name: fixtureName });
+  const remoteProfiles = async () => (await jSync.state()).remoteProfiles ?? [];
   await settleSync("J sees the remote profile", peers,
-    () => joining.eval('return acSync.useSync.getState().remoteProfiles.some(({ name }) => name === "Mixed removal fixture")'),
-    Boolean);
-  await trusted.app.eval(`return acSync.setProfileSynced(${JSON.stringify(removalProfile)}, false)`);
+    async () => (await remoteProfiles()).some(({ name }) => name === fixtureName), Boolean);
+  await tSync.run("setProfile", { id: removalProfile, enabled: false });
   await settleSync("T stops syncing the profile it keeps locally", [trusted.app],
-    () => syncDocument(trusted.app.data).profiles?.[removalProfile],
-    (link) => link?.enabled === false && !link.retire);
+    () => syncDocument(trusted.app.data).profiles?.[removalProfile], (link) => link?.enabled === false && !link.retire);
   const removal = await settleSync("J offers to remove the remote profile", peers,
-    () => joining.eval('return acSync.useSync.getState().remoteProfiles.find(({ name }) => name === "Mixed removal fixture")'),
-    (row) => !!row?.removal?.token);
-  await until("J accepts the removal while sync is idle", () => joining.eval(evalWithArgs((syncId, token) => {
-    const remove = () => acSync.removeRemoteProfile(syncId, token);
-    return acSync.nativeReplicaSelected()
-      ? acSync.native.nativeSyncOwnership().then(({ inFlight }) => !inFlight && remove())
-      : remove();
-  }, removal.syncId, removal.removal.token)), Boolean);
+    async () => (await remoteProfiles()).find(({ name }) => name === fixtureName), (row) => !!row?.removal?.token);
+  await until("J accepts the removal while sync is idle", async () => {
+    if ((await jSync.ownership()).inFlight) return false;
+    return (await jSync.run("removeProfile", { id: removal.syncId, token: removal.removal.token })).ok;
+  }, Boolean);
   await settleSync("the removal settles on both Macs", peers, async () => [
-    await trusted.app.eval(evalWithArgs((key) => acSync.doc().scopes.app?.records[key]?.v === null, `prof:${removal.syncId}`)),
+    (await tSync.run("profileRecord", { id: removal.syncId })).deleted,
     syncDocument(joining.data).removing,
-    await joining.eval(evalWithArgs((id) =>
-      acSync.useSync.getState().remoteProfiles.some(({ syncId }) => syncId === id), removal.syncId)),
+    (await remoteProfiles()).some(({ syncId }) => syncId === removal.syncId),
   ], ([tombstone, removing, offered]) => tombstone && !removing?.length && !offered);
-  assert.equal(await trusted.app.eval('return Object.values(ac.store.getState().profiles).some(({ name }) => name === "Mixed removal fixture")'), true,
+  assert.ok((await tSync.run("profileNames")).profiles.some(({ name }) => name === fixtureName),
     "removing from sync preserves the trusted Mac's local profile");
   assert.equal(syncDocument(joining.data).deviceId, installed.deviceId);
 }

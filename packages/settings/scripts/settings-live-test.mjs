@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, mode = "both"] = process.argv.slice(2);
 assert.ok(appArg && scratchArg && ["folders", "drive", "both"].includes(mode), "usage: node settings-live-test.mjs <Debug app> <scratch> [folders|drive|both]");
@@ -64,7 +65,6 @@ const listen = (server, port) => new Promise((yes, no) => {
   server.once("error", no);
   server.listen(port, "127.0.0.1", yes);
 });
-const q = JSON.stringify;
 let app;
 async function until(label, predicate) {
   const deadline = Date.now() + 8000;
@@ -83,12 +83,14 @@ try {
     data: join(scratch, "data"), onboarded: true, probe: true,
     env: { SOLARA_LIVE_MOCK: base },
   });
-  const native = () => app.eval("return ac.native.state()");
+  const driver = settingsProbe(app);
+  await app.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] },
+    ({ windows }) => !!windows[0]?.chromeWindowNumber);
+  const native = () => driver.workspace();
   const live = () => app.probe("live.snapshot");
-  const control = (key, value) => until(`Settings control unavailable: ${key}`, () => app.eval(
-    `return globalThis.expo.modules.SolaraSettings.devSettings("liveControl", ${q(value === undefined ? key : `${key} ${value}`)}).then(x => JSON.parse(x).accepted)`
-  ));
-  const initial = await until("native workspace unavailable", native);
+  const control = (key, value) => until(`Settings control unavailable: ${key}`, async () =>
+    (await driver.ui("liveControl", value === undefined ? key : `${key} ${value}`)).accepted);
+  const initial = await native();
 
   if (mode !== "drive") await rep.check("Settings Delete closes Live items and reconciles their open group", async () => {
     const windowId = initial.windowOrder[0];
@@ -103,19 +105,14 @@ try {
     const { tabId: first } = await app.probe("live.fixture", {
       open: { windowId, folderId, itemId: "fixture", background: false },
     });
-    const fixture = await app.eval(`
-      const s = ac.store.getState();
-      const first = ${q(first)};
-      const keep = s.newTab(${q(windowId)}, {url: ${q(base + "/keep")}});
-      const group = s.groupTabs([first, keep], {pinned: false, name: "Live group"});
-      return {folderId: ${q(folderId)}, first, keep, group};
-    `);
+    const { keep, group } = await driver.workspace("liveGroup", { windowId, tabId: first, url: base + "/keep" });
+    const fixture = { folderId, first, keep, group };
     await until("fixture group was not committed", async () => {
       const state = await native();
       const group = state.groups[fixture.group];
       return state.tabs[fixture.first]?.liveItem?.folderId === fixture.folderId && group?.tabIds.length === 2 && group.collapsed === false;
     });
-    await app.eval('ac.openSettings("liveFolders"); return true');
+    await driver.open("liveFolders");
     await control(`live.delete.${fixture.folderId}`);
     await until("folder, tab and group did not settle", async () => {
       const state = await native();
@@ -126,7 +123,7 @@ try {
   });
 
   if (mode !== "folders") await rep.check("Settings Drive sign-in exchanges the redirect once and closes its tab", async () => {
-    await app.eval('ac.openSettings("liveFolders"); return true');
+    await driver.open("liveFolders");
     const before = await native();
     await control("live.connect.gdrive");
     await control("live.google.client", client);

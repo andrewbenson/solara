@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, copyFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const HELP = "node apps/browser/scripts/personalize-test.mjs <Debug Solara.app> [--keep-data]";
 const args = process.argv.slice(2);
@@ -49,11 +50,10 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]
   process.once(signal, () => void stop(code, `personalize-test received ${signal}`));
 }
 deadline = setTimeout(() => void stop(1, "personalize-test exceeded 110 seconds"), 110_000);
-const run = (body) => {
+const drive = (windowId, action = "state", argument = null) => {
   assert.ok(!stopping, "test is stopping");
-  return app.eval(body, { timeout: 5000 });
+  return pageProbe(app).personalize(windowId, action, argument);
 };
-const drive = (windowId, action = "state", argument = null) => run(`return globalThis.expo.modules.SolaraHosted.devPersonalize(${JSON.stringify(windowId)}, ${JSON.stringify(action)}, ${JSON.stringify(argument)}).then(JSON.parse);`);
 const until = async (name, sample, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -68,7 +68,8 @@ const until = async (name, sample, accept, ms = 5000) => {
 const check = async (name, body) => { if (!await rep.check(name, body)) throw new Error(`stopping after ${name}`); };
 const capture = async (name, windowId = "w1") => {
   const path = join(captures, `${name}.png`);
-  assert.equal(await run(`return ac.shell.devSnapshotWindow(${JSON.stringify(windowId)}, ${JSON.stringify(path)});`), true);
+  const { artifact } = await app.probe("view.capture", { windowId });
+  copyFileSync(join(data, artifact), path);
   writeFileSync(join(captures, `${name}.json`), JSON.stringify(await drive(windowId), null, 2));
   return path;
 };
@@ -84,7 +85,7 @@ try {
   }), env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_NEWTAB: "1" } });
   app = await launching;
   assert.ok(!stopping, "launch interrupted");
-  await app.ready({ timeout: 20_000, test: "return !!globalThis.expo.modules.SolaraHosted.devPersonalize && !!ac.store.getState().windows.w2;" });
+  await pageProbe(app).waitForWindows("w1", "w2");
   await until("first host mounted", () => drive("w1"), value => value?.button?.length === 4);
   await check("the native control opens by Space after explicit keyboard focus", async () => {
     const before = await app.snapshot();
@@ -99,17 +100,17 @@ try {
     return { responderBefore: before.windows.find(window => window.id === "w1")?.firstResponder, panel: state.panel };
   });
   await check("theme and layout choices use their existing actions and keep the panel open", async () => {
-    const other = await run('return ac.store.getState().profiles.work.color;');
+    const other = await pageProbe(app).personalizeState("w1").then(({ profiles }) => profiles.work);
     await drive("w1", "press", "Blue");
-    await until("profile blue", () => run('return ac.store.getState().profiles.default.color;'), value => value === "blue");
+    await until("profile blue", () => pageProbe(app).personalizeState("w1").then(({ profiles }) => profiles.default), value => value === "blue");
     const initial = (await drive("w1")).layout;
     const next = initial === "sidebar" ? "top" : "sidebar";
     await drive("w1", "key", `${next === "top" ? "Classic" : "Sidebar"}|Return`);
     await until("layout applied", () => drive("w1"), value => value.layout === next && value.open);
-    const before = await run('return ac.store.getState().windows.w1.tabLayout;');
+    const before = await pageProbe(app).personalizeState("w1").then(({ layout }) => layout);
     await drive("w1", "press", next === "top" ? "Classic" : "Sidebar");
-    assert.equal(await run('return ac.store.getState().windows.w1.tabLayout;'), before);
-    assert.equal(await run('return ac.store.getState().profiles.work.color;'), other);
+    assert.equal(await pageProbe(app).personalizeState("w1").then(({ layout }) => layout), before);
+    assert.equal(await pageProbe(app).personalizeState("w1").then(({ profiles }) => profiles.work), other);
     await capture("chosen-dark");
     return { color: "blue", layout: next, otherColor: other };
   });
@@ -126,14 +127,14 @@ try {
     return true;
   });
   await check("light appearance updates the native panel and unmount never reopens it", async () => {
-    await run('ac.store.getState().updateSettings({ appearance: "light" }); return true;');
+    await pageProbe(app).setting("appearance", "light");
     await drive("w1", "press", "Personalize");
     await until("light panel open", () => drive("w1"), value => value.open && value.dark === false);
     await sleep(500);
     await capture("open-light");
-    await run('ac.store.getState().navigate("a", "about:blank"); return true;');
+    await pageProbe(app).navigate("a", "about:blank");
     await until("host removed", () => drive("w1"), value => !value || value.active === false || value.found === false);
-    await run('return ac.store.getState().newTab("w1");');
+    await pageProbe(app).openNewTab("w1");
     await until("closed host remounted", () => drive("w1"), value => value?.button && value.open === false);
     return true;
   });

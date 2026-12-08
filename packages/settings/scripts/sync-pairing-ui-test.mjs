@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args[0];
@@ -23,7 +24,7 @@ mkdirSync(evidence, { recursive: true, mode: 0o700 });
 writeFileSync(join(data, ".solara-probe-scratch"), "");
 const rep = reporter(join(scratch, "sync-pairing-ui-test.log"), { name: "pairing display fixture UI evidence" });
 let app;
-const dev = (action, argument) => app.eval(`return globalThis.expo.modules.SolaraSettings.devSettings(${JSON.stringify(action)}, ${JSON.stringify(argument ?? null)}).then(JSON.parse)`);
+const dev = (action, argument) => settingsProbe(app).ui(action, argument);
 const fixture = async (action, argument) => {
   const state = await dev("pairingFixture", JSON.stringify({ action, argument }));
   assert.equal(state.error, undefined, `fixture ${action}: ${JSON.stringify(state)}`);
@@ -65,8 +66,8 @@ try {
     data, onboarded: true, keepData: true,
     env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_PAIRING_FIXTURE: "1" },
   });
-  await app.ready({ timeout: 60000, test: "return !!globalThis.expo?.modules?.SolaraSettings?.devSettings" });
-  await app.eval('ac.openSettings("sync"); return true');
+
+  await settingsProbe(app).open("sync");
   await sleep(1000);
 
   await rep.check("the UI service and pairing backend are registered and the fixture stays separate", async () => {
@@ -215,7 +216,7 @@ try {
     await dev("close");
     const absent = await dev("pairingFixture", JSON.stringify({ action: "allow" }));
     assert.ok(absent.error);
-    await app.eval('ac.openSettings("sync"); return true');
+    await settingsProbe(app).open("sync");
     await sleep(500);
     assert.equal((await dev("pairingStatus")).fixtureMounted, false);
   });

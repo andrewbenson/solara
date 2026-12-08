@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [app, scratch] = process.argv.slice(2).map((p) => path.resolve(p));
 if (!app || !scratch || app.startsWith("/Applications/")) {
@@ -23,7 +24,7 @@ const launchOptions = {
   env: { SOLARA_IMPORT_SOURCE_DIR: `${HOME}/Library/Application Support`, SOLARA_IMPORT_TEST_SECRET: SECRET },
 };
 let inst = await launch(app, launchOptions);
-const run = (body) => inst.eval(body);
+const driver = () => settingsProbe(inst);
 const results = [];
 const ok = (cond, msg) => {
   const line = `${cond ? "ok  " : "FAIL"} ${msg}`;
@@ -31,18 +32,19 @@ const ok = (cond, msg) => {
   console.log(line);
 };
 try {
-  const drive = (action, arg = null) => run(`return globalThis.expo.modules.SolaraSettings.devImport(${JSON.stringify(action)}, ${JSON.stringify(arg)})`);
+  const drive = (action, arg) => driver().imports(action, arg);
   const initial = await drive("state");
   if (typeof initial.pendingWrites !== "number") throw new Error("import-e2e requires Debug before discovery");
-  await run(`ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true`);
+  await inst.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] }, ({ windows }) => !!windows[0]?.chromeWindowNumber);
+  await driver().write("openImport");
   const bookmarkURL = "https://restore.example/reading";
-  const holder = await run(`
-    const bookmarks = ac.bookmarks;
-    return bookmarks.addBookmarkFolder({ profileId: "default", title: "Fixture (Arc)" }).then(holder =>
-      bookmarks.addBookmarkFolder({ profileId: "default", parentId: holder, title: "Restore Fixture" }).then(folder =>
-        bookmarks.addBookmark({ profileId: "default", parentId: folder, title: "Reading", url: ${JSON.stringify(bookmarkURL)} })
-          .then(() => holder)));
-  `);
+  let holder;
+  for (const deadline = Date.now() + 10000; Date.now() < deadline; await sleep(100)) {
+    const library = await driver().library();
+    if (!library.hasView) continue;
+    ({ holder } = await driver().seedArcHolder());
+    if (holder) break;
+  }
   assert.ok(holder);
   let state = {};
   for (const deadline = Date.now() + 30000; Date.now() < deadline; await sleep(300)) {
@@ -68,19 +70,14 @@ try {
   ok(state.failures.length === 0, `no failures (${JSON.stringify(state.failures)})`);
   ok(state.notes.some((n) => n.includes("1 cookie couldn't be decrypted")), `undecryptable note (${JSON.stringify(state.notes)})`);
   assert.equal(state.arcHolders, 1);
-  const restored = () => run(`
-    const draft = JSON.parse(expo.modules.SolaraStoreAdapter.snapshot()).data;
-    const groups = Object.values(draft.groups).filter(g => g.name === "Restore Fixture" && g.pinned);
-    const settings = expo.modules.SolaraSettings;
-    if (settings.bookmarkWriterState().state !== "owned") return { hasView: false };
-    const book = settings.bookmarkWriterSnapshot("default");
-    const document = JSON.parse(book.document);
-    return {
-      hasView: book.hasView,
-      holder: Boolean(document.nodes[${JSON.stringify(holder)}]),
-      urls: groups.map(group => group.tabIds.map(id => draft.tabs[id].url)),
-    };
-  `);
+  const restored = async () => {
+    const draft = await driver().workspace();
+    const groups = Object.values(draft.groups).filter(group => group.name === "Restore Fixture" && group.pinned);
+    const bookmarks = await driver().library();
+    if (!bookmarks.hasView) return { hasView: false };
+    return { hasView: true, holder: Boolean(JSON.parse(bookmarks.document).nodes[holder]),
+      urls: groups.map(group => group.tabIds.map(id => draft.tabs[id].url)) };
+  };
   const settleRestoration = async (expected) => {
     let facts;
     for (const deadline = Date.now() + 30000; Date.now() < deadline; await sleep(100)) {
@@ -92,7 +89,7 @@ try {
   const reopen = async () => {
     await inst.quit();
     inst = await launch(app, launchOptions);
-    await inst.ready({ test: "return Boolean(globalThis.ac?.store && globalThis.expo?.modules?.SolaraSettings)" });
+    await inst.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] }, ({ windows }) => !!windows[0]?.chromeWindowNumber);
   };
   const cancelled = { holder: true, urls: [] };
   const accepted = { holder: false, urls: [[bookmarkURL]] };
@@ -109,9 +106,9 @@ try {
   await reopen();
   await settleRestoration(cancelled);
   ok(true, "closing Import before placement leaves the holder and workspace unchanged across relaunch");
-  const html = path.join(scratch, "restore-fixture.html");
+  const html = path.join(DATA, "restore-fixture.html");
   fs.writeFileSync(html, '<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p><DT><A HREF="https://restore.example/seed">Seed</A></DL><p>');
-  await run('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true');
+  await driver().write("openImport");
   for (const deadline = Date.now() + 15000; Date.now() < deadline; await sleep(100)) {
     state = await drive("state");
     if (state.step === "choose") break;
@@ -130,10 +127,7 @@ try {
   await reopen();
   await settleRestoration(accepted);
   ok(true, "restored group and removed holder persist across relaunch after closing Import");
-  const profileStats = await run(`
-    const settings = expo.modules.SolaraSettings;
-    return settings.devSettings("profileStats", "default").then(JSON.parse);
-  `);
+  const profileStats = await driver().ui("profileStats", "default");
   assert.equal(profileStats.bookmarks, 1, "Profile Details counts the imported HTML bookmark after relaunch");
   ok(true, "Profile Details shows the imported bookmark count");
   const log = fs.readFileSync(path.join(DATA, "app.out.log"), "utf8");

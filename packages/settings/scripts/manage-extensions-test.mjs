@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `usage: node manage-extensions-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data]
 
-Search's Manage Extensions action in a hidden instance, driven through SolaraSettings.devSettingsWrites: the
+Search's Manage Extensions action in a hidden instance, driven through the Debug settings.write probe: the
 engine profile resolves in Swift to the first profile in the native profile order that uses it (a profile of its
 own, then two profiles sharing one engine before and after a reorder), an unknown engine falls back to the focused
 window's profile, the Settings window lands on the Extensions pane each time, and the retired JavaScript route
@@ -26,20 +27,16 @@ const data = join(scratch, "data");
 const rep = reporter(join(scratch, "manage-extensions-test.log"), { name: "manage-extensions-test" });
 let app = null;
 
-const writes = (action, argument) =>
-  app.eval(
-    `return globalThis.expo.modules.SolaraSettings.devSettingsWrites(${JSON.stringify(action)}, ${JSON.stringify(JSON.stringify(argument ?? {}))}).then(JSON.parse)`,
-  );
+const writes = (action, argument) => settingsProbe(app).write(action, argument);
 const engineOf = (profile) => (profile.dataId ?? profile.id) === "default" ? "" : (profile.dataId ?? profile.id);
 const manage = async (engine) => {
-  await app.eval(`globalThis.expo.modules.SolaraSettings.devSettings("close", null); return true`).catch(() => {});
+  await settingsProbe(app).ui("close").catch(() => {});
   await sleep(500);
   return writes("manageExtensions", { engine });
 };
 
 try {
   app = await launch(resolve(appArg), { data, onboarded: true });
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraSettings?.devSettingsWrites" });
   await sleep(7000);
 
   const own = await writes("create", { name: "Own", color: "green" });

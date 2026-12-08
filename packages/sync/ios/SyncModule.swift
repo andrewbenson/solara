@@ -2253,3 +2253,106 @@ private enum NativeSyncSettingsProjection {
     return fields
   }
 }
+
+#if DEBUG
+extension SyncModule {
+  @MainActor public static func runSyncDriver(_ action: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+    guard SolaraCoreTestHooksAllowed(),
+      let folder = environment["SOLARA_SYNC_DEFAULT_FOLDER"], dataDirectory != nil else { return [:] }
+    let owner = await startedSettingsOwner()
+    switch action {
+    case "ownership":
+      return owner?.syncSession?.status() ?? [:]
+    case "sealed":
+      return ["sealed": sealed.latched]
+    case "sleep":
+      guard owner?.syncSession != nil, let sleeping = arguments["sleeping"] as? Bool else { return [:] }
+      NSWorkspace.shared.notificationCenter.post(
+        name: sleeping ? NSWorkspace.willSleepNotification : NSWorkspace.didWakeNotification, object: nil)
+      return ["ok": true]
+    case "create":
+      let error = await createFromSettings(folder: folder, inspectionID: nil)
+      return ["ok": error == nil, "error": error as Any? ?? NSNull()]
+    case "state":
+      let fields = ["status", "enabled", "installation", "lastSyncedAt", "profiles", "remoteProfiles", "devices",
+        "heldPasswords", "passwordsError", "error", "pending"]
+      return (presentation ?? [:]).filter { fields.contains($0.key) }
+    case "stop":
+      guard let installation = presentation?["installation"] as? String else { return ["ok": false] }
+      return ["ok": await stopFromSettings(deleteData: false, installation: installation)]
+    case "profileRecord":
+      guard let id = arguments["id"] as? String, let raw = owner?.syncSession?.replica.removalScope else { return [:] }
+      let scope = ScopeState(json: raw)
+      let key = "prof:\(id)"
+      guard let record = scope.records[BookmarkString.encode(key)]?.v else { return ["found": false] }
+      return ["found": true, "deleted": record.isNull,
+        "name": NativeSyncSettingsProjection.record(key, in: scope)?["n"]?.string as Any? ?? NSNull()]
+    case "removeProfile":
+      guard let id = arguments["id"] as? String, let token = arguments["token"] as? String,
+        let installation = presentation?["installation"] as? String else { return ["ok": false] }
+      return ["ok": removeFromSettings(id, token: token, installation: installation)]
+    case "setProfile":
+      guard let id = arguments["id"] as? String, let enabled = arguments["enabled"] as? Bool else { return [:] }
+      return ["ok": await setProfileFromSettings(id, enabled: enabled)]
+    case "setType":
+      guard let type = arguments["type"] as? String, let enabled = arguments["enabled"] as? Bool else { return [:] }
+      return ["ok": await setTypeFromSettings(type, enabled: enabled)]
+    case "completePairing":
+      guard let owner, let doc = try? NativeSyncInstallationDocument(),
+        let transaction = doc.fields["joinTransaction"]?.string else { return ["ok": false] }
+      return ["ok": await owner.completeNativePairing(transaction)]
+    case "retire":
+      guard let owner else { return ["ok": false] }
+      return ["ok": await owner.retireNativeSync(redesign: sealed.latched)]
+    case "holdRetirement":
+      owner?.holdNativeSyncRetirement()
+      return ["ok": owner != nil]
+    case "resolveHeld":
+      guard let restore = arguments["restore"] as? Bool else { return [:] }
+      await resolveHeldFromSettings(Settings.defaultProfileID, restore: restore)
+      return ["ok": true]
+    case "passwords":
+      let user = arguments["username"] as? String
+      let secret = arguments["secret"] as? String
+      let result: (String?, Bool)? = try await nativeSyncReply { receive in
+        SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
+          work.async {
+            guard let decryptor, let value = readLogins("", decryptor: decryptor) else { return receive(nil) }
+            receive((value.mark, value.logins.contains {
+              $0.credential.username == user && $0.credential.password == secret
+            }))
+          }
+        }
+      }
+      return ["readable": result != nil, "mark": result?.0 as Any? ?? NSNull(), "matches": result?.1 ?? false]
+    case "folderEvidence":
+      guard let owner, let doc = try? NativeSyncInstallationDocument(),
+        doc.fields["folder"]?.string == folder, let source = arguments["scope"] as? String else { return [:] }
+      let scope: String
+      switch source {
+      case "app": scope = source
+      case "default":
+        guard let profile = doc.fields["profiles"]?[Settings.defaultProfileID]?["syncId"]?.string else { return [:] }
+        scope = "p:\(profile)"
+      default: return [:]
+      }
+      let vault = try owner.vault(folder)
+      let raw = vault.read(scope: scope, skipping: [])
+      let listing = sealed.latched ? SealedPasswords.folderListing(raw, keys: vault.keys) : raw
+      let files: [[String: Any]] = listing.files.compactMap { entry in
+        guard let payload = try? JSONValue.parse(entry.payload) else { return nil }
+        let operations: [[String: Any]] = (payload["ops"]?.array ?? []).compactMap { operation in
+          guard let key = operation["k"]?.string else { return nil }
+          return ["key": key, "deleted": operation["v"] == .null,
+            "title": key.hasPrefix("bm:") ? (operation["v"]?["t"]?.string as Any? ?? NSNull()) : NSNull()]
+        }
+        return ["id": entry.id, "operations": operations, "recordKeys": payload["records"]?.object?.keys ?? [],
+          "device": payload["device"]?.string as Any? ?? NSNull(), "publication": payload["publication"]?.int as Any? ?? NSNull()]
+      }
+      return ["files": files, "pending": listing.pending.count, "damaged": listing.damaged.count]
+    default:
+      return [:]
+    }
+  }
+}
+#endif

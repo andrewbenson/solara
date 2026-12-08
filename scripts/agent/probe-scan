@@ -28,6 +28,18 @@ while IFS= read -r -d '' binary; do
     echo "error: Debug Settings dispatcher implementation in $binary" >&2
     found=1
   fi
+  if grep -qE 'SettingsDriverProbe' <<<"$symbols"; then
+    echo "error: Debug driver probe implementation in $binary" >&2
+    found=1
+  fi
+  if grep -qE 'SyncFixtureProbe|runSyncDriver' <<<"$symbols"; then
+    echo "error: Debug driver probe implementation in $binary" >&2
+    found=1
+  fi
+  if grep -qE 'PageDriverProbe|driverCapture' <<<"$symbols"; then
+    echo "error: Debug driver probe implementation in $binary" >&2
+    found=1
+  fi
   if grep -qE 'NativeOnboardingO5drive|OnboardingProbe' <<<"$symbols"; then
     echo "error: Debug onboarding implementation in $binary" >&2
     found=1
@@ -55,7 +67,7 @@ while IFS= read -r -d '' binary; do
     echo "error: Debug trace bridge registration in $binary: $trace_bridges" >&2
     found=1
   fi
-  if grep -qxE 'workspace\.(refusalSnapshot|freeze)|sidebar\.row|input\.click|newTabStore|newTabInput|newTab\.armChip|history\.menu|tab\.menu|window\.(caption|captionReveal|fullscreen|appearance)|sidebar\.(hoverClick|placement|badges|badgeStats)|input\.switchThenKey' <<<"$text"; then
+  if grep -qxE 'workspace\.(refusalSnapshot|freeze)|sidebar\.row|input\.click|newTabStore|newTabInput|newTab\.armChip|history\.menu|tab\.menu|window\.(caption|captionReveal|fullscreen|appearance)|sidebar\.(hoverClick|placement|badges|badgeStats)|input\.switchThenKey|settings\.(ui|write|import|library|seedArcHolder|shortcuts|workspace)|sync\.driver|page\.driver|media\.(pipWindows|pipAction|pipTabs|upscaling|upscalingConditions|windowConditions)' <<<"$text"; then
     echo "error: Debug workspace probe or timing marker in $binary" >&2
     found=1
   fi

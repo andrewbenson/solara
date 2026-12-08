@@ -185,6 +185,12 @@ struct MediaPayload: @unchecked Sendable {
 public enum MediaRead {
   public static var kinds: [String] { HostedViews.kinds }
 
+  public static var pictureInPicture: [String: Any] {
+    let text = NativeMedia.probe(kind: "media.pictureInPicture", windowId: "")
+    return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+  }
+
+
   public static func labels(view: NSView) -> [String: String] {
     let labels: [String: String]
     if let player = view as? SidebarPlayerView { labels = player.controlLabels }

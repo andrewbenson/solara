@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -40,11 +41,12 @@ const fixture = session({
 });
 
 let app = null;
-const run = (body, timeout = 10000) => app.eval(body, { timeout });
-const state = () =>
-  run(`const s = ac.store.getState();
-    const small = Object.values(s.windows).filter((w) => w.kind === "small");
-    return { small: small.length, smallUrls: small.flatMap((w) => w.tabIds.map((id) => s.tabs[id]?.url ?? "")), mainTabs: s.windows.w1.tabIds.map((id) => s.tabs[id]?.url ?? "") };`);
+const state = async () => {
+  const { windows, tabs } = await app.snapshot({ fields: ["windows.id", "windows.kind", "tabs.url", "tabs.windowId"] });
+  const small = new Set(windows.filter((window) => window.kind === "small").map(({ id }) => id));
+  return { small: small.size, smallUrls: tabs.filter((tab) => small.has(tab.windowId)).map(({ url }) => url),
+    mainTabs: tabs.filter((tab) => tab.windowId === "w1").map(({ url }) => url) };
+};
 const pageEval = async (urlPart, expression, options = {}) => {
   const page = await app.page(urlPart);
   try {
@@ -65,11 +67,14 @@ const until = async (what, accept, ms = 8000) => {
 };
 
 async function clickFromLittleSolara(keeps, landed, link = "out") {
-  await run(`const s = ac.store.getState();
-    for (const w of Object.values(s.windows)) if (w.kind === "small") s.closeWindow(w.id);
-    for (const id of [...s.windows.w1.tabIds]) if (s.tabs[id]?.url?.includes("/child")) s.closeTab(id);
-    s.updateSettings({ littleSolaraKeepsNewTabLinks: ${keeps} });
-    s.createWindow({ small: true, url: ${JSON.stringify(`${origin}/opener`)} }); return 1;`);
+  const driver = pageProbe(app);
+  const { windows, tabs } = await app.snapshot();
+  for (const window of windows.filter(({ kind }) => kind === "small")) await driver.closeWindow(window.id);
+  for (const tab of tabs.filter(({ windowId, url }) => windowId === "w1" && url?.includes("/child"))) {
+    await driver.closeTab(tab.windowId, tab.id);
+  }
+  await driver.setting("littleSolaraKeepsNewTabLinks", keeps);
+  await driver.openLittle(`${origin}/opener`);
   await until("the opener page loads in Little Solara", async () => ({
     ok: await pageEval("/opener", `location.href === ${JSON.stringify(`${origin}/opener`)} && document.readyState === "complete" && !!document.getElementById(${JSON.stringify(link)})`),
   }));
@@ -90,7 +95,7 @@ async function clickFromLittleSolara(keeps, landed, link = "out") {
 }
 
 try {
-  app = await launch(appArg, { data, session: fixture, ready: "return !!ac.store" });
+  app = await launch(appArg, { data, session: fixture, ready: false, probe: true });
   rep.log(`instance: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
 
   await rep.check("with Little Solara chosen, a target=_blank link opens in a second Little Solara", async () => {

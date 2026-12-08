@@ -2,15 +2,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg) {
   console.error(`usage: node zoom-popover-test.mjs <Debug Solara.app> [--keep-data]
 
-The zoom popover over a local page, under the legacy shell and then the native shell. Both open it with the page's
-popover state and check the native card's placement (236 wide,
+The zoom popover over a local page, under the legacy shell and then the native shell. Both open it through the native controls probe and check the native card's placement (236 wide,
 8 from the page's right and top, the 48 pt bar plus its 0.5 border), fades in over PopoverMetrics.open, Zoom In
 clicked through the window zooms the tab and keeps it open, and a click on the page outside the card dismisses it
 without changing the zoom or the active tab.`);
@@ -32,28 +32,10 @@ const fixture = session({
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const M = globalThis.expo.modules.SolaraMedia;
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const popover = () => ac.pageState.getState().popover.a ?? null;
-const act = (n, a) => C.devWindow(n, a);
-const click = (n, p) => act(n, "mouse:moved:" + p[0] + "," + p[1]).then(() => settle(60))
-  .then(() => act(n, "mouse:down:" + p[0] + "," + p[1])).then(() => settle(60)).then(() => act(n, "mouse:up:" + p[0] + "," + p[1]));
-const native = () => M && M.describePaneOverlays ? M.describePaneOverlays("w1").then(JSON.parse) : Promise.resolve(null);
-`;
-let app = null;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
-const until = async (what, body, ms = 8000) => {
-  const end = Date.now() + ms;
-  let last;
-  while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
-    if (last && !last.error) return last;
-    await sleep(100);
-  }
-  throw new Error(`${what}: never true (last ${JSON.stringify(last)})`);
-};
+let app;
+const driver = () => pageProbe(app);
+const readZoom = () => driver().run("zoom", { windowId: "w1", tabId: "a" });
+const click = ([x, y]) => app.probe("input.click", { windowId: "w1", x, y, asKey: true });
 const nativeFrame = (frame) => frame && [frame.x, frame.y, frame.width, frame.height];
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const deadline = Date.now() + ms;
@@ -66,61 +48,71 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
-const centre = (f) => [Math.round(f[0] + f[2] / 2), Math.round(f[1] + f[3] / 2)];
 const areas = {};
 
 try {
   for (const nativeShell of [false, true]) {
-    const tag = nativeShell ? "native" : "rn";
+    const tag = nativeShell ? "native" : "legacy";
     app = await launch(resolve(appArg), {
       data: join(scratch, `data-${tag}`), fresh: true, session: fixture, onboarded: true, probe: true,
-      env: { SOLARA_NATIVE_SHELL: nativeShell ? "1" : "0" },
-      ready: "return !!ac.store.getState().windows.w1",
+      env: { SOLARA_NATIVE_WINDOW_LAYOUT: nativeShell ? "1" : "0" },
+      ready: false,
     });
-    const number = await until("the window", `return C.chromeWindows().then((ws) => ws.find((w) => w.visible)?.window ?? null);`, 15000);
-    await until("page A", `return ac.store.getState().tabs.a?.title === "A" || null;`, 15000);
+    const page = await app.page(pageUrl);
+    try {
+      const deadline = Date.now() + 10000;
+      let loaded = false;
+      while (Date.now() < deadline && !loaded) {
+        loaded = await page.eval("document.readyState === 'complete' && document.body?.textContent === 'a'");
+        if (!loaded) await sleep(80);
+      }
+      if (!loaded) throw new Error("The Chromium zoom fixture did not finish loading");
+    } finally {
+      page.close();
+    }
+    await untilSnapshot("page A", (state) => state.tabs.some((tab) => tab.id === "a" && tab.title === "A"), 15000);
 
     await rep.check(`${tag}-opens`, async () => {
-      await run(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", "zoom") }); return true;`);
-      const zoom = await until("the native zoom popover", `return native().then((d) => d && d.tabs.a && d.tabs.a.zoom && d.tabs.a.zoom.opacity === 1 ? d : null);`, 3000);
-      const z = zoom.tabs.a.zoom;
+      await app.probe("pane.controls", { windowId: "w1", kind: "zoom" });
+      await untilSnapshot("zoom open", (state) => state.windows.some((w) =>
+        w.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.opacity === 1)));
+      const z = await readZoom();
       areas[tag] = z.frame;
       const [x, y, w] = areas[tag];
       const want = [x + w - 8 - 236, y + 8, 236, 49];
-      if (!near(z.card, want)) throw new Error(`card ${z.card}, RN's Popover puts it at ${want}`);
+      if (!near(z.card, want)) throw new Error(`card ${z.card}, expected native placement ${want}`);
       const snapshot = await untilSnapshot("the native zoom", (state) => state.windows.some((w) => w.id === "w1" && w.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.opacity === 1)));
       const overlay = snapshot.windows.find((w) => w.id === "w1")?.overlays.find((o) => o.kind === "zoom" && o.tabId === "a");
       if (!overlay.visible || !near(nativeFrame(overlay.frame), z.card) || !near(nativeFrame(overlay.area), z.frame) ||
         !overlay.controls.some((c) => c.id === "Zoom In (⌘+)" && near(nativeFrame(c.frame), z.controls[c.id])))
         throw new Error(`native zoom ${JSON.stringify(overlay)} vs ${JSON.stringify(z)}`);
-      const hosted = await run(`return acPerf.findFibers("NativePanelView", 50).length;`);
-      if (hosted) throw new Error("RN still hosts a NativePanelView for the zoom popover");
+      if ((await app.probe("storeUnavailable.state")).reactNativeStarted) throw new Error("the zoom driver started React Native");
       return { card: z.card };
     });
 
     {
       await rep.check(`${tag}-zoom-in-keeps-it-open`, async () => {
-        const z = (await run(`return native();`)).tabs.a.zoom;
-        await run(`return click(${number}, ${JSON.stringify(centre(z.controls["Zoom In (⌘+)"]))}).then(() => true);`);
-        const zoom = await until("the tab zooms in", `const z = ac.store.getState().tabs.a.zoom; return z > 1 ? z : null;`, 3000);
-        if ((await run(`return popover();`)) !== "zoom") throw new Error("Zoom In closed the popover");
-        const snapshot = await untilSnapshot("native tab zoom", (state) => state.tabs.some((t) => t.id === "a" && t.zoom > 1) && state.windows.some((w) => w.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.visible)));
-        if (snapshot.tabs.find((t) => t.id === "a")?.zoom !== zoom) throw new Error(`native zoom disagrees with JS: ${JSON.stringify(snapshot.tabs)}`);
-        await until("the label follows", `return native().then((d) => d.tabs.a && d.tabs.a.zoom ? true : null);`, 2000);
+        const before = await app.snapshot();
+        const previousZoom = before.tabs.find(({ id }) => id === "a").zoom;
+        const { queued } = await driver().run("zoomClick", { windowId: "w1", tabId: "a" });
+        if (!queued) throw new Error("Zoom In did not receive the pointer sequence");
+        const snapshot = await untilSnapshot("native tab zoom", (state) =>
+          state.tabs.some((tab) => tab.id === "a" && tab.zoom > previousZoom) &&
+          state.windows.some((w) => w.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.visible)));
+        const zoom = snapshot.tabs.find((tab) => tab.id === "a").zoom;
+        if (!(await readZoom()).card) throw new Error("Zoom In closed the popover");
         return { zoom };
       });
 
       await rep.check(`${tag}-click-away`, async () => {
-        const before = await run(`return ac.store.getState().tabs.a.zoom;`);
-        const [x, y, w, h] = areas.native;
-        await run(`return click(${number}, [${Math.round(x + w / 3)}, ${Math.round(y + h / 2)}]).then(() => true);`);
-        await until("the popover dismisses", `return popover() === null || null;`, 3000);
-        await until("the native popover goes", `return native().then((d) => !d?.tabs?.a?.zoom || null);`, 3000);
-        const after = await run(`return { zoom: ac.store.getState().tabs.a.zoom, active: ac.store.getState().windows.w1.activeTabIds.default };`);
+        const before = (await app.snapshot()).tabs.find((tab) => tab.id === "a").zoom;
+        const [x, y, w, h] = areas[tag];
+        await click([Math.round(x + w / 3), Math.round(y + h / 2)]);
+        const snapshot = await untilSnapshot("native zoom dismissed", (state) =>
+          !state.windows.some((window) => window.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.visible)));
+        const after = { zoom: snapshot.tabs.find((tab) => tab.id === "a").zoom,
+          active: snapshot.windows.find((window) => window.id === "w1").selectedTabId };
         if (after.zoom !== before || after.active !== "a") throw new Error(`click-away changed ${JSON.stringify(after)} (zoom was ${before})`);
-        const snapshot = await untilSnapshot("native zoom dismissed", (state) => !state.windows.some((w) => w.overlays.some((o) => o.kind === "zoom" && o.tabId === "a" && o.visible)));
-        if (snapshot.tabs.find((t) => t.id === "a")?.zoom !== after.zoom || snapshot.windows.find((w) => w.id === "w1")?.selectedTabId !== after.active)
-          throw new Error(`native click-away state ${JSON.stringify(snapshot)}`);
         return after;
       });
     }
@@ -128,8 +120,8 @@ try {
     app = null;
   }
   await rep.check("same-page-area", async () => {
-    if (!near(areas.rn, areas.native)) throw new Error(`RN's area ${areas.rn}, the native shell's ${areas.native}`);
-    return areas.rn;
+    if (!near(areas.legacy, areas.native)) throw new Error(`legacy layout's area ${areas.legacy}, the native shell's ${areas.native}`);
+    return areas.legacy;
   });
 } catch (e) {
   rep.record("run", { error: e });

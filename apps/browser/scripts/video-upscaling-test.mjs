@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 const HELP = `Video upscaling (Settings › Tabs › Video upscaling) end to end, in a hidden instance: what the GPU process upscales
 in every state the gate decides, read from its trace events (SolaraVSR.* in the "gpu" category) and the engine's gate.
 
@@ -18,7 +17,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { attach, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
@@ -148,12 +148,15 @@ else {
   instance = await launch(app, {
     data, fresh: true, onboarded: true,
     session: session({ tabs: [{ id: "home", url: "about:blank", title: "Home" }] }),
-    ready: "return !!globalThis.expo?.modules?.SolaraCEF && Object.keys(ac.store.getState().windows).length > 0",
+    probe: true, ready: false,
   });
 }
-const evalApp = (body, timeout) => instance.eval(body, { timeout });
-const cef = (call) => evalApp(`return globalThis.expo.modules.SolaraCEF.${call}`);
-const store = () => evalApp(`const s = ac.store.getState(); const w = Object.values(s.windows).find((w) => w.kind !== "small"); return { windowId: w.id, active: w.activeTabIds[w.profileId], tabs: w.tabIds.map((id) => ({ id, url: s.tabs[id]?.url })) }`);
+const driver = pageProbe(instance);
+const store = async () => {
+  const { windows, tabs } = await instance.snapshot();
+  const window = windows.find(({ kind }) => kind !== "small");
+  return window && { windowId: window.id, active: window.activeTabId, tabs: tabs.filter((tab) => tab.windowId === window.id) };
+};
 const until = async (what, test, ms = 15000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) {
     const v = await test().catch(() => null);
@@ -161,20 +164,19 @@ const until = async (what, test, ms = 15000) => {
   }
   throw new Error(`timed out waiting for ${what}`);
 };
-const main = await store();
-const browserNumber = (tabId) => evalApp(`
-  const key = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0];
-  return key == null ? null : Number(key);
-`);
-const windowNumber = async (tabId) => cef(`devWindowNumber(${jsLiteral(await browserNumber(tabId))})`);
-const win = async (tabId, action) => cef(`devWindow(${await windowNumber(tabId)}, ${JSON.stringify(action)})`);
+const main = await until("the browser window and its tab", async () => {
+  const state = await store();
+  return state?.tabs.length ? state : null;
+});
+const win = (tabId, condition) => instance.probe("media.windowConditions", { tabId, condition });
+const conditions = (value) => instance.probe("media.upscalingConditions", { conditions: value });
 
 await win(main.tabs[0].id, "fakeOcclusion:visible");
 
 async function openVideo(query, windowId = main.windowId) {
   const url = `${base}/index.html?${query}&n=${Date.now()}`;
-  const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(url)} })`);
-  await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
+  const id = await driver.openTab(windowId, url);
+  await driver.activate(windowId, id);
   const page = await until(`the page ${query}`, () => instance.page(url, { timeout: 2000 }));
   await until("the page's script", async () => (await page.eval("typeof window.ready")) === "object");
   const ready = await page.eval("window.ready", { timeout: 15000 });
@@ -182,7 +184,7 @@ async function openVideo(query, windowId = main.windowId) {
   await until("frames", async () => (await page.eval("window.frames_")) > 10);
   return { id, page, url };
 }
-const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
+const closeTab = (id) => driver.closeTab(main.windowId, id);
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -199,7 +201,7 @@ const windowFacts = (windows) => windows.map((window) => ({
   internal: window.internal, focusedTab: window.focusedTab || null,
 })).map(JSON.stringify).sort();
 const gate = async (v) => {
-  const state = await cef("videoUpscalingState()");
+  const state = await instance.probe("media.upscaling");
   const tab = state?.tabs?.find((t) => t.url === v.url) ?? null;
   await untilSnapshot("video upscaling gate", (snapshot) => {
     const read = snapshot.videoUpscaling;
@@ -288,7 +290,7 @@ async function playing(name, query, expectFactor) {
   });
 }
 
-await cef("setVideoUpscaling(true)");
+await driver.setting("videoUpscaling", true);
 await playing("on-480", "src=clip_854x480.mp4&w=1280&h=720", 2);
 await playing("on-360", "src=clip_640x360.mp4&w=1280&h=720", 2);
 await playing("on-720", "src=clip_1280x720.mp4&w=1600&h=900", 1.5);
@@ -341,13 +343,13 @@ async function closedBy(name, query, close, reopen) {
   });
 }
 const q480 = "src=clip_854x480.mp4&w=1280&h=720";
-await closedBy("setting-off", q480, () => evalApp("ac.store.getState().updateSettings({ videoUpscaling: false }); return true"),
-  () => evalApp("ac.store.getState().updateSettings({ videoUpscaling: true }); return true"));
-await closedBy("background-tab", q480, () => evalApp(`ac.actions.switchToTab("${main.tabs[0].id}"); return true`), async () => {});
+await closedBy("setting-off", q480, () => driver.setting("videoUpscaling", false),
+  () => driver.setting("videoUpscaling", true));
+await closedBy("background-tab", q480, () => driver.activate(main.windowId, main.tabs[0].id), async () => {});
 await closedBy("app-inactive", q480, (v) => win(v.id, "fakeAppActive:0"), (v) => win(v.id, "fakeAppActive:1"));
 await closedBy("occluded", q480, (v) => win(v.id, "fakeOcclusion:occluded"), (v) => win(v.id, "fakeOcclusion:visible"));
-await closedBy("low-power", q480, () => cef("setVideoUpscalingTestConditions({ lowPower: true })"), () => cef("setVideoUpscalingTestConditions({})"));
-await closedBy("thermal", q480, () => cef("setVideoUpscalingTestConditions({ thermalPressure: true })"), () => cef("setVideoUpscalingTestConditions({})"));
+await closedBy("low-power", q480, () => conditions({ lowPower: true }), () => conditions({}));
+await closedBy("thermal", q480, () => conditions({ thermalPressure: true }), () => conditions({}));
 
 await check("pip", async () => {
   const v = await warm(q480);
@@ -393,23 +395,19 @@ await check("fullscreen", async () => {
 });
 
 await check("little-solara", async () => {
-  const before = await evalApp("return Object.keys(ac.store.getState().windows)");
-  await evalApp(`ac.runCommand({ command: "newLittleSolara", arg: null, windowId: null }); return true`);
-  const small = await until("a Little Solara window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.windows).find((w) => w.kind === "small" && !${jsLiteral(before)}.includes(w.id))?.id ?? null`));
   const url = `${base}/index.html?${q480}&n=${Date.now()}`;
-  const smallTab = await until("its tab", () => evalApp(`return ac.store.getState().windows[${jsLiteral(small)}]?.tabIds?.[0] ?? null`));
-  await evalApp(`ac.store.getState().navigate(${jsLiteral(smallTab)}, ${jsLiteral(url)}, { userInitiated: true }); return true`);
+  const small = await driver.openLittle(url);
+  const smallTab = await until("its tab", async () => (await instance.snapshot()).tabs.find((tab) => tab.windowId === small)?.id);
   const page = await until("its page", () => instance.page(url, { timeout: 2000 }));
   await until("the page's script", async () => (await page.eval("typeof window.ready")) === "object");
   if ((await page.eval("window.ready", { timeout: 15000 })) !== "ok") throw new Error("the video didn't play");
-  await until("its browser", () => browserNumber(smallTab));
   await win(smallTab, "fakeOcclusion:visible");
   await sleep(2000);
   const g = await gate({ url });
   if (!g.state.windows.some((w) => w.littleSolara && w.key && w.occlusionVisible)) throw new Error(`Little Solara isn't the focused, visible window: ${JSON.stringify(g.state.windows)}`);
   if (g.allowed) throw new Error("the gate is open in Little Solara");
   const w = await watch();
-  await evalApp(`ac.store.getState().closeWindow?.(${jsLiteral(small)}); return true`).catch(() => null);
+  await driver.closeWindow(small).catch(() => null);
   if (w.jobs || w.setups.length) throw new Error(`work in Little Solara: ${fmt(w)}`);
   return fmt(w);
 });
@@ -417,11 +415,11 @@ await check("little-solara", async () => {
 await check("teardown", async () => {
   const v = await warm(q480);
   try {
-    const w = await watch(5000, () => evalApp("ac.store.getState().updateSettings({ videoUpscaling: false }); return true"));
+    const w = await watch(5000, () => driver.setting("videoUpscaling", false));
     if (w.teardowns < 1) throw new Error(`nothing was freed: ${fmt(w)}`);
     return `freed ${w.teardowns}×, ${fmt(w)}`;
   } finally {
-    await evalApp("ac.store.getState().updateSettings({ videoUpscaling: true }); return true");
+    await driver.setting("videoUpscaling", true);
     await closeTab(v.id);
   }
 });
@@ -455,11 +453,11 @@ await check("idle-quiet", async () => {
   const v2 = await warm(q480);
   try {
     await animate(v2.page);
-    const w = await watch(11000, () => evalApp("ac.store.getState().updateSettings({ videoUpscaling: false }); return true"));
+    const w = await watch(11000, () => driver.setting("videoUpscaling", false));
     results.push(`gate closed after a video: wakes ${w.wakes}, teardowns ${w.teardowns}`);
     if (w.teardowns !== 1 || w.wakes !== 1) throw new Error(`expected one teardown and one wake in 11 s: ${fmt(w)}, wakes ${w.wakes}`);
   } finally {
-    await evalApp("ac.store.getState().updateSettings({ videoUpscaling: true }); return true");
+    await driver.setting("videoUpscaling", true);
     await closeTab(v2.id);
   }
   return results.join("; ");

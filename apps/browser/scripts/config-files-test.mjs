@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `usage: node config-files-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data]
 
@@ -55,12 +56,14 @@ const until = async (what, test, ms = 6000) => {
 let app;
 try {
   app = await launch(resolve(appArg), {
-    data, onboarded: true, ready: "return !!ac.store && !!ac.openSettings", env: { SOLARA_CONFIG_DIR: configDir },
+    data, onboarded: true, env: { SOLARA_CONFIG_DIR: configDir },
   });
-  const run = (body) => app.eval(body, { timeout: 15000 });
-  const json = async (body) => JSON.parse(await run(body));
-  const settings = () => json(`return JSON.stringify(ac.store.getState().settings)`);
-  const config = (keys = "") => json(`return globalThis.expo.modules.SolaraSettings.devSettings("configFiles", ${JSON.stringify(keys)})`);
+  const driver = settingsProbe(app);
+  await app.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] },
+    ({ windows }) => !!windows[0]?.chromeWindowNumber);
+  const settings = async () => (await driver.workspace()).settings;
+  const config = (keys = "") => driver.ui("configFiles", keys);
+  const shortcuts = () => app.probe("settings.shortcuts");
 
   await rep.check("the instance reads only the scratch config folder", async () => {
     const state = await config();
@@ -72,7 +75,7 @@ try {
     const s = await settings();
     assert.equal(s.showFullUrl, true);
     assert.equal(s.sidebarWidth, 250);
-    const theme = await json(`return JSON.stringify(ac.store.getState().profiles.default.theme ?? null)`);
+    const theme = (await driver.workspace()).profiles.default.theme;
     assert.equal(theme?.stops?.length, 2);
     assert.equal(theme?.angle, 90);
     assert.equal(theme?.grain, 0.25);
@@ -81,7 +84,7 @@ try {
     assert.deepEqual([...state.fileKeys].sort(), ["showFullUrl", "sidebarWidth"]);
   });
 
-  const list = await json(`return globalThis.expo.modules.SolaraSystem.menuShortcuts().then((l) => JSON.stringify(l))`);
+  const list = await shortcuts();
   const target = list.find((item) => item.remappable && item.defaultKey && !item.id.startsWith("system:") && item.id !== "std:terminate:");
   assert.ok(target, "a remappable menu shortcut exists");
   rep.note?.(`keybinding target: ${target.id} (${target.title})`);
@@ -97,14 +100,14 @@ try {
       return JSON.stringify(s.shortcuts?.[target.id]) === JSON.stringify(["j", "control", "option", "shift"]) && s.appearance === "dark";
     });
     await until("the menu bar's shortcut", async () => {
-      const now = await json(`return globalThis.expo.modules.SolaraSystem.menuShortcuts().then((l) => JSON.stringify(l))`);
+      const now = await shortcuts();
       const item = now.find((i) => i.id === target.id);
       return item?.key === "j" && ["control", "option", "shift"].every((m) => item.modifiers.includes(m));
     });
   });
 
   await rep.check("Settings shows each file value as set by the file", async () => {
-    await run(`ac.openSettings("tabs"); return true`);
+    await driver.open("tabs");
     await sleep(1200);
     const state = await config(`showFullUrl,sidebarWidth,appearance,warnBeforeQuitting,shortcut:${target.id},theme:default`);
     const source = resolve(configDir) + "/config.json";
@@ -114,13 +117,13 @@ try {
     assert.ok(state.uiSources[`shortcut:${target.id}`]?.endsWith("config.json"));
     assert.ok(state.uiSources["theme:default"]?.includes("themes/ocean.json"));
     assert.ok(state.source === source || state.source.endsWith("/config/config.json"), state.source);
-    await run(`return globalThis.expo.modules.SolaraSettings.devSettingsSwitch("tabs")`);
+    await driver.switchPane("tabs");
     const shown = await config();
     rep.note?.(`file notes in the Tabs pane: ${shown.settingsNotes.length}`);
   });
 
   await rep.check("Settings refuses to change a file value and keeps the user's own beneath", async () => {
-    await run(`ac.store.getState().updateSettings({ showFullUrl: false, warnBeforeQuitting: false }); return true`);
+    await driver.workspace("setConfigFallback");
     const s = await settings();
     assert.equal(s.showFullUrl, true);
     assert.equal(s.warnBeforeQuitting, false);
@@ -154,7 +157,7 @@ try {
     const s = await settings();
     assert.equal(s.showFullUrl, false, "showFullUrl left the file: the user's own value (false) is back");
     assert.notEqual(s.appearance, "dark");
-    const theme = await json(`return JSON.stringify(ac.store.getState().profiles.default.theme ?? null)`);
+    const theme = (await driver.workspace()).profiles.default.theme;
     assert.notEqual(theme?.angle, 90, "the file stopped naming a theme");
   });
 
@@ -174,9 +177,10 @@ try {
   await rep.check("a relaunch without the file shows nothing from it was saved", async () => {
     unlinkSync(join(configDir, "config.json"));
     app = await launch(resolve(appArg), {
-      data, onboarded: true, ready: "return !!ac.store", env: { SOLARA_CONFIG_DIR: configDir },
+      data, onboarded: true, env: { SOLARA_CONFIG_DIR: configDir },
     });
-    const s = JSON.parse(await app.eval(`return JSON.stringify(ac.store.getState().settings)`, { timeout: 15000 }));
+    await app.waitForSnapshot({ fields: ["windows.chromeWindowNumber"] }, ({ windows }) => !!windows[0]?.chromeWindowNumber);
+    const s = (await settingsProbe(app).workspace()).settings;
     assert.equal(s.sidebarWidth, 190);
     assert.equal(s.showFullUrl, false);
     assert.equal(s.warnBeforeQuitting, false);

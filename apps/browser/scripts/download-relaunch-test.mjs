@@ -5,7 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 
 const [appArg, mode] = process.argv.slice(2);
 const clockRollback = mode === "--clock-rollback";
@@ -42,7 +43,7 @@ let app;
 const start = (first) => launch(resolve(appArg), {
   data, fresh: first, session: first ? fixture : undefined, onboarded: true, probe: true,
   env: { SOLARA_DOWNLOADS_DIR: downloads },
-  ready: "return !!ac.store.getState().windows.w1",
+  ready: false,
 });
 const ac = fileURLToPath(new URL("../../../scripts/agent/ac", import.meta.url));
 const quit = () => {
@@ -52,8 +53,8 @@ const quit = () => {
   app = null;
   return JSON.parse(result).how;
 };
-const state = () => app.eval(`return ac.store.getState().downloads;`);
-const open = (name, windowId = "w1") => app.eval(`ac.store.getState().newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(base + name)} }); return true;`);
+const state = () => pageProbe(app).downloads();
+const open = (name, windowId = "w1") => pageProbe(app).openTab(windowId, base + name);
 async function until(label, read, predicate, ms = 15000) {
   const deadline = Date.now() + ms;
   let last;
@@ -71,19 +72,17 @@ try {
   await rep.check(clockRollback ? "clock rollback cannot restore the removed Chromium download"
     : "relaunch keeps finished and interrupted downloads once without showing completion UI", async () => {
     app = await start(true);
+    await pageProbe(app).waitForWindows("w1");
     await open("finished.bin");
     const finished = await find("finished.bin", "finished");
     await open("removed.bin");
     const removed = await find("removed.bin", "finished");
-    await app.eval(`ac.store.getState().removeDownload(${JSON.stringify(removed.id)}); return true;`);
+    await pageProbe(app).run("removeDownload", { id: removed.id });
     await open("interrupted.bin");
     const interrupted = await find("interrupted.bin", "failed");
-    const privateWindow = await app.eval(`
-      const before = ac.store.getState().windowOrder;
-      ac.store.getState().createWindow({ incognito: true, profileId: "default" });
-      return ac.store.getState().windowOrder.find((id) => !before.includes(id));
-    `);
+    const { id: privateWindow } = await pageProbe(app).run("openPrivate");
     assert.ok(privateWindow);
+    await pageProbe(app).waitForWindows(privateWindow);
     await open("private.bin", privateWindow);
     const privateURL = base + "private.bin";
     const privateRows = await until("the private download", state, (rows) => rows.some((d) => d.url === privateURL && d.offTheRecord));
@@ -109,9 +108,10 @@ try {
       "1", "the removed Chromium row is now dated after the next launch");
     }
     app = await start(false);
+    await pageProbe(app).waitForWindows("w1");
 
     await find("finished.bin", "finished");
-    const magnet = () => app.eval(`return globalThis.expo.modules.SolaraHosted.downloadMagnet("w1").then(JSON.parse);`);
+    const magnet = () => pageProbe(app).magnet("w1");
     await until("download magnet mounted", magnet, (value) => value?.inWindow);
     await until("the finished item recovered its Chromium GUID", state, (rows) => rows.some((d) => d.id === finished.id), 12000);
     const rows = await state();
@@ -121,7 +121,7 @@ try {
       { id: finished.id, filename: "finished.bin", state: "finished" },
     ]);
     assert.equal((await magnet()).flights, 0);
-    assert.equal(await app.eval(`return !!ac.store.getState().windowUi.w1?.downloadsOpen;`), false);
+    assert.equal((await pageProbe(app).run("downloadsOpen", { windowId: "w1" })).open, false);
     return { downloads: rows.length, flights: 0 };
   });
 } finally {

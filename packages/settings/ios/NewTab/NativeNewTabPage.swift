@@ -69,7 +69,7 @@ final class NativeNewTabPage: NSView {
     let payload: JSONValue = ["tabId": .string(tabId), "onboarding": .bool(onboarding), "dark": .bool(theme.dark),
       "tokens": .object(JSONObject(tokens.map { ($0.key, JSONValue.string($0.value)) })), "icon": .string(icon), "iconUri": .string(icon)]
     let encoded = payload.text(sortedKeys: true)
-    guard encoded != noticeState else { return }
+    guard !notices.isEmpty, encoded != noticeState else { return }
     noticeState = encoded
     for notice in notices { notice.content.onState?(encoded) }
   }

@@ -181,6 +181,13 @@ const stop = async (app) => {
   return app.quit();
 };
 const storeOpened = (app) => until("the native store opened", () => app.probe("storeUnavailable.state", {}, { timeout: 5000 }), (s) => s.storeOpened || s.shown, 60000);
+const enableSwiftFixture = async (app) => {
+  const { result, error } = await until("Swift sync admits the fixture installation",
+    () => app.probe("sync.enable", {}, { timeout: 30000 }).then((result) => ({ result }), (error) => ({ error })),
+    ({ result, error }) => error || result.failure !== "Sync storage is unavailable.", 30000);
+  if (error) throw error;
+  return result;
+};
 const noReactNative = { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 };
 const assertNoReactNative = (state) => {
   assert.equal(state.reactNativeStarted, false);
@@ -418,13 +425,14 @@ async function runOnboarding() {
   const metro = await listenMetro();
   const defaults = { off: true, metro, pages };
   const onboardingEnv = {
-    SOLARA_ONBOARDING: "1", SOLARA_SYNC_DEFAULT_FOLDER: join(scratch, "onboarding-sync"),
+    SOLARA_SYNC_DEFAULT_FOLDER: join(scratch, "onboarding-sync"),
     SOLARA_SYNC_REDESIGN: "0", SOLARA_TEST_REAUTH: "granted",
   };
+  const forcedOnboardingEnv = { ...onboardingEnv, SOLARA_ONBOARDING: "1" };
   mkdirSync(onboardingEnv.SOLARA_SYNC_DEFAULT_FOLDER);
   try {
     await check("onboarding-fresh-finish", async () => {
-      const app = await start("onboarding-fresh", { ...defaults, onboarded: false, tabs: 0, env: onboardingEnv });
+      const app = await start("onboarding-fresh", { ...defaults, onboarded: false, tabs: 0, env: forcedOnboardingEnv });
       try {
         assert.equal((await storeOpened(app)).reactNativeStarted, false);
         const first = await until("a first launch shows onboarding", async () => (await snapshot(app)).onboarding,
@@ -468,7 +476,7 @@ async function runOnboarding() {
         await storeOpened(trusted);
         await until("the trusted fixture's Swift installation service is ready", () => trusted.probe("sync.status"),
           (state) => state.engine === "swift" && state.status === "off");
-        const enabled = await trusted.probe("sync.enable", {}, { timeout: 30000 });
+        const enabled = await enableSwiftFixture(trusted);
         assert.equal(enabled.enabled, true, `the trusted fixture creates a Swift installation (${enabled.failure})`);
         await until("the trusted fixture publishes its initial profile", () => trusted.probe("sync.drive", { action: "state" }),
           (state) => state.enabled === true && state.status === "updated" && state.lastSyncedAt > 0, 45000);
@@ -477,7 +485,7 @@ async function runOnboarding() {
         await stop(trusted);
       }
       const app = await start("onboarding-joining", {
-        ...defaults, fresh: false, onboarded: false, tabs: 0, env: onboardingEnv,
+        ...defaults, fresh: false, onboarded: false, tabs: 0, env: forcedOnboardingEnv,
         files: { "onboarding.json": { version: 1, startedAt: 1, completedAt: null, step: "source" } },
       });
       try {
@@ -772,7 +780,7 @@ async function runSettingsActions() {
           await storeOpened(seed);
           await until("the Swift session is ready to create an installation", () => seed.probe("sync.status"),
             (status) => status.engine === "swift" && status.status === "off");
-          const result = await seed.probe("sync.enable", {}, { timeout: 20000 });
+          const result = await enableSwiftFixture(seed);
           assert.equal(result.enabled, true, `the fixture creates a native sync installation (${result.failure})`);
         } finally {
           await stop(seed);
@@ -847,7 +855,8 @@ async function runNewTab() {
     app = await start("newtab", {
       off: true, metro, pages,
       fixture: session({
-        tabs: [{ id: "t1", url: pages.url("newtab-1"), title: "Fixture tab" }],
+        windows: [{ id: "w1", activeTabIds: { default: "restored-newtab" } }],
+        tabs: [{ id: "t1", url: pages.url("newtab-1"), title: "Fixture tab" }, { id: "restored-newtab" }],
         settings: { newTabOpens: "page", searchEngine: "custom", customSearchUrl: pages.url("results?q=%s"), searchSuggestions: false },
       }),
       files: {
@@ -869,8 +878,14 @@ async function runNewTab() {
       for (const char of text) await press(app, char, 0, [], sendKey);
     };
     const click = ([x, y, width, height]) => app.probe("input.click", { windowId: "w1", x: x + width / 2, y: y + height / 2, asKey: true }, { timeout: 10000 });
-    const ready = await check("newtab-hero", async () => {
+    const restored = await check("restored-newtab-notices", async () => {
       assertNoReactNative(await storeOpened(app));
+      await until("a New Tab restored at launch shows its notices", hero, (page) =>
+        page?.tabId === "restored-newtab" && page.checkIn?.visible && page.personalize?.active && page.postcard?.active);
+    });
+    if (!restored) return;
+    const ready = await check("newtab-hero", async () => {
+      await press(app, "1", 18, ["command"], inPage);
       await until("the initial page loads", async () => pages.hits, (hits) => hits.includes("/newtab-1"));
       assert.equal((await win()).shell?.contract?.nativeLayout, layout === "native");
       const opened = await open();

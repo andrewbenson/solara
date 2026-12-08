@@ -22,7 +22,10 @@ final class LiveFakes: LiveHTTPClient, LiveSecretStore, LiveClock, LiveCalendarP
   var fileBacked = false
   var documents: [String: String] = [:]
   var writes = 0
-  var fetched = 0
+  private let fetchLock = NSLock()
+  private var fetchCount = 0
+  var fetched: Int { fetchLock.withLock { fetchCount } }
+  func recordFetch() { fetchLock.withLock { fetchCount += 1 } }
   var refuseWrites = false
   var calendarReads = 0
   var notifications = 0
@@ -115,7 +118,7 @@ Task {
     let fetches = LiveFakes()
     let fetching = fetches.engine(safe: safe)
     await fetching.setSource(LiveSource(id: .notion, name: "Fixture", kind: .documents, site: "fixture.invalid", fetch: { _, _ in
-      fetches.fetched += 1
+      fetches.recordFetch()
       return [LiveItem(id: "derived", source: .notion, url: "https://fixture.invalid", title: "Derived", subtitle: "", updatedAt: 0)]
     }))
     let folder = await fetching.newProfileLiveFolder(profileId: "p", kind: .documents)
@@ -167,7 +170,7 @@ Task {
     background.immediateNudge = true
     let observed = background.engine(safe: safe)
     await observed.setSource(LiveSource(id: .notion, name: "Fixture", kind: .documents, site: "fixture.invalid", fetch: { _, _ in
-      background.fetched += 1
+      background.recordFetch()
       return []
     }))
     let observedFolder = await observed.createFolder(profileId: "p", kind: .documents)
@@ -175,8 +178,16 @@ Task {
     await observed.inflight[observedFolder]?.value
     let focusFetches = background.fetched
     await observed.liveTabDeactivated(folderId: observedFolder)
-    for _ in 0..<20 { await Task.yield() }
-    await observed.inflight[observedFolder]?.value
+    if await observed.lastNudge[observedFolder] != nil {
+      let deadline = ContinuousClock.now + .seconds(3)
+      while background.fetched == focusFetches && ContinuousClock.now < deadline {
+        if let fetch = await observed.inflight[observedFolder] {
+          await fetch.value
+          break
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+    }
     let nudgeFetches = background.fetched - focusFetches
     await observed.calendarChanged()
     await observed.calendarInflight?.value

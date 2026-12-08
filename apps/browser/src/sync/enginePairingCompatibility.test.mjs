@@ -1,16 +1,11 @@
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const preBootstrapEngineBlob = "36cb59fea3495124c6c3e993d5512b0842c2fab8";
-const preBootstrapEngine = execFileSync("git", ["cat-file", "blob", preBootstrapEngineBlob], {
-  cwd: fileURLToPath(new URL(".", import.meta.url)),
-  encoding: "utf8",
-  maxBuffer: 1 << 24,
-});
+const preBootstrapEngine = readFileSync(new URL("../../test-fixtures/sync/engine-pre-bootstrap.ts.txt", import.meta.url), "utf8");
 const fixture = new URL("./engine-pre-bootstrap.ts", import.meta.url);
 const engineLocation = new URL("./engine.ts", import.meta.url).href;
 registerHooks({

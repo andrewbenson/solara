@@ -449,7 +449,7 @@ final class PairingCoordinatorTests: XCTestCase {
     let deadline = Date().addingTimeInterval(0.2)
     while !rig.contexts[0].invalidated, Date() < deadline { Thread.sleep(forTimeInterval: 0.002) }
     XCTAssertTrue(rig.contexts[0].invalidated, "a real interruption must cancel LA before admission unblocks")
-    resume.signal()
+    rig.eligibility = { true }
     resume.signal()
     XCTAssertEqual(comparisonFinished.wait(timeout: .now() + 1), .success)
     XCTAssertEqual(hideFinished.wait(timeout: .now() + 1), .success)

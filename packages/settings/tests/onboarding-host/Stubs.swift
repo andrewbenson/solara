@@ -268,3 +268,8 @@ enum NativeWorkspaceWindows {
 enum NativeNewTabHost {
   static func onboardingChanged(_ id: String) {}
 }
+
+@MainActor
+enum NativeSplitChrome {
+  static func showSafeModeToast(windowId: String) {}
+}

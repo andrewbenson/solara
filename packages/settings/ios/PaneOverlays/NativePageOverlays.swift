@@ -31,7 +31,7 @@ final class NativePageOverlays {
   private weak var store: Store?
   private var observer: Int?
   private var finds: [String: NativeFindBarView] = [:]
-  private var selections: [String: SelectionBarView] = [:]
+  private let selections = NativeSelectionOverlays()
   private var zooms: [String: Zoom] = [:]
   private var sites: [String: NativeSiteMenu] = [:]
   private var facts: [String: PageFacts] = [:]
@@ -98,11 +98,10 @@ final class NativePageOverlays {
 
   private func clear() {
     finds.values.forEach { $0.removeFromSuperview() }
-    selections.values.forEach { $0.removeFromSuperview() }
+    selections.retainOnly([])
     zooms.values.forEach { $0.view.wrap.removeFromSuperview() }
     sites.values.forEach { $0.close(); $0.popover.removeFromSuperview() }
     finds.removeAll()
-    selections.removeAll()
     zooms.removeAll()
     sites.removeAll()
     facts.removeAll()
@@ -138,7 +137,7 @@ final class NativePageOverlays {
         placement: placement(window.id, tabId, kind: "siteControls", width: 288, leading: leading, slot: slot))
     }
     for id in finds.keys where !visible.contains(id) { finds.removeValue(forKey: id)?.removeFromSuperview() }
-    for id in selections.keys where !visible.contains(id) { selections.removeValue(forKey: id)?.removeFromSuperview() }
+    selections.retainOnly(visible)
     for id in zooms.keys where !visible.contains(id) { zooms.removeValue(forKey: id)?.view.wrap.removeFromSuperview() }
     for id in sites.keys where !visible.contains(id) {
       guard let site = sites.removeValue(forKey: id) else { continue }
@@ -188,20 +187,7 @@ final class NativePageOverlays {
 
   private func updateSelection(_ tabId: String, shown: Bool, look: Appearance, slot: NSView) {
     let theme: [String: Any] = ["dark": look.dark, "icon": look.tokens["icon"] ?? "", "textPrimary": look.tokens["textPrimary"] ?? ""]
-    guard shown, let state = NativeSelectionTools.state(tabId, theme: theme) else {
-      selections.removeValue(forKey: tabId)?.removeFromSuperview()
-      return
-    }
-    let bar = selections[tabId] ?? SelectionBarView(frame: .zero)
-    if selections[tabId] == nil {
-      bar.autoresizingMask = [.width, .height]
-      bar.onSearch = { click in
-        NativeSelectionTools.search(tabId, click: ["metaKey": click.meta, "shiftKey": click.shift, "altKey": click.alt])
-      }
-      selections[tabId] = bar
-    }
-    PaneOverlayHost.place(bar, in: slot, bottom: false)
-    if bar.state != state { bar.update(state) }
+    selections.update(tabId, shown: shown, theme: theme, slot: slot)
   }
 
   private func updateZoom(_ tabId: String, shown: Bool, zoom: Double, look: Appearance, slot: NSView, placement: PopoverPlacement) {
@@ -269,7 +255,7 @@ final class NativePageOverlays {
     for (id, zoom) in zooms where zoom.view.wrap.window === window {
       tabs[id, default: [:]]["zoom"] = zoom.view.describe(PanePopoverWrap.inWindow)
     }
-    for (id, bar) in selections where bar.window === window {
+    for (id, bar) in selections.bars where bar.window === window {
       func frame(_ rect: CGRect) -> [Double] { PanePopoverWrap.inWindow(bar, rect) }
       tabs[id, default: [:]]["selection"] = ["hidden": bar.isHiddenOrHasHiddenAncestor, "area": frame(bar.bounds),
         "bar": bar.barFrame.map(frame) ?? NSNull(), "button": bar.buttonFrame.map(frame) ?? NSNull(),

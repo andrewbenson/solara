@@ -38,8 +38,10 @@ final class SnapshotTornTests: XCTestCase {
     var torn: [String] = []
     var unreadable = 0
     var snapshots = 0
-    let deadline = Date().addingTimeInterval(3)
-    while Date() < deadline {
+    let start = ContinuousClock.now
+    let exerciseUntil = start + .seconds(3)
+    let deadline = start + .seconds(30)
+    while ContinuousClock.now < deadline && (ContinuousClock.now < exerciseUntil || snapshots <= 20) {
       let copy: SQLiteSnapshot
       do {
         copy = try SQLiteSnapshot(copying: file, assumeCoarseTimes: assumeCoarseTimes)

@@ -1,23 +1,16 @@
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 const { startProfileConfirmation } = await import('../test-native/profileConfirmation.mjs');
 
-const shippedBlobs = { engine: "d0c180436941e9246ee5a6fbae091d4aabf484ea", adapters: "bcf6b449c7dd3659145c2e632671bf09ba4ec5ce" };
-const shippedSource = (blob) =>
-  execFileSync("git", ["cat-file", "blob", blob], {
-    cwd: fileURLToPath(new URL(".", import.meta.url)),
-    encoding: "utf8",
-    maxBuffer: 1 << 24,
-  });
+const shippedSource = (name) => readFileSync(new URL(`../../test-fixtures/sync/${name}-shipped.ts.txt`, import.meta.url), "utf8");
 const shippedEngine = new URL("./engine-shipped.ts", import.meta.url);
 const shippedAdapters = new URL("./adapters-shipped.ts", import.meta.url);
 const shippedSources = new Map([
-  [shippedEngine.href, shippedSource(shippedBlobs.engine)],
-  [shippedAdapters.href, shippedSource(shippedBlobs.adapters)],
+  [shippedEngine.href, shippedSource("engine")],
+  [shippedAdapters.href, shippedSource("adapters")],
 ]);
 const engineLocation = new URL("./engine.ts", import.meta.url).href;
 const shippedFixture = (url) => [...shippedSources.keys()].find((href) => url?.startsWith(href));

@@ -34,13 +34,33 @@ paint();
 setInterval(paint, 40);
 v.srcObject = canvas.captureStream(25);
 window.openVideo = async () => { await v.play(); await v.requestPictureInPicture(); return "video opened"; };
+window.openClip = async () => {
+  if (document.pictureInPictureElement) await document.exitPictureInPicture();
+  if (!v.src) {
+    v.srcObject = null;
+    v.muted = false;
+    v.loop = true;
+    v.src = "/clip.mp4";
+  }
+  await v.play();
+  await v.requestPictureInPicture();
+  return "clip opened";
+};
 window.openDocument = async () => {
   window.pipDocument = await documentPictureInPicture.requestWindow({width: 360, height: 220});
   pipDocument.document.body.textContent = "Document PiP placement fixture";
   return "document opened";
 };
 </script>`;
+const clip = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../.claude/skills/release/scripts/pages/clip.mp4"));
 const server = createServer((request, response) => {
+  if (request.url === "/clip.mp4") {
+    const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? "");
+    const from = range?.[1] ? Number(range[1]) : 0;
+    const to = range?.[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1;
+    response.writeHead(range ? 206 : 200, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-length": String(to - from + 1), ...(range ? { "content-range": `bytes ${from}-${to}/${clip.length}` } : {}) });
+    return response.end(clip.subarray(from, to + 1));
+  }
   response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   response.end(fixture);
 });
@@ -264,7 +284,129 @@ try {
   if (!before) await rep.check("video PiP pinch and command scroll resize while inactive", () => zoom("video"));
   if (before) rep.record("video PiP lifecycle placement", { skip: "the baseline has no placement hook" });
   else await rep.check("video PiP keeps its chosen display through simulated lifecycle notifications", () => placement("video"));
+  const chrome = async () => JSON.parse(await action("chrome") || "null");
+  await rep.check("Swift glass chrome takes over Chromium video controls", async () => {
+    const state = await chrome();
+    assert.ok(state?.glass, "Swift Liquid Glass chrome is missing");
+    assert.equal(state.engineControlsHidden, true);
+    assert.deepEqual(Object.keys(state.buttons).sort(), ["backToTab", "close", "minimize", "mute", "playPause"]);
+    assert.equal(state.hovered, false);
+    const systemDark = spawnSync("defaults", ["read", "-g", "AppleInterfaceStyle"], { encoding: "utf8", timeout: 5000 }).stdout.trim() === "Dark";
+    assert.equal(state.appearance, systemDark ? "dark" : "light", "the glass doesn't follow the system appearance");
+    const window = await current("video");
+    assert.equal(window.shadowRadius, "{12, 12}", "the PiP window lacks the standard window shadow");
+    assert.equal(window.shadowOffset, "{0, 8}", "the PiP window lacks the standard window shadow");
+    return { ...state, shadowRadius: window.shadowRadius, shadowOffset: window.shadowOffset };
+  });
+  const originalChromeFrame = (await current("video")).frame;
+  const { x: chromeX, y: chromeY } = rect(originalChromeFrame);
+  await action(`frame:{{${chromeX}, ${chromeY}}, {328, 185}}`);
+  for (const appearance of ["light", "dark", "reduced"]) {
+    await rep.check(`PiP chrome appearance and geometry (${appearance})`, async () => {
+      const state = JSON.parse(await action(`chrome:${appearance}`) || "null");
+      assert.ok(state?.hovered, "hover did not reveal the Swift chrome");
+      assert.equal(state.appearance, appearance);
+      assert.equal(state.glassVisible, appearance !== "reduced");
+      assert.equal(state.opaqueControls, appearance === "reduced");
+      assert.deepEqual(state.size, [328, 185], "the video crop differs from the WebKit reference");
+      const [width, height] = state.size;
+      const { close, backToTab, minimize, mute, playPause } = state.buttons;
+      assert.deepEqual(close, [8, 8, 28, 28]);
+      assert.deepEqual(backToTab, [width - 36, 8, 28, 28]);
+      assert.deepEqual(minimize, [width - 70, 8, 28, 28]);
+      assert.deepEqual(mute, [width - 36, height - 36, 28, 28]);
+      assert.deepEqual(playPause, [Math.round((width - 44) / 2), Math.round((height - 44) / 2), 44, 44]);
+      const png = await action(`snapshot:glass-${appearance}`);
+      assert.ok(existsSync(png), "PiP snapshot did not write a PNG");
+      return { ...state, png };
+    });
+  }
+  await action("chrome:rest");
+  await action(`frame:${originalChromeFrame}`);
   await swipe();
+  await rep.check("PiP background drag still throws into a corner", async () => {
+    const original = await current("video");
+    const { width, height } = rect(original.frame);
+    const area = rect(original.visibleFrame);
+    const x = Math.round(area.x + (area.width - width) / 2);
+    const y = Math.round(area.y + (area.height - height) / 2);
+    try {
+      await action(`frame:{{${x}, ${y}}, {${width}, ${height}}}`);
+      await action("chrome:light");
+      const read = () => action("throw").then(JSON.parse);
+      const beforeDrag = await read();
+      assert.equal(await action("drag:72,36,9,8,0"), "started");
+      const receipt = await deadline("the drag release reached PiP", async () => {
+        const state = await read();
+        return JSON.stringify(state.lastRelease) !== JSON.stringify(beforeDrag.lastRelease) ? state : null;
+      });
+      evidence.drag = receipt;
+      assert.equal(receipt.lastRelease.thrown, true, JSON.stringify(receipt.lastRelease));
+      const settled = await deadline("the thrown window reached its corner", async () => {
+        const state = await read();
+        return state.lastThrow.settledAfter ? state.lastThrow : null;
+      });
+      assert.equal((await current("video")).frame, settled.target);
+      return settled;
+    } finally {
+      await action("chrome:rest");
+      await action(`frame:${original.frame}`);
+    }
+  });
+  const press = async (button) => {
+    const receipt = await action(`chrome:press:${button}`);
+    await sleep(300);
+    evidence.presses = [...(evidence.presses ?? []), { button, receipt, chrome: await chrome() }];
+    assert.equal(receipt, "clicked");
+  };
+  const open = async () => {
+    if (!(await snapshots()).some((window) => window.visible && window.video)) {
+      assert.equal(await page.eval("openClip()", { userGesture: true }), "clip opened");
+      await current("video");
+    }
+    return deadline("the glass chrome on the clip", async () => {
+      const state = await chrome();
+      return state?.glass && state.engineControlsHidden ? state : null;
+    });
+  };
+  const closed = () => deadline("the Swift control closed video PiP", async () => !(await snapshots()).some((window) => window.visible && window.video));
+  await rep.check("PiP glass play and pause control the video", async () => {
+    assert.equal(await page.eval("openClip()", { userGesture: true }), "clip opened");
+    await deadline("the clip plays in PiP", () => page.eval("!v.paused && v.currentSrc.endsWith('/clip.mp4') && document.pictureInPictureElement === v"));
+    await open();
+    await press("playPause");
+    await deadline("video paused", () => page.eval("v.paused"));
+    await press("playPause");
+    await deadline("video playing again", () => page.eval("!v.paused"));
+  });
+  await rep.check("PiP glass mute toggles in both directions", async () => {
+    const muted = await page.eval("v.muted");
+    await press("mute");
+    await deadline("mute toggled", async () => (await page.eval("v.muted")) !== muted);
+    await press("mute");
+    await deadline("mute toggled back", async () => (await page.eval("v.muted")) === muted);
+  });
+  await rep.check("PiP glass minimize keeps the video playing", async () => {
+    await press("minimize");
+    await closed();
+    assert.equal(await page.eval("v.paused"), false);
+  });
+  await rep.check("PiP glass return selects the video's tab without pausing", async () => {
+    await open();
+    await app.eval('const s = ac.store.getState(); const tab = s.newTab("w-pip", { url: "about:blank" }); return tab;');
+    const active = () => app.eval('const w = ac.store.getState().windows["w-pip"]; return w?.activeTabIds[w.profileId];');
+    await deadline("another tab selected", async () => (await active()) !== "t-pip");
+    await press("backToTab");
+    await closed();
+    await deadline("the video tab selected", async () => (await active()) === "t-pip");
+    assert.equal(await page.eval("v.paused"), false);
+  });
+  await rep.check("PiP glass close pauses the video", async () => {
+    await open();
+    await press("close");
+    await closed();
+    await deadline("video paused by Close", () => page.eval("v.paused"));
+  });
   await page.eval("document.pictureInPictureElement ? document.exitPictureInPicture() : true");
   await deadline("video PiP closed", async () => !(await snapshots()).some((window) => window.visible && window.video));
   await rep.check("document PiP window settings and hidden focus guard", async () => {

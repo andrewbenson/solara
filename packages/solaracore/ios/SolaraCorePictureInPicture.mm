@@ -6,6 +6,7 @@
 #import "SolaraCorePiPZoom.h"
 #import "SolaraCoreWebViewInternal.h"
 
+#import <objc/message.h>
 #import <objc/runtime.h>
 #if DEBUG
 #import <dlfcn.h>
@@ -22,6 +23,12 @@
 - (NSInteger)_resizeDirectionForMouseLocation:(NSPoint)location;
 @end
 
+@interface SolaraCoreEngine (PictureInPictureChrome)
++ (BOOL)setNativePictureInPictureChrome:(NSWindow *)window enabled:(BOOL)enabled;
++ (nullable NSDictionary<NSString *, NSNumber *> *)nativePictureInPictureChromeState:(NSWindow *)window;
++ (BOOL)performNativePictureInPictureChromeAction:(NSString *)action window:(NSWindow *)window;
+@end
+
 namespace {
 
 constexpr CGFloat kPeek = 28;
@@ -29,6 +36,7 @@ constexpr CGFloat kReturnMargin = 16;
 constexpr CGFloat kButtonMargin = 12, kButtonSize = 28, kButtonGap = 6, kCloseButtonWidth = 29;
 constexpr CGFloat kCornerRadius = 6;
 constexpr CGFloat kRimAlpha = 0.17;
+constexpr NSInteger kStandardWindowShadowStyle = 16;
 #if DEBUG
 constexpr CGEventField kTestCGWindowID = (CGEventField)51;
 #endif
@@ -106,6 +114,13 @@ void ShowInFullScreenSpaces(NSWindow *window) {
   [SolaraPictureInPictureWindow configure:window];
   if ([window respondsToSelector:@selector(setActivationIndependence:)])
     [window setActivationIndependence:YES];
+}
+
+void UseStandardWindowShadow(NSWindow *window) {
+  const SEL shadowStyle = NSSelectorFromString(@"setShadowStyle:");
+  if (![window respondsToSelector:shadowStyle]) return;
+  ((void (*)(id, SEL, NSInteger))objc_msgSend)(window, shadowStyle, kStandardWindowShadowStyle);
+  [window invalidateShadow];
 }
 
 BOOL PreventsActivation(NSWindow *window) {
@@ -251,6 +266,7 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
 
 @interface ACPiPOverlay : NSView
 @property (nonatomic, readonly) ACPiPHandle *handle;
+@property (nonatomic, strong) SolaraPictureInPictureChrome *chrome;
 @end
 
 @interface ACPiPController : NSObject
@@ -260,6 +276,7 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
 @property (nonatomic, readonly) ACPiPOverlay *overlay;
 @property (nonatomic, readonly) ACPiPEdge stashedEdge;
 - (void)roundCorners;
+- (void)installChrome;
 - (void)backToTab;
 - (void)unstash;
 - (NSMenu *)menu;
@@ -294,7 +311,7 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
 - (NSView *)hitTest:(NSPoint)point {
   NSPoint local = [self convertPoint:point fromView:self.superview];
   if (!_handle.hidden && NSPointInRect(local, _handle.frame)) return _handle;
-  return nil;
+  return [_chrome targetAt:local];
 }
 
 - (void)layout {
@@ -370,12 +387,42 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
   return self;
 }
 
+- (void)installChrome {
+  if (_overlay.chrome ||
+      ![SolaraCoreEngine respondsToSelector:@selector(setNativePictureInPictureChrome:enabled:)] ||
+      ![SolaraCoreEngine respondsToSelector:@selector(nativePictureInPictureChromeState:)] ||
+      ![SolaraCoreEngine respondsToSelector:@selector(performNativePictureInPictureChromeAction:window:)] ||
+      ![SolaraCoreEngine setNativePictureInPictureChrome:_window enabled:YES]) return;
+  __weak NSWindow *weakWindow = _window;
+  __weak ACPiPController *weakSelf = self;
+  SolaraPictureInPictureChrome *chrome = [[SolaraPictureInPictureChrome alloc]
+      initWithFrame:_overlay.bounds
+          readState:^NSDictionary<NSString *, NSNumber *> *{
+            NSWindow *window = weakWindow;
+            return window.visible ? [SolaraCoreEngine nativePictureInPictureChromeState:window] : nil;
+          }
+      performAction:^BOOL(NSString *action) {
+        NSWindow *window = weakWindow;
+        if (!window.visible) return NO;
+        if (![action isEqualToString:@"backToTab"])
+          return [SolaraCoreEngine performNativePictureInPictureChromeAction:action window:window];
+        ACPiPController *controller = weakSelf;
+        if (!controller.view || ![SolaraCoreEngine nativePictureInPictureChromeState:window]) return NO;
+        [controller backToTab];
+        return YES;
+      }];
+  _overlay.chrome = chrome;
+  [_overlay addSubview:chrome positioned:NSWindowBelow relativeTo:_overlay.handle];
+  UseStandardWindowShadow(_window);
+}
+
 - (void)detach {
   [ACPiPController abandonSwipeOn:_window];
   for (id observer in _observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
   [_observers removeAllObjects];
   [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [_slide invalidate];
+  if (_overlay.chrome) [SolaraCoreEngine setNativePictureInPictureChrome:_window enabled:NO];
   [_overlay removeFromSuperview];
   objc_setAssociatedObject(_window, kControllerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -384,13 +431,14 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
   NSView *content = _window.contentView;
   content.wantsLayer = YES;
   CALayer *layer = content.layer;
-  if (layer.cornerRadius != kCornerRadius || !layer.masksToBounds) {
-    layer.cornerRadius = kCornerRadius;
+  const CGFloat radius = _overlay.chrome ? SolaraPictureInPictureChrome.videoCornerRadius : kCornerRadius;
+  if (layer.cornerRadius != radius || !layer.masksToBounds) {
+    layer.cornerRadius = radius;
     layer.cornerCurve = kCACornerCurveCircular;
     layer.masksToBounds = YES;
   }
   CALayer *rim = _overlay.layer;
-  rim.cornerRadius = kCornerRadius;
+  rim.cornerRadius = radius;
   rim.cornerCurve = kCACornerCurveCircular;
   rim.borderWidth = 1;
   rim.borderColor = [NSColor colorWithWhite:1 alpha:kRimAlpha].CGColor;
@@ -508,6 +556,7 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
 
 - (void)setStashedEdge:(ACPiPEdge)edge {
   _stashedEdge = edge;
+  [_overlay.chrome setStashed:edge != ACPiPEdgeNone];
   ACPiPHandle *handle = _overlay.handle;
   if (edge != ACPiPEdgeNone) {
     handle.edge = edge;
@@ -990,6 +1039,11 @@ static __weak NSWindow *gSwipeMomentum;
   const BOOL onVideo = [@[ @"skipBack", @"skipForward", @"nudge" ] containsObject:button];
   const CGFloat videoX = [button isEqual:@"skipForward"] ? width * 5 / 6 : width / 6;
   NSPoint point = onVideo ? NSMakePoint(videoX, NSHeight(window.frame) / 2) : NSMakePoint(x, NSHeight(window.frame) - edge);
+#if DEBUG
+  if (!onVideo) {
+    if (NSValue *glassPoint = [_overlay.chrome testPoint:button]) point = glassPoint.pointValue;
+  }
+#endif
   auto eventAt = [=](NSEventType type, NSPoint at) {
     return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                           windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:type != NSEventTypeLeftMouseUp];
@@ -1628,6 +1682,12 @@ NSPoint ScreenLocation(NSEvent *event) {
   return NSMakePoint(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y);
 }
 
+NSView *ChromeControlAt(NSWindow *window, NSEvent *event) {
+  ACPiPOverlay *overlay = window ? [ACPiPController forWindow:window].overlay : nil;
+  if (!overlay.chrome) return nil;
+  return [overlay.chrome targetAt:[overlay convertPoint:event.locationInWindow fromView:nil]];
+}
+
 BOOL GrabsWindowBackground(NSWindow *window, NSEvent *event) {
   if (!window || ![ACPiPController forWindow:window] || (event.modifierFlags & NSEventModifierFlagControl)) return NO;
   if (event.clickCount > 1 && !solaracore_pip_throw::InSideThird(event.locationInWindow.x, NSWidth(window.frame))) return NO;
@@ -1639,6 +1699,7 @@ BOOL GrabsWindowBackground(NSWindow *window, NSEvent *event) {
 }
 
 __weak NSWindow *gDragged;
+__weak NSView *gPressedChrome;
 NSPoint gLastMouse;
 NSPoint gPressMouse;
 NSTimeInterval gPressTime = 0;
@@ -1660,6 +1721,12 @@ void InstallDragMonitor() {
                                    handler:^NSEvent *(NSEvent *event) {
                                      if (event.type == NSEventTypeLeftMouseDown) {
                                        NSWindow *window = event.window;
+                                       gPressedChrome = ChromeControlAt(window, event);
+                                       if (NSView *control = gPressedChrome) {
+                                         gDragged = nil;
+                                         [control mouseDown:event];
+                                         return nil;
+                                       }
                                        gDragged = GrabsWindowBackground(window, event) ? window : nil;
                                        if (!gDragged) return event;
                                        [ACPiPController abandonSwipeOn:window];
@@ -1673,6 +1740,13 @@ void InstallDragMonitor() {
                                        gDragHome = [[ACPiPController forWindow:window] gestureHome];
                                        gDragSamples.clear();
                                        SampleDrag(event, mouse);
+                                       return nil;
+                                     }
+                                     if (NSView *control = gPressedChrome) {
+                                       if (event.type == NSEventTypeLeftMouseUp) {
+                                         gPressedChrome = nil;
+                                         [control mouseUp:event];
+                                       }
                                        return nil;
                                      }
                                      NSWindow *window = gDragged;
@@ -1731,11 +1805,12 @@ bool Attach(SolaraCoreWebView *view, NSString *host) {
     if (fresh) controller = [[ACPiPController alloc] initWithWindow:window];
     controller.view = view;
     controller.host = host;
+    [controller installChrome];
     [controller roundCorners];
     PreventActivation(window);
     ShowInFullScreenSpaces(window);
     if (solaracore_host::Background()) {
-      window.alphaValue = 0;
+      if (!getenv("SOLARA_DRAW_WINDOWS")) window.alphaValue = 0;
       window.ignoresMouseEvents = YES;
     }
     InstallMenuMonitor();
@@ -1898,7 +1973,7 @@ NSString *ClickDocumentBackToTab() {
     if (!controller && !(window.visible && window.level >= NSFloatingWindowLevel) && !IsChromeDocumentPictureInPicture(window))
       continue;
     CALayer *content = window.contentView.layer;
-    [list addObject:@{
+    NSMutableDictionary *entry = [@{
       @"window" : @(window.windowNumber),
       @"class" : NSStringFromClass(window.class),
       @"title" : window.title ?: @"",
@@ -1924,7 +1999,7 @@ NSString *ClickDocumentBackToTab() {
       @"ignoresMouseEvents" : @(window.ignoresMouseEvents),
       @"level" : @(window.level),
       @"styled" : @(controller != nil),
-      @"rounded" : @(content.cornerRadius == kCornerRadius && content.masksToBounds && !window.opaque),
+      @"rounded" : @(content.cornerRadius > 0 && content.masksToBounds && !window.opaque),
       @"rim" : @(controller.overlay.layer.borderWidth),
       @"stashed" : @(controller.stashedEdge),
       @"host" : controller.host ?: @"",
@@ -1933,7 +2008,13 @@ NSString *ClickDocumentBackToTab() {
       @"maxSize" : NSStringFromSize(window.contentMaxSize),
       @"resizable" : @((window.styleMask & NSWindowStyleMaskResizable) != 0),
       @"visibleFrame" : NSStringFromRect(ScreenFor(window.frame).visibleFrame),
-    }];
+    } mutableCopy];
+#if DEBUG
+    for (NSString *key in @[ @"_shadowRadius", @"_shadowOffset" ])
+      if ([window respondsToSelector:NSSelectorFromString(key)])
+        entry[[key substringFromIndex:1]] = NSStringFromSize([[window valueForKey:key] sizeValue]);
+#endif
+    [list addObject:entry];
   }
   return list;
 }
@@ -1972,6 +2053,33 @@ NSString *ClickDocumentBackToTab() {
     if ([ACPiPController forWindow:window] && window.visible) controller = [ACPiPController forWindow:window];
   if (!controller) return @"";
 #if DEBUG
+  if (solaracore_host::Background() && ([action isEqualToString:@"chrome"] || [action hasPrefix:@"chrome:"])) {
+    SolaraPictureInPictureChrome *chrome = controller.overlay.chrome;
+    if (!chrome) return @"";
+    NSString *const pressPrefix = @"chrome:press:";
+    if ([action hasPrefix:pressPrefix]) {
+      NSValue *value = [chrome testPoint:[action substringFromIndex:pressPrefix.length]];
+      NSWindow *window = controller.window;
+      if (!value || [controller.overlay hitTest:[controller.overlay.superview convertPoint:value.pointValue fromView:nil]] == nil) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:[chrome inspect:@""] ?: @{} options:0 error:nil];
+        return [NSString stringWithFormat:@"%@ %@", value ? @"missed" : @"hidden", [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+      }
+      for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+        NSEvent *event = [NSEvent mouseEventWithType:(NSEventType)type.unsignedIntegerValue
+                                          location:value.pointValue
+                                     modifierFlags:0
+                                         timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:window.windowNumber
+                                           context:nil eventNumber:0 clickCount:1
+                                          pressure:type.unsignedIntegerValue == NSEventTypeLeftMouseDown ? 1 : 0];
+        [NSApp postEvent:event atStart:NO];
+      }
+      return @"clicked";
+    }
+    NSDictionary *state = [chrome inspect:action.length > 6 ? [action substringFromIndex:7] : @""];
+    NSData *json = state ? [NSJSONSerialization dataWithJSONObject:state options:0 error:nil] : nil;
+    return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
+  }
   if ([action hasPrefix:@"swipeFocus"] && solaracore_host::Background()) {
     if ([action hasPrefix:@"swipeFocus:"]) {
       const NSInteger number = [action substringFromIndex:11].integerValue;

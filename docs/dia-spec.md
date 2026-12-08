@@ -1078,6 +1078,39 @@ Solara also has ±10 s buttons, which Dia doesn't (a user's request, issue #129)
 2.5 s after the pointer stops; Solara keeps them while the pointer rests on one of its buttons or the progress bar, so a
 second click on a still pointer (pause, then play) isn't lost as a window drag.
 
+### Picture in Picture: Apple’s WebKit reference for Chromium (0.5.0)
+
+On macOS 26.6.2 (25G83), WebKit’s PIPPanel settled at 328 × 185 pt for the 640 × 360 test video in
+Aqua and Dark Aqua. The three local AppKit views and the remote video layer all filled that frame. The
+panel reported the default AppKit shadow style (0). This measures the window frame, and the glass controls
+are rendered in the remote layer. The 328 × 185 WindowServer crops returned black for rest and hover in
+both appearances. WindowServer refused the shadow-inclusive captures, so those runs yielded no control
+frames, visual corner radius or shadow extents.
+
+The Chromium implementation uses the following provisional dimensions, in points from the video’s
+top-left corner. Compare against the Apple window at 328 × 185 pt with the same 16:9 source, both at rest
+and with the pointer in the middle of the video. Include the window shadow in a separate capture.
+
+| Element | Chromium size | Chromium placement |
+|---|---:|---|
+| Window corner | 12 pt radius | All four corners |
+| Close and Pause | 28 × 28 | 8 pt from top and left |
+| Return to Tab | 28 × 28 | 8 pt from top and right |
+| Minimize | 28 × 28 | 6 pt left of Return to Tab; bottom-left if the top controls would collide |
+| Mute / Unmute | 28 × 28 | 8 pt from bottom and right |
+| Play / Pause | 44 × 44 at 328 × 185 | Centered and rounded to whole points; shrinks when the video is unusually short |
+
+The controls use native clear Liquid Glass, white symbols and fully opaque circles with Reduce
+Transparency. There is no site label. Minimize and Return to Tab keep the video playing, and Close
+pauses it. The glass buttons consume their own hits. The video area keeps move, throw, zoom and
+side-click seeking. Document PiP and Chromium’s specialized video controls remain on their current
+paths. Chromium's borderless PiP window had AppKit's small borderless shadow (8 pt blur, 4 pt offset, 0.25
+density). With the glass chrome it takes AppKit's standard window shadow (shadow style 16): 12 pt blur, 8 pt
+offset, 0.25 density while Solara is in the background, and 20 pt, 18 pt, 0.4 while it is active. Style 0, which
+the PIPPanel reported, is the borderless shadow, but its visible window is drawn remotely, so that reading isn't
+Apple's real shadow. Compare the two on a visible display. Clicks on a glass button go to that button before
+the window-drag monitor sees them, because Chromium's frame view claims every point over the video.
+
 ### Picture in Picture: moving and throwing it (1.53.0, read from the binary, 2026-10-22)
 
 Read from Dia's `ARCUI.MovableWindow` code, which both its video and document PiP windows use

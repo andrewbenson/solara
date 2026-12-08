@@ -133,6 +133,7 @@
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/solara/pip/ac_pip_mac.h"
+#include "chrome/browser/solara/pip/ac_pip_window.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/tracing_controller.h"
 #include "content/public/browser/web_contents_media_capture_id.h"
@@ -1008,6 +1009,55 @@ void WatchTracingStart(std::shared_ptr<TracingStart> start, int checks_left) {
 
 + (BOOL)skipPictureInPicture:(BOOL)forward {
   return SkipSolaraPictureInPicture(forward);
+}
+
+static SolaraVideoOverlayWindow* NativePictureInPictureOverlayForWindow(
+    NSWindow* window) {
+  auto* overlay = ShownSolaraVideoOverlayWindow();
+  return overlay && overlay->GetNativeWindow().GetNativeNSWindow() == window
+             ? overlay
+             : nullptr;
+}
+
++ (BOOL)setNativePictureInPictureChrome:(NSWindow*)window enabled:(BOOL)enabled {
+  auto* overlay = NativePictureInPictureOverlayForWindow(window);
+  if (!overlay) {
+    return NO;
+  }
+  overlay->SetNativeChromeEnabled(enabled);
+  return YES;
+}
+
++ (NSDictionary<NSString*, NSNumber*>*)nativePictureInPictureChromeState:(NSWindow*)window {
+  auto* overlay = NativePictureInPictureOverlayForWindow(window);
+  if (!overlay || !overlay->NativeChromeActive()) {
+    return nil;
+  }
+  return @{
+    @"controlsHidden" : @(overlay->NativeChromeHidesControls()),
+    @"playPause" : @(overlay->NativeChromeCanPlayPause()),
+    @"playing" : @(overlay->NativeChromePlaying()),
+    @"muted" : @(overlay->NativeChromeMuted()),
+  };
+}
+
++ (BOOL)performNativePictureInPictureChromeAction:(NSString*)action window:(NSWindow*)window {
+  auto* overlay = NativePictureInPictureOverlayForWindow(window);
+  if (!overlay || !overlay->NativeChromeActive()) {
+    return NO;
+  }
+  if ([action isEqualToString:@"playPause"] && overlay->NativeChromeCanPlayPause()) {
+    overlay->NativeChromeTogglePlayPause();
+  } else if ([action isEqualToString:@"mute"]) {
+    overlay->NativeChromeToggleMute();
+  } else if ([action isEqualToString:@"minimize"]) {
+    [self minimizePictureInPicture];
+  } else if ([action isEqualToString:@"close"]) {
+    overlay->NativeChromeClose();
+  } else {
+    return NO;
+  }
+  return YES;
 }
 
 + (void)minimizePictureInPicture {

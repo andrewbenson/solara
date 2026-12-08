@@ -43,6 +43,15 @@ class SolaraVideoOverlayWindow : public VideoOverlayWindowViews {
   gfx::Rect GetProgressViewBounds() override;
 
   bool Skip(bool forward);
+  void SetNativeChromeEnabled(bool enabled);
+  bool NativeChromeActive() const;
+  bool NativeChromeHidesControls() const;
+  bool NativeChromeCanPlayPause() const;
+  bool NativeChromePlaying() const;
+  bool NativeChromeMuted() const;
+  void NativeChromeTogglePlayPause();
+  void NativeChromeToggleMute();
+  void NativeChromeClose();
 
  private:
   gfx::Rect CalculateAndUpdateWindowBounds() override;
@@ -55,12 +64,16 @@ class SolaraVideoOverlayWindow : public VideoOverlayWindowViews {
   void MaybeSaveBounds();
   void FinishHide();
 
+  bool native_chrome_enabled_ = false;
+  bool native_chrome_was_active_ = false;
   raw_ptr<SolaraProgressBar> ac_progress_bar_ = nullptr;
   raw_ptr<SolaraMuteButton> ac_mute_button_ = nullptr;
   std::u16string ac_source_title_;
   base::TimeDelta ac_hide_fade_;
   base::OneShotTimer ac_hide_timer_;
 };
+
+SolaraVideoOverlayWindow* ShownSolaraVideoOverlayWindow();
 
 std::unique_ptr<VideoOverlayWindowViews> NewSolaraVideoOverlayWindow(
     content::VideoPictureInPictureWindowController* controller);

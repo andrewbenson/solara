@@ -102,6 +102,9 @@ SOLARACORE_EXPORT
 + (void)setAutoPictureInPicture:(BOOL)enabled;
 + (void)minimizePictureInPicture;
 + (BOOL)skipPictureInPicture:(BOOL)forward;
++ (BOOL)setNativePictureInPictureChrome:(NSWindow*)window enabled:(BOOL)enabled;
++ (nullable NSDictionary<NSString*, NSNumber*>*)nativePictureInPictureChromeState:(NSWindow*)window;
++ (BOOL)performNativePictureInPictureChromeAction:(NSString*)action window:(NSWindow*)window;
 + (void)setVideoUpscaling:(BOOL)enabled;
 + (void)setVideoUpscalingTestConditions:(NSDictionary<NSString*, NSNumber*>*)conditions;
 @property(class, readonly) NSDictionary<NSString*, id>* videoUpscalingState;

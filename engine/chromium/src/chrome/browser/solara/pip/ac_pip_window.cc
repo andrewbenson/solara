@@ -29,6 +29,7 @@
 #include "services/media_session/public/cpp/media_metadata.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/compositor/layer.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/font_list.h"
@@ -115,6 +116,58 @@ bool SkipSolaraPictureInPicture(bool forward) {
   return g_shown_overlay && g_shown_overlay->Skip(forward);
 }
 
+SolaraVideoOverlayWindow* ShownSolaraVideoOverlayWindow() {
+  return g_shown_overlay;
+}
+
+void SolaraVideoOverlayWindow::SetNativeChromeEnabled(bool enabled) {
+  const bool was_active = NativeChromeActive();
+  native_chrome_enabled_ = enabled;
+  if (was_active != NativeChromeActive()) {
+    UpdateControlsVisibility(false, false);
+  }
+}
+
+bool SolaraVideoOverlayWindow::NativeChromeActive() const {
+  return native_chrome_enabled_ && !IsOverlayViewShown() &&
+         !show_toggle_camera_button_ && !show_toggle_microphone_button_ &&
+         !show_hang_up_button_ && !show_skip_ad_button_ &&
+         !show_previous_slide_button_ && !show_next_slide_button_;
+}
+
+bool SolaraVideoOverlayWindow::NativeChromeHidesControls() const {
+  return NativeChromeActive() && !controls_container_view_->GetVisible() &&
+         controls_container_view_->layer()->opacity() == 0 &&
+         title_view_->layer()->opacity() == 0 &&
+         controls_scrim_view_->layer()->opacity() == 0 &&
+         controls_top_scrim_view_->layer()->opacity() == 0 &&
+         controls_bottom_scrim_view_->layer()->opacity() == 0;
+}
+
+bool SolaraVideoOverlayWindow::NativeChromeCanPlayPause() const {
+  return show_play_pause_button_;
+}
+
+bool SolaraVideoOverlayWindow::NativeChromePlaying() const {
+  return controller_->IsPlayerActive();
+}
+
+bool SolaraVideoOverlayWindow::NativeChromeMuted() const {
+  return controller_->GetMuteStatus();
+}
+
+void SolaraVideoOverlayWindow::NativeChromeTogglePlayPause() {
+  TogglePlayPause();
+}
+
+void SolaraVideoOverlayWindow::NativeChromeToggleMute() {
+  OnMuteButtonPressed();
+}
+
+void SolaraVideoOverlayWindow::NativeChromeClose() {
+  OnCloseButtonPressed();
+}
+
 bool SolaraVideoOverlayWindow::Skip(bool forward) {
   if (is_live_ || !position_.duration().is_positive() ||
       position_.duration().is_max()) {
@@ -189,6 +242,10 @@ void SolaraVideoOverlayWindow::SetUpViews() {
 
 void SolaraVideoOverlayWindow::OnUpdateControlsBounds() {
   VideoOverlayWindowViews::OnUpdateControlsBounds();
+
+  if (NativeChromeActive() != native_chrome_was_active_) {
+    UpdateControlsVisibility(true, false);
+  }
 
   const gfx::Size size = GetBounds().size();
   const SolaraPipTier tier = SolaraPipTierForWidth(size.width());
@@ -265,6 +322,21 @@ void SolaraVideoOverlayWindow::OnUpdateControlsBounds() {
 void SolaraVideoOverlayWindow::UpdateControlsVisibility(
     bool is_visible,
     bool should_animate) {
+  native_chrome_was_active_ = NativeChromeActive();
+  if (native_chrome_was_active_) {
+    title_and_top_scrim_fade_animation_.reset();
+    fade_animation_.reset();
+    views::View* chrome[] = {
+        title_view_.get(), controls_container_view_.get(),
+        controls_scrim_view_.get(), controls_top_scrim_view_.get(),
+        controls_bottom_scrim_view_.get(),
+    };
+    for (views::View* view : chrome) {
+      view->layer()->SetOpacity(0);
+    }
+    controls_container_view_->SetVisible(false);
+    return;
+  }
   force_title_and_scrim_visible_ =
       !IsOverlayViewShown() && force_controls_visible_.value_or(is_visible);
 
@@ -337,8 +409,9 @@ void SolaraVideoOverlayWindow::UpdateTitle() {
 }
 
 gfx::Rect SolaraVideoOverlayWindow::GetProgressViewBounds() {
-  return ac_progress_bar_->GetVisible() ? ac_progress_bar_->GetMirroredBounds()
-                                        : gfx::Rect();
+  return !NativeChromeActive() && ac_progress_bar_->GetVisible()
+             ? ac_progress_bar_->GetMirroredBounds()
+             : gfx::Rect();
 }
 
 void SolaraVideoOverlayWindow::SetMediaPosition(

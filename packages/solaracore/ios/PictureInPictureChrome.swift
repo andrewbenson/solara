@@ -39,6 +39,13 @@ public final class PictureInPictureChrome: NSView {
   private var state: [String: NSNumber]?
   private var suspended = false
   private var appAppearanceObservation: NSKeyValueObservation?
+  private let captionBar = NSView()
+  private let captionLabel = NSTextField(wrappingLabelWithString: "")
+  private var captionEnabled = false
+  private var captionTimer: Timer?
+  private var captionFrame: String?
+  private var pendingCaption: (id: String, sentAt: TimeInterval)?
+  @objc public var requestCaptions: ((String, String?) -> Bool)?
   #if DEBUG
   private var reduceTransparencyOverride: Bool?
   private var appearanceOverridden = false
@@ -52,6 +59,14 @@ public final class PictureInPictureChrome: NSView {
     self.performAction = performAction
     super.init(frame: frame)
     autoresizingMask = [.width, .height]
+    captionBar.wantsLayer = true
+    captionBar.layer?.cornerRadius = 4
+    captionBar.isHidden = true
+    captionLabel.textColor = .white
+    captionLabel.alignment = .center
+    captionLabel.cell?.truncatesLastVisibleLine = true
+    captionBar.addSubview(captionLabel)
+    addSubview(captionBar)
     for control in Control.allCases {
       let button = PictureInPictureGlassButton()
       button.invoke = { [weak self] in
@@ -75,6 +90,7 @@ public final class PictureInPictureChrome: NSView {
     let center = NSWorkspace.shared.notificationCenter
     let name = NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
     center.removeObserver(self, name: name, object: nil)
+    updateCaptionTimer()
     guard window != nil else {
       appAppearanceObservation = nil
       reveal(false)
@@ -124,8 +140,95 @@ public final class PictureInPictureChrome: NSView {
   }
 
   @objc public func setStashed(_ stashed: Bool) {
+    guard suspended != stashed else { return }
     suspended = stashed
     if stashed { reveal(false) }
+    updateCaptionTimer()
+  }
+
+  @objc public func clearCaptions() {
+    pendingCaption = nil
+    captionFrame = nil
+    updateCaption("", enabled: false)
+  }
+
+  @objc(receiveCaption:enabled:request:frame:)
+  public func receiveCaption(_ text: String, enabled: Bool, request: String, frame: String) {
+    guard !suspended, window?.isVisible == true, pendingCaption?.id == request else { return }
+    pendingCaption = nil
+    captionFrame = frame
+    updateCaption(enabled ? text : "", enabled: enabled)
+  }
+
+  private func updateCaption(_ text: String, enabled: Bool) {
+    captionEnabled = enabled
+    guard captionLabel.stringValue != text else { return }
+    captionLabel.stringValue = text
+    captionBar.isHidden = text.isEmpty
+    needsLayout = true
+  }
+
+  private func updateCaptionTimer() {
+    guard window != nil, !suspended, requestCaptions != nil else {
+      captionTimer?.invalidate()
+      captionTimer = nil
+      clearCaptions()
+      return
+    }
+    guard captionTimer == nil else { return }
+    let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self else {
+          timer.invalidate()
+          return
+        }
+        self.refreshCaptions()
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    captionTimer = timer
+    refreshCaptions()
+  }
+
+  private func refreshCaptions() {
+    guard window?.isVisible == true else {
+      clearCaptions()
+      return
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    if let pendingCaption {
+      guard now - pendingCaption.sentAt >= 0.45 else { return }
+      clearCaptions()
+    }
+    let request = UUID().uuidString
+    pendingCaption = (request, now)
+    if requestCaptions?(request, captionFrame) != true { clearCaptions() }
+  }
+
+  private func layoutCaption() {
+    guard !captionBar.isHidden else { return }
+    let horizontalInset: CGFloat = 40
+    let bottomInset: CGFloat = 8
+    let padding = NSSize(width: 8, height: 4)
+    let fieldPadding = NSSize(width: 8, height: 3)
+    let availableWidth = max(1, bounds.width - 2 * (horizontalInset + padding.width))
+    let font = NSFont.systemFont(ofSize: min(28, max(12, (bounds.height * 0.08).rounded())), weight: .semibold)
+    let lineHeight = ceil(font.ascender - font.descender + font.leading)
+    let lines = min(3, max(1, Int(bounds.height * 0.42 / lineHeight)))
+    let text = (captionLabel.stringValue as NSString).boundingRect(
+      with: NSSize(width: max(1, availableWidth - fieldPadding.width), height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading],
+      attributes: [.font: font]
+    )
+    let width = min(availableWidth, ceil(text.width) + fieldPadding.width)
+    let height = min(lineHeight * CGFloat(lines), ceil(text.height)) + fieldPadding.height
+    let barWidth = width + 2 * padding.width
+    let barHeight = height + 2 * padding.height
+    captionLabel.font = font
+    captionLabel.maximumNumberOfLines = lines
+    captionLabel.frame = NSRect(x: padding.width, y: padding.height, width: width, height: height)
+    captionBar.frame = NSRect(x: ((bounds.width - barWidth) / 2).rounded(),
+                              y: bounds.height - bottomInset - barHeight, width: barWidth, height: barHeight)
   }
 
   @objc public func target(at point: NSPoint) -> NSView? {
@@ -153,6 +256,7 @@ public final class PictureInPictureChrome: NSView {
     buttons[.mute]?.frame = NSRect(x: width - inset - size, y: height - inset - size, width: size, height: size)
     buttons[.playPause]?.frame = NSRect(x: ((width - centerSize) / 2).rounded(), y: ((height - centerSize) / 2).rounded(),
                                        width: centerSize, height: centerSize)
+    layoutCaption()
     updateButtonHover()
   }
 
@@ -237,6 +341,7 @@ public final class PictureInPictureChrome: NSView {
   private func refreshAppearance() {
     let dark = darkAppearance
     let opaque = reduceTransparency
+    captionBar.layer?.backgroundColor = NSColor(white: 0, alpha: opaque ? 1 : 0.82).cgColor
     for button in buttons.values {
       button.setAppearance(dark: dark, opaque: opaque)
     }
@@ -279,6 +384,7 @@ public final class PictureInPictureChrome: NSView {
       "appearance": reduceTransparency ? "reduced" : darkAppearance ? "dark" : "light",
       "size": [bounds.width, bounds.height],
       "buttons": frames,
+      "caption": ["enabled": captionEnabled, "text": captionLabel.stringValue, "visible": !captionBar.isHidden],
     ]
   }
 

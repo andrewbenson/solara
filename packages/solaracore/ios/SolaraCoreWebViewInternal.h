@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)tabRemovedFromWindow:(SolaraCoreWindow *)window;
 - (void)tabActivatedByChrome:(BOOL)chromes;
 - (void)requestFocusRestore;
+- (BOOL)requestPictureInPictureCaptions:(NSString *)request frame:(nullable NSString *)frame;
 - (void)requestFocusRestoreIn:(NSWindow *)window;
 - (void)devToolsChanged:(nullable NSView *)devToolsView;
 @property (nonatomic, readonly, nullable) NSView *dockedDevToolsView;

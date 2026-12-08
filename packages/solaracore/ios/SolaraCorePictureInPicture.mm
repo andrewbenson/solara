@@ -411,6 +411,12 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
         [controller backToTab];
         return YES;
       }];
+  chrome.requestCaptions = ^BOOL(NSString *request, NSString *frame) {
+    ACPiPController *controller = weakSelf;
+    NSWindow *window = weakWindow;
+    if (!window.visible || ![SolaraCoreEngine nativePictureInPictureChromeState:window]) return NO;
+    return [controller.view requestPictureInPictureCaptions:request frame:frame];
+  };
   _overlay.chrome = chrome;
   [_overlay addSubview:chrome positioned:NSWindowBelow relativeTo:_overlay.handle];
   UseStandardWindowShadow(_window);
@@ -1826,6 +1832,22 @@ bool Attach(SolaraCoreWebView *view, NSString *host) {
   return false;
 }
 
+}
+
+static SolaraPictureInPictureChrome *CaptionChrome(SolaraCoreWebView *view) {
+  for (NSWindow *window in NSApp.windows) {
+    ACPiPController *controller = [ACPiPController forWindow:window];
+    if (controller.view == view && window.visible) return controller.overlay.chrome;
+  }
+  return nil;
+}
+
+void ClearCaptions(SolaraCoreWebView *view) {
+  [CaptionChrome(view) clearCaptions];
+}
+
+void CaptionReceived(SolaraCoreWebView *view, NSString *text, BOOL enabled, NSString *request, NSString *frame) {
+  [CaptionChrome(view) receiveCaption:text enabled:enabled request:request frame:frame];
 }
 
 void WatchZoom() { InstallZoomMonitor(); }

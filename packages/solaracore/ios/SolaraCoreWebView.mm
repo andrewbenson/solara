@@ -3341,7 +3341,10 @@ static BOOL PinnedLinkGestureBypassed() {
 }
 
 - (void)tabDidCommitDocument:(SolaraCoreTab *)tab {
-  if (tab == _tab) _credentialURL = nil;
+  if (tab == _tab) {
+    _credentialURL = nil;
+    if (_inPictureInPicture) solaracore_pip::ClearCaptions(self);
+  }
   AdvanceRevealDocument(tab);
   if (SolaraCoreWebView *source = _offerCover; source && _tab == tab &&
       source->_offerArrivalSlot && self.superview == source->_offerArrivalSlot &&
@@ -3452,7 +3455,13 @@ static BOOL PinnedLinkGestureBypassed() {
   id data = JSONValue(json);
   NSDictionary *dict = [data isKindOfClass:NSDictionary.class] ? data : nil;
   frameId = frameId ?: @"";
-  if ([kind isEqualToString:@"hello"]) {
+  if ([kind isEqualToString:@"pipCaption"]) {
+    if (_tab == tab && _inPictureInPicture) {
+      NSString *request = Field<NSString>(dict, @"request");
+      if (request.length == 36)
+        solaracore_pip::CaptionReceived(self, Text(dict, @"text", 2048) ?: @"", Flag(dict, @"enabled"), request, frameId);
+    }
+  } else if ([kind isEqualToString:@"hello"]) {
     PeekTrace(@{@"event" : @"hello", @"main" : @(main), @"frame" : frameId ?: @"", @"url" : Text(dict, @"url", 8192) ?: @""});
     if (main) [self resetPageMedia];
     if (main && !_pageScriptGreeted) {
@@ -3576,6 +3585,18 @@ static NSMutableOrderedSet<NSString *> *ScriptFramesOf(SolaraCoreTab *tab) {
 
 - (void)forgetScriptFrame:(NSString *)frameId {
   if (frameId.length) [ScriptFramesOf(_tab) removeObject:frameId];
+}
+
+- (BOOL)requestPictureInPictureCaptions:(NSString *)request frame:(NSString *)frame {
+  if (!_tab || !_inPictureInPicture) return NO;
+  NSString *json = JSONString(@{@"request" : request});
+  if (frame.length) {
+    [self callFrame:frame kind:@"pipCaptions" json:json];
+  } else {
+    [self callFrame:@"" kind:@"pipCaptions" json:json];
+    for (NSString *frameId in [ScriptFramesOf(_tab) copy]) [self callFrame:frameId kind:@"pipCaptions" json:json];
+  }
+  return YES;
 }
 
 - (void)pushSelectionPopover {
@@ -3746,6 +3767,7 @@ static NSString *LinkKeyAction(NSString *key) {
   _crashed = YES;
   [self postUnreadEvent:@"closed" payload:@{}];
   [self resetPageMedia];
+  if (tab == _tab && _inPictureInPicture) solaracore_pip::ClearCaptions(self);
   [self emit:@"crashed" payload:@{@"status" : @(code), @"reason" : status ?: @"unknown", @"code" : @(code)}];
 }
 
@@ -4261,6 +4283,7 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)tab:(SolaraCoreTab *)tab didChangePictureInPicture:(NSDictionary<NSString *, id> *)state {
+  if (tab == _tab) solaracore_pip::ClearCaptions(self);
   if (![state[@"kind"] isEqual:@"document"]) {
     const BOOL active = [state[@"active"] boolValue];
     if (!active && !_inPictureInPicture) return;

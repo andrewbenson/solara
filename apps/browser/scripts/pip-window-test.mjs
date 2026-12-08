@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
@@ -9,10 +11,11 @@ import { frontApp, launchWithReactNative as launch, reporter, session, sleep } f
 const args = process.argv.slice(2);
 const positionals = args.filter((arg) => !arg.startsWith("--"));
 if (args.includes("--help") || positionals.length !== 2) {
-  console.log("usage: METRO_PORT=8106 node pip-window-test.mjs <Debug Solara.app> <output-directory> [--before]");
+  console.log("usage: METRO_PORT=8106 node pip-window-test.mjs <Debug Solara.app> <output-directory> [--before | --captions-only]");
   process.exit(args.includes("--help") ? 0 : 2);
 }
 const before = args.includes("--before");
+const captionsOnly = args.includes("--captions-only");
 const output = resolve(positionals[1]);
 mkdirSync(output, { recursive: true });
 const data = mkdtempSync(join(output, "data-"));
@@ -53,17 +56,29 @@ window.openDocument = async () => {
 };
 </script>`;
 const clip = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../.claude/skills/release/scripts/pages/clip.mp4"));
-const server = createServer((request, response) => {
+const captionFixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures/pip-captions");
+const captionHosts = { native: "127.0.0.1", youtube: "www.youtube.com", netflix: "www.netflix.com" };
+const captionClip = process.env.SOLARA_PIP_CAPTION_SAMPLE ? readFileSync(process.env.SOLARA_PIP_CAPTION_SAMPLE) : clip;
+const serveFixture = (request, response) => {
+  const movie = request.socket.encrypted ? captionClip : clip;
   if (request.url === "/clip.mp4") {
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? "");
     const from = range?.[1] ? Number(range[1]) : 0;
-    const to = range?.[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1;
-    response.writeHead(range ? 206 : 200, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-length": String(to - from + 1), ...(range ? { "content-range": `bytes ${from}-${to}/${clip.length}` } : {}) });
-    return response.end(clip.subarray(from, to + 1));
+    const to = range?.[2] ? Math.min(Number(range[2]), movie.length - 1) : movie.length - 1;
+    response.writeHead(range ? 206 : 200, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-length": String(to - from + 1), ...(range ? { "content-range": `bytes ${from}-${to}/${movie.length}` } : {}) });
+    return response.end(movie.subarray(from, to + 1));
+  }
+  const resources = { "/captions.vtt": "text/vtt", "/player.js": "text/javascript" };
+  if (Object.hasOwn(resources, request.url)) {
+    response.writeHead(200, { "content-type": resources[request.url] });
+    return response.end(readFileSync(join(captionFixtures, request.url.slice(1))));
   }
   response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  response.end(fixture);
-});
+  const source = /^\/(native|youtube|netflix)$/.exec(request.url)?.[1];
+  response.end(source ? `<!doctype html><title>PiP captions fixture</title>${readFileSync(join(captionFixtures, source + ".html"), "utf8")}<script src="/player.js"></script>` : fixture);
+};
+const server = createServer(serveFixture);
+let captionsServer;
 let app;
 let page;
 const deadline = async (name, operation, timeout = 10000) => {
@@ -77,6 +92,20 @@ const deadline = async (name, operation, timeout = 10000) => {
   }
   throw new Error(`${name} timed out after ${timeout} ms; last=${JSON.stringify(last)}`);
 };
+async function startCaptionServer() {
+  const certPath = join(data, "caption-cert.pem");
+  const keyPath = join(data, "caption-key.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+    "-subj", "/CN=127.0.0.1", "-keyout", keyPath, "-out", certPath], { stdio: "ignore", timeout: 5000 });
+  const cert = readFileSync(certPath);
+  captionsServer = createHttpsServer({ key: readFileSync(keyPath), cert }, serveFixture);
+  await new Promise((accept, reject) => {
+    captionsServer.once("error", reject);
+    captionsServer.listen(0, "127.0.0.1", accept);
+  });
+  const spki = createHash("sha256").update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
+  return `--ignore-certificate-errors-spki-list=${spki} --host-resolver-rules=MAP www.youtube.com 127.0.0.1, MAP www.netflix.com 127.0.0.1`;
+}
 const snapshots = () => app.eval("return globalThis.expo.modules.SolaraCEF.devPictureInPicture()", { timeout: 5000 });
 const nativePiP = () => app.eval('return expo.modules.SolaraMedia.probe("media.pictureInPicture", "w-pip").then(JSON.parse).then((rows) => rows["t-pip"] ?? null)', { timeout: 5000 });
 const action = (value) => app.eval(`return globalThis.expo.modules.SolaraCEF.devPictureInPictureAction(${JSON.stringify(value)})`, { timeout: 5000 });
@@ -249,19 +278,7 @@ async function placement(kind) {
   return result;
 }
 
-try {
-  if (!before) execFileSync("timeout", ["30", "clang", "-fobjc-arc", "-fmodules", `-fmodules-cache-path=${join(output, "clang-module-cache")}`, "-framework", "AppKit", "-framework", "ApplicationServices", join(dirname(fileURLToPath(import.meta.url)), "pip-ax-probe.m"), "-o", axProbe], { encoding: "utf8", timeout: 31000 });
-  await new Promise((accept, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", accept);
-  });
-  const url = `http://127.0.0.1:${server.address().port}/pip-window`;
-  app = await launch(resolve(positionals[0]), {
-    data, keepData: true, metroPort: Number(process.env.METRO_PORT ?? 8106), js: "live", onboarded: true, probe: true,
-    session: session({ windows: [{ id: "w-pip" }], tabs: [{ id: "t-pip", url }] }),
-    env: { SOLARA_ACCEPT_EXTERNAL_URLS: "1" }, ready: { timeout: 90000 },
-  });
-  page = await app.page(url);
+async function windowChecks() {
   await deadline("canvas video metadata", () => page.eval("typeof openVideo === 'function' && v.readyState >= 2"));
   if (!before) {
     await rep.check("document PiP installs inactive zoom before any video PiP", async () => {
@@ -428,6 +445,80 @@ try {
     assert.notEqual(evidence.frontAfter?.pid, app.pid);
     return { pid: app.pid, front: evidence.frontAfter };
   });
+}
+
+try {
+  if (!before && !captionsOnly) execFileSync("timeout", ["30", "clang", "-fobjc-arc", "-fmodules", `-fmodules-cache-path=${join(output, "clang-module-cache")}`, "-framework", "AppKit", "-framework", "ApplicationServices", join(dirname(fileURLToPath(import.meta.url)), "pip-ax-probe.m"), "-o", axProbe], { encoding: "utf8", timeout: 31000 });
+  await new Promise((accept, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", accept);
+  });
+  const url = `http://127.0.0.1:${server.address().port}/pip-window`;
+  const switches = before ? undefined : await startCaptionServer();
+  app = await launch(resolve(positionals[0]), {
+    data, keepData: true, metroPort: Number(process.env.METRO_PORT ?? 8106), js: "live", onboarded: true, probe: true,
+    session: session({ windows: [{ id: "w-pip" }], tabs: [{ id: "t-pip", url }], settings: { protectedVideoInWebKit: false } }),
+    switches, env: { SOLARA_ACCEPT_EXTERNAL_URLS: "1" }, ready: { timeout: 90000 },
+  });
+  page = await app.page(url);
+  if (!captionsOnly) await windowChecks();
+  if (!before) {
+    for (const [source, host] of Object.entries(captionHosts)) {
+      await rep.check(`PiP captions follow CC, cue timing and markup (${source})`, async () => {
+        const target = `https://${host}:${captionsServer.address().port}/${source}`;
+        await page.eval(`setTimeout(() => { location.href = ${JSON.stringify(target)}; }, 0); true`);
+        page.close();
+        page = await app.page(target);
+        await deadline(`${source} fixture ready`, () => page.eval("typeof enableCaptions === 'function'"));
+        const read = async () => {
+          const state = JSON.parse(await action("chrome") || "null");
+          return state?.caption;
+        };
+        const expect = (label, text, enabled) => deadline(`${source}: ${label}`, async () => {
+          const caption = await read();
+          assert.ok(caption, "Swift PiP caption bar is missing");
+          if (caption.text && caption.text !== "First & ready" && caption.text !== "Second cue") {
+            throw new Error(`Unexpected cue ${JSON.stringify(caption.text)}`);
+          }
+          return caption.text === text && caption.visible === Boolean(text) && (enabled === undefined || caption.enabled === enabled);
+        }, 4500);
+        try {
+          await page.eval("video.loop = true; video.play()", { userGesture: true, timeout: 15000 });
+          await page.eval("video.requestPictureInPicture().then(() => true)", { userGesture: true });
+          const opened = await current("video");
+          rep.log({ opened, native: await nativePiP() });
+          await page.eval("video.pause(); video.currentTime = 0.4; enableCaptions(true); true");
+          const readable = await deadline("caption is readable from the PiP source page", () => page.eval(`document.pictureInPictureElement === video &&
+            !video.seeking && (cue?.textContent || track?.track.activeCues?.[0]?.getCueAsHTML().textContent) || null`));
+          assert.equal(readable, "First & ready");
+          (evidence.captionSources ??= {})[source] = readable;
+          await deadline("Swift video chrome ready", async () => Boolean(await action("chrome")));
+          await expect("first cue with CC on", "First & ready", true);
+          const first = JSON.parse(await action("chrome"));
+          assert.equal(first.hovered, false, "captions require the pointer over PiP");
+          const png = await action(`snapshot:captions-${source}`);
+          assert.ok(existsSync(png), "caption snapshot did not write a PNG");
+          await page.eval("enableCaptions(false); true");
+          await expect("CC off during the cue", "", false);
+          await page.eval("enableCaptions(true); true");
+          await expect("CC back on", "First & ready", true);
+          await page.eval("video.play(); true");
+          await expect("gap between cues", "");
+          await expect("second cue as video plays", "Second cue", true);
+          await page.eval("video.pause(); changeCaptionMarkup(); true");
+          await expect("markup changed and unrelated captions ignored", "");
+          for (let i = 0; i < 4; i++) {
+            assert.equal((await read()).text, "");
+            await sleep(100);
+          }
+          return { png };
+        } finally {
+          await page.eval("document.pictureInPictureElement ? document.exitPictureInPicture() : true");
+          await deadline("caption PiP closed", async () => !(await snapshots()).some((window) => window.visible && window.video));
+        }
+      });
+    }
+  }
 } catch (error) {
   rep.record("PiP driver", { error });
 } finally {
@@ -440,7 +531,9 @@ try {
       rep.record("hidden instance cleanup", { error });
     }
   }
-  if (server.listening) await new Promise((accept) => { server.closeAllConnections(); server.close(accept); });
+  for (const listener of [server, captionsServer]) {
+    if (listener?.listening) await new Promise((accept) => { listener.closeAllConnections(); listener.close(accept); });
+  }
   evidence.results = rep.results;
   writeFileSync(join(output, "pip-window-results.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 }

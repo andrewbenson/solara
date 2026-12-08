@@ -22,6 +22,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -225,8 +226,13 @@ WindowHost::~WindowHost() {
 
 namespace {
 
+bool IsWholeBrowser(const Browser* browser) {
+  Browser* mutable_browser = const_cast<Browser*>(browser);
+  return TabListInterface::From(mutable_browser) && !browser->IsDeleteScheduled();
+}
+
 void ActivateExclusively(Browser* browser) {
-  if (browser->IsDeleteScheduled()) {
+  if (!IsWholeBrowser(browser)) {
     return;
   }
   for (WindowHost* host : WindowHost::All()) {
@@ -430,7 +436,8 @@ void WindowHost::SetActiveProfile(Profile* profile) {
 
 bool WindowHost::IsActiveBrowser(const Browser* browser) const {
   return browser && active_profile_ &&
-         ExistingBrowserFor(active_profile_) == browser;
+         ExistingBrowserFor(active_profile_) == browser &&
+         IsWholeBrowser(browser);
 }
 
 void WindowHost::ShowInactive() {

@@ -1062,6 +1062,25 @@ hook(["std::optional<bool> (*g_solara_open_action_popup)(\n",
       "    if (std::optional<bool> shown = g_solara_open_action_popup(\n"], edit, HOOKS)
 PY
 
+hook "$src/chrome/browser/extensions/api/extension_action/extension_action_api.cc" "chrome.action.openPopup without an active tab" <<'PY'
+old = """  content::WebContents* web_contents =
+      TabListInterface::From(&browser)->GetActiveTab()->GetContents();
+"""
+new = """  TabListInterface* tab_list = TabListInterface::From(&browser);
+  tabs::TabInterface* active_tab = tab_list ? tab_list->GetActiveTab() : nullptr;
+  if (!active_tab) {
+    LOG(WARNING) << "[solaracore] action.openPopup: the active window has no tab list or active tab";
+    return false;
+  }
+  content::WebContents* web_contents = active_tab->GetContents();
+"""
+def edit(s):
+    assert s.count(old) == 1
+    return s.replace(old, new)
+hook(["  TabListInterface* tab_list = TabListInterface::From(&browser);\n",
+      "  tabs::TabInterface* active_tab = tab_list ? tab_list->GetActiveTab() : nullptr;\n"], edit)
+PY
+
 hook "$src/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc" "extension commands' reserved keys" <<'PY'
 decl = ("// Solara: SolaraCore. True when the key being pressed runs one of the host's reserved commands.\n"
         "bool (*g_solara_reserved_accelerator)(const ui::Accelerator& accelerator) = nullptr;\n\n")

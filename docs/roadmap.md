@@ -111,6 +111,10 @@ works between two Macs (owner 2026-11-14: window sync joins 0.5.0; the full-cycl
 
 | Item | Status |
 |---|---|
+| **Order (owner 2026-12-07):** (1) everything else in 0.5.0, with the test drivers ported off the JS harness to native probes alongside; (2) 0.5.0-nightly.1, React Native fallback still present; (3) once that nightly needs no fallback, remove React Native, Expo, Hermes and Metro and move JS tooling to Bun (both moved up from 1.0.0); (4) the agents anchor | planned |
+| Port the test drivers off the JS harness (ac.store, ac.pageState, globalThis.expo, SOLARA_REACT_NATIVE=1) to native probes, so nothing needs React Native to test | planned |
+| Remove Expo, react-native-macos, Hermes and Metro; the Xcode project builds without Pods for JS | planned | (moved up from 1.0.0, owner 2026-12-07; after the nightly)
+| Move the repo from pnpm to Bun where JS tooling remains | planned | (moved up from 1.0.0, owner 2026-12-07)
 | **Anchor feature (owner 2026-12-07): agents and the `solara` command.** The rows below, moved from After the port; a 0.5.0 nightly ships before them | planned |
 | Everyday tab actions from the command line: `solara open URL [--window] [--profile] [--background]`, `solara tab activate/close/reload/duplicate/mute/sleep`, close duplicates, sleep tabs idle for a while; never brings Solara forward unless asked (owner 2026-11-14) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (owner 2026-11-18): moved from 0.4.4: partly landed in 0.4.3 (open URL); tab actions by ID wait for an app-side ID map and sleep state |
 | Profiles agents can't reach: a per-profile setting that keeps the `solara` command and MCP out of a profile, enforced by the app on the control connection, not by the command; new profiles allow agents by default; the command's history and pins reads move into the app so the setting covers them; listings hide blocked profiles' names and say only how many are closed to agents (owner 2026-11-14) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (owner 2026-11-18): moved from 0.4.4: design settled; build next |
@@ -136,8 +140,6 @@ Expo modules.
 
 | Item | Status |
 |---|---|
-| Remove Expo, react-native-macos, Hermes and Metro; the Xcode project builds without Pods for JS | planned |
-| Move the repo from pnpm to Bun where JS tooling remains | planned |
 | Perf: the speed comparison against the previous stable, deferred since 0.1.0 | planned |
 
 ## 1.1.0: a VPN per profile, and Safari extensions in WebKit mode

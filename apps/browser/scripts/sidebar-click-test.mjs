@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -40,58 +40,21 @@ const fixture = session(sidebarSession({
 }));
 
 let app = null;
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const st = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = () => C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window);
-const act = (a) => win().then((n) => C.devWindow(n, a));
-const shown = () => st().windows.w1.activeTabIds[st().windows.w1.profileId];
-const center = (id) => new Promise((r) => {
-  const item = [...globalThis.sidebarDrag.items.values()].find((i) => i.view && i.tabIds.includes(id));
-  item ? item.view.measureInWindow((x, y, w, h) => r([Math.round(x + Math.min(w / 2, 60)), Math.round(y + h / 2)]))
-    : ac.sidebarRows.measureRow("w1", id).then((f) => r(f ? [Math.round(f.x + Math.min(f.width / 2, 60)), Math.round(f.y + f.height / 2)] : null));
-});
-const point = (x, y) => ac.shell.devSetPointer("w1", { x, y });
-const click = (x, y) => act("mouse:down:" + x + "," + y).then(() => settle(70)).then(() => act("mouse:up:" + x + "," + y));
-const clickTab = (id) => center(id).then(([x, y]) => point(x, y).then(() => click(x, y))).then(() => settle(450)).then(() => shown());
-const clickAsCardMounts = (hoverId, clickId) => Promise.all([center(hoverId), center(clickId), win()]).then(([[hx, hy], [cx, cy], n]) =>
-  point(700, 500).then(() => settle(400)).then(() => new Promise((done) => {
-    const fadeMs = ac.sidebarHover.HOVER_CARD_FADE_MS;
-    let stop = ac.sidebarRows.useSidebarUi.subscribe((u) => {
-      if (!u.hover || !stop) return;
-      stop();
-      stop = null;
-      const before = shown();
-      if (u.hover.id !== hoverId) return done({ card: u.hover.id, before, shown: before });
-      const set = Date.now();
-      C.devWindow(n, "mouse:down:" + cx + "," + cy).then((hit) => {
-        const downMs = Date.now() - set;
-        return settle(70).then(() => C.devWindow(n, "mouse:up:" + cx + "," + cy)).then(() => settle(450))
-          .then(() => done({ card: u.hover.id, before, downMs, fading: downMs < fadeMs, hit, shown: shown() }));
-      });
-    });
-    point(hx, hy);
-    setTimeout(() => { if (stop) { stop(); stop = null; done({ card: null, before: shown(), shown: shown() }); } }, 2500);
-  })));
-`;
-const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 20000 });
-const press = (key, keyCode) => run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ key, keyCode, modifiers: ["command"] })});`);
-const clickTab = (id) => run(`return clickTab(${JSON.stringify(id)});`);
-
-const untilSnapshot = async (what, accept, ms = 5000) => {
-  const deadline = Date.now() + ms;
-  let last;
-  while (Date.now() < deadline) {
-    last = await app.snapshot({ windowId: "w1" }).catch((error) => ({ error: error.message }));
-    if (!last.error && last.consistent && accept(last)) return last;
-    await sleep(100);
-  }
-  throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
+const selected = async () => (await app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] })).windows[0]?.selectedTabId;
+const press = (key, keyCode) => app.probe("input.key", { windowId: "w1", key, keyCode, modifiers: ["command"] });
+const clickTab = async (id) => {
+  const { frame } = await app.probe("sidebar.row", { windowId: "w1", id });
+  assert.ok(frame?.width > 0 && frame.height > 0, `${id} has a visible native row`);
+  assert.equal((await app.probe("input.click", { windowId: "w1",
+    x: frame.x + Math.min(frame.width / 2, 60), y: frame.y + frame.height / 2 })).delivered, true);
+  await selectedByNative(id);
+  return selected();
 };
 const selectedByNative = async (id) => {
-  const state = await untilSnapshot(`native selected tab ${id}`, (state) => state.windows[0]?.selectedTabId === id);
-  assert.ok(state.windows[0].tabIds.includes(id), `${id} belongs to the native window`);
+  const { windows: [window] } = await app.waitForSnapshot(
+    { windowId: "w1", fields: ["windows.selectedTabId", "windows.tabIds"] },
+    ({ windows }) => windows[0]?.selectedTabId === id, { timeout: 5000 });
+  assert.ok(window.tabIds.includes(id), `${id} belongs to the native window`);
 };
 
 async function asCardMounts(hoverId, clickId, rounds) {
@@ -100,7 +63,11 @@ async function asCardMounts(hoverId, clickId, rounds) {
   for (let tries = 0; clicked < rounds && tries < rounds * 4; tries++) {
     assert.equal(await clickTab("c"), "c", "c opens before each round");
     await selectedByNative("c");
-    const r = await run(`return clickAsCardMounts(${JSON.stringify(hoverId)}, ${JSON.stringify(clickId)});`);
+    const r = await app.probe("sidebar.hoverClick", { windowId: "w1", hoverId, clickId });
+    if (!r.fading) continue;
+    const state = await app.waitForSnapshot({ windowId: "w1", fields: ["windows.selectedTabId"] },
+      ({ windows }) => windows[0]?.selectedTabId !== r.before, { timeout: 3000 }).catch(() => null);
+    r.shown = state?.windows[0]?.selectedTabId;
     rep.log(`${hoverId} -> ${clickId}: ${JSON.stringify(r)}`);
     if (r.card !== hoverId || r.before === clickId || !r.fading) continue;
     clicked++;
@@ -115,9 +82,8 @@ async function asCardMounts(hoverId, clickId, rounds) {
 try {
   app = await launch(appPath, { data, port, session: fixture, onboarded: true });
   rep.log(`instance: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
+  await selectedByNative("a");
   await assertSidebarPosition(app);
-  await sleep(1500);
-  await run(`return act("fakeActiveClicks");`);
 
   for (const id of ["p1", "p2", "pr", "a"])
     await rep.check(`a click on ${id} in the frame its hover card appears opens it`, () => asCardMounts(id, id, 4));
@@ -125,21 +91,24 @@ try {
 
   await rep.check("after a New Tab, each tab opens on its first click", async () => {
     await clickTab("a");
-    const closed = await run("return st().closedTabs.map((t) => t.id);");
+    const archive = async () => (await app.snapshot({ fields: ["root.closedTabIds"] })).closedTabIds;
+    const closed = await archive();
     await press("t", 17);
-    await sleep(600);
-    const placeholder = await run("return st().tabs[shown()];");
-    assert.equal(placeholder?.newTabPlaceholder, true, "Cmd-T selects the + New Tab placeholder");
+    const placeholderIn = ({ tabs, windows }) => tabs.find(tab => tab.id === windows[0]?.selectedTabId && tab.newTabPlaceholder);
+    const placeholder = placeholderIn(await app.waitForSnapshot({
+      windowId: "w1", fields: ["tabs.newTabPlaceholder", "windows.selectedTabId"],
+    }, placeholderIn));
     await selectedByNative(placeholder.id);
-    const rows = await run(`return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse).then((probe) => probe.items);`);
-    assert.ok(rows.some((row) => row.tabIds.includes("a")), "native sidebar rows are observed");
-    assert.ok(rows.every((row) => !row.tabIds.includes(placeholder.id)), "the selected placeholder has no duplicate ordinary row");
+    assert.ok((await app.probe("sidebar.row", { windowId: "w1", id: "a" })).frame, "native sidebar rows are observed");
+    assert.equal((await app.probe("sidebar.row", { windowId: "w1", id: placeholder.id })).frame, null,
+      "the selected placeholder has no duplicate ordinary row");
     for (const id of ["b", "a", "p1", "pr", "c"]) {
       assert.equal(await clickTab(id), id, `${id} after a New Tab`);
       await selectedByNative(id);
     }
-    assert.equal(await run(`return !!st().tabs[${JSON.stringify(placeholder.id)}];`), false, "clicking a tab discards the untouched placeholder");
-    assert.deepEqual(await run("return st().closedTabs.map((t) => t.id);"), closed, "discard does not add a reopen entry");
+    await app.waitForSnapshot({ windowId: "w1", fields: ["tabs.id"] },
+      ({ tabs }) => tabs.every(({ id }) => id !== placeholder.id));
+    assert.deepEqual(await archive(), closed, "discard does not add a reopen entry");
   });
 
   await rep.check("a closed pinned tab opens on its first click", async () => {
@@ -147,9 +116,8 @@ try {
       assert.equal(await clickTab(id), id);
       await selectedByNative(id);
       await press("w", 13);
-      await sleep(600);
-      assert.notEqual(await run("return shown();"), id, `${id} closed`);
-      await untilSnapshot(`native ${id} closed`, (state) => state.windows[0]?.selectedTabId !== id && state.windows[0]?.tabIds.includes(id));
+      await app.waitForSnapshot({ windowId: "w1", fields: ["windows.selectedTabId", "windows.tabIds"] },
+        ({ windows }) => windows[0]?.selectedTabId !== id && windows[0]?.tabIds.includes(id));
       assert.equal(await clickTab("b"), "b");
       await selectedByNative("b");
       assert.equal(await clickTab(id), id, `${id} after closing it`);

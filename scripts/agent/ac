@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Hidden test instances from the shell (scripts/lib/instance.mjs): launch one, run JS in the app or a page, quit it.
+// Hidden test instances from the shell (scripts/lib/instance.mjs): launch an instance, query native probes and pages, and quit it.
 //
 //   scripts/agent/ac launch <app> [--data DIR] [--port N] [--js pinned|live|none|host:port] [--env K=V]…
 //                               [--switch S]… [--session FILE.json] [--onboarded] [--no-wait] [--runs-from APP] [--as NAME]
-//   scripts/agent/ac eval   <data dir> '<body>' [--timeout MS]   the dev harness: `return …` (a promise is awaited)
+//   scripts/agent/ac probe  <data dir> <command> ['<args JSON>'] [--timeout MS]   a native Debug probe
+//   scripts/agent/ac eval   <data dir> '<request or JS body>' [--timeout MS]      native JSON request or opted-in JS fallback
 //   scripts/agent/ac page   <data dir> <url part> '<expression>'  a page's DevTools Runtime.evaluate (awaited, by value)
 //   scripts/agent/ac quit   <data dir> [--kill]                   the app's quit, then SIGTERM, then SIGKILL
 //   scripts/agent/ac status [<data dir>]                          that instance, or every running instance of any build
@@ -68,6 +69,12 @@ try {
     });
     console.log(`pid ${app.pid} port ${app.port} data ${app.data} log ${app.log}`);
     process.exit(0);
+  } else if (command === "probe") {
+    const app = found(positional[0]);
+    const name = positional[1];
+    if (!name) throw new Error("usage: ac probe <data dir> <command> ['<args JSON>']");
+    const args = positional[2] === undefined ? {} : JSON.parse(input(positional[2]));
+    print(await app.probe(name, args, { timeout: Number(flags.timeout ?? 20000) }));
   } else if (command === "eval") {
     const app = found(positional[0]);
     const body = input(positional[1] ?? "-");
@@ -90,7 +97,7 @@ try {
   } else if (command === "status") {
     if (positional[0]) {
       const app = found(positional[0]);
-      const harness = await app.eval("return true", { timeout: 2000 }).then(() => "answers", (e) => `no answer (${e.message})`);
+      const harness = app.reactNative === false ? "disabled" : await app.eval("return true", { timeout: 2000 }).then(() => "answers", (e) => `no answer (${e.message})`);
       const probe = await app.probe("probe.hello", {}, { timeout: 1000 }).then(() => "answers", (e) => `no answer (${e.message})`);
       print({ pid: app.pid, port: app.port, data: app.data, app: app.app, log: app.log, started: app.started, harness, probe });
     } else {

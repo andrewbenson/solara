@@ -30,6 +30,9 @@ final class ProbeHost {
   private var snapshotTasks: [String: Task<Void, Never>] = [:]
   private var cancellations: [String: () -> Void] = [:]
   private var swipeInFlight = false
+  #if DEBUG
+  private var sidebarHoverInFlight = false
+  #endif
   private var polling = false
 
   static func start() {
@@ -87,7 +90,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip"]
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
         #if DEBUG
@@ -108,6 +111,57 @@ final class ProbeHost {
         case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls", "newTab.armChip":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
+        case "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance":
+          response = ["id": id, "protocol": 1, "result": try captionProbe(request)]
+        case "tab.menu":
+          let keys = Set(request.args.keys)
+          guard keys == ["windowId", "tabId"] || keys == ["windowId", "tabId", "profileId"],
+            let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
+            let tabId = request.args["tabId"] as? String, !tabId.isEmpty, tabId.utf8.count <= 128
+          else { throw ProbeFailure.invalidArgument }
+          guard let store = NativeStoreHandle.store, store.state.windows[windowId] != nil,
+            let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
+          guard store.state.tabs[tabId]?.windowId == windowId else { throw ProbeFailure.tabGone }
+          let profileId = request.args["profileId"] as? String
+          if keys.contains("profileId") {
+            guard let profileId, !profileId.isEmpty, profileId.utf8.count <= 128, store.state.profiles[profileId] != nil
+            else { throw ProbeFailure.invalidArgument }
+          }
+          try checkAction(request, window: window)
+          guard let result = TabMenuProbe.capture(windowId: windowId, tabId: tabId, choice: profileId.map({ "profile:" + $0 }))
+          else { throw ProbeFailure.notReady }
+          response = ["id": id, "protocol": 1, "result": result]
+        case "history.menu":
+          let keys = Set(request.args.keys)
+          guard keys == ["windowId"] || keys == ["windowId", "item"],
+            let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128
+          else { throw ProbeFailure.invalidArgument }
+          let item = request.args["item"] as? String
+          guard !keys.contains("item") || item.map({ !$0.isEmpty && $0.utf8.count <= 512 }) == true
+          else { throw ProbeFailure.invalidArgument }
+          guard let window = WindowHost.window(id: windowId), NativeStoreHandle.store?.state.windows[windowId] != nil
+          else { throw ProbeFailure.windowGone }
+          try checkAction(request, window: window)
+          let result = ShortcutRead.historyMenu(window: window, restoreTitle: item)
+          guard !result.isEmpty else { throw ProbeFailure.notReady }
+          response = ["id": id, "protocol": 1, "result": result]
+        case "sidebar.placement":
+          guard Set(request.args.keys) == ["windowId"], let windowId = request.args["windowId"] as? String,
+            !windowId.isEmpty, windowId.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
+          guard let result = WindowShellRead.sidebarPlacement(windowId: windowId) else { throw ProbeFailure.notReady }
+          response = ["id": id, "protocol": 1, "result": result]
+        case "sidebar.hoverClick":
+          try sidebarHoverClick(request)
+          continue
+        case "sidebar.badges":
+          response = ["id": id, "protocol": 1, "result": try sidebarBadgeProbe(request)]
+        case "sidebar.badgeStats":
+          guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
+          Task {
+            let result = await UnreadBadges.diagnostics()
+            self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
+          }
+          continue
         case "sync.drive":
           guard let action = request.args["action"] as? String, SyncDriveProbe.actions.contains(action) else { throw ProbeFailure.invalidArgument }
           let args = request.args
@@ -123,6 +177,9 @@ final class ProbeHost {
             let result = await SettingsActionProbe.run(action)
             self.reply(["id": id, "protocol": 1, "result": result], id: id, expiresAtMs: request.expiresAtMs)
           }
+          continue
+        case "input.switchThenKey":
+          try switchThenKey(request)
           continue
         case "input.key":
           let keys = Set(request.args.keys)
@@ -340,6 +397,170 @@ final class ProbeHost {
   }
 
   #if DEBUG
+  private func switchThenKey(_ request: ProbeRequest) throws {
+    let args = request.args
+    guard Set(args.keys) == ["windowId", "tabId", "delay", "key"],
+      let windowId = args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
+      let tabId = args["tabId"] as? String, !tabId.isEmpty, tabId.utf8.count <= 128,
+      let delay = Self.number(args["delay"]), [0, 30, 80].contains(delay),
+      let control = args["key"] as? String, ["address", "find"].contains(control)
+    else { throw ProbeFailure.invalidArgument }
+    guard let store = NativeStoreHandle.store, store.state.windows[windowId] != nil,
+      let window = WindowHost.window(id: windowId) else { throw ProbeFailure.windowGone }
+    guard store.state.tabs[tabId]?.windowId == windowId, store.state.activeTabId(windowId) != tabId else { throw ProbeFailure.tabGone }
+    try checkAction(request, window: window)
+    _ = try store.dispatch(Command("activate", [.string(tabId)]), origin: .native)
+    let started = ProcessInfo.processInfo.systemUptime
+    let id = request.id
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay))) {
+      do {
+        try self.checkAction(request, window: window)
+        guard WindowHost.window(id: windowId) === window else { throw ProbeFailure.windowGone }
+        guard store.state.activeTabId(windowId) == tabId else { throw ProbeFailure.tabGone }
+        let postedMs = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        ShortcutRead.press(windowId: windowId, key: control == "address" ? "l" : "f",
+          modifiers: ["command"], keyCode: control == "address" ? 37 : 3, focus: nil, send: false, wait: 450) { handledBy in
+          self.reply(["id": id, "protocol": 1, "result": ["handledBy": Self.value(handledBy), "postedMs": postedMs]],
+            id: id, expiresAtMs: request.expiresAtMs)
+        }
+      } catch {
+        let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+        self.reply(["id": id, "protocol": 1, "error": ["code": code]], id: id, expiresAtMs: request.expiresAtMs)
+      }
+    }
+  }
+
+  private func captionProbe(_ request: ProbeRequest) throws -> [String: Any] {
+    guard let id = request.args["windowId"] as? String, !id.isEmpty, id.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
+    guard let store = NativeStoreHandle.store, store.state.windows[id] != nil, let window = WindowHost.window(id: id)
+    else { throw ProbeFailure.windowGone }
+    let keys = Set(request.args.keys)
+    switch request.command {
+    case "window.caption":
+      guard keys == ["windowId"] else { throw ProbeFailure.invalidArgument }
+      guard let caption = WindowShellRead.caption(windowId: id) else { throw ProbeFailure.notReady }
+      return caption
+    case "window.captionReveal":
+      guard keys == ["windowId", "progress"], let progress = Self.number(request.args["progress"]),
+        (0...1).contains(progress) else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      guard let caption = WindowShellRead.revealCaption(windowId: id, progress: progress) else { throw ProbeFailure.notReady }
+      return caption
+    case "window.fullscreen":
+      guard keys == ["windowId", "enabled"],
+        let enabled = request.args["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID()
+      else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      guard let raw = ACChromeWindowHost.devAction("fakeFullScreen:\(enabled.boolValue ? 1 : 0):0", window: window),
+        let response = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+        let fullscreen = response["fullScreen"] as? Bool else { throw ProbeFailure.notReady }
+      return ["handled": fullscreen == enabled.boolValue]
+    case "window.appearance":
+      guard keys == ["windowId", "appearance"], let appearance = request.args["appearance"] as? String,
+        ["light", "dark"].contains(appearance) else { throw ProbeFailure.invalidArgument }
+      try checkAction(request, window: window)
+      _ = try store.dispatch(Command("updateSettings", [["appearance": .string(appearance)]]), origin: .native)
+      return ["appearance": appearance]
+    default:
+      throw ProbeFailure.unsupported
+    }
+  }
+
+  private func sidebarHoverClick(_ request: ProbeRequest) throws {
+    let args = request.args
+    guard Set(args.keys) == ["windowId", "hoverId", "clickId"],
+      let windowId = args["windowId"] as? String, let hoverId = args["hoverId"] as? String,
+      let clickId = args["clickId"] as? String,
+      [windowId, hoverId, clickId].allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 })
+    else { throw ProbeFailure.invalidArgument }
+    guard let store = NativeStoreHandle.store, store.state.windows[windowId] != nil,
+      let window = WindowHost.window(id: windowId), let content = window.contentView
+    else { throw ProbeFailure.windowGone }
+    func point(_ id: String) -> CGPoint? {
+      guard store.state.tabs[id]?.windowId == windowId, let frame = SidebarRefusalProbe.row(windowId: windowId, id: id),
+        let x = frame["x"], let y = frame["y"], let width = frame["width"], let height = frame["height"],
+        width > 0, height > 0 else { return nil }
+      return CGPoint(x: x + min(width / 2, 60), y: y + height / 2)
+    }
+    guard !sidebarHoverInFlight, let hover = point(hoverId) else { throw ProbeFailure.notReady }
+    try checkAction(request, window: window)
+    sidebarHoverInFlight = true
+    let initial = store.state.activeTabId(windowId)
+    func pointer(_ point: CGPoint?) {
+      let screen = point.map { point in
+        let local = CGPoint(x: point.x, y: content.isFlipped ? point.y : content.bounds.height - point.y)
+        return NSValue(point: window.convertPoint(toScreen: content.convert(local, to: nil)))
+      }
+      NotificationCenter.default.post(name: DevPointer.changed, object: screen)
+    }
+    begin(request)
+    snapshotTasks[request.id] = Task { @MainActor in
+      defer {
+        pointer(nil)
+        sidebarHoverInFlight = false
+        snapshotTasks[request.id] = nil
+      }
+      do {
+        pointer(nil)
+        try await Task.sleep(for: .milliseconds(400))
+        try checkAction(request, window: window)
+        pointer(hover)
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        while ProcessInfo.processInfo.systemUptime < deadline {
+          try await Task.sleep(for: .milliseconds(8))
+          try checkAction(request, window: window)
+          guard WindowHost.window(id: windowId) === window else { throw ProbeFailure.windowGone }
+          let card = SidebarHoverCardRead.snapshot(windowId: windowId)
+          guard card?["target"] as? String == hoverId, card?["phase"] as? String == "entering" else { continue }
+          guard let click = point(clickId) else { throw ProbeFailure.notReady }
+          let p = "\(click.x),\(click.y)"
+          _ = ACChromeWindowHost.devAction("fakeActiveClicks", window: window)
+          let down = ACChromeWindowHost.devAction("mouse:down:" + p, window: window)
+          let ended: Void? = try? await Task.sleep(for: .milliseconds(70))
+          if WindowHost.window(id: windowId) === window {
+            _ = ACChromeWindowHost.devAction("mouse:up:" + p, window: window)
+          }
+          if ended == nil { return }
+          let result: [String: Any] = ["card": hoverId, "before": Self.value(initial), "fading": true,
+            "hit": Self.value(down)]
+          finish(request, response: ["id": request.id, "protocol": 1, "result": result])
+          return
+        }
+        finish(request, response: ["id": request.id, "protocol": 1, "result": ["fading": false]])
+      } catch {
+        let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+        finish(request, response: ["id": request.id, "protocol": 1, "error": ["code": code]])
+      }
+    }
+  }
+
+  private func sidebarBadgeProbe(_ request: ProbeRequest) throws -> [String: Any] {
+    let args = request.args
+    guard let id = args["windowId"] as? String, !id.isEmpty, id.utf8.count <= 128,
+      let action = args["action"] as? String else { throw ProbeFailure.invalidArgument }
+    guard let store = NativeStoreHandle.store, store.state.windows[id] != nil, let window = WindowHost.window(id: id)
+    else { throw ProbeFailure.windowGone }
+    let command: Command
+    switch action {
+    case "activate", "pinToTile":
+      guard Set(args.keys) == ["windowId", "action", "tabId"],
+        let tabId = args["tabId"] as? String, !tabId.isEmpty, tabId.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
+      guard store.state.tabs[tabId]?.windowId == id else { throw ProbeFailure.tabGone }
+      command = action == "activate" ? Command("activate", [.string(tabId)])
+        : Command("pinTabs", [[.string(tabId)], true, false])
+    case "setEnabled":
+      guard Set(args.keys) == ["windowId", "action", "enabled"],
+        let enabled = args["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID()
+      else { throw ProbeFailure.invalidArgument }
+      command = Command("updateSettings", [["showUnreadBadges": .bool(enabled.boolValue)]])
+    default:
+      throw ProbeFailure.invalidArgument
+    }
+    try checkAction(request, window: window)
+    _ = try store.dispatch(command, origin: .native)
+    return ["applied": true]
+  }
+
   private func workspaceProbe(_ request: ProbeRequest) throws -> [String: Any] {
     guard let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128,
       let host = NativeStore.shared, let store = NativeStoreHandle.store else { throw ProbeFailure.invalidArgument }
@@ -890,7 +1111,7 @@ final class ProbeHost {
           "url": safeURL(tab.url), "title": String(tab.title.prefix(512)),
           "customTitle": Self.value(tab.customTitle.map { String($0.prefix(512)) }),
           "customIcon": Self.value(tab.customIcon),
-          "pinned": tab.pinned, "tileFolderId": Self.dragString(tab.tileFolder?.id), "pinnedAsRow": tab.pinnedAsRow ?? false, "loading": NSNull(), "live": Self.value(TabPoolRead.live(id)),
+          "pinned": tab.pinned, "newTabPlaceholder": tab.newTabPlaceholder == true, "tileFolderId": Self.dragString(tab.tileFolder?.id), "pinnedAsRow": tab.pinnedAsRow ?? false, "loading": NSNull(), "live": Self.value(TabPoolRead.live(id)),
           "visible": NSNull(), "zoom": tab.zoom,
           "find": ["open": state.find[id]?.json["open"]?.truthy ?? false,
             "query": String((state.find[id]?.json["query"]?.string ?? "").prefix(512)),
@@ -976,7 +1197,7 @@ final class ProbeHost {
           "fileDragURLs": fileDragURLs, "fileDropResults": fileDropResults,
           "fileDropSequence": Self.dragSequence(FileDragRead.results.last?["sequence"]) ?? 0,
           "calendar": readPages ? PageCalendarRead.snapshot() as Any : NSNull(), "hoverStats": HoverStatsRead.snapshot(), "hoverStatsLive": HoverStatsRead.current(),
-          "windows": windows, "tabs": tabs, "downloads": ["count": state.downloads.count, "finished": state.downloads.filter { $0.state == "finished" }.count, "ids": state.downloads.map(\.id)], "profiles": profiles, "profileOrder": state.profileOrder, "pages": pages["pages"] ?? NSNull(), "pageFrames": pages["frames"] ?? NSNull(), "chromeWindows": chromeWindows,
+          "windows": windows, "tabs": tabs, "closedTabIds": state.closedTabs.map(\.id), "downloads": ["count": state.downloads.count, "finished": state.downloads.filter { $0.state == "finished" }.count, "ids": state.downloads.map(\.id)], "profiles": profiles, "profileOrder": state.profileOrder, "pages": pages["pages"] ?? NSNull(), "pageFrames": pages["frames"] ?? NSNull(), "chromeWindows": chromeWindows,
           "capabilities": ["available": ["windows.frame", "windows.chromeWindowNumber", "windows.accessibilityLayers", "windows.focusedURL", "windows.omnibox", "windows.split", "windows.tour", "windows.folderPanel", "windows.iconPicker", "windows.shell", "windows.sidebarShell", "windows.sidebarChromeMetrics", "windows.sidebarAddressBar", "windows.hoverCard", "windows.reactBlockers", "windows.dropTargets", "windows.viewFrames", "windows.hitSlot", "windows.hitView", "windows.firstResponder", "windows.textFieldCount", "windows.media", "windows.media.labels", "windows.mediaKinds", "windows.paneOverlays", "poolAvailable", "onboarding", "newTabAvailable", "windowDragCount", "swipeSimulation", "haptics", "videoUpscaling", "savedLogin", "tabs.url", "tabs.title", "tabs.customTitle", "tabs.customIcon", "tabs.zoom", "windows.overlays.selection", "windows.overlays.zoom", "windows.overlays.find", "windows.overlays.siteControls", "windows.overlays.history", "windows.overlays.downloads", "windows.overlays.sadTab", "downloads.count", "downloads.finished", "windows.settings.layout", "windows.settings.search", "windows.toolbarStates", "hostedKinds", "windows.hoverPresentation", "windows.hoverPresentationTrace", "windows.hoverLayout", "tabs.pinned", "tabs.pinnedAsRow", "windows.shellHover", "hoverStats", "hoverStatsLive", "windows.toolbarHosts", "windows.shortcuts", "windows.shortcutTable", "windows.shortcuts.focusTrace", "snapshot.fields", "windows.shortcutFields", "windows.omnibox.value", "windows.panelOpen", "windows.sidebarOpen", "windows.activeTabIds", "tabs.find", "windows.sidePanel", "windows.sheet", "sidePanelLiveViews", "settings.extensionSidePanelWidth", "profileOrder", "chromeWindows", "windows.pager", "windows.profilePager", "swipeSimulation.trace", "swipeSimulation.completedTraces", "pages", "calendar", "windows.bookmarks", "downloads.ids", "profiles", "pageFrames", "windows.topStrip", "windows.stripPoints", "windows.sidebarDrag", "windows.savedFrame", "windows.screenFrame", "tabs.tileFolderId", "groups", "splits", "dragPreview", "tabDrag", "fileDragURLs", "fileDropResults", "windows.dragPoints", "fileDropSequence"],
             "partial": ["tabs.live"], "unavailable": ["windows.occluded", "windows.selectedTabIds", "windows.spaces", "windows.panes", "windows.focus", "windows.views", "tabs.loading", "tabs.visible"]]]
         return ["id": request.id, "protocol": 1, "result": Self.project(result, fields: request.args["fields"] as? [String])]

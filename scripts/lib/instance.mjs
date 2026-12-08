@@ -505,6 +505,23 @@ class Instance {
   }
   snapshot(args = {}, options = {}) { return this.probe("state.snapshot", args, options); }
 
+  async waitForSnapshot(args, accept, { timeout = 15000 } = {}) {
+    const deadline = Date.now() + timeout;
+    let last;
+    while (Date.now() < deadline) {
+      try {
+        last = await this.snapshot(args, { timeout: Math.max(1, Math.min(3000, deadline - Date.now())) });
+      } catch (error) {
+        if (!["notReady", "windowGone"].includes(error.code)) throw error;
+        await sleep(75);
+        continue;
+      }
+      if (last.consistent && accept(last)) return last;
+      await sleep(75);
+    }
+    throw new Error(`native state did not match within ${timeout} ms: ${JSON.stringify(last)?.slice(0, 500)}`);
+  }
+
   eval(body, { timeout = 20000 } = {}) {
     if (this.reactNative === false)
       return Promise.reject(new Error("the JS harness requires a launch with SOLARA_REACT_NATIVE=1; use native probes or page DevTools for a default launch"));

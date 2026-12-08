@@ -1,10 +1,9 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const app = process.argv[2];
 if (!app) throw new Error("usage: node unread-badges-test.mjs <Debug app> <evidence directory>");
@@ -40,7 +39,8 @@ const tabs = [
   { id: "api", url: pageURL("api", "(5) API wins", "plain", true) },
 ];
 let instance;
-const run = (body) => instance.eval(body, { timeout: 8000 });
+const activate = (tabId) => instance.probe("sidebar.badges", { windowId: "w1", action: "activate", tabId });
+const setEnabled = (enabled) => instance.probe("sidebar.badges", { windowId: "w1", action: "setEnabled", enabled });
 const snapshot = async (name) => {
   const result = await instance.snapshot({ windowId: "w1", hoverArea: "sidebar", pages: true });
   if (name) writeFileSync(join(evidence, `${name}.json`), JSON.stringify(result, null, 2));
@@ -65,18 +65,24 @@ const until = async (name, probe, ms = 10000) => {
   }
   throw new Error(`${name} timed out: ${JSON.stringify(last)}`);
 };
-const capture = async (name) => assert.equal(await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(join(evidence, name + ".png"))});`), true);
+const capture = async (name) => {
+  const result = await instance.probe("view.capture", { windowId: "w1" });
+  assert.match(result.artifact, /^\.solara-probe-window-[a-f0-9-]+\.png$/);
+  renameSync(join(instance.data, result.artifact), join(evidence, name + ".png"));
+};
 try {
-  instance = await launch(app, { data: join(evidence, "data"), session: session({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "idle" } }], tabs, settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, sidebarWidth: 270, showUnreadBadges: true } }), metroPort: Number(process.env.METRO_PORT ?? 8081), probe: true, onboarded: true, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "0" }, ready: "return !!ac.store" });
+  instance = await launch(app, { data: join(evidence, "data"), session: session({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "idle" } }], tabs, settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, sidebarWidth: 270, showUnreadBadges: true } }), onboarded: true, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "0" } });
+  await instance.waitForSnapshot({ windowId: "w1", fields: ["windows.chromeWindowNumber", "tabs.title"] },
+    ({ windows, tabs: seeded }) => windows[0]?.chromeWindowNumber && seeded.length === tabs.length);
   records.push({ instance: { pid: instance.pid, port: instance.port } });
   for (const tab of tabs.slice(1)) {
-    await run(`ac.store.getState().activate(${jsLiteral(tab.id)}); return true;`);
+    await activate(tab.id);
     await until(`${tab.id} title`, async () => {
       const s = await snapshot();
       return s.tabs.find((t) => t.id === tab.id)?.title === new URL(tab.url).searchParams.get("title");
     });
   }
-  await run('ac.store.getState().activate("idle"); return true;');
+  await activate("idle");
   const all = await until("title and favicon badges", async () => {
     const s = await snapshot();
     const shown = badges(s).filter((b) => b.visible);
@@ -89,7 +95,7 @@ try {
   records.push({ check: "pin 3, Top App 12, row 99+, favicon dot, year/plain clear, page badge over title", badges: shown });
   await snapshot("all-badges");
   await capture("all-badges");
-  await run('ac.store.getState().pinTabs(["pin"], true, false); return true;');
+  await instance.probe("sidebar.badges", { windowId: "w1", action: "pinToTile", tabId: "pin" });
   await until("pinned tile badge", async () => badges(await snapshot()).some((b) => b.key === "tile:pin" && b.visible && b.text === "3"));
   assertTileCorners(await snapshot("pinned-tile"));
   await capture("pinned-tile");
@@ -103,26 +109,26 @@ try {
   records.push({ check: "real navigator.setAppBadge call", result: apiResult });
   api.close();
   for (const [id, key] of [["pin", "tile:pin"], ["top", "tile:top"], ["dot", "t:dot"]]) {
-    await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
+    await activate(id);
     await until(`${id} active badge hidden`, async () => !badges(await snapshot()).some((b) => b.key === key && b.visible));
-    await run('ac.store.getState().activate("idle"); return true;');
+    await activate("idle");
     await until(`${id} badge restored`, async () => badges(await snapshot()).some((b) => b.key === key && b.visible));
   }
-  await run('ac.store.getState().activate("row"); return true;');
+  await activate("row");
   await until("active badge hidden", async () => !badges(await snapshot()).some((b) => b.key === "t:row" && b.visible));
   await snapshot("active-hidden");
   await capture("active-hidden");
-  await run('ac.store.getState().activate("idle"); return true;');
+  await activate("idle");
   await until("badge returns after switching", async () => badges(await snapshot()).some((b) => b.key === "t:row" && b.visible));
   records.push({ check: "active tab hides presentation and preserves signal", pass: true });
-  await run('ac.store.getState().updateSettings({ showUnreadBadges: false }); return true;');
+  await setEnabled(false);
   await until("setting hides every badge", async () => !badges(await snapshot()).some((b) => b.visible));
   await snapshot("setting-off");
   await capture("setting-off");
-  await run('ac.store.getState().updateSettings({ showUnreadBadges: true }); return true;');
+  await setEnabled(true);
   await until("setting restores favicon", async () => badges(await snapshot()).some((b) => b.key === "t:dot" && b.visible));
   records.push({ check: "setting hides all and restores title/favicon", pass: true });
-  const stats = () => run("return globalThis.expo.modules.SolaraHosted.devUnreadBadgeStats();");
+  const stats = () => instance.probe("sidebar.badgeStats");
   const before = await stats();
   await sleep(700);
   const after = await stats();
@@ -133,6 +139,7 @@ try {
   await snapshot("final");
   console.log(JSON.stringify(records, null, 2));
   writeFileSync(join(evidence, "checks.json"), JSON.stringify(records, null, 2));
+  console.log(`PASS ${records.filter(({ check }) => check).length} native unread badge checks`);
 } catch (error) {
   if (instance) {
     await snapshot("failure").catch(() => {});

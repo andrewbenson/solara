@@ -1164,12 +1164,34 @@ public enum ShortcutRead {
   }
 
   #if DEBUG
+  public static func historyMenu(window: NSWindow, restoreTitle: String?) -> [String: Any] {
+    guard let menu = NSApp.mainMenu?.items.first(where: { $0.title == "History" })?.submenu else { return [:] }
+    let previous = NSApp.keyWindow
+    if restoreTitle != nil, previous !== window { window.makeKey() }
+    defer {
+      if restoreTitle != nil, previous !== window, NSApp.keyWindow === window {
+        if let previous { previous.makeKey() }
+        else { window.resignKey() }
+      }
+    }
+    menu.delegate?.menuNeedsUpdate?(menu)
+    menu.update()
+    let items = menu.items.map { ["title": $0.isSeparatorItem ? "-" : $0.title, "key": $0.keyEquivalent] }
+    let index = restoreTitle.flatMap { title in
+      menu.items.firstIndex { item in
+        (item as? CommandItem)?.command == "restoreClosed" && item.title == title && item.isEnabled
+      }
+    }
+    if let index { menu.performActionForItem(at: index) }
+    return ["items": items, "performed": index != nil]
+  }
+
   public static func click(windowId: String, x: Double, y: Double, done: @escaping ([String: Any]) -> Void) {
     KeyEquivalents.click(windowId: windowId, ["x": x, "y": y], done)
   }
 
-  public static func press(windowId: String, key: String, modifiers: [String], keyCode: Int, focus: String?, send: Bool, done: @escaping (String?) -> Void) {
-    var press: [String: Any] = ["key": key, "modifiers": modifiers, "keyCode": keyCode, "asKey": true, "send": send]
+  public static func press(windowId: String, key: String, modifiers: [String], keyCode: Int, focus: String?, send: Bool, wait: Int = 250, done: @escaping (String?) -> Void) {
+    var press: [String: Any] = ["key": key, "modifiers": modifiers, "keyCode": keyCode, "asKey": true, "send": send, "wait": wait]
     if let focus { press["focus"] = focus }
     KeyEquivalents.press(windowId: windowId, press) {
       done($0["handledBy"] as? String)

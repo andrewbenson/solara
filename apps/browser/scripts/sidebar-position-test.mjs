@@ -16,7 +16,13 @@ export const assertSidebarPosition = async (app, windowId = "w1") => {
   let last;
   while (deadline - Date.now() >= 1000) {
     assert.ok(app.alive, "the owned instance is alive while checking sidebar side");
-    last = await app.eval(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse).then((state) => state && ({ ...state, sidebarPositionCapability: globalThis.expo.modules.SolaraApp.sidebarPosition }));`, { timeout: 1000 });
+    try {
+      last = await app.probe("sidebar.placement", { windowId }, { timeout: 1000 });
+    } catch (error) {
+      if (app.reactNative !== false && (error.code === "unsupported" || error.message === "native probes unavailable"))
+        last = await app.eval(`return globalThis.expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse).then((state) => state && ({ ...state, sidebarPositionCapability: globalThis.expo.modules.SolaraApp.sidebarPosition }));`, { timeout: 1000 });
+      else if (!["notReady", "windowGone"].includes(error.code)) throw error;
+    }
     const side = last?.layout?.sidebarPosition ?? last?.sidebarDock?.side;
     if (side === sidebarPosition) {
       if (["0", "1"].includes(process.env.SOLARA_NATIVE_WINDOW_LAYOUT)) {

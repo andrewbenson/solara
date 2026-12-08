@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: "string" } } });
 if (positionals.length !== 1 || !values.out) {
@@ -18,7 +18,13 @@ async function firstActualChrome(app, windowId, topTabs, icons) {
   let last;
   while (Date.now() < deadline) {
     assert.ok(app.alive, `${windowId}: owned instance exited`);
-    last = await app.eval(`return expo.modules.SolaraWindowShell.describe(${JSON.stringify(windowId)}).then(JSON.parse);`, { timeout: 1000 });
+    try {
+      last = await app.probe("window.caption", { windowId }, { timeout: 1000 });
+    } catch (error) {
+      if (!["notReady", "windowGone"].includes(error.code)) throw error;
+      await sleep(25);
+      continue;
+    }
     const row = topTabs ? last?.layout?.actual?.topStrip : last?.layout?.actual?.["button:sidebar"];
     const hasPage = !icons || Object.keys(last?.layout?.actual ?? {}).some(key => key.startsWith("page:"));
     const presentation = last?.layout?.presentation;
@@ -57,15 +63,16 @@ function assertCentered({ state, row }, name, icons) {
 }
 
 async function assertFullscreenIsland(app, mode) {
-  const inventory = await app.eval('return expo.modules.SolaraApp.devWindowLifecycle("inventory",false);');
-  const number = inventory.windows.find(window => window.id === "w1")?.number;
-  assert.ok(Number.isInteger(number), `${mode}: actual Chrome window exists`);
-  const act = action => app.eval(`return expo.modules.SolaraCEF.devWindow(${number},${JSON.stringify(action)});`);
-  const read = () => app.eval('return expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse);', { timeout: 1000 });
-  const reveal = progress => app.eval(`return expo.modules.SolaraWindowShell.devCaptionIsland("w1",${progress},0).then(JSON.parse);`);
+  const windowId = "w1";
+  const act = async (enabled) => {
+    const result = await app.probe("window.fullscreen", { windowId, enabled });
+    assert.equal(result.handled, true);
+  };
+  const read = () => app.probe("window.caption", { windowId }, { timeout: 1000 });
+  const reveal = (progress) => app.probe("window.captionReveal", { windowId, progress });
   const samples = [];
   try {
-    await act("fakeFullScreen:1:0");
+    await act(true);
     const deadline = Date.now() + 10000;
     let state;
     while (Date.now() < deadline) {
@@ -76,7 +83,7 @@ async function assertFullscreenIsland(app, mode) {
     }
     assert.equal(state?.layout?.windowFullscreen, true, `${mode}: acted Spaces fullscreen settled`);
     for (const appearance of ["light", "dark"]) {
-      await app.eval(`ac.store.getState().updateSettings({appearance:${JSON.stringify(appearance)}});return true;`);
+      await app.probe("window.appearance", { windowId, appearance });
       const end = await reveal(1);
       assert.ok(end && !end.error, `${mode}: production fullscreen island exists`);
       assert.equal(end.windowFullscreen, true);
@@ -107,7 +114,7 @@ async function assertFullscreenIsland(app, mode) {
     console.log(`PASS ${mode}: fullscreen capsule geometry, slide and disabled minimize`);
   } finally {
     writeFileSync(join(out, `${mode}-island.json`), JSON.stringify(samples, null, 2));
-    await act("fakeFullScreen:0:0");
+    await act(false);
   }
 }
 
@@ -121,20 +128,14 @@ for (const mode of ["sidebar", "icons", "top"]) {
   });
   let app;
   try {
-    app = await launch(appPath, { data: join(out, mode, "data"), session: fixture, onboarded: true, probe: true,
-      ready: "return !!ac.store.getState().windows.w1;" });
+    app = await launch(appPath, { data: join(out, mode, "data"), session: fixture, onboarded: true });
     assertCentered(await firstActualChrome(app, "w1", topTabs, mode === "icons"), `${mode}: restored window before resize or fullscreen`, mode === "icons");
-    const before = await app.eval("return ac.store.getState().windowOrder;");
-    await app.eval('return expo.modules.SolaraApp.devMenuCommand("newWindow",null);');
-    const deadline = Date.now() + 10000;
-    let newId;
-    while (Date.now() < deadline) {
-      assert.ok(app.alive, `${mode}: owned instance exited while opening a window`);
-      newId = await app.eval(`return ac.store.getState().windowOrder.find(id=>!${JSON.stringify(before)}.includes(id));`, { timeout: 1000 });
-      if (newId) break;
-      await sleep(25);
-    }
-    assert.ok(newId, `${mode}: new window exists before deadline`);
+    const before = (await app.snapshot({ fields: ["windows.id"] })).windows.map(({ id }) => id);
+    const key = await app.probe("input.key", { windowId: "w1", key: "n", keyCode: 45, modifiers: ["command"], focus: "window" });
+    assert.ok(["menu", "window"].includes(key.handledBy));
+    const { windows } = await app.waitForSnapshot({ fields: ["windows.id", "windows.kind"] },
+      ({ windows }) => windows.some(({ id, kind }) => kind === "browser" && !before.includes(id)));
+    const newId = windows.find(({ id, kind }) => kind === "browser" && !before.includes(id)).id;
     assertCentered(await firstActualChrome(app, newId, topTabs, mode === "icons"), `${mode}: new window before resize or fullscreen`, mode === "icons");
     await assertFullscreenIsland(app, mode);
   } finally {

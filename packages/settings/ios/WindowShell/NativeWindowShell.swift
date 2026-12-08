@@ -1095,6 +1095,27 @@ enum WindowShellProbeSamples {
 
 @MainActor
 public enum WindowShellRead {
+  #if DEBUG
+  public static func caption(windowId: String) -> [String: Any]? {
+    guard let source = NativeWindowShell.describe(windowId) else { return nil }
+    return ["layout": source["layout"] ?? NSNull(), "trafficLights": source["trafficLights"] ?? []]
+  }
+
+  public static func sidebarPlacement(windowId: String) -> [String: Any]? {
+    guard let source = NativeWindowShell.describe(windowId) else { return nil }
+    var result = source.filter { ["layout", "sidebar", "sidebarDock", "trafficLights", "bounds", "nativeLayout"].contains($0.key) }
+    result["sidebarPositionCapability"] = NativeSidebarPositionCapability.enabled
+    return result
+  }
+
+  public static func revealCaption(windowId: String, progress: Double) -> [String: Any]? {
+    guard let window = NativeWindowShell.host(windowId)?.shell.window,
+      let frame = window.contentView?.superview,
+      let island = frame.subviews.compactMap({ $0 as? FullScreenIslandView }).first else { return nil }
+    return island.devReveal(CGFloat(progress), menuBottom: 0, fullscreen: true)
+  }
+  #endif
+
   public static func hoverMeasurements(windowId: String) -> [String: Any]? {
     guard NativeWindowShell.host(windowId) != nil else { return nil }
     return ["hitCost": WindowShellProbeSamples.hitCosts[windowId] ?? [:],

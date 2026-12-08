@@ -207,20 +207,21 @@ hand URLs to an instance whose env turns it off; any other way of handing an ins
 file probes, including `rn-off-test.mjs`'s off legs, `probe-gate-test.mjs`, the store-unavailable launch legs, the
 React Native-off overlays leg and ordinary `pairing-e2e.mjs`. For an interactive JS-harness run, pass
 `--env SOLARA_REACT_NATIVE=1`. Opted-in Debug runs use pinned Metro by default. Pass `--js none` when using a
-Release bundle. `ac eval` with a typed probe request works in Debug without React Native.
+Release bundle. Use `ac probe <data dir> <command> '<args JSON>'` for native Debug commands. `ac eval` also accepts
+typed probe requests and can evaluate app JavaScript on opted-in instances.
 
 The existing JS-harness drivers explicitly opt in. The browser drivers below are in `apps/browser/scripts/`
 and use the `.mjs` extension. They use `ac.*` for fixtures, actions, assertions or compatibility behavior,
-or call native test helpers through Expo. For example, Windowing and Sidebar Click use the sidebar drag
+or call native test helpers through Expo. For example, Windowing uses the sidebar drag
 bridge, Native Tab Commands uses JS handler counters, Omnibox checks the Expo input adapter alongside native
 snapshots, Settings Reopen drives the Settings debug bridge, and PiP and Media UI inspect or drive native
 controls through their Expo modules.
 
-`area-recovery-test`, `bookmarks-bar-test`, `bookmarks-scale-bench`, `bootstrap-b3-test`, `bootstrap-reload-test`,
+`area-recovery-test`, `bookmarks-bar-test`, `bookmarks-scale-bench`, `bootstrap-b3-test`,
 `cli-commands-test`, `cli-mcp-test`, `cli-sidebar-test`, `close-recent-test`, `close-selection-test`,
 `config-files-test`, `developer-toolbar-test`, `download-magnet-test`, `download-relaunch-test`, `downloads-popover-test`,
 `drag-carry-test`, `extension-menu-test`, `extension-search-refresh-test`, `fallback-refused-test`, `find-bar-test`,
-`focus-hold-test`, `folder-panel-test`, `forward-history-test`, `group-actions-test`, `group-menu-test`,
+`folder-panel-test`, `forward-history-test`, `group-actions-test`, `group-menu-test`,
 `group-panel-test`, `history-clear-retry-test`, `history-mutations-test`, `history-page-test`, `history-popover-test`,
 `hooks-test`, `hover-card-test`, `hover-shift-test`, `icon-picker-test`, `last-window-test`,
 `launch-favicon-relaunch-test`, `launch-scheduling-test`, `left-edge-active-test`, `little-extension-popup-test`, `little-solara-links-test`,
@@ -229,15 +230,15 @@ controls through their Expo modules.
 `native-view-commands-test`, `newtab-mark-loading-test`, `newtab-notices-test`, `newtab-placeholder-test`, `newtab-test`,
 `omnibox-test`, `onboarding-test`, `pages-test`, `pane-overlays-test`, `pane-prompts-test`,
 `pane-roots-placement-test`, `pane-roots-test`, `personalize-test`, `pin-handoff-test`, `pin-rows-test`,
-`pinned-links-test`, `pip-window-test`, `pool-e2e-test`, `popup-paint-test`, `profile-dots-launch-test`,
-`profile-pager-test`, `profile-sharing-target-test`, `profile-swipe-test`, `recently-closed-menu-test`, `rekey-e2e`,
+`pinned-links-test`, `pip-window-test`, `pool-e2e-test`, `popup-paint-test`,
+`profile-pager-test`, `profile-sharing-target-test`, `profile-swipe-test`, `rekey-e2e`,
 `report-bug-test`, `s7b-repro`, `sad-tab-test`, `selection-popover-test`, `settings-shift-test`,
 `share-test`, `shell-drop-test`, `shell-hover-test`, `shell-modal-a11y-test`, `shortcuts-test`,
-`side-panel-test`, `sidebar-bulk-test`, `sidebar-chrome-test`, `sidebar-click-test`, `sidebar-close-test`,
+`side-panel-test`, `sidebar-bulk-test`, `sidebar-chrome-test`, `sidebar-close-test`,
 `sidebar-rail-test`, `sidebar-rename-test`, `sidebar-reuse-test`, `sidebar-scroll-test`, `swipe-capsule-test`,
-`tab-drag-test`, `tab-menu-move-to-test`, `tab-menu-test`, `tab-number-hints-test`, `tab-pickers-test`,
-`tool-tour-test`, `toolbar-backdrop-test`, `top-strip-test`, `translation-lifecycle-test`, `unread-badges-test`,
-`update-pill-test`, `video-upscaling-test`, `webkit-content-blocker-test`, `webkit-pill-test`, `window-caption-test`,
+`tab-drag-test`, `tab-menu-test`, `tab-number-hints-test`, `tab-pickers-test`,
+`tool-tour-test`, `toolbar-backdrop-test`, `top-strip-test`, `translation-lifecycle-test`,
+`update-pill-test`, `video-upscaling-test`, `webkit-content-blocker-test`, `webkit-pill-test`,
 `window-close-and-mute-test`, `window-toolbar-test`, `windowing-test`, `zoom-popover-test`.
 
 Package drivers use Expo or the JS harness for profile, Settings, store or sync assertions. The JS sync
@@ -250,7 +251,7 @@ and mixed-engine checks also exercise the actual JS sync engine.
 
 The mixed pairing legs, the Settings CSV and mixed-sync legs of `rn-off-test.mjs`, the store snapshot and
 reload refusal legs, and the default-layout Expo comparison explicitly opt in for their JS-dependent legs.
-Run the separate quit, URL-focus and private-window drivers with `SOLARA_REACT_NATIVE=1` while they still
+Run the separate quit and private-window drivers with `SOLARA_REACT_NATIVE=1` while they still
 use the JS harness.
 
 Instrumentation drivers in `apps/browser/scripts/perf/` that read React, JS store or JS launch counters
@@ -415,6 +416,9 @@ lose or leak data, or when the bug is invisible by eye and has shipped before.
 | `extras/raycast-solara` | Tab and profile ids, and what's typed into New Tab, are quoted in the AppleScript it sends; its answer reads back into the right tabs and profiles; a profile name matches whole, then by a start only one profile has, ignoring case, and a start several share names them instead of picking one | Script injection; New Window opening the wrong profile |
 
 ## What went, and why
+
+The Bootstrap Reload driver exercised React Native fast reload across renderer contexts, inspecting mounted
+React fibers and React Native pane roots. Those checks depend on the React Native runtime's reload lifecycle.
 
 | Removed | Why |
 | --- | --- |
@@ -669,10 +673,9 @@ one window to the other by frame. Hero focus deadlines retain the complete hero 
 ## Recently Closed menu
 
 Run `recently-closed-menu-test.mjs <Debug app> <fresh scratch directory>` in both window layouts.
-It reads the real History menu after hydration, restores an archived tab with JS command handlers disabled,
-then closes it again and checks that Swift updates the menu and retains the Show History shortcut. It also
-checks that an obsolete JS menu payload cannot replace the native archive rows. Use `--baseline` with API 107
-to skip the obsolete payload check. `RecentlyClosedMenuTests` covers titles, private tabs, ordering and caps.
+It reads the real History menu after hydration through the Debug probe, restores an archived tab, then closes it
+with ⌘W and checks the updated menu and the Show History shortcut. `RecentlyClosedMenuTests` covers titles, private
+tabs, ordering and caps.
 
 ## Native View and browser menu validation
 

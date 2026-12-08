@@ -825,7 +825,7 @@ public enum SidebarHoverCardRead {
     guard let data = NativeSidebarHoverCard.describe(windowId).data(using: .utf8) else { return nil }
     guard let source = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
     var result: [String: Any] = [:]
-    for key in ["kind", "phase", "opacity", "scale", "frame", "inWindow", "onScreen", "typingInCard", "buttons", "titleShown", "memory", "rows", "title", "more", "events"] { result[key] = source[key] }
+    for key in ["target", "kind", "phase", "opacity", "scale", "frame", "inWindow", "onScreen", "typingInCard", "buttons", "titleShown", "memory", "rows", "title", "more", "events"] { result[key] = source[key] }
     return result
   }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 
 const help = `Checks the native address field's focus and selection in the command panel.
 
@@ -32,57 +32,49 @@ const cases = [
   { name: "long URL, dark", url: long, appearance: "dark" },
 ];
 
-const instance = await launch(app, {
-  data: join(scratch, "data"), fresh: true, onboarded: true, probe: true,
-  switches: "--host-resolver-rules=MAP url-focus.test ~NOTFOUND",
-});
-const inApp = (body) => instance.eval(body, { timeout: 10000 });
-async function untilWindow(windowId, accept) {
-  const deadline = Date.now() + 8000;
-  let last;
-  while (Date.now() < deadline) {
-    const state = await instance.snapshot({ windowId }, { timeout: Math.max(1, deadline - Date.now()) });
-    last = state.windows.find((window) => window.id === windowId);
-    if (state.consistent && last && accept(last)) return last;
-    await sleep(80);
-  }
-  const { panelOpen, focusedURL, firstResponder, omnibox } = last ?? {};
-  assert.fail(JSON.stringify({ windowId, panelOpen, focusedURL, firstResponder, frame: omnibox?.frame }));
-}
-const press = (windowId, key, keyCode, options) =>
-  instance.probe("input.key", { windowId, key, keyCode, modifiers: [], ...options });
-
-try {
-  const windowId = await inApp("return Object.keys(ac.store.getState().windows)[0];");
-  for (const [index, test] of cases.entries()) {
-    await rep.check(test.name, async () => {
-      const tabId = await inApp(`
-        const store = ac.store.getState(), id = ${JSON.stringify(windowId)};
-        store.closePanel(id);
-        store.updateSettings({ appearance: ${JSON.stringify(test.appearance)}, addressBar: "toolbar", commandBarPlacement: "field", showFullUrl: false });
-        return store.newTab(id, { url: ${JSON.stringify(test.url)} });
-      `);
+const windowId = "w1";
+const tabId = "focus";
+for (const [index, test] of cases.entries()) {
+  await rep.check(test.name, async () => {
+    const instance = await launch(app, {
+      data: join(scratch, `case-${index}`), fresh: true, onboarded: true,
+      switches: "--host-resolver-rules=MAP url-focus.test ~NOTFOUND",
+      session: session({
+        windows: [{ id: windowId, activeTabIds: { default: tabId } }],
+        tabs: [{ id: tabId, url: test.url }],
+        settings: { appearance: test.appearance, addressBar: "toolbar", commandBarPlacement: "field", showFullUrl: false },
+      }),
+    });
+    const press = (key, keyCode, options) =>
+      instance.probe("input.key", { windowId, key, keyCode, modifiers: [], ...options });
+    const untilWindow = async (accept) => {
+      const snapshot = await instance.waitForSnapshot({
+        windowId, fields: ["windows.panelOpen", "windows.focusedURL", "windows.firstResponder", "windows.omnibox", "windows.toolbarHosts"],
+      }, ({ windows }) => windows[0] && accept(windows[0]), { timeout: 8000 });
+      return snapshot.windows[0];
+    };
+    try {
       const host = new URL(test.url).hostname;
-      const rest = await untilWindow(windowId, (window) =>
+      const rest = await untilWindow((window) =>
         !window.panelOpen && !window.focusedURL && window.toolbarHosts.some((bar) => bar.tabId === tabId && bar.urlHost === host));
-      const { handledBy } = await press(windowId, "l", 37, { modifiers: ["command"], focus: "page" });
+      const { handledBy } = await press("l", 37, { modifiers: ["command"], focus: "page" });
       assert.ok(["menu", "window"].includes(handledBy), `⌘L was handled by ${handledBy}`);
-      const readEditor = (start, end) => untilWindow(windowId, (window) =>
+      const readEditor = (start, end) => untilWindow((window) =>
         window.panelOpen && window.omnibox?.source === "anchor" && window.omnibox.focused &&
         window.focusedURL?.field === "url" && window.focusedURL.value === test.url &&
         window.focusedURL.selection.start === start && window.focusedURL.selection.end === end);
       const opened = await readEditor(0, test.url.length);
-      await press(windowId, "\uf703", 124, { responder: true });
+      await press("\uf703", 124, { responder: true });
       const right = await readEditor(test.url.length, test.url.length);
-      await press(windowId, "\uf702", 123, { responder: true });
+      await press("\uf702", 123, { responder: true });
       const left = await readEditor(test.url.length - 1, test.url.length - 1);
-      await press(windowId, "\u001b", 53, { responder: true });
-      const closed = await untilWindow(windowId, (window) => !window.panelOpen && !window.focusedURL);
+      await press("\u001b", 53, { responder: true });
+      const closed = await untilWindow((window) => !window.panelOpen && !window.focusedURL);
       writeFileSync(join(scratch, `${index}-native.json`), JSON.stringify({ rest, opened, right, left, closed }, null, 2));
       return { value: opened.focusedURL.value, selection: opened.focusedURL.selection, right: right.focusedURL.selection.start, left: left.focusedURL.selection.start };
-    });
-  }
-  process.exitCode = rep.summary() ? 0 : 1;
-} finally {
-  await instance.quit();
+    } finally {
+      await instance.quit();
+    }
+  });
 }
+process.exitCode = rep.summary() ? 0 : 1;

@@ -616,3 +616,12 @@ enum NativeSidebarUndo {
     NativeSplitChrome.hideNativeToast(watch.id, windowId: windowId)
   }
 }
+
+#if DEBUG
+@MainActor
+public enum TabMenuProbe {
+  public static func capture(windowId: String, tabId: String, choice: String?) -> [String: Any]? {
+    ContextMenuProbe.capture(choice: choice) { NativeTabMenu.open(tabId, windowId: windowId) }
+  }
+}
+#endif

@@ -900,6 +900,17 @@ public class ShellModule: Module {
 
 #if DEBUG
 @MainActor
+public enum ContextMenuProbe {
+  public static func capture(choice: String?, open: () -> Bool) -> [String: Any]? {
+    guard ShellContextMenuTest.input("arm", choice: choice)["error"] == nil else { return nil }
+    defer { _ = ShellContextMenuTest.input("clear", choice: nil) }
+    guard open() else { return nil }
+    let result = ShellContextMenuTest.input("read", choice: nil)
+    return result["items"] == nil ? nil : result
+  }
+}
+
+@MainActor
 private enum ShellContextMenuTest {
   private static var armedUntil: Date?
   private static var choice: String?

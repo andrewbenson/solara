@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/tab-menu-move-to-test.mjs <Debug app> <fresh output directory>");
@@ -14,17 +14,6 @@ const evidence = [];
 const results = [];
 let app;
 const save = () => writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
-const run = (body, timeout = 4000) => app.eval(body, { timeout });
-async function until(label, read, ms = 10000) {
-  const deadline = Date.now() + ms;
-  while (Date.now() + 300 < deadline) {
-    assert.ok(app.alive, `${label}: owned instance exited`);
-    const value = await read();
-    if (value) return value;
-    await sleep(60);
-  }
-  throw new Error(`${label}: deadline exceeded`);
-}
 async function check(name, fn) {
   try {
     const details = await fn();
@@ -38,15 +27,8 @@ async function check(name, fn) {
   }
   save();
 }
-async function tabMenu(windowId, tabId, choice = null) {
-  const armed = await run(`return expo.modules.SolaraShell.devContextMenu("arm", ${JSON.stringify(choice)});`);
-  assert.equal(armed.error, undefined, JSON.stringify(armed));
-  assert.equal(await run(`return expo.modules.SolaraSidebarDrag.devTabMenu(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`), true, "native store opens the menu");
-  return until("native menu model", async () => {
-    const model = await run('return expo.modules.SolaraShell.devContextMenu("read", null);');
-    return Array.isArray(model.items) ? model : null;
-  });
-}
+const tabMenu = (windowId, tabId, profileId) =>
+  app.probe("tab.menu", { windowId, tabId, ...(profileId === undefined ? {} : { profileId }) });
 const picture = (items, depth = 0) => items.flatMap((row) => {
   const pad = "  ".repeat(depth);
   if (row.separator) return [`${pad}────────────`];
@@ -66,9 +48,12 @@ try {
       tabs: [{ id: "a", url: "about:blank#a", title: "A" }, { id: "b", url: "about:blank#b", title: "B" }],
       settings: { warnBeforeMovingTabsToProfile: false, warnBeforeClosingWindow: false },
     }),
-    ready: "return !!ac.store && !!expo.modules.SolaraShell.devContextMenu && !!expo.modules.SolaraSidebarDrag.devTabMenu;",
   });
-  const state = await run("const s = ac.store.getState(); return { order: s.profileOrder, names: s.profileOrder.map((id) => s.profiles[id].name), own: s.tabs.b.profileId };");
+  const { profileOrder, profiles, tabs } = await app.waitForSnapshot({
+    windowId: "w1", fields: ["root.profileOrder", "root.profiles", "windows.chromeWindowNumber", "tabs.profileId"],
+  }, ({ windows, tabs }) => windows[0]?.chromeWindowNumber && tabs.some(({ id }) => id === "b"));
+  const state = { order: profileOrder, names: profileOrder.map(id => profiles.find(p => p.id === id).name),
+    own: tabs.find(({ id }) => id === "b").profileId };
 
   await check("Move to lists the profiles directly, the tab's own checked and disabled, then New Profile and Window", async () => {
     const model = await tabMenu("w1", "b");
@@ -88,24 +73,22 @@ try {
 
   await check("Choosing a profile from Move to still moves the tab", async () => {
     const target = state.order.find((id) => id !== state.own);
-    const model = await tabMenu("w1", "b", `profile:${target}`);
+    const model = await tabMenu("w1", "b", target);
     assert.equal(model.accepted, true, JSON.stringify(model));
-    const moved = await until("tab moved", async () => {
-      const s = await run("const s = ac.store.getState(); return Object.values(s.tabs).filter((t) => t.title === 'B' || t.url === 'about:blank#b').map((t) => t.profileId);");
-      return s.includes(target) ? s : null;
-    });
+    const { tabs } = await app.waitForSnapshot({ fields: ["tabs.title", "tabs.url", "tabs.profileId"] },
+      ({ tabs }) => tabs.some(t => t.profileId === target && (t.title === "B" || t.url === "about:blank#b")));
+    const moved = tabs.filter(t => t.title === "B" || t.url === "about:blank#b").map(t => t.profileId);
     return { target, moved };
   });
 
   await check("In incognito Move to has no profile items and no separator for them", async () => {
-    const before = await run("return ac.store.getState().windowOrder;");
-    await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "newIncognitoWindow", null);');
-    const found = await until("incognito window", async () => {
-      const s = await run("const s = ac.store.getState(); return { order: s.windowOrder, windows: s.windows };");
-      const id = s.order.find((id) => !before.includes(id) && s.windows[id]?.incognito);
-      return id && s.windows[id].tabIds.length ? { id, tabId: s.windows[id].tabIds[0] } : null;
-    });
-    const model = await tabMenu(found.id, found.tabId);
+    const before = (await app.snapshot({ fields: ["windows.id"] })).windows.map(({ id }) => id);
+    const key = await app.probe("input.key", { windowId: "w1", key: "n", keyCode: 45, modifiers: ["command", "shift"], focus: "window" });
+    assert.ok(["menu", "window"].includes(key.handledBy));
+    const newPrivateWindow = ({ windows }) => windows.find(w => w.incognito && !before.includes(w.id) && w.tabIds.length);
+    const found = newPrivateWindow(await app.waitForSnapshot({ fields: ["windows.incognito", "windows.tabIds", "windows.chromeWindowNumber"] },
+      (state) => newPrivateWindow(state)?.chromeWindowNumber));
+    const model = await tabMenu(found.id, found.tabIds[0]);
     const rows = moveTo(model);
     writeFileSync(join(output, "move-to-menu-incognito.txt"), `${picture(model.items).join("\n")}\n`);
     assert.ok(rows, "Move to submenu present");

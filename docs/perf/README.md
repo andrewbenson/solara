@@ -2,7 +2,7 @@
 
 How to measure Solara and gate a release on it. Every script prints its flags with `--help`, and its header
 documents the same flags, so you don't need to read the rest of a script to run it. Results from past
-comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.22-to-0.2.23.md), [0.2.23 → 0.2.24](0.2.23-to-0.2.24.md), [0.2.24 → 0.2.25](0.2.24-to-0.2.25.md), [0.2.25 → 0.2.26](0.2.25-to-0.2.26.md), [0.2.26 → 0.2.27](0.2.26-to-0.2.27.md).
+comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.22-to-0.2.23.md), [0.2.23 → 0.2.24](0.2.23-to-0.2.24.md), [0.2.24 → 0.2.25](0.2.24-to-0.2.25.md), [0.2.25 → 0.2.26](0.2.25-to-0.2.26.md), [0.2.26 → 0.2.27](0.2.26-to-0.2.27.md). The React Native-off comparison starts with [0.5.0 native tooling](0.5.0-native-tooling.md).
 
 ## Files
 
@@ -14,13 +14,14 @@ All of them are in `apps/browser/scripts/perf/`.
 | `../bookmarks-scale-bench.mjs` | bookmarks | Fixture HTML import (2,500), an Always bar (300), overflow menu, a 3,000-item folder and add/rename/move at 5,000 links. Native model/layout observations, main/JS run-loop stalls, footprint and optional process samples. |
 | `acperf.swift` | native | Process probes (rusage, phys_footprint, window on screen, quit) and `postkeys` (real key events posted to one pid with `CGEventPostToPid`), built on demand with swiftc. |
 | `acmark.m` | native | Injected into the bench's copy of the app: marks when a window's React content commits, and (`AC_BENCH_KEYLOG=1`) every key down the app's event loop sees. |
-| `acframes.m`, `frames-phase.mjs`, `frames-phase.test.mjs` | native | The frame rig (`native-bench.mjs --only frames`, `framecounts`): `acframes.m` is injected like `acmark.m` and records display-link ticks, main- and JS-thread run-loop busy time and layout counters; `frames-phase.mjs` drives the interactions and reads them; the test checks the window arithmetic. Rows: [What the frame rows measure](#what-the-frame-rows-measure). |
+| `acframes.m`, `frames-phase.mjs`, `frames-phase.test.mjs` | native | The frame rig (`native-bench.mjs --react-native --only frames`, `framecounts`): `acframes.m` is injected like `acmark.m` and records display-link ticks, main- and JS-thread run-loop busy time and layout counters; `frames-phase.mjs` drives the interactions and reads them; the test checks the window arithmetic. Rows: [What the frame rows measure](#what-the-frame-rows-measure). |
 | `scroll-frames.mjs` | native | Scroll smoothness on local pages that follow the scroll in script, rAF, canvas, scroll-driven animations, a smooth-scroll library and an inner scroller: real trackpad (phases and momentum, at 120, 90 or 60 events/s), wheel and key scrolls into a hidden instance (`acperf postscroll`, CDP keys), read from Chrome's trace. Rows: compositor draws, main frames, stale draws (a draw with no new main frame since the one before: script-placed content shows the old scroll position), rAF rate and gaps, per app. Its header has the details. |
 | `tab-actions.mjs`, `actabs.m` | native | Tab actions from the AppKit event to the last paint, on a session that looks like a real one (60 tabs, 2 profiles, pinned tiles and rows, groups, audible and loading tabs, 2 windows): sidebar click, ⌃Tab, ⌘1–9, ⌘T, ⌘-click, ⌘W, the row's ✕, pin and unpin, ⌃⇧PgDn. Sides (a bundle each, `--side-env` for extra environment) alternate launch by launch. Each action is split into event → store, React's commit, layout, the UI blocks on the main thread and AppKit's display + Core Animation commit, plus the shown page's frame, with React renders and commits per action. `actabs.m` is injected like `acmark.m`: it posts the key, mouse and menu events in-process and times every UI-manager flush to its Core Animation commit. |
 | `launch-trace.mjs` | native | Where the engine's start goes, two sides compared: Chrome's startup traces (`native-bench.mjs --only launch --trace-startup <categories>`), milestones from the process's creation (ChromeMain, BrowserMain, each process's first event) and the browser main thread's slices by name. |
 | `acsample.c`, `launch-samples.mjs` | native | The stretch the trace doesn't cover (ChromeMain → BrowserMain, ~100 ms): `acsample.c`, injected with `--env DYLD_INSERT_LIBRARIES`, samples the main thread every ~1 ms from before `main`; `launch-samples.mjs` symbolizes the samples against the unstripped framework (`dist/<v>/symbols`) and compares the functions in a window of two sides. How to run: its header. It found 0.2.31's +20 ms: the platform policy loader waiting on `/usr/bin/profiles`. |
-| `bench-entry.js`, `bench-channel.js` | native | The JS entry of the bench bundle: the app's `index.js` plus the command channel (`ac.journeys()` reads in-memory timing marks). |
-| `js-bench.mjs` | JS | React commits, renders, store updates and JS tasks per interaction, on a production bundle. |
+| `NativeChannel.swift`, `native-channel.mjs` | native, ratchet | A tool-only dylib and JSON client for the app's native workspace commands. The dylib calls the app's Cocoa scripting implementation from inside its own process. |
+| `bench-entry.js`, `bench-channel.js` | React Native fallback | The JS entry of the opt-in bench bundle and the command channel for historical React instrumentation. |
+| `js-bench.mjs` | React Native fallback | React commits, renders, store updates and JS tasks per interaction on a production bundle. |
 | `bench-app.js` | JS, render | The scenarios js-bench and render-bench run inside the app. **Not** part of native-bench. |
 | `seed.mjs` | JS, render | The big profile those runs start from: 200 tabs, 5000 history entries, 1000 bookmarks. |
 | `render-bench.mjs` | render | Wasted renders per interaction, using React's profiling build (`js-bench.mjs bundle <dir> --profiling 1`). |
@@ -33,11 +34,21 @@ All of them are in `apps/browser/scripts/perf/`.
 The app side of the JS benches is `apps/browser/src/lib/perfProbe.ts`. It only turns on in an isolated instance
 whose data folder holds a `perf-probe` file.
 
-Each bench drives the app through files in the instance's `SOLARA_DATA_DIR`:
+The native bench defaults to React Native off in Debug and Release. It ad hoc signs an app copy under an isolated
+bundle identifier and injects the benchmark library only into that copy. The library starts with
+`SOLARA_NATIVE_BENCH=1`, background mode and a private scratch command directory. It watches that directory for
+atomic requests, so idle windows have no command polling. Its Apple events target the app itself on AppKit's main
+queue. The channel acknowledges dispatch and the driver verifies the resulting page or workspace state.
+The installed app contains no native benchmark transport. The native timing clock starts in process, just before
+dispatching the workspace command. Native rows use the Chrome/window milestones and the app's native chrome
+commit notification. The JS launch row belongs to the React Native fallback.
+
+The benches use these files in the instance's `SOLARA_DATA_DIR`:
 
 | Files | Used by | Written by |
 |---|---|---|
-| `bench-cmd.js` → `bench-result.json` | native-bench | bench-channel.js (first line `// <id>`; the result carries the same id) |
+| `native-bench/request.json` → `native-bench/reply.json` | native-bench, ratchet | Native channel with a unique ID and expiry for each request. |
+| `bench-cmd.js` → `bench-result.json` | native-bench `--react-native` | bench-channel.js (first line `// <id>`; the result carries the same id) |
 | `bench-boot.json` | native-bench | bench-channel.js as it loads (the "JS running" mark) |
 | `bench-marks.jsonl` | native-bench | acmark.m (`content`/`committed` epoch ms per window; `keydown`/`made`/`window`/`char` per key with `AC_BENCH_KEYLOG`) |
 | `dev-eval.js` → `dev-eval-result.json` | js-bench, render-bench | the dev harness (`src/lib/devHarness.ts`) |
@@ -54,28 +65,16 @@ before the rename hold `Solara.app` instead, so the commands below find the cont
 1. **Build the candidate with `scripts/release.sh <v> --rc`.** That gives you `dist/<v>-rc/export/Solara.app`.
    A local Release build is a different app: it's unstripped (about 18 MB against 8.9 MB) and has no secure
    timestamp or notarization ticket, so its launch numbers don't stand for what ships.
-2. **Give each app a bench bundle that matches its `NATIVE_API_VERSION`.** native-bench swaps its own bundle
-   (`bench-entry.js`) into each app. That bundle has to match the app's native API (`apps/browser/src/nativeApi.tsx`
-   against `apiVersion` in `packages/shell/ios/AppModule.swift`). On a mismatch, every command fails with
-   "Native API skew".
-   - When both apps share a version, run the candidate's bundle on both (the default for `--control`). Then only
-     native code differs.
-   - When the versions differ (0.2.21 is version 4, 0.2.22 is version 5, 0.2.23 is version 6), pass the control its own bundle with
-     `--control-bundle`. Keep the bench bundle you gated a release with as `dist/<v>/bench/main.jsbundle`, so the
-     next gate can use it as the control. `dist/0.2.21/bench/` and `dist/0.2.22/bench/` hold the bundles from the
-     0.2.22 gate.
-   - js-bench runs each app's own `Contents/Resources/main.jsbundle`.
-   - 0.2.32 and earlier predate the rename: same version 8, but their native modules are `Netnyahoo*`, so the
-     candidate's bundle can't run on them. Pass `--control-bundle dist/0.2.32/bench/main.jsbundle` (built from
-     `git archive v0.2.32`). Both benches accept a pre-rename bundle's `nn`/`nnPerf` names.
-3. **Interleave the two apps.** Run both in one native-bench process with `--control`. It alternates the apps run
-   by run, putting the control first on even runs, so both see the same machine. Don't run the apps as two
-   separate jobs. The 0.2.22 gate ran 0.2.21 and the RC 15 minutes apart and chased a launch "regression" that
-   was only drift. For js-bench, alternate `run --runs 1 --append 1` between the two labels, in a fresh `--out`.
+2. **Use the apps' default native layout with React Native off.** A native comparison keeps each copy's resources
+   and works across the native API versions used by React Native-off builds. For a fallback comparison, use `--react-native`
+   and pass version-matched `--bundle` and `--control-bundle` if the two native APIs differ.
+3. **Interleave the two apps.** Run both in one native-bench process with `--control`. It alternates which app
+   runs first in each round so both see the same machine.
 4. **Use a quiet machine.** Before starting, check `ps` for other agents' builds, benches and test instances. When
    the timing is what you're measuring, run one bench at a time.
    - Pick your own `--port`.
-   - On a Mac without the Developer ID identity (the Hill Studio), set `BENCH_SIGN_IDENTITY=-`: native-bench re-signs both copies ad hoc, without the team-only entitlements. Say "ad hoc copies on both sides" in the write-up.
+   - The native path ad hoc signs both copies. Report that in the comparison. For the React Native fallback,
+     `BENCH_SIGN_IDENTITY=-` selects the same signing mode.
    - From js-bench's bench revision 7 on, both benches run their instances offline: they resolve only 127.0.0.1 and
      localhost (`BENCH_ALLOW_NETWORK=1` lifts it), so uBlock Origin keeps its bundled lists. native-bench's
      templates wait for uBO's selfie and turn its list updates off, and both sides start from one template's uBO
@@ -117,17 +116,9 @@ before the rename hold `Solara.app` instead, so the commands below find the cont
 V=0.2.23 PREV=0.2.22 OUT=<your scratch dir>/gate
 scripts/release.sh $V --rc
 CAND=dist/$V-rc/export/Solara.app CONTROL=$(ls -d dist/$PREV/export/*.app)
-# Native. Omit --control-bundle when both apps share NATIVE_API_VERSION.
 node apps/browser/scripts/perf/native-bench.mjs --out $OUT/nb --port 9478 \
-  --app $CAND --label rc \
-  --control $CONTROL --control-label $PREV --control-bundle dist/$PREV/bench/main.jsbundle \
+  --app $CAND --label rc --control $CONTROL --control-label $PREV \
   --only launch,session,windows --launch-runs 6 --runs 2
-# JS: alternate the apps one run at a time.
-for i in 1 2 3; do for app in $PREV:$CONTROL rc:$CAND; do
-  node apps/browser/scripts/perf/js-bench.mjs run --app ${app#*:} --bundle ${app#*:}/Contents/Resources/main.jsbundle \
-    --label ${app%%:*} --runs 1 --append 1 --out $OUT/js
-done; done
-node apps/browser/scripts/perf/js-bench.mjs compare $OUT/js/$PREV.json $OUT/js/rc.json
 scripts/agent/unregister-builds
 ```
 
@@ -136,7 +127,9 @@ For a question that the phases don't answer, don't fork native-bench into a prob
 
 - `--prepared` reuses the signed copies without rebuilding or re-signing.
 - `--only switch`, `newtab`, `memory`, `idle` or `newwindow` runs one part of a session.
-- `--only newtabkey,navigate` runs the J2 and J4 journeys from real key events (below). Add `--journey-n` (iterations per run, default 10) and `--page-port`.
+- `--only navigate` loads a local URL in the selected tab and reads its DOM, first frame and paint milestones over DevTools.
+  Add `--journey-n` for the iteration count. `--react-native --only newtabkey,navigate` runs the historical J2 and
+  J4 key-input instrumentation.
 - `--env K=V` passes extra environment, such as a trace switch or an extra `DYLD_INSERT_LIBRARIES`.
 - `--hold <secs>` keeps each measured instance alive so you can attach `lldb -p`, `heap` or `vmmap`.
 
@@ -283,8 +276,16 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 ### In the release gate
 
 Step 4b of the release skill: `ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app` must print `ratchet: ok` before
-publishing. It checks two native startup seeds and the Node micro-counts. It reports the JS-only app scenarios
-as inapplicable. Run the benchmark-bundle mode to get a JS report for `ratchet.mjs lower`.
+publishing. Both seed sizes must restore and load a page, create a tab, navigate it, switch back, open a separate window,
+close the tab and window, and quit cleanly. The gate also checks the Node micro-counts. Run the benchmark-bundle
+mode to get a JS report for `ratchet.mjs lower`.
+
+The shipped gate retires the old JavaScript counters. Startup, idle, tab switch, page load and open/close have
+native counterparts in native-bench or the seeded ratchet. Typing, pointer hover, scroll, profile swipe,
+store-update and persistence measurements in js-bench use the React Native harness, and their React commits,
+selectors, timers and store counters cannot measure Swift UI work. Their historical reports and fallback runner
+remain available. The new native scenarios check behavior and leave performance ceilings to the measured
+native rows and the existing Node counters.
 
 ### Node instruction counts
 
@@ -404,7 +405,7 @@ command starts.
 
 ### What the frame rows measure
 
-`--only frames` (timings, run under the perflab lock) and `--only framecounts` (counts, no lock) run the app's own UI
+With `--react-native`, `--only frames` (timings under the perflab lock) and `--only framecounts` (counts) run the app's UI
 interactions on the big seed (200 tabs in two profiles) and ask, per interaction, how many frames the main thread
 delivered. `--frames-n` repetitions (default 8; `framecounts` at most 3) per run, `--runs` runs per app, interleaved
 with `--control`. They need the display on: `acperf display` is checked before and after, a run on an asleep or

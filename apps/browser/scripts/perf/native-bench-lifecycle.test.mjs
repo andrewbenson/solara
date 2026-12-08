@@ -33,6 +33,7 @@ function driver({ pendingLaunch, pendingQuit, bootError, quitError, stallError =
   const context = vm.createContext({
     FatalError: class FatalError extends Error {},
     opt: { port: undefined, env: [], hold: "0" },
+    native: false,
     base: () => "http://127.0.0.1:1234",
     Cdp: class { close() {} },
     join,

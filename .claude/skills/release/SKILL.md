@@ -276,9 +276,9 @@ are counts, not timings):
 node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<version>-rc/export/Solara.app   # dist/<version>/export without an rc
 ```
 
-`--own` launches the release in its default native mode. The small and large session seed pages must load and
-both instances must quit within 15 s. It reports the JS app counts as inapplicable and still checks the Node
-micro-counts. It must print `ratchet: ok`. Use the benchmark-bundle mode to measure the React Native fallback.
+`--own` launches the release in its default native mode. Both seed sizes must restore a page, open, navigate and
+switch tabs, open and close a window, and quit within 15 s. The gate checks the Node micro-counts and must print
+`ratchet: ok`. The benchmark-bundle mode measures the React Native fallback separately.
 The wall-clock gate is a separate step in `docs/perf/README.md`.
 
 ### 4c. Perf gate: the RC against the previous stable release (stable only)
@@ -286,7 +286,7 @@ The wall-clock gate is a separate step in `docs/perf/README.md`.
 Every stable release is timed against the previous stable one before it publishes (never against a nightly: the
 control is `dist/<previous stable>/export/Solara.app`), and ships only when every row is the same or
 better (`docs/perf/README.md` › Gating a release: native-bench with `--control dist/<previous>/export/Solara.app`,
-interleaved, launch x6+ and session x2, then js-bench alternating the two apps). It runs alone on a quiet Mac, holding
+interleaved, launch x6+, session x2 and standalone windows x2, with React Native off). It runs alone on a quiet Mac, holding
 the perflab lock, after the smoke test and the ratchet. Call a row a regression only when the ranges separate.
 Afterwards read `scripts/agent/cpu-cap`'s log (`cpu-cap.log`): a pause of the bench or its instances during the run
 invalidates it, so rerun. Put the numbers in `docs/perf/<previous>-to-<version>.md`.

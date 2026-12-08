@@ -169,6 +169,7 @@ __attribute__((constructor)) static void Start(void) {
   if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundlePath containsString:@"Helper"]) return;
   gOut = fopen([NSString stringWithFormat:@"%s/bench-marks.jsonl", dir].UTF8String, "a");
   if (!gOut) return;
+  BOOL native = getenv("SOLARA_NATIVE_BENCH") != NULL;
   const char *trace = getenv("SOLARA_LAYOUT_TRACE");
   gLayoutTrace = trace && strcmp(trace, "1") == 0;
   if (gLayoutTrace) {
@@ -182,7 +183,7 @@ __attribute__((constructor)) static void Start(void) {
       CFRunLoopAddTimer(CFRunLoopGetMain(), retry, kCFRunLoopCommonModes);
       CFRelease(retry);
     }
-    if (!HookLayoutTrace()) {
+    if (!native && !HookLayoutTrace()) {
       __block int tries = 0;
       CFRunLoopTimerRef retry = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.5, 0.5, 0, 0, ^(CFRunLoopTimerRef timer) {
         if (HookLayoutTrace() || ++tries >= 20) CFRunLoopTimerInvalidate(timer);
@@ -213,6 +214,14 @@ __attribute__((constructor)) static void Start(void) {
       if (HookSignposts() || ++tries >= 20) CFRunLoopTimerInvalidate(t);
     });
     CFRunLoopAddTimer(CFRunLoopGetMain(), retry, kCFRunLoopCommonModes);
+  }
+  if (native) {
+    [NSNotificationCenter.defaultCenter addObserverForName:@"SolaraWindowChromeCommitted" object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) {
+      NSView *shell = [note.object isKindOfClass:NSView.class] ? note.object : nil;
+      if (shell.window) Mark(@"chromeCommitted", shell.window.windowNumber);
+    }];
+    return;
   }
   [NSNotificationCenter.defaultCenter addObserverForName:@"RCTContentDidAppearNotification" object:nil queue:nil
                                               usingBlock:^(NSNotification *note) {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// React Native fallback only. For shipped (React Native off) builds, use native-bench and ratchet run --own.
 // JS/React benchmark for Solara on a production (Hermes) bundle: what each interaction costs the JS thread
 // (React commits and renders, store updates, native→JS tasks, timers, document writes), counted by the opt-in probe
 // in src/lib/perfProbe.ts. Gate recipe and the other benches: docs/perf/README.md.

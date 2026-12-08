@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -485,18 +486,19 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
   if (flags.bundle || flags.lib || flags["native-work"])
     throw new Error("--own checks the shipped app without JS scenarios; omit --bundle, --lib and --native-work");
   const source = flags.app ? resolve(flags.app) : newestApp();
-  if (!existsSync(join(source, "Contents/Resources/main.jsbundle")))
-    throw new Error("--own needs a Release app with its fallback bundle");
-  const [{ launch, session, sleep }, { buildSeed }, { startServer }, { resignForBench }] = await Promise.all([
+  const [{ launch, session, sleep }, { buildSeed }, { startServer }, { isolateBenchCopy, resignForBench }, { awaitQuiet, NativeChannel, nativeChannelLibrary }] = await Promise.all([
     import("../../../../scripts/lib/instance.mjs"),
     import("./seed.mjs"),
     import("./js-bench.mjs"),
     import("./bench-signing.mjs"),
+    import("./native-channel.mjs"),
   ]);
   const work = mkdtempSync(join(out, "release-"));
   const app = join(work, "Solara.app");
   sh("cp", ["-cR", source, app]);
-  resignForBench(source, app);
+  isolateBenchCopy(app);
+  resignForBench(source, app, { extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
+  const library = nativeChannelLibrary(join(out, "tools"));
   const version = sh("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleShortVersionString", join(app, "Contents/Info.plist")]).trim();
   const server = await startServer(Number(flags.port ?? 47831));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -508,40 +510,72 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       const url = files?.["session.json"].tabs.find((tab) => tab.id === active)?.url ?? `${origin}/small`;
       const expected = `Page ${new URL(url).pathname.split("/").at(-1)}`;
       const fixture = seed === "small" ? session({ tabs: [{ id: "bench", url }] }) : undefined;
+      const data = join(work, seed);
+      mkdirSync(data, { mode: 0o700 });
+      const channel = new NativeChannel(data, () => instance?.alive);
+      await awaitQuiet();
       const instance = await launch(app, {
-        data: join(work, seed), files, session: fixture, onboarded: true, js: "none", ready: false,
-        env: { SOLARA_REACT_NATIVE: null, SOLARA_RELEASE_LAUNCH: "1" },
+        data, files, session: fixture, onboarded: true, js: "none", ready: false, keepData: true,
+        env: {
+          SOLARA_REACT_NATIVE: null, SOLARA_RELEASE_LAUNCH: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_NATIVE_BENCH: "1",
+          SOLARA_CLI_HOME: join(data, "cli"), DYLD_INSERT_LIBRARIES: library,
+        },
+        args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
       });
-      let loaded = false;
-      try {
+      const loaded = async (target, title) => {
         for (const end = Date.now() + 20000; instance.alive && Date.now() < end; await sleep(100)) {
-          const page = await instance.page((target) => target.url === url, { timeout: 1000 }).catch(() => null);
+          const page = await instance.page((item) => item.url === target, { timeout: 1000 }).catch(() => null);
           if (!page) continue;
           try {
-            loaded = await page.eval(`document.readyState === "complete" && document.title === ${JSON.stringify(expected)}`,
-              { timeout: 1000 }).catch(() => false);
+            if (await page.eval(`document.readyState === "complete" && document.title === ${JSON.stringify(title)}`,
+              { timeout: 1000 }).catch(() => false)) return;
           } finally {
             page.close();
           }
-          if (loaded) break;
         }
-        if (!loaded) throw new Error(`${seed} seed page did not load (log: ${instance.log})`);
+        throw new Error(`${seed}: ${target} did not load (log: ${instance.log})`);
+      };
+      let quit;
+      let quitMs;
+      try {
+        await loaded(url, expected);
         if (!instance.output().includes("[launch] React Native is off") || instance.output().includes("[launch] Starting React Native"))
           throw new Error(`${seed} seed did not launch with React Native off (log: ${instance.log})`);
+        const snapshot = () => channel.send("snapshot").then(({ windows }) => windows);
+        const windows = await snapshot();
+        const window = windows.find((w) => w.tabs.some((t) => t.url === url));
+        assert.ok(window?.active, "the restored native window has an active tab");
+        await channel.send("newTab", { url: `${origin}/native-open` });
+        await loaded(`${origin}/native-open`, "Page native-open");
+        const tab = (await snapshot()).find((w) => w.id === window.id)?.active;
+        assert.ok(tab && tab !== window.active, "the new tab is selected");
+        await channel.send("navigate", { window: window.id, tab, url: `${origin}/native-nav` });
+        await loaded(`${origin}/native-nav`, "Page native-nav");
+        await channel.send("activate", { window: window.id, tab: window.active });
+        assert.equal((await snapshot()).find((w) => w.id === window.id)?.active, window.active);
+        await channel.send("closeTab", { window: window.id, tab });
+        await channel.send("newWindow", { url: `${origin}/native-window` });
+        await loaded(`${origin}/native-window`, "Page native-window");
+        const opened = (await snapshot()).find((w) => w.tabs.some((t) => t.url === `${origin}/native-window`));
+        assert.ok(opened && opened.id !== window.id, "the new page opened in a separate window");
+        await channel.send("closeWindow", { window: opened.id });
+        const restored = await snapshot();
+        assert.ok(!restored.some((w) => w.id === opened.id || w.tabs.some((t) => t.id === tab)), "the native tab and window closed");
       } finally {
         const started = Date.now();
-        const quit = await instance.quit();
-        if (quit.how !== "quit" || Date.now() - started > 15000)
-          throw new Error(`${seed} seed did not quit within 15 s (log: ${instance.log})`);
+        quit = await instance.quit();
+        quitMs = Date.now() - started;
       }
-      mark(`PASS ${seed} seed: restored page loaded with React Native off and quit within 15 s`);
+      if (quit.how !== "quit" || quitMs > 15000)
+        throw new Error(`${seed} seed quit via ${quit.how} in ${quitMs} ms (log: ${instance.log})`);
+      mark(`PASS ${seed} seed: restored, opened, navigated, switched and closed tabs and windows with React Native off; quit within 15 s`);
     }
   } finally {
     server.close();
     server.closeAllConnections();
   }
   const omitted = ["exact", "noisy", "stalls"].map((tier) => `${Object.keys(ceilings[tier] ?? {}).length} ${tier}`);
-  mark(`0 of ${JOURNEYS.length + 2} seeded JS scenarios ran; ${omitted.join(", ")} app ceilings are not applicable`);
+  mark(`Retired for the shipped mode: ${JOURNEYS.length + 2} seeded JS scenarios and ${omitted.join(", ")} ceilings measure React Native work or depend on its harness`);
   rmSync(work, { recursive: true, force: true });
 }
 

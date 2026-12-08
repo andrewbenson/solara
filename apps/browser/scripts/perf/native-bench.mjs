@@ -7,6 +7,7 @@
 //   node apps/browser/scripts/perf/native-bench.mjs --app <Solara.app> --out <dir> [options]
 //     --label <name>          name of this set of results (default: the folder two levels above the app, so
 //                             dist/0.2.22/export/Solara.app is "0.2.22")
+//     --react-native         use the fallback JS channel for React-specific instrumentation phases.
 //     --bundle <file>         Hermes bundle of scripts/perf/bench-entry.js to run (built from the working tree when
 //                             omitted). Pass the same file to a before and an after run so only native code differs.
 //                             It must match the app's NATIVE_API_VERSION, or every command fails with the skew.
@@ -15,7 +16,7 @@
 //                             candidate; each side's results land in <out>/<its label>/results.json.
 //     --control-bundle <file> the control's bundle (default: --app's bundle); --control-label <name> (default as --label)
 //     --prepared              --app (and --control) are copies this script already prepared (<out>/<label>/app/
-//                             Solara.app: bundle swapped in, signed for the marker): run them in place, without
+//                             Solara.app, signed for the marker): run them in place, without
 //                             building a bundle, copying or signing. `--only prepare` makes those copies and exits.
 //     --runs <n>              session and windows runs (default 3); --launch-runs <n> cold launches (default 5)
 //     --idle <secs>           each idle window (default 60)
@@ -26,14 +27,13 @@
 //                                          only those parts of a session run (still with the 20 tabs they're measured
 //                                          with; the settling waits only the chosen parts need). Compare runs made
 //                                          with the same --only.
-//                               newtabkey  J2: a real ⌘T key event into the app → its command bar committed, on screen and
+//                               newtabkey  React Native fallback instrumentation for J2: a real ⌘T key event into the app → its command bar committed, on screen and
 //                                          typeable; a keystroke → its suggestions on screen (one instance per run), and →
 //                                          the Core Animation commit (keyShown) and display frame (keyFrame) that show it,
 //                                          marked the same way for the RN and the native bar
-//                               navigate   J4: a real Enter in the command bar with a local test page's URL → the engine
-//                                          asked to load, navigation started, committed, first contentful paint; from a new
-//                                          tab's bar (⌘T) and from a page's panel (⌘L). Same instance as newtabkey.
-//                               frames     the frame rig (frames-phase.mjs, acframes.m): per interaction of the four journeys
+//                               navigate   native navigation of an existing tab → local page paint and first frame.
+//                                          With --react-native, run the J4 Enter journey from ⌘T and ⌘L instead.
+//                               frames     the React Native fallback frame rig (frames-phase.mjs, acframes.m): per interaction of the four journeys
 //                                          (command bar, tab switch, sidebar collapse/expand/scroll/hover, profile swipe, new
 //                                          window) on the big seed, display-link frames over 8.33/16.7 ms, worst frame, main
 //                                          and JS thread busy time. --frames-n repetitions (default 8). Needs the display on.
@@ -48,7 +48,7 @@
 //                               churn      leak check: open and close 10 tabs 5 times
 //                               sample     main-thread `sample`s, idle and while switching and scrolling
 //                               prepare    prepare the app copies and exit (see --prepared)
-//                               prepare-fixture migrate and verify a big fixture once, quit, save --fixture-out
+//                               prepare-fixture with --react-native, migrate and verify a big fixture once, quit, save --fixture-out
 //     --candidate-env K=V     repeatable: extra environment for the candidate's instances only
 //     --control-env K=V       repeatable: extra environment for the control's instances only; with the same app as
 //                             --app and --control, this compares two switches of one build
@@ -88,7 +88,8 @@
 //     --port <n>              the instances' CDP port (default: a free one per launch); refused while anything listens on it
 //     --compare <a.json>      print a before/after table against another run's results.json
 //     --report <b.json>       print the table for saved results (with --compare, before/after) without running
-//     Environment: BENCH_ALLOW_APP_NAP=1 leaves App Nap on (the control for the App Nap row); BENCH_ALLOW_NETWORK=1 lets
+//     Environment: BENCH_MAX_LOAD=<n> waits up to 20 minutes before each launch for the 1-minute load to fall below n.
+//                  BENCH_ALLOW_APP_NAP=1 leaves App Nap on (the control for the App Nap row); BENCH_ALLOW_NETWORK=1 lets
 //                  instances resolve hosts other than 127.0.0.1 and localhost (off by default: uBlock Origin's list mirrors
 //                  differ, so its memory depended on which one it drew); BENCH_DEBUG=1 logs switches;
 //     BENCH_CMD_TIMEOUT_MS=<ms> how long a command to the app may take to answer (default 30000; raise it for a dry run
@@ -98,7 +99,7 @@
 // `errors`, and the next run goes on; the exit status is then 3. A native API skew or a
 // still-running instance stops the bench) and a summary table (median, min–max over runs) on stdout.
 // Needs: Node 22+, swiftc (builds scripts/perf/acperf.swift), clang (builds scripts/perf/acmark.m, loaded into the copy
-// of the app to mark when a window's content appears), the app signed with an identity in the keychain.
+// of the app to mark when a window's chrome commits), and a local app bundle to copy and sign.
 //
 // Sections (MARK:)
 //   Probes          acperf() runs acperf.swift (rusage, waitwindow, newwindow, quit); markerLibrary() builds acmark.m;
@@ -106,24 +107,24 @@
 //   Test pages      PAGE_SCRIPT (window.__ac: fcp, frame, visibility, shown), staticPage, animPage, the local server
 //   CDP             Cdp: page targets and their window.__ac
 //   App instances   prepareApp (copy, bundle, marker entitlements, re-sign), buildBundle, Instance (hidden `open -g -n`
-//                   launch, the bench-cmd.js → bench-result.json channel of bench-channel.js, marks(), quit)
+//                   launch, native JSON command channel or the React Native fallback, marks(), quit)
 //   Phases          makeTemplate (the seeded data folder each run copies), launchRun, sessionRun, windowsRun, newWindow,
 //                   idleWindow, throttled, throttleRun, churnRun, sampleRun
 //   Report          summary() builds every row below; printTable
 //   Main            options, the candidate and control sides, interleaved()
 //
 // Rows: the function that measures each, and what it waits on. Launch rows count from just before `open`; command rows
-// from Date.now() in the app's JS as the command starts (ac.now()).
+// from an in-process timestamp immediately before the native workspace command or React Native fallback call.
 //   launch → window shown                   launchRun   acperf waitwindow: the pid's first on-screen window ≥ 300×200
 //                                                        with alpha > 0 (CEF builds show it empty, SolaraCore with content)
 //   launch → window shown with its content  launchRun   the later of that and acmark's commit of the Core Animation
-//                                                        transaction carrying the first React root's content
+//                                                        transaction for native chrome or the React Native root
 //   launch → JS running                     launchRun   bench-boot.json, written as bench-channel.js loads (after the
 //                                                        app's index.js and its imports)
 //   launch → first page painted             launchRun   the seed tab's first-contentful-paint (PerformanceObserver)
 //   launch → first page's first frame       launchRun   the seed tab's first requestAnimationFrame callback
 //   idle CPU / idle wakeups/s (…)           sessionRun  idle: idleWindow(), acperf rusage over the process tree --idle
-//                                                        secs apart with the channel paused, at 1 tab and at 20
+//                                                        secs apart at 1 tab and at 20. The native channel is event driven.
 //   memory (phys_footprint), …              sessionRun  memory: footprint() of the tree at 1 tab (30 s after launch,
 //                                                        after the idle window), 10 tabs (+10 s), 20 tabs (+15 s), and
 //                                                        closed back to 1 (+30 s); "browser process" rows: that process
@@ -161,7 +162,7 @@
 //                                                        typeable) don't wait on a frame and pool every run
 // Also printed: "Hidden tabs" (throttleRun), the browser process after each churn round, main-thread sample summaries.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -169,6 +170,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { launch as launchInstance, uiGateLaunching } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
+import { awaitQuiet, NativeChannel, nativeChannelLibrary } from "./native-channel.mjs";
+import { isolateBenchCopy, resignForBench } from "./bench-signing.mjs";
 import { fixtureReady, querySample, validateFixtureManifest } from "./omnibox-gate.mjs";
 import { writeSwitches } from "./js-bench.mjs";
 import { frameRows, frameTable, framesLibrary, framesRun, stallTable } from "./frames-phase.mjs";
@@ -183,6 +186,7 @@ const { values: opt } = parseArgs({
     out: { type: "string", default: join(tmpdir(), "ac-native-bench") },
     label: { type: "string" },
     bundle: { type: "string" },
+    "react-native": { type: "boolean" },
     runs: { type: "string", default: "3" },
     "launch-runs": { type: "string", default: "5" },
     idle: { type: "string", default: "60" },
@@ -246,6 +250,9 @@ function framedRow(name, runs, get, unit) {
 }
 
 const toolDir = join(opt.out, ".tools");
+const preparedChannel = opt.prepared && opt.app && existsSync(join(dirname(resolve(opt.app)), "prepared.json"))
+  ? JSON.parse(readFileSync(join(dirname(resolve(opt.app)), "prepared.json"), "utf8")).channel : null;
+const native = !opt["react-native"] && !opt.bundle && !opt["control-bundle"] && (!opt.prepared || preparedChannel === "native");
 function acperf(...args) {
   const bin = join(toolDir, "acperf");
   const src = join(here, "acperf.swift");
@@ -330,12 +337,13 @@ function usageDelta(a, b) {
   return { total, kinds };
 }
 
-const footprint = (snap) => {
+const footprint = (snap, field = "footprint") => {
   const kinds = {};
   let total = 0;
   for (const u of snap) {
-    kinds[u.kind] = (kinds[u.kind] ?? 0) + u.footprint / 1048576;
-    total += u.footprint / 1048576;
+    const mib = u[field] / 1048576;
+    kinds[u.kind] = (kinds[u.kind] ?? 0) + mib;
+    total += mib;
   }
   return { totalMB: total, processes: snap.length, kinds };
 };
@@ -498,6 +506,12 @@ function prepareApp(app, out, bundle) {
   rmSync(copy, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   execFileSync("cp", ["-Rc", app, copy]);
+  isolateBenchCopy(copy);
+  if (!bundle) {
+    resignForBench(app, copy, { extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
+    writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, channel: "native" }));
+    return copy;
+  }
   cpSync(bundle, join(copy, "Contents/Resources/main.jsbundle"));
   const info = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" }).stderr;
   const identity = process.env.BENCH_SIGN_IDENTITY ?? info.match(/^Authority=(.+)$/m)?.[1] ?? "-";
@@ -549,6 +563,11 @@ class Instance {
     this.seq = 0;
     this.env = [];
     this.stalls = {};
+    if (native) {
+      rmSync(join(dataDir, "app.out.log"), { force: true });
+      rmSync(join(dataDir, "native-bench"), { recursive: true, force: true });
+      this.channel = new NativeChannel(dataDir, () => this.alive());
+    }
   }
   async launch() {
     if (stopping) throw new Error("the bench is stopping");
@@ -560,9 +579,15 @@ class Instance {
       if (stopping) throw new Error("the bench is stopping");
       const w = acperf("waitwindow", String(this.pid), "60");
       this.windowAt = w.code === 0 ? +w.out : NaN;
-      const boot = await this.waitFile("bench-boot.json", 60_000);
-      if (stopping) throw new Error("the bench is stopping");
-      this.jsStart = boot?.jsStart ?? NaN;
+      if (native) {
+        if (!this.instance.output().includes("[launch] React Native is off"))
+          throw new Error(`React Native off launch was not confirmed (log: ${this.instance.log})`);
+        await this.channel.send("ping");
+      } else {
+        const boot = await this.waitFile("bench-boot.json", 60_000);
+        if (stopping) throw new Error("the bench is stopping");
+        this.jsStart = boot?.jsStart ?? NaN;
+      }
       await this.measureStalls("startup", async () => {}, { cumulative: true });
       return this;
     } catch (error) {
@@ -576,12 +601,17 @@ class Instance {
     if (spawnSync("pgrep", ["-f", main]).status === 0) throw new Error("a bench instance is still running");
     const extra = [...opt.env, ...this.side.env, ...this.env].filter((e) => !e.startsWith("DYLD_INSERT_LIBRARIES="));
     writeSwitches(this.dataDir, extra.find((e) => e.startsWith("SOLARA_SWITCHES="))?.slice(19));
-    const dyld = [markerLibrary(), stallLibrary(toolDir), ...(this.frames ? [framesLibrary(toolDir, here)] : []), ...opt.env.filter((e) => e.startsWith("DYLD_INSERT_LIBRARIES=")).map((e) => e.slice(22))].join(":");
+    const dyld = [markerLibrary(), stallLibrary(toolDir), ...(native ? [nativeChannelLibrary(toolDir)] : []), ...(this.frames ? [framesLibrary(toolDir, here)] : []), ...opt.env.filter((e) => e.startsWith("DYLD_INSERT_LIBRARIES=")).map((e) => e.slice(22))].join(":");
+    if (process.env.BENCH_MAX_LOAD) await awaitQuiet(() => stopping);
+    if (stopping) throw new Error("the bench is stopping");
     this.instance = await launchInstance(this.app, {
       data: this.dataDir, port: this.port || undefined, js: "none", ready: false, scratchMarker: false, keepData: true,
       env: {
-        SOLARA_REACT_NATIVE: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_UPDATE_FEED_URL: this.feed, DYLD_INSERT_LIBRARIES: dyld,
+        SOLARA_DRAW_WINDOWS: "1", SOLARA_UPDATE_FEED_URL: this.feed, DYLD_INSERT_LIBRARIES: dyld,
+        SOLARA_CLI_HOME: join(this.dataDir, "cli"),
         ...Object.fromEntries(extra.map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)])),
+        SOLARA_REACT_NATIVE: native ? "0" : "1", SOLARA_NATIVE_BENCH: native ? "1" : null,
+        ...(native ? { SOLARA_RELEASE_LAUNCH: "1" } : {}),
       },
       args: ["--mute-audio", ...(process.env.BENCH_ALLOW_NETWORK ? [] : ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]), ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])],
     });
@@ -623,7 +653,11 @@ class Instance {
     }
     return null;
   }
+  command(action, args) {
+    return this.channel.send(action, args);
+  }
   async run(body, timeout = +(process.env.BENCH_CMD_TIMEOUT_MS ?? 30_000)) {
+    if (native) throw new Error("this phase requires --react-native");
     const id = `b${process.pid}-${++this.seq}-${Date.now()}`;
     writeFileSync(join(this.dataDir, "bench-cmd.js"), `// ${id}\nvar ac = typeof ac === "undefined" ? nn : ac;\n${body}`);
     const r = await this.waitFile("bench-result.json", timeout, (v) => v.id === id);
@@ -787,7 +821,8 @@ async function makeTemplate(side) {
     if (nested(source, resolve(dir)) || nested(resolve(dir), source)) throw new Error("fixture input must be outside the benchmark template directory");
   }
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
   if (opt["fixture-template"]) {
     const source = resolve(opt["fixture-template"]);
     const manifest = validateFixtureManifest(JSON.parse(readFileSync(join(source, "fixture.json"), "utf8")), base());
@@ -803,9 +838,17 @@ async function makeTemplate(side) {
   writeFileSync(join(dir, "bench-offline"), "1");
   const app = await new Instance(side, dir).launch();
   try {
-    await app.run(`const w = ${WINDOW}; ac.store.getState().newTab(w, { url: "${base()}/static?id=seed" }); return w;`);
-    await app.pageState("id=seed", 30_000, (s) => s.fcp);
-    await app.run(`const s = ac.store.getState(); const w = ${WINDOW};
+    const url = `${base()}/static?id=seed`;
+    if (native) await app.command("newTab", { url });
+    else await app.run(`const w = ${WINDOW}; ac.store.getState().newTab(w, { url: ${JSON.stringify(url)} }); return w;`);
+    if (!(await app.pageState("id=seed", 30_000, (s) => s.fcp))) throw new Error("seed page never painted");
+    if (native) {
+      const { windows } = await app.command("snapshot");
+      const keep = windows.find((w) => w.tabs.some((t) => t.url === url));
+      if (!keep) throw new Error("seed tab is missing from the native workspace");
+      await keepSeedTab(app, keep);
+      for (const window of windows) if (window.id !== keep.id) await app.command("closeWindow", { window: window.id });
+    } else await app.run(`const s = ac.store.getState(); const w = ${WINDOW};
       const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
       for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id);
       for (const id of s.windowOrder) if (id !== w) ac.store.getState().closeWindow(id);
@@ -815,7 +858,8 @@ async function makeTemplate(side) {
   } finally {
     await app.quit();
   }
-  for (const f of ["bench-cmd.js", "bench-result.json", "bench-boot.json"]) rmSync(join(dir, f), { force: true });
+  for (const f of ["bench-cmd.js", "bench-result.json", "bench-boot.json", "native-bench"])
+    rmSync(join(dir, f), { force: true, recursive: f === "native-bench" });
 }
 
 function assertMigrated(dir) {
@@ -893,12 +937,13 @@ async function launchRun(side, i) {
       return { content, committed: content && marks.find((m) => m.committed >= content.content && m.window === content.window) };
     };
     let { content, committed } = contentMarks();
-    for (const end = Date.now() + 5000; !committed && Date.now() < end; await sleep(20)) ({ content, committed } = contentMarks());
-    const nativeWork = await app.run(`const module = globalThis.expo?.modules?.SolaraWindowShell;
+    for (const end = Date.now() + 5000; !native && !committed && Date.now() < end; await sleep(20)) ({ content, committed } = contentMarks());
+    const chromeCommittedAt = native ? app.marks().find((m) => m.chromeCommitted >= app.t0)?.chromeCommitted : null;
+    const nativeWork = native ? null : await app.run(`const module = globalThis.expo?.modules?.SolaraWindowShell;
       return typeof module?.nativeWork === "function" ? module.nativeWork(false).then(JSON.parse) : null;`);
     const r = {
       window: app.windowAt - app.t0,
-      withContent: committed ? Math.max(app.windowAt, committed.committed) - app.t0 : NaN,
+      withContent: windowWithContent(app, app.windowAt, app.t0, committed),
       js: app.jsStart - app.t0,
       firstPaint: (page?.fcp ?? NaN) - app.t0,
       firstFrame: (page?.frame ?? NaN) - app.t0,
@@ -906,10 +951,10 @@ async function launchRun(side, i) {
       stalls: app.stalls,
       display,
       nativeWork,
-      nativeChromeCommit: Number.isFinite(nativeWork?.launchWork?.chromeCommittedAt) ? nativeWork.launchWork.chromeCommittedAt - app.t0 : null,
+      nativeChromeCommit: (chromeCommittedAt ?? nativeWork?.launchWork?.chromeCommittedAt ?? NaN) - app.t0,
     };
     await sleep(3000);
-    r.nativeWorkSettled = await app.run(`const module = globalThis.expo?.modules?.SolaraWindowShell;
+    r.nativeWorkSettled = native ? null : await app.run(`const module = globalThis.expo?.modules?.SolaraWindowShell;
       return typeof module?.nativeWork === "function" ? module.nativeWork(false).then(JSON.parse) : null;`);
     if (r.nativeWorkSettled?.launchWork) {
       for (const end = Date.now() + 5000; !Number.isFinite(r.nativeWorkSettled.launchWork.chromeCommittedAt) && Date.now() < end;) {
@@ -942,7 +987,7 @@ async function launchRun(side, i) {
 }
 
 async function idleWindow(app, secs) {
-  await app.run(`ac.pause(${secs * 1000 + 1500}); return true;`);
+  if (!native) await app.run(`ac.pause(${secs * 1000 + 1500}); return true;`);
   const probe = spawn(join(toolDir, "acperf"), ["input", String(app.pid), String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
   let said = "";
   probe.stdout.on("data", (d) => (said += d));
@@ -958,7 +1003,7 @@ async function idleWindow(app, secs) {
   if (!Number.isFinite(input?.inputSecs)) input = null;
   await sleep(2000);
   const asked = Date.now();
-  const late = await app.run(`return new Promise((r) => { const t = Date.now(); setTimeout(() => r(Date.now() - t - 100), 100); });`);
+  const late = native ? (await app.command("ping"), null) : await app.run(`return new Promise((r) => { const t = Date.now(); setTimeout(() => r(Date.now() - t - 100), 100); });`);
   return { ...usageDelta(a, b), input, afterIdle: { commandMs: Date.now() - asked, timerLateMs: late } };
 }
 
@@ -977,12 +1022,32 @@ async function throttled(app) {
 
 async function openTabs(app, from, to, kind = "static") {
   for (let i = from; i < to; i++) {
-    await app.run(`ac.store.getState().newTab(${WINDOW}, { url: "${base()}/${kind}?id=t${i}" }); return true;`);
-    await app.pageState(`id=t${i}`, 30_000, (s) => s.fcp);
+    const url = `${base()}/${kind}?id=t${i}`;
+    if (native) await app.command("newTab", { url });
+    else await app.run(`ac.store.getState().newTab(${WINDOW}, { url: ${JSON.stringify(url)} }); return true;`);
+    if (!(await app.pageState(`id=t${i}`, 30_000, (s) => s.fcp))) throw new Error(`tab t${i} never painted`);
   }
 }
 
+async function nativeWindow(app) {
+  const { windows } = await app.command("snapshot");
+  if (!windows.length) throw new Error("native workspace has no window");
+  return windows[0];
+}
+
+async function keepSeedTab(app, window) {
+  window ??= await nativeWindow(app);
+  const keep = window.tabs.find((t) => t.url.includes("id=seed"));
+  if (!keep) throw new Error("native workspace lost its seed tab");
+  await app.command("activate", { window: window.id, tab: keep.id });
+  for (const tab of window.tabs) if (tab.id !== keep.id) await app.command("closeTab", { window: window.id, tab: tab.id });
+}
+
 async function tabIds(app) {
+  if (native) {
+    const window = await nativeWindow(app);
+    return window.tabs.map(({ id, url }) => [id, url, window.id]);
+  }
   return app.run(`const s = ac.store.getState(); return s.windows[${WINDOW}].tabIds.map((id) => [id, s.tabs[id].url]);`);
 }
 
@@ -996,11 +1061,22 @@ function layoutTraceCommand(action, detail) {
 
 async function readLayoutTrace(app, sample) {
   if (!opt["layout-trace"]) return null;
+  if (native) {
+    const command = { stage: "command", phase: "event", detail: sample.action, at: sample.commandAt };
+    const marks = app.marks().filter((mark) => mark.at >= sample.commandAt && mark.at <= Date.now());
+    return { ...sample, events: [command], marks };
+  }
   const observed = await app.run(`const s = ac.store.getState();
     const tab = Object.values(s.tabs).find(tab => tab.url === ${JSON.stringify(sample.url)});
     return { events: JSON.parse(globalThis.expo.modules.SolaraWindowShell.layoutTrace(true)), tabId: tab?.id ?? null, windowId: tab?.windowId ?? null };`);
   if (!Array.isArray(observed.events) || !observed.events.some(event => event.stage === "command")) throw new Error("layout trace did not record the command");
   return { ...observed, ...sample, marks: app.marks().filter(mark => Object.values(mark).some(value => typeof value === "number" && value >= sample.commandAt && value <= Date.now())) };
+}
+
+function windowWithContent(app, shownAt, commandAt, committed, number) {
+  const chrome = native && app.marks().find((m) => m.chromeCommitted >= commandAt && (number == null || m.window === number));
+  const at = native ? chrome?.chromeCommitted : committed?.committed;
+  return Number.isFinite(at) ? Math.max(shownAt, at) - commandAt : NaN;
 }
 
 async function newWindow(app, id, layoutTrace) {
@@ -1009,7 +1085,9 @@ async function newWindow(app, id, layoutTrace) {
   watcher.stdout.on("data", (d) => (said += d));
   const exited = new Promise((done) => watcher.on("exit", done));
   for (const end = Date.now() + 10_000; !said.includes("ready") && Date.now() < end; ) await Promise.race([exited, sleep(5)]);
-  const at = await app.run(`${layoutTraceCommand("newwindow", id)} ac.actions.openWindow({ url: "${base()}/static?id=${id}" }); return t;`);
+  const url = `${base()}/static?id=${id}`;
+  const created = native ? await app.command("newWindow", { url }) : null;
+  const at = native ? created.at : await app.run(`${layoutTraceCommand("newwindow", id)} ac.actions.openWindow({ url: ${JSON.stringify(url)} }); return t;`);
   await exited;
   const shown = JSON.parse(said.split("\n").find((l) => l.startsWith("{")) ?? "null");
   const s = await app.pageState(`id=${id}`, 20_000, (st) => st.fcp);
@@ -1017,12 +1095,17 @@ async function newWindow(app, id, layoutTrace) {
   const content = marks.find((m) => m.content >= at && (!shown || m.window === shown.id));
   const committed = content && marks.find((m) => m.committed >= content.content && m.window === content.window);
   if (layoutTrace) layoutTrace.push(await readLayoutTrace(app, { action: "newwindow", commandAt: at, url: `${base()}/static?id=${id}`, shownAt: shown?.at ?? null, paintAt: s?.fcp ?? null, frameAt: s?.frame ?? null, domAt: s?.dom ?? null }));
-  await app.run(`const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.includes("id=${id}"));
+  if (native) {
+    const { windows } = await app.command("snapshot");
+    const window = windows.find((w) => w.tabs.some((t) => t.url === url));
+    if (!window) throw new Error("new native window is missing");
+    await app.command("closeWindow", { window: window.id });
+  } else await app.run(`const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.includes("id=${id}"));
     if (t) ac.store.getState().closeWindow(t.windowId); return true;`);
   await sleep(1500);
   return {
     window: shown ? shown.at - at : NaN,
-    withContent: shown && committed ? Math.max(shown.at, committed.committed) - at : NaN,
+    withContent: shown ? windowWithContent(app, shown.at, at, committed, shown.id) : NaN,
     firstPaint: s ? s.fcp - at : NaN,
     firstFrame: s?.frame ? s.frame - at : NaN,
   };
@@ -1293,7 +1376,8 @@ async function memSlopeRun(side, i) {
     };
     point(0);
     for (let k = 1; k <= +opt["mem-windows"]; k++) {
-      await app.run(`ac.actions.openWindow(); return 1;`);
+      if (native) await app.command("newWindow");
+      else await app.run(`ac.actions.openWindow(); return 1;`);
       await sleep(10_000);
       point(k);
     }
@@ -1319,6 +1403,10 @@ async function sessionRun(side, i, parts) {
     await app.launch();
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     if (has("idle") || has("memory")) await sleep(30_000);
+    if (has("memory") && native) {
+      const processes = usage(app.pid);
+      r.rss = { ...footprint(processes, "resident"), perProcess: processes.map(({ pid, kind, resident }) => ({ pid, kind, resident })) };
+    }
     if (has("idle")) r.idle.tabs1 = await app.measureStalls("idle.tabs1", () => idleWindow(app, secs));
     if (has("memory")) r.memory.tabs1 = await app.measureStalls("memory.tabs1", async () => footprint(usage(app.pid)));
     r.blocker = await app.cdp.blocker();
@@ -1336,12 +1424,12 @@ async function sessionRun(side, i, parts) {
     const tabs = has("switch") ? (await tabIds(app)).filter(([, url]) => url.includes("/static?id=t")) : [];
     if (has("switch")) await app.measureStalls("switch", async () => {
       for (let k = 0; k < 16; k++) {
-        const [id, url] = tabs[(k * 7 + 3) % tabs.length];
+        const [id, url, window] = tabs[(k * 7 + 3) % tabs.length];
         const marker = url.match(/id=(t\d+)/)[1];
         const target = await app.cdp.find(`id=${marker}`);
         const before = (await app.cdp.state(target))?.shown?.length ?? 0;
         const hidden = await throttled(app);
-        const at = await app.run(`${layoutTraceCommand("switch", id)} ac.actions.switchToTab(${JSON.stringify(id)}); return t;`);
+        const at = native ? (await app.command("activate", { tab: id, window })).at : await app.run(`${layoutTraceCommand("switch", id)} ac.actions.switchToTab(${JSON.stringify(id)}); return t;`);
         const s = await app.pageState(`id=${marker}`, 5000, (st) => (st.shown?.length ?? 0) > before);
         const shown = s?.shown.at(-1);
         if (hidden) r.throttled.tabSwitch++;
@@ -1358,7 +1446,7 @@ async function sessionRun(side, i, parts) {
     if (has("newtab")) await app.measureStalls("newtab", async () => {
       for (let k = 0; k < 5; k++) {
         const hidden = await throttled(app);
-        const at = await app.run(`${layoutTraceCommand("newtab", `n${k}`)} ac.store.getState().newTab(${WINDOW}, { url: "${base()}/static?id=n${k}" }); return t;`);
+        const at = native ? (await app.command("newTab", { url: `${base()}/static?id=n${k}` })).at : await app.run(`${layoutTraceCommand("newtab", `n${k}`)} ac.store.getState().newTab(${WINDOW}, { url: "${base()}/static?id=n${k}" }); return t;`);
         const s = await app.pageState(`id=n${k}`, 20_000, (st) => st.fcp);
         if (hidden) r.throttled.newTab++;
         r.newTab.push(s && !hidden ? s.fcp - at : NaN);
@@ -1369,14 +1457,20 @@ async function sessionRun(side, i, parts) {
         await sleep(800);
       }
     });
-    if (has("newtab"))
-      await app.run(`const s = ac.store.getState(); for (const id of Object.keys(s.tabs)) if (s.tabs[id].url.includes("id=n")) ac.store.getState().closeTab(id); return true;`);
+    if (has("newtab")) {
+      if (native) {
+        const window = await nativeWindow(app);
+        for (const tab of window.tabs) if (tab.url.startsWith(`${base()}/static?id=n`))
+          await app.command("closeTab", { window: window.id, tab: tab.id });
+      } else await app.run(`const s = ac.store.getState(); for (const id of Object.keys(s.tabs)) if (s.tabs[id].url.includes("id=n")) ac.store.getState().closeTab(id); return true;`);
+    }
 
     for (let k = 0; k < (has("newwindow") ? 3 : 0); k++) r.newWindow.push(await app.measureStalls("newwindow", () => newWindow(app, `w${k}`, r.layoutTrace)));
 
     if (has("memory")) {
       r.processes.tabs20 = usage(app.pid).length;
-      await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
+      if (native) await keepSeedTab(app);
+      else await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
         ac.store.getState().activate(keep); for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id); return true;`);
       await sleep(30_000);
       r.memory.closed = await app.measureStalls("memory.closed", async () => footprint(usage(app.pid)));
@@ -1390,13 +1484,44 @@ async function sessionRun(side, i, parts) {
   side.results.session.push(r);
 }
 
+async function navigationRun(side, i) {
+  const app = new Instance(side, freshDir(side, `navigation-${i}`));
+  const r = { paint: [], frame: [], dom: [], display: { before: displayState() }, stalls: app.stalls };
+  try {
+    await app.launch();
+    if (!(await app.pageState("id=seed", 30_000, (s) => s.fcp))) throw new Error("seed page never painted");
+    const window = await nativeWindow(app);
+    if (!window.active) throw new Error("native window has no selected tab");
+    await app.measureStalls("navigate", async () => {
+      for (let k = 0; k < +opt["journey-n"]; k++) {
+        const marker = `nav${k}`;
+        const url = `${base()}/static?id=${marker}`;
+        const { at } = await app.command("navigate", { window: window.id, tab: window.active, url });
+        const page = await app.pageState(`id=${marker}`, 20_000, (s) => s.fcp);
+        if (!page) throw new Error(`navigation ${k + 1} never painted`);
+        r.paint.push(page.fcp - at);
+        if (page.frame) r.frame.push(page.frame - at);
+        if (page.dom) r.dom.push(page.dom - at);
+        await sleep(800);
+      }
+    });
+  } finally {
+    await app.done();
+    r.display.after = displayState();
+  }
+  side.results.navigation.push(r);
+}
+
 async function throttleRun(side) {
   const app = new Instance(side, freshDir(side, "throttle"));
   try {
     await app.launch();
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     await openTabs(app, 0, 4, "anim");
-    await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; ac.store.getState().activate(s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"))); return true;`);
+    if (native) {
+      const window = await nativeWindow(app);
+      await app.command("activate", { window: window.id, tab: window.tabs.find((t) => t.url.includes("id=seed")).id });
+    } else await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; ac.store.getState().activate(s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"))); return true;`);
     await sleep(12_000);
     const read = async () => {
       const out = {};
@@ -1436,7 +1561,8 @@ async function churnRun(side) {
     rounds.push(measure());
     for (let round = 0; round < 5; round++) {
       await openTabs(app, round * 10, round * 10 + 10);
-      await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
+      if (native) await keepSeedTab(app);
+      else await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
         ac.store.getState().activate(keep); for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id); return true;`);
       await sleep(15_000);
       rounds.push(measure());
@@ -1457,14 +1583,15 @@ async function sampleRun(side) {
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     await openTabs(app, 1, 20);
     await sleep(15_000);
-    await app.run(`ac.pause(40000); return true;`);
+    if (!native) await app.run(`ac.pause(40000); return true;`);
     execFileSync("sample", [String(app.pid), "10", "-mayDie", "-file", join(dir, "idle.txt")], { stdio: "ignore" });
     const tabs = await tabIds(app);
     const sampler = spawn("sample", [String(app.pid), "12", "-mayDie", "-file", join(dir, "switch-scroll.txt")], { stdio: "ignore" });
     const end = Date.now() + 11_000;
     for (let k = 0; Date.now() < end; k++) {
-      const [id, url] = tabs[(k * 7 + 3) % tabs.length];
-      await app.run(`ac.actions.switchToTab(${JSON.stringify(id)}); return true;`);
+      const [id, url, window] = tabs[(k * 7 + 3) % tabs.length];
+      if (native) await app.command("activate", { window, tab: id });
+      else await app.run(`ac.actions.switchToTab(${JSON.stringify(id)}); return true;`);
       const target = await app.cdp.find(url.match(/id=\w+/)[0]);
       if (target) for (let n = 0; n < 6; n++) await app.cdp.send(target, "Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: 120 });
       await sleep(150);
@@ -1503,9 +1630,10 @@ function summary(res) {
   };
   add("launch → window shown", res.launch.map((r) => r.window), "ms");
   add("launch → window shown with its content", res.launch.map((r) => r.withContent), "ms");
-  add("launch → JS running", res.launch.map((r) => r.js), "ms");
-  if (res.launch.some((r) => r.nativeWork?.launchWork)) {
+  if (res.meta?.commandChannel !== "native") add("launch → JS running", res.launch.map((r) => r.js), "ms");
+  if (res.launch.some((r) => Number.isFinite(r.nativeChromeCommit)))
     add("launch → native chrome CA commit", res.launch.map((r) => r.nativeChromeCommit), "ms");
+  if (res.launch.some((r) => r.nativeWork?.launchWork)) {
     add("launch optional chunks executed at settlement", res.launch.map((r) => r.nativeWorkSettled?.launchWork?.executed), "chunks");
     add("launch optional chunks pending at settlement", res.launch.map((r) => r.nativeWorkSettled?.launchWork?.pending), "chunks");
   }
@@ -1528,6 +1656,12 @@ function summary(res) {
   }
   add("memory, browser process, 20 tabs", S.map((r) => r.memory.tabs20?.kinds.browser), "MB");
   add("memory, browser process, after closing", S.map((r) => r.memory.closed?.kinds.browser), "MB");
+  if (S.some((r) => r.rss)) {
+    add("idle RSS (30 s, one tab), browser", S.map((r) => r.rss?.kinds.browser), "MiB", 1);
+    add("idle RSS (30 s, one tab), helpers", S.map((r) => r.rss && r.rss.totalMB - (r.rss.kinds.browser ?? 0)), "MiB", 1);
+    add("idle RSS (30 s, one tab), extension processes", S.map((r) => r.rss?.kinds.extension), "MiB", 1);
+    add("idle RSS (30 s, one tab), total", S.map((r) => r.rss?.totalMB), "MiB", 1);
+  }
   const M = res.memslope ?? [];
   if (M.length) {
     add("memory per window, slope (all processes)", M.map((r) => r.slopeTotalMB), "MB", 1);
@@ -1556,9 +1690,18 @@ function summary(res) {
   const W = [...S, ...(res.windows ?? [])];
   add("new window → on screen (median per run)", W.map((r) => median(r.newWindow.map((w) => w.window))), "ms");
   add("new window → on screen with its content (median per run)", W.map((r) => median(r.newWindow.map((w) => w.withContent))), "ms");
+  if (res.windows?.length)
+    add("standalone new window → on screen (median per run)", res.windows.map((r) => median(r.newWindow.map((w) => w.window))), "ms");
+  if (S.some((r) => r.newWindow.length))
+    rows.push(framedRow("session new window → first paint (median per run)", S.filter((r) => r.newWindow.length), (r) => median(r.newWindow.map((w) => w.firstPaint)), "ms"));
   const windowed = W.filter((r) => r.newWindow.length);
   rows.push(framedRow("new window → first paint (median per run)", windowed, (r) => median(r.newWindow.map((w) => w.firstPaint)), "ms"));
   rows.push(framedRow("new window → its page's first frame (median per run)", windowed, (r) => median(r.newWindow.map((w) => w.firstFrame)), "ms"));
+  if (res.navigation?.length) {
+    rows.push(framedRow("navigation → first paint (median per run)", res.navigation, (r) => median(r.paint), "ms"));
+    rows.push(framedRow("navigation → first frame (median per run)", res.navigation, (r) => median(r.frame), "ms"));
+    add("navigation → DOM ready (median per run)", res.navigation.map((r) => median(r.dom)), "ms");
+  }
   const J = res.journeys ?? [];
   const pooledFrom = (runs, name, get, leftOut = 0) => {
     const v = runs.flatMap((r) => get(r)).filter(Number.isFinite).sort((a, b) => a - b);
@@ -1649,6 +1792,11 @@ if (only.has("newtabkey") || opt["fixture-template"] || only.has("prepare-fixtur
   if ([...opt.env, ...opt["candidate-env"], ...opt["control-env"]].some((entry) => entry.startsWith("AC_BENCH_OMNIBOX=") && entry !== "AC_BENCH_OMNIBOX=1")) fail("correlated omnibox timing requires AC_BENCH_OMNIBOX=1");
   opt.env.push("AC_BENCH_OMNIBOX=1");
 }
+if (native) {
+  const legacyOnly = ["newtabkey", "frames", "framecounts", "prepare-fixture"];
+  if (legacyOnly.some((phase) => only.has(phase)) || opt["fixture-template"])
+    fail("React Native instrumentation phases require --react-native (or a benchmark bundle)");
+}
 if (opt["layout-trace"]) opt.env.push("SOLARA_LAYOUT_TRACE=1");
 if (!(+opt["mem-windows"] >= 1)) fail(`--mem-windows wants a count, got "${opt["mem-windows"]}"`);
 for (const e of [...opt.env, ...opt["candidate-env"], ...opt["control-env"]]) if (!/^[A-Za-z_]\w*=/.test(e)) fail(`--env wants K=V, got "${e}"`);
@@ -1661,7 +1809,7 @@ function makeSide(app, label, role) {
   mkdirSync(dir, { recursive: true });
   return { role, label, sourceMode: role === "control" ? opt["control-source-mode"] : opt["source-mode"], tag: "", src: resolve(app), dir, template: join(dir, "template"), app: null, bundle: null,
     env: role === "control" ? opt["control-env"] : opt["candidate-env"],
-    results: { meta: { stallRevision: 1 }, stalls: [], launch: [], session: [], windows: [], memslope: [], journeys: [], frames: [], throttle: [], sample: [] } };
+    results: { meta: { stallRevision: 1 }, stalls: [], launch: [], session: [], windows: [], memslope: [], journeys: [], navigation: [], frames: [], throttle: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
 let control = null;
@@ -1727,22 +1875,23 @@ try {
     if (opt.prepared) {
       const from = checkPrepared(side.src);
       side.app = side.src;
-      side.bundle = join(side.app, "Contents/Resources/main.jsbundle");
+      if ((from.channel === "native") !== native) throw new Error("prepared copy uses a different command channel");
+      side.bundle = from.bundle ?? null;
       side.results.meta.preparedFrom = from;
     } else {
       const own = side === control ? opt["control-bundle"] : opt.bundle;
-      side.bundle = own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
+      side.bundle = native ? null : own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
       side.app = prepareApp(side.src, join(side.dir, "app"), side.bundle);
     }
     const other = sides.find((s) => s !== side);
-    Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, label: side.label, date: new Date().toISOString(),
+    Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, commandChannel: native ? "native" : "react-native", label: side.label, date: new Date().toISOString(),
       runs: +opt.runs, idleSecs: +opt.idle, only: [...only], env: opt.env, sideEnv: side.env, layoutTrace: !!opt["layout-trace"], seed: opt.seed ?? null, freshCopy: !!opt["fresh-copy"], ...(other ? { role: side.role, interleavedWith: other.label } : {}) });
   }
   if (only.has("prepare")) {
     for (const side of sides) console.log(`prepared ${side.app} (rerun with --app ${side.app} --prepared)`);
     process.exit(0);
   }
-  if (only.has("newtabkey") || only.has("navigate")) {
+  if (!native && (only.has("newtabkey") || only.has("navigate"))) {
     await uiGateLaunching(sides[0].app);
     log("holding the uitest lock for the whole run: J2 and J4 post real keys, so no other agent's UI test runs alongside them");
   }
@@ -1759,7 +1908,8 @@ try {
     if (only.has("frames")) await interleaved(+opt.runs, (side, i) => framesRun(framesCtx, side, i, { counts: false }));
     if (only.has("framecounts")) await interleaved(+opt.runs, (side, i) => framesRun(framesCtx, side, i, { counts: true }));
     const journeys = new Set(JOURNEY_PHASES.filter((p) => only.has(p)));
-    if (journeys.size) await interleaved(+opt.runs, (side, i) => journeyRun(side, i, journeys));
+    if (native && only.has("navigate")) await interleaved(+opt.runs, navigationRun);
+    if (!native && journeys.size) await interleaved(+opt.runs, (side, i) => journeyRun(side, i, journeys));
     if (only.has("windows")) await interleaved(+opt.runs, windowsRun);
     if (only.has("memslope")) await interleaved(+opt.runs, memSlopeRun);
     if (only.has("throttle")) await interleaved(1, throttleRun);

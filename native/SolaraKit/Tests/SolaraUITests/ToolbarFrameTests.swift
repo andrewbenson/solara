@@ -96,6 +96,40 @@ struct ToolbarFrameTests {
     #expect(ToolbarInfoPopover.describe() == nil)
   }
 
+  @Test func clearingPaneToolbarBeforeRebindingKeepsIdleControls() throws {
+    let pane = SplitLeafView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+    var previous = ToolbarWebKitPillTests.state(extensions: ToolbarWebKitPillTests.pill)
+    let back = #"{"id":"back","icon":"chevron.left","size":12,"box":24}"#
+    previous.left = [try JSONDecoder().decode(ToolbarButtonState.self, from: Data(back.utf8))]
+    pane.setToolbar(previous)
+    let field = try #require(ToolbarWebKitPillTests.fieldIn(pane.toolbar))
+    let button = try #require(ToolbarWebKitPillTests.buttons(in: pane.toolbar).first { $0.state.id == "back" })
+    let extensionButton = try #require(ToolbarWebKitPillTests.buttons(in: pane.toolbar).first { $0.state.id == "webkit" })
+    let retiredAction = button.onClick
+
+    pane.setToolbar(nil)
+    #expect(pane.toolbar.state == nil)
+    #expect(pane.toolbar.isHidden)
+    #expect(extensionButton.superview == nil)
+    pane.rebindForNextTab()
+    var next = previous
+    next.tabId = "t2"
+    next.url?.host = "next.example"
+    next.extensions = []
+    pane.setToolbar(next)
+
+    var clicks: [String] = []
+    pane.toolbar.onClick = { clicks.append($0.id) }
+    retiredAction(ToolbarClick(id: "back", kind: .press))
+    #expect(clicks.isEmpty)
+    let rebound = try #require(ToolbarWebKitPillTests.buttons(in: pane.toolbar).first { $0.state.id == "back" })
+    #expect(rebound === button)
+    #expect(ToolbarWebKitPillTests.fieldIn(pane.toolbar) === field)
+    #expect(field.state?.host == "next.example")
+    rebound.onClick(ToolbarClick(id: "back", kind: .press))
+    #expect(clicks == ["back"])
+  }
+
   @Test func anIconsOnlyToolbarHasNoSurfaceButKeepsTheAddressPill() throws {
     let f = ToolbarResizeTests.Fixture(bare: false)
     f.toolbar.update(Self.state(windowToolbar: true))

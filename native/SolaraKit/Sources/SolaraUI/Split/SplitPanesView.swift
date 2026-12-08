@@ -504,7 +504,7 @@ final class SplitLeafView: FrameLayoutView {
     guard state != toolbarState else { return }
     toolbarState = state
     guard let state else {
-      toolbar.clearPresentation()
+      toolbar.clearPresentation(keepingPassiveControls: true)
       return
     }
     toolbar.update(state)

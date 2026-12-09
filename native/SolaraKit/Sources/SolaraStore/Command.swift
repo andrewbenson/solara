@@ -36,7 +36,7 @@ public struct Command: Sendable, Equatable {
     "switchPageEngine", "handOffPin", "activateIndex", "cycle", "navigate", "updateTab", "navigated", "faviconChanged",
     "closeCommandTabs", "openSidebarLiveItem", "reopenCommandClosed", "restoreCommandWindow", "duplicateTab", "togglePin", "moveTab",
     "moveTabBy", "createWindow", "closeWindow", "setChromeWindowClosePending", "commitChromeWindowClose", "restoreClosingWindow", "forgetClosedWindow", "setWindowKeptOnClose",
-    "setWindowFrame", "setWindowFullScreen", "toggleSidebar",
+    "setWindowFrame", "setWindowFullScreen", "toggleSidebar", "makePrimaryWindow", "syncPrimaryTabs", "settlePrimaryTabEdits", "publishPrimaryTitles",
     "switchProfile", "tabMenuSelection", "tabMenuMoveToWindow", "moveTabsToWindow", "moveTabToProfile", "mergeAllWindows", "reopenClosed", "reopenClosedTab", "reopenClosedWindow",
     "restoreClosed", "createProfile", "updateProfile", "deleteProfile", "reorderProfiles", "setDefaultProfile", "profileDataDeleted",
     "createGroup", "updateGroup", "addTabsToGroup", "removeTabsFromGroup", "ungroup", "newNestedGroup", "closeGroup", "deleteGroup",
@@ -217,8 +217,14 @@ extension Session {
     case "activateIndex": activateIndex(try a.requireString(0), a.int(1))
     case "cycle": cycle(try a.requireString(0), a.int(1))
     case "navigate": navigate(try a.requireString(0), try a.requireString(1), userInitiated: a[2]?["userInitiated"].map(\.truthy) ?? true)
-    case "updateTab": updateTab(try a.requireString(0), a.update(1))
-    case "navigated": updateTab(try a.requireString(0), a.update(1))
+    case "updateTab", "navigated":
+      let id = try a.requireString(0)
+      let patch = a.update(1)
+      if !config.reportsDocumentCommits, let url = patch.value("url")?.string { recordPrimaryCommit(id, url: url) }
+      updateTab(id, patch)
+      if !config.reportsDocumentCommits, let title = patch.value("title")?.string, let url = state.tabs[id]?.url {
+        notePrimaryTitle(id, url: url, title: title)
+      }
     case "faviconChanged": updateTab(try a.requireString(0), TabUpdate(set: ["favicon": a.raw(1) ?? .null]))
     case "duplicateTab": result = JSONValue(duplicateTab(try a.requireString(0)))
     case "togglePin": togglePin(try a.requireString(0))
@@ -258,6 +264,16 @@ extension Session {
     case "setWindowKeptOnClose": setWindowKeptOnClose(try a.requireString(0), a.bool(1))
     case "setWindowFrame": setWindowFrame(try a.requireString(0), a[1]?.array?.compactMap(\.number) ?? [])
     case "setWindowFullScreen": setWindowFullScreen(try a.requireString(0), a.bool(1))
+    case "makePrimaryWindow": makePrimaryWindow(try a.requireString(0))
+    case "syncPrimaryTabs":
+      guard fromSyncOrigin else { throw CommandError("syncPrimaryTabs requires the Swift sync owner") }
+      result = syncPrimaryTabs(try a.requireString(0), scope: try a.requireString(1), changes: a.object(2), base: a.object(3))
+    case "publishPrimaryTitles":
+      guard fromSyncOrigin else { throw CommandError("publishPrimaryTitles requires the Swift sync owner") }
+      publishPrimaryTitles(try a.requireString(0), scope: try a.requireString(1), pulledPages: a.object(2))
+    case "settlePrimaryTabEdits":
+      guard fromSyncOrigin else { throw CommandError("settlePrimaryTabEdits requires the Swift sync owner") }
+      settlePrimaryTabEdits(try a.requireString(0), scope: try a.requireString(1), values: a.object(2))
     case "toggleSidebar": toggleSidebar(try a.requireString(0))
     case "switchProfile": switchProfile(try a.requireString(0), try a.requireString(1))
     case "tabMenuSelection": result = JSONValue(tabMenuSelection(try a.requireString(0), a.strings(1), try a.requireString(2)))

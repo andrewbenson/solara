@@ -141,20 +141,21 @@ extension Session {
 
   func prepareVisiblePanePages(_ windowIds: [String]) {
     let before = state
-    var tabs = before.tabs
+    var next = before
     for windowId in windowIds {
       for id in Splits.visiblePaneIds(before, windowId: windowId) {
-        guard var tab = tabs[id], needsPage(tab) else { continue }
+        guard var tab = next.tabs[id], needsPage(tab) else { continue }
         if let holder = holderOf(before, id) {
           tab.pageIn = holder.id
           tab.unloaded = nil
         } else {
+          takeDeferredPrimaryPage(&tab, in: &next)
           wake(&tab)
         }
-        tabs[id] = tab
+        next.tabs[id] = tab
       }
     }
-    if tabs != before.tabs { update { $0.tabs = tabs } }
+    if next.tabs != before.tabs { set(next) }
   }
 
   func gatherPinned(_ s: BrowserState, _ anchorId: String, _ members: [String]) -> BrowserState {

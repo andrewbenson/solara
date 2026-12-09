@@ -111,6 +111,11 @@ public struct ForwardOverlay: Sendable, Equatable {
   }
 }
 
+struct PrimaryPageTitle: Sendable, Equatable {
+  let url: String
+  let title: String
+}
+
 struct PageReportMemory: Sendable, Equatable {
   var model: TabPageModel
   var live: PageLive
@@ -126,6 +131,7 @@ struct PageReportMemory: Sendable, Equatable {
   var backToNewTab = false
   var historyKnown = false
   var faviconPage: String? = nil
+  var committedURL: String? = nil
 
   var hasRendererHistory: Bool {
     model.lastPage.map { !$0.isEmpty && $0 != "about:blank" } ?? false

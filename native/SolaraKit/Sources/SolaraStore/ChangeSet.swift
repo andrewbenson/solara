@@ -32,6 +32,7 @@ public struct ChangeSet: Sendable, Equatable {
   public var parkedPins = TableChange()
   public var pinChoices = TableChange()
   public var pinSync = TableChange()
+  public var primaryTabs = TableChange()
   public var find = TableChange()
   public var selection = TableChange()
   public var selectionAnchors = TableChange()
@@ -60,6 +61,7 @@ public struct ChangeSet: Sendable, Equatable {
     parkedPins = TableChange(after.parkedPins, before.parkedPins)
     pinChoices = TableChange(after.pinChoices, before.pinChoices)
     pinSync = TableChange(after.pinSync, before.pinSync)
+    primaryTabs = TableChange(after.primaryTabs, before.primaryTabs)
     if after.profileOrder != before.profileOrder { lists.insert("profileOrder") }
     if after.orphanedProfileData != before.orphanedProfileData { lists.insert("orphanedProfileData") }
     if after.windowOrder != before.windowOrder { lists.insert("windowOrder") }
@@ -97,7 +99,7 @@ public struct ChangeSet: Sendable, Equatable {
 
   public var isEmpty: Bool {
     profiles.isEmpty && windows.isEmpty && tabs.isEmpty && live.isEmpty && groups.isEmpty && splits.isEmpty && peeks.isEmpty && parkedPins.isEmpty
-      && pinChoices.isEmpty && pinSync.isEmpty && find.isEmpty && selection.isEmpty && selectionAnchors.isEmpty && windowUi.isEmpty
+      && pinChoices.isEmpty && pinSync.isEmpty && primaryTabs.isEmpty && find.isEmpty && selection.isEmpty && selectionAnchors.isEmpty && windowUi.isEmpty
       && lists.isEmpty && settingsChanged.isEmpty && settingsRemoved.isEmpty && !fileOwnChanged && !downloadRemovalsChanged
   }
 

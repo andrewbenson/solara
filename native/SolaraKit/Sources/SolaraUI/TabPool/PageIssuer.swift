@@ -706,7 +706,10 @@ public final class PageIssuer {
       store.sequence {
         if currentInScope(binding, requirePage: true) {
           binding.documentRevision &+= 1
-          if name == "onDocumentCommitted" { binding.runtimeState.crashed = false }
+          if name == "onDocumentCommitted" {
+            binding.runtimeState.crashed = false
+            if let commit = PageNativeReport.report(name: name, payload: payload) { _ = report(binding, report: commit) }
+          }
           publishDocument(binding)
         }
       }
@@ -819,7 +822,7 @@ public final class PageIssuer {
       binding.eventSeq += 1
       let sequence = binding.eventSeq
       if name == "onDownloadNavigation", dismissDownloadingPeekInScope(binding, payload: payload) { return nil }
-      if var report = PageNativeReport.report(name: name, payload: payload)?.object {
+      if name != "onDocumentCommitted", var report = PageNativeReport.report(name: name, payload: payload)?.object {
         report["eventSeq"] = JSONValue(sequence)
         if name == "onNavigationChange" {
           if let url = report["url"]?.string,

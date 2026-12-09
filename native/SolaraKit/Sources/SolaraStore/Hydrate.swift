@@ -8,6 +8,7 @@ public struct HydrateData: Sendable {
   public var windows: JSMap<BrowserWindow>?
   public var windowOrder: [String]?
   public var focusedWindowId: String?
+  public var windowFocusOrder: [String]?
   public var lastProfileId: String?
   public var tabs: [Tab]?
   public var groups: JSMap<TabGroup>?
@@ -17,6 +18,7 @@ public struct HydrateData: Sendable {
   public var parkedPins: JSMap<ParkedPins>?
   public var pinChoices: JSMap<JSMap<Double>>?
   public var pinSync: JSMap<JSMap<JSONValue>>?
+  public var primaryTabs: JSMap<PrimaryTabState>?
   public var closedGroups: [ClosedGroup]?
   public var deletedGroups: [ClosedGroup]?
   public var cleanedTabs: [ClosedTab]?
@@ -74,6 +76,7 @@ public struct HydrateData: Sendable {
     windows = try Self.records(json["windows"])
     windowOrder = json["windowOrder"]?.array?.compactMap(\.string)
     focusedWindowId = json["focusedWindowId"]?.string
+    windowFocusOrder = json["windowFocusOrder"]?.array?.compactMap(\.string)
     lastProfileId = json["lastProfileId"]?.string
     tabs = try Self.list(json["tabs"])
     groups = try Self.records(json["groups"])
@@ -83,6 +86,7 @@ public struct HydrateData: Sendable {
     parkedPins = try Self.records(json["parkedPins"])
     pinChoices = Self.tables(json["pinChoices"]) { $0.number }
     pinSync = Self.tables(json["pinSync"]) { $0 }
+    primaryTabs = try Self.records(json["primaryTabs"])
     closedGroups = try Self.list(json["closedGroups"])
     deletedGroups = try Self.list(json["deletedGroups"])
     cleanedTabs = try Self.list(json["cleanedTabs"])
@@ -141,7 +145,8 @@ extension Session {
     }
     let finalTabs = Table(tabs)
     let splits = Splits.sanitizeSplits(Table(data.splits ?? JSMap()), finalTabs)
-    let focused = data.focusedWindowId.flatMap { windows[$0] != nil ? $0 : nil } ?? windowOrder.last
+    let savedFocusOrder = (data.windowFocusOrder ?? []).filter { windows[$0] != nil }
+    let focused = data.focusedWindowId.flatMap { windows[$0] != nil ? $0 : nil } ?? savedFocusOrder.first ?? windowOrder.last
     let engines = Set(profilesData.values.map { JSKey(engineIdOf($0)) })
     var next = base
     next.profiles = Table(profilesData)
@@ -158,6 +163,11 @@ extension Session {
     next.parkedPins = Table((data.parkedPins ?? JSMap()).filter { p, _ in profilesData[p] != nil })
     next.pinChoices = Table((data.pinChoices ?? JSMap()).filter { p, _ in profilesData[p] != nil })
     next.pinSync = Table((data.pinSync ?? JSMap()).filter { p, _ in profilesData[p] != nil })
+    next.primaryTabs = Table((data.primaryTabs ?? JSMap()).filter { p, _ in profilesData[p] != nil }.mapValues { input in
+      var list = input
+      if let id = list.windowId, windows[id] == nil { list.windowId = nil }
+      return list
+    })
     next.closedGroups = data.closedGroups ?? []
     next.deletedGroups = keptAWeek(data.deletedGroups ?? [], now, \.closedAt)
     next.cleanedTabs = keptAWeek((data.cleanedTabs ?? []).filter { !Ids.isIncognitoProfile($0.tab.profileId) }, now, \.closedAt)
@@ -171,10 +181,11 @@ extension Session {
     next.selectionAnchors = JSMap()
     next.windowUi = JSMap()
     next.ui.focusedWindowId = focused
-    next.ui.focusOrder = focused.map { f in [f] + windowOrder.filter { !$0.jsEquals(f) }.reversed() } ?? []
+    next.ui.focusOrder = OrderedSet([focused].compactMap { $0 } + savedFocusOrder + Array(windowOrder.reversed())).elements
     next.ui.lastProfileId = data.lastProfileId.flatMap { profilesData[$0] != nil ? $0 : nil }
+    next = restoreParkedPrimaryTabs(next)
     for id in next.ui.focusOrder {
-      let w = windows[id]!
+      let w = next.windows[id]!
       next = activated(next, w.activeTabIds[w.profileId]!)
     }
     return next
@@ -183,6 +194,7 @@ extension Session {
   public func hydrate(_ data: HydrateData) {
     let next = hydrated(data, base: state)
     memory.pages = [:]
+    memory.primaryTitles = [:]
     memory.forwardOverlays = [:]
     memory.pageNavigationRevisions = [:]
     memory.pageFromNewTab = []

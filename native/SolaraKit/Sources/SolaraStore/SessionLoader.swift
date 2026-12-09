@@ -39,13 +39,28 @@ extension Session {
       }
       let closing = rawWindows.filter { id, _ in keptWindows[id] == nil }.values
       pinSource.windows = Table(keptWindows)
+      let closingIds = Set(closing.map(\.id))
+      var primary = data.primaryTabs ?? [:]
+      var managed = Set<String>()
+      pinSource.windows = Table(rawWindows)
+      pinSource.primaryTabs = Table(primary)
+      pinSource.settings = Settings.defaults.merging(data.settings?.object ?? [:])
+      for (profileId, original) in primary {
+        guard let id = original.windowId, closingIds.contains(id) else { continue }
+        managed.formUnion(primaryArchiveExclusions(pinSource, id))
+        var list = original
+        parkPrimary(pinSource, profileId, &list)
+        primary[profileId] = list
+      }
+      data.primaryTabs = primary
+      pinSource.windows = Table(keptWindows)
       var parked = Table(data.parkedPins ?? JSMap())
       for w in closing { parked = parkWindowPins(parked, w, pinSource, history: false) }
       data.parkedPins = parked.map
       var closed = data.closedWindows ?? []
       for w in closing {
         let active = Set(w.activeTabIds.values)
-        let tabs = w.tabIds.compactMap { tabsById[$0] }.filter { !pinSource.inPinnedContainer($0.id) }.map {
+        let tabs = w.tabIds.compactMap { tabsById[$0] }.filter { !managed.contains($0.id) && !pinSource.inPinnedContainer($0.id) }.map {
           ClosedWindowTab(snapshot: snapshotTab($0), active: active.contains($0.id), tabId: nil)
         }
         var entry = ClosedWindow(id: newId("cw"), profileId: w.profileId, sidebarOpen: w.sidebarOpen, frame: w.frame, tabs: tabs, groups: [], closedAt: now)

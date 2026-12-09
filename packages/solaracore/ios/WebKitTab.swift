@@ -699,7 +699,8 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard self.webView === webView else { return }
     retireExternalAppRequest()
-    emit("documentCommitted")
+    let committedURL = webView.backForwardList.currentItem?.url ?? webView.url
+    emit("documentCommitted", ["url": showingError ? "" : (committedURL?.absoluteString ?? "")])
     WebKitHub.shared.contentBlocker.sync(webView, url: webView.backForwardList.currentItem?.url ?? webView.url)
     if !showingError { errorURL = nil }
     playingFrames.removeAll()

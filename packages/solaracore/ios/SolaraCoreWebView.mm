@@ -3349,7 +3349,16 @@ static BOOL PinnedLinkGestureBypassed() {
   if (SolaraCoreWebView *source = _offerCover; source && _tab == tab &&
       source->_offerArrivalSlot && self.superview == source->_offerArrivalSlot &&
       source.superview == source->_frontSlot) [source watchOfferedFrame:tab in:self];
-  [self emit:@"documentCommitted" payload:@{}];
+  NSString *committedURL = @"";
+  NSString *committedTitle = @"";
+  for (NSDictionary<NSString *, id> *entry in tab.navigationEntries) {
+    if ([entry[@"current"] boolValue]) {
+      committedURL = entry[@"url"] ?: @"";
+      committedTitle = entry[@"title"] ?: @"";
+      break;
+    }
+  }
+  [self emit:@"documentCommitted" payload:@{@"url" : committedURL, @"title" : committedTitle}];
   [SolaraCoreHost extensionInstallRequesterInvalidated:solaracore_host::BrowserId(tab)];
   [self resetUnreadSignals];
   ACFieldMarkNow(_transferKey, @"commit");

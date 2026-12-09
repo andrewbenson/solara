@@ -484,7 +484,12 @@ extension Session {
     let active = s.activeTabId(windowId)
     let grouped = Set(s.groups.values.flatMap(\.tabIds))
     let inSplit = Set(s.splits.values.flatMap(\.tabIds))
-    func keep(_ t: Tab) -> Bool { t.id == active || s.inPinnedContainer(t.id) || s.live[t.id]?.playingAudio == true }
+    var primary = s.primaryTabIDs()
+    if sharesTabs(s), !primary.isEmpty {
+      let families = Set(primary.compactMap { s.tabs[$0].map(familyKey) })
+      primary.formUnion(s.tabs.values.filter { families.contains(familyKey($0)) }.map(\.id))
+    }
+    func keep(_ t: Tab) -> Bool { t.id == active || primary.contains(t.id) || s.inPinnedContainer(t.id) || s.live[t.id]?.playingAudio == true }
     let used = sharedLastUsed(s)
     let duplicateIdleFor = min(inactiveForMs, duplicateIdleForMs)
     var out = Set<String>()

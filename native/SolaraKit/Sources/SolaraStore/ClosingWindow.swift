@@ -414,6 +414,7 @@ extension Session {
       memory.feedWatermark[tabId] = nil
       next.tabs[tabId] = tab
     }
+    next = restorePrimaryPresenters(next, window: window.id, restored: id, undo: undo)
     memory.closingWindowUndos.removeValue(forKey: window.id)
     set(next)
     return id

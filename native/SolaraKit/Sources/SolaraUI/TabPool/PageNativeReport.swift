@@ -2,11 +2,12 @@ import SolaraModel
 import SolaraOmnibox
 
 public enum PageNativeReport {
-  public static let names: Set<String> = ["onNavigationChange", "onFavicon", "onMedia", "onDownloadNavigation", "onDiscarded", "onReady", "onLoadError"]
+  public static let names: Set<String> = ["onDocumentCommitted", "onNavigationChange", "onFavicon", "onMedia", "onDownloadNavigation", "onDiscarded", "onReady", "onLoadError"]
 
   public static func report(name: String, payload: JSONValue) -> JSONValue? {
     let type: String
     switch name {
+    case "onDocumentCommitted": type = "documentCommitted"
     case "onNavigationChange": type = "navigation"
     case "onFavicon": type = "favicon"
     case "onMedia": type = "media"

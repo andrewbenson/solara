@@ -300,7 +300,7 @@ extension Session {
 
   public func pageReport(_ id: String, _ report: JSONValue) throws {
     guard let type = report["type"]?.string else { throw CommandError("pageReport: missing type") }
-    let known: Set<String> = ["created", "context", "issued", "navigation", "favicon", "media", "download", "discarded", "ready", "failed", "loadError", "moved", "restore", "advance", "gone", "keepAlive", "latch"]
+    let known: Set<String> = ["created", "context", "issued", "navigation", "documentCommitted", "favicon", "media", "download", "discarded", "ready", "failed", "loadError", "moved", "restore", "advance", "gone", "keepAlive", "latch"]
     guard known.contains(type) else { throw CommandError("pageReport: unknown type \(type)") }
     if type == "issued" { result = ["actions": [], "guard": .null] }
     let generation = report["generation"]?.string
@@ -369,6 +369,18 @@ extension Session {
     }
     guard let generation, var page = memory.pages[id], page.generation == generation else { return }
     guard let fence = memory.pageProducerFence[id], fence.generation == generation, !fence.retired else { return }
+    if type == "documentCommitted" {
+      guard let url = report["url"]?.string else { return }
+      if let sequence = pageSafeInteger(report["eventSeq"], minimum: 1) {
+        guard sequence > page.newestEventSeq else { return }
+        page.newestEventSeq = sequence
+      }
+      page.committedURL = url
+      memory.pages[id] = page
+      recordPrimaryCommit(id, url: url)
+      if let title = report["title"]?.string { notePrimaryTitle(id, url: url, title: title) }
+      return
+    }
     if type == "favicon" {
       guard let source = report["source"]?.string, !source.isEmpty else { throw CommandError("pageReport: malformed favicon") }
       page.faviconPage = tab.url.isEmpty ? nil : tab.url
@@ -400,6 +412,10 @@ extension Session {
         let sequence = pageSafeInteger(report["eventSeq"], minimum: 1), sequence > page.newestEventSeq else { return }
     }
     let effects = try interpretPageReport(report, type: type, tab: tab, page: &page, hasOtherProfileTab: others)
+    if type == "navigation", let committed = page.committedURL, report["url"]?.string == committed,
+      let title = report["title"]?.string {
+      notePrimaryTitle(id, url: committed, title: title)
+    }
     for effect in effects {
       applyPageLiveEffect(effect, report: report, page: &page)
       switch effect {

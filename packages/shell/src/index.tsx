@@ -72,6 +72,7 @@ export type BrowserCommand =
   | "toggleMute"
   | "togglePageEngine"
   | "downloads"
+  | "makePrimaryWindow"
   | "mergeAllWindows"
   | "switchProfile"
   | "nextProfile"

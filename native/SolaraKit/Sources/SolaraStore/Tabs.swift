@@ -86,10 +86,12 @@ extension Session {
 
   public func activated(_ s: BrowserState, _ id: String, shareLivePins: Bool = true) -> BrowserState {
     guard let tab = s.tabs[id], let w = s.windows[tab.windowId], s.peeks[w.id]?.tabId != id else { return s }
-    let lazy = isLazy(tab)
+    var next = s
+    var nextTab = tab
+    takeDeferredPrimaryPage(&nextTab, in: &next)
+    let lazy = isLazy(nextTab)
     let holder = lazy && shareLivePins ? holderOf(s, id) : nil
     let frozen = lazy && (holder != nil || truthy(tab.pageIn))
-    var nextTab = tab
     nextTab.unloaded = nil
     nextTab.shownAt = nil
     nextTab.lastActiveAt = now
@@ -108,7 +110,6 @@ extension Session {
     var window = w
     if !w.incognito { window.profileId = tab.profileId }
     window.activeTabIds[tab.profileId] = id
-    var next = s
     next.tabs[id] = nextTab
     next.windows[w.id] = window
     next.closePanel(w.id)
@@ -361,7 +362,8 @@ extension Session {
       let shown = view.filter { goneSet.contains($0) }
       if shown.isEmpty || !view.allSatisfy({ goneSet.contains($0) || next.tabs[$0]!.unloaded == true }) { continue }
       let probe = shown.count > 1 ? removeTabs(next, Array(shown.dropFirst()), record: false) : next
-      let keepsWindow = !windowClosedByChrome && (!lastClosesWindow || leavesEmptyWindow(probe, shown[0]))
+      let keepsPrimary = !primaryArchiveExclusions(next, w.id).isDisjoint(with: shown)
+      let keepsWindow = !windowClosedByChrome && (keepsPrimary || !lastClosesWindow || leavesEmptyWindow(probe, shown[0]))
       if keepsWindow { next = withNewTab(next, w.id).0 } else { closedWindows.append(w.id) }
     }
     let removed = gone.filter { !closedWindows.contains(next.tabs[$0]!.windowId) }

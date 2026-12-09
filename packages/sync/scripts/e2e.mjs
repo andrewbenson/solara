@@ -7,12 +7,21 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { folderIsEmpty, listFolderEntries, listSyncFiles } from "./e2e-files.mjs";
+import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
-import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { freePort, launch, launchWithReactNative, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
-if (process.argv.length > 4) throw new Error("Expected a Debug app and optional fresh scratch directory");
+const options = process.argv.slice(4);
+const primary = options.includes("--primary");
+const legacyOption = options.find((arg) => arg.startsWith("--legacy-swift-app="));
+const legacyPath = legacyOption?.slice("--legacy-swift-app=".length);
+if (options.some((arg) => arg !== "--primary" && arg !== legacyOption) ||
+    (legacyOption && (!primary || !legacyPath))) {
+  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary [--legacy-swift-app=<0.4.11 Debug app>]]");
+}
+const legacyApp = legacyPath && path.resolve(legacyPath);
 const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
 if (process.argv[3]) fs.mkdirSync(WORK);
 const FOLDER = `${WORK}/folder`;
@@ -28,16 +37,104 @@ const check = (name, ok, detail = "") => report.record(name, { error: ok ? null 
 const apps = {};
 async function start(name) {
   const { dir } = DEV[name];
+  const legacy = legacyApp && name === "B";
+  const env = { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" };
+  if (legacy) {
+    const app = apps[name] = await launchWithReactNative(legacyApp, {
+      data: dir, probe: true, env,
+      ready: { timeout: 120_000, test: 'const native = expo.modules.SolaraSettings; const state = ac.store.getState(); return !!globalThis.acSync && state.windowOrder.length > 0 && native.bookmarkWriterState().state === "owned" && !!state.bookmarksReady.default' },
+    });
+    if (!(await app.eval("return acSync.nativeReplicaSelected() && acSync.native.nativeSyncEnabled()"))) {
+      throw new Error("B: the 0.4.11 peer did not select Swift sync");
+    }
+    note(`B: 0.4.11 selected Swift sync, pid ${app.pid}, log ${app.log}`);
+    return;
+  }
   const app = apps[name] = await launch(APP, {
     data: dir, probe: true, onboarded: true, ready: false,
-    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" },
+    env,
   });
   await syncSuiteReady(app);
   if ((await app.probe("storeUnavailable.state")).reactNativeStarted) throw new Error(`${name}: React Native started`);
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }
 
-const peer = (name) => syncSuite(apps[name]);
+const peer = (name) => legacyApp && name === "B" ? legacySuite(apps[name]) : syncSuite(apps[name]);
+
+function legacySuite(app) {
+  const evaluate = (body) => app.eval(body, { timeout: 45000 }).catch((error) => {
+    if (/enterRecoveryPhrase|savePassword/.test(body)) throw new Error("The legacy credential fixture failed");
+    throw error;
+  });
+  const call = (method, ...args) =>
+    evaluate(`return ${method}(...${jsLiteral(args)});`);
+  const command = (method, ...args) => call(`ac.store.getState()[${jsLiteral(method)}]`, ...args);
+  const bookmark = (method, ...args) => call(`ac.bookmarks[${jsLiteral(method)}]`,
+    ...(method === "addBookmark" ? args : ["default", ...args]));
+  const cef = (method, ...args) => call(`expo.modules.SolaraCEF.${method}`, "", ...args);
+  const view = () => evaluate(`
+    const s = ac.store.getState();
+    const u = acSync.useSync.getState();
+    const window = s.windows[s.windowOrder[0]];
+    const deviceId = acSync.doc().deviceId;
+    return {
+      window: window.id, active: window.activeTabIds[window.profileId], bookmarks: JSON.stringify(s.bookmarks),
+      tabs: Object.values(s.tabs).map((tab) => ({ ...tab, row: tab.pinnedAsRow })),
+      groups: Object.values(s.groups).filter((group) => group.pinned)
+        .map((group) => ({ ...group, urls: group.tabIds.map((id) => s.tabs[id].url) })),
+      settings: s.settings,
+      sync: { enabled: u.enabled, status: u.status, error: u.error, pending: u.pending, deviceId,
+        devices: u.devices.map((device) => ({ ...device, current: device.id === deviceId })),
+        remoteTabRecords: u.remoteTabs },
+    };
+  `);
+  return {
+    view, command, bookmark,
+    open: async (url = "") => command("newTab", (await view()).window, { url }),
+    settings: (changes) => command("updateSettings", changes),
+    recover: (phrase) => call("acSync.enterRecoveryPhrase", FOLDER, phrase),
+    sync: () => call("acSync.syncNow"),
+    stop: (deleteData) => call("acSync.stopSync", { deleteData }),
+    history: async () => JSON.parse(await call("expo.modules.SolaraCEF.engineCall", "ac_history_query", "", null)).entries ?? [],
+    deleteHistory: (url) => command("removeHistory", "default", [url]),
+    addBookmark: (title, url, parentId) => bookmark("addBookmark", { profileId: "default", title, url, ...(parentId ? { parentId } : {}) }),
+    passwords: async () => {
+      const { passwords = [] } = await cef("listPasswords");
+      return Promise.all(passwords.map(async ({ origin, username }) => {
+        const result = await cef("getPassword", origin, username);
+        if (result.error || typeof result.password !== "string") throw new Error("The legacy password fixture could not be read");
+        return { origin: origin.replace(/\/$/, ""), username, digest: crypto.createHash("sha256").update(result.password).digest("hex") };
+      }));
+    },
+    changePassword: async (origin, username, secret) => {
+      await cef("deletePassword", origin, username);
+      await cef("savePassword", origin, username, secret);
+    },
+    deletePassword: (origin, username) => cef("deletePassword", origin, username),
+    extensions: async (method, id, value) => {
+      switch (method) {
+        case "state": return JSON.parse(await call("expo.modules.SolaraCEF.engineCall", "ac_extensions_sync_state", "", null));
+        case "enabled": return call("ac.extensions.setEnabled", "", id, value);
+        case "pinned": return call("ac.extensions.setPinned", "", id, value);
+        case "uninstall": return call("expo.modules.SolaraExtensions.uninstall", id, "");
+        default: throw new Error(`Unknown legacy extension fixture action: ${method}`);
+      }
+    },
+    folderEvidence: (scope) => evaluate(`
+      const doc = acSync.doc();
+      const scope = doc.profiles[${jsLiteral(scope)}].syncId;
+      return acSync.native.read(doc.folder, "p:" + scope, []).then(({ files }) => ({
+        batches: files.map(({ payload }) => {
+          const batch = JSON.parse(payload);
+          const operations = batch.ops?.map(({ k, v }) => ({ key: k, value: v })) ??
+            Object.entries(batch.records ?? {}).map(([key, record]) => ({ key, value: record.v }));
+          return { operations: operations.filter(({ key }) => key.startsWith("ext:")) };
+        }),
+      }));
+    `),
+    menu: async () => call("expo.modules.SolaraSidebarDrag.devSyncedDevicesMenu", (await view()).window),
+  };
+}
 const history = (name) => peer(name).history();
 const sync = async (...names) => {
   for (const name of names) await peer(name).sync();
@@ -48,6 +145,21 @@ async function visit(name, url) {
   await inHistory(name, url);
   await peer(name).command("closeTab", tab);
 }
+const primaryURL = (marker) => `${W}/primary.html?primary=${marker}`;
+const windowTabs = async (name, windowId) => {
+  const { tabs, tabIds } = await apps[name].probe("window.fixture", { action: "view", windowId });
+  return tabIds.map((id) => ({ id, ...tabs[id] }));
+};
+const primaryTabs = async (name) => {
+  const { window, tabs } = await peer(name).view();
+  const rows = legacyApp && name === "B" ? tabs.filter((tab) => tab.windowId === window) : await windowTabs(name, window);
+  return rows.map(({ url }) => url).filter((url) => url.includes("?primary="));
+};
+const openPrimary = async (name, marker) => {
+  const driver = peer(name);
+  await driver.settings({ shareTabsAcrossWindows: false });
+  return driver.open(primaryURL(marker));
+};
 const EXT = "hkgfoiooedgoejojocmhlaklaeopbecg";
 const extension = async (name, id = EXT) => (await peer(name).extensions("state")).extensions?.find((item) => item.id === id) ?? null;
 const pin = async (name, url, row = false) => {
@@ -115,7 +227,7 @@ async function state(name) {
   const [{ bookmarks, tabs, groups, settings, sync }, visits, passwords] =
     await Promise.all([driver.view(), driver.history(), driver.passwords()]);
   const { roots, nodes } = JSON.parse(bookmarks);
-  const currentDeviceId = sync.devices?.find(({ current }) => current)?.id;
+  const currentDeviceId = sync.devices?.find(({ current }) => current)?.id ?? sync.deviceId;
   const walk = (id) => {
     const node = nodes[id];
     return node.kind === "url" ? `${node.title} ${node.url}` : { [node.title]: node.children.map(walk) };
@@ -183,6 +295,11 @@ try {
   await peer("A").settings({ appearance: "dark", searchEngine: "duckduckgo" });
   await pin("A", `${W}/pinned.html?nne2e=pin1`);
   await peer("A").open(`${W}/open.html?nne2e=tab1`);
+  await until("A's device tab gets its page title", async () => {
+    const { window } = await peer("A").view();
+    return (await windowTabs("A", window)).some(({ url, title }) =>
+      url === `${W}/open.html?nne2e=tab1` && title === "ACE2E open page");
+  }, [], 45_000);
   await visit("A", `${W}/visited.html?nne2e=hist1`);
   await login("A", "https://nne2e-bank.example", "nne2e-alice", "ACE2E-hunter2-secret");
   await sync("A");
@@ -224,6 +341,69 @@ try {
   const bMenu = await peer("B").menu();
   check("B's overflow menu: a Your Tabs item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") &&
     bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
+
+  if (primary) {
+    const first = await openPrimary("A", "first");
+    const second = await openPrimary("A", "second");
+    if (legacyApp) {
+      const own = await openPrimary("B", "legacy");
+      await sync("A", "B", "A", "B");
+      const old = await state("B");
+      check("0.4.11 sees A's primary URL in Your Devices", text(old.remoteTabs).includes(primaryURL("first")));
+      check("0.4.11 keeps its own tabs with no primary copies", text(await primaryTabs("B")) === text([primaryURL("legacy")]));
+      await peer("B").command("closeTab", own);
+      await sync("B", "A");
+      check("0.4.11 close leaves the primary list intact", (await primaryTabs("A")).length === 2);
+    } else {
+      await peer("B").settings({ shareTabsAcrossWindows: false });
+      await until("A's primary tabs reach B", async () => (await primaryTabs("B")).length === 2, ["A", "B"], 45_000);
+      const before = await primaryTabs("A");
+      check("primary opens converge", text(await primaryTabs("B")) === text(before));
+      const aDriver = peer("A");
+      const presenter = (await aDriver.view()).window;
+      const ids = (await windowTabs("A", presenter)).map(({ id }) => id).filter((id) => [first, second].includes(id));
+      await aDriver.command("placeTabs", [ids[1]], { pinned: false, beforeId: ids[0] });
+      const order = await primaryTabs("A");
+      check("A reorders the primary list", text(order) !== text(before));
+      await until("primary reorder reaches B", async () => text(await primaryTabs("B")) === text(order), ["A", "B"], 45_000);
+      check("primary order converges", true);
+      const scratch = await aDriver.command("createWindow", { background: true });
+      await aDriver.command("moveTabsToWindow", [first], scratch);
+      await until("primary move to a local window reaches B", async () => text(await primaryTabs("B")) === text([primaryURL("second")]), ["A", "B"], 45_000);
+      await aDriver.command("moveTabsToWindow", [first], presenter);
+      await aDriver.command("closeWindow", scratch);
+      check("A keeps the tab in its primary after closing the local window", (await windowTabs("A", presenter)).some(({ id }) => id === first));
+      await until("moving the tab back restores one shared copy", async () => (await primaryTabs("B")).length === 2, ["A", "B"], 45_000);
+      check("primary moves converge without a duplicate", text(await primaryTabs("B")) === text(await primaryTabs("A")));
+      await peer("A").command("closeTab", first);
+      await until("primary close reaches B", async () => text(await primaryTabs("B")) === text([primaryURL("second")]), ["A", "B"], 45_000);
+      const fromB = await openPrimary("B", "fromB");
+      await until("B also writes the primary", async () => (await primaryTabs("A")).includes(primaryURL("fromB")), ["B", "A"], 45_000);
+      const document = await apps.B.page(primaryURL("fromB"));
+      try {
+        await document.eval(`
+          const link = document.createElement("a");
+          link.href = ${jsLiteral(primaryURL("linked"))};
+          document.body.append(link);
+          link.click();
+          true
+        `, { userGesture: true });
+      } finally {
+        document.close();
+      }
+      await inHistory("B", primaryURL("linked"));
+      await until("the inactive sidebar shows the linked destination", async () => (await primaryTabs("A")).includes(primaryURL("linked")), ["B", "A"], 45_000);
+      check("a remote commit updates the unloaded presentation", true);
+      const tab = (await windowTabs("A", presenter)).find(({ url }) => url === primaryURL("linked"));
+      await apps.A.probe("window.fixture", { action: "activate", windowId: presenter, tabId: tab.id });
+      const linked = await apps.A.page(primaryURL("linked"));
+      linked.close();
+      check("a committed in-page link navigation reaches the other Mac", true);
+      await peer("B").command("closeTab", fromB);
+      await until("B's close reaches A", async () => text(await primaryTabs("A")) === text([primaryURL("second")]), ["B", "A"], 45_000);
+      check("primary opens and closes converge from both writers", true);
+    }
+  }
 
   await updateBookmark("B", "ACE2E Bookmark Beta", "ACE2E Beta Renamed on B");
   await removeBookmark("B", "ACE2E Bookmark Gamma from B");
@@ -375,22 +555,25 @@ try {
   const known = new Set(list());
   await add("A", "ACE2E Partial One", `${W}/alpha.html?nne2e=partial1`);
   await sync("A");
-  const first = list().find((f) => !known.has(f));
-  known.add(first);
+  const first = list().filter((f) => !known.has(f));
+  for (const file of first) known.add(file);
   await add("A", "ACE2E Partial Two", `${W}/beta.html?nne2e=partial2`);
   await sync("A");
-  const second = list().find((f) => !known.has(f));
-  const full = fs.readFileSync(first);
-  fs.writeFileSync(first, full.subarray(0, full.length >> 1));
-  const stub = second.replace(/\/([^/]+)$/, "/.$1.icloud");
-  fs.renameSync(second, `${second}.aside`);
+  const second = list().filter((f) => !known.has(f));
+  if (!first.length || !second.length) throw new Error("partial-file fixture publications are missing");
+  const complete = first.map((file) => [file, fs.readFileSync(file)]);
+  for (const [file, full] of complete) fs.writeFileSync(file, full.subarray(0, full.length >> 1));
+  const stub = second[0].replace(/\/([^/]+)$/, "/.$1.icloud");
+  for (const file of second) fs.renameSync(file, `${file}.aside`);
   fs.writeFileSync(stub, "placeholder");
   await sync("B");
   b = await state("B");
-  check("a half-copied file and an undownloaded one aren't applied", !text(b.bookmarks).includes("Partial One") && !text(b.bookmarks).includes("Partial Two") && b.pending === 1, `pending ${b.pending}`);
-  fs.writeFileSync(first, full);
+  const partialOne = text(b.bookmarks).includes("Partial One");
+  const partialTwo = text(b.bookmarks).includes("Partial Two");
+  check("a half-copied file and an undownloaded one aren't applied", !partialOne && !partialTwo && b.pending === 1, text({ partialOne, partialTwo, pending: b.pending }));
+  for (const [file, full] of complete) fs.writeFileSync(file, full);
   fs.unlinkSync(stub);
-  fs.renameSync(`${second}.aside`, second);
+  for (const file of second) fs.renameSync(`${file}.aside`, file);
   await sync("B");
   b = await state("B");
   check("once they arrive whole, both apply", text(b.bookmarks).includes("Partial One") && text(b.bookmarks).includes("Partial Two") && b.pending === 0);
@@ -425,6 +608,12 @@ try {
   await inHistory("C", `${W}/openc.html?nne2e=tabC`);
   check("C joins", (await peer("C").recover(phrase)).ok);
   await sync("C", "C", "A", "B", "C");
+  if (legacyApp) {
+    await until("current peer receives both original records", async () => (await primaryTabs("C")).length === 2, ["C", "A"], 45_000);
+    check("current peer sees the primary once after the mixed cycle", text(await primaryTabs("C")) === text(await primaryTabs("A")));
+    await openPrimary("B", "legacy-retained");
+    await until("A receives the legacy peer's current device tabs", async () => text((await state("A")).remoteTabs).includes(primaryURL("legacy-retained")), ["B", "A"], 45_000);
+  }
   let c = await state("C");
   a = await state("A");
   try {
@@ -439,6 +628,7 @@ try {
     );
   } catch {}
   check("C converges with A", same(a, c), text({ a: publicState(a), c: publicState(c) }));
+  if (legacyApp) a = await state("A");
   const aMenu = await peer("A").menu();
   check("A lists three devices, and two other devices' tabs roll up into Your Devices", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
 
@@ -447,9 +637,11 @@ try {
   const off = await state("B");
   check("turning sync off on B leaves its bookmarks, history, settings, pinned tabs and passwords", same(b, off) && text(off.chromePasswords) === text(b.chromePasswords) && !off.enabled);
   check("B's key is gone from its data folder", !fs.readdirSync(DEV.B.dir).some((f) => f.startsWith("sync-key-")));
-  await sync("A");
-  a = await state("A");
-  check("A drops B from its devices and its tabs", !a.devices.includes(b.deviceId) && !text(a.remoteTabs).includes(b.deviceId));
+  await until("A observes B's retirement", async () => {
+    const snapshot = await state("A");
+    return !snapshot.devices.includes(b.deviceId) && !text(snapshot.remoteTabs).includes(b.deviceId);
+  }, ["A"], 45_000);
+  check("A drops B from its devices and its tabs", true);
   await add("B", "ACE2E Made While Off", `${W}/delta.html?nne2e=off`);
   await sync("A");
   check("what B does while off stays on B", !text((await state("A")).bookmarks).includes("Made While Off"));

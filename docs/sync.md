@@ -838,3 +838,41 @@ grace. Current format-3 receipts with `legacy: false` still require explicit del
 after an owner handover. Legacy history keeps every receipt tied at the 32nd-newest revision because the old
 journal has no reliable acceptance order. Thus 1,000 completed receipts with distinct revisions reach 32 after
 confirmation and grace, while an ambiguous revision cohort can retain more.
+
+## Primary window records
+
+With tab sync on for a profile and Share Tabs Across Windows off, the most recently focused
+eligible local window with regular tabs presents that profile's shared primary list. If all are
+empty, the most recent eligible window presents it. Window › Make This the Primary Window moves the
+presentation to another local window. Closing the window parks the list in the workspace
+database. The most recently focused eligible window of that profile takes it, including edits that
+had yet to reach the sync folder. If none is open, the next eligible window takes it. A merge or
+move that empties the primary hands presentation to the window holding its moved tabs, even if
+that window is showing another profile. Undo restores the original tab bindings. Tabs already in a window receiving an automatic handoff stay local and carry a local-only marker until
+moved into the shared list. An explicit Make This the Primary Window selection enrolls the target's
+eligible tabs. If Undo restores a tab closed by a remote peer, that row stays local.
+Inactivity cleanup skips the shared tabs.
+
+The profile scope has independent `wtab:<id>:page` and `wtab:<id>:place` records. Placement is a
+container and fractional position. Moving a tab to another local window leaves that page there
+and removes its projection on other Macs unless the move transfers the entire presentation.
+Remote tabs arrive unloaded. An unloaded, inactive tab shows a remote URL and title immediately.
+A loaded or active tab keeps its local page. The remote record is available on a later load, and
+a local commit discards the pending update. Main-frame document commits publish the destination. Provisional redirects, fragment
+changes and history API changes within a document leave the shared destination alone. The current
+matching title can publish once per tab per sync cycle. The separate `wtab:<id>:title` record
+carries the URL it describes and cannot overwrite a navigation. A live
+`wtab:<id>:closed` marker blocks the identity regardless of the clocks of later page and placement
+records. Reopen creates a new identity. The local workspace checkpoint precedes publication of
+new primary records. Each local edit is marked at the workspace mutation and cleared after it
+is accepted or durably journalled. A received value can be projected again after checkpoint
+recovery without being published as a new local edit.
+
+0.4.11 keeps the generic records through replication and compaction. Its adapters use the
+existing pin and Your Devices records, so it sees regular tabs in Your Devices and can open
+an explicit copy. A received primary projection is excluded from the receiving Mac's device
+listing. Primary records include regular HTTP and HTTPS tabs without URL credentials. Private,
+temporary, and local-only pages keep their local behavior. When a bound tab navigates to a
+non-web URL, its last shared web destination remains in the list. Re-linking a profile keeps
+the tab identities and close markers. Regular groups and splits retain
+local presentation. Syncing window objects and their groups is the next increment.

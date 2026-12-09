@@ -51,6 +51,7 @@ public struct StoreConfig: Sendable, Equatable {
   public var syncOrigins = false
   public var replicaProfilesFromDisk = false
   public var nativePrivateSessionEffects = false
+  public var reportsDocumentCommits = false
   public var profileDataTombstones: URL?
 
   public init() {}
@@ -144,9 +145,12 @@ public final class Session {
     effects.append(.swapTabs(a: a, b: b))
   }
 
+  var primaryTabsApplying = false
+
   public func set(_ next: BrowserState) {
     let prev = state
     var next = normalizedNewTabPlaceholders(next)
+    if !memory.hydrating { next = reconcilePrimaryTabs(next, previous: prev) }
     trackPageNavigationChanges(from: prev, to: next)
     next.pruneWindowLocalState(tabsChanged: next.tabs.changed(from: prev.tabs), windowsChanged: next.windows.changed(from: prev.windows))
     if next.peeks.changed(from: prev.peeks) {
@@ -178,6 +182,7 @@ public final class Session {
     for id in next.tabs.changedIds(from: previous.tabs) {
       guard let tab = next.tabs[id] else {
         memory.pageNavigationRevisions[id] = nil
+        memory.primaryTitles[id] = nil
         continue
       }
       let before = previous.tabs[id]

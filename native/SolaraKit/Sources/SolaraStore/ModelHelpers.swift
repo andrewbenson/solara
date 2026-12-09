@@ -28,6 +28,7 @@ public struct StoreMemory: Sendable, Equatable {
   var replicaProfilesAttached = false
   public var chromeTabs = ChromeTabsMemory()
   var pages: [String: PageReportMemory] = [:]
+  var primaryTitles: [String: PrimaryPageTitle] = [:]
   var forwardOverlays: [String: ForwardOverlay] = [:]
   var pageNavigationRevisions: [String: Int] = [:]
   var nextPageNavigationRevision = 0

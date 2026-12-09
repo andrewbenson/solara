@@ -21,7 +21,7 @@ public enum WorkspaceMenuCommand {
   public static let commands: Set<String> = [
     "newTab", "closeTab", "reopenClosedTab", "restoreClosed", "duplicateTab", "moveTabUp", "moveTabDown",
     "moveTabToWindow", "moveTabToProfile", "selectTab", "selectLastTab", "nextTab", "previousTab",
-    "newWindow", "newIncognitoWindow", "newLittleSolara", "closeWindow", "reopenClosedWindow", "mergeAllWindows",
+    "newWindow", "newIncognitoWindow", "newLittleSolara", "closeWindow", "reopenClosedWindow", "mergeAllWindows", "makePrimaryWindow",
     "togglePin", "togglePinnedRow", "closeTabGroup", "tidyPins",
   ]
 
@@ -136,6 +136,10 @@ public enum WorkspaceMenuCommand {
       guard let number = command == "selectLastTab" ? 9 : arg.flatMap(Int.init), (1...9).contains(number) else { return WorkspaceMenuPlan() }
       return run("activateNumberedTab", [targetWindow, .number(Double(number))])
     case "nextTab", "previousTab": return run("cycle", [targetWindow, .number(command == "nextTab" ? 1 : -1)])
+    case "makePrimaryWindow":
+      guard !window.incognito, !window.isSmall, !state.settings.bool("shareTabsAcrossWindows"),
+        let primary = state.primaryTabs[window.profileId], primary.windowId != windowId else { return WorkspaceMenuPlan() }
+      return run(command, [targetWindow])
     case "mergeAllWindows": return run("mergeAllWindows", [targetWindow])
     default: return WorkspaceMenuPlan()
     }

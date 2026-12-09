@@ -1184,7 +1184,7 @@ struct NativeLayoutAppearance {
       dark: look.dark, theme: look.tokens, dots: dots, savedWidth: geometry.savedWidth, iconsOnly: geometry.iconsOnly,
       dropOver: dropOver, update: update, currentProfileId: window.profileId,
       sidebarPosition: NativeWindowShell.nativeLayoutActive(windowId) ? window.effectiveSidebarPosition(state.settings) : "left",
-      windowFullscreen: windowFullscreen)
+      windowFullscreen: windowFullscreen, primaryWindow: state.isPrimaryWindow(windowId))
   }
 
   func controls(state: BrowserState, window: BrowserWindow) -> StripControlsState {

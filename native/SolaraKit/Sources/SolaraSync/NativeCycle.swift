@@ -164,9 +164,17 @@ public protocol SyncCycleHost: SyncDurableApply {
   func checkpointBookmarkLinks(_ links: JSMap<String>, generation: UInt64) async throws -> Bool
   func applyPairedTheme(profile: String, patch: JSONObject) throws
   func applyNativePins(_ command: Command) throws -> JSONValue?
+  func applyNativePrimaryTabs(_ command: Command) throws -> JSONValue?
+  func checkpointPrimaryTabs() async throws
 }
 
 public extension SyncCycleHost {
+  func checkpointPrimaryTabs() async throws {}
+  func applyNativePrimaryTabs(_ command: Command) throws -> JSONValue? {
+    do { return try store.dispatch(command, origin: .sync, fromSync: true).result }
+    catch is StoreBusy { return .bool(false) }
+  }
+
   func applyPairedTheme(profile: String, patch: JSONObject) throws { try applySyncedProfilePatch(store, profile, patch) }
   func applyNativePins(_ command: Command) throws -> JSONValue? {
     do { return try store.dispatch(command, origin: .sync, fromSync: true).result }
@@ -575,6 +583,10 @@ private final class NativeCycle {
       adapters.append(LegacyNamesAdapter(HistoryAdapter(store: host.store, host: host.history, profileId: id, now: { now }, commands: host.historyCommands)))
     }
     adapters.append(tabs)
+    if snapshot.nativeWorkspace, types.contains(.tabs) {
+      adapters.append(NativeStringAdapter(PrimaryTabsAdapter(
+        store: host.store, profile: id, scope: syncID, dispatch: host.applyNativePrimaryTabs, checkpoint: host.checkpointPrimaryTabs)))
+    }
     if ownsData, types.contains(.passwords), let passwords = host.passwords(profile: id, engine: engine, syncID: syncID) {
       adapters.append(NativeStringAdapter(passwords, passwordField: passwords is LedgerPasswordsAdapter ? "s" : "p"))
     }

@@ -631,6 +631,7 @@ enum MainMenu {
       cmd("Downloads", "downloads", "j", [.command, .shift]),
       cmd("Downloads", "downloads", "l", [.command, .option]).hiddenShortcut(),
       CommandItem("Task Manager", "taskManager", key: ""),
+      cmd("Make This the Primary Window", "makePrimaryWindow"),
       cmd("Merge All Windows", "mergeAllWindows"),
       profilesSeparator,
       profilesItem,

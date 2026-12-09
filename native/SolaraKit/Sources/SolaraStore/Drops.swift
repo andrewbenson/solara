@@ -59,7 +59,9 @@ extension Session {
 
   public func dropTabs(_ ids: [String], _ drop: Drop) -> Bool {
     let s = state
-    guard let next = dropping(s, ids, drop), !sameRef(next, s) else { return false }
+    guard let dropped = dropping(s, ids, drop) else { return false }
+    let next = sharedPrimaryDrop(dropped, ids: ids, drop: drop)
+    guard !sameRef(next, s) else { return false }
     set(next)
     return true
   }

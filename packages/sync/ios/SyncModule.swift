@@ -153,7 +153,7 @@ public class SyncModule: Module {
       store: store, services: services, directory: directory, keys: SyncKeys(entropy: installation.entropy), sealedPasswords: sealedPasswords,
       forced: forced, ledgerPrefix: ledgerPrefix, memory: memory, intents: intents,
       admitted: { storeFence() && installation.admitted() && Self.sealed.latched == sealedPasswords && ownerAdmitted() },
-      durableApply: durableApply)
+      durableApply: durableApply, checkpointWorkspace: { Self.syncWorkspaceCheckpoint()?() == true })
   }
 
   public func definition() -> ModuleDefinition {

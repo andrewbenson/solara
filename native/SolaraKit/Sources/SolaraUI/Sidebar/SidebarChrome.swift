@@ -44,13 +44,14 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
   public var sidebarPosition: String?
   public var windowFullscreen: Bool?
   public var update: SidebarUpdatePillState?
+  public var primaryWindow: Bool?
 
   public var rail: Bool { iconsOnly == true }
 
   public init(
     controls: StripControlsState, downloads: Bool, addressBar: Bool, dark: Bool, theme: [String: String], dots: [SidebarChromeDot], savedWidth: Double,
     iconsOnly: Bool = false, dropOver: Bool = false, update: SidebarUpdatePillState? = nil, currentProfileId: String? = nil, sidebarPosition: String? = nil,
-    windowFullscreen: Bool? = nil
+    windowFullscreen: Bool? = nil, primaryWindow: Bool? = nil
   ) {
     self.controls = controls
     self.downloads = downloads
@@ -65,6 +66,7 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
     self.update = update
     self.sidebarPosition = sidebarPosition
     self.windowFullscreen = windowFullscreen
+    self.primaryWindow = primaryWindow
   }
 
   public static func decode(_ json: String) -> SidebarChromeState? {
@@ -133,7 +135,7 @@ public enum SidebarChromeMetrics {
 
   public static func footerHeight(_ state: SidebarChromeState) -> CGFloat {
     let updateBand = state.rail ? SidebarUpdatePillMetrics.railBand : SidebarUpdatePillMetrics.band
-    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand)
+    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand) + (state.primaryWindow == true ? 20 : 0)
   }
 
   public static func footerDownloads(_ state: SidebarChromeState) -> Bool { state.addressBar || state.rail }
@@ -217,6 +219,8 @@ public final class SidebarChromeView: NSView {
   let footerDownloads = StripIconButton()
   let resize = SidebarResizeHandle()
   let updatePill = SidebarUpdatePill()
+  let primaryLabel = NSTextField(labelWithString: "Primary Window")
+  let primaryIcon = NSImageView()
   private var dots: [SidebarProfileDot] = []
   let profileScroll = SidebarProfileScrollView()
   let profileRow = FlippedContainerView()
@@ -293,6 +297,13 @@ public final class SidebarChromeView: NSView {
     resize.savedWidth = { [weak self] in self?.state?.savedWidth ?? SidebarChromeMetrics.defaultWidth }
     resize.railShown = { [weak self] in self?.state?.rail ?? false }
     addSubview(resize)
+    primaryLabel.font = .systemFont(ofSize: 10, weight: .medium)
+    primaryLabel.alignment = .center
+    primaryIcon.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Primary Window")
+    primaryIcon.toolTip = "Primary Window"
+    primaryIcon.setAccessibilityLabel("Primary Window")
+    addSubview(primaryLabel)
+    addSubview(primaryIcon)
     tooltip.isHidden = true
     addSubview(tooltip)
   }
@@ -512,6 +523,14 @@ public final class SidebarChromeView: NSView {
         x: state.rail ? ((width - pillWidth) / 2).rounded() : pill.sideInset,
         y: bounds.height - footer - pill.gap - height, width: pillWidth, height: height)
     }
+
+    let markY = bounds.height - footerHeight + 2
+    primaryLabel.isHidden = state.primaryWindow != true || state.rail
+    primaryLabel.textColor = color("textPrimary")
+    primaryLabel.frame = NSRect(x: 0, y: markY, width: width, height: 16)
+    primaryIcon.isHidden = state.primaryWindow != true || !state.rail
+    primaryIcon.contentTintColor = color("icon")
+    primaryIcon.frame = NSRect(x: (width - 16) / 2, y: markY, width: 16, height: 16)
 
     let resizeTop = state.rail ? header : SidebarChromeMetrics.header
     resize.frame = NSRect(

@@ -259,7 +259,7 @@ public struct WorkspaceRows: Sendable, Equatable {
   static let tableNames = ["profile", "window", "tab", "tab_group", "split"]
   static let pinKinds = ["parked", "choices", "sync"]
   static let archiveKinds = ["closedTabs", "closedWindows", "closedGroups", "deletedGroups", "cleanedTabs"]
-  static let valueKeys = ["profileOrder", "orphanedProfileData", "windowOrder", "focusedWindowId", "lastProfileId", "launchTab", "launchBackdrop", "linkProfile"]
+  static let valueKeys = ["profileOrder", "orphanedProfileData", "windowOrder", "focusedWindowId", "lastProfileId", "launchTab", "launchBackdrop", "linkProfile", "primaryTabs", "windowFocusOrder"]
 
   public init() {}
 
@@ -303,6 +303,10 @@ public struct WorkspaceRows: Sendable, Equatable {
     values["launchTab"] = doc.launchTab.text()
     values["launchBackdrop"] = doc.launchBackdrop.text()
     values["linkProfile"] = doc.linkProfile.text()
+    if !doc.primaryTabs.isEmpty {
+      values["primaryTabs"] = JSONValue.object(doc.primaryTabs).text()
+      values["windowFocusOrder"] = JSONValue(doc.windowFocusOrder).text()
+    }
   }
 
   func parsed(_ text: String?) -> JSONValue {
@@ -344,7 +348,7 @@ public struct WorkspaceRows: Sendable, Equatable {
       return .array(rows.ids.map { parsed(rows.payloads[$0]) })
     }
     func archive(_ kind: String) -> JSONValue { .array((archives[kind] ?? []).map { parsed($0.payload) }) }
-    return [
+    var document: JSONObject = [
       "version": 2, "profiles": object("profile"), "profileOrder": parsed(values["profileOrder"]),
       "orphanedProfileData": parsed(values["orphanedProfileData"]), "windows": array("window"), "windowOrder": parsed(values["windowOrder"]),
       "focusedWindowId": parsed(values["focusedWindowId"]), "lastProfileId": parsed(values["lastProfileId"]), "launchTab": parsed(values["launchTab"]),
@@ -353,6 +357,11 @@ public struct WorkspaceRows: Sendable, Equatable {
       "parkedPins": object("pin:parked"), "pinChoices": object("pin:choices"), "pinSync": object("pin:sync"),
       "closedGroups": archive("closedGroups"), "deletedGroups": archive("deletedGroups"), "cleanedTabs": archive("cleanedTabs"),
     ]
+    if let primaryTabs = parsed(values["primaryTabs"]).object, !primaryTabs.isEmpty {
+      document["primaryTabs"] = .object(primaryTabs)
+      document["windowFocusOrder"] = parsed(values["windowFocusOrder"])
+    }
+    return document
   }
 }
 
@@ -417,6 +426,10 @@ enum Rows {
       for (position, row) in now.enumerated() { try statement.execute(arguments: [kind, position, row.id, row.closedAt, row.payload]) }
     }
     for key in WorkspaceRows.valueKeys {
+      if key == "primaryTabs", rows.values[key] == nil {
+        if previous?.values[key] != nil { try db.execute(sql: "DELETE FROM workspace WHERE key = ?", arguments: [key]) }
+        continue
+      }
       let value = rows.values[key] ?? "null"
       if previous?.values[key] == value { continue }
       try db.execute(

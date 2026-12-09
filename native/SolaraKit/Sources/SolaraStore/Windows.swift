@@ -152,7 +152,8 @@ extension Session {
     let before = state
     let s = returnSharedPages(before, id)
     guard let w = s.windows[id] else { return }
-    let tabs = w.tabIds.compactMap { s.tabs[$0] }.filter { !s.inPinnedContainer($0.id) && !sharedElsewhere(s, $0) && $0.newTabPlaceholder != true }
+    let primary = primaryArchiveExclusions(s, id)
+    let tabs = w.tabIds.compactMap { s.tabs[$0] }.filter { !primary.contains($0.id) && !s.inPinnedContainer($0.id) && !sharedElsewhere(s, $0) && $0.newTabPlaceholder != true }
     let tabIds = tabs.map(\.id)
     let small = w.isSmall
     var closedWindows = s.closedWindows
@@ -162,7 +163,7 @@ extension Session {
         let tabId: String? = hasLoadedPage(t) ? t.id : pendingRestore(t)
         return ClosedWindowTab(snapshot: snapshotTab(t), active: active.contains(t.id), tabId: tabId, shownAt: shownAt(t))
       }
-      let groups = s.groups.values.filter { g in g.windowId == id && !g.pinned && (!sharesTabs(s) || g.tabIds.contains { tabIds.contains($0) }) }
+      let groups = s.groups.values.filter { g in g.windowId == id && !g.pinned && g.tabIds.contains { tabIds.contains($0) } }
         .map { ClosedWindowGroup(group: $0, tabIndexes: $0.tabIds.map { tabIds.jsIndexOf($0) }) }
       var entry = ClosedWindow(
         id: newId("cw"), profileId: w.profileId, sidebarOpen: w.sidebarOpen, frame: w.frame, tabs: entryTabs, groups: groups, closedAt: now)

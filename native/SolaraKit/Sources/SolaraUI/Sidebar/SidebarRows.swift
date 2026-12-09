@@ -359,6 +359,7 @@ final class TabRowView: SidebarRowView {
   let surface = SurfaceLayer()
   private let icon = TabIconView()
   private let label = FadeLabel(fontSize: 13)
+  private var localOnly: SymbolView?
   private var back: SymbolView?
   private var audio: SidebarIconButton?
   private var badges: TabBadgesView?
@@ -371,7 +372,8 @@ final class TabRowView: SidebarRowView {
   override var accessibleTitle: String? {
     guard let tab, let context else { return nil }
     let title = context.unreadLabel(tab)
-    return TabIconSpec.engineName(context.host.engines[tab.id]).map { "\(title), Opens in \($0)" } ?? title
+    let engineTitle = TabIconSpec.engineName(context.host.engines[tab.id]).map { "\(title), Opens in \($0)" } ?? title
+    return context.state.isUnboundPrimaryTab(tab.id) ? "\(engineTitle), Local only" : engineTitle
   }
   private var developerRing: (gap: CAShapeLayer, dash: CAShapeLayer)?
   private var closeLook: (symbol: String, tooltip: String) = ("xmark", "Close Tab")
@@ -474,6 +476,7 @@ final class TabRowView: SidebarRowView {
     let palette: Int
     let mark: ObjectIdentifier?
     let reducesTransparency: Bool
+    let localOnly: Bool
 
     func hash(into hasher: inout Hasher) { hasher.combine(tab.id) }
   }
@@ -489,7 +492,7 @@ final class TabRowView: SidebarRowView {
       pip: flags.pip.contains(id), capture: flags.capture[id], heavy: flags.heavy[id], unread: context.unread(tab),
       closeKind: "\(context.query.closeKind(id))", engine: context.host.engines[id], closeHint: context.host.closeHint,
       palette: context.paletteGeneration, mark: context.favicons.newTabMark.map(ObjectIdentifier.init),
-      reducesTransparency: context.reducesTransparency)
+      reducesTransparency: context.reducesTransparency, localOnly: context.state.isUnboundPrimaryTab(id))
   }
 
   override func render() {
@@ -504,6 +507,17 @@ final class TabRowView: SidebarRowView {
     resettable = context.query.awayFromPinnedUrl(id)
     developer = context.flags.developer.contains(id)
     let palette = context.palette
+    let isLocalOnly = context.state.isUnboundPrimaryTab(id)
+    if isLocalOnly {
+      let marker = attached(&localOnly) { SymbolView() }
+      marker.set("icloud.slash", size: 10, color: palette.textSecondary)
+      marker.toolTip = "Local only"
+      if marker.isHidden { needsLayout = true }
+      marker.isHidden = false
+    } else if let localOnly, !localOnly.isHidden {
+      localOnly.isHidden = true
+      needsLayout = true
+    }
     if developer {
       let subtitle = attached(&subtitle) { FadeLabel(fontSize: 11) }
       subtitle.isHidden = false
@@ -625,6 +639,10 @@ final class TabRowView: SidebarRowView {
       x += 18
     }
     x += 5
+    if let localOnly, !localOnly.isHidden {
+      localOnly.frame = NSRect(x: x, y: (h - 12) / 2, width: 13, height: 12)
+      x += 16
+    }
     let right = bounds.width - 6
     let closeShown = hovered && context?.host.renaming != "tab:\(tab?.id ?? "")"
     let slot = UnreadBadgeLayout.rowSlot(unreadStatus, affordance: closeShown ? 22 : (loading ? 14 : 0))

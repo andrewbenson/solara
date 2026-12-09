@@ -127,6 +127,7 @@ final class NativeSyncCycleHost: SyncCycleHost {
   private let passwordsHost: NativeSyncPasswords.Context
   private let admitted: @Sendable () -> Bool
   private let durableApply: any SyncDurableApply
+  private let checkpointWorkspace: @MainActor @Sendable () -> Bool
   private let memory: NativeSyncAdapterMemory
   private let forced: Bool
   private let ledgerPrefix: String
@@ -139,7 +140,7 @@ final class NativeSyncCycleHost: SyncCycleHost {
   init?(
     store: Store, services: NativeSyncServices, directory: URL, keys: SyncKeys, sealedPasswords: Bool, forced: Bool,
     ledgerPrefix: String, memory: NativeSyncAdapterMemory, intents: NativeExtensionIntents,
-    admitted: @escaping @Sendable () -> Bool, durableApply: any SyncDurableApply
+    admitted: @escaping @Sendable () -> Bool, durableApply: any SyncDurableApply, checkpointWorkspace: @escaping @MainActor @Sendable () -> Bool
   ) {
     guard let bookmarkHost = NativeBookmarkSyncHost(admitted: admitted) else { return nil }
     let historyHost = NativeSyncHistory(store: store, services: services.history, admitted: admitted)
@@ -151,6 +152,7 @@ final class NativeSyncCycleHost: SyncCycleHost {
     self.intents = intents
     self.admitted = admitted
     self.durableApply = durableApply
+    self.checkpointWorkspace = checkpointWorkspace
     self.memory = memory
     self.forced = forced
     self.ledgerPrefix = ledgerPrefix
@@ -281,6 +283,16 @@ final class NativeSyncCycleHost: SyncCycleHost {
     }
     try requireNativeSync(admitted)
     return outcome
+  }
+
+  func checkpointPrimaryTabs() async throws {
+    try requireNativeSync(admitted)
+    guard await checkpointWorkspace() else { throw SyncSession.Failure.interrupted }
+    try requireNativeSync(admitted)
+  }
+
+  func applyNativePrimaryTabs(_ command: Command) throws -> JSONValue? {
+    try applyNativePins(command)
   }
 
   func applyNativePins(_ command: Command) throws -> JSONValue? {

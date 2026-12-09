@@ -87,6 +87,7 @@ export const COMMANDS: Readonly<Record<BrowserCommand, CommandSpec>> = {
   toggleMute: { title: "Mute Site", symbol: "speaker.slash", littleSolara: "page" },
   togglePageEngine: { title: "Open Page in WebKit" },
   downloads: { title: "Downloads", symbol: "arrow.down.circle", littleSolara: "page" },
+  makePrimaryWindow: { title: "Make This the Primary Window", symbol: "macwindow" },
   mergeAllWindows: { title: "Merge All Windows", symbol: "rectangle.stack" },
   switchProfile: {},
   nextProfile: { title: "Next Profile" },

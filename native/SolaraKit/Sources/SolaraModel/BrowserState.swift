@@ -54,6 +54,7 @@ public struct BrowserState: Sendable, Equatable {
   public var privateSiteMutes: JSMap<JSMap<Bool>>
   public var parkedPins: Table<ParkedPins>
   public var pinChoices: Table<JSMap<Double>>
+  public var primaryTabs: Table<PrimaryTabState>
   public var pinSync: Table<JSMap<JSONValue>>
   public var downloads: [Download]
   public var removedDownloadIDs: Set<String> = []
@@ -89,6 +90,7 @@ public struct BrowserState: Sendable, Equatable {
     privateSiteMutes = JSMap()
     parkedPins = Table()
     pinChoices = Table()
+    primaryTabs = Table()
     pinSync = Table()
     self.downloads = downloads
     self.settings = settings

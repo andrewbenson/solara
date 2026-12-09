@@ -1045,11 +1045,9 @@ static __weak NSWindow *gSwipeMomentum;
   const BOOL onVideo = [@[ @"skipBack", @"skipForward", @"nudge" ] containsObject:button];
   const CGFloat videoX = [button isEqual:@"skipForward"] ? width * 5 / 6 : width / 6;
   NSPoint point = onVideo ? NSMakePoint(videoX, NSHeight(window.frame) / 2) : NSMakePoint(x, NSHeight(window.frame) - edge);
-#if DEBUG
   if (!onVideo) {
-    if (NSValue *glassPoint = [_overlay.chrome testPoint:button]) point = glassPoint.pointValue;
+    if (NSValue *glassPoint = [_overlay.chrome centerOfControl:button]) point = glassPoint.pointValue;
   }
-#endif
   auto eventAt = [=](NSEventType type, NSPoint at) {
     return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                           windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:type != NSEventTypeLeftMouseUp];
@@ -2080,7 +2078,7 @@ NSString *ClickDocumentBackToTab() {
     if (!chrome) return @"";
     NSString *const pressPrefix = @"chrome:press:";
     if ([action hasPrefix:pressPrefix]) {
-      NSValue *value = [chrome testPoint:[action substringFromIndex:pressPrefix.length]];
+      NSValue *value = [chrome centerOfControl:[action substringFromIndex:pressPrefix.length]];
       NSWindow *window = controller.window;
       if (!value || [controller.overlay hitTest:[controller.overlay.superview convertPoint:value.pointValue fromView:nil]] == nil) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:[chrome inspect:@""] ?: @{} options:0 error:nil];

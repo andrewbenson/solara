@@ -387,14 +387,14 @@ public final class PictureInPictureChrome: NSView {
       "caption": ["enabled": captionEnabled, "text": captionLabel.stringValue, "visible": !captionBar.isHidden],
     ]
   }
+  #endif
 
-  @objc public func testPoint(_ name: String) -> NSValue? {
+  @objc public func centerOfControl(_ name: String) -> NSValue? {
     reveal(true)
     layoutSubtreeIfNeeded()
     guard let control = Control(rawValue: name), let button = buttons[control], !button.isHidden else { return nil }
     return NSValue(point: convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: nil))
   }
-  #endif
 }
 
 @MainActor

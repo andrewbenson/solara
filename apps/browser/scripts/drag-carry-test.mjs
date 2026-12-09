@@ -1,13 +1,12 @@
 import { escapeRegex } from "../../../packages/solaracore/scripts/ubol-regex.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const positional = args.filter((arg) => !arg.startsWith("--"));
@@ -95,7 +94,12 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 let app;
 const pages = new Map();
-const run = (body) => app.eval(`const st=()=>ac.store.getState();const M=globalThis.expo.modules;${body}`, { timeout: 4000 });
+const windowId = "w1";
+const snapshot = (args = {}) => app.snapshot({ windowId, ...args });
+const layoutProbe = (action, args = {}) => app.probe("layout.fixture", { action, windowId, ...args });
+const dragProbe = (action, args = {}) => app.probe("dragCarry.fixture", { action, windowId, ...args });
+const shellColumn = async () => (await snapshot({ fields: ["windows.sidebarShell"] })).windows[0]?.sidebarShell;
+const chromeNumber = async () => (await snapshot({ fields: ["windows.chromeWindowNumber"] })).windows[0].chromeWindowNumber;
 const until = async (name, read, accept, timeout = 8000) => {
   const end = Date.now() + timeout;
   let last;
@@ -107,31 +111,35 @@ const until = async (name, read, accept, timeout = 8000) => {
   }
   throw new Error(`${name}: ${JSON.stringify(last)}`);
 };
-const state = () => run("const w=st().windows.w1;return {profile:w.profileId,active:w.activeTabIds[w.profileId]};");
+const state = async () => {
+  const window = (await snapshot({ fields: ["windows.profileId", "windows.activeTabIds"] })).windows[0];
+  return { profile: window.profileId, active: window.activeTabIds[window.profileId] };
+};
 const select = async (id, profile = "default") => {
-  await run(`st().switchProfile("w1",${jsLiteral(profile)});st().activate(${jsLiteral(id)});return true;`);
+  await app.probe("settings.workspace", { action: "switchProfile", windowId, profileId: profile });
+  await app.probe("window.fixture", { action: "activate", windowId, tabId: id });
   await until(`select ${id}`, state, (value) => value.profile === profile && value.active === id);
   await sleep(500);
 };
 const pageGeometry = async (id) => {
-  const shell = await until(`native page frame for ${id}`, () => run('return M.SolaraWindowShell.describe("w1").then(JSON.parse);'), (value) => value?.layout?.actual?.[`page:${id}`]?.[2] > 100);
+  const shell = await until(`native page frame for ${id}`, () => layoutProbe("describe"), (value) => value?.layout?.actual?.[`page:${id}`]?.[2] > 100);
   const [x, y, width, height] = shell.layout.actual[`page:${id}`];
   return { x, y, width, height };
 };
 const rowPoint = async (id, layout) => {
   if (layout === "top") {
-    const data = await run('return M.SolaraTopStrip.items("w1").then(JSON.parse);');
+    const data = (await snapshot({ topStrip: true, fields: ["windows.topStrip"] })).windows[0].topStrip.items;
     const item = data.items.find((value) => value.kind === "tab" && value.id === id);
     assert.ok(item?.width > 0, `actual strip target ${id}: ${JSON.stringify(data)}`);
     return [item.windowX + item.width / 2, item.windowY + item.height / 2];
   }
-  const data = await run('return M.SolaraSidebarDrag.startProbe("w1").then(JSON.parse);');
+  const data = (await snapshot({ tabDrag: true, fields: ["windows.sidebarDrag"] })).windows[0].sidebarDrag;
   const item = data.items.find((value) => value.tabIds.includes(id) && value.kind === "row");
   assert.ok(item?.w > 0, `actual sidebar target ${id}: ${JSON.stringify(data)}`);
   return [item.x + item.w / 2, item.y + item.h / 2];
 };
 const profilePoint = async (profile) => {
-  const column = await run('return M.SolaraHosted.sidebarShell("w1").then(JSON.parse);');
+  const column = await shellColumn();
   const dot = column.chrome?.dots?.find((value) => value.id === profile && !value.hidden);
   assert.ok(dot, `visible native Work profile slot: ${JSON.stringify(column)}`);
   return [column.frame[0] + dot.rect[0] + dot.rect[2] / 2, column.frame[1] + dot.rect[1] + dot.rect[3] / 2];
@@ -158,20 +166,18 @@ let malformedChecked = false;
 const keySteps = (at, code, flags) => [{ at, type: "keyDown", code, flags }, { at: at + 40, type: "keyUp", code, flags }];
 const move = (at, type, point) => ({ at, type, x: point[0], y: point[1] });
 const carry = async (name, { layout = "sidebar", target = "b", profile = "default", sourceTab = "a", sourceProfile = "default", key = null, swipe = false, mayBegin = false, control = false, link = false, cancel = false, cancelAt = null } = {}) => {
-  await run(`st().updateSettings({tabLayout:${jsLiteral(layout)},sidebarIconsOnly:false});return true;`);
+  await layoutProbe("settings", { settings: { tabLayout: layout, sidebarIconsOnly: false } });
   await select(target, profile);
   const destination = await pageGeometry(target);
   await select(sourceTab, sourceProfile);
   const source = await pageGeometry(sourceTab);
   const hover = key || swipe || control ? null : profile !== sourceProfile ? await profilePoint(profile) : await rowPoint(target, layout);
-  const column = swipe ? await run('return M.SolaraHosted.sidebarShell("w1").then(JSON.parse);') : null;
+  const column = swipe ? await shellColumn() : null;
   const swipePoint = column ? [column.frame[0] + column.frame[2] / 2, column.frame[1] + column.frame[3] * 0.65] : null;
-  const nativeWindows = await run('return M.SolaraCEF.chromeWindows();');
-  const windowNumber = nativeWindows.find((value) => value.hasRoot)?.window;
-  assert.ok(windowNumber, JSON.stringify(nativeWindows));
+  const windowNumber = await chromeNumber();
+  assert.ok(windowNumber, "the native browser window exists");
   for (const page of pages.values()) await page.eval('carryEvents=[];carryImageReceipt=null;document.querySelector("#received")?.remove();document.querySelector("#field").value="";true');
-  await run('globalThis.__carrySwitches=[];globalThis.__carryStop?.();globalThis.__carryStop=ac.watchWorkspace(["windows"], (s)=>{const w=s.windows.w1;__carrySwitches.push({time:Date.now(),profile:w.profileId,active:w.activeTabIds[w.profileId]});});return true;');
-  const traceStart = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:start");`);
+  const traceStart = (await dragProbe("start")).result;
   const from = [source.x + 124, source.y + (link ? 222 : 130)];
   const to = link ? [destination.x + 500, destination.y + 310] : [destination.x + destination.width * 0.65, destination.y + destination.height * 0.6];
   const initial = [move(300, "down", from), move(460, "dragged", [from[0] + 8, from[1] + 8]), move(500, "dragged", [from[0] + 24, from[1] + 24])];
@@ -192,7 +198,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   const nativeAction = async (op, point) => {
     const request = { op, ...(point ? { x: point[0], y: point[1] } : {}) };
     try {
-      const response = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},${jsLiteral(`dragCarry:native:${JSON.stringify(request)}`)});`);
+      const { result: response } = await dragProbe("native", { body: JSON.stringify(request) });
       const receipt = typeof response === "string" ? JSON.parse(response) : response;
       nativeReceipts.push({ op, receivedAt: Date.now(), ...receipt });
       writeFileSync(join(scratch, `${name}-native-receipts.json`), JSON.stringify(nativeReceipts, null, 2));
@@ -216,7 +222,7 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
   if (inProcess && !malformedChecked) {
     malformedChecked = true;
     for (const body of ['{"op":1}', '{"op":"enter","x":null,"y":5}', '{"op":"drop","x":"1","y":2}', '[1,2]', "not json"]) {
-      const response = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},${jsLiteral(`dragCarry:native:${body}`)});`);
+      const { result: response } = await dragProbe("native", { body });
       const receipt = typeof response === "string" ? JSON.parse(response) : response;
       assert.equal(receipt.error, "malformed destination request", `a malformed adapter request fails cleanly: ${body}`);
     }
@@ -268,18 +274,17 @@ const carry = async (name, { layout = "sidebar", target = "b", profile = "defaul
       const release = join(scratch, `${name}-emergency-release.json`);
       writeFileSync(release, JSON.stringify([move(0, "up", to)]));
       try { execFileSync(helper, [String(app.pid), String(windowNumber), release], { timeout: 3000 }); } catch {}
-      await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:stop");`).catch(() => {});
+      await dragProbe("stop").catch(() => {});
     }
-    await run('globalThis.__carryStop?.();globalThis.__carryStop=null;return true;').catch(() => {});
   }
-  const traceText = await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:read");`);
+  const { result: traceText, switches } = await dragProbe("read");
   const trace = Array.isArray(traceText) ? traceText : typeof traceText === "string" && traceText.startsWith("[") ? JSON.parse(traceText) : [];
-  await run(`return M.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"dragCarry:stop");`);
+  await dragProbe("stop");
   if (!cancel) {
     await until("dropped file metadata settles", () => pages.get(target).eval("carryEvents"), (events) => events.some((event) => event.type === "drop" && event.fileHashesComplete), 2000).catch(() => {});
     if (!link) await until("received image decodes and displays", () => pages.get(target).eval("carryImageReceipt"), (value) => value?.complete, 2000).catch(() => {});
   }
-  const evidence = { reproduction: { enabled: reproductionDiagnostic, caseFilter, repeat, skipControls, postHoldMs }, sourceImage: await pages.get(sourceTab).eval('imagePixels(document.querySelector("#carry"))'), image: await pages.get(target).eval("carryImageReceipt"), proofScope: inputDiagnostic ? "input-and-cancel-diagnostic" : inProcess ? "original-session-native-destination-adapter" : "automatic-native-drag-and-drop", nativeError, nativeReceipts, beforeRelease, ...(inProcess ? { nativeEnd: await nativeAction("state") } : {}), traceStart, posted, source: await pages.get(sourceTab).eval("carryEvents"), destination: await pages.get(target).eval("carryEvents"), field: await pages.get(target).eval('document.querySelector("#field").value'), final: await state(), switches: await run("return globalThis.__carrySwitches;"), trace };
+  const evidence = { reproduction: { enabled: reproductionDiagnostic, caseFilter, repeat, skipControls, postHoldMs }, sourceImage: await pages.get(sourceTab).eval('imagePixels(document.querySelector("#carry"))'), image: await pages.get(target).eval("carryImageReceipt"), proofScope: inputDiagnostic ? "input-and-cancel-diagnostic" : inProcess ? "original-session-native-destination-adapter" : "automatic-native-drag-and-drop", nativeError, nativeReceipts, beforeRelease, ...(inProcess ? { nativeEnd: await nativeAction("state") } : {}), traceStart, posted, source: await pages.get(sourceTab).eval("carryEvents"), destination: await pages.get(target).eval("carryEvents"), field: await pages.get(target).eval('document.querySelector("#field").value'), final: await state(), switches, trace };
   writeFileSync(join(scratch, `${name}-evidence.json`), JSON.stringify(evidence, null, 2));
   rep.log(name, evidence);
   assert.ok(evidence.source.some((event) => event.type === "dragstart" && event.trusted), "posted CG movement starts Chromium's real trusted image drag");
@@ -392,14 +397,13 @@ try {
     await until(`${id} fixture`, () => page.eval('document.readyState === "complete" && !!globalThis.carryEvents && document.images[0]?.naturalWidth > 0'), Boolean);
     pages.set(id, page);
   }
-  const windows = await run('return M.SolaraCEF.chromeWindows();');
-  const number = windows.find((window) => window.hasRoot).window;
-  const tracing = await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:start");`);
+  const number = await chromeNumber();
+  const tracing = (await dragProbe("start")).result;
   await post("ordinary-key-sentinel", keySteps(0, 7, 0), number);
   await sleep(200);
-  const sentinel = await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:read");`);
+  const sentinel = (await dragProbe("read")).result;
   writeFileSync(join(scratch, "ordinary-key-sentinel.json"), typeof sentinel === "string" ? sentinel : JSON.stringify(sentinel));
-  await run(`return M.SolaraCEF.devWindow(${jsLiteral(number)},"dragCarry:stop");`);
+  await dragProbe("stop");
   rep.log("ordinary-key-sentinel", sentinel);
   const sentinelTrace = Array.isArray(sentinel) ? sentinel : typeof sentinel === "string" && sentinel.startsWith("[") ? JSON.parse(sentinel) : [];
   rep.log("ordinary-key-sentinel-delivery", { delivered: sentinelTrace.some((event) => /app\.(nextEvent|sendEvent)$/.test(event.stage) && event.type === 10 && event.keyCode === 7), tracing });

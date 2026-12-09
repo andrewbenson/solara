@@ -1193,8 +1193,8 @@ public enum ShortcutRead {
     return ["items": items, "performed": index != nil]
   }
 
-  public static func click(windowId: String, x: Double, y: Double, done: @escaping ([String: Any]) -> Void) {
-    KeyEquivalents.click(windowId: windowId, ["x": x, "y": y], done)
+  public static func click(windowId: String, x: Double, y: Double, queued: Bool = false, done: @escaping ([String: Any]) -> Void) {
+    KeyEquivalents.click(windowId: windowId, ["x": x, "y": y, "queued": queued], done)
   }
 
   public static func press(windowId: String, key: String, modifiers: [String], keyCode: Int, focus: String?, send: Bool, wait: Int = 250, done: @escaping (String?) -> Void) {

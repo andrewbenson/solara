@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, r
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [bundle, only] = process.argv.slice(2);
@@ -21,7 +20,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 let app;
 let restore;
 let passed = false;
-const lifecycle = (action) => app.eval(evalWithArgs((action) => expo.modules.SolaraApp.devWindowLifecycle(action, false), action));
+const lifecycle = (action, args = {}) => app.probe("quit.fixture", { action, ...args });
 
 async function until(label, read, timeout = 8000) {
   const deadline = Date.now() + timeout;
@@ -38,7 +37,6 @@ async function blockSessionExport(name) {
     data: join(scratch, name), onboarded: true, probe: true, keepData: true,
     session: session({ tabs: [{ id: "a", url }], settings: { warnBeforeQuitting: false } }),
     files: { "launch-look.json": look },
-    ready: "return !!ac.native.state()?.tabs.a",
   });
   const page = await app.page(url);
   try {
@@ -46,7 +44,7 @@ async function blockSessionExport(name) {
   } finally {
     page.close();
   }
-  assert.equal(await app.eval("return expo.modules.SolaraStoreAdapter.flush(3);"), "saved");
+  assert.equal((await app.probe("settings.workspace", { action: "flush" })).result, "saved");
   const path = join(app.data, "session.json");
   const backup = join(app.data, "session-backup.json");
   renameSync(path, backup);
@@ -57,15 +55,15 @@ async function blockSessionExport(name) {
     renameSync(backup, path);
   };
   await lifecycle("holdQuitSaveRecovery");
-  await app.eval('ac.native.command("updateSettings", { searchEngine: "duckduckgo" }); return true;');
-  assert.equal(await app.eval("return ac.native.state().settings.searchEngine;"), "duckduckgo");
+  await lifecycle("blockSaveFixture");
+  assert.equal((await lifecycle("state")).settings.searchEngine, "duckduckgo");
   return path;
 }
 
 async function requestMenuQuit() {
-  const action = 'expo.modules.SolaraApp.devMenuItems("Solara", ["Quit Solara"])';
-  const result = await app.eval(`return ${action};`);
-  assert.ok(result.some((item) => item.action === "quit:" && item.key === "q"), JSON.stringify(result));
+  const result = await lifecycle("request", { source: "menu" });
+  assert.equal(result.requested, true);
+  assert.equal(result.key, "q");
 }
 
 function requestExternalQuit() {
@@ -88,10 +86,7 @@ async function expectRecovery() {
 }
 
 async function selectRecovery(action) {
-  await app.eval(evalWithArgs((action) => {
-    setTimeout(() => expo.modules.SolaraApp.devWindowLifecycle(action, false), 250);
-    return true;
-  }, action));
+  assert.equal((await lifecycle(action)).queued, true);
   await until("quit did not exit after the recovery choice", () => app.exited, 15000);
   await app.quit();
   if (app.output().includes("Teardown watchdog expired")) console.log("Engine teardown watchdog fired after native approval");
@@ -124,18 +119,11 @@ try {
       if (existsSync(path)) renameSync(path, path + ".before-test");
       mkdirSync(path);
     }
-    await app.eval(`for (const [name, text] of Object.entries(${JSON.stringify(docs)})) expo.modules.SolaraShell.writeDocument(name, text); return true;`);
+    await lifecycle("writeDocuments");
     await until("test documents did not enter retry", () =>
       app.output().includes("Saving pairing document failed") && app.output().includes("Saving history.json failed"));
     for (const name of Object.keys(docs)) rmdirSync(join(data, name));
-    await app.eval(`
-      setTimeout(() => {
-        ac.native.command("updateSettings", { searchEngine: "brave" });
-        ac.native.command("upsertDownload", ${JSON.stringify(download)});
-        expo.modules.SolaraApp.devWindowLifecycle("quitWithoutSaving", false);
-      }, 100);
-      return true;
-    `);
+    assert.equal((await lifecycle("discardQuitSave", { id: download.id, url, startTime: download.startTime })).queued, true);
     await until("discard did not exit", () => app.exited, 15000);
     await app.quit();
     assert.equal(app.output().split("[quit-test] reply=true").length - 1, 1);
@@ -146,8 +134,9 @@ try {
     for (const [name, text] of Object.entries(docs)) {
       assert.equal(existsSync(join(data, name)) ? readFileSync(join(data, name), "utf8") : null, text, name + " did not land");
     }
-    app = await launch(resolve(bundle), { data, keepData: true, onboarded: true, probe: true, ready: "return !!ac.native.state()?.tabs.a" });
-    const state = await app.eval('return ac.native.state();');
+    app = await launch(resolve(bundle), { data, keepData: true, onboarded: true, probe: true });
+    await app.waitForSnapshot({ windowId: "w1" }, ({ tabs }) => tabs.some(({ id }) => id === "a"));
+    const state = await lifecycle("state");
     assert.equal(state.settings.searchEngine, "brave");
     assert.ok(state.downloads.some((row) => row.id === download.id && row.state === download.state));
     for (const [name, text] of Object.entries(docs)) {

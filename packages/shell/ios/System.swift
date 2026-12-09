@@ -644,6 +644,14 @@ enum DevDragSession {
 public enum FileDragRead {
   public static var results: [[String: Any]] { FileDragProbe.results }
   public static var urls: [String] { FileDropView.lastFileDrag.prefix(16).map(\.absoluteString) }
+
+  #if DEBUG
+  public static func perform(windowId: String, action: String, x: Double, y: Double, payload: [String: Any]) -> String {
+    let result = DevDragSession.act(windowId: windowId, action: action, x: x, y: y, payload: payload)
+    FileDragProbe.append(windowId: windowId, phase: action, result: result)
+    return result
+  }
+  #endif
 }
 #endif
 

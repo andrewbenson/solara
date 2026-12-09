@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -24,24 +24,21 @@ const fixture = session({
   tabs: [{ id: "a", url: "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }],
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false },
 });
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const H = globalThis.expo.modules.SolaraHosted;
-const A = globalThis.expo.modules.SolaraApp;
-const st = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = () => C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window);
-const act = (a) => win().then((n) => C.devWindow(n, a));
-const col = () => H.sidebarShell("w1").then((d) => JSON.parse(d));
-const click = (x, y) => act("mouse:down:" + x + "," + y + ",1").then(() => settle(30)).then(() => act("mouse:up:" + x + "," + y + ",1")).then(() => settle(150));
-`;
 let inst = null;
-const run = (body, timeout = 30000) => inst.eval(`${HELPERS}\n${body}`, { timeout });
-const until = async (what, body, accept, ms = 6000) => {
+const update = (action, args = {}) => inst.probe("update.fixture", { action, ...args });
+const click = (x, y) => inst.probe("input.click", { windowId: "w1", x, y, asKey: true });
+const sidebar = async () => (await inst.snapshot({ windowId: "w1", fields: ["windows.sidebarShell"] })).windows[0]?.sidebarShell;
+const setTabLayout = async (tabLayout) => {
+  const state = await inst.probe("workspace.commands", { action: "state" });
+  if ((state.windows.w1.tabLayout ?? state.settings.tabLayout) !== tabLayout) {
+    await inst.probe("workspace.commands", { action: "menu", windowId: "w1", command: "toggleTabLayout", argument: null });
+  }
+};
+const until = async (what, read, accept, ms = 6000) => {
   const end = Date.now() + ms;
   let last;
   while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: e.message }));
+    last = await read();
     if (accept(last)) return last;
     await sleep(150);
   }
@@ -50,20 +47,21 @@ const until = async (what, body, accept, ms = 6000) => {
 const env = { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1" };
 
 try {
-  inst = await launch(resolve(appArg), { data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, env, ready: "return !!ac.store.getState().windows.w1" });
-  await sleep(2500);
-  const before = await run(`return col();`);
+  inst = await launch(resolve(appArg), { data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, env, probe: true });
+  await inst.waitForSnapshot({ windowId: "w1" }, ({ windows }) => Boolean(windows[0]?.sidebarShell?.chrome));
+  const before = await sidebar();
   if (!before?.chrome) throw new Error(`no native sidebar chrome: ${JSON.stringify(before)}`);
 
   await rep.check("(a) nothing shows while no update is pending", async () => {
-    const out = await run(`return Promise.all([col(), A.devRestartToUpdateShown()]).then(([c, menu]) => ({ update: c.chrome.update, menu }));`);
+    const [column, state] = await Promise.all([sidebar(), update("state")]);
+    const out = { update: column.chrome.update, menu: state.menu };
     if (out.update !== null || out.menu !== false) throw new Error(JSON.stringify(out));
     return out;
   });
 
   await rep.check("(b) a pending update puts the pill above the footer and the list ends above it", async () => {
-    await run(`return A.devSimulatePendingUpdate("9.9.9", "count");`);
-    const c = await until("pill", `return col();`, (c) => c?.chrome?.update?.rect && c.bottom === before.bottom + 38);
+    await update("simulate", { mode: "count" });
+    const c = await until("pill", sidebar, (c) => c?.chrome?.update?.rect && c.bottom === before.bottom + 38);
     const [, y, w, h] = c.chrome.update.rect;
     const listBottom = c.list[1] + c.list[3];
     const out = { text: c.chrome.update.text, rect: c.chrome.update.rect, footer: c.chrome.footer, listBottom, pillTop: c.frame[1] + y, width: c.frame[2] };
@@ -73,55 +71,52 @@ try {
   });
 
   await rep.check("(c) the app menu offers Restart to Update while it is pending", async () => {
-    const menu = await run(`return A.devRestartToUpdateShown();`);
+    const { menu } = await update("state");
     if (menu !== true) throw new Error(String(menu));
     return { menu };
   });
 
   await rep.check("(d) a click on the sidebar pill asks the updater to install", async () => {
-    const c = await run(`return col();`);
+    const c = await sidebar();
     const [x, y, w, h] = c.chrome.update.rect;
     const at = [Math.round(c.frame[0] + x + w / 2), Math.round(c.frame[1] + y + h / 2)];
-    const hit = await run(`return act("hit:${at[0]},${at[1]}");`);
-    const count = await run(`return click(${at[0]}, ${at[1]}).then(() => A.devSimulatedInstallRequests());`);
+    const { hit } = await click(...at);
+    const { count } = await until("sidebar install request", () => update("state"), ({ count }) => count >= 1);
     if (!/SidebarUpdatePill/.test(String(hit)) || count !== 1) throw new Error(JSON.stringify({ hit, count, at }));
     return { hit: String(hit).split("\n")[0], count };
   });
 
   await rep.check("(e) with top tabs the pill sits in the toolbar and a click installs", async () => {
-    await run(`st().updateSettings({ tabLayout: "top" }); return settle(1500);`);
-    const found = await until("toolbar pill", `const ys = [62, 58, 66, 21];
-      const scan = (i, x) => i >= ys.length ? null : x <= 700 ? scan(i + 1, 1270)
-        : act("hit:" + x + "," + ys[i]).then((h) => /SidebarUpdatePill/.test(String(h)) ? { x, y: ys[i], hit: String(h).split("\\n")[0] } : scan(i, x - 6));
-      return scan(0, 1270);`, (r) => r && r.x, 15000);
-    const y = found.y;
-    const count = await run(`return click(${found.x}, ${y}).then(() => A.devSimulatedInstallRequests());`);
-    await run(`st().updateSettings({ tabLayout: "sidebar" }); return settle(1500);`);
+    await setTabLayout("top");
+    const frame = await until("toolbar pill", () => update("frame"), (value) => value.found && value.x > 700, 15000);
+    const found = await click(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    const { count } = await until("toolbar install request", () => update("state"), ({ count }) => count >= 2);
+    await setTabLayout("sidebar");
     if (count !== 2) throw new Error(JSON.stringify({ found, count }));
     return { ...found, count };
   });
 
   await rep.check("(f) clearing the pending update removes the pill and the menu item", async () => {
-    await run(`return A.devSimulatePendingUpdate(null, "count");`);
-    const c = await until("pill gone", `return col();`, (c) => c?.chrome && c.chrome.update === null && c.bottom === before.bottom);
-    const menu = await run(`return A.devRestartToUpdateShown();`);
+    await update("simulate", { mode: "clear" });
+    const c = await until("pill gone", sidebar, (c) => c?.chrome && c.chrome.update === null && c.bottom === before.bottom);
+    const { menu } = await update("state");
     if (menu !== false) throw new Error(String(menu));
     return { bottom: c.bottom, menu };
   });
 
   await rep.check("(g) an install that quits goes through the normal quit, and the session comes back", async () => {
-    await run(`return A.devSimulatePendingUpdate("9.9.9", "quit");`);
-    await until("pill back", `return col();`, (c) => c?.chrome?.update?.rect);
-    const tabsBefore = await run(`return Object.keys(st().tabs).sort();`);
-    await run(`setTimeout(() => A.installPendingUpdate(), 200); return true;`);
+    await update("simulate", { mode: "quit" });
+    await until("pill back", sidebar, (c) => c?.chrome?.update?.rect);
+    const tabsBefore = (await inst.snapshot({ windowId: "w1" })).tabs.map(({ id }) => id).sort();
+    await update("quitForUpdate");
     const end = Date.now() + 20000;
     while (inst.alive && Date.now() < end) await sleep(250);
     const quitItself = !inst.alive;
     await inst.quit({ timeout: 5000 });
     if (!quitItself) throw new Error("the app didn't quit on the simulated install");
-    inst = await launch(resolve(appArg), { data: join(scratch, "data"), onboarded: true, env, ready: "return !!Object.keys(ac.store.getState().windows).length" });
-    await sleep(2500);
-    const tabsAfter = await run(`return Object.keys(st().tabs).sort();`);
+    inst = await launch(resolve(appArg), { data: join(scratch, "data"), onboarded: true, env, probe: true });
+    const restored = await inst.waitForSnapshot({ windowId: "w1" }, ({ windows }) => windows.length === 1);
+    const tabsAfter = restored.tabs.map(({ id }) => id).sort();
     if (JSON.stringify(tabsAfter) !== JSON.stringify(tabsBefore)) throw new Error(JSON.stringify({ tabsBefore, tabsAfter }));
     return { tabs: tabsAfter };
   });

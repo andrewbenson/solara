@@ -503,6 +503,33 @@ enum SidePanelFocus {
 public enum SidePanelRead {
   public static var liveViews: Int { SolaraCoreWebView.devLiveExtensionViews("sidePanel") }
 
+  #if DEBUG
+  public static func driverAction(_ action: String, windowId: String, extensionId: String?) -> [String: String]? {
+    switch action {
+    case "open": if let extensionId { NativeExtensionSidePanel.open(windowId, extensionId) }
+    case "toggle": if let extensionId { NativeExtensionSidePanel.toggle(windowId, extensionId) }
+    case "close": NativeExtensionSidePanel.close(windowId)
+    default: break
+    }
+    return NativeExtensionSidePanel.extensionId(windowId: windowId).map { ["extensionId": $0] }
+  }
+
+  public static func installFixture(_ path: String) async -> [String: Any] {
+    let result = await EngineCalls.result({ done in
+      SolaraCoreServices.installExtension(path: path, profile: "") { done($0) }
+    }) { (id: $0["id"] as? String, error: $0["error"] as? String) }
+    return ["id": result.id as Any? ?? NSNull(), "error": result.error as Any? ?? NSNull()]
+  }
+
+  public static func refreshFixtures() async -> Bool {
+    await EngineCalls.result({ done in SolaraCoreServices.listExtensions(profile: "") { done($0) } }) { $0["error"] == nil }
+  }
+
+  public static func enableFixture(_ id: String, enabled: Bool) async -> Bool {
+    await EngineCalls.result({ done in SolaraCoreServices.setExtension(id, enabled: enabled, profile: "") { done($0) } }) { $0["error"] == nil }
+  }
+  #endif
+
   public static func snapshot(windowId: String) -> [String: Any]? {
     guard let window = ShellDrag.window(windowId), let root = window.contentView else { return nil }
     var queue: [NSView] = [root]

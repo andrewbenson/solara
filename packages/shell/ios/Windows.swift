@@ -12,6 +12,26 @@ public enum WorkspaceWindowEvent: Sendable {
   case closed
 }
 
+#if DEBUG
+@MainActor
+public enum WindowDriver {
+  public static var restartToUpdateShown: Bool? { MainMenu.restartToUpdateShown }
+
+  public static func dispatchMenu(_ command: String, argument: String?, windowId: String) -> [String: Any] {
+    if command == "closeWindow" {
+      WindowManager.shared.windows[windowId]?.performClose(nil)
+    } else {
+      MenuTarget.shared.dispatchCommand(command, arg: argument, windowId: windowId)
+    }
+    return ["appearance": NSApp.appearance?.name.rawValue ?? "auto"]
+  }
+
+  public static func lifecycle(_ action: String, foregroundPolicy: Bool = false) -> [String: Any] {
+    WindowManager.shared.devWindowLifecycle(action, foregroundPolicy: foregroundPolicy)
+  }
+}
+#endif
+
 public enum WindowHost {
   public static let littleContentReady = Notification.Name("SolaraLittleContentReady")
   @MainActor public static var createOnReopen: (() -> Void)?

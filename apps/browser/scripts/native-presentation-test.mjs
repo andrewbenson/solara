@@ -1,11 +1,10 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outArg] = process.argv.slice(2);
 assert.ok(appArg && outArg, "usage: node native-presentation-test.mjs <Debug app> <output directory>");
@@ -24,10 +23,17 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const evidence = { checks: [], failures: [], samples: [] };
 const nativeLayout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT !== "0";
 let app;
-let windowNumber;
 const connections = [];
-const run = (body) => app.eval(body, { timeout: 10000 });
-const read = () => run('return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse);');
+const fixtureAction = (action, args = {}) => app.probe("layout.fixture", { action, ...args });
+const layoutFixture = (action, args = {}) => fixtureAction(action, { windowId: "w1", ...args });
+const read = () => layoutFixture("describe").catch((error) => {
+  if (!["windowGone", "notReady"].includes(error.code)) throw error;
+  return null;
+});
+const pageAction = (action, args = {}) => app.probe("page.driver", { action, windowId: "w1", ...args });
+const activate = (tabId) => pageAction("activate", { tabId });
+const closeTab = (tabId) => pageAction("closeTab", { tabId });
+const reportFullscreen = (tabId, entered) => app.probe("page.inspect", { action: "fullscreen", windowId: "w1", tabId, entered });
 async function until(label, readValue, accepts, timeout = 20000) {
   const deadline = Date.now() + timeout;
   let last;
@@ -64,7 +70,10 @@ async function check(label, body) {
     console.error(`FAIL ${label}: ${error.message}`);
   }
 }
-const registrations = () => run('return globalThis.expo.modules.SolaraTabPool.livePages().then(pages=>pages.map(({tabId,sessionGeneration,registrationGeneration,ready})=>({tabId,sessionGeneration,registrationGeneration,browserId:ready?.browserId??null})).sort((a,b)=>a.tabId.localeCompare(b.tabId)));');
+const registrations = async () => (await fixtureAction("registrations"))
+  .map(({ tabId, sessionGeneration, registrationGeneration, ready }) =>
+    ({ tabId, sessionGeneration, registrationGeneration, browserId: ready?.browserId ?? null }))
+  .sort((a, b) => a.tabId.localeCompare(b.tabId));
 async function page(path) {
   const connection = await app.page(target => target.url === `${base}${path}`, { timeout: 20000 });
   connections.push(connection);
@@ -79,10 +88,11 @@ async function scroll(connection, direction) {
   const key = direction === "down" ? { key: "End", code: "End", windowsVirtualKeyCode: 35, nativeVirtualKeyCode: 119 } : { key: "Home", code: "Home", windowsVirtualKeyCode: 36, nativeVirtualKeyCode: 115 };
   for (const type of ["keyDown", "keyUp"]) await connection.send("Input.dispatchKeyEvent", { type, ...key });
 }
-const key = (spec) => run(`return ac.shell.devKeyEquivalent("w1",${jsLiteral(spec)});`);
-async function focusPage() {
-  await key({ key: "\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 20 });
+const key = (spec) => app.probe("input.key", { windowId: "w1", ...spec });
+async function focusPage(tabId = "a") {
+  assert.equal((await layoutFixture("focusPage", { tabId })).focused, true);
 }
+const windowState = async () => (await app.snapshot({ windowId: "w1", shortcuts: true })).windows[0];
 async function focusedAddress(tabId) {
   return until(`focused address field for ${tabId}`, async () => {
     const snapshot = await app.snapshot({ windowId: "w1", shortcuts: true });
@@ -93,21 +103,15 @@ async function focusedAddress(tabId) {
   }, Boolean, 2000);
 }
 async function closeFields() {
-  await run('const s=ac.store.getState();s.closePanel("w1");for(const id of ["a","b"])if(s.tabs[id])s.setFind(id,{open:false});return true;');
-  await key({ key: "\u001b", keyCode: 53, modifiers: [], asKey: true, wait: 50 });
+  await layoutFixture("closeFields");
+  await key({ key: "\u001b", keyCode: 53, modifiers: [] });
 }
 async function enterFullscreen(connection, id) {
   await readyPage(connection);
   await connection.eval("document.documentElement.requestFullscreen().then(()=>true)", { userGesture: true });
   await sample(`renderer fullscreen ${id}`, (layout) => layout.fullscreenTabId === id);
 }
-async function engineFullscreen() {
-  if (windowNumber === undefined) {
-    const inventory = await run('return globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory",false);');
-    windowNumber = inventory.windows.find((window) => window.id === "w1").number;
-  }
-  return run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)},"fullScreen").then(JSON.parse);`);
-}
+const engineFullscreen = () => layoutFixture("fullscreenState");
 async function engineFullscreenExited(label) {
   const state = await until(label, engineFullscreen, (state) => state.fullScreen === false && !state.pageFullScreen?.transitioning);
   evidence.samples.push({ label, engineWindow: state });
@@ -124,9 +128,9 @@ try {
       tabs: [{ id: "a", url: `${base}/a`, title: "A" }, { id: "b", url: `${base}/b`, title: "B" }],
       settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always", warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false, developerMode: { default: { on: ["127.0.0.1"], off: [], reload: "reload" } } } }),
     env: { SOLARA_NATIVE_WINDOW_LAYOUT: nativeLayout ? "1" : "0", SOLARA_FAKE_FULLSCREEN_MS: "400" },
-    ready: 'return !!ac.store.getState().windows.w1 && !!globalThis.expo.modules.SolaraWindowShell',
   });
-  await run('ac.store.getState().updateSettings({hideToolbarWhileScrolling:true,bookmarksBar:"always"});return true;');
+  await app.waitForSnapshot({ windowId: "w1" }, ({ windows }) => windows[0]?.shell?.contract);
+  await layoutFixture("settings", { settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always" } });
   const a = await page("/a");
   await readyPage(a);
   await sample("initial native presentation");
@@ -154,43 +158,45 @@ try {
     await focusPage();
     await scroll(a, "down");
     await sample("toolbar collapsed before address focus", (layout) => layout.toolbarModes.a === "collapsed");
-    await key({ key: "l", keyCode: 37, modifiers: ["command"], asKey: true, wait: 20 });
+    await key({ key: "l", keyCode: 37, modifiers: ["command"] });
     await sample("address focus reveals the toolbar", (layout) => layout.toolbarModes.a === "shown");
     evidence.scrolledAddressFocus = await focusedAddress("a");
   });
   await closeFields();
-  await run('const s=ac.store.getState();s.activate("b");return true;');
+  await activate("b");
   const b = await page("/b");
   await readyPage(b);
-  await run('ac.store.getState().activate("a");return true;');
+  await activate("a");
   for (const spec of [{ key: "l", keyCode: 37, modifiers: ["command"] }, { key: "f", keyCode: 3, modifiers: ["command"] }]) {
     await check(`scroll then ⌘${spec.key.toUpperCase()} and switch preserves the newest field focus`, async () => {
       await closeFields();
-      await run('ac.store.getState().activate("a");return true;');
+      await activate("a");
       await sample("a selected", (layout) => layout.selectedTabId === "a");
       await focusPage();
       await scroll(a, "up");
       await sample("scroll reset", (layout) => layout.toolbarModes.a === "shown");
       await scroll(a, "down");
       await sample("scroll hidden before command", (layout) => layout.toolbarModes.a === "collapsed");
-      await key({ ...spec, asKey: true, wait: 20 });
+      await key({ ...spec });
       await sample("command reveal", (layout) => layout.toolbarModes.a === "shown");
-      await run(`ac.store.getState().activate("b");return ac.shell.devKeyEquivalent("w1",${jsLiteral({ ...spec, asKey: true, wait: 80 })});`);
+      await app.probe("input.switchThenKey", { windowId: "w1", tabId: "b", delay: 0, key: spec.key === "l" ? "address" : "find" });
       await sample("new command target", (layout) => layout.selectedTabId === "b" && layout.toolbarModes.b === "shown");
       await sleep(450);
-      const responder = await key({ key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });
-      if (spec.key === "l") evidence.commandBarFocusTrace = await run('return expo.modules.SolaraApp.devFocusHandoffTrace();');
+      const responder = await windowState();
+      if (spec.key === "l") evidence.commandBarFocusTrace = (await windowState()).shortcuts?.focusTrace;
       if (spec.key === "l") evidence.switchedAddressFocus = await focusedAddress("b");
       assert.ok(responder.firstResponder && !["RenderWidgetHostViewCocoa", "NSWindow", "SolaraCoreNSWindow"].includes(responder.firstResponder), JSON.stringify(responder));
       await closeFields();
     });
   }
-  await run('const s=ac.store.getState();const id=s.createSplit(["a","b"]);s.activate("a");return id;');
+  await app.probe("page.inspect", { action: "split", windowId: "w1", tabs: ["a", "b"] });
   await sample("split installed", (layout) => layout.panes.a && layout.panes.b);
   const splitRegistrations = await registrations();
   assert.ok(splitRegistrations.filter((row) => ["a", "b"].includes(row.tabId)).every((row) => row.registrationGeneration > 0 && row.browserId !== null));
   await check("actual renderer fullscreen in the focused split pane preserves sibling pages", async () => {
-    await run('ac.store.getState().activate("a");return true;');
+    await activate("a");
+    await sample("a selected for renderer fullscreen", (layout) => layout.selectedTabId === "a");
+    await focusPage("a");
     await enterFullscreen(a, "a");
     const layout = await sample("focused split fullscreen geometry", (layout) => layout.fullscreenTabId === "a");
     assert.ok(layout.panes.a && layout.panes.b, "both pane hosts survive the cover");
@@ -201,69 +207,64 @@ try {
     assert.deepEqual(await registrations(), splitRegistrations);
   });
   await check("Chrome rejects background fullscreen; current native facts cover an unfocused split pane without changing focus", async () => {
-    await run('ac.store.getState().activate("a");return true;');
+    await activate("a");
     await sample("a selected before background request", (layout) => layout.selectedTabId === "a");
     const rejected = await b.eval("document.documentElement.requestFullscreen().then(()=>({granted:true}),error=>({granted:false,name:error.name,message:error.message}))", { userGesture: true });
     evidence.unfocusedRendererRequest = rejected;
     assert.equal(rejected.granted, false, "Chrome refuses the unfocused document request");
     await sample("background renderer request rejected", (layout) => layout.fullscreenTabId === null && layout.selectedTabId === "a");
     assert.equal(await b.eval("!!document.fullscreenElement"), false);
-    const focusBefore = { pages: await Promise.all([a.eval("document.hasFocus()"), b.eval("document.hasFocus()")]), responder: (await key({ key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 })).firstResponder };
-    const accepted = await run('return globalThis.expo.modules.SolaraTabPool.devPageEvent("b","onFullscreen",{fullscreen:true});');
+    const focusBefore = { pages: await Promise.all([a.eval("document.hasFocus()"), b.eval("document.hasFocus()")]), responder: (await windowState()).firstResponder };
+    const accepted = (await reportFullscreen("b", true)).accepted;
     assert.equal(accepted, true, "the current pooled registration accepts its native fullscreen fact");
     const layout = await sample("native unfocused split fullscreen fact", (layout) => layout.fullscreenTabId === "b" && layout.selectedTabId === "a");
     assert.ok(layout.panes.a && layout.panes.b, "both pane hosts survive the native cover");
     assert.ok(layout.pages.b[2] >= layout.pages.a[2]);
     assert.equal(await a.eval("document.visibilityState"), "visible");
     assert.deepEqual(await registrations(), splitRegistrations);
-    const focusAfter = { pages: await Promise.all([a.eval("document.hasFocus()"), b.eval("document.hasFocus()")]), responder: (await key({ key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 })).firstResponder };
+    const focusAfter = { pages: await Promise.all([a.eval("document.hasFocus()"), b.eval("document.hasFocus()")]), responder: (await windowState()).firstResponder };
     assert.deepEqual(focusAfter, focusBefore, "native presentation facts preserve the current responder");
     evidence.unfocusedNativeFact = { tabId: "b", name: "onFullscreen", accepted, selectedTabId: layout.selectedTabId, focusBefore, focusAfter };
-    assert.equal(await run('return globalThis.expo.modules.SolaraTabPool.devPageEvent("b","onFullscreen",{fullscreen:false});'), true);
+    assert.equal((await reportFullscreen("b", false)).accepted, true);
     await sample("native unfocused fullscreen fact cleared", (layout) => layout.fullscreenTabId === null && layout.selectedTabId === "a");
   });
   await check("closing an actual renderer fullscreen split tab removes its facts and restores the surviving pane", async () => {
-    await run('ac.store.getState().activate("b");return true;');
+    await activate("b");
     await sample("b selected for renderer fullscreen close", (layout) => layout.selectedTabId === "b");
-    await run('return ac.webviews.get("b").focus().then(()=>true);');
+    await focusPage("b");
     await enterFullscreen(b, "b");
-    await run('ac.store.getState().closeTab("b");return true;');
+    await closeTab("b");
     await sample("fullscreen tab closed", (layout) => layout.fullscreenTabId === null && layout.selectedTabId === "a" && !layout.presentationFacts.b);
     await engineFullscreenExited("engine fullscreen tab close settled");
-    assert.equal(await run('return globalThis.expo.modules.SolaraTabPool.devPageEvent("b","onFullscreen",{fullscreen:true});'), false);
+    await assert.rejects(reportFullscreen("b", true), { code: "invalidArgument" });
     const remaining = (await registrations()).find((row) => row.tabId === "a");
     assert.deepEqual(remaining, splitRegistrations.find((row) => row.tabId === "a"));
   });
   await check("Peek fullscreen closes without replacing the source page", async () => {
     const before = (await registrations()).find((row) => row.tabId === "a");
-    const peek = await run(`return ac.store.getState().openPeek("a",${jsLiteral(`${base}/peek`)});`);
+    const { id: peek } = await layoutFixture("openPeek", { tabId: "a", url: `${base}/peek` });
     const peekPage = await page("/peek");
-    await run(`return ac.webviews.get(${jsLiteral(peek)}).focus().then(()=>true);`);
+    await focusPage(peek);
     await enterFullscreen(peekPage, peek);
     const layout = await sample("Peek fullscreen cover", (layout) => layout.fullscreenTabId === peek);
     assert.ok(layout.panes.a, "source pane remains mounted under Peek fullscreen");
-    await run(`ac.store.getState().closeTab(${jsLiteral(peek)});return true;`);
+    await closeTab(peek);
     await sample("Peek closed", (layout) => layout.fullscreenTabId === null && layout.selectedTabId === "a" && !layout.presentationFacts[peek]);
     await engineFullscreenExited("engine fullscreen Peek close settled");
     assert.deepEqual((await registrations()).find((row) => row.tabId === "a"), before);
   });
   await check("resize during acted Spaces transitions keeps window policy separate", async () => {
-    const inventory = await run('return globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory",false);');
-    const number = inventory.windows.find((window) => window.id === "w1").number;
-    const act = (action) => run(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(number)},${jsLiteral(action)});`);
     for (const entered of [true, false]) {
-      await act(`fakeFullScreen:${entered ? 1 : 0}:1200`);
+      await layoutFixture("simulateSpaces", { entered });
       await sample("Spaces transitioning", (layout) => layout.windowTransitioning);
-      await run(`ac.store.getState().setWindowFrame("w1",[80,80,${jsLiteral(entered ? 1140 : 1280)},780]);return true;`);
+      await layoutFixture("resize", { wide: !entered });
       const layout = await sample("Spaces settled", (layout) => !layout.windowTransitioning && layout.windowFullscreen === entered);
       assert.equal(layout.fullscreenTabId, null);
       assert.equal(layout.toolbarModes.a, "shown");
     }
   });
-  await check("auto-hide mounts no React policy hosts", async () => {
-    const mounts = await run('return Object.fromEntries(["NativeAutoHide","AutoHideToolbar","LegacyContentCard","TabPane","WindowToolbar"].map(name=>[name,acPerf.findFibers(name,50).length]));');
-    assert.equal(mounts.NativeAutoHide + mounts.AutoHideToolbar, 0, JSON.stringify(mounts));
-    if (nativeLayout) assert.ok(Object.values(mounts).every((count) => count === 0), JSON.stringify(mounts));
+  await check("auto-hide keeps React Native off", async () => {
+    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
     await sample("final coherent native layout");
   });
 } catch (error) {

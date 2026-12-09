@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const HELP = "usage: node apps/browser/scripts/safe-mode-workspace-test.mjs <Debug Solara.app> [--keep-data]\n\nReads ac.native.state() on every query; null means an unavailable native workspace and readiness cannot pass.\n\nSafe mode, entered through an isolated launch-switch defaults suite on data a normal launch made first, in hidden windows: a sidebar group header collapses and expands, its close button asks first and Cancel keeps it while Close Group closes it, the group menu collapses and ungroups, and a link dropped on the sidebar opens a tab. Swift's Debug counters must rise by one per action, so the native store decides these in safe mode. A normal relaunch on the same data shows none of it, because safe mode never saves the workspace.";
+const HELP = "usage: node apps/browser/scripts/safe-mode-workspace-test.mjs <Debug Solara.app> [--keep-data]\n\nSafe mode, entered through an isolated launch-switch defaults suite on data a normal launch made first, in hidden windows: a sidebar group header collapses and expands, its close button asks first and Cancel keeps it while Close Group closes it, the group menu collapses and ungroups, and a link dropped on the sidebar opens a tab. Swift's Debug counters must rise by one per action, so the native store decides these in safe mode. A normal relaunch on the same data shows none of it, because safe mode never saves the workspace.";
 const args = process.argv.slice(2);
 if (args.includes("--help") || !args.find((a) => !a.startsWith("--"))) {
   console.log(HELP);
@@ -20,180 +19,167 @@ const scratch = mkdtempSync(join(tmpdir(), "ac-safe-workspace-"));
 const data = join(scratch, "data");
 const suite = `solara-safe-workspace-test-${process.pid}-${Date.now()}`;
 const rep = reporter(join(scratch, "safe-mode-workspace-test.log"), { name: "safe-mode-workspace-test" });
-const page = (id) => `data:text/html,<title>${id}</title>${id}`;
 const DROPPED = "https://example.com/safe-mode-drop";
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const D = globalThis.expo.modules.SolaraSidebarDrag;
-const M = globalThis.expo.modules.SolaraShell;
-const st = () => ac.native.state();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = (id) => C.chromeWindows().then((ws) => { const f = st().windows[id].frame; const w = ws.filter((w) => w.hasRoot).find((w) => { const r = w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0] - f[0]) < 2 && Math.abs(r[2] - f[2]) < 2; }); return w && w.window; });
-const point = (id, x, y) => ac.shell.devSetPointer(id, { x, y });
-const click = (id, x, y) => Promise.resolve(point(id, x, y)).then(() => settle(250)).then(() => win(id)).then((n) => C.devWindow(n, "mouse:down:" + x + "," + y + ",1").then(() => settle(40)).then(() => C.devWindow(n, "mouse:up:" + x + "," + y + ",1"))).then(() => settle(450));
-const rightClick = (id, x, y) => win(id).then((n) => C.devWindow(n, "click:" + x + "," + y + ",right")).then(() => settle(350));
-const hits = (id, xs, ys) => win(id).then((n) => Promise.all(xs.flatMap((x) => ys.map((y) => C.devWindow(n, "hit:" + x + "," + y).then((h) => [x, y, h])))));
-const sheet = (id) => win(id).then((n) => C.devWindow(n, "winfo")).then((t) => JSON.parse(t));
-const col = (id) => globalThis.expo.modules.SolaraHosted.sidebarShell(id).then((d) => JSON.parse(d));
-const counters = (id) => Promise.all([D.devGroupActions(), D.devGroupMenus(), col(id).then((c) => c?.nativeDrops ?? null)]).then(([actions, menus, drops]) => ({ actions, menus, drops }));
-`;
-
 let app;
-const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 30000 });
-const range = (from, count) => Array.from({ length: Math.max(0, Math.ceil(count)) }, (_, i) => Math.round(from) + i);
+let windowId;
 const q = JSON.stringify;
-let W;
-
-const requireSwift = (what, counter, before, after) => {
-  rep.log(`${what}: ${counter} ${before} -> ${after}`);
-  console.log(`${what}: ${counter} ${before} -> ${after}`);
+const nativeState = () => app.probe("workspace.commands", { action: "state" });
+const driver = (action, args = {}) => app.probe("sidebar.driver", { action, windowId, ...args });
+const sheet = (action, args = {}) => app.probe("window.fixture", { action, windowId, ...args });
+const snapshot = (args = {}) => app.snapshot({ windowId, ...args });
+const click = async (x, y) => {
+  await driver("pointer", { x, y });
+  await sleep(250);
+  await driver("mouse", { x, y, event: "down", count: 1 });
+  await sleep(40);
+  await driver("mouse", { x, y, event: "up", count: 1 });
+  await sleep(450);
+};
+const hit = async (x, y) => (await driver("hit", { x, y })).hit;
+const counters = async () => ({
+  ...(await driver("groupCounters")),
+  drops: (await snapshot()).windows[0]?.sidebarShell?.nativeDrops,
+});
+const swiftDid = async (what, counter, action) => {
+  const before = (await counters())[counter];
+  await action();
+  const after = (await counters())[counter];
+  rep.log(`${what}: ${counter} ${before} → ${after}`);
   assert.equal(typeof before, "number", `${what}: the Debug counter ${counter} is readable`);
-  assert.equal(after - before, 1, `${what}: Swift decided it in safe mode (${counter} ${before} -> ${after})`);
+  assert.equal(after - before, 1, `${what}: Swift decided it in safe mode`);
 };
-const swiftDid = async (what, counter, act) => {
-  const before = await run(`return counters(${jsLiteral(W)});`);
-  await act();
-  const after = await run(`return counters(${jsLiteral(W)});`);
-  requireSwift(what, counter, before[counter], after[counter]);
-};
-
 const header = async (groupId) => {
-  const probe = JSON.parse(await run(`return D.startProbe(${jsLiteral(W)});`));
-  const item = probe?.items.find((i) => i.kind === "group" && (i.groupId === groupId || String(i.key).includes(groupId)));
-  assert.ok(item && item.w > 0, `a header for ${groupId}: ${q(probe?.items.map((i) => [i.kind, i.groupId, i.key]))}`);
-  const column = await run(`return hits(${jsLiteral(W)}, [${jsLiteral(Math.round(item.x + Math.min(60, item.w / 3)))}], ${jsLiteral(range(item.y, Math.min(item.h, 60)))});`);
-  const ys = column.filter(([, , h]) => /GroupHeaderView/.test(h)).map(([, y]) => y);
+  await driver("startDragProbe");
+  const state = await snapshot({ tabDrag: true, fields: ["windows.sidebarDrag"] });
+  const item = state.windows[0]?.sidebarDrag?.items.find((entry) =>
+    entry.kind === "group" && (entry.groupId === groupId || String(entry.key).includes(groupId)));
+  assert.ok(item && item.w > 0, `a header for ${groupId}`);
+  const x = Math.round(item.x + Math.min(60, item.w / 3));
+  const candidates = Array.from({ length: Math.min(Math.ceil(item.h), 60) }, (_, offset) => Math.round(item.y) + offset);
+  const hits = await Promise.all(candidates.map((y) => hit(x, y)));
+  const ys = candidates.filter((_, index) => /GroupHeaderView/.test(hits[index]));
   assert.ok(ys.length, `the header row of ${groupId}`);
-  return { x: item.x, w: item.w, y: Math.round((ys[0] + ys.at(-1)) / 2) };
+  return { x, w: item.w, edge: item.x + item.w, y: Math.round((ys[0] + ys.at(-1)) / 2) };
 };
-
 const closeButton = async (groupId) => {
-  const h = await header(groupId);
-  await run(`return Promise.resolve(point(${jsLiteral(W)}, ${jsLiteral(Math.round(h.x + h.w / 2))}, ${jsLiteral(h.y)})).then(() => settle(450));`);
-  const row = await run(`return hits(${jsLiteral(W)}, ${jsLiteral(range(h.x, h.w))}, [${jsLiteral(h.y)}]);`);
-  const xs = row.filter(([, , hit]) => !/^SolaraUI\.GroupHeaderView|^NSView|^SolaraUI\.SidebarDocumentView/.test(hit)).map(([x]) => x);
-  assert.ok(xs.length, `a close button in ${groupId}'s header`);
-  const last = xs.at(-1);
-  let first = last;
-  while (xs.includes(first - 1)) first -= 1;
-  return [Math.round((first + last) / 2), h.y];
+  const row = await header(groupId);
+  await driver("pointer", { x: row.x, y: row.y });
+  await sleep(450);
+  const candidates = Array.from({ length: Math.min(Math.floor(row.w), 56) }, (_, offset) => Math.round(row.edge) - offset - 1);
+  const hits = await Promise.all(candidates.map((x) => hit(x, row.y)));
+  const positions = candidates.filter((_, index) => !/^(SolaraUI\.GroupHeaderView|NSView|SolaraUI\.SidebarDocumentView)/.test(hits[index]));
+  assert.ok(positions.length, `a close button in ${groupId}'s header`);
+  const right = positions[0];
+  let left = right;
+  while (positions.includes(left - 1)) left--;
+  return [Math.round((left + right) / 2), row.y];
 };
-
-const untilSheet = async (want, ms = 6000) => {
-  const deadline = Date.now() + ms;
+const untilSheet = async (want) => {
+  const deadline = Date.now() + 6000;
   let last;
   while (Date.now() < deadline) {
-    last = await run(`return sheet(${jsLiteral(W)});`);
-    if (!!last.sheet === want) return last;
-    await new Promise((r) => setTimeout(r, 100));
+    last = await sheet("sheet");
+    if (Boolean(last.sheet) === want) return last;
+    await sleep(100);
   }
   throw new Error(`the sheet ${want ? "never appeared" : "never went away"} (${q(last)})`);
 };
-const sheetKey = (info, chars, code) => run(`return C.devWindow(${jsLiteral(info.sheetWindow)}, ${jsLiteral(`keys:0:${chars}:${code}`)});`);
-
 const menuChoice = async (groupId, choice) => {
-  assert.equal(typeof (await run(`return M.devContextMenu("arm", ${jsLiteral(choice)});`)), "object");
-  const h = await header(groupId);
-  await run(`return rightClick(${jsLiteral(W)}, ${jsLiteral(Math.round(h.x + Math.min(60, h.w / 3)))}, ${jsLiteral(h.y)});`);
-  const deadline = Date.now() + 4000;
-  let model;
-  while (Date.now() < deadline) {
-    model = await run(`return M.devContextMenu("read", null);`);
-    if (Array.isArray(model?.items)) break;
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  assert.ok(Array.isArray(model?.items), `a menu was built (${q(model)})`);
-  assert.equal(model.accepted, true, `the menu took ${choice}`);
-  await run(`return settle(600);`);
+  const { x, y } = await header(groupId);
+  const menu = await driver("contextMenu", { x, y, choice });
+  assert.ok(Array.isArray(menu?.items), `a menu was built (${q(menu)})`);
+  assert.equal(menu.accepted, true, `the menu took ${choice}`);
+  await sleep(600);
 };
-
-const group = (ids, name) => run(`const id = ac.native.command("createGroup", ${jsLiteral(ids)}, { name: ${jsLiteral(name)} }); return settle(1300).then(() => id);`);
-const groupNamed = (name) => run(`return Object.values(st().groups).find((g) => g.name === ${jsLiteral(name)})?.id ?? null;`);
+const group = async (tabIds, name) => {
+  const { id } = await driver("createGroup", { tabIds, name });
+  await sleep(1300);
+  return id;
+};
 
 const env = { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_DRAW_WINDOWS: "1" };
 try {
-  app = await launch(appPath, { data, fresh: true, onboarded: true, env, ready: "return Object.keys(ac.native.state()?.windows ?? {}).length > 0" });
-  await run(`ac.native.command("updateSettings", { warnBeforeClosingTabGroup: true, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false }); return settle(1500);`);
+  app = await launch(appPath, { data, fresh: true, onboarded: true, env, probe: true,
+    session: session({ settings: { warnBeforeClosingTabGroup: true, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) });
+  await app.waitForSnapshot({}, ({ windows }) => windows.length > 0);
+  assert.equal((await app.probe("settings.workspace", { action: "flush" })).result, "saved");
   await app.quit();
-  app = await launch(appPath, { data, onboarded: true, env: { ...env, SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1" }, ready: "return Object.keys(ac.native.state()?.windows ?? {}).length > 0" });
-  rep.log(`instance: pid ${app.pid}, data ${data}, defaults suite ${suite}`);
+  app = await launch(appPath, {
+    data, onboarded: true, probe: true,
+    env: { ...env, SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1" },
+  });
+  const started = await app.waitForSnapshot({}, ({ windows }) => windows.some(({ kind }) => kind === "browser"));
+  windowId = started.windows.find(({ kind }) => kind === "browser").id;
 
   await rep.check("the instance is in safe mode and the native store owns the workspace", async () => {
-    const status = await run(`return ac.native.status();`);
-    assert.equal(status.active, true, q(status));
-    assert.equal(status.safeMode, "option", q(status));
-    assert.equal(await run(`return st().settings.warnBeforeClosingTabGroup;`), true, "safe mode read the saved settings");
-    assert.equal(await run(`return ac.nativePages.ownsLive();`), true, "JS sees an owned workspace");
-    W = await run(`return Object.keys(st().windows)[0];`);
-    assert.equal(await run(`return win(${jsLiteral(W)}).then((n) => C.devWindow(n, "alertSheets:1"));`), "1", "real sheets in this test instance");
+    const state = await nativeState();
+    assert.equal(state.safeMode, true);
+    assert.equal(state.settings.warnBeforeClosingTabGroup, true, "safe mode read the saved settings");
+    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assert.equal((await sheet("enableSheets")).enabled, true);
   });
 
-  const tabs = await run(`const ids = ${jsLiteral(["a", "b", "c", "d"].map(page))}.map((url) => ac.native.command("newTab", ${jsLiteral(W)}, { url, background: true }));
-    return settle(1200).then(() => ids);`);
+  const tabs = [];
+  for (const name of ["a", "b", "c", "d"]) tabs.push((await driver("openFixtureTab", { name })).id);
   const work = await group(tabs.slice(0, 2), "Work");
 
   await rep.check("a click on a group header collapses it and another expands it, decided in Swift", async () => {
-    let h = await header(work);
-    for (let i = 0; i < 10; i++) {
-      await run(`return settle(400);`);
-      const again = await header(work);
-      if (again.x === h.x && again.y === h.y && again.w === h.w) break;
-      h = again;
-    }
-    const x = Math.round(h.x + Math.min(60, h.w / 3));
-    rep.log(`collapse at ${x},${h.y}: ${await run(`return win(${jsLiteral(W)}).then((n) => C.devWindow(n, ${jsLiteral(`firstMouse:${x},${h.y}`)}));`)}`);
-    await swiftDid("collapse", "actions", () => run(`return click(${jsLiteral(W)}, ${jsLiteral(x)}, ${jsLiteral(h.y)});`));
-    assert.equal(await run(`return st().groups[${jsLiteral(work)}].collapsed;`), true);
-    await swiftDid("expand", "actions", () => run(`return click(${jsLiteral(W)}, ${jsLiteral(x)}, ${jsLiteral(h.y)});`));
-    assert.equal(await run(`return st().groups[${jsLiteral(work)}].collapsed;`), false);
+    const { x, y } = await header(work);
+    await swiftDid("collapse", "actions", () => click(x, y));
+    assert.equal((await nativeState()).groups[work]?.collapsed, true);
+    await swiftDid("expand", "actions", () => click(x, y));
+    assert.equal((await nativeState()).groups[work]?.collapsed, false);
   });
 
   await rep.check("the close button asks in a sheet; Cancel keeps the group and Close Group closes it", async () => {
-    let [x, y] = await closeButton(work);
-    await swiftDid("close (cancel)", "actions", () => run(`return click(${jsLiteral(W)}, ${jsLiteral(x)}, ${jsLiteral(y)});`));
+    await swiftDid("close (cancel)", "actions", async () => click(...await closeButton(work)));
     const shown = await untilSheet(true);
     assert.ok(shown.sheetText.includes("Close “Work”?"), shown.sheetText.join(" | "));
-    await sheetKey(shown, "\\u001b", 53);
+    await sheet("escapeSheet", { sheetWindow: shown.sheetWindow });
     await untilSheet(false);
-    assert.ok(await run(`return !!st().groups[${jsLiteral(work)}];`), "Cancel keeps the group");
-    [x, y] = await closeButton(work);
-    await swiftDid("close (confirm)", "actions", () => run(`return click(${jsLiteral(W)}, ${jsLiteral(x)}, ${jsLiteral(y)});`));
+    assert.ok((await nativeState()).groups[work], "Cancel keeps the group");
+    await swiftDid("close (confirm)", "actions", async () => click(...await closeButton(work)));
     const again = await untilSheet(true);
-    await sheetKey(again, "\\r", 36);
+    await app.probe("layout.fixture", { action: "confirmSheet", windowId, sheetWindow: again.sheetWindow });
     await untilSheet(false);
-    await run(`return settle(600);`);
-    assert.equal(await run(`return !!st().groups[${jsLiteral(work)}];`), false, "Close Group closes it");
-    assert.deepEqual(await run(`return ${jsLiteral(tabs.slice(0, 2))}.filter((id) => st().tabs[id]);`), [], "its tabs close with it");
+    const closed = await nativeState();
+    assert.equal(closed.groups[work], undefined, "Close Group closes it");
+    assert.deepEqual(tabs.slice(0, 2).filter((id) => closed.tabs[id]), [], "its tabs close with it");
   });
 
   const menu = await group(tabs.slice(2), "Menu");
   await rep.check("the group menu collapses and ungroups, decided in Swift", async () => {
     await swiftDid("menu collapse", "menus", () => menuChoice(menu, "collapse"));
-    assert.equal(await run(`return st().groups[${jsLiteral(menu)}].collapsed;`), true);
+    assert.equal((await nativeState()).groups[menu]?.collapsed, true);
     await swiftDid("menu ungroup", "menus", () => menuChoice(menu, "ungroup"));
-    assert.equal(await run(`return !!st().groups[${jsLiteral(menu)}];`), false, "ungrouped");
-    assert.deepEqual(await run(`return ${jsLiteral(tabs.slice(2))}.filter((id) => st().tabs[id]);`), tabs.slice(2), "its tabs stay");
+    const ungrouped = await nativeState();
+    assert.equal(ungrouped.groups[menu], undefined, "ungrouped");
+    assert.deepEqual(tabs.slice(2).filter((id) => ungrouped.tabs[id]), tabs.slice(2), "its tabs stay");
   });
 
   await rep.check("a link dropped on the sidebar opens a tab, decided in Swift", async () => {
-    const column = await run(`return col(${jsLiteral(W)});`);
+    const column = (await snapshot()).windows[0]?.sidebarShell;
     assert.ok(Array.isArray(column?.frame), `the native sidebar column: ${q(column)}`);
     const x = Math.round(column.frame[0] + column.frame[2] / 2);
     const y = Math.round(column.frame[1] + column.frame[3] - 12);
-    await swiftDid("link drop", "drops", () => run(`const FD = ac.shell.devFileDrag;
-      return FD.drag(${jsLiteral(W)}, "move", ${jsLiteral(x)}, ${jsLiteral(y)}, { urls: [${jsLiteral(DROPPED)}] }).then(() => settle(400)).then(() => FD.drag(${jsLiteral(W)}, "drop", ${jsLiteral(x)}, ${jsLiteral(y)})).then(() => settle(1200));`));
-    assert.ok(await run(`return Object.values(st().tabs).some((t) => t.url === ${jsLiteral(DROPPED)});`), "the dropped link is a tab");
+    await swiftDid("link drop", "drops", async () => {
+      await driver("fileDrag", { phase: "move", x, y, url: DROPPED });
+      await sleep(400);
+      await driver("fileDrag", { phase: "drop", x, y, url: null });
+      await sleep(1200);
+    });
+    assert.ok(Object.values((await nativeState()).tabs).some(({ url }) => url === DROPPED));
   });
 
   await rep.check("a normal relaunch on the same data shows none of safe mode's workspace edits", async () => {
     await app.quit();
-    app = await launch(appPath, { data, onboarded: true, env, ready: "return Object.keys(ac.native.state()?.windows ?? {}).length > 0" });
-    rep.log(`relaunched normally: pid ${app.pid}`);
-    const status = await run(`return ac.native.status();`);
-    assert.ok(status.active && !status.safeMode, q(status));
-    assert.equal(await groupNamed("Menu"), null, "no group from safe mode");
-    assert.equal(await run(`return Object.values(st().tabs).some((t) => t.url === ${jsLiteral(DROPPED)});`), false, "no tab from safe mode's drop");
+    app = await launch(appPath, { data, onboarded: true, env, probe: true });
+    await app.waitForSnapshot({}, ({ windows }) => windows.length > 0);
+    const state = await nativeState();
+    assert.equal(state.safeMode, false);
+    assert.equal(Object.values(state.groups).some(({ name }) => name === "Menu"), false, "no group from safe mode");
+    assert.equal(Object.values(state.tabs).some(({ url }) => url === DROPPED), false, "no tab from safe mode's drop");
   });
 } finally {
   await app?.quit();

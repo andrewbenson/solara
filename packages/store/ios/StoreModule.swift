@@ -303,6 +303,13 @@ final class EventSink: @unchecked Sendable {
 }
 
 #if DEBUG
+@MainActor
+public enum QuitDriver {
+  public static func holdPageReports(tabId: String, milliseconds: Int) -> Bool {
+    devHoldQuitReports(tabId, milliseconds: milliseconds)
+  }
+}
+
 @MainActor private func devHoldQuitReports(_ tab: String, milliseconds: Int) -> Bool {
   guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(), (501...3000).contains(milliseconds),
     let store = NativeStore.shared?.bridge.store, let url = store.state.tabs[tab]?.url,

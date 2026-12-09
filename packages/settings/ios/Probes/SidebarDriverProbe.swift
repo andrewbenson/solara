@@ -15,6 +15,9 @@ public enum SidebarDriverProbe {
     return try JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any]
   }
 
+  public static var groupActions: Int { NativeGroupActions.handled }
+  public static var groupMenus: Int { NativeGroupMenu.handled }
+
   public static func groupCard(_ id: String, group: String?) {
     if let group {
       NativeSidebarHoverCard.row(windowId: id, kind: "group", id: group)
@@ -33,6 +36,10 @@ public enum SidebarDriverProbe {
 
   public static func pinFromPalette(_ windowId: String) -> Bool {
     NativeWorkspaceCommands.perform("togglePinnedRow", windowId: windowId)
+  }
+
+  public static func startDragProbe(_ windowId: String) -> Bool {
+    NativeSidebarDrag.startProbe(windowId) != "null"
   }
 
   public static func materialize(before: BrowserState, after: BrowserState) {

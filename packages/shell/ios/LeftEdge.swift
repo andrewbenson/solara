@@ -229,3 +229,23 @@ final class LeftEdgeWatcher {
     observers = []
   }
 }
+
+#if DEBUG
+@MainActor
+public enum SidebarEdgeDriverRead {
+  public static func pointer(window: NSWindow, point: NSPoint?) {
+    LeftEdgeWatcher.shared.pointerOverride = point.map { NSPoint(x: window.frame.minX + $0.x, y: window.frame.maxY - $0.y) }
+    LeftEdgeWatcher.shared.checkPointer()
+  }
+
+  public static func active(_ active: Bool?) {
+    LeftEdgeWatcher.shared.activeOverride = active
+  }
+
+  public static func stats(reset: Bool) -> [String: Any] {
+    let stats = LeftEdgeWatcher.shared.stats
+    if reset { LeftEdgeWatcher.shared.resetStats() }
+    return stats
+  }
+}
+#endif

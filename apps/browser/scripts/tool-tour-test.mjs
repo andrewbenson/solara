@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data" && arg !== "--stale-mirror")) {
-  console.error(`usage: node tool-tour-test.mjs <Debug Solara.app> [--keep-data] [--stale-mirror]
+if (!appArg || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data")) {
+  console.error(`usage: node tool-tour-test.mjs <Debug Solara.app> [--keep-data]
 
 Starts the native tool tour in a fresh window (1360×860) and clicks through it in-process: a click inside the spotlight
 reaches the page, one on the dimmed rest does nothing, Next and Back step, Done ends it, and a skipped tour stays
@@ -16,20 +16,14 @@ gone.`);
 }
 const appPath = resolve(appArg);
 const keep = args.includes("--keep-data");
-const staleMirror = args.includes("--stale-mirror");
 const scratch = mkdtempSync(join(tmpdir(), "ac-tool-tour-"));
 const data = join(scratch, "data");
 const rep = reporter(join(scratch, "tool-tour-test.log"), { name: "tool-tour-test" });
 
-const HELPERS = `
-const shell = globalThis.expo.modules.SolaraApp;
-`;
-
 let app = null;
 let windowId;
-const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 20000 });
-const start = () => run(`return shell.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, "toolTour", null);`);
-const click = (x, y) => run(`return shell.devClick(${JSON.stringify(windowId)}, { x: ${x}, y: ${y}, queued: true });`);
+const start = () => app.probe("page.inspect", { action: "tour", windowId });
+const click = (x, y) => app.probe("input.click", { windowId, x, y, asKey: true });
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -73,16 +67,10 @@ const measuredControl = async (label) => {
   return { ...point, hole: tour.hole };
 };
 try {
-  app = await launch(appPath, { data, onboarded: true, env: staleMirror ? {
-    SOLARA_NATIVE_WINDOW_LAYOUT: "0",
-  } : {} });
+  app = await launch(appPath, { data, onboarded: true, probe: true, ready: false });
   rep.log(`instance: pid ${app.pid}, data ${data}`);
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraApp?.devWorkspaceMenuCommand" });
   const snapshot = await untilSnapshot("browser window", (state) => state.windows.some((window) => window.kind === "browser"));
   windowId = snapshot.windows.find((window) => window.kind === "browser").id;
-  if (staleMirror) {
-    assert.equal(await run(`return expo.modules.SolaraWindowShell.nativeLayout(${JSON.stringify(windowId)});`), false);
-  }
   await rep.check("the native tour steps, passes clicks through its spotlight and stays closed", () => tourChecks());
 } finally {
   await app?.quit();

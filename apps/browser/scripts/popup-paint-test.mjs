@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -44,9 +44,9 @@ const fixture = session({
 
 async function popupDraws(name, env, open = "/popup", lands = "/popup") {
   const data = join(scratch, `data-${name}`);
-  const app = await launch(appArg, { data, session: fixture, env, ready: "return !!ac.store" });
+  const app = await launch(appArg, { data, session: fixture, env, onboarded: true, probe: true, ready: false });
   rep.log(`${name}: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
-  const cef = (expr) => app.eval(`return globalThis.expo.modules.SolaraCEF.${expr};`, { timeout: 10000 });
+  const popups = async () => (await app.probe("page.inspect", { action: "popups" })).windows;
   const pageEval = async (urlPart, expression, options = {}) => {
     const page = await app.page(urlPart);
     try {
@@ -67,11 +67,11 @@ async function popupDraws(name, env, open = "/popup", lands = "/popup") {
   };
   try {
     await until("the opener page loads", async () => ({ ok: (await pageEval("/opener", "document.readyState")) === "complete" }));
-    const before = (await cef("engineInfo()")).popupWindows;
+    const before = new Set(await popups());
     await pageEval("/opener", `(window.__popup = window.open(${JSON.stringify(`${origin}${open}`)}, "signin", "popup,width=500,height=600")), true`, { userGesture: true });
     const popup = await until("a popup window opens", async () => {
-      const info = await cef("engineInfo()");
-      return { ok: info.popupWindows > before, window: info.popupOrigins.at(-1)?.window };
+      const window = (await popups()).find((number) => !before.has(number));
+      return { ok: window !== undefined, window };
     });
     await until("the popup page loads", async () => ({ ok: (await pageEval(lands, "document.readyState")) === "complete" }), 15000);
     await sleep(1000);
@@ -82,8 +82,7 @@ async function popupDraws(name, env, open = "/popup", lands = "/popup") {
       requestAnimationFrame(tick);
       setTimeout(() => done({ visibility: document.visibilityState, frames }), 600);
     })`);
-    const native = await cef(`devWindow(${popup.window}, "popupPage")`).then((s) => { try { const j = JSON.parse(s); return { pageInHost: j.pageInHost, pageInWindow: j.pageInWindow, hidden: j.page?.hiddenOrAncestor }; } catch { return s; } });
-    const pixels = await cef(`devWindow(${popup.window}, "popupPixels")`).then((s) => { try { const j = JSON.parse(s); return { uniform: j.uniform, page: j.page, grid: j.grid, error: j.error }; } catch { return s; } });
+    const { page: native, pixels } = await app.probe("page.inspect", { action: "popup", number: popup.window });
     return { ...page, native, pixels };
   } finally {
     await app.quit().catch(() => {});

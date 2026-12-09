@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -31,30 +31,13 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = (n) => `http://127.0.0.1:${server.address().port}/${n}`;
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
-  tabs: [{ id: "a", url: url("one"), title: "ONE" }, { id: "b", url: url("two"), title: "TWO" }],
+  tabs: [{ id: "a", url: url("one"), title: "Loading first fixture" },
+    { id: "b", url: url("two"), title: "Loading second fixture" }],
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const S = () => ac.store.getState();
-const shell = () => globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse);
-const split = () => shell().then((d) => (d && d.split) || {});
-const setFullscreen = (id, on) => globalThis.expo.modules.SolaraTabPool.devPageEvent(id, "onFullscreen", { fullscreen: on }).then(accepted => {
-  if (!accepted) throw new Error("fullscreen fact rejected for " + id);
-});
-`;
 let app = null;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
-const until = async (what, body, ms = 8000) => {
-  const end = Date.now() + ms;
-  let last;
-  while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
-    if (last && !last.error) return last;
-    await sleep(100);
-  }
-  throw new Error(`${what}: never true (last ${JSON.stringify(last)})`);
-};
+const inspect = (action, args = {}) => app.probe("page.inspect", { action, windowId: "w1", ...args });
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -74,55 +57,49 @@ try {
   app = await launch(resolve(appArg), {
     data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, probe: true,
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_PAGES_POOL: "1" },
-    ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acLayout && !!globalThis.expo.modules.SolaraWindowShell",
+    ready: false,
   });
-  await until("page ONE", `return S().tabs.a.title === "ONE" || null;`, 15000);
-  await run(`S().createSplit(["a", "b"]); S().activate("a"); return true;`);
+  await untilSnapshot("page ONE", (state) => state.tabs?.some((tab) => tab.id === "a" && tab.title === "ONE"), 15000);
+  await inspect("split", { tabs: ["a", "b"] });
+  const readSplit = async (label, accept) => splitFrom(await untilSnapshot(label, (state) => state.consistent && accept(splitFrom(state) ?? {})));
 
   await rep.check("split-slots-over-page-areas", async () => {
-    const s = await until("two shown slots", `return split().then((s) => (s.overlays && s.overlays.a && s.overlays.b && !s.overlays.a.hidden && !s.overlays.b.hidden && s.leaves && s.leaves.a && s.leaves.b) ? s : null);`);
-    for (const id of ["a", "b"]) if (!near(s.overlays[id].window, s.leaves[id].window)) throw new Error(`${id}: slot ${s.overlays[id].window}, page ${s.leaves[id].window}`);
-    const native = splitFrom(await untilSnapshot("two native slots", (state) => ["a", "b"].every((id) => splitFrom(state)?.overlays?.[id] && splitFrom(state)?.leaves?.[id])));
-    for (const id of ["a", "b"]) {
-      if (native.overlays[id].hidden || !near(native.overlays[id].window, s.overlays[id].window) || !near(native.leaves[id].window, s.leaves[id].window))
-        throw new Error(`${id}: native slot ${JSON.stringify(native.overlays[id])}, JS ${JSON.stringify(s.overlays[id])}`);
+    const split = await readSplit("two native slots", (value) => ["a", "b"].every((id) => shown(value, id) && value.leaves?.[id]));
+    for (const id of ["a", "b"]) if (!near(split.overlays[id].window, split.leaves[id].window)) {
+      throw new Error(`${id}: slot ${split.overlays[id].window}, page ${split.leaves[id].window}`);
     }
-    return { a: s.overlays.a.window, b: s.overlays.b.window };
+    return { a: split.overlays.a.window, b: split.overlays.b.window };
   });
 
-  let full;
   await rep.check("fullscreen-hides-the-other-slot", async () => {
-    await run(`return setFullscreen("b", true);`);
-    full = await until("b fullscreen", `return split().then((s) => (s.leaves && s.leaves.a && s.leaves.a.covered && !s.leaves.a.hidden && !s.leaves.b.covered && !s.leaves.b.hidden) ? s : null);`);
-    if (!hidden(full, "a")) throw new Error(`a's slot shows while its pane is hidden: ${JSON.stringify(full.overlays)}`);
-    if (!shown(full, "b")) throw new Error(`b's slot is hidden: ${JSON.stringify(full.overlays)}`);
-    const card = await run(`return shell().then((d) => d.card);`);
-    const [, , cw, ch] = card;
-    const [, , bw, bh] = full.overlays.b.window;
-    if (Math.abs(bw - cw) > 0.5 || Math.abs(bh - ch) > 0.5) throw new Error(`fullscreen slot ${full.overlays.b.window}, card ${card}`);
-    const native = splitFrom(await untilSnapshot("native fullscreen slot", (state) => splitFrom(state)?.overlays?.a?.hidden && !splitFrom(state)?.overlays?.b?.hidden));
-    if (!native.leaves.a.covered || native.leaves.a.hidden || native.leaves.b.covered || native.leaves.b.hidden ||
-      !near(native.overlays.b.window, full.overlays.b.window)) throw new Error(`native fullscreen ${JSON.stringify(native)}`);
+    await untilSnapshot("page TWO reports its title", (state) =>
+      state.tabs?.some((tab) => tab.id === "b" && tab.title === "TWO"), 15000);
+    if (!(await inspect("fullscreen", { tabId: "b", entered: true })).accepted) throw new Error("fullscreen fact rejected");
+    const state = await untilSnapshot("b fullscreen", (value) => {
+      const split = splitFrom(value);
+      return value.consistent && split?.leaves?.a?.covered && shown(split, "b") && hidden(split, "a");
+    });
+    const full = splitFrom(state);
+    const card = state.windows.find(({ id }) => id === "w1").shell.card;
+    if (full.leaves.a.hidden || full.leaves.b.hidden || full.leaves.b.covered) throw new Error(`native fullscreen ${JSON.stringify(full)}`);
+    if (!near(full.overlays.b.window.slice(2), card.slice(2))) throw new Error(`fullscreen slot ${full.overlays.b.window}, card ${card}`);
     return { a: full.overlays.a, b: full.overlays.b.window };
   });
 
   await rep.check("leaving-fullscreen-shows-both", async () => {
-    await run(`return setFullscreen("b", false);`);
-    const s = await until("both shown", `return split().then((s) => (s.leaves && !s.leaves.a.hidden && !s.leaves.b.hidden && !s.leaves.a.covered && !s.leaves.b.covered) ? s : null);`);
-    for (const id of ["a", "b"]) if (!shown(s, id)) throw new Error(`${id}'s slot is hidden: ${JSON.stringify(s.overlays)}`);
-    for (const id of ["a", "b"]) if (!near(s.overlays[id].window, s.leaves[id].window)) throw new Error(`${id}: slot ${s.overlays[id].window}, page ${s.leaves[id].window}`);
-    const native = splitFrom(await untilSnapshot("native split restored", (state) => ["a", "b"].every((id) => splitFrom(state)?.overlays?.[id] && !splitFrom(state).overlays[id].hidden)));
-    for (const id of ["a", "b"]) if (!near(native.overlays[id].window, s.overlays[id].window) || !near(native.leaves[id].window, s.leaves[id].window))
-      throw new Error(`${id}: native slot ${JSON.stringify(native.overlays[id])}, JS ${JSON.stringify(s.overlays[id])}`);
+    if (!(await inspect("fullscreen", { tabId: "b", entered: false })).accepted) throw new Error("fullscreen exit rejected");
+    const split = await readSplit("both slots restored", (value) => ["a", "b"].every((id) =>
+      shown(value, id) && value.leaves?.[id] && !value.leaves[id].hidden && !value.leaves[id].covered));
+    for (const id of ["a", "b"]) if (!near(split.overlays[id].window, split.leaves[id].window)) {
+      throw new Error(`${id}: restored slot ${split.overlays[id].window}, page ${split.leaves[id].window}`);
+    }
     return true;
   });
 
   await rep.check("separated-leaves-one-slot", async () => {
-    await run(`for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); return true;`);
-    const s = await until("one slot", `return split().then((s) => (s.overlays && s.overlays.a && !s.overlays.a.hidden && (!s.overlays.b || s.overlays.b.hidden)) ? s : null);`);
-    const native = splitFrom(await untilSnapshot("one native slot", (state) => splitFrom(state)?.overlays?.a && !splitFrom(state).overlays.a.hidden && (!splitFrom(state).overlays.b || splitFrom(state).overlays.b.hidden)));
-    if (!near(native.overlays.a.window, s.overlays.a.window)) throw new Error(`native slot ${JSON.stringify(native.overlays.a)}, JS ${JSON.stringify(s.overlays.a)}`);
-    return Object.keys(s.overlays);
+    await inspect("separate");
+    const split = await readSplit("one native slot", (value) => shown(value, "a") && hidden(value, "b"));
+    return Object.keys(split.overlays);
   });
 } catch (e) {
   rep.record("run", { error: e });

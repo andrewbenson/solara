@@ -4,17 +4,16 @@ import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.m
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg || resolve(appArg).startsWith("/Applications/")) {
   console.error("usage: node pin-rows-test.mjs <Debug Solara.app under apps/browser/build-*> [--native] [--keep-data]");
-  console.error("  --native  also require that JavaScript decides nothing: its command handlers are switched off");
+
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
-const nativeOnly = args.includes("--native");
 const scratch = mkdtempSync(join(tmpdir(), "ac-pin-rows-"));
 const rep = reporter(join(scratch, "pin-rows-test.log"), { name: "pin-rows-test" });
 const ids = ["a", "b", "c", "d"];
@@ -29,25 +28,11 @@ fixture.groups = { g: { id: "g", windowId: "w1", profileId: "default", name: "Gr
 const app = await launch(resolve(appArg), {
   data: join(scratch, "data"),
   session: session(fixture),
-  ready: "return !!ac.store && !!ac.commandHandlers && !!expo.modules.SolaraApp.devWorkspaceMenuCommand",
+  probe: true, onboarded: true, ready: false,
 });
-const run = (body, timeout = 30000) => app.eval(body, { timeout });
-const store = (body) => run(`const s = ac.store.getState(); ${body}`);
-
-const jsView = () => store(`const w = s.windows.w1; return {
-  rows: w.tabIds.filter((id) => s.tabs[id]?.pinned && s.tabs[id]?.pinnedAsRow),
-  list: w.tabIds.filter((id) => !s.tabs[id]?.pinned),
-  pinned: w.tabIds.filter((id) => s.tabs[id]?.pinned),
-  group: s.groups.g?.tabIds ?? null };`);
-const nativeView = () => run(`const m = globalThis.expo.modules.SolaraStoreAdapter;
-  if (!m || typeof m.snapshot !== "function" || m.status().scope !== "everything") return null;
-  const d = JSON.parse(m.snapshot()).data; const w = d.windows?.w1; if (!w) return null;
-  return {
-    rows: w.tabIds.filter((id) => d.tabs[id]?.pinned && d.tabs[id]?.pinnedAsRow),
-    list: w.tabIds.filter((id) => !d.tabs[id]?.pinned),
-    pinned: w.tabIds.filter((id) => d.tabs[id]?.pinned),
-    group: d.groups?.g?.tabIds ?? null };`, 2000);
-
+const windowId = "w1";
+const probe = (action, args = {}) => app.probe("sidebar.driver", { action, windowId, ...args });
+const nativeView = () => probe("pins");
 const until = async (what, read, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -60,36 +45,20 @@ const until = async (what, read, accept, ms = 5000) => {
   throw new Error(`${what}: never matched (${JSON.stringify(last)})`);
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const expectView = async (what, want) => {
-  const matches = (view) => Object.entries(want).every(([key, value]) => same(view[key], value));
-  await until(`${what} (JS mirror)`, jsView, matches);
-  const native = await nativeView();
-  if (native) await until(`${what} (native store)`, nativeView, matches);
-  else rep.say(`${what}: native store not owning everything; JS only`);
-};
-
-let handlerBaseline = null;
-const checkHandlers = async (what) => {
-  if (!nativeOnly) return;
-  const stats = await run(`return ac.commandHandlers.stats()`);
-  assert.equal(stats.enabled, false, `${what}: JS handlers unexpectedly enabled`);
-  assert.equal(stats.calls, handlerBaseline.calls, `${what}: a JS handler made a decision`);
-  assert.equal(stats.blocked, handlerBaseline.blocked, `${what}: the command fell through to disabled JS`);
-};
+const expectView = (what, wanted) => until(what, nativeView,
+  (view) => Object.entries(wanted).every(([key, value]) => same(view[key], value)));
 const select = async (active, selection) => {
-  await store(`s.activate(${JSON.stringify(active)}); s.setSelection("w1", ${JSON.stringify(selection)}); return true`);
-  await until(`${active} active`, () => store(`return { active: Object.values(s.windows.w1.activeTabIds), selection: s.selection.w1 ?? [] }`),
-    (v) => v.active.includes(active) && same(v.selection, selection));
-  await sleep(150);
+  await probe("select", { active, selection });
+  await until(`${active} active`, nativeView, (value) => value.active === active && same(value.selection, selection));
 };
-const viaPalette = () => run(`ac.runCommand({ command: "togglePinnedRow", arg: null, windowId: "w1" }); return true`);
-const viaMenu = () => run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "togglePinnedRow", null)`);
+const viaPalette = async () => assert.equal((await probe("pinPalette")).handled, true);
+const viaMenu = () => app.probe("input.key", { windowId, key: "d", keyCode: 2, modifiers: ["command"], focus: "window" });
 
 try {
   await sleep(2500);
   await assertSidebarPosition(app);
   await expectView("the fixture", { rows: [], list: ["a", "b", "c", "d"], group: ["b", "c"] });
-  if (nativeOnly) handlerBaseline = await run(`const baseline = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(false); return baseline;`);
+  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
 
   await rep.check("the palette's Move to Pinned takes a grouped tab to the rows, and Move out of Pinned puts it back in its group", async () => {
     await select("c", []);
@@ -98,7 +67,6 @@ try {
     await select("c", []);
     await viaPalette();
     await expectView("c back in its group", { rows: [], list: ["a", "b", "c", "d"], group: ["b", "c"] });
-    await checkHandlers("palette");
   });
 
   await rep.check("the menu's Move to Pinned on a selection, and back in order", async () => {
@@ -108,33 +76,28 @@ try {
     await select("a", ["a", "d"]);
     await viaMenu();
     await expectView("a and d back", { rows: [], list: ["a", "b", "c", "d"], group: ["b", "c"] });
-    await checkHandlers("menu");
   });
 
   await rep.check("neighbours pinned one at a time come back in their order", async () => {
     for (const id of ["d", "c"]) {
       await select(id, [id]);
       await viaPalette();
-      await until(`${id} in the rows`, jsView, (v) => v.rows.includes(id));
+      await until(`${id} in the rows`, nativeView, (v) => v.rows.includes(id));
     }
     await select("c", ["c", "d"]);
     await viaMenu();
     await expectView("c and d back", { rows: [], list: ["a", "b", "c", "d"], group: ["b", "c"] });
-    await checkHandlers("neighbours");
   });
 
   await rep.check("on a tile, Move out of Pinned unpins it rather than making it a row", async () => {
-    if (nativeOnly) await run(`ac.commandHandlers.setEnabled(true); return true`);
-    await store(`s.pinTabs(["d"], true); return true`);
+    await probe("pinTile", { tabId: "d" });
     await expectView("d a tile", { pinned: ["d"], rows: [] });
-    if (nativeOnly) handlerBaseline = await run(`const baseline = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(false); return baseline;`);
+    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
     await select("d", []);
     await viaPalette();
     await expectView("d unpinned", { pinned: [], rows: [] });
-    await checkHandlers("tile");
   });
 } finally {
-  if (nativeOnly) await run(`ac.commandHandlers.setEnabled(true); return true`).catch(() => {});
   await app.quit();
 }
 const passed = rep.summary();

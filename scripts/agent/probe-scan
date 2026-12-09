@@ -53,6 +53,11 @@ while IFS= read -r -d '' binary; do
     found=1
   fi
   text=$(strings -a "$binary") || { echo "error: can't read strings from $binary" >&2; exit 1; }
+  if grep -qE 'ProbeHostA|PageInspectionProbe|SidebarDriverProbe|SidebarEdgeDriverRead' <<<"$symbols" ||
+    grep -qxE 'page\.inspect|extension\.searchFixture|sidebar\.driver' <<<"$text"; then
+    echo "error: Debug driver probe implementation in $binary" >&2
+    found=1
+  fi
   if grep -qxE 'sync\.suite|window\.fixture' <<<"$text"; then
     echo "error: Debug driver command in $binary" >&2
     found=1

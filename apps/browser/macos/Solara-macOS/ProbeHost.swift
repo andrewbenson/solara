@@ -452,6 +452,9 @@ final class ProbeHost {
           try checkAction(request, window: window)
           response = ["id": id, "protocol": 1, "result": ["delivered": HoverLayoutInput.perform(windowId: windowId, area: area, target: target, on: on.boolValue)]]
         default:
+          #if DEBUG
+          if try ProbeHostA.dispatch(request, dataPath: files.dataPath, checkGate: { try self.checkGate(request) }, checkAction: { try self.checkAction(request, window: $0) }, begin: { self.begin(request) }, finish: { self.finish(request, response: $0) }, reply: { self.reply($0, id: id, expiresAtMs: request.expiresAtMs) }) { continue }
+          #endif
           throw ProbeFailure.unsupported
         }
       } catch {

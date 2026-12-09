@@ -557,10 +557,11 @@ read and write the same folder format, `sync.json` and sealed state, so Macs on 
 Mac switching engines keeps its device and state. When Swift claims sync it takes over what JS left pending: the
 saved outbox, journalled batches (`sync-journal.nns`, `sync-journal-b-*`) published once under their own seqs, the
 password ledger and a join committed but not yet bootstrapped. JS taking over from Swift counts a batch Swift marked
-`publication: 1` as published only when the folder holds the same batch. `upgrade-handover-e2e.mjs` checks the
-0.4.10 → 0.4.11 path: a JS Mac with unpublished edits (a rename, a delete, an add, settings, the profile, its theme
-and a visit) updates to Swift beside a Mac still on JS, publishes each edit once, and converges, then falls back and
-returns. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
+`publication: 1` as published only when the folder holds the same batch. The default
+`upgrade-handover-e2e.mjs` starts with two Swift peers. One quits with unpublished edits
+to a bookmark, settings, the profile, its theme and history, then starts the upgraded
+bundle with that same data directory. The test verifies convergence and a single publication
+of each edit. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
 is repaired by Swift in that same launch, exactly as JS's load repairs it (`NativeSyncCheckpointStorage.admitLive`
 with `repairing`, `LegacySyncRecovery.load` with `repairing`), and stays on Swift; only a damage Swift refuses to
 touch runs JS for that launch (docs/kill-switches.md › Sync). `upgrade-handover-e2e.mjs` repairs a damaged batch and
@@ -724,8 +725,8 @@ unlock restores eligibility without making automatic identical-key recovery call
   Chrome's engine calls).
 - End to end: `node packages/sync/scripts/e2e.mjs [Debug app] [work dir]` drives two hidden
   instances (then a third) with their own data folders through a temporary sync folder, never
-  iCloud Drive, over the dev harness. It checks 54 things, and all 54 passed on 2026-10-21 (Debug
-  build), including pinned rows, tiles and a pinned group, an unpin, and B quit and relaunched.
+  iCloud Drive. The driver uses the Debug probe for app and Sync actions. Its checks include
+  pinned rows, tiles and a pinned group, an unpin, and B quit and relaunched.
   - Extensions, with real Chrome Web Store extensions over the network (Picture-in-Picture by Google, Google
     Translate): A installs one through Chrome's updater with no prompt; it comes in off for its permissions until
     A's user accepts Chrome's prompt; then it reaches B approved and on (same version, same permissions). A's

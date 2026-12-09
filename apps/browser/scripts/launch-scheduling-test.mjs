@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const appPath = process.argv[2];
 if (!appPath) throw new Error("usage: node launch-scheduling-test.mjs <Debug Solara.app> [scratch]");
 const scratch = process.argv[3] ? resolve(process.argv[3]) : mkdtempSync(join(tmpdir(), "solara-launch-work-"));
 const rep = reporter(join(scratch, "launch-scheduling.log"), { name: "launch-scheduling" });
 let app;
-let firstWindowId;
-const read = async (command = "snapshot", options = {}) => app.eval(`return globalThis.expo.modules.SolaraWindowShell.devLaunchWork(${JSON.stringify(command)}, ${JSON.stringify(options)}).then(value => typeof value === "string" ? JSON.parse(value) : value);`);
+const firstWindowId = "w1";
+const read = (task = "snapshot", options = {}) => app.probe("window.fixture", { action: "scheduler", task, options });
 const until = async (description, test, milliseconds = 8000) => {
   let last;
   for (const end = Date.now() + milliseconds; Date.now() < end;) {
@@ -23,17 +24,25 @@ const until = async (description, test, milliseconds = 8000) => {
 const job = (snapshot, id) => snapshot.jobs?.find(entry => entry.id === id);
 
 try {
-  app = await launch(resolve(appPath), { data: join(scratch, "data"), fresh: true, onboarded: true });
-  firstWindowId = await app.eval("return ac.store.getState().windowOrder[0];");
+  app = await launch(resolve(appPath), {
+    data: join(scratch, "data"), onboarded: true, probe: true, ready: false,
+    session: session({
+      windows: [{ id: firstWindowId, activeTabIds: { default: "a" } }, { id: "w2", activeTabIds: { default: "b" } }],
+      tabs: [{ id: "a", windowId: firstWindowId, url: "about:blank" }, { id: "b", windowId: "w2", url: "about:blank" }],
+      settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
+    }),
+  });
+  const first = windowFixture(app, firstWindowId);
+  const second = windowFixture(app, "w2");
+  await first.until("first window is available", (state) => state.tabIds.includes("a"));
   await rep.check("native readiness reaches a chrome commit", async () => {
     const state = await until("native chrome commit", value => Number.isFinite(value.chromeCommittedAt));
     assert.ok(state.windows.some(window => window.storeReady && window.ownerReady && window.slotsReady && window.guestReady));
     return state;
   });
   await rep.check("input pauses bounded optional chunks", async () => {
-    const result = await app.eval(`const native = globalThis.expo.modules.SolaraWindowShell;
-      return native.devLaunchWork("input", { holdMs: 1200 }).then(() =>
-        native.devLaunchWork("queue", { id: "input-held", chunks: 20, milliseconds: 2 }));`);
+    await read("input", { holdMs: 1200 });
+    const result = await read("queue", { id: "input-held", chunks: 20, milliseconds: 2 });
     assert.ok(result);
     const before = await read();
     await sleep(200);
@@ -54,35 +63,20 @@ try {
     await read("cancel", { id: "background" });
     return promoted;
   });
-  await rep.check("delayed required React guest cannot become usable chrome", async () => {
-    const id = await app.eval("globalThis.acDevMountDelayMs = 1500; return ac.store.getState().createWindow();");
-    assert.ok(id);
-    const early = await until("delayed guest registration", state => state.windows.some(entry => entry.windowId === id));
-    const window = early.windows.find(entry => entry.windowId === id);
-    assert.ok(window);
-    assert.equal(window.guestReady, false);
-    assert.ok(!Number.isFinite(window.chromeCommittedAt));
-    const ready = await until("delayed guest chrome commit", state => Number.isFinite(state.windows.find(entry => entry.windowId === id)?.chromeCommittedAt));
-    await app.eval("globalThis.acDevMountDelayMs = 0; return true;");
-    return { id, early, ready };
-  });
   await rep.check("closing and reopening the first window fences its pending chunks", async () => {
     const id = firstWindowId;
     assert.ok(id);
-    assert.ok(await app.eval(`const state = ac.store.getState();
-      state.newTab(${JSON.stringify(id)}, { url: "data:text/html,<title>Launch fixture</title>" });
-      const current = ac.store.getState();
-      return current.windows[${JSON.stringify(id)}].tabIds.some(id => !!current.tabs[id]?.url);`));
+    await first.until("window has a restorable tab", (value) => value.tabs.a?.url === "about:blank");
     await read("input", { holdMs: 1200 });
     await read("queue", { id: "closed-generation", chunks: 50, windowId: id });
-    await app.eval(`ac.store.getState().closeWindow(${JSON.stringify(id)}); return true;`);
+    await first.command("closeWindow");
     await sleep(1400);
     const state = await read();
     assert.ok(!state.windows.some(entry => entry.windowId === id));
     assert.equal(job(state, "closed-generation")?.runs ?? 0, 0);
     assert.equal(job(state, "closed-generation")?.pending ?? false, false);
     assert.ok(state.cancelled > 0);
-    const reopenedId = await app.eval("const state = ac.store.getState(); const prior = new Set(Object.keys(state.windows)); state.reopenClosedWindow(); return Object.keys(ac.store.getState().windows).find(id => !prior.has(id));");
+    const { tabWindow: reopenedId } = await second.command("reopenWindow");
     assert.ok(reopenedId);
     await until("reopened window chrome", state => Number.isFinite(state.windows.find(entry => entry.windowId === reopenedId)?.chromeCommittedAt));
     await read("queue", { id: "reopened-generation", chunks: 1, windowId: reopenedId });

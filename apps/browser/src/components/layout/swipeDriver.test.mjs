@@ -14,10 +14,8 @@ test("capsule driver helpers compile in the app Hermes eval context", { skip: !e
   assert.match(result.stdout, /parsed/);
 });
 
-test("default layout inspection compiles in the app Hermes eval context", { skip: !existsSync(hermes) }, () => {
+test("default layout driver uses native probes with React Native off", () => {
   const source = readFileSync(new URL("../../../scripts/native-layout-default-test.mjs", import.meta.url), "utf8");
-  const inspect = source.split("const inspect = () => app.eval(`")[1].split("`);")[0];
-  const result = spawnSync(hermes.pathname, ["-"], { input: `new Function("ac", ${jsLiteral(inspect)}); print("parsed");`, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /parsed/);
+  assert.doesNotMatch(source, /app\.eval\(|globalThis\.expo|SOLARA_REACT_NATIVE/);
+  assert.match(source, /app\.probe\("window\.fixture"/);
 });

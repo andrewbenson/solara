@@ -40,11 +40,23 @@ while IFS= read -r -d '' binary; do
     echo "error: Debug driver probe implementation in $binary" >&2
     found=1
   fi
+  if grep -qE 'SyncSuiteProbe|driverFolderEvidence' <<<"$symbols"; then
+    echo "error: Debug sync suite implementation in $binary" >&2
+    found=1
+  fi
+  if grep -qE 'WindowFixtureProbe|driverLayout|inspectClose|mountDriverFixture' <<<"$symbols"; then
+    echo "error: Debug window fixture implementation in $binary" >&2
+    found=1
+  fi
   if grep -qE 'NativeOnboardingO5drive|OnboardingProbe' <<<"$symbols"; then
     echo "error: Debug onboarding implementation in $binary" >&2
     found=1
   fi
   text=$(strings -a "$binary") || { echo "error: can't read strings from $binary" >&2; exit 1; }
+  if grep -qxE 'sync\.suite|window\.fixture' <<<"$text"; then
+    echo "error: Debug driver command in $binary" >&2
+    found=1
+  fi
   probe_selectors=$(grep -xE 'dev[[:alnum:]_]*Probe(:([[:alnum:]_]+:)*)?' <<<"$text" || true)
   if [ -n "$probe_selectors" ]; then
     echo "error: Debug probe selector or bridge in $binary: $probe_selectors" >&2

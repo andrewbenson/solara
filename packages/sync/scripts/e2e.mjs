@@ -1,37 +1,26 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { credential, syncSuite, syncSuiteReady } from "./sync-suite.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { folderIsEmpty, listFolderEntries, listSyncFiles } from "./e2e-files.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
-import { freePort, launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
-const WORK = path.resolve(process.argv[3] ?? `${process.env.TMPDIR ?? "/tmp"}/ac-sync-e2e`);
-const options = process.argv.slice(4);
-const release = options.includes("--release");
-const mixed = options.includes("--mixed");
-const stableOption = options.find((arg) => arg.startsWith("--stable-app="));
-const stablePath = stableOption?.slice("--stable-app=".length);
-const stableApp = stablePath && path.resolve(stablePath);
-if (options.some((arg) => arg !== "--mixed" && arg !== "--release" && arg !== stableOption) ||
-    (stableOption && (!stableApp || !mixed)) || (release && mixed && !stableApp)) {
-  throw new Error("Expected [--release] [--mixed [--stable-app=<app for the JS peer, run with SOLARA_NATIVE_SYNC=0>]] after the work directory; Release mixed runs require that bundle");
-}
-if (release && process.env.SOLARA_NATIVE_SYNC !== undefined) throw new Error("Unset SOLARA_NATIVE_SYNC for a Release channel test");
-const swiftPeer = process.env.SOLARA_NATIVE_SYNC === "0" ? "B" : "A";
-const jsPeer = swiftPeer === "A" ? "B" : "A";
+if (process.argv.length > 4) throw new Error("Expected a Debug app and optional fresh scratch directory");
+const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
+if (process.argv[3]) fs.mkdirSync(WORK);
 const FOLDER = `${WORK}/folder`;
 const PORT = await freePort();
 const W = `http://127.0.0.1:${PORT}`;
 const DEV = { A: {}, B: {}, C: {} };
 for (const [name, d] of Object.entries(DEV)) d.dir = `${WORK}/${name}`;
 
-fs.rmSync(WORK, { recursive: true, force: true });
 const report = reporter(`${WORK}/e2e.log`, { name: "sync e2e" });
 const note = report.log;
 const check = (name, ok, detail = "") => report.record(name, { error: ok ? null : detail || "the assertion failed" });
@@ -39,75 +28,47 @@ const check = (name, ok, detail = "") => report.record(name, { error: ok ? null 
 const apps = {};
 async function start(name) {
   const { dir } = DEV[name];
-  const bundle = stableApp && name !== swiftPeer ? stableApp : APP;
-  const app = (apps[name] = await launch(bundle, {
-    ...(release ? { js: "none" } : {}),
-    data: dir,
-    probe: true,
-    env: {
-      TMPDIR: process.env.TMPDIR,
-      SOLARA_SYNC_DEFAULT_FOLDER: FOLDER,
-      SOLARA_TEST_REAUTH: "granted",
-      ...(process.env.SOLARA_NATIVE_BOOKMARKS ? { SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS } : {}),
-      ...(mixed ? { SOLARA_NATIVE_SYNC: name !== swiftPeer ? "0" : release || stableApp ? null : "1" } :
-        release ? { SOLARA_NATIVE_SYNC: null } : {}),
-    },
-    ready: { timeout: 120_000, test: 'const native=globalThis.expo.modules.SolaraSettings; const s=ac.store.getState(); return !!globalThis.acSync && Object.keys(s.windows).length > 0 && native.bookmarkWriterState().state === "owned" && !!s.bookmarksReady.default' },
-  }));
-  const selection = await app.eval("return { js: acSync.nativeReplicaSelected(), swift: acSync.native.nativeSyncEnabled() }");
-  if (selection.js !== selection.swift) throw new Error(`${name}: JS and Swift disagree on sync selection`);
-  const swift = mixed ? name === swiftPeer : process.env.SOLARA_NATIVE_SYNC !== "0";
-  if (selection.swift !== swift) throw new Error(`${name}: selected ${selection.swift ? "Swift" : "JS"} sync, expected ${swift ? "Swift" : "JS"}`);
-  note(`${name}: JS and Swift selected ${selection.swift ? "Swift" : "JS"} sync`);
+  const app = apps[name] = await launch(APP, {
+    data: dir, probe: true, onboarded: true, ready: false,
+    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" },
+  });
+  await syncSuiteReady(app);
+  if ((await app.probe("storeUnavailable.state")).reactNativeStarted) throw new Error(`${name}: React Native started`);
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }
 
-const short = (x, n) => (x === undefined ? "undefined" : JSON.stringify(x).slice(0, n));
-async function ev(name, body, timeout = 90_000) {
-  const sensitive = /recoveryWords|enterRecoveryPhrase|listPasswords|getPassword|savePassword|deletePassword/.test(body);
-  const what = sensitive ? "credential fixture" : body.replace(/\s+/g, " ").trim().slice(0, 160);
-  try {
-    const result = await apps[name].eval(body, { timeout });
-    note(`[${name}] ${what} -> ${sensitive ? "done" : short(result, 1000)}`);
-    return result;
-  } catch (e) {
-    const message = sensitive ? "credential fixture failed" : e.message;
-    note(`[${name}] ${what} -> error ${message}`);
-    throw new Error(`${name}: ${message}`);
-  }
-}
-
-const HISTORY = `
-  const historyRows = () => ac.store.history ? ac.store.history("default") :
-    expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
-      .then(({ entries }) => (entries ?? []).map((row) => ({ url: row.u })));
-`;
-async function inHistory(name, url) {
-  const end = Date.now() + 30_000;
-  while (Date.now() < end) {
-    if (await ev(name, `${HISTORY}
-      return historyRows().then((visits) => visits.some((visit) => visit.url === ${jsLiteral(url)}));`)) return;
-    await sleep(300);
-  }
-  throw new Error(`${name}: ${url} never reached Chrome's history`);
-}
-async function visit(name, url) {
-  const tab = await ev(name, `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${jsLiteral(url)} });`);
-  await inHistory(name, url);
-  await ev(name, `ac.store.getState().closeTab(${jsLiteral(tab)}); return true;`);
-}
-
+const peer = (name) => syncSuite(apps[name]);
+const history = (name) => peer(name).history();
 const sync = async (...names) => {
-  for (const n of names) await ev(n, "return acSync.syncNow()");
+  for (const name of names) await peer(name).sync();
 };
-
-const syncedDevicesMenu = (name) =>
-  ev(name, "return expo.modules.SolaraSidebarDrag.devSyncedDevicesMenu(ac.store.getState().windowOrder[0])");
-
+const inHistory = (name, url) => until(`${name} records a real visit`, async () => (await history(name)).some(({ u }) => u === url), [], 30000);
+async function visit(name, url) {
+  const tab = await peer(name).open(url);
+  await inHistory(name, url);
+  await peer(name).command("closeTab", tab);
+}
 const EXT = "hkgfoiooedgoejojocmhlaklaeopbecg";
-const engine = (name, call, args = null) =>
-  ev(name, `return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(call)}, "", ${jsLiteral(args === null ? null : JSON.stringify(args))}).then(JSON.parse)`);
-const extension = async (name) => (await engine(name, "ac_extensions_sync_state")).extensions?.find((e) => e.id === EXT) ?? null;
+const extension = async (name, id = EXT) => (await peer(name).extensions("state")).extensions?.find((item) => item.id === id) ?? null;
+const pin = async (name, url, row = false) => {
+  const driver = peer(name);
+  const id = await driver.open(url);
+  await driver.command("pinTabs", [id], true, row);
+  return id;
+};
+const login = (name, origin, user, secret) => peer(name).changePassword(origin, user, secret);
+const add = (name, title, url, parent) => peer(name).addBookmark(title, url, parent);
+const bookmarks = async (name) => JSON.parse((await peer(name).view()).bookmarks);
+async function bookmarkId(name, title) {
+  const id = Object.values((await bookmarks(name)).nodes).find((node) => node.title === title)?.id;
+  if (!id) throw new Error(`${name}: missing fixture bookmark ${title}`);
+  return id;
+}
+const updateBookmark = async (name, title, next) =>
+  peer(name).bookmark("updateBookmark", await bookmarkId(name, title), { title: next });
+const removeBookmark = async (name, title) =>
+  peer(name).bookmark("removeBookmark", await bookmarkId(name, title));
+
 async function until(what, test, names = [], timeout = 120_000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -133,7 +94,7 @@ async function settleReplica(label, names, read, settled) {
       if (!apps[name]?.alive) throw new Error(`${name} exited before replicas settled`);
       const remaining = end - performance.now();
       if (remaining <= 0) break;
-      await ev(name, "return acSync.syncNow()", Math.min(remaining, 5000)).catch((error) => {
+      await peer(name).sync().catch((error) => {
         if (!apps[name].alive) throw error;
       });
     }
@@ -150,32 +111,32 @@ async function settleReplica(label, names, read, settled) {
 }
 
 async function state(name) {
-  return ev(
-    name,
-    `
-    const s = ac.store.getState();
-    const b = s.bookmarks; const roots = b.roots.default;
-    const walk = (id) => { const n = b.nodes[id]; return n.kind === "url" ? n.title + " " + n.url : { [n.title]: n.children.map(walk) }; };
-    const u = acSync.useSync.getState();
-    const c = globalThis.expo.modules.SolaraCEF;
-    ${HISTORY}
-    return historyRows().then((visits) => c.listPasswords("").then((list) => Promise.all(((list && list.passwords) || []).map((p) => c.getPassword("", p.origin, p.username).then((r) => ({ ...p, password: r && !r.error ? r.password : "unreadable: " + (r && r.error) })))).then((pw) => [pw, list])).then(([pw, list]) => ({
-      status: u.status, error: u.error, enabled: u.enabled, pending: u.pending,
-      bookmarks: [walk(roots.bar), walk(roots.other)],
-      history: visits.map((h) => h.url).sort(),
-      settings: { appearance: s.settings.appearance, searchEngine: s.settings.searchEngine, showFullUrl: s.settings.showFullUrl, cleanUp: s.settings.cleanUpInactiveTabsAfterHours },
-      pinned: Object.values(s.tabs).filter((t) => t.pinned).map((t) => t.pinnedUrl || t.url).sort(),
-      rows: Object.values(s.tabs).filter((t) => t.pinned && t.pinnedAsRow).map((t) => t.pinnedUrl || t.url).sort(),
-      groups: Object.values(s.groups).filter((g) => g.pinned).map((g) => g.name + ": " + g.tabIds.map((id) => s.tabs[id].url).join(", ")).sort(),
-      unloadedPins: Object.values(s.tabs).filter((t) => t.pinned && t.unloaded).length,
-      passwords: pw.map((p) => p.origin + " " + p.username + "=" + p.password).sort(),
-      chromePasswords: ((list && list.passwords) || []).map((p) => p.origin + " " + p.username).sort(),
-      devices: u.devices.map((d) => d.id),
-      remoteTabs: (u.remoteTabs.default || []).map((d) => ({ id: d.deviceId, urls: d.tabs.map((t) => t.url) })),
-      deviceId: acSync.doc().deviceId,
-    })));
-  `,
-  );
+  const driver = peer(name);
+  const [{ bookmarks, tabs, groups, settings, sync }, visits, passwords] =
+    await Promise.all([driver.view(), driver.history(), driver.passwords()]);
+  const { roots, nodes } = JSON.parse(bookmarks);
+  const currentDeviceId = sync.devices?.find(({ current }) => current)?.id;
+  const walk = (id) => {
+    const node = nodes[id];
+    return node.kind === "url" ? `${node.title} ${node.url}` : { [node.title]: node.children.map(walk) };
+  };
+  const pinned = tabs.filter(({ pinned }) => pinned);
+  const urls = (items) => items.map(({ pinnedUrl, url }) => pinnedUrl || url).sort();
+  return {
+    status: sync.status, error: sync.error, enabled: sync.enabled, pending: sync.pending,
+    bookmarks: [walk(roots.default.bar), walk(roots.default.other)],
+    history: visits.map(({ u }) => u).sort(),
+    settings: { appearance: settings.appearance, searchEngine: settings.searchEngine, showFullUrl: settings.showFullUrl,
+      cleanUp: settings.cleanUpInactiveTabsAfterHours },
+    pinned: urls(pinned), rows: urls(pinned.filter(({ row }) => row)), unloadedPins: pinned.filter(({ unloaded }) => unloaded).length,
+    groups: groups.map(({ name, urls }) => `${name}: ${urls.join(", ")}`).sort(),
+    passwords: passwords.map(({ origin, username, digest }) => `${origin} ${username} ${digest}`).sort(),
+    chromePasswords: passwords.map(({ origin, username }) => `${origin} ${username}`).sort(),
+    devices: (sync.devices ?? []).map(({ id }) => id),
+    remoteTabs: (sync.remoteTabRecords?.default ?? []).filter(({ deviceId }) => deviceId !== currentDeviceId)
+      .map(({ deviceId, tabs }) => ({ id: deviceId, urls: tabs.map((item) => item.url ?? item.u) })),
+    deviceId: currentDeviceId,
+  };
 }
 const publicState = (x) => ({ bookmarks: x.bookmarks, history: x.history, settings: x.settings, pinned: x.pinned, rows: x.rows, groups: x.groups });
 const data = (x) => ({ ...publicState(x), passwords: x.passwords });
@@ -188,9 +149,6 @@ function bip39(entropy) {
   const bits = [...entropy].map((b) => b.toString(2).padStart(8, "0")).join("") + hash.toString(2).padStart(8, "0");
   return bits.match(/.{11}/g).map((b) => list[parseInt(b, 2)]).join(" ");
 }
-
-const savePassword = (origin, user, password) =>
-  `const c = globalThis.expo.modules.SolaraCEF; return c.deletePassword("", "${origin}", "${user}").then(() => c.savePassword("", "${origin}", "${user}", "${password}"));`;
 
 fs.mkdirSync(FOLDER, { recursive: true });
 const swift = fs.readFileSync(`${repo}/packages/sync/ios/Core/Wordlist.swift`, "utf8");
@@ -216,26 +174,17 @@ try {
   const notStarted = started.find((r) => r.status === "rejected");
   if (notStarted) throw notStarted.reason;
 
-  check("A turns on sync", text(await ev("A", `return acSync.turnOnSync(${jsLiteral(FOLDER)})`)) === '{"ok":true}');
-  const phrase = (await ev("A", "return acSync.native.recoveryWords()")).join(" ");
+  check("A turns on sync", (await peer("A").create()).ok);
+  const phrase = (await peer("A").words()).join(" ");
   check("the phrase is 24 words", phrase.split(" ").length === 24);
-  await ev(
-    "A",
-    `
-    const s = ac.store.getState();
-    return ac.bookmarks.addBookmarkFolder({ profileId: "default", title: "ACE2E Folder" })
-      .then((f) => ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/alpha.html?nne2e=bm1", title: "ACE2E Bookmark Alpha", parentId: f }))
-      .then(() => ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/beta.html?nne2e=bm2", title: "ACE2E Bookmark Beta" }))
-      .then(() => {
-        s.updateSettings({ appearance: "dark", searchEngine: "duckduckgo" });
-        const w = ac.store.getState().windowOrder[0];
-        ac.store.getState().pinTabs([s.newTab(w, { url: "${W}/pinned.html?nne2e=pin1" })], true);
-        s.newTab(w, { url: "${W}/open.html?nne2e=tab1" });
-        return true;
-      });`,
-  );
+  const folder = await peer("A").addFolder("ACE2E Folder");
+  await add("A", "ACE2E Bookmark Alpha", `${W}/alpha.html?nne2e=bm1`, folder);
+  await add("A", "ACE2E Bookmark Beta", `${W}/beta.html?nne2e=bm2`);
+  await peer("A").settings({ appearance: "dark", searchEngine: "duckduckgo" });
+  await pin("A", `${W}/pinned.html?nne2e=pin1`);
+  await peer("A").open(`${W}/open.html?nne2e=tab1`);
   await visit("A", `${W}/visited.html?nne2e=hist1`);
-  await ev("A", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-hunter2-secret"));
+  await login("A", "https://nne2e-bank.example", "nne2e-alice", "ACE2E-hunter2-secret");
   await sync("A");
 
   const words = phrase.split(" ");
@@ -250,58 +199,40 @@ try {
     "23 words": [words.slice(0, 23).join(" "), "wordCount"],
   };
   for (const [name, [p, error]] of Object.entries(wrong)) {
-    const r = await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(p)})`);
-    const enabled = await ev("B", "return acSync.useSync.getState().enabled");
+    const r = await peer("B").recover(p);
+    const enabled = (await peer("B").view()).sync.enabled;
     check(`B rejects the wrong phrase: ${name}`, r.error === error && !enabled, r.error ?? "unexpected response");
   }
-  await ev(
-    "B",
-    `
-    const s = ac.store.getState();
-    return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/gamma.html?nne2e=bmB", title: "ACE2E Bookmark Gamma from B" }).then(() => {
-        s.updateSettings({ appearance: "light" });
-        s.newTab(ac.store.getState().windowOrder[0], { url: "${W}/openb.html?nne2e=tabB" });
-        return true;
-      });`,
-  );
-  await ev("B", savePassword("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass"));
+  await add("B", "ACE2E Bookmark Gamma from B", `${W}/gamma.html?nne2e=bmB`);
+  await peer("B").settings({ appearance: "light" });
+  await peer("B").open(`${W}/openb.html?nne2e=tabB`);
+  await login("B", "https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass");
   const typed = words.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join("\n");
-  check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(typed)})`)) === '{"ok":true}');
+  check("B joins with the right phrase", (await peer("B").recover(typed)).ok);
   const pair = () => Promise.all([state("A"), state("B")]);
   let [a, b] = await settleReplica("initial merge", ["B", "A"], pair, ([left, right]) =>
     same(left, right) && text(left.bookmarks).includes("Gamma from B") &&
-    left.passwords.some((p) => p.includes("ACE2E-B-shop-pass")) &&
+    left.passwords.includes(credential("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass")) &&
     text(left.remoteTabs).includes("tabB") && text(right.remoteTabs).includes("tab1"));
-  check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.some((p) => p.includes("ACE2E-hunter2-secret")), text(publicState(b)));
-  check("B's own bookmark and password reach A (joining merges, nothing is lost)", text(a).includes("Gamma from B") && a.passwords.some((p) => p.includes("ACE2E-B-shop-pass")));
+  check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.includes(credential("https://nne2e-bank.example", "nne2e-alice", "ACE2E-hunter2-secret")), text(publicState(b)));
+  check("B's own bookmark and password reach A (joining merges, nothing is lost)", text(a).includes("Gamma from B") && a.passwords.includes(credential("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass")));
   check("Chrome's password manager on B lists A's login", b.chromePasswords.includes("https://nne2e-bank.example nne2e-alice"));
   check("B took the synced settings when it joined", b.settings.appearance === "dark" && b.settings.searchEngine === "duckduckgo", text(b.settings));
   check("synced pinned tabs arrive unloaded", b.unloadedPins === 1);
   check("A and B converge", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("A sees B's open tabs (not its pinned tabs)", a.remoteTabs.length === 1 && text(a.remoteTabs).includes("tabB") && !text(a.remoteTabs).includes("pin1"), text(a.remoteTabs));
-  if (release) {
-    check("B receives one remote device and its open tab", b.remoteTabs.length === 1 && text(b.remoteTabs).includes("tab1"));
-  } else {
-    const bMenu = await syncedDevicesMenu("B");
-    check("B's overflow menu: \"Your MacBook Pro Tabs\"-style item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") && bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
-  }
+  const bMenu = await peer("B").menu();
+  check("B's overflow menu: a Your Tabs item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") &&
+    bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
 
-  await ev(
-    "B",
-    `
-    const s = ac.store.getState();
-    const nodes = Object.values(s.bookmarks.nodes);
-    return ac.bookmarks.updateBookmark("default", nodes.find((n) => n.title === "ACE2E Bookmark Beta").id, { title: "ACE2E Beta Renamed on B" })
-      .then(() => ac.bookmarks.removeBookmark("default", nodes.find((n) => n.title === "ACE2E Bookmark Gamma from B").id))
-      .then(() => ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/delta.html?nne2e=bmD", title: "ACE2E Bookmark Delta from B" }))
-      .then(() => s.removeHistory("default", ["${W}/visited.html?nne2e=hist1"]))
-      .then(() => {
-        s.updateSettings({ showFullUrl: true, cleanUpInactiveTabsAfterHours: 24 });
-        return globalThis.expo.modules.SolaraCEF.deletePassword("", "https://nne2e-shop.example", "nne2e-bob");
-      });`,
-  );
+  await updateBookmark("B", "ACE2E Bookmark Beta", "ACE2E Beta Renamed on B");
+  await removeBookmark("B", "ACE2E Bookmark Gamma from B");
+  await add("B", "ACE2E Bookmark Delta from B", `${W}/delta.html?nne2e=bmD`);
+  await peer("B").deleteHistory(`${W}/visited.html?nne2e=hist1`);
+  await peer("B").settings({ showFullUrl: true, cleanUpInactiveTabsAfterHours: 24 });
+  await peer("B").deletePassword("https://nne2e-shop.example", "nne2e-bob");
   await visit("B", `${W}/visited2.html?nne2e=hist2`);
-  await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B"));
+  await login("B", "https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B");
   const bBookmarkEditsReached = (state) => {
     const bookmarks = text(state.bookmarks);
     return bookmarks.includes("Beta Renamed on B") && !bookmarks.includes("Gamma from B") && bookmarks.includes("Delta from B");
@@ -309,134 +240,98 @@ try {
   a = await settleReplica("B edits reach A", ["B", "A"], () => state("A"), (state) =>
     bBookmarkEditsReached(state) && !state.history.some((url) => url.includes("hist1")) &&
     state.history.some((url) => url.includes("hist2")) && state.settings.showFullUrl === true && state.settings.cleanUp === 24 &&
-    text(state.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
+    text(state.passwords) === text([credential("https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B")]));
   check("B's rename, delete and new bookmark reach A", bBookmarkEditsReached(a));
   check("B's history delete and new visit reach A", !a.history.some((u) => u.includes("hist1")) && a.history.some((u) => u.includes("hist2")));
   check("B's settings reach A", a.settings.showFullUrl === true && a.settings.cleanUp === 24);
-  check("B's password change and deletion reach A", text(a.passwords) === text(["https://nne2e-bank.example nne2e-alice=ACE2E-changed-on-B"]));
+  check("B's password change and deletion reach A", text(a.passwords) === text([credential("https://nne2e-bank.example", "nne2e-alice", "ACE2E-changed-on-B")]));
 
-  await ev(
-    "A",
-    `
-    const s = ac.store.getState();
-    const nodes = Object.values(s.bookmarks.nodes);
-    return ac.bookmarks.moveBookmark("default", nodes.find((n) => n.title === "ACE2E Bookmark Alpha").id, s.bookmarks.roots.default.bar, 0)
-      .then(() => ac.bookmarks.removeBookmark("default", nodes.find((n) => n.title === "ACE2E Folder").id))
-      .then(() => ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/alpha.html?nne2e=bmA2", title: "ACE2E Second from A", parentId: s.bookmarks.roots.default.other }))
-      .then(() => {
-        s.updateSettings({ appearance: "light", cleanUpInactiveTabsAfterHours: null });
-        const w = ac.store.getState().windowOrder[0];
-        ac.store.getState().pinTabs([s.newTab(w, { url: "${W}/beta.html?nne2e=pin2" })], true);
-        ac.store.getState().pinTabs([s.newTab(w, { url: "${W}/row.html?nne2e=row1" })], true, true);
-        ac.store.getState().groupTabs([s.newTab(w, { url: "${W}/member.html?nne2e=grp1" })], { pinned: true, name: "ACE2E Pinned Group" });
-        return true;
-      });`,
-  );
-  await ev("A", savePassword("https://nne2e-mail.example", "nne2e-carol", "ACE2E-mail-from-A"));
+  const roots = (await bookmarks("A")).roots.default;
+  await peer("A").bookmark("moveBookmark", await bookmarkId("A", "ACE2E Bookmark Alpha"), roots.bar, 0);
+  await removeBookmark("A", "ACE2E Folder");
+  await add("A", "ACE2E Second from A", `${W}/alpha.html?nne2e=bmA2`, roots.other);
+  await peer("A").settings({ appearance: "light", cleanUpInactiveTabsAfterHours: null });
+  const pin2 = await pin("A", `${W}/beta.html?nne2e=pin2`);
+  await pin("A", `${W}/row.html?nne2e=row1`, true);
+  const member = await peer("A").open(`${W}/member.html?nne2e=grp1`);
+  await peer("A").command("groupTabs", [member], { pinned: true, name: "ACE2E Pinned Group" });
+  await login("A", "https://nne2e-mail.example", "nne2e-carol", "ACE2E-mail-from-A");
   await sync("A", "B", "A", "B");
   b = await state("B");
   check("A's move, folder delete and new bookmark reach B", text(b.bookmarks).includes("ACE2E Second from A") && !text(b.bookmarks).includes("ACE2E Folder"), text(b.bookmarks));
   check("A's new pinned tab and settings reach B", b.pinned.some((u) => u.includes("pin2")) && b.settings.appearance === "light" && b.settings.cleanUp === null, text(b.settings));
-  check("A's new password reaches B", b.passwords.some((p) => p.includes("ACE2E-mail-from-A")));
+  check("A's new password reaches B", b.passwords.includes(credential("https://nne2e-mail.example", "nne2e-carol", "ACE2E-mail-from-A")));
   check("A's new row arrives as a row and its tiles stay tiles", text(b.rows) === text([`${W}/row.html?nne2e=row1`]) && b.pinned.filter((u) => !b.rows.includes(u)).some((u) => u.includes("pin2")), text({ pinned: b.pinned, rows: b.rows }));
   check("A's pinned group arrives with its member", text(b.groups) === text([`ACE2E Pinned Group: ${W}/member.html?nne2e=grp1`]), text(b.groups));
 
-  await ev("A", `const s = ac.store.getState(); s.pinTabs(Object.values(s.tabs).filter((t) => t.pinned && (t.pinnedUrl || t.url).includes("pin2")).map((t) => t.id), false); return true;`);
+  await peer("A").command("pinTabs", [pin2], false);
   await sync("A", "B", "A", "B");
   b = await state("B");
-  check("A's unpinned tab leaves B's pinned tabs", !b.pinned.some((u) => u.includes("pin2")) && b.rows.length === 1 && b.groups.length === 1, text({ pinned: b.pinned, rows: b.rows, groups: b.groups }));
+  check("A's unpinned tab leaves B's pinned tabs", !b.pinned.some((u) => u.includes("pin2")) && b.rows.length === 1 && b.groups.length === 1, text(b));
 
-  await ev("A", `const s = ac.store.getState(); return ac.bookmarks.updateBookmark("default", Object.values(s.bookmarks.nodes).find((n) => n.title === "ACE2E Beta Renamed on B").id, { title: "ACE2E Concurrent A" }).then(() => { s.updateSettings({ searchEngine: "bing" }); return true; });`);
-  await ev("A", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-A"));
+  await updateBookmark("A", "ACE2E Beta Renamed on B", "ACE2E Concurrent A");
+  await peer("A").settings({ searchEngine: "bing" });
+  await login("A", "https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-A");
   await sleep(20);
-  await ev("B", `const s = ac.store.getState(); return ac.bookmarks.updateBookmark("default", Object.values(s.bookmarks.nodes).find((n) => n.title === "ACE2E Beta Renamed on B").id, { title: "ACE2E Concurrent B" }).then(() => { s.updateSettings({ searchEngine: "google" }); return true; });`);
-  await ev("B", savePassword("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B"));
+  await updateBookmark("B", "ACE2E Beta Renamed on B", "ACE2E Concurrent B");
+  await peer("B").settings({ searchEngine: "google" });
+  await login("B", "https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B");
   const laterEditWon = (state) => text(state.bookmarks).includes("ACE2E Concurrent B") &&
-    state.settings.searchEngine === "google" && state.passwords.some((p) => p.includes("ACE2E-concurrent-B"));
+    state.settings.searchEngine === "google" && state.passwords.includes(credential("https://nne2e-bank.example", "nne2e-alice", "ACE2E-concurrent-B"));
   [a, b] = await settleReplica("concurrent edits", ["A", "B"], pair, ([left, right]) => same(left, right) && laterEditWon(left));
   check("concurrent edits converge on both Macs", same(a, b), text({ a: publicState(a), b: publicState(b) }));
   check("the later edit wins (bookmark, setting, password)", laterEditWon(a));
 
-  check("the Extensions data type is on by default", (await ev("A", "return acSync.useSync.getState().types.extensions")) === true);
-  await engine("A", "ac_extensions_sync_apply", { id: EXT, record: { on: true, inc: false, pin: false } });
+  check("the Extensions data type is on by default", (await peer("A").view()).sync.types.extensions === true);
+  await peer("A").extensions("apply", EXT);
   let extA = await until("A installs the Web Store extension", () => extension("A"));
   check("A installs a small Web Store extension through Chrome's updater, without a prompt", !!extA && extA.syncable, text(extA));
   if (!extA.approved) {
-    if (release) {
-      await engine("A", "ac_extensions_sync_apply", {
-        id: EXT,
-        record: { on: true, inc: false, pin: false },
-        approval: { v: extA.version, fps: [extA.fingerprint] },
-      });
-    } else {
-      await ev("A", `ac.extensions.setEnabled("", "${EXT}", true); return true`);
-      const receipt = await until("A shows Chrome's re-enable prompt", () =>
-        ev("A", 'return expo.modules.SolaraToolbar.devExtensionSheet("read", null, null)'));
-      await ev("A", `return expo.modules.SolaraToolbar.devExtensionSheet("accept", ${jsLiteral(receipt.requestId)}, null)`);
-    }
+    void peer("A").extensions("enabled", EXT, true).catch(() => {});
+    await until("A approves Chrome's re-enable prompt", async () => (await peer("A").extensions("accept", EXT)).accepted);
     extA = await until("A's permissions are approved", async () => ((await extension("A"))?.approved ? extension("A") : null));
   }
   check("A's approval: its permissions are granted and it's on", extA.approved && extA.enabled, text(extA));
   let extB = await until("the extension reaches B", async () => ((await extension("B"))?.approved ? extension("B") : null), ["A", "B"]);
   check("install on A appears on B, approved and on (same version, same permissions)", extB.enabled && extB.version === extA.version && extB.fingerprint === extA.fingerprint, text(extB));
-  await ev("A", `return ac.extensions.setEnabled("", "${EXT}", false).then(() => true)`);
+  await peer("A").extensions("enabled", EXT, false);
   extB = await until("B follows A's disable", async () => ((await extension("B"))?.userDisabled ? extension("B") : null), ["A", "B"]);
   check("disable on A turns it off on B", !extB.enabled && extB.userDisabled, text(extB));
   const EXT2 = "aapbdbdomjkkjkaonfhkkikfgjllcleb";
-  const secondExtension = async (name) => (await engine(name, "ac_extensions_sync_state")).extensions?.find((e) => e.id === EXT2) ?? null;
-  await engine("A", "ac_extensions_sync_apply", { id: EXT2, record: { on: true, inc: false, pin: false } });
-  await until("A installs a second extension", () => secondExtension("A"));
+  await peer("A").extensions("apply", EXT2);
+  await until("A installs a second extension", () => extension("A", EXT2));
   await sync("A", "B");
-  const pendingOnB = (await engine("B", "ac_extensions_sync_state")).pending ?? [];
-  note(`B's pending sync installs before the quit: ${text(pendingOnB)}`);
-  const quietTab = await ev("B", `const s = ac.store.getState(); const id = s.newTab(s.windowOrder[0]); s.settleNewTab(id); return id;`);
+  const pendingOnB = (await peer("B").extensions("state")).pending ?? [];
+  const quietTab = await peer("B").open();
+  await peer("B").command("settleNewTab", quietTab);
   allowPageVisits = false;
   await apps.B.quit();
   delete apps.B;
   await start("B");
-  await until("B restores the blank tab and loads history", () => ev("B", `
-    const s = ac.store.getState();
-    const w = s.windows[s.windowOrder[0]];
-    const found = w?.activeTabIds[w.profileId] === ${JSON.stringify(quietTab)} && s.tabs[${JSON.stringify(quietTab)}]?.url === "";
-    ${HISTORY}
-    return historyRows().then((visits) => found && visits.length > 0);
-  `), [], 30_000);
-  const secondB = await until("B installs the second extension after a restart mid-install", () => secondExtension("B"), ["B"]);
+  await until("B restores the blank tab and loads history", async () => {
+    const current = await peer("B").view();
+    return current.active === quietTab && current.tabs.some(({ id, url }) => id === quietTab && !url) && (await history("B")).length > 0;
+  }, [], 30000);
+  const secondB = await until("B installs the second extension after a restart mid-install", () => extension("B", EXT2), ["B"]);
   check("B quit while an install was pending installs it after relaunching", !!secondB, text({ pendingOnB, secondB }));
-  await ev("B", `return ac.extensions.setEnabled("", "${EXT}", true).then(() => ac.extensions.setPinned("", "${EXT}", true)).then(() => true)`);
+  await peer("B").extensions("enabled", EXT, true);
+  await peer("B").extensions("pinned", EXT, true);
   extA = await until("A follows B's enable and pin", async () => { const e = await extension("A"); return e?.enabled && e.pinned ? e : null; }, ["B", "A"]);
   check("enable and pin on B reach A", extA.enabled && extA.pinned, text(extA));
-  await ev("B", `return expo.modules.SolaraExtensions.uninstall("${EXT}", "").then(() => true)`);
-  const record = (name) => ev(name, `return Object.values(acSync.doc().scopes).map((s) => s.records["ext:${EXT}"]?.v).find(Boolean) ?? null`);
-  const removed = async (name) => {
-    if (!release || (mixed && name !== swiftPeer)) return text(await record(name)) === '{"removed":true}';
-    const inFolder = await apps[name].eval(`
-      const doc = acSync.doc();
-      const key = "ext:${EXT}";
-      return acSync.native.read(doc.folder, "p:" + doc.profiles.default.syncId, []).then(({files}) =>
-        files.some(({payload}) => {
-          const value = JSON.parse(payload);
-          return value.ops?.some((op) => op.k === key && op.v?.removed === true) ||
-            value.records?.[key]?.v?.removed === true;
-        }));
-    `);
-    return inFolder && await record(name) === null;
-  };
-  await until("A receives B's removal", () => removed("A"), ["B", "A"]);
+  await peer("B").extensions("uninstall", EXT);
+  const removed = async (name) => (await peer(name).folderEvidence("default")).batches.some((batch) =>
+    batch.operations.some(({ key, value }) => key === `ext:${EXT}` && value?.removed === true));
+  await until("B publishes removal and A observes it after cycling", async () =>
+    await removed("A") && !(await extension("B")) && !!(await extension("A")), ["B", "A"]);
   for (let i = 0; i < 3; i++) await sync("A", "B");
-  check(release ? "B's removal is on the wire and Release Swift omits ext: from its JS projection" :
-    "remove on B: the record says removed on both, as a live value older Macs and compaction keep",
-    await removed("A") && await removed("B"));
+  check("B's extension removal remains a live wire record", await removed("A") && await removed("B"));
   check("remove on B: B doesn't install it again, and A keeps its copy without publishing it back (sync never uninstalls)", !(await extension("B")) && !!(await extension("A")));
-  await ev("A", `return expo.modules.SolaraExtensions.uninstall("${EXT}", "").then(() => true)`);
+  await peer("A").extensions("uninstall", EXT);
   await sync("A", "B");
   restorePath = "/restore.html?nne2e=restore-visit";
   const restoreUrl = W + restorePath;
-  const chromeVisits = (name) => ev(name, `
-    return globalThis.expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse)
-      .then((history) => history.entries?.find((row) => row.u === ${jsLiteral(restoreUrl)})?.v ?? []);
-  `);
-  const restoreTab = await ev("B", `const s = ac.store.getState(); return s.newTab(s.windowOrder[0], { url: ${jsLiteral(restoreUrl)} });`);
+  const chromeVisits = async (name) => (await history(name)).find(({ u }) => u === restoreUrl)?.v ?? [];
+  const restoreTab = await peer("B").open(restoreUrl);
   await until("B records the original visit", async () => (await chromeVisits("B")).length === 1);
   await until("A receives the original visit", async () => (await chromeVisits("A")).length === 1, ["B", "A"]);
   const original = await chromeVisits("B");
@@ -446,15 +341,14 @@ try {
   delete apps.B;
   if (exit.how !== "quit") throw new Error("B did not quit cleanly before the restore");
   await start("B");
-  await until("B restores the active test tab", () => ev("B", `
-    const s = ac.store.getState();
-    const w = s.windows[s.windowOrder[0]];
-    return w?.activeTabIds[w.profileId] === ${jsLiteral(restoreTab)} && s.tabs[${jsLiteral(restoreTab)}]?.url === ${jsLiteral(restoreUrl)};
-  `), [], 30_000);
+  await until("B restores the active test tab", async () => {
+    const current = await peer("B").view();
+    return current.active === restoreTab && current.tabs.some(({ id, url }) => id === restoreTab && url === restoreUrl);
+  }, [], 30000);
   await until("Chromium records the real restore visit on B", async () => (await chromeVisits("B")).length >= 2, [], 30_000);
   restorePath = null;
   const restored = await chromeVisits("B");
-  await ev("B", `ac.store.getState().closeTab(${jsLiteral(restoreTab)}); return true;`);
+  await peer("B").command("closeTab", restoreTab);
   await until("A receives the restore visit in Chromium", async () => (await chromeVisits("A")).length >= 2, ["B", "A"]);
   const replicated = await chromeVisits("A");
   const sameVisits = (left, right) => left.length === right.length && left.every((at, index) => Math.abs(at - right[index]) <= 1);
@@ -462,7 +356,7 @@ try {
     restored.length === 2 && restored[0] === original[0] && restored[1] >= relaunchAfter && sameVisits(replicated, restored));
 
   await sync("B", "A", "B");
-  const seqs = async () => text(await Promise.all(["A", "B"].map((n) => ev(n, "return Object.values(acSync.doc().scopes).map((s) => s.seq)"))));
+  const seqs = () => text(["A", "B"].map((name) => JSON.parse(fs.readFileSync(path.join(DEV[name].dir, "sync.json"), "utf8")).seqs));
   const folderSnapshot = () => listSyncFiles(FOLDER).sort().map((file) => {
     const { ino, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
     return [file, String(ino), String(mtimeNs), String(ctimeNs)];
@@ -479,10 +373,12 @@ try {
 
   const list = () => listSyncFiles(FOLDER);
   const known = new Set(list());
-  await ev("A", `return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/alpha.html?nne2e=partial1", title: "ACE2E Partial One" }).then(() => acSync.syncNow())`);
+  await add("A", "ACE2E Partial One", `${W}/alpha.html?nne2e=partial1`);
+  await sync("A");
   const first = list().find((f) => !known.has(f));
   known.add(first);
-  await ev("A", `return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/beta.html?nne2e=partial2", title: "ACE2E Partial Two" }).then(() => acSync.syncNow())`);
+  await add("A", "ACE2E Partial Two", `${W}/beta.html?nne2e=partial2`);
+  await sync("A");
   const second = list().find((f) => !known.has(f));
   const full = fs.readFileSync(first);
   fs.writeFileSync(first, full.subarray(0, full.length >> 1));
@@ -510,19 +406,12 @@ try {
 
   await apps.B.quit();
   delete apps.B;
-  await ev(
-    "A",
-    `
-    const s = ac.store.getState();
-    return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/alpha.html?nne2e=whileQuit", title: "ACE2E Made While B Was Quit" })
-      .then(() => ac.bookmarks.removeBookmark("default", Object.values(s.bookmarks.nodes).find((n) => n.title === "ACE2E Second from A").id))
-      .then(() => {
-        s.placeTabs(Object.values(s.tabs).filter((t) => t.pinned && t.pinnedAsRow).map((t) => t.id), { pinned: true, row: false });
-        const g = Object.values(s.groups).find((x) => x.pinned && x.name === "ACE2E Pinned Group");
-        s.updateGroup(g.id, { name: "ACE2E Group Renamed", color: "green" });
-        return true;
-      });`,
-  );
+  await add("A", "ACE2E Made While B Was Quit", `${W}/alpha.html?nne2e=whileQuit`);
+  await removeBookmark("A", "ACE2E Second from A");
+  const workspace = await peer("A").view();
+  await peer("A").command("placeTabs", workspace.tabs.filter(({ pinned, row }) => pinned && row).map(({ id }) => id), { pinned: true, row: false });
+  await peer("A").command("updateGroup", workspace.groups.find(({ name }) => name === "ACE2E Pinned Group").id,
+    { name: "ACE2E Group Renamed", color: "green" });
   await sync("A");
   await sleep(5000);
   await start("B");
@@ -532,9 +421,9 @@ try {
   check("A and B converge after B's relaunch", same(a, b), text({ a: publicState(a), b: publicState(b) }));
 
   await start("C");
-  await ev("C", `ac.store.getState().newTab(ac.store.getState().windowOrder[0], { url: "${W}/openc.html?nne2e=tabC" }); return true`);
+  await peer("C").open(`${W}/openc.html?nne2e=tabC`);
   await inHistory("C", `${W}/openc.html?nne2e=tabC`);
-  check("C joins", text(await ev("C", `return acSync.enterRecoveryPhrase(${jsLiteral(FOLDER)}, ${jsLiteral(phrase)})`)) === '{"ok":true}');
+  check("C joins", (await peer("C").recover(phrase)).ok);
   await sync("C", "C", "A", "B", "C");
   let c = await state("C");
   a = await state("A");
@@ -550,38 +439,24 @@ try {
     );
   } catch {}
   check("C converges with A", same(a, c), text({ a: publicState(a), c: publicState(c) }));
-  if (release) {
-    check("A lists three devices and receives two remote tab lists", a.devices.length === 3 && a.remoteTabs.length === 2);
-  } else {
-    const aMenu = await syncedDevicesMenu("A");
-    check("A lists three devices, and two other devices' tabs roll up into \"Your Devices\"", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
-  }
-
-  if (mixed) {
-    const trace = await apps[swiftPeer].eval("return acSync.replicaEntries()");
-    const swiftCompleted = await apps[swiftPeer].eval(release ?
-      "return acSync.ownership().owner === 'native' && acSync.doc().lastSyncedAt > 0;" :
-      "return acSync.native.nativeSyncOwnership().then((state) => state.completed > 0);");
-    check("Swift published with zero JS replica passages", swiftCompleted &&
-      trace.ordinaryCycles === 0 && trace.bootstrapCycles === 0 && trace.baselineExtractions === 0, JSON.stringify(trace));
-    check("the mixed peer ran the JS replica", (await apps[jsPeer].eval("return acSync.replicaEntries()")).ordinaryCycles > 0);
-  }
+  const aMenu = await peer("A").menu();
+  check("A lists three devices, and two other devices' tabs roll up into Your Devices", a.devices.length === 3 && aMenu?.title === "Your Devices", text(aMenu));
 
   b = await state("B");
-  await ev("B", "return acSync.stopSync({ deleteData: false })");
+  await peer("B").stop(false);
   const off = await state("B");
   check("turning sync off on B leaves its bookmarks, history, settings, pinned tabs and passwords", same(b, off) && text(off.chromePasswords) === text(b.chromePasswords) && !off.enabled);
   check("B's key is gone from its data folder", !fs.readdirSync(DEV.B.dir).some((f) => f.startsWith("sync-key-")));
   await sync("A");
   a = await state("A");
   check("A drops B from its devices and its tabs", !a.devices.includes(b.deviceId) && !text(a.remoteTabs).includes(b.deviceId));
-  await ev("B", `return ac.bookmarks.addBookmark({ profileId: "default", url: "${W}/delta.html?nne2e=off", title: "ACE2E Made While Off" }).then(() => true)`);
+  await add("B", "ACE2E Made While Off", `${W}/delta.html?nne2e=off`);
   await sync("A");
   check("what B does while off stays on B", !text((await state("A")).bookmarks).includes("Made While Off"));
 
   a = await state("A");
   const cBefore = await state("C");
-  await ev("A", "return acSync.stopSync({ deleteData: true })");
+  await peer("A").stop(true);
   await sync("C");
   const cAfter = await state("C");
   check("A's Delete My Sync Data empties the folder", folderIsEmpty(FOLDER));

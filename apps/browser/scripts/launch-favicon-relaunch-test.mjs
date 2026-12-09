@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, session } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [bundle] = process.argv.slice(2);
 assert.ok(bundle, "usage: node launch-favicon-relaunch-test.mjs <Debug Solara.app>");
@@ -21,9 +21,20 @@ const added = base + "/page-241";
 const pages = Object.fromEntries(Array.from({ length: 241 }, (_, index) => [`${base}/page-${index + 1}`, 0]));
 const look = { version: 2, themes: [], favicons: { images: [png], profiles: { "": { pages, srcs: {} } }, themes: {} } };
 const start = (opts = {}) => launch(resolve(bundle), {
-  data, onboarded: true, probe: true, keepData: true, ready: "return !!ac.native.state()?.tabs.a", ...opts,
+  data, onboarded: true, probe: true, keepData: true, ready: false, ...opts,
 });
-const icon = (app, page) => app.eval(`return expo.modules.SolaraSettings.faviconURI(${JSON.stringify(page)}, null, "default", false);`);
+const icon = async (app, url) => {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const { uri } = await app.probe("window.fixture", { action: "favicon", url }).catch((error) => {
+      if (error.code === "notReady") return {};
+      throw error;
+    });
+    if (uri) return uri;
+    await sleep(80);
+  }
+  return null;
+};
 let app;
 let passed = false;
 try {

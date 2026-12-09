@@ -1101,6 +1101,10 @@ public enum WindowShellRead {
     return ["layout": source["layout"] ?? NSNull(), "trafficLights": source["trafficLights"] ?? []]
   }
 
+  public static func driverLayout(windowId: String) -> [String: Any]? {
+    NativeWindowShell.describe(windowId)?.filter { ["layout", "nativeLayout", "legacyLayoutReason", "layoutControllerSubscriptions"].contains($0.key) }
+  }
+
   public static func sidebarPlacement(windowId: String) -> [String: Any]? {
     guard let source = NativeWindowShell.describe(windowId) else { return nil }
     var result = source.filter { ["layout", "sidebar", "sidebarDock", "trafficLights", "bounds", "nativeLayout"].contains($0.key) }

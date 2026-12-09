@@ -81,6 +81,35 @@ enum HostedToolbarBackdrop {
     private static var entries: [UUID: Entry] = [:]
   #endif
 
+  #if DEBUG
+  private static var driverMounts: [String: (id: UUID, mount: Mount)] = [:]
+
+  static func mountDriverFixture(windowId: String, tabId: String, dark: Bool, window: NSWindow) -> Bool {
+    guard let root = window.contentView,
+      let data = try? JSONSerialization.data(withJSONObject: ["tabId": tabId, "dark": dark])
+    else { return false }
+    let input = String(decoding: data, as: UTF8.self)
+    if let existing = driverMounts[windowId], existing.mount.view.superview === root {
+      existing.mount.update(input)
+      return true
+    }
+    if let previous = driverMounts.removeValue(forKey: windowId) {
+      previous.mount.view.removeFromSuperview()
+      previous.mount.end()
+      entries[previous.id] = nil
+    }
+    let mount = Mount(windowId: windowId, json: input)
+    let position = root.isFlipped ? 0 : root.bounds.height - ShellMetrics.toolbarHeight
+    mount.view.frame = CGRect(x: 0, y: position, width: root.bounds.width, height: ShellMetrics.toolbarHeight)
+    mount.view.autoresizingMask = root.isFlipped ? [.width, .maxYMargin] : [.width, .minYMargin]
+    root.addSubview(mount.view)
+    let id = UUID()
+    entries[id] = Entry(windowId: windowId, view: mount.view)
+    driverMounts[windowId] = (id, mount)
+    return true
+  }
+  #endif
+
   static func register() {
     HostedViews.register(kind) { windowId, json in
       let mount = Mount(windowId: windowId, json: json)

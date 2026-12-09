@@ -1164,6 +1164,13 @@ public enum ShortcutRead {
   }
 
   #if DEBUG
+  public static func inspectClose(windowId: String, done: @escaping (String?) -> Void) {
+    KeyEquivalents.press(windowId: windowId, ["key": "w", "keyCode": 13, "modifiers": ["command"],
+      "focus": "window", "dry": true]) { result in
+      done((result["fired"] as? [[String: Any]])?.first?["title"] as? String)
+    }
+  }
+
   public static func historyMenu(window: NSWindow, restoreTitle: String?) -> [String: Any] {
     guard let menu = NSApp.mainMenu?.items.first(where: { $0.title == "History" })?.submenu else { return [:] }
     let previous = NSApp.keyWindow

@@ -2354,5 +2354,44 @@ extension SyncModule {
       return [:]
     }
   }
+
+  @MainActor public static func driverFolderEvidence(_ scope: String) async throws -> [String: Any] {
+    guard SolaraCoreTestHooksAllowed(), let owner = await startedSettingsOwner(),
+      let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"],
+      let doc = try? NativeSyncInstallationDocument(), doc.fields["folder"]?.string == folder
+    else { return ["batches": []] }
+    let key: String
+    switch scope {
+    case "app": key = scope
+    case "default":
+      guard let profile = doc.fields["profiles"]?[Settings.defaultProfileID]?["syncId"]?.string else { return ["batches": []] }
+      key = "p:\(profile)"
+    default: return ["batches": []]
+    }
+    let vault = try owner.vault(folder)
+    let raw = vault.read(scope: key, skipping: [])
+    let read = sealed.latched ? SealedPasswords.folderListing(raw, keys: vault.keys) : raw
+    let batches: [[String: Any]] = read.files.compactMap { entry in
+      guard let batch = try? JSONValue.parse(entry.payload), let ops = batch["ops"]?.array else { return nil }
+      let operations: [[String: Any]] = ops.compactMap { op in
+        guard let name = op["k"]?.string,
+          ["bm:", "prof:", "ext:"].contains(where: { name.hasPrefix($0) }) else { return nil }
+        let value: [String: Any]? = op["v"]?.object.map { fields in
+          Dictionary(uniqueKeysWithValues: ["t", "u", "n", "removed"].compactMap { key -> (String, Any)? in
+            guard let field = fields[key],
+              let value = try? JSONSerialization.jsonObject(with: Data(field.text().utf8), options: .fragmentsAllowed)
+            else { return nil }
+            return (key, value)
+          })
+        }
+        return ["key": name, "value": value as Any? ?? NSNull()]
+      }
+      let digest = SHA256.hash(data: Data(JSONValue.array(ops).text().utf8))
+        .map { String(format: "%02x", $0) }.joined()
+      return ["scope": key, "device": batch["device"]?.string as Any? ?? NSNull(),
+        "seq": batch["seq"]?.int as Any? ?? NSNull(), "digest": digest, "operations": operations]
+    }
+    return ["batches": batches]
+  }
 }
 #endif

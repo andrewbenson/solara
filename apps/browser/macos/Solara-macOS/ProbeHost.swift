@@ -91,7 +91,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "sync.suite", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "window.fixture", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
             "settings.ui", "settings.write", "settings.import", "settings.library", "settings.seedArcHolder", "settings.shortcuts", "settings.workspace", "page.driver", "media.pipWindows", "media.pipAction", "media.pipTabs", "media.upscaling", "media.upscalingConditions", "media.windowConditions", "sync.driver"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
@@ -113,6 +113,21 @@ final class ProbeHost {
         case "workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "pane.controls", "newTab.armChip":
           let result = try workspaceProbe(request)
           response = ["id": id, "protocol": 1, "result": result]
+        case "window.fixture":
+          try checkGate(request)
+          begin(request)
+          Task { @MainActor in
+            guard self.pending[id] != nil else { return }
+            do {
+              try self.checkGate(request)
+              let result = try await self.windowFixture(request)
+              self.finish(request, response: ["id": id, "protocol": 1, "result": result])
+            } catch {
+              let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+              self.finish(request, response: ["id": id, "protocol": 1, "error": ["code": code]])
+            }
+          }
+          continue
         case "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance":
           response = ["id": id, "protocol": 1, "result": try captionProbe(request)]
         case "tab.menu":
@@ -174,6 +189,22 @@ final class ProbeHost {
             guard self.pending[id] != nil else { return }
             do {
               let result = try await self.syncDriver(request)
+              self.finish(request, response: ["id": id, "protocol": 1, "result": result])
+            } catch {
+              let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
+              self.finish(request, response: ["id": id, "protocol": 1, "error": ["code": code]])
+            }
+          }
+          continue
+        case "sync.suite":
+          let args = request.args
+          guard let action = args["action"] as? String else { throw ProbeFailure.invalidArgument }
+          begin(request)
+          Task { @MainActor in
+            guard self.pending[id] != nil else { return }
+            do {
+              try self.checkGate(request)
+              let result = try await SyncSuiteProbe.run(action, args)
               self.finish(request, response: ["id": id, "protocol": 1, "result": result])
             } catch {
               let code = (error as? ProbeFailure)?.code ?? ProbeFailure.notReady.code
@@ -760,6 +791,145 @@ final class ProbeHost {
         self.reply(["id": id, "protocol": 1, "error": ["code": code]], id: id, expiresAtMs: request.expiresAtMs)
       }
     }
+  }
+
+  private func windowFixture(_ request: ProbeRequest) async throws -> [String: Any] {
+    let args = request.args
+    guard let action = args["action"] as? String, let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+    let keys = Set(args.keys).subtracting(["action"])
+    if action == "favicon" {
+      guard keys == ["url"], let url = args["url"] as? String, windowFixtureLoopback(url) else { throw ProbeFailure.invalidArgument }
+      return ["uri": Self.value(await WindowFixtureProbe.favicon(url))]
+    }
+    if action == "scheduler" {
+      let fields: [String: Set<String>] = [
+        "snapshot": [], "input": ["holdMs"], "queue": ["id", "chunks", "milliseconds", "windowId"],
+        "promote": ["id"], "cancel": ["id"],
+      ]
+      guard keys == ["task", "options"], let task = args["task"] as? String, let allowed = fields[task],
+        let options = args["options"] as? [String: Any], Set(options.keys).isSubset(of: allowed)
+      else { throw ProbeFailure.invalidArgument }
+      if ["queue", "promote", "cancel"].contains(task) {
+        guard let name = options["id"] as? String, !name.isEmpty, name.utf8.count <= 64 else { throw ProbeFailure.invalidArgument }
+      }
+      if let windowId = options["windowId"] as? String, store.state.windows[windowId] == nil {
+        throw ProbeFailure.windowGone
+      }
+      return try WindowFixtureProbe.scheduler(task, options: options)
+    }
+    guard let id = args["windowId"] as? String, let model = store.state.windows[id],
+      let window = WindowHost.window(id: id) else { throw ProbeFailure.windowGone }
+    let fields: [String: Set<String>] = [
+      "view": [], "layout": [], "open": ["options"], "activate": ["tabId"], "navigate": ["tabId", "url"],
+      "select": ["tabIds"], "settings": ["settings"], "toolbarBackdrop": ["tabId", "dark"], "sheet": [], "enableSheets": [],
+      "inspectClose": [], "escapeSheet": ["sheetWindow"], "closeWindow": [], "reopenWindow": [],
+    ]
+    guard fields[action] == keys.subtracting(["windowId"]) else { throw ProbeFailure.invalidArgument }
+
+    switch action {
+    case "view":
+      let state = store.state
+      let tabs: [(String, [String: String])] = model.tabIds.compactMap { tabId in
+        state.tabs[tabId].map { (tabId, ["title": $0.title, "url": $0.url]) }
+      }
+      let live: [(String, [String: Any])] = model.tabIds.compactMap { tabId in
+        state.live[tabId].map { (tabId, ["isLoading": $0.isLoading, "canGoBack": $0.canGoBack, "themeColor": Self.value($0.themeColor)]) }
+      }
+      return ["tabIds": model.tabIds, "tabs": Dictionary(uniqueKeysWithValues: tabs),
+        "active": Self.value(state.activeTabId(id)), "live": Dictionary(uniqueKeysWithValues: live),
+        "selection": state.selection[id]?.ids ?? [], "closed": state.closedTabs.filter { $0.windowId == id }.map { Self.value($0.tabId) },
+        "backdrops": WindowFixtureProbe.backdrops(id)]
+    case "layout":
+      guard var layout = WindowShellRead.driverLayout(windowId: id) else { throw ProbeFailure.notReady }
+      layout["testFacilities"] = ProcessInfo.processInfo.environment["SOLARA_RELEASE_LAUNCH"] != "1"
+      return layout
+    case "sheet":
+      let raw = ACChromeWindowHost.devAction("winfo", window: window) ?? "{}"
+      let view = (try JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] ?? [:]
+      return ["sheet": window.attachedSheet != nil, "sheetWindow": view["sheetWindow"] ?? 0, "sheetText": view["sheetText"] ?? []]
+    case "escapeSheet":
+      guard let sheet = window.attachedSheet, request.args["sheetWindow"] as? Int == sheet.windowNumber else { throw ProbeFailure.notReady }
+      try checkGate(request)
+      _ = ACChromeWindowHost.devAction("keys:0:\u{1b}:53", window: sheet)
+      return ["delivered": true]
+    default:
+      try checkAction(request, window: window)
+    }
+
+    func fixtureURL(_ url: String) -> Bool { url == "about:blank" || windowFixtureLoopback(url) }
+    func tab(_ value: Any?) throws -> String {
+      guard let tabId = value as? String, model.tabIds.contains(tabId) else { throw ProbeFailure.tabGone }
+      return tabId
+    }
+    switch action {
+    case "open":
+      guard let raw = args["options"] as? [String: Any], Set(raw.keys).isSubset(of: ["url", "openerId", "background"])
+      else { throw ProbeFailure.invalidArgument }
+      if raw["url"] != nil {
+        guard let url = raw["url"] as? String, fixtureURL(url) else { throw ProbeFailure.invalidArgument }
+      }
+      if raw["openerId"] != nil { _ = try tab(raw["openerId"]) }
+      if raw["background"] != nil {
+        guard let flag = raw["background"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw ProbeFailure.invalidArgument }
+      }
+      let options = try JSONValue.parse(String(decoding: JSONSerialization.data(withJSONObject: raw), as: UTF8.self))
+      let result = try store.dispatch(Command("newTab", [.string(id), options]), origin: .native)
+      guard let tabId = result.result?.string, !tabId.isEmpty else { throw ProbeFailure.notReady }
+      return ["tabId": tabId]
+    case "activate":
+      _ = try store.dispatch(Command("activate", [.string(tab(args["tabId"]))]), origin: .native)
+    case "navigate":
+      guard let url = args["url"] as? String, fixtureURL(url) else { throw ProbeFailure.invalidArgument }
+      _ = try store.dispatch(Command("navigate", [.string(tab(args["tabId"])), .string(url)]), origin: .native)
+    case "select":
+      guard let tabs = args["tabIds"] as? [String], tabs.count <= 32, tabs.allSatisfy(model.tabIds.contains)
+      else { throw ProbeFailure.invalidArgument }
+      _ = try store.dispatch(Command("setSelection", [.string(id), JSONValue(tabs)]), origin: .native)
+    case "settings":
+      guard let raw = args["settings"] as? [String: Any], !raw.isEmpty,
+        Set(raw.keys).isSubset(of: ["tabLayout", "warnBeforeClosingLastTab", "appearance", "developerMode"])
+      else { throw ProbeFailure.invalidArgument }
+      let settings = try JSONValue.parse(String(decoding: JSONSerialization.data(withJSONObject: raw), as: UTF8.self))
+      if raw["tabLayout"] != nil, !["sidebar", "top"].contains(settings["tabLayout"]?.string ?? "") { throw ProbeFailure.invalidArgument }
+      if raw["appearance"] != nil, !["light", "dark"].contains(settings["appearance"]?.string ?? "") { throw ProbeFailure.invalidArgument }
+      if raw["warnBeforeClosingLastTab"] != nil, settings["warnBeforeClosingLastTab"]?.bool == nil { throw ProbeFailure.invalidArgument }
+      if let mode = raw["developerMode"] {
+        guard let profiles = mode as? [String: [String: Any]], Set(profiles.keys) == [model.profileId],
+          let scope = profiles[model.profileId], Set(scope.keys) == ["on", "off", "reload"], scope["reload"] as? String == "reload",
+          let on = scope["on"] as? [String], let off = scope["off"] as? [String], on + off == ["127.0.0.1"]
+        else { throw ProbeFailure.invalidArgument }
+      }
+      _ = try store.dispatch(Command("updateSettings", [settings]), origin: .native)
+    case "closeWindow", "reopenWindow":
+      let before = store.state
+      guard before.windows.count >= (action == "closeWindow" ? 2 : 1) else { throw ProbeFailure.invalidArgument }
+      let command = action == "closeWindow" ? Command("closeWindow", [.string(id)]) : Command("reopenClosedWindow")
+      _ = try store.dispatch(command, origin: .native)
+      WindowFixtureProbe.materialize(before: before, after: store.state)
+      return ["tabWindow": Self.value(store.state.windowOrder.first { before.windows[$0] == nil })]
+    case "toolbarBackdrop":
+      guard let active = store.state.activeTabId(id), active == (try tab(args["tabId"])),
+        let dark = args["dark"] as? NSNumber, CFGetTypeID(dark) == CFBooleanGetTypeID()
+      else { throw ProbeFailure.invalidArgument }
+      return ["mounted": WindowFixtureProbe.mountToolbarBackdrop(windowId: id, tabId: active, dark: dark.boolValue, window: window)]
+    case "enableSheets":
+      return ["enabled": ACChromeWindowHost.devAction("alertSheets:1", window: window) == "1"]
+    case "inspectClose":
+      let title: String? = await withCheckedContinuation { reply in
+        ShortcutRead.inspectClose(windowId: id) { reply.resume(returning: $0) }
+      }
+      return ["title": Self.value(title)]
+    default:
+      throw ProbeFailure.unsupported
+    }
+    return ["applied": true]
+  }
+
+  private func windowFixtureLoopback(_ url: String) -> Bool {
+    guard url.utf8.count <= 2048, let parsed = URL(string: url), parsed.scheme == "http",
+      parsed.host == "127.0.0.1", parsed.port != nil, parsed.user == nil, parsed.password == nil
+    else { return false }
+    return true
   }
 
   private func captionProbe(_ request: ProbeRequest) throws -> [String: Any] {

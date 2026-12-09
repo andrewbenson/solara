@@ -5,12 +5,12 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [appPath, output, mode = "off"] = process.argv.slice(2);
-assert.ok(appPath && output && ["on", "off"].includes(mode), "usage: node native-page-overlays-test.mjs <Debug app> <output directory> [on|off]");
+const [appPath, output, mode] = process.argv.slice(2);
+assert.ok(appPath && output && (mode === undefined || mode === "off"), "usage: node native-page-overlays-test.mjs <Debug app> <output directory>");
 const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8" }).trim();
 assert.equal(bundleId, "network.benson.solara.dev");
 mkdirSync(output, { recursive: true });
-const report = reporter(join(output, "checks.log"), { name: `page overlays with React Native ${mode}` });
+const report = reporter(join(output, "checks.log"), { name: "native page overlays" });
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
   res.end(req.url.startsWith("/search") ? "<title>SEARCH RESULTS</title>" :
@@ -23,7 +23,6 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   app = await launch(resolve(appPath), {
     data: join(output, "data"), probe: true, onboarded: true, ready: false, keepData: true,
-    env: { SOLARA_REACT_NATIVE: mode === "off" ? null : "1" },
     session: session({
       windows: [{ id: "w1", frame: [80, 80, 1100, 800], activeTabIds: { default: "a" } }],
       tabs: [{ id: "a", url: `${origin}/words`, windowId: "w1" }],
@@ -40,7 +39,7 @@ try {
   const press = (key, keyCode, modifiers = [], focus) => probe("input.key", { key, keyCode, modifiers, send: true, ...(focus ? { focus } : {}) });
   const escape = () => press("\u001b", 53);
   const open = (kind) => probe("pane.controls", { kind });
-  const click = ({ x, y, width, height }) => probe("input.click", { x: x + width / 2, y: y + height / 2, ...(mode === "off" ? { asKey: true } : {}) });
+  const click = ({ x, y, width, height }) => probe("input.click", { x: x + width / 2, y: y + height / 2, asKey: true });
   const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.51, `${actual} differs from ${expected}`);
   const until = async (label, read, accept, timeout = 6000) => {
     const end = Date.now() + timeout;
@@ -56,15 +55,12 @@ try {
     assert.fail(`${label}: ${JSON.stringify(last)}`);
   };
   const state = () => app.probe("storeUnavailable.state", {}, { timeout: 2000 });
-  await until("React Native launch state", state, (s) => s.reactNativeStarted === (mode === "on"), 15000);
-  const pageReady = () => until("fixture page", read, (s) => tab(s)?.title === "OVERLAY FIXTURE" &&
-    (mode === "off" || win(s)?.toolbarHosts?.some((toolbar) => toolbar.tabId === "a")), 18000);
-  if (mode === "off") {
-    await pageReady();
-    await probe("input.key", { key: ",", keyCode: 43, modifiers: ["command"] });
-    await until("Settings opens", () => app.snapshot({}, { timeout: 2000 }),
-      (s) => s.windows.some((window) => window.id === "settings" && window.visible));
-  }
+  await until("native launch state", state, (value) => value.reactNativeStarted === false, 15000);
+  const pageReady = () => until("fixture page", read, (state) => tab(state)?.title === "OVERLAY FIXTURE", 18000);
+  await pageReady();
+  await probe("input.key", { key: ",", keyCode: 43, modifiers: ["command"] });
+  await until("Settings opens", () => app.snapshot({}, { timeout: 2000 }),
+    (state) => state.windows.some((window) => window.id === "settings" && window.visible));
   const attachedPage = async () => {
     await pageReady();
     page ??= await app.page("/words");
@@ -75,7 +71,7 @@ try {
     const ready = await pageReady();
     const nativeLayout = win(ready).shell?.contract?.nativeLayout === true;
     console.log(`OBSERVED window layout ${nativeLayout ? "native" : "legacy"}`);
-    if (mode === "on" && ["0", "1"].includes(process.env.SOLARA_NATIVE_WINDOW_LAYOUT)) {
+    if (["0", "1"].includes(process.env.SOLARA_NATIVE_WINDOW_LAYOUT)) {
       assert.equal(nativeLayout, process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1");
     }
     await sleep(350);

@@ -3,26 +3,19 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { credential, syncSuiteReady } from "./sync-suite.mjs";
+import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const options = args.filter((arg) => arg.startsWith("--"));
-const [legacyApp, upgradedApp, scratch] = args.filter((arg) => !arg.startsWith("--"));
-const legacyFallback = options.includes("--legacy-fallback");
+const [sourceApp, upgradedApp, scratch] = args.filter((arg) => !arg.startsWith("--"));
 const passwords = !options.includes("--no-passwords");
-if (!legacyApp || !upgradedApp || !scratch || options.some((option) => !["--legacy-fallback", "--no-passwords"].includes(option))) {
-  console.log(`usage: upgrade-handover-e2e.mjs <legacy app> <upgraded app> <fresh scratch directory> [--legacy-fallback] [--no-passwords]
+if (!sourceApp || !upgradedApp || !scratch || options.some((option) => option !== "--no-passwords")) {
+  console.log(`usage: upgrade-handover-e2e.mjs <source Debug app> <upgraded Debug app> <fresh scratch directory> [--no-passwords]
 
-Two hidden instances, A and B, sync on the legacy app's JS engine through one scratch folder. A then makes edits while
-the folder refuses writes and quits: the app scope's (settings, the profile) stay journalled and unpublished, and the
-profile scope's (bookmarks, theme, a visit) unextracted, since JS stops its cycle at the first failed write; it relaunches on the upgraded app, which must select Swift sync with
-SOLARA_NATIVE_SYNC unset, take over the pending batches and converge with B, still on JS, with one publication per
-pending edit and nothing deleted coming back. Then A falls back to JS with SOLARA_NATIVE_SYNC=0, returns to Swift, and B
-upgrades too. Last, a damaged batch file in A's data, then an unreadable state with a batch still pending, are
-repaired by Swift in the launch that finds them (sync.status: swiftRepair "repaired"), the way JS's load repairs them,
-and every edit, the pending one included, is published once. --legacy-fallback launches the legacy app with SOLARA_NATIVE_SYNC=0 (when it is the upgraded build itself);
-otherwise it must select JS with the variable unset. --no-passwords leaves the synthetic login out.`);
+Two hidden Swift peers share a scratch folder. A quits with unpublished edits while the folder is read-only.
+The upgraded app takes ownership of A's durable journal, publishes each pending edit once and merges B's edits.
+The test also exercises the other peer's upgrade, bidirectional edits, and recovery from unreadable local state and batch files.`);
   process.exit(args.includes("--help") ? 0 : 2);
 }
 mkdirSync(scratch);
@@ -50,44 +43,36 @@ const theme = {
   intensity: 0.8, mode: "auto", grain: 0.4, texture: "grain", translucency: 1,
 };
 const js = JSON.stringify;
-const ev = (name, body) => peer[name].eval(body, { timeout: 15000 });
+const drivers = {};
+const client = (name) => drivers[name];
 const title = (mark) => `Handover fixture ${mark}`;
 const bookmarkURL = (mark) => `${local}/bookmark/${encodeURIComponent(mark)}`;
 const bookmarks = new Map();
 const expected = { profileName: null, appearance: null, intensity: theme.intensity };
 
-async function start(name, app, mode) {
-  const override = mode === "fallback" ? "0" : null;
-  const native = mode === "swift";
+async function start(name, app) {
   peer[name] = await launch(resolve(app), {
-    data: resolve(scratch, name), keepData: true, probe: true,
-    env: {
-      TMPDIR: process.env.TMPDIR,
-      SOLARA_NATIVE_SYNC: override,
-      SOLARA_SYNC_DEFAULT_FOLDER: folder,
-      SOLARA_TEST_REAUTH: "granted",
-    },
-    ready: { timeout: 90000, test: 'return !!globalThis.acSync && !!ac.store.getState().bookmarksReady.default && ac.store.getState().windowOrder.length > 0;' },
+    data: resolve(scratch, name), keepData: true, probe: true, onboarded: true, ready: false,
+    env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_TEST_REAUTH: "granted" },
   });
-  if (mode === "unchecked") return;
-  const selection = await ev(name, "return [acSync.nativeReplicaSelected?.() ?? false, acSync.native.nativeSyncEnabled?.() ?? false];");
-  assert.deepEqual(selection, [native, native], `${name} selects ${native ? "Swift" : "JS"} sync with SOLARA_NATIVE_SYNC ${override ?? "unset"}`);
+  drivers[name] = await syncSuiteReady(peer[name]);
+  assert.equal((await peer[name].probe("storeUnavailable.state")).reactNativeStarted, false);
 }
 
 const engine = async (name) => (await peer[name].probe("sync.status")).engine;
-
-const legacyMode = legacyFallback ? "fallback" : "legacy";
+const currentDevice = (state) => state.sync.devices?.find(({ current }) => current)?.id;
 
 async function quit(name) {
   assert.equal((await peer[name].quit({ timeout: 20000 })).how, "quit");
   delete peer[name];
+  delete drivers[name];
 }
 
 async function until(label, condition, sync = true, timeout = 60000) {
   const end = Date.now() + timeout;
   do {
     if (Object.values(peer).some((app) => !app.alive)) throw new Error(`${label}: an app exited`);
-    if (sync) await Promise.all(Object.keys(peer).map((name) => ev(name, "return acSync.syncNow().then(() => true);")));
+    if (sync) await Promise.all(Object.keys(peer).map((name) => client(name).sync()));
     if (await condition()) return;
     await sleep(250);
   } while (Date.now() < end);
@@ -96,97 +81,82 @@ async function until(label, condition, sync = true, timeout = 60000) {
 
 async function addBookmark(name, mark) {
   bookmarks.set(mark, title(mark));
-  return ev(name, `return ac.bookmarks.addBookmark({ profileId: "default", title: ${js(title(mark))}, url: ${js(bookmarkURL(mark))} }).then(() => true);`);
+  return client(name).addBookmark(title(mark), bookmarkURL(mark));
+}
+
+async function nodeId(name, mark) {
+  const { nodes } = JSON.parse((await client(name).view()).bookmarks);
+  const id = Object.values(nodes).find(({ url }) => url === bookmarkURL(mark))?.id;
+  assert.ok(id, `${name} has the fixture bookmark ${mark}`);
+  return id;
 }
 
 async function renameBookmark(name, mark, next) {
   bookmarks.set(mark, next);
-  return ev(name, evalWithArgs((url, title) => {
-    const id = Object.values(ac.store.getState().bookmarks.nodes).find((node) => node.url === url)?.id;
-    return ac.bookmarks.updateBookmark("default", id, { title }).then(() => true);
-  }, bookmarkURL(mark), next));
+  return client(name).bookmark("updateBookmark", await nodeId(name, mark), { title: next });
 }
 
 async function removeBookmark(name, mark) {
   bookmarks.delete(mark);
-  return ev(name, evalWithArgs((url) => {
-    const id = Object.values(ac.store.getState().bookmarks.nodes).find((node) => node.url === url)?.id;
-    return ac.bookmarks.removeBookmark("default", id).then(() => true);
-  }, bookmarkURL(mark)));
+  return client(name).bookmark("removeBookmark", await nodeId(name, mark));
 }
 
 async function visit(name, url) {
   historyURLs.push(url);
-  const tab = await ev(name, evalWithArgs((url) => {
-    const s = ac.store.getState();
-    return s.newTab(s.windowOrder[0], { url });
-  }, url));
-  await until(`${name} records the visit to ${url}`, () => ev(name, evalWithArgs((url) => {
-    const rows = ac.store.history ? ac.store.history("default") : ac.store.getState().history.default ?? [];
-    return Promise.resolve(rows).then((entries) => entries.some((row) => row.url === url));
-  }, url)), false);
-  await ev(name, evalWithArgs((tab) => {
-    ac.store.getState().closeTab(tab);
-    return true;
-  }, tab));
+  const tab = await client(name).open(url);
+  await until(`${name} records the visit to ${url}`, async () => (await client(name).history()).some(({ u }) => u === url), false);
+  await client(name).command("closeTab", tab);
 }
 
-const loginMatches = (name) => ev(name, `
-  const c = expo.modules.SolaraCEF;
-  const f = ${js(login)};
-  return c.listPasswords("").then(({passwords}) => {
-    if (passwords.length !== 1 || passwords[0].origin !== f.origin || passwords[0].username !== f.username) return false;
-    return c.getPassword("", f.origin, f.username).then((r) => r.password === f.password);
-  });
-`);
+const loginMatches = async (name) => {
+  const values = await client(name).passwords();
+  const wanted = credential(login.origin, login.username, login.password);
+  return values.length === 1 && values.some(({ origin, username, digest }) => `${origin} ${username} ${digest}` === wanted);
+};
 
-const expectedFixture = (name) => ev(name, `
-  const s = ac.store.getState(), u = acSync.useSync.getState();
-  const fixture = ${js(local)};
-  const bookmarks = Object.values(s.bookmarks.nodes).filter((n) => n.url?.startsWith(fixture + "/bookmark/")).map((n) => n.title + " " + n.url).sort();
-  const tabs = Object.values(s.tabs);
-  const countURL = (items, url) => items.filter((item) => item.url === url).length;
-  const profile = s.profiles.default;
-  const theme = profile.theme;
-  const expected = ${js({ ...theme, intensity: expected.intensity })};
+const expectedFixture = async (name) => {
+  const state = await client(name).view();
+  const { nodes } = JSON.parse(state.bookmarks);
+  const actual = Object.values(nodes).filter((n) => n.url?.startsWith(local + "/bookmark/"))
+    .map(({ title, url }) => `${title} ${url}`).sort();
+  const wanted = [...bookmarks].map(([mark, name]) => `${name} ${bookmarkURL(mark)}`).sort();
+  const palette = state.profile.theme;
   const near = (left, right) => Math.abs(left - right) < 0.000001;
+  const other = name === "A" ? "B" : "A";
+  const remote = (state.sync.remoteTabRecords?.default ?? []).filter(({ deviceId }) => deviceId !== currentDevice(state));
+  const countURL = (items, url) => items.filter((item) => (item.url ?? item.u) === url).length;
   return {
-    status: u.status === "updated" && !u.error,
-    bookmarks: JSON.stringify(bookmarks) === ${js(js([...bookmarks].map(([mark, name]) => name + " " + bookmarkURL(mark)).sort()))},
-    pins: tabs.filter((t) => t.pinned && (t.pinnedUrl || t.url) === ${js(pinURL)}).length === 1,
-    localTabs: countURL(tabs.filter((t) => !t.pinned), ${js(openURL(name))}) === 1,
-    remoteTabs: countURL((u.remoteTabs.default || []).flatMap((d) => d.tabs), ${js(openURL(name === "A" ? "B" : "A"))}) === 1,
-    profileName: ${js(expected.profileName)} === null || profile.name === ${js(expected.profileName)},
-    appearance: ${js(expected.appearance)} === null || s.settings.appearance === ${js(expected.appearance)},
-    theme: theme?.mode === expected.mode && theme.texture === expected.texture &&
-      ["grain", "intensity", "translucency"].every((key) => near(theme[key], expected[key])) &&
-      theme.stops?.length === expected.stops.length && theme.stops.every((stop, index) => {
-        const wanted = expected.stops[index];
+    status: state.sync.status === "updated" && !state.sync.error,
+    bookmarks: js(actual) === js(wanted),
+    pins: state.tabs.filter((tab) => tab.pinned && (tab.pinnedUrl || tab.url) === pinURL).length === 1,
+    localTabs: countURL(state.tabs.filter(({ pinned }) => !pinned), openURL(name)) === 1,
+    remoteTabs: countURL(remote.flatMap(({ tabs }) => tabs), openURL(other)) === 1,
+    profileName: expected.profileName === null || state.profile.name === expected.profileName,
+    appearance: expected.appearance === null || state.settings.appearance === expected.appearance,
+    theme: palette?.mode === theme.mode && palette.texture === theme.texture &&
+      ["grain", "translucency"].every((key) => near(palette[key], theme[key])) &&
+      near(palette.intensity, expected.intensity) && palette.stops?.length === theme.stops.length &&
+      palette.stops.every((stop, index) => {
+        const wanted = theme.stops[index];
         return near(stop.x, wanted.x) && near(stop.y, wanted.y) &&
           ["r", "g", "b", "a"].every((key) => near(stop.color[key], wanted.color[key]));
       }),
   };
-`);
+};
 
-const historyMatches = (name) => ev(name, `
-  return expo.modules.SolaraCEF.engineCall("ac_history_query", "", null).then(JSON.parse).then(({entries}) => {
-    const urls = ${js(historyURLs)};
-    return urls.every((url) => entries?.filter((entry) => entry.u === url && entry.v?.length === 1).length === 1);
-  });
-`);
+const historyMatches = async (name) => {
+  const entries = await client(name).history();
+  return historyURLs.every((url) => entries.filter(({ u, v }) => u === url && v?.length === 1).length === 1);
+};
 
-const folderBatches = (name) => ev(name, `
-  const d = acSync.doc();
-  return Promise.all(["app", "p:" + d.profiles.default.syncId].map((scope) =>
-    acSync.native.read(d.folder, scope, []).then(({files}) => files.map(({payload}) => ({ scope, ...JSON.parse(payload) })))))
-    .then((lists) => lists.flat().filter((batch) => Array.isArray(batch.ops)).map(({ scope, device, seq, ops }) => ({ scope, device, seq, ops })));
-`);
+const folderBatches = async (name) => (await Promise.all(["app", "default"].map(async (scope) =>
+  (await client(name).folderEvidence(scope)).batches))).flat();
 
 function assertNoDuplicateBatches(label, batches) {
   const seen = new Map();
   for (const batch of batches) {
     const id = `${batch.scope} ${batch.device} ${batch.seq}`;
-    const body = js(batch.ops);
+    const body = batch.digest;
     if (seen.has(id)) assert.equal(seen.get(id), body, `${label}: ${id} carries two different batches`);
     seen.set(id, body);
   }
@@ -226,35 +196,22 @@ const pendingBatches = (name) => readdirSync(resolve(scratch, name)).filter((fil
 const pendingScopes = (name) => new Set(pendingBatches(name).map((file) => file.match(/^sync-journal-b-([0-9a-f]+)-/)?.[1])).size;
 
 try {
-  await start("A", legacyApp, legacyMode);
-  await start("B", legacyApp, legacyMode);
+  await start("A", sourceApp);
+  await start("B", sourceApp);
   for (const mark of ["baseline", "renamed-while-pending", "deleted-while-pending"]) await addBookmark("A", mark);
-  await ev("A", `
-    const s = ac.store.getState();
-    const w = s.windowOrder[0];
-    s.updateProfile("default", { theme: ${js(theme)} });
-    s.updateSettings({ appearance: "dark" });
-    s.pinTabs([s.newTab(w, { url: ${js(pinURL)} })], true);
-    return true;
-  `);
+  await client("A").profile({ theme });
+  await client("A").settings({ appearance: "dark" });
+  await client("A").command("pinTabs", [await client("A").open(pinURL)], true);
   expected.appearance = "dark";
-  for (const name of ["A", "B"]) {
-    await ev(name, `const s = ac.store.getState(); s.newTab(s.windowOrder[0], { url: ${js(openURL(name))} }); return true;`);
-  }
+  for (const name of ["A", "B"]) await client(name).open(openURL(name));
   await visit("A", historyURLs.shift());
-  if (passwords) {
-    await ev("A", `
-      const f = ${js(login)};
-      return expo.modules.SolaraCEF.savePassword("", f.origin, f.username, f.password).then(() => true);
-    `).catch(() => { throw new Error("Could not store the synthetic login"); });
-  }
-  assert.equal(await ev("A", `return acSync.turnOnSync(${js(folder)}).then((r) => r.ok === true);`), true);
-  const phrase = await ev("A", 'return acSync.native.recoveryWords().then((words) => words.join(" "));')
-    .catch(() => { throw new Error("Could not obtain the test recovery phrase"); });
-  assert.equal(await ev("B", `return acSync.enterRecoveryPhrase(${js(folder)}, ${js(phrase)}).then((r) => r.ok === true);`)
-    .catch(() => { throw new Error("Could not join the test folder with its recovery phrase"); }), true);
-  await verify("JS to JS before the upgrade");
-  const installation = await ev("A", "return acSync.doc().deviceId;");
+  if (passwords) await client("A").changePassword(login.origin, login.username, login.password);
+  assert.equal((await client("A").create()).ok, true);
+  const phrase = (await client("A").words()).join(" ");
+  assert.equal((await client("B").recover(phrase)).ok, true);
+  await verify("both peers converge before the upgrade");
+  const installation = currentDevice(await client("A").view());
+  assert.ok(installation, "the source device has a Sync identity");
   assert.deepEqual(pendingBatches("A"), [], "nothing pending before the read-only folder");
 
   setWritable(folder, false);
@@ -265,25 +222,15 @@ try {
     expected.profileName = "Profile renamed while pending";
     expected.appearance = "light";
     expected.intensity = 0.35;
-    await ev("A", `
-      const s = ac.store.getState();
-      s.updateProfile("default", { name: ${js(expected.profileName)}, theme: { ...s.profiles.default.theme, intensity: ${expected.intensity} } });
-      s.updateSettings({ appearance: "light" });
-      return true;
-    `);
+    await client("A").profile({ name: expected.profileName, theme: { ...theme, intensity: expected.intensity } });
+    await client("A").settings({ appearance: "light" });
     await visit("A", `${local}/history-while-pending`);
-    const deadline = Date.now() + 60000;
-    while (pendingScopes("A") < 1) {
-      if (Date.now() > deadline) throw new Error(`A journalled no pending batch (found ${pendingBatches("A").join(", ") || "none"})`);
-      await ev("A", "return acSync.syncNow().then(() => true, () => true);");
-      await sleep(500);
-    }
-    const stale = await ev("B", `return acSync.syncNow().then(() => {
-      const nodes = Object.values(ac.store.getState().bookmarks.nodes);
-      return nodes.some((n) => n.url === ${js(bookmarkURL("renamed-while-pending"))} && n.title === ${js(title("renamed-while-pending"))}) &&
-        nodes.some((n) => n.url === ${js(bookmarkURL("deleted-while-pending"))}) &&
-        !nodes.some((n) => n.url === ${js(bookmarkURL("added-while-pending"))});
-    });`);
+    await until("A journals a pending batch", async () => (await client("A").sync()) && pendingScopes("A") >= 1, false);
+    await client("B").sync();
+    const nodes = Object.values(JSON.parse((await client("B").view()).bookmarks).nodes);
+    const stale = nodes.some((n) => n.url === bookmarkURL("renamed-while-pending") && n.title === title("renamed-while-pending")) &&
+      nodes.some((n) => n.url === bookmarkURL("deleted-while-pending")) &&
+      !nodes.some((n) => n.url === bookmarkURL("added-while-pending"));
     assert.equal(stale, true, "B saw none of A's pending edits while the folder refused writes");
     console.log(`PASS A holds pending batches it could not publish: ${pendingBatches("A").join(", ")}`);
     await quit("A");
@@ -293,35 +240,27 @@ try {
   }
 
   await addBookmark("B", "B-while-A-updates");
-  await start("A", upgradedApp, "swift");
-  await until("the upgraded A takes ownership in Swift", () => ev("A", 'return acSync.ownership().owner === "native";'));
-  assert.ok(await ev("A", `return acSync.doc().deviceId === ${js(installation)};`), "installation identity survived the upgrade");
-  await verify("upgraded A (Swift) converges with B (JS) after taking over the pending batches");
+  await start("A", upgradedApp);
+  await until("the upgraded A takes ownership in Swift", async () => await engine("A") === "swift");
+  await verify("upgraded A converges with B after taking over the pending batches");
+  assert.equal(currentDevice(await client("A").view()), installation, "installation identity survived the upgrade");
   await until("Swift prunes the published pending batches", () => pendingBatches("A").length === 0);
-  const published = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.ops);
-  const deleted = published.filter((op) => op.k.startsWith("bm:") && op.v === null);
+  const published = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.operations);
+  const deleted = published.filter((op) => op.key.startsWith("bm:") && op.value === null);
   assert.equal(deleted.length, 1, "the pending bookmark deletion was published once");
-  assert.equal(published.filter((op) => op.v?.t === "Renamed while the folder refused writes").length, 1, "the pending rename was published once");
-  assert.equal(published.filter((op) => op.v?.u === bookmarkURL("added-while-pending")).length, 1, "the pending add was published once");
-  assert.equal(published.filter((op) => op.k.startsWith("prof:") && op.v?.n === expected.profileName).length, 1, "the pending profile rename was published once");
+  assert.equal(published.filter((op) => op.value?.t === "Renamed while the folder refused writes").length, 1, "the pending rename was published once");
+  assert.equal(published.filter((op) => op.value?.u === bookmarkURL("added-while-pending")).length, 1, "the pending add was published once");
+  assert.equal(published.filter((op) => op.key.startsWith("prof:") && op.value?.n === expected.profileName).length, 1, "the pending profile rename was published once");
   console.log("PASS each pending edit has exactly one publication from A's device");
   await quit("B");
-  await start("B", legacyApp, legacyMode);
-  await verify("a relaunched JS B keeps the deletion deleted");
+  await start("B", sourceApp);
+  await verify("a relaunched B keeps the deletion deleted");
 
-  for (const [label, name, mode] of [
-    ["mixed fleet: Swift A and JS B", null, null],
-    ["A falls back to JS with SOLARA_NATIVE_SYNC=0", "A", "fallback"],
-    ["A returns to Swift", "A", "swift"],
-    ["B upgrades to Swift", "B", "swift"],
-  ]) {
-    if (name) {
-      await quit(name);
-      await start(name, upgradedApp, mode);
-      const owner = mode === "swift" ? "native" : "legacy";
-      await until(`${label} settles its owner`, () => ev(name, `return acSync.ownership().owner === ${js(owner)};`));
-      await verify(label);
-    }
+  for (const [label, name] of [["A relaunches", "A"], ["B starts the upgraded app", "B"]]) {
+    await quit(name);
+    await start(name, upgradedApp);
+    await until(`${label} settles its owner`, async () => await engine(name) === "swift");
+    await verify(label);
     for (const editor of ["A", "B"]) await addBookmark(editor, `${label}-${editor}`);
     const other = [...bookmarks.keys()].find((mark) => mark.startsWith("B-while") || mark.endsWith("-B"));
     if (other) await removeBookmark("A", other);
@@ -334,10 +273,9 @@ try {
   await quit("A");
   const damaged = "sync-journal-b-0061-99.nns";
   writeFileSync(resolve(scratch, "A", damaged), "garbage");
-  await start("A", upgradedApp, "swift");
+  await start("A", upgradedApp);
   await repaired("Swift repairs the damaged batch in the launch that finds it");
   assert.equal(await engine("A"), "swift", "the repair launch keeps Swift sync");
-  assert.equal(await ev("A", 'return acSync.ownership().owner;'), "native");
   assert.ok(!readdirSync(resolve(scratch, "A")).includes(damaged), "Swift removed the damaged batch file, as JS does");
   await addBookmark("A", "after-damage");
   await verify("A repairs a damaged batch in Swift and publishes its edit");
@@ -349,7 +287,7 @@ try {
     const deadline = Date.now() + 60000;
     while (pendingBatches("A").length === 0) {
       if (Date.now() > deadline) throw new Error("A journalled no pending batch before the state was damaged");
-      await ev("A", "return acSync.syncNow().then(() => true, () => true);");
+      await client("A").sync();
       await sleep(500);
     }
     await quit("A");
@@ -357,7 +295,7 @@ try {
     setWritable(folder, true);
   }
   writeFileSync(resolve(scratch, "A", "sync-state.nns"), "damaged state");
-  await start("A", upgradedApp, "swift");
+  await start("A", upgradedApp);
   await repaired("Swift rebuilds from an unreadable state in the launch that finds it");
   assert.equal(await engine("A"), "swift");
   await verify("A rebuilt from an unreadable state publishes its pending batch and converges");
@@ -365,17 +303,17 @@ try {
   console.log("PASS an unreadable state is rebuilt in Swift with its pending batch kept and published");
 
   await quit("A");
-  await start("A", upgradedApp, "swift");
-  await until("the next launch takes ownership in Swift", () => ev("A", 'return acSync.ownership().owner === "native";'));
+  await start("A", upgradedApp);
+  await until("the next launch takes ownership in Swift", async () => await engine("A") === "swift");
   assert.equal(await engine("A"), "swift");
   assert.equal((await peer.A.probe("sync.status")).swiftRepair, "none", "the launch after the repair needs no repair");
   await addBookmark("A", "after-repair");
   await verify("the launch after the repair runs Swift and converges");
-  const ops = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.ops);
+  const ops = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.operations);
   for (const mark of ["after-damage", "pending-before-state-damage", "after-repair"]) {
-    assert.equal(ops.filter((op) => op.v?.u === bookmarkURL(mark)).length, 1, `${mark} was published once`);
+    assert.equal(ops.filter((op) => op.value?.u === bookmarkURL(mark)).length, 1, `${mark} was published once`);
   }
-  console.log("PASS the repairs and the return to Swift published each edit once");
+  console.log("PASS the repairs and the subsequent launch published each edit once");
 } finally {
   await Promise.allSettled(Object.keys(peer).map(quit));
   server.close();

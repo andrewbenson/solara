@@ -161,12 +161,20 @@ enum WebKitPageScript {
     },
     true,
   );
-  const pip = (on) => post("pip", { active: on });
-  document.addEventListener("enterpictureinpicture", (e) => e.isTrusted && pip(true), true);
-  document.addEventListener("leavepictureinpicture", (e) => e.isTrusted && pip(false), true);
+  const captions = typeof createWebKitPiPCaptions === "function"
+    ? createWebKitPiPCaptions(location.hostname, captionMode, reportCaptionTrack && ((state) => post(reportCaptionTrack, state)))
+    : null;
+  const pip = (e, on) => {
+    if (!e.isTrusted || !(e.target instanceof HTMLVideoElement)) return;
+    post("pip", { active: on });
+    if (on) captions?.enter(e.target);
+    else captions?.leave(e.target);
+  };
+  document.addEventListener("enterpictureinpicture", (e) => pip(e, true), true);
+  document.addEventListener("leavepictureinpicture", (e) => pip(e, false), true);
   document.addEventListener(
     "webkitpresentationmodechanged",
-    (e) => e.isTrusted && e.target instanceof HTMLVideoElement && pip(e.target.webkitPresentationMode === "picture-in-picture"),
+    (e) => pip(e, e.target.webkitPresentationMode === "picture-in-picture"),
     true,
   );
 

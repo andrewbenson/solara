@@ -640,7 +640,10 @@ static void StartEarlyWindow() {
   NSBundle *bundle = [NSBundle bundleForClass:SolaraCoreHostEngineDelegate.class];
   NSString *path = [bundle pathForResource:@"page_script" ofType:@"js"];
   NSString *script = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
-  if (script && [engine respondsToSelector:@selector(setPageScript:)]) engine.pageScript = script;
+  NSString *captionPath = [bundle pathForResource:@"caption_readers" ofType:@"js"];
+  NSString *captionReaders = captionPath ? [NSString stringWithContentsOfFile:captionPath encoding:NSUTF8StringEncoding error:nil] : nil;
+  if (script && [engine respondsToSelector:@selector(setPageScript:)])
+    engine.pageScript = [NSString stringWithFormat:@"(() => {\n%@\nreturn %@\n})();", captionReaders ?: @"", script];
   if (gAppKitDidFinish) StartEarlyWindow();
   else gEarlyWindowPending = true;
 

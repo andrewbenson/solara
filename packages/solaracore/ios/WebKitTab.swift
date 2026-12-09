@@ -1,4 +1,7 @@
 import AppKit
+#if DEBUG
+import OSLog
+#endif
 import CryptoKit
 import WebKit
 
@@ -621,6 +624,15 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
         nowPlayingFrame = nil
         emit("nowPlaying", ["state": NSNull()])
       }
+    #if DEBUG
+    case "pipCaptionTrack":
+      guard let dict, let mode = UserDefaults.standard.string(forKey: "ACWebKitPiPCaptionMode"),
+        ["showing", "hidden"].contains(mode),
+        let payload = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]),
+        let line = String(data: payload, encoding: .utf8)
+      else { return }
+      Logger(subsystem: "network.benson.solara.dev", category: "WebKitPiPCaptions").notice("\(line, privacy: .public)")
+    #endif
     case "pip":
       let active = dict?["active"] as? Bool ?? false
       emit("pictureInPicture", ["kind": "video", "active": active])

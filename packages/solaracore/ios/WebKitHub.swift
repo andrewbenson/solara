@@ -248,9 +248,35 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
     })();
     """
 
+  private static let captionScripts: String = {
+    let bundle = Bundle(for: WebKitHub.self)
+    return ["caption_readers", "webkit_pip_captions"].compactMap { name in
+      guard let url = bundle.url(forResource: name, withExtension: "js") else { return nil }
+      return try? String(contentsOf: url, encoding: .utf8)
+    }.joined(separator: "\n")
+  }()
+
+  private static var pageScript: String {
+    #if DEBUG
+    let mode = UserDefaults.standard.string(forKey: "ACWebKitPiPCaptionMode") ?? ""
+    let report = ["showing", "hidden"].contains(mode) ? #""pipCaptionTrack""# : "null"
+    #else
+    let mode = ""
+    let report = "null"
+    #endif
+    return """
+    (() => {
+      const captionMode = "\(mode == "hidden" ? "hidden" : "showing")";
+      const reportCaptionTrack = \(report);
+      \(captionScripts)
+      \(WebKitPageScript.source)
+    })();
+    """
+  }
+
   func makeUserContentController() -> WKUserContentController {
     let controller = WKUserContentController()
-    controller.addUserScript(WKUserScript(source: WebKitPageScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.world))
+    controller.addUserScript(WKUserScript(source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.world))
     controller.add(self, contentWorld: Self.world, name: "solara")
     controller.addUserScript(WKUserScript(source: WebKitPageScript.mediaBridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     if !Self.passkeysEntitled {

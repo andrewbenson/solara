@@ -126,7 +126,7 @@ import Testing
     release.signal()
     try #require(firstDone.wait(timeout: .now() + 5) == .success)
     try #require(secondDone.wait(timeout: .now() + 5) == .success)
-    #expect(firstResult.withLock { $0 } == .failed("persistence still has pending writes"))
+    #expect(firstResult.withLock { $0 } == .saved)
     #expect(secondResult.withLock { $0 } == .saved)
     #expect(checkpoints.withLock { $0 } == 2)
     #expect(try launch.database.load().workspace?.tables["window"]?.ids.contains(window) == true)

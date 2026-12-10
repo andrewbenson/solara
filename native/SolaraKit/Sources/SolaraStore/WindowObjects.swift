@@ -51,8 +51,7 @@ extension Session {
     var bound = false
     if !group.isEmpty, state.groups[group] != nil, list.windowId == window, !sharesTabs(state), list.objects[linked.object] == nil,
       list.records[WindowObjectRecords.key(linked.object, "info")] != nil,
-      list.records[WindowObjectRecords.key(linked.object, "fold")] == nil,
-      list.records[WindowObjectRecords.key(linked.object, "withdrawn")] != true {
+      !WindowObjectRecords.ended(list.records, linked.object) {
       for (index, tab) in tabs.enumerated() where restored.contains(tab) {
         let identity = index < linked.identities.count ? linked.identities[index] : ""
         if !identity.isEmpty, attached.bindings[identity] == nil,
@@ -88,8 +87,7 @@ extension Session {
       }
       for (object, placement) in before.objects where placement.window == window {
         let container = WindowObjectRecords.container(object)
-        let live = list.objects[object] == nil && list.records[WindowObjectRecords.key(object, "fold")] == nil &&
-          list.records[WindowObjectRecords.key(object, "withdrawn")] != true
+        let live = list.objects[object] == nil && !WindowObjectRecords.ended(list.records, object)
         if live { list.objects[object] = WindowObjectPlacement(window: restored, group: placement.group, localCopies: placement.localCopies) }
         for (identity, tab) in before.bindings where next.tabs[tab]?.windowId == restored &&
           before.records[PrimaryTabRecords.key(identity, "place")]?["c"] == .string(container) {
@@ -280,7 +278,7 @@ extension Session {
     guard let source = s.windows[window], !source.incognito, !source.isSmall, !sharesTabs(s),
       var list = s.primaryTabs[source.profileId], let device = list.objectDevice else { return }
     let profile = source.profileId
-    let offers = s.windowOffers(profile).filter { id == nil ? $0.origin != device : $0.id == id }
+    let offers = s.windowOffers(profile, now: now).filter { id == nil ? $0.origin != device : $0.id == id }
     var next = s
     for offer in offers {
       if let tab {
@@ -294,6 +292,11 @@ extension Session {
         continue
       }
       guard list.objects[offer.id] == nil else { continue }
+      let infoKey = WindowObjectRecords.key(offer.id, "info")
+      if var info = list.records[infoKey]?.object, (info["at"]?.number ?? 0) < now {
+        info["at"] = .number(now)
+        list.recordEdit(infoKey, .object(info))
+      }
       if device != offer.origin && list.records[WindowObjectRecords.key(offer.id, "freeze")] == nil {
         let name = list.records[WindowObjectRecords.key(offer.id, "info")]?["n"]?.string ?? offer.name
         list.recordEdit(WindowObjectRecords.key(offer.id, "freeze"), .string(name))
@@ -312,12 +315,13 @@ extension Session {
   }
 
   func projectWindowObjects(_ state: BrowserState, _ profile: String, _ list: inout PrimaryTabState,
-    refreshing: Set<String> = []) -> BrowserState
+    refreshing: Set<String> = [], closing: Set<String> = []) -> BrowserState
   {
     guard list.objectDevice != nil else { return state }
     var next = state
     let offers = Dictionary(uniqueKeysWithValues: WindowObjectRecords.offers(list.records, includePaused: true).map { ($0.id, $0) })
     for (id, place) in list.objects {
+      if closing.contains(id) || list.records[WindowObjectRecords.key(id, "closed")] == true { continue }
       guard let window = next.windows[place.window], !window.incognito, !window.isSmall,
         place.group != nil || window.profileId == profile else { continue }
       if list.records[WindowObjectRecords.key(id, "fold")] != nil {

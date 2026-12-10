@@ -183,7 +183,18 @@ public struct WorkspaceCloseDecision: Equatable, Sendable {
   public let warningSetting: String?
 }
 
+public enum SyncedWindowClose: String, Sendable {
+  case ask, here, everywhere
+}
+
 public enum WorkspaceClosePolicy {
+  public static func syncedWindowClose(windowId: String, state: BrowserState) -> SyncedWindowClose? {
+    guard let object = state.windowObject(windowId), let list = state.primaryTabs[object.profile],
+      list.objectDevice != nil, !list.syncStopped, !WindowObjectRecords.ended(list.records, object.id),
+      PrimaryTabRecords.containers(list.records)[WindowObjectRecords.container(object.id)]?.isEmpty == false else { return nil }
+    return state.settings.string("syncedWindowClose").flatMap(SyncedWindowClose.init(rawValue:)) ?? .ask
+  }
+
   public static func removedPlaceholder(_ ids: [String], before: BrowserState, after: BrowserState) -> Bool {
     ids.contains { before.tabs[$0]?.newTabPlaceholder == true && after.tabs[$0] == nil }
   }

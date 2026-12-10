@@ -92,6 +92,8 @@ public struct PrimaryTabState: JSONConvertible {
   public var withdrawnLocalTabs = Set<String>()
   public var syncStopped = false
   public var provisional = Set<String>()
+  public var aging = JSONObject()
+  public var movedOut = JSMap<String>()
   public var records = JSONObject()
   public var authored = Set<String>()
   public var deferredPages = Set<String>()
@@ -116,6 +118,8 @@ public struct PrimaryTabState: JSONConvertible {
     withdrawnLocalTabs = Set(value["withdrawnLocalTabs"]?.array?.compactMap(\.string) ?? [])
     syncStopped = value["syncStopped"] == true
     provisional = Set(value["provisional"]?.array?.compactMap(\.string) ?? [])
+    aging = value["aging"]?.object ?? [:]
+    movedOut = JSMap((value["movedOut"]?.object ?? [:]).compactMap { key, value in value.string.map { (key, $0) } })
     records = (value["records"]?.object ?? [:]).filter { WindowObjectRecords.validRecord($1, for: $0) }
     authored = Set(value["authored"]?.array?.compactMap(\.string) ?? [])
     deferredPages = Set(value["deferredPages"]?.array?.compactMap(\.string) ?? [])
@@ -135,6 +139,11 @@ public struct PrimaryTabState: JSONConvertible {
 
   public mutating func recordEdit(_ key: String, _ value: JSONValue) {
     guard !PrimaryTabRecords.same(records[key], value) else { return }
+    if key.hasSuffix(":place"), let identity = PrimaryTabRecords.identity(key) {
+      let from = WindowObjectRecords.identity(records[key]?["c"]?.string)
+      let to = WindowObjectRecords.identity(value["c"]?.string)
+      if let from, from != to { movedOut[identity] = from } else if let to, movedOut[identity] == to { movedOut[identity] = nil }
+    }
     records[key] = value
     authored.insert(key)
     provisional.remove(key)
@@ -150,6 +159,8 @@ public struct PrimaryTabState: JSONConvertible {
     ]
     if syncStopped { out["syncStopped"] = true }
     if !provisional.isEmpty { out["provisional"] = JSONValue(provisional.sorted()) }
+    if !aging.isEmpty { out["aging"] = .object(aging) }
+    if !movedOut.isEmpty { out["movedOut"] = .object(movedOut.mapValues(JSONValue.string)) }
     return out
   }
 }

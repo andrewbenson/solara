@@ -924,8 +924,57 @@ so a passive Mac never overwrites the mover's newer page. A new identity that al
 close marker closes the tab instead of binding it. Older encrypted
 batches follow the normal compaction rules. Undo of a
 synced object window restores the existing offer and reuses identities that still belong to it.
-Closing a window ends its presentation here while preserving the offer. The confirmation and
-expiry rules for closing windows are the next increment.
+Closing a window that is a synced object, or presents one as a window, asks whether to close it on this Mac only (the
+default) or everywhere. ⇧⌘W, the close button and Window › Close Window ask; closing a window's last tab, quitting,
+scripts, the CLI and extensions close it on this Mac only. The sheet replaces the warning for a window with several tabs and still counts tabs with unsaved
+changes. It doesn't appear for the primary window, a Don’t Sync This Window window, an empty window, a private window,
+Little Solara, or while sync is stopped. "Don’t ask again" saves the choice on this Mac (`syncedWindowClose`: `ask`,
+`here` or `everywhere`, not synced). Settings › General › When closing a synced window changes it or sets it back to Ask.
+
+This Mac only ends the presentation here and keeps the offer, as before. Everywhere writes `wobj:<id>:closed` and a
+withdrawal marker for the object, plus a `wtab:<id>:closed` marker for each of its tabs, in the same store change that
+closes the window, so a cancelled close writes nothing. The closing Mac archives the window as a window that isn't
+synced, so Undo Close Window and Reopen Closed Window bring it back here without publishing it again. Every other Mac
+closes its presentation through its own archive: a window through Close Window, a linked group through Close Group.
+Reopen brings either back as local tabs. A window that now shows another profile keeps that profile's tabs and loses
+only the object's tabs, which go to Recently Closed. The tab adapter learns about the object close from the same batch
+(`records.known`), so the per-tab markers don't remove tabs one by one before the presentation closes. A close beats
+a concurrent edit: any tab that reaches a closed object later, a navigation or a new tab from a Mac that hadn't seen the
+close yet, gets its own close marker from the first Mac that sees it. Move into Primary racing a close loses on every
+Mac and in either order, because the close markers beat the fold's placements. A tab added to the primary after the fold
+isn't part of the object and stays. A tab that a Mac had just dragged out of the object into its primary or another
+object, before it heard about the close, keeps its place: when the close arrives while the tab's last published place
+is still the closed object and the move is still unpublished, that Mac gives it the same derived new identity a
+withdrawal race does, so it stays shared. If the new identity is already closed, the tab goes to Recently Closed. A
+Mac remembers which object it last moved each tab out of (`movedOut`, saved with the workspace), so when the move
+had already been published and the close of that object arrives, the tab goes to Recently Closed instead of
+disappearing.
+Any other close of a tab, such as a primary tab closed on one Mac while another reorders it, still beats the edit as
+in step 1, with or without an object close in the same batch.
+
+An offer nobody has used for 30 days leaves Synced Windows. Last used is `at` in `wobj:<id>:info`. Selecting a tab in a
+presentation sets it, opening the offer sets it, and a Mac that has the object open as a window or a linked group
+refreshes it once a day while it stays open, so an offer only ages out once no Mac has it open, for example after
+its origin window was closed on this Mac only. No Mac compares `at` with its own clock. Each Mac notes, by its own
+clock, when it last saw an object's `info` change (saved with the workspace as `aging`), and, for each other Mac, when
+the files it has applied from that Mac without a gap last moved on. An object has expired on a Mac once 30 of that
+Mac's own days have passed since it last saw `info` change, it has heard from another Mac after those 30 days, and it
+is caught up: no listed file is still waiting to download and no Mac's files have a gap. A Mac that has another
+Mac's newer files but not yet the presenter's, even after it stops waiting for them, therefore expires nothing. Both times come from one clock, so a Mac whose
+clock runs fast or slow can neither end windows open elsewhere nor have its own open window expired. A Mac that has
+heard nothing from the group for a month, such as a laptop back from a trip that hasn't downloaded the month's files,
+expires nothing. Where no other Mac has synced anything lately, nothing expires. The presenting Macs' daily refresh is
+what changes `info`. It is also measured from the last change seen, so two presenters write at most one batch each a
+day. Synced Windows hides an expired offer at once, and the next sync on a Mac that doesn't present it withdraws it, the same tombstones as Don’t Sync This Window, so its pages,
+titles and places are compacted under the normal rules. A Mac that comes back after more than 30 days offline with
+the object still open keeps its tabs: the window becomes a window that isn't synced, as for any withdrawal. The
+daily refresh rewrites the `info` record, so the time shown in the list moves with it, and a rename made at the same
+moment on another Mac can lose to the refresh, like a concurrent activation already could.
+
+Step-2 builds drop `wobj:<id>:closed` and act on the per-tab close markers and the withdrawal: their copy of the
+object's tabs closes (without Recently Closed), the window becomes a window that isn't synced, and the offer goes.
+0.4.11 and step-1 builds keep all of these as generic records. Expiry needs no new record, so step-2 builds see an expired
+object as a withdrawal.
 
 Older versions can coexist with newer peers and use their existing primary and Your Devices
 presentations. Downgrading a Mac that has used window objects to a step-1 build is unsupported

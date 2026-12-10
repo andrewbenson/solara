@@ -130,7 +130,7 @@ final class NativeStringAdapter: SyncAdapter {
   func extract(_ wire: ExtractContext) async throws -> Extraction? {
     let encode: (String) -> String = BookmarkString.encode
     let decode = NativeWireKeys.decode
-    let native = ExtractContext(
+    var native = ExtractContext(
       base: { wire.base(encode($0)).map(BookmarkWire.toNative) }, queued: { wire.queued(encode($0)) }, now: wire.now,
       known: { wire.known(encode($0)) }, remote: { wire.remote(encode($0)).map(BookmarkWire.toNative) }, stamp: { wire.stamp(encode($0)) },
       downloading: wire.downloading,
@@ -139,6 +139,8 @@ final class NativeStringAdapter: SyncAdapter {
         return keys.compactMap(NativeWireKeys(keys).native)
       },
       unapplied: { wire.unapplied(encode($0)) })
+    native.peers = wire.peers
+    native.caughtUp = wire.caughtUp
     guard var result = try await inner.extract(native) else { return nil }
     result.values = result.values.map { (encode($0.key), $0.value.map(BookmarkWire.fromNative)) }
     let ignore = result.ignore

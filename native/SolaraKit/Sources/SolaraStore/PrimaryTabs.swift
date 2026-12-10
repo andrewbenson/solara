@@ -401,7 +401,7 @@ extension Session {
   }
 
   func syncPrimaryTabs(_ profile: String, scope: String, changes: JSONObject, base: JSONObject, device: String?,
-    withdrawnObjects: Set<String> = []) -> JSONValue
+    withdrawnObjects: Set<String> = [], closedObjects: Set<String> = []) -> JSONValue
   {
     let s = state
     guard s.profiles[profile] != nil, !Ids.isIncognitoProfile(profile), !scope.isEmpty, !sharesTabs(s) else { return .bool(false) }
@@ -426,6 +426,9 @@ extension Session {
     var changedPages = Set<String>()
     var removed: [String] = []
     var reissuing: [String] = []
+    var closedReissuing: [String] = []
+    var archiving = Set<String>()
+    let closing = closedWindowObjects(list, hinted: closedObjects, changes: changes)
     let withdrawing = withdrawnObjects.union((Array(list.records.keys) + Array(changes.keys)).compactMap { key in
       key.hasSuffix(":withdrawn") && (list.records[key] ?? changes[key]) == true ? WindowObjectRecords.recordIdentity(key) : nil
     })
@@ -468,13 +471,31 @@ extension Session {
       }
       if list.records[PrimaryTabRecords.key(id, "withdrawn")] == true { continue }
       if !close, list.records[closeKey] != nil { continue }
+      if close, let tabId = list.bindings[id], next.tabs[tabId]?.profileId == profile, !next.inPinnedContainer(tabId) {
+        let placeKey = PrimaryTabRecords.key(id, "place")
+        let place = list.records[placeKey]
+        let container = place?["c"]?.string
+        let movedOut = place?["f"]?.string == nil && (container == PrimaryTabRecords.container ||
+          WindowObjectRecords.identity(container).map { !closing.contains($0) } == true)
+        let fromClosing = WindowObjectRecords.identity(base[placeKey]?["c"]?.string).map(closing.contains) == true
+        let leftClosing = list.movedOut[id].map(closing.contains) == true
+        if movedOut && fromClosing && list.authored.contains(placeKey) {
+          closedReissuing.append(id)
+          continue
+        }
+        if movedOut && (fromClosing || leftClosing) { archiving.insert(tabId) }
+      }
       let previousPlace = list.records[PrimaryTabRecords.key(id, "place")]?["c"]
       list.records[key] = value
       let destination = value["c"]?.string
       let nextPresenter = destination == PrimaryTabRecords.container ? list.windowId :
         WindowObjectRecords.identity(destination).flatMap { list.objects[$0]?.window }
       if close || (key.hasSuffix(":place") && nextPresenter == nil) {
-        if let tabId = list.bindings[id], let tab = next.tabs[tabId],
+        let endingHere = WindowObjectRecords.identity(previousPlace?.string).map { closing.contains($0) && list.objects[$0] != nil } == true
+        if endingHere, let tabId = list.bindings[id] {
+          list.unbound.insert(tabId)
+          list.bindings[id] = nil
+        } else if let tabId = list.bindings[id], let tab = next.tabs[tabId],
           tab.profileId == profile, !next.inPinnedContainer(tabId),
           let presenter = previousPlace == .string(PrimaryTabRecords.container) ? list.windowId :
             WindowObjectRecords.identity(previousPlace?.string).flatMap({ list.objects[$0]?.window }),
@@ -500,22 +521,36 @@ extension Session {
       }
       closePrimaryIdentity(id, &list, authored: false, field: "withdrawn")
     }
+    for id in closedReissuing {
+      if let tabId = list.bindings[id], !reissuePrimaryIdentity(id, &list) {
+        archiving.insert(tabId)
+        removed.append(tabId)
+      }
+      closePrimaryIdentity(id, &list, authored: false)
+    }
     if !removed.isEmpty {
       for window in Set(removed.compactMap { next.tabs[$0]?.windowId }) { next = keepShownProfile(next, window, removed) }
-      next = removeTabs(next, removed, record: false)
+      let archived = removed.filter(archiving.contains)
+      if !archived.isEmpty { next = removeTabs(next, archived, record: true) }
+      next = removeTabs(next, removed.filter { !archiving.contains($0) }, record: false)
     }
     let refreshing = changedPages.filter { id in
       !PrimaryTabRecords.same(PrimaryTabRecords.page(id, records: previousRecords), PrimaryTabRecords.page(id, records: list.records))
     }
+    closeMarkedObjectTabs(&list, closing: closing)
     withdrawMarkedWindowTabs(&list)
+    for identity in Array(list.movedOut.keys) where list.records[PrimaryTabRecords.key(identity, "place")] == nil {
+      list.movedOut[identity] = nil
+    }
     assignWindowObjectNumbers(&list)
     promoteFoldedWindows(&list)
     next = projectPrimary(next, profile, &list, refreshing: refreshing)
-    next = projectWindowObjects(next, profile, &list, refreshing: refreshing)
+    next = projectWindowObjects(next, profile, &list, refreshing: refreshing, closing: closing)
     if next.primaryTabs[profile] != list || next != s {
       next.primaryTabs[profile] = list
       setPrimaryState(next)
     }
+    if list.objects.keys.contains(where: closing.contains) { closeEndedPresentations(profile, closing: closing) }
     return JSONValue(accepted)
   }
 

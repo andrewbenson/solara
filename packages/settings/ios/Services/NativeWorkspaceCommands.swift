@@ -15,6 +15,7 @@ enum NativeWorkspaceCommands {
     var detail: String?
     var held = false
     var decide: ((NSApplication.ModalResponse) -> Void)?
+    var alert: NSAlert?
   }
   private static var closeWarningProbe: CloseWarningProbe?
 
@@ -29,6 +30,26 @@ enum NativeWorkspaceCommands {
       probe.decide?(action == "confirm" ? .alertFirstButtonReturn : .alertSecondButtonReturn)
     }
     return action == "detail" ? probe.detail : probe.title
+  }
+
+  static func devSyncedCloseSheet(_ windowId: String, button: Int, suppress: Bool) async -> [String: Any] {
+    guard SolaraCoreTestHooksAllowed(), ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
+      let store = WorkspaceWrites.store, [1, 2, 3].contains(button) else { return ["ok": false] }
+    closeWarningProbe = CloseWarningProbe(windowId: windowId, held: true)
+    _ = perform("closeWindow", windowId: windowId)
+    let deadline = Date().addingTimeInterval(8)
+    while closeWarningProbe?.decide == nil, Date() < deadline { try? await Task.sleep(nanoseconds: 100_000_000) }
+    guard let probe = closeWarningProbe, probe.windowId == windowId, let decide = probe.decide else {
+      closeWarningProbe = nil
+      return ["ok": false, "error": "no sheet"]
+    }
+    closeWarningProbe = nil
+    probe.alert?.suppressionButton?.state = suppress ? .on : .off
+    decide(NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + button - 1))
+    let closing = Date().addingTimeInterval(8)
+    while store.state.windows[windowId] != nil, Date() < closing { try? await Task.sleep(nanoseconds: 100_000_000) }
+    return ["ok": true, "title": probe.title as Any? ?? NSNull(), "buttons": probe.alert?.buttons.map(\.title) ?? [],
+      "closed": store.state.windows[windowId] == nil, "setting": store.state.settings.string("syncedWindowClose") as Any? ?? NSNull()]
   }
   #endif
 
@@ -1170,19 +1191,28 @@ enum NativeWorkspaceCommands {
       let window = store.state.windows[id], NativeWorkspaceWindows.Admission(id, store: store) != nil else { return }
     if !window.isSmall, WindowHost.retainLastWindow(id) { return }
     let small = window.isSmall
+    let synced = small ? nil : WorkspaceClosePolicy.syncedWindowClose(windowId: id, state: store.state)
+    if synced == .ask {
+      return askClose(id, setting: "warnBeforeClosingWindow", store: store, synced: true) { confirmation in
+        finishClosingWindow(id, small: small, confirmation: confirmation, everywhere: confirmation.everywhere, store: store)
+      }
+    }
+    let everywhere = synced == .everywhere
     guard let setting = WorkspaceClosePolicy.windowWarning(windowId: id, state: store.state), store.state.settings.bool(setting) else {
-      return finishClosingWindow(id, small: small, store: store)
+      return finishClosingWindow(id, small: small, everywhere: everywhere, store: store)
     }
     askClose(id, setting: setting, store: store) { confirmation in
-      finishClosingWindow(id, small: small, confirmation: confirmation, store: store)
+      finishClosingWindow(id, small: small, confirmation: confirmation, everywhere: everywhere, store: store)
     }
   }
 
-  private static func finishClosingWindow(_ id: String, small: Bool, confirmation: CloseConfirmation? = nil, store: Store) {
+  private static func finishClosingWindow(_ id: String, small: Bool, confirmation: CloseConfirmation? = nil, everywhere: Bool = false,
+    store: Store
+  ) {
     guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store, store.state.windows[id] != nil,
       !store.memory.closingWindows.contains(id) else { return }
     if !small, WindowHost.retainLastWindow(id, committingClose: true) { return }
-    animateClose(id, confirmation: confirmation, store: store)
+    animateClose(id, confirmation: confirmation, everywhere: everywhere, store: store)
   }
 
   private static func moveLittleSolara(_ id: String, to profileId: String, store: Store) {
@@ -1204,7 +1234,7 @@ enum NativeWorkspaceCommands {
   }
 
   private static func animateClose(_ id: String, after replacement: String? = nil, forgetTab: String? = nil,
-    confirmation: CloseConfirmation? = nil, store: Store
+    confirmation: CloseConfirmation? = nil, everywhere: Bool = false, store: Store
   ) {
     guard let window = store.state.windows[id], let admission = NativeWorkspaceWindows.Admission(id, store: store) else { return }
     let leaving = Set(window.tabIds)
@@ -1229,7 +1259,8 @@ enum NativeWorkspaceCommands {
         }
         return
       }
-      var commands = [Command("closeWindow", [.string(id)]), Command("setWindowClosing", [.string(id), false])]
+      var commands = [Command("closeWindow", everywhere ? [.string(id), "everywhere"] : [.string(id)]),
+        Command("setWindowClosing", [.string(id), false])]
       if let forgetTab { commands.append(Command("forgetClosedTab", [.string(forgetTab)])) }
       guard (try? store.dispatch(commands, origin: .native)) != nil, store.state.windows[id] == nil else { return cancel() }
       WindowHost.closeBrowserWindow(id)
@@ -1245,6 +1276,7 @@ enum NativeWorkspaceCommands {
   private struct CloseConfirmation {
     let isCurrent: @MainActor () -> Bool
     let retry: @MainActor () -> Void
+    var everywhere = false
   }
 
   private static func scanCloseWork(
@@ -1277,25 +1309,40 @@ enum NativeWorkspaceCommands {
   }
 
   private static func askClose(
-    _ id: String, setting: String, store: Store, tabIds: [String]? = nil, then proceed: @escaping @MainActor (CloseConfirmation) -> Void
+    _ id: String, setting: String, store: Store, tabIds: [String]? = nil, synced: Bool = false,
+    then proceed: @escaping @MainActor (CloseConfirmation) -> Void
   ) {
     guard let admission = NativeWorkspaceWindows.Admission(id, store: store),
       let window = store.state.windows[id], !pending.contains(id), !store.memory.closingWindows.contains(id) else { return }
     let targets = (tabIds ?? window.tabIds).filter { store.state.tabs[$0]?.windowId == id }
     guard !targets.isEmpty else { return }
-    let retry: @MainActor () -> Void = { askClose(id, setting: setting, store: store, tabIds: tabIds, then: proceed) }
+    let retry: @MainActor () -> Void = { askClose(id, setting: setting, store: store, tabIds: tabIds, synced: synced, then: proceed) }
     @MainActor func targetsAreCurrent() -> Bool {
       guard let current = store.state.windows[id], tabIds != nil || Set(current.tabIds) == Set(targets) else { return false }
       return targets.allSatisfy { store.state.tabs[$0]?.windowId == id }
     }
     @MainActor func present(workCount: Int, documentsAreCurrent: @escaping @MainActor () -> Bool) {
       guard admission.isCurrent,
-        let alert = closeAlert(id, store: store, workCount: workCount) else { return }
+        let alert = synced ? NativeSyncedWindows.closeAlert(id, store: store, workCount: workCount) : closeAlert(id, store: store, workCount: workCount)
+      else { return }
       let confirmation = CloseConfirmation(isCurrent: {
         targetsAreCurrent() && documentsAreCurrent()
       }, retry: retry)
-      askGuarded(alert, windowId: id, setting: setting, store: store, reservesClose: true,
-        current: confirmation.isCurrent, onStale: retry, then: { proceed(confirmation) })
+      guard synced else {
+        askGuarded(alert, windowId: id, setting: setting, store: store, reservesClose: true,
+          current: confirmation.isCurrent, onStale: retry, then: { proceed(confirmation) })
+        return
+      }
+      @MainActor func choose(_ choice: SyncedWindowClose) {
+        if alert.suppressionButton?.state == .on {
+          _ = try? store.dispatch(Command("updateSettings", [["syncedWindowClose": .string(choice.rawValue)]]), origin: .native)
+        }
+        var chosen = confirmation
+        chosen.everywhere = choice == .everywhere
+        proceed(chosen)
+      }
+      askGuarded(alert, windowId: id, setting: nil, store: store, reservesClose: true,
+        current: confirmation.isCurrent, onStale: retry, alternate: { choose(.everywhere) }, then: { choose(.here) })
     }
     guard setting == "warnBeforeClosingWindow" else {
       let receipts = targets.map { PageIssuer.shared?.commandReceipt(tabId: $0) }
@@ -1323,7 +1370,8 @@ enum NativeWorkspaceCommands {
   @discardableResult
   static func askGuarded(
     _ alert: NSAlert, windowId: String, setting: String?, store: Store, reservesClose: Bool = false,
-    current: @escaping @MainActor () -> Bool = { true }, onStale: (@MainActor () -> Void)? = nil, then proceed: @escaping @MainActor () -> Void
+    current: @escaping @MainActor () -> Bool = { true }, onStale: (@MainActor () -> Void)? = nil,
+    alternate: (@MainActor () -> Void)? = nil, then proceed: @escaping @MainActor () -> Void
   ) -> Bool {
     guard let admission = NativeWorkspaceWindows.Admission(windowId, store: store),
       let window = admission.window,
@@ -1337,7 +1385,7 @@ enum NativeWorkspaceCommands {
     let decide: (NSApplication.ModalResponse) -> Void = { [weak alert] response in
       guard settleSheet(windowId, receipt: receipt), admission.isCurrent else { return }
       guard current() else {
-        if response == .alertFirstButtonReturn, let onStale {
+        if response == .alertFirstButtonReturn || alternate != nil && response == .alertSecondButtonReturn, let onStale {
           DispatchQueue.main.async {
             guard admission.isCurrent else { return }
             onStale()
@@ -1349,12 +1397,15 @@ enum NativeWorkspaceCommands {
         _ = try? store.dispatch(Command("updateSettings", [[setting: false]]), origin: .native)
       }
       if response == .alertFirstButtonReturn { proceed() }
+      if response == .alertSecondButtonReturn, let alternate { alternate() }
     }
     #if DEBUG
-    if let setting, closeWarningProbe?.windowId == windowId, closeWarningProbe?.title == nil,
-      setting == "warnBeforeClosingWindow" || (setting == "warnBeforeClosingLastTab" && closeWarningProbe?.held == true) {
+    if closeWarningProbe?.windowId == windowId, closeWarningProbe?.title == nil,
+      setting == "warnBeforeClosingWindow" || (setting == "warnBeforeClosingLastTab" && closeWarningProbe?.held == true)
+        || (setting == nil && alternate != nil && closeWarningProbe?.held == true) {
       closeWarningProbe?.title = alert.messageText
       closeWarningProbe?.detail = alert.informativeText
+      closeWarningProbe?.alert = alert
       if closeWarningProbe?.held == true { closeWarningProbe?.decide = decide }
       else { decide(.alertFirstButtonReturn) }
       return true

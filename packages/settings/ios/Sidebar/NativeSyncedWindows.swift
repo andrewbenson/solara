@@ -17,7 +17,7 @@ enum NativeSyncedWindows {
     let names = Dictionary((SyncModule.presentation?.list("devices") ?? []).compactMap(SyncAdapter.device).map { ($0.id, $0.name) },
       uniquingKeysWith: { first, _ in first })
     let list = store.state.primaryTabs[profile]
-    let offers = store.state.windowOffers(profile).filter { $0.origin != list?.objectDevice }
+    let offers = store.state.windowOffers(profile, now: Date().timeIntervalSince1970 * 1000).filter { $0.origin != list?.objectDevice }
     popover.behavior = .transient
     popover.contentViewController = NSHostingController(rootView: SyncedWindowList(offers: offers, names: names, profile: profile) {
       [weak store] command, id, tab, asWindow in
@@ -37,7 +37,7 @@ enum NativeSyncedWindows {
       store.state.windowObject(window) != nil else { return }
     let alert = NSAlert()
     alert.messageText = "Rename Synced Window"
-    let name = NSTextField(string: store.state.syncedWindowTitle(window) ?? "")
+    let name = NSTextField.solaraPromptField(value: store.state.syncedWindowTitle(window) ?? "")
     name.frame.size = NSSize(width: 252, height: 24)
     alert.accessoryView = name
     alert.addButton(withTitle: "Rename")
@@ -49,7 +49,51 @@ enum NativeSyncedWindows {
     }
   }
 
+  static func closeAlert(_ window: String, store: Store, workCount: Int) -> NSAlert? {
+    guard store.state.windows[window] != nil, let name = store.state.syncedWindowTitle(window) else { return nil }
+    let alert = NSAlert()
+    alert.messageText = "Close “\(name)” on your other Macs too?"
+    let work = workCount == 0 ? "" : "\n\n\(workCount) \(workCount == 1 ? "tab may have" : "tabs may have") unsaved changes."
+    alert.informativeText = "This window is synced. Close Everywhere also closes it on your other Macs and removes it from Synced Windows. " +
+      "Reopen Closed Window brings it back on each Mac as a window that isn’t synced." + work
+    alert.addButton(withTitle: "Close on This Mac")
+    alert.addButton(withTitle: "Close Everywhere")
+    alert.addButton(withTitle: "Cancel")
+    alert.showsSuppressionButton = true
+    alert.suppressionButton?.title = "Don’t ask again"
+    return alert
+  }
+
   #if DEBUG
+  static func closeAlertSnapshot(store: Store, directory: URL) -> Bool {
+    guard let window = store.state.windowOrder.first(where: { WorkspaceClosePolicy.syncedWindowClose(windowId: $0, state: store.state) != nil })
+    else { return false }
+    return [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)].allSatisfy { name, appearanceName in
+      guard let alert = closeAlert(window, store: store, workCount: 0), let view = alert.window.contentView,
+        let appearance = NSAppearance(named: appearanceName) else { return false }
+      alert.window.appearance = appearance
+      alert.layout()
+      view.layoutSubtreeIfNeeded()
+      let bounds = view.bounds
+      guard let bitmap = view.bitmapImageRepForCachingDisplay(in: bounds) else { return false }
+      view.cacheDisplay(in: bounds, to: bitmap)
+      let size = NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+      guard let canvas = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+        let context = NSGraphicsContext(bitmapImageRep: canvas) else { return false }
+      var background = NSColor.windowBackgroundColor.cgColor
+      appearance.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.cgColor }
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = context
+      context.cgContext.setFillColor(background)
+      context.cgContext.fill(size)
+      bitmap.draw(in: size, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+      NSGraphicsContext.restoreGraphicsState()
+      guard let data = canvas.representation(using: .png, properties: [:]) else { return false }
+      return (try? data.write(to: directory.appendingPathComponent("close-everywhere-\(name).png"), options: .atomic)) != nil
+    }
+  }
+
   static func snapshot(store: Store, directory: URL) -> Bool {
     let profile = Settings.defaultProfileID
     let offers = store.state.windowOffers(profile)
@@ -113,6 +157,7 @@ private struct SyncedWindowList: View {
         .disabled(offers.isEmpty)
       }
       TextField("Search windows, tabs, or URLs", text: $search)
+        .textContentType(.solaraPlainText)
         .textFieldStyle(.roundedBorder)
       if matches.isEmpty {
         Text(search.isEmpty ? "No synced windows" : "No matching windows").foregroundStyle(.secondary)

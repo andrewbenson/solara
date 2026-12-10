@@ -12,7 +12,7 @@ public enum SyncSuiteProbe {
   private static let extensions = Set(["hkgfoiooedgoejojocmhlaklaeopbecg", "aapbdbdomjkkjkaonfhkkikfgjllcleb"])
   private static let workspace = Set(["newTab", "closeTab", "settleNewTab", "pinTabs", "placeTabs", "groupTabs",
     "updateGroup", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow",
-    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow"])
+    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow", "reopenClosedWindow"])
   private static let bookmarks = Set(["addBookmark", "addBookmarkFolder", "removeBookmark", "updateBookmark", "moveBookmark"])
 
   public static func run(_ action: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -34,7 +34,7 @@ public enum SyncSuiteProbe {
       let input = try JSONValue.parse(String(decoding: JSONSerialization.data(withJSONObject: raw), as: UTF8.self)).array ?? []
       let before = store.state
       let outcome = try store.dispatch(Command(method, input), origin: .native)
-      if ["createWindow", "openSyncedWindow", "foldSyncedWindow"].contains(method) {
+      if ["createWindow", "openSyncedWindow", "foldSyncedWindow", "closeWindow", "reopenClosedWindow"].contains(method) {
         NativeWorkspaceCommands.materializeChanges(before: before, after: store.state)
       }
       return ["result": project(outcome.result)]
@@ -59,7 +59,7 @@ public enum SyncSuiteProbe {
       let groups: [[String: Any]] = state.groups.values.filter(\.pinned).map { ["id": $0.id, "name": $0.name,
         "urls": $0.tabIds.compactMap { state.tabs[$0]?.url }] }
       let settings = state.settings.json
-      let settingNames = ["appearance", "searchEngine", "showFullUrl", "cleanUpInactiveTabsAfterHours"]
+      let settingNames = ["appearance", "searchEngine", "showFullUrl", "cleanUpInactiveTabsAfterHours", "syncedWindowClose"]
       let syncNames = ["status", "enabled", "error", "pending", "types", "devices", "remoteTabRecords", "deviceId"]
       return ["bookmarks": bookmark?["document"] ?? NSNull(), "bookmarksReady": bookmark?["ready"] ?? false,
         "window": state.windowOrder.first as Any? ?? NSNull(), "windowIds": state.windowOrder,
@@ -67,6 +67,12 @@ public enum SyncSuiteProbe {
         "tabs": tabRows, "groups": groups, "profile": project(state.profiles[profile].map { .object($0.json) }),
         "settings": Dictionary(uniqueKeysWithValues: settingNames.map { ($0, project(settings[$0])) }),
         "sync": presentation.filter { syncNames.contains($0.key) }]
+    case "closeSheet":
+      guard let window = args["windowId"] as? String, let button = args["button"] as? Int else { return ["ok": false] }
+      return await NativeWorkspaceCommands.devSyncedCloseSheet(window, button: button, suppress: args["suppress"] as? Bool == true)
+    case "closeAlertSnapshots":
+      guard let root = env["SOLARA_DATA_DIR"] else { return ["ok": false] }
+      return ["ok": NativeSyncedWindows.closeAlertSnapshot(store: store, directory: URL(fileURLWithPath: root, isDirectory: true))]
     case "windowOfferSnapshots":
       guard let root = env["SOLARA_DATA_DIR"] else { return ["ok": false] }
       return ["ok": NativeSyncedWindows.snapshot(store: store, directory: URL(fileURLWithPath: root, isDirectory: true))]

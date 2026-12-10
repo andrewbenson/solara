@@ -147,6 +147,8 @@ public struct ExtractContext {
   public let downloading: () -> Bool
   public let agreedKeys: () -> [String]
   public let unapplied: (String) -> Bool
+  public var peers: () -> JSMap<Double> = { [:] }
+  public var caughtUp: () -> Bool = { false }
   var bookmarkWire = false
 
   func nativeString(_ value: String) -> String { bookmarkWire ? BookmarkString.encode(value) : value }
@@ -370,6 +372,14 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     agreedKeys: { state.base.keys.filter { key in key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) } },
     unapplied: { key in state.unapplied.contains(where: { $0.jsEquals(key) }) })
   context.bookmarkWire = state.bookmarkWire
+  context.peers = {
+    var heard = JSMap<Double>()
+    for (_, file) in state.files where file.k == .snapshot || file.k == .log && (file.s.map { covered(state.vv, Origin(file.d, $0)) } ?? false) {
+      heard[file.d] = max(heard[file.d] ?? file.at, file.at)
+    }
+    return heard
+  }
+  context.caughtUp = { state.pending == 0 && state.extra.isEmpty }
   let extractedValues = try await adapter.extract(context)
   try Task.checkCancellation()
   guard let extraction = extractedValues else { return published }

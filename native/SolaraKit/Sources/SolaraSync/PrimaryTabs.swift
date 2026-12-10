@@ -41,6 +41,7 @@ final class PrimaryTabsAdapter: SyncAdapter {
       _ = try dispatch(Command("publishPrimaryTitles", [.string(profile), .string(scope), .object(pulledPages)]))
       publishedTitles = true
     }
+    if prefix == PrimaryTabRecords.prefix { try age(context) }
     guard let list = store.state.primaryTabs[profile], list.scope == scope else { return nil }
     var offered = JSONObject()
     var agreed = JSONObject()
@@ -90,6 +91,44 @@ final class PrimaryTabsAdapter: SyncAdapter {
     return extraction
   }
 
+  private func age(_ context: ExtractContext) throws {
+    guard let list = store.state.primaryTabs[profile], list.scope == scope, list.objectDevice != nil else { return }
+    var peers = JSONObject()
+    var due = list.aging["caughtUp"] != .bool(context.caughtUp())
+    for (peer, at) in context.peers() where peer != device {
+      peers[peer] = .number(at)
+      if at > (list.aging["p:\(peer)"]?.number ?? -Double.infinity) { due = true }
+    }
+    var remote = JSONObject()
+    var live = 0
+    for (key, value) in list.records where key.jsStartsWith(WindowObjectRecords.prefix) && key.jsEndsWith(":info") {
+      guard let id = WindowObjectRecords.recordIdentity(key), !WindowObjectRecords.ended(list.records, id) else { continue }
+      let ended = ["fold", "withdrawn", "closed"].contains { context.remote(WindowObjectRecords.key(id, $0)).map { !$0.isNull } == true }
+      var row: JSONObject = ["ended": .bool(ended)]
+      let newer = context.remote(key)
+      if let newer, !newer.isNull { row["info"] = newer }
+      remote[id] = .object(row)
+      guard !ended else { continue }
+      live += 1
+      let at = (list.authored.contains(key) ? nil : newer?["at"]?.number) ?? value["at"]?.number
+      let slot = list.aging[PrimaryTabState.agingSlot(id)]
+      guard let seen = slot?["seen"]?.number, slot?["at"]?.number == at else {
+        due = true
+        continue
+      }
+      if let place = list.objects[id] {
+        if context.now - seen >= WindowObjectRecords.refresh, store.state.windows[place.window] != nil { due = true }
+      } else if list.objectExpired(id, now: context.now) {
+        due = true
+      }
+    }
+    if list.aging.keys.filter({ $0.jsStartsWith("o:") }).count != live { due = true }
+    if due {
+      _ = try dispatch(Command("ageWindowObjects", [.string(profile), .string(scope), .object(remote), .object(peers),
+        .bool(context.caughtUp())]))
+    }
+  }
+
   private func settle(_ values: JSONObject) {
     guard !values.isEmpty else { return }
     _ = try? dispatch(Command("settlePrimaryTabEdits", [.string(profile), .string(scope), .object(values)]))
@@ -99,24 +138,43 @@ final class PrimaryTabsAdapter: SyncAdapter {
     guard !store.state.settings.bool("shareTabsAcrossWindows") else { return false }
     let current = shown(visible)
     let changes = JSONObject(changed.compactMap { key in current[key].map { (key, $0) } })
-    let baseline = JSONObject(changed.compactMap { key in base(key).map { (key, $0) } })
+    var baseline = JSONObject(changed.compactMap { key in base(key).map { (key, $0) } })
     let places = store.state.primaryTabs[profile]?.records ?? [:]
     var withdrawing = OrderedSet<String>()
-    for key in changes.keys where key.jsEndsWith(":withdrawn") {
-      guard let id = PrimaryTabRecords.identity(key),
-        let object = WindowObjectRecords.identity(places[PrimaryTabRecords.key(id, "place")]?["c"]?.string),
-        records.known(WindowObjectRecords.key(object, "withdrawn")) else { continue }
-      withdrawing.insert(object)
+    var closing = OrderedSet<String>()
+    for key in changes.keys where key.jsEndsWith(":closed") {
+      guard let id = PrimaryTabRecords.identity(key) else { continue }
+      let placeKey = PrimaryTabRecords.key(id, "place")
+      guard baseline[placeKey] == nil, let published = base(placeKey) else { continue }
+      baseline[placeKey] = published
+      if let object = WindowObjectRecords.identity(published["c"]?.string), records.known(WindowObjectRecords.key(object, "closed")) {
+        closing.insert(object)
+      }
     }
-    guard let accepted = try update(changes, baseline, withdrawnObjects: withdrawing.elements)?.array?.compactMap(\.string) else { return false }
+    for key in changes.keys where key.jsEndsWith(":withdrawn") || key.jsEndsWith(":closed") {
+      guard let id = PrimaryTabRecords.identity(key),
+        let object = WindowObjectRecords.identity(places[PrimaryTabRecords.key(id, "place")]?["c"]?.string) else { continue }
+      if key.jsEndsWith(":withdrawn"), records.known(WindowObjectRecords.key(object, "withdrawn")) { withdrawing.insert(object) }
+      if key.jsEndsWith(":closed"), records.known(WindowObjectRecords.key(object, "closed")) { closing.insert(object) }
+    }
+    if changes.keys.contains(where: { $0.jsEndsWith(":closed") }) {
+      for object in store.state.primaryTabs[profile]?.objects.keys.sorted(by: jsKeyPrecedes) ?? []
+        where records.known(WindowObjectRecords.key(object, "closed")) {
+        closing.insert(object)
+      }
+    }
+    guard let accepted = try update(changes, baseline, withdrawnObjects: withdrawing.elements,
+      closedObjects: closing.elements)?.array?.compactMap(\.string) else { return false }
     let acceptedKeys = OrderedSet(accepted)
     let refused = changed.filter { changes[$0] != nil && !acceptedKeys.contains($0) }
     if !refused.isEmpty { throw ApplyRefusal(refused) }
     return true
   }
 
-  private func update(_ changes: JSONObject = [:], _ base: JSONObject = [:], withdrawnObjects: [String] = []) throws -> JSONValue? {
+  private func update(_ changes: JSONObject = [:], _ base: JSONObject = [:], withdrawnObjects: [String] = [],
+    closedObjects: [String] = []) throws -> JSONValue?
+  {
     try dispatch(Command("syncPrimaryTabs", [.string(profile), .string(scope), .object(changes), .object(base), JSONValue(device),
-      JSONValue(withdrawnObjects)]))
+      JSONValue(withdrawnObjects), JSONValue(closedObjects)]))
   }
 }

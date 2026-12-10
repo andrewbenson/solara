@@ -37,7 +37,7 @@ public struct Command: Sendable, Equatable {
     "closeCommandTabs", "openSidebarLiveItem", "reopenCommandClosed", "restoreCommandWindow", "duplicateTab", "togglePin", "moveTab",
     "moveTabBy", "createWindow", "closeWindow", "setChromeWindowClosePending", "commitChromeWindowClose", "restoreClosingWindow", "forgetClosedWindow", "setWindowKeptOnClose",
     "setWindowFrame", "setWindowFullScreen", "toggleSidebar", "makePrimaryWindow", "syncPrimaryTabs", "primaryTabSyncStopped", "settlePrimaryTabEdits", "publishPrimaryTitles",
-    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow",
+    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow", "ageWindowObjects",
     "switchProfile", "tabMenuSelection", "tabMenuMoveToWindow", "moveTabsToWindow", "moveTabToProfile", "mergeAllWindows", "reopenClosed", "reopenClosedTab", "reopenClosedWindow",
     "restoreClosed", "createProfile", "updateProfile", "deleteProfile", "reorderProfiles", "setDefaultProfile", "profileDataDeleted",
     "createGroup", "updateGroup", "addTabsToGroup", "removeTabsFromGroup", "ungroup", "newNestedGroup", "closeGroup", "deleteGroup",
@@ -253,7 +253,7 @@ extension Session {
       let id = try a.requireString(0)
       closeWindow(id)
       memory.closingWindowUndos.removeValue(forKey: id)
-    case "closeWindow": closeWindow(try a.requireString(0))
+    case "closeWindow": closeWindow(try a.requireString(0), everywhere: a.string(1) == "everywhere")
     case "restoreClosingWindow":
       let snapshot = a.object(0)
       let window = try BrowserWindow(value: snapshot["window"] ?? .null)
@@ -266,7 +266,7 @@ extension Session {
     case "setWindowFrame": setWindowFrame(try a.requireString(0), a[1]?.array?.compactMap(\.number) ?? [])
     case "setWindowFullScreen": setWindowFullScreen(try a.requireString(0), a.bool(1))
     case "windowOffers":
-      result = .array(state.windowOffers(try a.requireString(0)).map(\.json))
+      result = .array(state.windowOffers(try a.requireString(0), now: now).map(\.json))
     case "openSyncedWindow":
       windowOfferCommand(try a.requireString(0), object: a.string(1), asWindow: a.bool(2) == true, tab: a.string(3))
     case "foldSyncedWindow":
@@ -279,7 +279,10 @@ extension Session {
     case "syncPrimaryTabs":
       guard fromSyncOrigin else { throw CommandError("syncPrimaryTabs requires the Swift sync owner") }
       result = syncPrimaryTabs(try a.requireString(0), scope: try a.requireString(1), changes: a.object(2), base: a.object(3), device: a.string(4),
-        withdrawnObjects: Set(a[5]?.array?.compactMap(\.string) ?? []))
+        withdrawnObjects: Set(a[5]?.array?.compactMap(\.string) ?? []), closedObjects: Set(a[6]?.array?.compactMap(\.string) ?? []))
+    case "ageWindowObjects":
+      guard fromSyncOrigin else { throw CommandError("ageWindowObjects requires the Swift sync owner") }
+      ageWindowObjects(try a.requireString(0), scope: try a.requireString(1), remote: a.object(2), peers: a.object(3), caughtUp: a.bool(4) == true)
     case "primaryTabSyncStopped":
       guard fromSyncOrigin else { throw CommandError("primaryTabSyncStopped requires the Swift sync owner") }
       markPrimaryTabSyncStopped()

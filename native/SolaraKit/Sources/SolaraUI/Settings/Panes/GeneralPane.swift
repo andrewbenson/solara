@@ -110,6 +110,15 @@ struct GeneralPane: View {
         }
         SettingToggle("general.warnBeforeQuitting", key: "warnBeforeQuitting")
         SettingToggle("general.warnBeforeClosingWindow", key: "warnBeforeClosingWindow")
+        SettingRow("general.syncedWindowClose") {
+          SettingPicker(
+            [SettingOption("ask", "Ask"), SettingOption("here", "Close on this Mac"), SettingOption("everywhere", "Close everywhere")],
+            selection: Binding(
+              get: { ["here", "everywhere"].contains(store.string("syncedWindowClose")) ? store.string("syncedWindowClose") : "ask" },
+              set: { store.set("syncedWindowClose", $0) }
+            )
+          )
+        }
         SettingRow(
           "general.openLinksFrom",
           description: .text(store.bool("openLinksInLittleSolara")

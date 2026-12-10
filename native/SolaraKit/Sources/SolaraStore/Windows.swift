@@ -148,7 +148,8 @@ extension Session {
     return id
   }
 
-  public func closeWindow(_ id: String) {
+  public func closeWindow(_ id: String, everywhere: Bool = false) {
+    if everywhere { closeWindowObjectEverywhere(id) }
     let before = state
     let s = returnSharedPages(before, id)
     guard let w = s.windows[id] else { return }

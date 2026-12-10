@@ -16,14 +16,15 @@ const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Bui
 const options = process.argv.slice(4);
 const primary = options.includes("--primary");
 const windowObjects = options.includes("--window-objects");
-const baselineOption = options.find((arg) => arg.startsWith("--step-one-app="));
-const baselineApp = baselineOption && path.resolve(baselineOption.slice("--step-one-app=".length));
+const baselineOption = options.find((arg) => arg.startsWith("--step-one-app=") || arg.startsWith("--step-two-app="));
+const stepTwo = baselineOption?.startsWith("--step-two-app=") ?? false;
+const baselineApp = baselineOption && path.resolve(baselineOption.slice(baselineOption.indexOf("=") + 1));
 const legacyOption = options.find((arg) => arg.startsWith("--legacy-swift-app="));
 const legacyPath = legacyOption?.slice("--legacy-swift-app=".length);
 if (options.some((arg) => !["--primary", "--window-objects", legacyOption, baselineOption].includes(arg)) ||
     (legacyOption && (!(primary || windowObjects) || !legacyPath)) ||
-    (baselineOption && (!windowObjects || legacyOption || !baselineOption.slice("--step-one-app=".length)))) {
-  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app>]");
+    (baselineOption && (!windowObjects || legacyOption || !baselineOption.slice(baselineOption.indexOf("=") + 1)))) {
+  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app> | --step-two-app=<step 2 Debug app>]");
 }
 const legacyApp = legacyPath && path.resolve(legacyPath);
 const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
@@ -381,6 +382,10 @@ suite: try {
       (await current.command("windowOffers", "default"))?.find((offer) => offer.tabs.some((tab) => tab.url === url)),
       ["A", "B"], 45_000);
     check("an offer doesn't open a tab on B", !(await target.view()).tabs.some((tab) => tab.url === url));
+    const closeWatch = async (name, test) => {
+      const { tabs } = await peer(name).view();
+      return test(tabs.filter((tab) => tab.url === url));
+    };
     if (legacyApp || baselineApp) {
       await sync("B", "A");
       check("older peer leaves the object available", (await current.command("windowOffers", "default"))
@@ -392,6 +397,36 @@ suite: try {
         (await peer("C").command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id),
         ["A", "B", "C"], 45_000);
       check("the current verifier can see the object after an older peer syncs", true);
+      let olderWindow = null;
+      if (stepTwo) {
+        await until("the step-2 peer receives the offer", async () =>
+          (await target.command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id), ["A", "B"], 45_000);
+        const before = (await target.view()).windowIds;
+        await target.command("openSyncedWindow", (await target.view()).window, ownOffer.id, true);
+        olderWindow = (await target.view()).windowIds.find((id) => !before.includes(id)) ?? null;
+        check("the step-2 peer opens the object as a window", !!olderWindow && await closeWatch("B", (rows) => rows.length === 1));
+      }
+      await current.command("closeWindow", source, "everywhere");
+      check("Close Everywhere closes the window on A", !(await current.view()).windowIds.includes(source));
+      await sync("A", "B", "A", "B");
+      check("the older peer keeps syncing after Close Everywhere", !!(await target.view()).window);
+      if (stepTwo) {
+        await until("the step-2 peer closes the object's tabs and drops the offer", async () =>
+          await closeWatch("B", (rows) => rows.length === 0) &&
+            !(await target.command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id), ["A", "B"], 45_000);
+        check("a step-2 peer acts on the tab close markers and ignores the object close", true);
+        if (olderWindow && (await target.view()).windowIds.includes(olderWindow)) {
+          await target.command("newTab", olderWindow, { url: objectPage("After Close") });
+          await sync("B", "A", "B", "A");
+          check("a tab opened afterwards on the step-2 peer doesn't bring the object back",
+            !(await current.command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id) &&
+            !(await current.view()).tabs.some((tab) => tab.url === objectPage("After Close")));
+        }
+      }
+      await until("Close Everywhere reaches the current verifier through the mixed folder", async () =>
+        !(await peer("C").command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id) &&
+          await closeWatch("C", (rows) => rows.length === 0), ["A", "B", "C"], 45_000);
+      check("the closed object stays closed after an older peer syncs", true);
     } else {
       await until("B receives the offer", async () =>
         (await target.command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id &&
@@ -416,6 +451,38 @@ suite: try {
           (await windowTabs("A", (await current.view()).window)).some((tab) => tab.url === objectPage("Design Notes")),
         ["B", "A"], 45_000);
       check("folding puts the remaining tabs in the shared primary", true);
+      const closing = await current.command("createWindow", { profileId: "default" });
+      const closeURL = objectPage("Close Everywhere");
+      await current.command("newTab", closing, { url: closeURL });
+      await inHistory("A", closeURL);
+      const closeOffer = await until("A offers the window it will close everywhere", async () =>
+        (await current.command("windowOffers", "default"))?.find((offer) => offer.tabs.some((tab) => tab.url === closeURL)),
+        ["A", "B"], 45_000);
+      await until("B receives the window to close", async () =>
+        (await target.command("windowOffers", "default"))?.some((offer) => offer.id === closeOffer.id), ["A", "B"], 45_000);
+      const opened = (await target.view()).windowIds;
+      await target.command("openSyncedWindow", (await target.view()).window, closeOffer.id, true);
+      const presented = (await target.view()).windowIds.find((id) => !opened.includes(id));
+      check("B opens the offer as a window", !!presented && (await windowTabs("B", presented)).some((tab) => tab.url === closeURL));
+      check("in-process close sheet snapshots render in light and dark", (await target.probe("closeAlertSnapshots")).ok);
+      const sheet = await target.probe("closeSheet", { windowId: presented, button: 2, suppress: true });
+      check("closing B's synced window asks This Mac or Everywhere",
+        sheet.ok && text(sheet.buttons) === text(["Close on This Mac", "Close Everywhere", "Cancel"]), text(sheet));
+      check("Close Everywhere in the sheet closes B's window and remembers the choice on B",
+        sheet.closed === true && sheet.setting === "everywhere" && (await current.view()).settings?.syncedWindowClose !== "everywhere", text(sheet));
+      await until("Close Everywhere on B closes A's window and the offer", async () =>
+        !(await current.view()).windowIds.includes(closing) &&
+          !(await current.command("windowOffers", "default"))?.some((offer) => offer.id === closeOffer.id) &&
+          !(await target.command("windowOffers", "default"))?.some((offer) => offer.id === closeOffer.id),
+        ["B", "A"], 45_000);
+      check("Close Everywhere closes the origin Mac's window", true);
+      await current.command("reopenClosedWindow");
+      await sync("A", "B", "A", "B");
+      check("Reopen Closed Window on A brings the window back on A",
+        (await current.view()).tabs.some((tab) => tab.url === closeURL));
+      check("the reopened window stays local to A",
+        !(await target.view()).tabs.some((tab) => tab.url === closeURL) &&
+          !(await target.command("windowOffers", "default"))?.some((offer) => offer.tabs.some((tab) => tab.url === closeURL)));
     }
     break suite;
   }

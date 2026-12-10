@@ -97,8 +97,8 @@ struct SettingsSearchTests {
     #expect(SettingsSearch.normalize("--") == "")
   }
 
-  @Test func theIndexHas124RowsWithUniqueIds() {
-    #expect(index.entries.count == 124)
+  @Test func theIndexHas125RowsWithUniqueIds() {
+    #expect(index.entries.count == 125)
     #expect(Set(index.entries.map(\.id)).count == index.entries.count)
   }
 

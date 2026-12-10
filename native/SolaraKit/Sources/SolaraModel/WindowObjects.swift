@@ -2,6 +2,8 @@ import Foundation
 
 public enum WindowObjectRecords {
   public static let prefix = "wobj:"
+  public static let expiry: Double = 2_592_000_000
+  public static let refresh: Double = 86_400_000
 
   public static func key(_ id: String, _ field: String) -> String { "\(prefix)\(id):\(field)" }
   public static func container(_ id: String) -> String { "window-\(id)" }
@@ -34,7 +36,7 @@ public enum WindowObjectRecords {
       guard let name = value["n"]?.string, !name.isEmpty, name.count <= 256,
         let number = value["i"]?.number, let ordinal = Int(exactly: number) else { return false }
       return ordinal > 0
-    case "withdrawn": return value == true
+    case "withdrawn", "closed": return value == true
     default: return false
     }
   }
@@ -88,19 +90,34 @@ public enum WindowObjectRecords {
     return assigned
   }
 
-  public static func offers(_ records: JSONObject, includePaused: Bool = false) -> [Offer] {
+  public static func ended(_ records: JSONObject, _ id: String) -> Bool {
+    records[key(id, "fold")] != nil || records[key(id, "withdrawn")] == true || records[key(id, "closed")] == true
+  }
+
+  public static func offers(_ records: JSONObject, includePaused: Bool = false, expired: (String) -> Bool = { _ in false }) -> [Offer] {
     let entries = PrimaryTabRecords.containers(records)
     let assigned = numbers(records)
     return naming(records).compactMap { id, info, name -> Offer? in
-      guard records[key(id, "fold")] == nil, records[key(id, "withdrawn")] != true,
-        includePaused || records[key(id, "paused")] != true,
+      guard !ended(records, id), includePaused || records[key(id, "paused")] != true,
         let tabs = entries[container(id)], !tabs.isEmpty, let origin = info["d"]?.string,
-        let date = info["at"]?.number else { return nil }
+        let date = info["at"]?.number, !expired(id) else { return nil }
       if let number = assigned[id]?["i"]?.number.flatMap(Int.init(exactly:)), number > 1 {
         return Offer(id: id, origin: origin, name: "\(name) (\(number))", lastUsed: date, active: info["a"]?.string, tabs: tabs)
       }
       return Offer(id: id, origin: origin, name: name, lastUsed: date, active: info["a"]?.string, tabs: tabs)
     }.sorted { $0.lastUsed == $1.lastUsed ? jsKeyPrecedes($0.id, $1.id) : $0.lastUsed > $1.lastUsed }
+  }
+}
+
+extension PrimaryTabState {
+  public static func agingSlot(_ object: String) -> String { "o:\(object)" }
+
+  public func objectExpired(_ object: String, now: Double) -> Bool {
+    guard aging["caughtUp"] == true, let seen = aging[Self.agingSlot(object)]?["seen"]?.number,
+      now - seen > WindowObjectRecords.expiry else { return false }
+    return aging.contains { key, value in
+      key.hasPrefix("h:") && (value.number.map { $0 - seen > WindowObjectRecords.expiry } ?? false)
+    }
   }
 }
 
@@ -158,10 +175,10 @@ extension BrowserWindow {
 }
 
 extension BrowserState {
-  public func windowOffers(_ profile: String) -> [WindowObjectRecords.Offer] {
+  public func windowOffers(_ profile: String, now: Double? = nil) -> [WindowObjectRecords.Offer] {
     guard !settings.bool("shareTabsAcrossWindows"), !Ids.isIncognitoProfile(profile),
       let list = primaryTabs[profile], list.objectDevice != nil else { return [] }
-    return WindowObjectRecords.offers(list.records)
+    return WindowObjectRecords.offers(list.records, expired: { id in now.map { list.objectExpired(id, now: $0) } ?? false })
   }
 
   public func isWindowSyncDisabled(_ window: String) -> Bool {

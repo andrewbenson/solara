@@ -80,6 +80,12 @@ public struct SettingsIndex: Sendable {
             description: "Asks before ⇧⌘W or the close button closes its tabs.",
             keywords: ["close window", "confirm"]
           ),
+          Row(
+            key: "syncedWindowClose",
+            title: "When closing a synced window",
+            description: "Close it on this Mac only, or on all your Macs. Ask lets you choose each time.",
+            keywords: ["synced window", "close everywhere", "close on this mac", "don't ask again", "sync"]
+          ),
           Row(key: "openLinksFrom", title: "Open links from other apps in", keywords: ["little solara", "little \(cli)", "external links", "mini window", "discord", "slack", "mail"]),
           Row(key: "littleSolaraNewTabLinks", title: "Open new-tab links from Little \(app) in", keywords: ["little solara", "little \(cli)", "target blank", "new tab", "links", "mini window"]),
         ]),

@@ -404,6 +404,11 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
       performAction:^BOOL(NSString *action) {
         NSWindow *window = weakWindow;
         if (!window.visible) return NO;
+        if ([action isEqualToString:@"skipBack"] || [action isEqualToString:@"skipForward"]) {
+          return [SolaraCoreEngine nativePictureInPictureChromeState:window] &&
+                 [SolaraCoreEngine respondsToSelector:@selector(skipPictureInPicture:)] &&
+                 [SolaraCoreEngine skipPictureInPicture:[action isEqualToString:@"skipForward"]];
+        }
         if (![action isEqualToString:@"backToTab"])
           return [SolaraCoreEngine performNativePictureInPictureChromeAction:action window:window];
         ACPiPController *controller = weakSelf;
@@ -416,6 +421,11 @@ typedef NS_ENUM(NSInteger, ACPiPEdge) { ACPiPEdgeNone = 0, ACPiPEdgeLeft = -1, A
     NSWindow *window = weakWindow;
     if (!window.visible || ![SolaraCoreEngine nativePictureInPictureChromeState:window]) return NO;
     return [controller.view requestPictureInPictureCaptions:request frame:frame];
+  };
+  chrome.seekVideo = ^BOOL(double fraction, NSString *frame) {
+    NSWindow *window = weakWindow;
+    if (!window.visible || ![SolaraCoreEngine nativePictureInPictureChromeState:window]) return NO;
+    return [weakSelf.view seekPictureInPictureVideo:fraction frame:frame];
   };
   _overlay.chrome = chrome;
   [_overlay addSubview:chrome positioned:NSWindowBelow relativeTo:_overlay.handle];
@@ -1686,18 +1696,21 @@ NSPoint ScreenLocation(NSEvent *event) {
   return NSMakePoint(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y);
 }
 
+BOOL InResizeZone(NSWindow *window, NSEvent *event) {
+  return [window respondsToSelector:@selector(_resizeDirectionForMouseLocation:)] &&
+         [window _resizeDirectionForMouseLocation:event.locationInWindow] != -1;
+}
+
 NSView *ChromeControlAt(NSWindow *window, NSEvent *event) {
   ACPiPOverlay *overlay = window ? [ACPiPController forWindow:window].overlay : nil;
-  if (!overlay.chrome) return nil;
+  if (!overlay.chrome || InResizeZone(window, event)) return nil;
   return [overlay.chrome targetAt:[overlay convertPoint:event.locationInWindow fromView:nil]];
 }
 
 BOOL GrabsWindowBackground(NSWindow *window, NSEvent *event) {
   if (!window || ![ACPiPController forWindow:window] || (event.modifierFlags & NSEventModifierFlagControl)) return NO;
   if (event.clickCount > 1 && !solaracore_pip_throw::InSideThird(event.locationInWindow.x, NSWidth(window.frame))) return NO;
-  if ([window respondsToSelector:@selector(_resizeDirectionForMouseLocation:)] &&
-      [window _resizeDirectionForMouseLocation:event.locationInWindow] != -1)
-    return NO;
+  if (InResizeZone(window, event)) return NO;
   NSView *frameView = window.contentView.superview;
   return frameView && [frameView hitTest:event.locationInWindow] == frameView;
 }
@@ -1708,6 +1721,7 @@ NSPoint gLastMouse;
 NSPoint gPressMouse;
 NSTimeInterval gPressTime = 0;
 double gMovedSincePress = 0;
+CGFloat gPressWindowX = 0;
 NSPoint gGrabLocal;
 __weak NSScreen *gDragHome;
 std::vector<solaracore_pip_throw::Sample> gDragSamples;
@@ -1739,6 +1753,7 @@ void InstallDragMonitor() {
                                        gLastMouse = mouse;
                                        gPressMouse = mouse;
                                        gPressTime = event.timestamp;
+                                       gPressWindowX = event.locationInWindow.x;
                                        gMovedSincePress = 0;
                                        gGrabLocal = NSMakePoint(mouse.x - NSMinX(window.frame), mouse.y - NSMinY(window.frame));
                                        gDragHome = [[ACPiPController forWindow:window] gestureHome];
@@ -1750,6 +1765,8 @@ void InstallDragMonitor() {
                                        if (event.type == NSEventTypeLeftMouseUp) {
                                          gPressedChrome = nil;
                                          [control mouseUp:event];
+                                       } else {
+                                         [control mouseDragged:event];
                                        }
                                        return nil;
                                      }
@@ -1757,7 +1774,7 @@ void InstallDragMonitor() {
                                      if (!window) return event;
                                      if (event.type == NSEventTypeLeftMouseUp) {
                                        gDragged = nil;
-                                       const auto skip = solaracore_pip_throw::ClickSkip(gGrabLocal.x, NSWidth(window.frame), gMovedSincePress,
+                                       const auto skip = solaracore_pip_throw::ClickSkip(gPressWindowX, NSWidth(window.frame), gMovedSincePress,
                                                                                          event.timestamp - gPressTime);
                                        if (skip != solaracore_pip_throw::kNoSkip) {
                                          gDragSamples.clear();
@@ -1844,8 +1861,8 @@ void ClearCaptions(SolaraCoreWebView *view) {
   [CaptionChrome(view) clearCaptions];
 }
 
-void CaptionReceived(SolaraCoreWebView *view, NSString *text, BOOL enabled, NSString *request, NSString *frame) {
-  [CaptionChrome(view) receiveCaption:text enabled:enabled request:request frame:frame];
+void CaptionReceived(SolaraCoreWebView *view, NSString *text, BOOL enabled, NSString *request, NSString *frame, double position, double duration) {
+  [CaptionChrome(view) receiveCaption:text enabled:enabled request:request frame:frame position:position duration:duration];
 }
 
 void WatchZoom() { InstallZoomMonitor(); }
@@ -2092,6 +2109,33 @@ NSString *ClickDocumentBackToTab() {
                                       windowNumber:window.windowNumber
                                            context:nil eventNumber:0 clickCount:1
                                           pressure:type.unsignedIntegerValue == NSEventTypeLeftMouseDown ? 1 : 0];
+        [NSApp postEvent:event atStart:NO];
+      }
+      return @"clicked";
+    }
+    NSArray<NSString *> *parts = [action componentsSeparatedByString:@":"];
+    if (parts.count == 3 && ([parts[1] isEqual:@"scrub"] || [parts[1] isEqual:@"video"])) {
+      NSWindow *window = controller.window;
+      NSMutableArray<NSValue *> *points = [NSMutableArray array];
+      if ([parts[1] isEqual:@"scrub"]) {
+        for (NSString *value in [parts[2] componentsSeparatedByString:@","]) {
+          NSValue *point = [chrome seekPoint:value.doubleValue];
+          if (!point) return @"hidden";
+          [points addObject:point];
+        }
+      } else {
+        CGFloat fraction = [parts[2] isEqual:@"left"] ? 1.0 / 6 : 5.0 / 6;
+        [points addObject:[NSValue valueWithPoint:NSMakePoint(NSWidth(window.frame) * fraction, NSHeight(window.frame) / 2)]];
+      }
+      for (NSUInteger index = 0; index <= points.count; ++index) {
+        NSEventType type = index == 0 ? NSEventTypeLeftMouseDown :
+            index == points.count ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
+        NSEvent *event = [NSEvent mouseEventWithType:type
+                                          location:points[MIN(index, points.count - 1)].pointValue
+                                     modifierFlags:0
+                                         timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:window.windowNumber
+                                           context:nil eventNumber:0 clickCount:1 pressure:type != NSEventTypeLeftMouseUp];
         [NSApp postEvent:event atStart:NO];
       }
       return @"clicked";

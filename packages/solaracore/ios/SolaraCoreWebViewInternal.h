@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)tabActivatedByChrome:(BOOL)chromes;
 - (void)requestFocusRestore;
 - (BOOL)requestPictureInPictureCaptions:(NSString *)request frame:(nullable NSString *)frame;
+- (BOOL)seekPictureInPictureVideo:(double)fraction frame:(NSString *)frame;
 - (void)requestFocusRestoreIn:(NSWindow *)window;
 - (void)devToolsChanged:(nullable NSView *)devToolsView;
 @property (nonatomic, readonly, nullable) NSView *dockedDevToolsView;

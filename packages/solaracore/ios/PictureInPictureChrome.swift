@@ -4,7 +4,7 @@ import AppKit
 @objc(SolaraPictureInPictureChrome)
 public final class PictureInPictureChrome: NSView {
   private enum Control: String, CaseIterable {
-    case close, backToTab, minimize, mute, playPause
+    case close, backToTab, minimize, mute, playPause, skipBack, skipForward
 
     var label: String {
       switch self {
@@ -13,6 +13,8 @@ public final class PictureInPictureChrome: NSView {
       case .minimize: "Minimize"
       case .mute: "Mute"
       case .playPause: "Play"
+      case .skipBack: "Back 10 Seconds"
+      case .skipForward: "Forward 10 Seconds"
       }
     }
 
@@ -23,6 +25,8 @@ public final class PictureInPictureChrome: NSView {
       case .minimize: "minus"
       case .mute: "speaker.wave.2.fill"
       case .playPause: "play.fill"
+      case .skipBack: "gobackward.10"
+      case .skipForward: "goforward.10"
       }
     }
   }
@@ -39,6 +43,12 @@ public final class PictureInPictureChrome: NSView {
   private var state: [String: NSNumber]?
   private var suspended = false
   private var appAppearanceObservation: NSKeyValueObservation?
+  private let progress = PictureInPictureProgress()
+  private let elapsed = NSTextField(labelWithString: "")
+  private let remaining = NSTextField(labelWithString: "")
+  private var timeline: (position: Double, duration: Double)?
+  private var timelineFrame: String?
+  @objc public var seekVideo: ((Double, String) -> Bool)?
   private let captionBar = NSView()
   private let captionLabel = NSTextField(wrappingLabelWithString: "")
   private var captionEnabled = false
@@ -67,6 +77,33 @@ public final class PictureInPictureChrome: NSView {
     captionLabel.cell?.truncatesLastVisibleLine = true
     captionBar.addSubview(captionLabel)
     addSubview(captionBar)
+    for field in [elapsed, remaining] {
+      field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+      field.textColor = .white
+      field.isHidden = true
+      field.shadow = NSShadow()
+      field.shadow?.shadowColor = .black
+      field.shadow?.shadowBlurRadius = 3
+      addSubview(field)
+    }
+    remaining.alignment = .right
+    progress.isHidden = true
+    addSubview(progress)
+    progress.seek = { [weak self] fraction in
+      guard let self, let timeline, let timelineFrame,
+            seekVideo?(fraction, timelineFrame) == true else { return false }
+      self.timeline = (fraction * timeline.duration, timeline.duration)
+      pendingCaption = nil
+      updateTimeline()
+      refreshCaptions()
+      return true
+    }
+    progress.previewChanged = { [weak self] in self?.updateTimeline() }
+    progress.scrubEnded = { [weak self] point in
+      guard let self, !NSPointInRect(convert(point, from: nil), bounds) else { return }
+      pointer = nil
+      reveal(false)
+    }
     for control in Control.allCases {
       let button = PictureInPictureGlassButton()
       button.invoke = { [weak self] in
@@ -136,7 +173,7 @@ public final class PictureInPictureChrome: NSView {
 
   public override func mouseExited(with event: NSEvent) {
     pointer = nil
-    reveal(false)
+    if progress.preview == nil { reveal(false) }
   }
 
   @objc public func setStashed(_ stashed: Bool) {
@@ -149,14 +186,27 @@ public final class PictureInPictureChrome: NSView {
   @objc public func clearCaptions() {
     pendingCaption = nil
     captionFrame = nil
+    timeline = nil
+    timelineFrame = nil
+    updateTimeline()
     updateCaption("", enabled: false)
   }
 
-  @objc(receiveCaption:enabled:request:frame:)
-  public func receiveCaption(_ text: String, enabled: Bool, request: String, frame: String) {
+  private func dropStaleCaption() {
+    pendingCaption = nil
+    captionFrame = nil
+    updateCaption("", enabled: false)
+  }
+
+  @objc(receiveCaption:enabled:request:frame:position:duration:)
+  public func receiveCaption(_ text: String, enabled: Bool, request: String, frame: String, position: Double, duration: Double) {
     guard !suspended, window?.isVisible == true, pendingCaption?.id == request else { return }
     pendingCaption = nil
     captionFrame = frame
+    timeline = position.isFinite && duration.isFinite && duration > 0
+      ? (min(duration, max(0, position)), duration) : nil
+    timelineFrame = timeline == nil ? nil : frame
+    updateTimeline()
     updateCaption(enabled ? text : "", enabled: enabled)
   }
 
@@ -198,7 +248,7 @@ public final class PictureInPictureChrome: NSView {
     let now = ProcessInfo.processInfo.systemUptime
     if let pendingCaption {
       guard now - pendingCaption.sentAt >= 0.45 else { return }
-      clearCaptions()
+      dropStaleCaption()
     }
     let request = UUID().uuidString
     pendingCaption = (request, now)
@@ -208,7 +258,7 @@ public final class PictureInPictureChrome: NSView {
   private func layoutCaption() {
     guard !captionBar.isHidden else { return }
     let horizontalInset: CGFloat = 40
-    let bottomInset: CGFloat = 8
+    let bottomInset: CGFloat = progress.isHidden ? 8 : (elapsed.isHidden ? 25 : 43)
     let padding = NSSize(width: 8, height: 4)
     let fieldPadding = NSSize(width: 8, height: 3)
     let availableWidth = max(1, bounds.width - 2 * (horizontalInset + padding.width))
@@ -234,6 +284,7 @@ public final class PictureInPictureChrome: NSView {
   @objc public func target(at point: NSPoint) -> NSView? {
     guard hovered, !suspended, state != nil else { return nil }
     let local = convert(point, from: superview)
+    if !progress.isHidden && progress.canSeek && NSPointInRect(local, progress.frame) { return progress }
     return buttons.values.first { button in
       !button.isHidden && button.containsPoint(convert(local, to: button))
     }
@@ -253,15 +304,30 @@ public final class PictureInPictureChrome: NSView {
     buttons[.minimize]?.frame = NSRect(x: compact ? inset : minimizeX,
                                       y: compact ? height - inset - size : inset,
                                       width: size, height: size)
-    buttons[.mute]?.frame = NSRect(x: width - inset - size, y: height - inset - size, width: size, height: size)
+    let muteLift: CGFloat = timeline == nil ? 36 : width >= 400 ? 76 : 64
+    buttons[.mute]?.frame = NSRect(x: width - inset - size, y: height - muteLift, width: size, height: size)
     buttons[.playPause]?.frame = NSRect(x: ((width - centerSize) / 2).rounded(), y: ((height - centerSize) / 2).rounded(),
                                        width: centerSize, height: centerSize)
+    let skipSize: CGFloat = 32
+    let skipOffset = centerSize / 2 + 12 + skipSize / 2
+    for (control, direction) in [(Control.skipBack, -1.0), (.skipForward, 1.0)] {
+      buttons[control]?.frame = NSRect(x: (width / 2 + direction * skipOffset - skipSize / 2).rounded(),
+                                      y: ((height - skipSize) / 2).rounded(), width: skipSize, height: skipSize)
+    }
+    progress.trackHeight = width < 280 ? 3 : 5
+    progress.frame = NSRect(x: 12, y: height - 24, width: max(0, width - 24), height: 22)
+    elapsed.frame = NSRect(x: 12, y: height - 41, width: 80, height: 14)
+    remaining.frame = NSRect(x: width - 92, y: height - 41, width: 80, height: 14)
+    showControls(hovered && state?["controlsHidden"]?.boolValue == true)
     layoutCaption()
-    updateButtonHover()
   }
 
   private func symbolSize(for control: Control) -> CGFloat {
-    control == .playPause ? 18 : 12
+    switch control {
+    case .playPause: 18
+    case .skipBack, .skipForward: 16
+    default: 12
+    }
   }
 
   private func reveal(_ reveal: Bool) {
@@ -288,6 +354,7 @@ public final class PictureInPictureChrome: NSView {
       refreshTimer?.invalidate()
       refreshTimer = nil
       state = nil
+      progress.cancelScrub()
       showControls(false)
     }
   }
@@ -307,14 +374,49 @@ public final class PictureInPictureChrome: NSView {
     buttons[.playPause]?.setSymbol(playing ? "pause.fill" : "play.fill", label: playing ? "Pause" : "Play", pointSize: symbolSize(for: .playPause))
     buttons[.mute]?.setSymbol(muted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: muted ? "Unmute" : "Mute", pointSize: symbolSize(for: .mute))
     showControls(next?["controlsHidden"]?.boolValue == true)
+    needsLayout = true
   }
 
   private func showControls(_ show: Bool) {
     for (control, button) in buttons {
-      let playable = control != .playPause || state?["playPause"]?.boolValue == true
-      button.isHidden = !show || !playable
+      let available: Bool
+      switch control {
+      case .playPause: available = state?["playPause"]?.boolValue == true
+      case .skipBack, .skipForward: available = bounds.width >= 280 && timeline != nil
+      case .mute: available = bounds.width >= 280
+      default: available = true
+      }
+      button.isHidden = !show || !available
     }
+    let hideProgress = !show || timeline == nil
+    let hideTimes = hideProgress || bounds.width < 400
+    if progress.isHidden != hideProgress || elapsed.isHidden != hideTimes { needsLayout = true }
+    progress.isHidden = hideProgress
+    elapsed.isHidden = hideTimes
+    remaining.isHidden = hideTimes
     updateButtonHover()
+  }
+
+  private func updateTimeline() {
+    let show = hovered && state?["controlsHidden"]?.boolValue == true
+    let canSeek = timeline != nil
+    if progress.canSeek != canSeek { needsLayout = true }
+    progress.canSeek = canSeek
+    if let timeline {
+      let fraction = progress.preview ?? timeline.position / timeline.duration
+      let position = fraction * timeline.duration
+      progress.fraction = fraction
+      elapsed.stringValue = Self.timestamp(position)
+      remaining.stringValue = "−" + Self.timestamp(timeline.duration - position)
+    }
+    showControls(show)
+  }
+
+  private static func timestamp(_ value: Double) -> String {
+    let seconds = Int(min(359_999_999, max(0, value.rounded(.down))))
+    return seconds >= 3600
+      ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+      : String(format: "%d:%02d", seconds / 60, seconds % 60)
   }
 
   private func updateButtonHover() {
@@ -341,6 +443,7 @@ public final class PictureInPictureChrome: NSView {
   private func refreshAppearance() {
     let dark = darkAppearance
     let opaque = reduceTransparency
+    progress.solidTrack = opaque
     captionBar.layer?.backgroundColor = NSColor(white: 0, alpha: opaque ? 1 : 0.82).cgColor
     for button in buttons.values {
       button.setAppearance(dark: dark, opaque: opaque)
@@ -356,6 +459,11 @@ public final class PictureInPictureChrome: NSView {
       reduceTransparencyOverride = command == "reduced"
       reveal(true)
       refreshAppearance()
+    case "hover":
+      reveal(true)
+      layoutSubtreeIfNeeded()
+      pointer = buttons[.close].map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) }
+      updateButtonHover()
     case "rest":
       reveal(false)
       appearanceOverridden = false
@@ -374,6 +482,10 @@ public final class PictureInPictureChrome: NSView {
     }
     return [
       "glass": buttons.values.allSatisfy { $0.glass.superview === $0 },
+      "appActive": NSApp.isActive,
+      "keyWindow": window?.isKeyWindow == true,
+      "hoveredControl": buttons.first { $0.value.isHovered }?.key.rawValue ?? "",
+      "glassSurfaces": glassSurfaces(),
       "glassVisible": buttons.values.contains { !$0.isHidden && !$0.glass.isHidden },
       "opaqueControls": buttons.values.allSatisfy { $0.layer?.backgroundColor?.alpha == 1 },
       "engineControlsHidden": readState()?["controlsHidden"]?.boolValue == true,
@@ -384,8 +496,81 @@ public final class PictureInPictureChrome: NSView {
       "appearance": reduceTransparency ? "reduced" : darkAppearance ? "dark" : "light",
       "size": [bounds.width, bounds.height],
       "buttons": frames,
+      "progress": [
+        "visible": !progress.isHidden,
+        "trackHeight": progress.trackHeight,
+        "timesVisible": !elapsed.isHidden && !remaining.isHidden,
+        "elapsed": elapsed.stringValue,
+        "remaining": remaining.stringValue,
+        "frame": [progress.frame.minX, progress.frame.minY, progress.frame.width, progress.frame.height],
+      ],
       "caption": ["enabled": captionEnabled, "text": captionLabel.stringValue, "visible": !captionBar.isHidden],
     ]
+  }
+
+  private func glassSurfaces() -> [String: [String: Bool]] {
+    guard let root = window?.contentView?.superview?.layer ?? window?.contentView?.layer else { return [:] }
+    func descendants(_ layer: CALayer) -> [CALayer] {
+      [layer] + (layer.sublayers ?? []).flatMap(descendants)
+    }
+    func path(_ layer: CALayer) -> [CALayer] {
+      var branch = [layer]
+      while let current = branch.last, current !== root, let parent = current.superlayer {
+        branch.append(parent)
+      }
+      return branch.last === root ? branch.reversed() : []
+    }
+    func above(_ upper: [CALayer], _ lower: [CALayer]) -> Bool {
+      let shared = zip(upper, lower).prefix { $0.0 === $0.1 }.count
+      guard shared > 0, shared < upper.count, shared < lower.count else { return false }
+      let a = upper[shared], b = lower[shared]
+      if a.zPosition != b.zPosition { return a.zPosition > b.zPosition }
+      let siblings = upper[shared - 1].sublayers ?? []
+      guard let aIndex = siblings.firstIndex(of: a), let bIndex = siblings.firstIndex(of: b) else { return false }
+      return aIndex > bIndex
+    }
+    let layers = descendants(root)
+    let videoLayers = layers.filter { NSStringFromClass(type(of: $0)) == "CALayerHost" }
+    let opaqueLayers = layers.filter { $0.backgroundColor?.alpha == 1 }
+    func drawnRect(_ layer: CALayer) -> CGRect {
+      var sized = layer
+      while sized.bounds.isEmpty, let parent = sized.superlayer, parent !== root { sized = parent }
+      return sized.convert(sized.bounds, to: root)
+    }
+    func isVisible(_ branch: [CALayer]) -> Bool {
+      !branch.isEmpty && branch.allSatisfy { !$0.isHidden && $0.opacity > 0 }
+    }
+    var surfaces = buttons.filter { !$0.value.isHidden }.map { ($0.key.rawValue, $0.value.glass) }
+    if !progress.isHidden { surfaces.append(("progress", progress.glass)) }
+    return Dictionary(uniqueKeysWithValues: surfaces.map { name, glass in
+      guard let layer = glass.layer else { return (name, ["active": false, "aboveVideo": false]) }
+      let branch = path(layer)
+      let rect = layer.convert(layer.bounds, to: root)
+      let visible = !glass.isHiddenOrHasHiddenAncestor && NSContainsRect(glass.visibleRect, glass.bounds)
+        && isVisible(branch)
+      let backdrop = descendants(layer).contains { layer in
+        NSStringFromClass(type(of: layer)) == "CABackdropLayer" &&
+          !layer.isHidden && layer.opacity > 0 &&
+          (layer.filters ?? []).contains { String(describing: $0) == "glassBackground" }
+      }
+      let aboveVideo = videoLayers.contains {
+        let videoBranch = path($0)
+        return isVisible(videoBranch) && drawnRect($0).intersects(rect) && above(branch, videoBranch)
+      }
+      let occluded = opaqueLayers.contains {
+        let coveringBranch = path($0)
+        return isVisible(coveringBranch) && $0.convert($0.bounds, to: root).contains(rect) && above(coveringBranch, branch)
+      }
+      return (name, ["active": visible && !occluded && backdrop && glass.style == .clear && glass.tintColor == nil,
+                     "aboveVideo": aboveVideo])
+    })
+  }
+
+  @objc public func seekPoint(_ fraction: Double) -> NSValue? {
+    reveal(true)
+    layoutSubtreeIfNeeded()
+    guard !progress.isHidden, progress.canSeek, (0...1).contains(fraction) else { return nil }
+    return NSValue(point: progress.convert(NSPoint(x: progress.bounds.width * fraction, y: progress.bounds.midY), to: nil))
   }
   #endif
 
@@ -459,9 +644,8 @@ private final class PictureInPictureGlassButton: NSView {
   private func refreshSurface() {
     glass.isHidden = solid
     solidIcon.isHidden = !solid
-    glass.tintColor = NSColor(white: dark ? 0.04 : 0.12, alpha: isHovered ? 0.37 : 0.20)
     layer?.backgroundColor = solid ? NSColor(white: isHovered ? (dark ? 0.25 : 0.33) : (dark ? 0.12 : 0.22), alpha: 1).cgColor : nil
-    glassIcon.alphaValue = pressed ? 0.72 : 1
+    glassIcon.alphaValue = pressed ? 0.72 : isHovered ? 1 : 0.90
     solidIcon.alphaValue = pressed ? 0.72 : 1
   }
 
@@ -480,7 +664,112 @@ private final class PictureInPictureGlassButton: NSView {
     if click { _ = invoke?() }
   }
 
+  override func mouseDragged(with event: NSEvent) {}
+
   override func accessibilityPerformPress() -> Bool {
     !isHidden && (invoke?() ?? false)
+  }
+}
+
+@MainActor
+private final class PictureInPictureProgress: NSView {
+  let glass = NSGlassEffectView()
+  private let track = NSView()
+  private let fill = NSView()
+  var seek: ((Double) -> Bool)?
+  var previewChanged: (() -> Void)?
+  var scrubEnded: ((NSPoint) -> Void)?
+  private(set) var preview: Double?
+  var canSeek = false
+  var trackHeight: CGFloat = 5 { didSet { if oldValue != trackHeight { needsLayout = true } } }
+  var fraction: Double = 0 { didSet { if oldValue != fraction { needsLayout = true } } }
+  var solidTrack = false { didSet { updateAppearance() } }
+
+  init() {
+    super.init(frame: .zero)
+    track.wantsLayer = true
+    fill.wantsLayer = true
+    glass.style = .clear
+    glass.contentView = track
+    track.addSubview(fill)
+    addSubview(glass)
+    updateAppearance()
+    setAccessibilityElement(true)
+    setAccessibilityRole(.slider)
+    setAccessibilityLabel("Playback Position")
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    glass.frame = NSRect(x: 0, y: bounds.midY - trackHeight / 2, width: bounds.width, height: trackHeight)
+    glass.cornerRadius = trackHeight / 2
+    track.frame = solidTrack ? glass.frame : glass.bounds
+    track.layer?.cornerRadius = trackHeight / 2
+    track.layer?.masksToBounds = true
+    fill.frame = NSRect(x: 0, y: 0, width: track.bounds.width * fraction, height: trackHeight)
+  }
+
+  private func updateAppearance() {
+    if solidTrack {
+      glass.contentView = nil
+      if track.superview !== self { addSubview(track) }
+    } else if glass.contentView !== track {
+      glass.contentView = track
+    }
+    glass.isHidden = solidTrack
+    track.layer?.backgroundColor = NSColor(white: solidTrack ? 0.25 : 1, alpha: solidTrack ? 1 : 0.28).cgColor
+    needsLayout = true
+    fill.layer?.backgroundColor = NSColor.white.cgColor
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override var mouseDownCanMoveWindow: Bool { false }
+
+  private func fraction(at event: NSEvent) -> Double {
+    min(1, max(0, convert(event.locationInWindow, from: nil).x / max(1, bounds.width)))
+  }
+
+  func cancelScrub() {
+    guard preview != nil else { return }
+    preview = nil
+    previewChanged?()
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard canSeek else { return }
+    preview = fraction(at: event)
+    previewChanged?()
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard preview != nil else { return }
+    preview = fraction(at: event)
+    previewChanged?()
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard preview != nil else { return }
+    preview = nil
+    if seek?(fraction(at: event)) != true { previewChanged?() }
+    scrubEnded?(event.locationInWindow)
+  }
+
+  override func accessibilityValue() -> Any? { NSNumber(value: fraction) }
+  override func accessibilityMinValue() -> Any? { NSNumber(value: 0) }
+  override func accessibilityMaxValue() -> Any? { NSNumber(value: 1) }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    guard canSeek, let number = value as? NSNumber, number.doubleValue.isFinite else { return }
+    _ = seek?(min(1, max(0, number.doubleValue)))
+  }
+
+  override func accessibilityPerformIncrement() -> Bool {
+    canSeek && (seek?(min(1, fraction + 0.05)) ?? false)
+  }
+
+  override func accessibilityPerformDecrement() -> Bool {
+    canSeek && (seek?(max(0, fraction - 0.05)) ?? false)
   }
 }

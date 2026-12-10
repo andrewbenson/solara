@@ -3467,8 +3467,10 @@ static BOOL PinnedLinkGestureBypassed() {
   if ([kind isEqualToString:@"pipCaption"]) {
     if (_tab == tab && _inPictureInPicture) {
       NSString *request = Field<NSString>(dict, @"request");
+      double position = 0, duration = 0;
+      if (!Finite(dict, @"position", &position) || !Finite(dict, @"duration", &duration)) duration = 0;
       if (request.length == 36)
-        solaracore_pip::CaptionReceived(self, Text(dict, @"text", 2048) ?: @"", Flag(dict, @"enabled"), request, frameId);
+        solaracore_pip::CaptionReceived(self, Text(dict, @"text", 2048) ?: @"", Flag(dict, @"enabled"), request, frameId, position, duration);
     }
   } else if ([kind isEqualToString:@"hello"]) {
     PeekTrace(@{@"event" : @"hello", @"main" : @(main), @"frame" : frameId ?: @"", @"url" : Text(dict, @"url", 8192) ?: @""});
@@ -3605,6 +3607,12 @@ static NSMutableOrderedSet<NSString *> *ScriptFramesOf(SolaraCoreTab *tab) {
     [self callFrame:@"" kind:@"pipCaptions" json:json];
     for (NSString *frameId in [ScriptFramesOf(_tab) copy]) [self callFrame:frameId kind:@"pipCaptions" json:json];
   }
+  return YES;
+}
+
+- (BOOL)seekPictureInPictureVideo:(double)fraction frame:(NSString *)frame {
+  if (!_tab || !_inPictureInPicture || !std::isfinite(fraction) || fraction < 0 || fraction > 1) return NO;
+  [self callFrame:frame kind:@"pipSeek" json:JSONString(@{@"fraction" : @(fraction)})];
   return YES;
 }
 

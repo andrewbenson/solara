@@ -659,7 +659,7 @@ final class ProbeHost {
       return SolaraCoreWebView.devPictureInPicture()
     case "media.pipAction":
       guard keys == ["action"], let action = args["action"] as? String, action.utf8.count <= 128,
-        action.range(of: #"^(zoom:(video|document)|placement:(video|document)|swipeFocus(:[0-9]{1,8})?|frame:\{\{[-0-9., ]+\}, \{[0-9., ]+\}\}|swipe:48,24,24,window|throw|chrome(?::(?:light|dark|reduced|rest|press:(?:backToTab|close|minimize|mute|playPause)))?|snapshot:(?:glass-(?:light|dark|reduced)|captions-(?:native|youtube|netflix))|drag:72,36,9,8,0)$"#,
+        action.range(of: #"^(zoom:(video|document)|placement:(video|document)|swipeFocus(:[0-9]{1,8})?|frame:\{\{[-0-9., ]+\}, \{[0-9., ]+\}\}|swipe:48,24,24,window|throw|skipBack|skipForward|chrome(?::(?:light|dark|reduced|rest|hover|press:(?:backToTab|close|minimize|mute|playPause|skipBack|skipForward)|scrub:(?:0(?:\.[0-9]{1,4})?|1)(?:,(?:0(?:\.[0-9]{1,4})?|1))?))?|snapshot:(?:glass-(?:light|dark|reduced)|captions-(?:native|youtube|netflix)|chrome-(?:420|320|260)-(?:light|reduced))|drag:72,36,9,8,0)$"#,
           options: .regularExpression) != nil else { throw ProbeFailure.invalidArgument }
       return SolaraCoreWebView.devPictureInPictureAction(action)
     case "media.pipTabs":

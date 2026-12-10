@@ -248,12 +248,24 @@
   };
 
   const pictureInPictureElement = Object.getOwnPropertyDescriptor(Document.prototype, "pictureInPictureElement")?.get;
-  handlers.pipCaptions = ({ request }) => {
+  const currentPiPVideo = () => {
     const video = pictureInPictureElement && apply(pictureInPictureElement, document, []);
-    if (!(video instanceof HTMLVideoElement) || !video.isConnected) return;
+    return video instanceof HTMLVideoElement && video.isConnected ? video : null;
+  };
+  const seekablePiPDuration = (video) =>
+    Number.isFinite(video.duration) && video.duration > 0 && video.seekable.length > 0 ? video.duration : null;
+  handlers.pipSeek = ({ fraction }) => {
+    const video = currentPiPVideo();
+    if (!video || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) return;
+    const duration = seekablePiPDuration(video);
+    if (duration !== null) video.currentTime = duration * fraction;
+  };
+  handlers.pipCaptions = ({ request }) => {
+    const video = currentPiPVideo();
+    if (!video) return;
     const state = solaraCaptionReader(video, location.hostname)?.read() ?? { enabled: false, text: "" };
     const text = video.seeking || video.ended ? "" : state.text.slice(0, 2048);
-    send("pipCaption", { request, enabled: state.enabled, text });
+    send("pipCaption", { request, enabled: state.enabled, text, position: video.currentTime, duration: seekablePiPDuration(video) });
   };
 
   const typedByUser = new WeakSet();

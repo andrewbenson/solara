@@ -44,7 +44,7 @@ window.openClip = async () => {
     v.srcObject = null;
     v.muted = false;
     v.loop = true;
-    v.src = "/clip.mp4";
+    v.src = "/clip.mp4?transport";
   }
   await v.play();
   await v.requestPictureInPicture();
@@ -59,10 +59,11 @@ window.openDocument = async () => {
 const clip = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../.claude/skills/release/scripts/pages/clip.mp4"));
 const captionFixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures/pip-captions");
 const captionHosts = { native: "127.0.0.1", youtube: "www.youtube.com", netflix: "www.netflix.com" };
+const transportClip = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures/pip-transport.mp4"));
 const captionClip = process.env.SOLARA_PIP_CAPTION_SAMPLE ? readFileSync(process.env.SOLARA_PIP_CAPTION_SAMPLE) : clip;
 const serveFixture = (request, response) => {
-  const movie = request.socket.encrypted ? captionClip : clip;
-  if (request.url === "/clip.mp4") {
+  const movie = request.socket.encrypted ? captionClip : request.url === "/clip.mp4?transport" ? transportClip : clip;
+  if (request.url === "/clip.mp4" || request.url === "/clip.mp4?transport") {
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? "");
     const from = range?.[1] ? Number(range[1]) : 0;
     const to = range?.[2] ? Math.min(Number(range[2]), movie.length - 1) : movie.length - 1;
@@ -308,7 +309,7 @@ async function windowChecks() {
     const state = await chrome();
     assert.ok(state?.glass, "Swift Liquid Glass chrome is missing");
     assert.equal(state.engineControlsHidden, true);
-    assert.deepEqual(Object.keys(state.buttons).sort(), ["backToTab", "close", "minimize", "mute", "playPause"]);
+    for (const button of ["backToTab", "close", "minimize", "mute", "playPause"]) assert.ok(state.buttons[button]);
     assert.equal(state.hovered, false);
     const systemDark = spawnSync("defaults", ["read", "-g", "AppleInterfaceStyle"], { encoding: "utf8", timeout: 5000 }).stdout.trim() === "Dark";
     assert.equal(state.appearance, systemDark ? "dark" : "light", "the glass doesn't follow the system appearance");
@@ -333,7 +334,7 @@ async function windowChecks() {
       assert.deepEqual(close, [8, 8, 28, 28]);
       assert.deepEqual(backToTab, [width - 36, 8, 28, 28]);
       assert.deepEqual(minimize, [width - 70, 8, 28, 28]);
-      assert.deepEqual(mute, [width - 36, height - 36, 28, 28]);
+      assert.deepEqual(mute, [width - 36, height - (state.progress?.visible ? 64 : 36), 28, 28]);
       assert.deepEqual(playPause, [Math.round((width - 44) / 2), Math.round((height - 44) / 2), 44, 44]);
       const png = await action(`snapshot:glass-${appearance}`);
       assert.ok(existsSync(png), "PiP snapshot did not write a PNG");
@@ -391,12 +392,128 @@ async function windowChecks() {
   const closed = () => deadline("the Swift control closed video PiP", async () => !(await snapshots()).some((window) => window.visible && window.video));
   await rep.check("PiP glass play and pause control the video", async () => {
     assert.equal(await page.eval("openClip()", { userGesture: true }), "clip opened");
-    await deadline("the clip plays in PiP", () => page.eval("!v.paused && v.currentSrc.endsWith('/clip.mp4') && document.pictureInPictureElement === v"));
+    await deadline("the clip plays in PiP", () => page.eval("!v.paused && v.currentSrc.endsWith('/clip.mp4?transport') && document.pictureInPictureElement === v"));
     await open();
     await press("playPause");
     await deadline("video paused", () => page.eval("v.paused"));
     await press("playPause");
     await deadline("video playing again", () => page.eval("!v.paused"));
+  });
+  const resizeChrome = async (width) => {
+    const height = Math.round(width * 9 / 16);
+    await action(`frame:{{${chromeX}, ${chromeY}}, {${width}, ${height}}}`);
+    await action("chrome:light");
+    return deadline(`PiP content at ${width} pt with its timeline`, async () => {
+      const state = await chrome();
+      return state?.size[0] === width && state.progress?.visible ? state : null;
+    });
+  };
+  await rep.check("PiP width thresholds at 279, 280, 399 and 400 pt", async () => {
+    try {
+      for (const width of [279, 280, 399, 400]) {
+        const state = await resizeChrome(width);
+        const expected = ["backToTab", "close", "minimize", "playPause"];
+        if (width >= 280) expected.push("mute", "skipBack", "skipForward");
+        assert.deepEqual(state.shown, expected.sort());
+        assert.equal(state.progress.visible, true);
+        assert.equal(state.progress.trackHeight, width < 280 ? 3 : 5);
+        assert.equal(state.progress.timesVisible, width >= 400);
+        if (width >= 400) {
+          assert.match(state.progress.elapsed, /^\d+:\d{2}$/);
+          assert.match(state.progress.remaining, /^−\d+:\d{2}$/);
+        }
+        assert.ok(state.progress.frame[1] > state.size[1] * 0.75);
+        if (width >= 280) {
+          assert.ok(state.buttons.skipBack[0] < state.buttons.playPause[0]);
+          assert.ok(state.buttons.skipForward[0] > state.buttons.playPause[0]);
+        }
+      }
+    } finally {
+      await resizeChrome(400);
+    }
+  });
+  await rep.check("PiP chrome snapshots at 420, 320 and 260 pt", async () => {
+    const pngs = {};
+    try {
+      for (const width of [420, 320, 260]) {
+        for (const appearance of ["light", "reduced"]) {
+          await resizeChrome(width);
+          await action(`chrome:${appearance}`);
+          const png = await action(`snapshot:chrome-${width}-${appearance}`);
+          assert.ok(existsSync(png), `no snapshot at ${width} pt (${appearance})`);
+          pngs[`${width}-${appearance}`] = png;
+        }
+      }
+    } finally {
+      await resizeChrome(400);
+    }
+    evidence.chromeSnapshots = pngs;
+    return pngs;
+  });
+  const atFraction = async (fraction) => {
+    await deadline(`video position at ${fraction} of its duration`, () =>
+      page.eval(`!v.seeking && Math.abs(v.currentTime - v.duration * ${fraction}) < 0.08`));
+  };
+  await rep.check("PiP clear glass backdrop is active above the remote video in each focus state", async () => {
+    const video = await current("video");
+    const snapshot = await app.snapshot({ fields: ["windows.chromeWindowNumber"] });
+    const browser = snapshot.windows.find(({ id }) => id === "w-pip").chromeWindowNumber;
+    const focus = (number) => action(`swipeFocus:${number}`).then(JSON.parse);
+    const initial = await focus(0);
+    const states = [[0, false, false], [browser, true, false]];
+    if (initial.canBecomeKey) states.push([video.window, true, true]);
+    try {
+      const results = [];
+      for (const [number, appActive, keyWindow] of states) {
+        const focusState = await focus(number);
+        assert.equal(focusState.systemActive, false);
+        assert.equal(focusState.appActive, appActive);
+        assert.equal(focusState.pipKey, keyWindow);
+        await action("chrome:hover");
+        const state = await chrome();
+        assert.equal(state.hoveredControl, "close");
+        assert.equal(state.appActive, appActive);
+        assert.equal(state.keyWindow, keyWindow);
+        assert.deepEqual(Object.keys(state.glassSurfaces).sort(), [...state.shown, "progress"].sort());
+        for (const [name, surface] of Object.entries(state.glassSurfaces)) {
+          assert.deepEqual(surface, { active: true, aboveVideo: true }, `${name}: ${JSON.stringify(state.glassSurfaces)}`);
+        }
+        results.push({ focusState, surfaces: state.glassSurfaces });
+      }
+      return { results, pipCanBecomeKey: initial.canBecomeKey };
+    } finally {
+      await focus(0);
+      await action("chrome:light");
+    }
+  });
+  const checkSkip = async (activate) => {
+    const duration = await page.eval("v.duration");
+    assert.ok(duration > 0);
+    for (const direction of [-1, 1]) {
+      await page.eval("v.pause(); v.currentTime = v.duration / 2; true");
+      await atFraction(0.5);
+      await activate(direction);
+      await atFraction(Math.max(0, Math.min(1, 0.5 + direction * 10 / duration)));
+    }
+    return { duration };
+  };
+  await rep.check("PiP glass skip buttons seek backwards and forwards", () =>
+    checkSkip((direction) => press(direction < 0 ? "skipBack" : "skipForward")));
+  await rep.check("PiP left and right video thirds still skip", () =>
+    checkSkip((direction) => action(direction < 0 ? "skipBack" : "skipForward")));
+  await rep.check("PiP bottom progress bar seeks on click and drag at all widths", async () => {
+    try {
+      for (const width of [279, 280, 400]) {
+        await resizeChrome(width);
+        assert.equal(await action("chrome:scrub:0.25"), "clicked");
+        await atFraction(0.25);
+        assert.equal(await action("chrome:scrub:0.3,0.75"), "clicked");
+        await atFraction(0.75);
+      }
+    } finally {
+      await page.eval("v.play().then(() => true)");
+      await resizeChrome(400);
+    }
   });
   await rep.check("PiP glass mute toggles in both directions", async () => {
     const muted = await page.eval("v.muted");

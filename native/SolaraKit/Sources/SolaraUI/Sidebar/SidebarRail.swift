@@ -610,16 +610,13 @@ final class RailNewTabView: SidebarRowView {
 @MainActor
 final class RailDividerView: SidebarRowView {
   private let line = CALayer()
-  private let trailingLine = CALayer()
 
   override var pressScales: Bool { false }
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    for segment in [line, trailingLine] {
-      segment.actions = SurfaceLayer.noActions
-      body.layer?.addSublayer(segment)
-    }
+    line.actions = SurfaceLayer.noActions
+    body.layer?.addSublayer(line)
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -630,12 +627,7 @@ final class RailDividerView: SidebarRowView {
     guard let context else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    for segment in [line, trailingLine] { segment.backgroundColor = context.palette.divider.cgColor }
-    let split = context.host.primaryWindowSyncTooltip != nil
-    if trailingLine.isHidden == split {
-      trailingLine.isHidden = !split
-      needsLayout = true
-    }
+    line.backgroundColor = context.palette.divider.cgColor
     CATransaction.commit()
   }
 
@@ -643,11 +635,7 @@ final class RailDividerView: SidebarRowView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     let width = (bounds.width * 0.5).rounded()
-    let x = ((bounds.width - width) / 2).rounded()
-    let y = ((bounds.height - 1) / 2).rounded()
-    let segment = trailingLine.isHidden ? width : max(0, ((width - SidebarMetrics.syncGlyphBox) / 2 - 2).rounded(.down))
-    line.frame = CGRect(x: x, y: y, width: segment, height: 1)
-    trailingLine.frame = CGRect(x: x + width - segment, y: y, width: segment, height: 1)
+    line.frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - 1) / 2).rounded(), width: width, height: 1)
     CATransaction.commit()
   }
 }

@@ -337,7 +337,7 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
       "chrome": chrome.isHidden ? NSNull() : chrome.describe(), "downloads": chrome.downloadsRect.map(rect) ?? NSNull(),
     ]
     #if DEBUG
-    snapshot["primarySyncMark"] = host.view.current?.debugPrimarySyncMark()
+    snapshot["primarySyncMark"] = chrome.describe()["headerSync"]
     #endif
     return snapshot
   }
@@ -1217,7 +1217,8 @@ struct NativeLayoutAppearance {
       dark: look.dark, theme: look.tokens, dots: dots, savedWidth: geometry.savedWidth, iconsOnly: geometry.iconsOnly,
       dropOver: dropOver, update: update, currentProfileId: window.profileId,
       sidebarPosition: NativeWindowShell.nativeLayoutActive(windowId) ? window.effectiveSidebarPosition(state.settings) : "left",
-      windowFullscreen: windowFullscreen, linkedWindowName: state.syncedWindowTitle(windowId))
+      windowFullscreen: windowFullscreen, linkedWindowName: state.syncedWindowTitle(windowId),
+      syncTooltip: NativeSidebarShell.primarySyncTooltip(state: state, windowId: windowId))
   }
 
   func controls(state: BrowserState, window: BrowserWindow) -> StripControlsState {

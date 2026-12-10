@@ -11,7 +11,7 @@ import SolaraSyncAdapter
 public enum SyncSuiteProbe {
   private static let extensions = Set(["hkgfoiooedgoejojocmhlaklaeopbecg", "aapbdbdomjkkjkaonfhkkikfgjllcleb"])
   private static let workspace = Set(["newTab", "closeTab", "settleNewTab", "pinTabs", "placeTabs", "groupTabs",
-    "updateGroup", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow",
+    "updateGroup", "createProfile", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow",
     "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow", "reopenClosedWindow"])
   private static let bookmarks = Set(["addBookmark", "addBookmarkFolder", "removeBookmark", "updateBookmark", "moveBookmark"])
 

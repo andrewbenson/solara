@@ -45,13 +45,14 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
   public var windowFullscreen: Bool?
   public var update: SidebarUpdatePillState?
   public var linkedWindowName: String?
+  public var syncTooltip: String?
 
   public var rail: Bool { iconsOnly == true }
 
   public init(
     controls: StripControlsState, downloads: Bool, addressBar: Bool, dark: Bool, theme: [String: String], dots: [SidebarChromeDot], savedWidth: Double,
     iconsOnly: Bool = false, dropOver: Bool = false, update: SidebarUpdatePillState? = nil, currentProfileId: String? = nil, sidebarPosition: String? = nil,
-    windowFullscreen: Bool? = nil, linkedWindowName: String? = nil
+    windowFullscreen: Bool? = nil, linkedWindowName: String? = nil, syncTooltip: String? = nil
   ) {
     self.controls = controls
     self.downloads = downloads
@@ -67,6 +68,7 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
     self.sidebarPosition = sidebarPosition
     self.windowFullscreen = windowFullscreen
     self.linkedWindowName = linkedWindowName
+    self.syncTooltip = syncTooltip
   }
 
   public static func decode(_ json: String) -> SidebarChromeState? {
@@ -100,6 +102,10 @@ public enum SidebarChromeMetrics {
   public static let headerRight: CGFloat = 7
   public static let controlTop: CGFloat = 10
   public static let downloadsBox: CGFloat = 34
+  public static let syncFade: TimeInterval = 0.15
+  public static let syncSymbol: CGFloat = 16
+  public static let syncNameGap: CGFloat = 6
+  public static var syncOverlap: CGFloat { StripControlsLayout.pad + (downloadsBox - syncSymbol) / 2 - syncNameGap }
   public static let footerDownloadsBottom: CGFloat = (40 - 34) / 2
   public static let inset: CGFloat = 6
   public static let resizeStrip: CGFloat = 4
@@ -216,6 +222,8 @@ public final class SidebarChromeView: NSView {
   let indicator = StripProfileIndicator()
   let headerProfile = StripIconButton()
   let headerDownloads = StripIconButton()
+  let headerSync = StripIconButton()
+  private var headerHovered = false
   let footerDownloads = StripIconButton()
   let resize = SidebarResizeHandle()
   let updatePill = SidebarUpdatePill()
@@ -260,6 +268,10 @@ public final class SidebarChromeView: NSView {
       button.onPress = { [weak self] in self?.onAction(.toggleDownloads) }
       if button === headerDownloads { fullScreenHeader.addSubview(button) } else { addSubview(button) }
     }
+    headerSync.radius = 10
+    headerSync.isHidden = true
+    headerSync.alphaValue = 0
+    fullScreenHeader.addSubview(headerSync)
     headerProfile.radius = 8
     headerProfile.isHidden = true
     headerProfile.onPress = { [weak self] in
@@ -448,7 +460,9 @@ public final class SidebarChromeView: NSView {
     let inHeader = !state.addressBar && !state.rail
     let windowFullscreen = state.windowFullscreen ?? observedWindowFullscreen ?? window?.styleMask.contains(.fullScreen) ?? false
     let leadingAtEdge = windowFullscreen || state.sidebarPosition == "right"
+    let syncShown = inHeader && state.syncTooltip != nil
     let room = SidebarChromeMetrics.indicatorRoom(width: width, downloads: state.downloads, windowFullscreen: leadingAtEdge)
+      - (syncShown ? SidebarChromeMetrics.downloadsBox - SidebarChromeMetrics.syncOverlap : 0)
     let layout = StripControlsLayout.indicator(
       textWidth: StripControlsLayout.nameWidth(controls.title), room: room, incognito: controls.incognito, profiles: controls.profiles)
     let leadingTrim: CGFloat = leadingAtEdge ? 0 : 5
@@ -470,6 +484,14 @@ public final class SidebarChromeView: NSView {
         tooltip: controls.downloadsOpen ? nil : controls.downloadsTooltip)
     }
     headerDownloads.isHidden = !inHeader || !state.downloads
+    headerSync.set(
+      "arrow.triangle.2.circlepath.circle", size: SidebarChromeMetrics.syncSymbol, weight: .regular, color: color("icon"), hover: .clear, pressed: .clear,
+      tooltip: state.syncTooltip)
+    headerSync.name = state.syncTooltip
+    headerSync.isHidden = !syncShown
+    let syncX = indicator.isHidden ? SidebarChromeMetrics.indicatorLeading(windowFullscreen: leadingAtEdge) + leadingTrim : indicator.frame.maxX - SidebarChromeMetrics.syncOverlap
+    headerSync.frame = NSRect(x: syncX, y: SidebarChromeMetrics.controlTop, width: box, height: box)
+    revealSync(animated: false)
     headerDownloads.frame = NSRect(x: width - SidebarChromeMetrics.headerRight - box, y: SidebarChromeMetrics.controlTop, width: box, height: box)
     footerDownloads.isHidden = !(SidebarChromeMetrics.footerDownloads(state) && state.downloads)
     footerDownloads.frame = NSRect(
@@ -735,6 +757,11 @@ public final class SidebarChromeView: NSView {
 
   private func hover(at point: NSPoint?) {
     let headerPoint = point.map { CGPoint(x: $0.x, y: $0.y - fullScreenHeaderOffset) }
+    let overHeader = headerPoint.map { fullScreenHeader.bounds.contains($0) } ?? false
+    if overHeader != headerHovered {
+      headerHovered = overHeader
+      revealSync(animated: true)
+    }
     headerProfile.hovered = headerPoint.map { !headerProfile.isHidden && headerProfile.frame.contains($0) } ?? false
     indicator.hovered = headerPoint.map { !indicator.isHidden && indicator.frame.contains($0) } ?? false
     headerDownloads.hovered = headerPoint.map { !headerDownloads.isHidden && headerDownloads.frame.contains($0) } ?? false
@@ -745,6 +772,19 @@ public final class SidebarChromeView: NSView {
       dot.setHovered(point.map {
         !profileScroll.isHidden && profileScroll.frame.contains($0) && dot.bounds.contains(dot.convert($0, from: self))
       } ?? false)
+    }
+  }
+
+  private func revealSync(animated: Bool) {
+    let target: CGFloat = headerHovered && !headerSync.isHidden ? 1 : 0
+    guard headerSync.alphaValue != target else { return }
+    guard animated else {
+      headerSync.alphaValue = target
+      return
+    }
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = SidebarChromeMetrics.syncFade
+      headerSync.animator().alphaValue = target
     }
   }
 
@@ -764,6 +804,11 @@ public final class SidebarChromeView: NSView {
       "headerProfileHovered": headerProfile.hovered,
       "indicatorHovered": indicator.hovered,
       "headerDownloads": headerDownloads.isHidden ? NSNull() : rect(headerDownloads),
+      "headerSync": headerSync.isHidden ? NSNull() : [
+        "rect": rect(headerSync), "alpha": Double(headerSync.alphaValue), "headerHovered": headerHovered,
+        "tooltip": headerSync.toolTip ?? "", "accessibilityLabel": headerSync.accessibilityLabel() ?? "",
+        "accessibilityElement": headerSync.isAccessibilityElement(),
+      ] as [String: Any],
       "footerDownloads": footerDownloads.isHidden ? NSNull() : rect(footerDownloads),
       "resize": rect(resize),
       "update": updatePill.isHidden ? NSNull() : ["text": updatePill.text, "rect": rect(updatePill)],

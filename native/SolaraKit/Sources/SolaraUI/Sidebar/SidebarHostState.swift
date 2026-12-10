@@ -57,7 +57,6 @@ public struct SidebarHostState: Decodable, Equatable, Sendable {
   public var addressBar: Bool
   public var tidy: Bool
   public var clear: Bool = false
-  public var primaryWindowSyncTooltip: String? = nil
   public var iconRing: Bool = false
   public var newTabAtTop: Bool = false
   public var incognito: Bool = false
@@ -113,7 +112,6 @@ public struct SidebarHostState: Decodable, Equatable, Sendable {
     out.incognito = look.incognito
     out.pages = nil
     if look.profileId != profileId {
-      out.primaryWindowSyncTooltip = nil
       out.player = nil
       out.stack = nil
       out.upsell = nil

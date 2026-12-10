@@ -284,7 +284,6 @@ final class SidebarHost {
     host.cleaned = WorkspaceCleanup.cleanedCount(state: state, windowId: windowId, now: Date().timeIntervalSince1970 * 1000)
     host.upsell = NativeSidebarMaintenance.suggestion(windowId: windowId, state: state)
     host.addressBar = addressBar
-    host.primaryWindowSyncTooltip = NativeSidebarShell.primarySyncTooltip(state: state, windowId: windowId)
     host.applyRowPreferences(state: state, windowId: windowId)
     host.pip = window.tabIds.filter { NowPlayingStore.shared.pictureInPicture[$0] != nil }
     host.capture = NowPlayingStore.shared.capture

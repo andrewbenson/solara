@@ -10,9 +10,9 @@ import { seedCommitted } from "../../../packages/sync/scripts/committed-join-fix
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings", "sync", "calibrate"];
+const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings", "primary-window", "sync", "calibrate"];
 const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings"];
-const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--omnibox-only]
+const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--shots <dir>] [--omnibox-only]
 
 Solara launched with React Native off by default, read only through native probes. The Settings leg
 also uses a React Native control to exercise the existing JavaScript CSV entry points.
@@ -40,6 +40,8 @@ listener this script owns, so any request React Native makes for its bundle or t
   onboarding  finish a fresh setup, resume a committed join, show the safe-mode notice and deliver an external URL
   little-solara  open an outside link in Little Solara, use its native chrome, expand and close
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
+  primary-window  native layout: a second window of a synced profile shows the mark in the full sidebar and rail.
+           Closing it or turning off sync hides the glyph live. --shots writes full and rail captures in light and dark.
   sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
            joins with A's recovery phrase, a profile rename on each reaches the other), then a third with React Native
            on, its JS from Metro on METRO_PORT, joins, swaps renames with A and keeps syncing while its JS thread is
@@ -61,7 +63,11 @@ if (args.includes("--list")) {
 }
 const jsonAt = args.indexOf("--json");
 const jsonFile = jsonAt >= 0 ? resolve(args[jsonAt + 1] ?? "") : null;
-const positional = args.filter((a, i) => !a.startsWith("--") && (jsonAt < 0 || i !== jsonAt + 1));
+const shotsAt = args.indexOf("--shots");
+if (shotsAt >= 0) assert.ok(args[shotsAt + 1] && !args[shotsAt + 1].startsWith("--"), "--shots needs a directory");
+const shots = shotsAt >= 0 ? resolve(args[shotsAt + 1]) : null;
+const positional = args.filter((a, i) => !a.startsWith("--") &&
+  (jsonAt < 0 || i !== jsonAt + 1) && (shotsAt < 0 || i !== shotsAt + 1));
 if (args.includes("--help") || !positional.length) {
   console.log(HELP);
   process.exit(args.includes("--help") ? 0 : 2);
@@ -326,6 +332,7 @@ if (legs.includes("onboarding")) await runOnboarding();
 if (legs.includes("little-solara")) await runLittleSolara();
 if (legs.includes("newtab")) await runNewTab();
 if (legs.includes("settings")) await runSettingsActions();
+if (legs.includes("primary-window")) await runPrimaryWindowMark();
 if (legs.includes("sync")) await runNativeSync();
 if (legs.includes("layout")) await runLayout();
 if (legs.includes("calibrate")) {
@@ -544,6 +551,93 @@ async function runOnboarding() {
   } finally {
     pages.close();
     metro.close();
+  }
+}
+
+async function runPrimaryWindowMark() {
+  const pages = await listenPages();
+  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const folder = join(scratch, "primary-window-sync");
+  const tooltip = "These tabs sync with your other Macs";
+  mkdirSync(folder);
+  let app;
+  try {
+    await check("primary-window-sync-glyph-follows-open-windows", async () => {
+      app = await start("primary-window", {
+        off: true, metro, pages, tabs: 3,
+        env: { SOLARA_NATIVE_SYNC: "1", SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_REDESIGN: "0", SOLARA_TEST_REAUTH: "granted" },
+        settings: { tabLayout: "sidebar", shareTabsAcrossWindows: false, sidebarIconsOnly: false, appearance: "light",
+          warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
+      });
+      await storeOpened(app);
+      await until("the Swift session is ready to create an installation", () => app.probe("sync.status"),
+        (status) => status.engine === "swift" && status.status === "off");
+      const enabled = await enableSwiftFixture(app);
+      assert.equal(enabled.enabled, true, `sync enabled on the fixture profile (${enabled.failure})`);
+      await until("the initial sync cycle settles", () => app.probe("sync.drive", { action: "state" }),
+        (s) => s.status === "updated" && s.lastSyncedAt > 0, 60000);
+
+      const ordinaryWindows = (s) => s.windows.filter((w) => w.kind === "browser" && !w.incognito);
+      const mark = (shown, count, mode, appearance, divider) => until(
+        `the ${appearance} ${mode} sync glyph is ${shown ? "visible" : "hidden"} with ${count} ordinary window(s)`,
+        async () => {
+          const s = await snapshot(app);
+          const sidebar = browserWindow(s)?.sidebarShell;
+          return { windows: ordinaryWindows(s).map(({ id, profileId }) => ({ id, profileId })),
+            sidebar: sidebar?.primarySyncMark, secondMark: ordinaryWindows(s).find((w) => w.id !== "w1")?.sidebarShell?.primarySyncMark };
+        },
+        ({ windows, sidebar, secondMark }) => windows.length === count && windows.every((w) => w.profileId === "default") &&
+          sidebar?.mode === mode && sidebar.dark === (appearance === "dark") && sidebar.visible === shown && sidebar.divider === divider &&
+          (!shown || sidebar.symbol === "icloud" && sidebar.tooltip === tooltip && sidebar.accessibilityLabel === tooltip) &&
+          secondMark?.visible !== true);
+      const workspace = (method, ...parameters) => app.probe("sync.suite", { action: "workspace", method, parameters });
+      const capture = async (mode, appearance) => {
+        if (!shots) return;
+        mkdirSync(shots, { recursive: true });
+        const image = await app.probe("view.capture", { windowId: "w1" }, { timeout: 15000 });
+        copyFileSync(join(app.data, image.artifact), join(shots, `primary-sync-${mode}-${appearance}.png`));
+      };
+
+      const one = await mark(false, 1, "full", "light", false);
+      await press(app, "n", 45, ["command"], inPage);
+      const noPins = await mark(true, 2, "full", "light", false);
+      const second = noPins.windows.find((w) => w.id !== "w1");
+      await workspace("pinTabs", ["t2"], true, true);
+      await workspace("pinTabs", ["t3"], true, false);
+      const tile = await until("the fixed pinned tile is visible", async () =>
+        (await app.probe("sidebar.row", { windowId: "w1", id: "t3" })).frame, (frame) => frame?.width > 0);
+      assert.equal((await app.probe("input.click", {
+        windowId: "w1", x: tile.x + tile.width / 2, y: tile.y + tile.height / 2,
+      })).delivered, true);
+      await until("the fixed pinned tile is selected", () => snapshot(app),
+        (s) => browserWindow(s)?.selectedTabId === "t3");
+      const full = await mark(true, 2, "full", "light", true);
+      await capture("full", "light");
+      await workspace("updateSettings", { appearance: "dark" });
+      await mark(true, 2, "full", "dark", true);
+      await capture("full", "dark");
+      await workspace("updateSettings", { sidebarIconsOnly: true });
+      const rail = await mark(true, 2, "rail", "dark", true);
+      await capture("rail", "dark");
+      await workspace("updateSettings", { appearance: "light" });
+      await mark(true, 2, "rail", "light", true);
+      await capture("rail", "light");
+      await workspace("pinTabs", ["t2", "t3"], false);
+      const noPinsRail = await mark(true, 2, "rail", "light", false);
+      await press(app, "w", 13, ["command"], { ...inPage, windowId: second.id });
+      const closedRail = await mark(false, 1, "rail", "light", false);
+      await workspace("updateSettings", { sidebarIconsOnly: false });
+      const closed = await mark(false, 1, "full", "light", false);
+      await press(app, "n", 45, ["command"], inPage);
+      await mark(true, 2, "full", "light", false);
+      const stopped = await app.probe("sync.suite", { action: "stop", deleteData: false }, { timeout: 30000 });
+      assert.equal(stopped.ok, true, "sync stopped while both windows stayed open");
+      const syncOff = await mark(false, 2, "full", "light", false);
+      return { one, noPins, full, rail, noPinsRail, closedRail, closed, syncOff };
+    });
+  } finally {
+    if (app) await stop(app);
+    pages.close();
   }
 }
 

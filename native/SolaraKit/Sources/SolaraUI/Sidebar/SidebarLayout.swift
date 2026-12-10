@@ -24,6 +24,9 @@ public enum SidebarMetrics {
   public static let groupBorder: CGFloat = 0.5
   public static let groupRadius: CGFloat = 12
   public static let dividerHeight: CGFloat = 16
+  static let syncGlyphBox: CGFloat = 14
+  static let syncGlyphGap: CGFloat = 5
+  static let dividerLineInset: CGFloat = 9
   public static let sectionGap: CGFloat = 7
   public static let tilesToPinnedGap: CGFloat = 6
   public static let incognitoBadge: CGFloat = 30
@@ -96,6 +99,7 @@ public struct SidebarPageLayout: Equatable, Sendable {
   public var listBottom: CGFloat = 0
   public var contentHeight: CGFloat = 0
   public var rowsHeight: CGFloat = 0
+  var openTabsTop: CGFloat = 0
   public var docked = false
   public var playerFrame: CGRect?
   public var grid = PinGrid(columns: 1, width: 0)
@@ -242,6 +246,8 @@ public struct SidebarLayout {
       y += M.sectionGap
     }
 
+    let pad = M.glowRoom + M.edgeInset
+    out.openTabsTop = y + pad
     let listHeightWithoutNewTab = y + listHeight(entries.list, newTab: false)
     let listForDock = out.fixedHeight + listHeightWithoutNewTab + M.edgeInset
     let playerHeight = input.rail ? 0 : input.playerHeight
@@ -281,7 +287,6 @@ public struct SidebarLayout {
       rows.append(SidebarItem(kind: .upsell, frame: CGRect(x: 0, y: y, width: innerWidth, height: input.upsellHeight), region: .scroll, groups: [], section: .chrome))
       y += input.upsellHeight
     }
-    let pad = M.glowRoom + M.edgeInset
     for i in rows.indices { rows[i].frame.origin.y += pad }
     out.items.append(contentsOf: rows)
     out.contentHeight = pad + y + (inlineNewTab ? M.inlineNewTabFloor : 0)

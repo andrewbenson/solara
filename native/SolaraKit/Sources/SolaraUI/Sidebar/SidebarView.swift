@@ -24,6 +24,7 @@ public final class SidebarView: NSView {
   let bottomFade = CAGradientLayer()
   private var scrimForPlayer = false
   private let document = SidebarDocumentView()
+  private var primarySyncMark: NSImageView?
   private let boxes = SidebarLayer()
   let rows = SidebarLayer()
   private let dock = SidebarLayer()
@@ -262,6 +263,7 @@ public final class SidebarView: NSView {
       return element
     }
     var chrome: [NSView] = [panels]
+    if let primarySyncMark, !primarySyncMark.isHidden { chrome.append(primarySyncMark) }
     if pillShown && !pill.isHidden { chrome.append(pill) }
     if let ownPlayer, !ownPlayer.isHidden { chrome.append(ownPlayer) }
     return children + chrome
@@ -590,6 +592,7 @@ public final class SidebarView: NSView {
     }
     boxes.frame = NSRect(x: inset, y: 0, width: width - inset * 2, height: docHeight)
     rows.frame = boxes.frame
+    placePrimarySyncMark(layout, context)
     dock.frame = bounds
     let pillSize = SidebarActivePill.size
     pill.frame = NSRect(
@@ -1030,6 +1033,51 @@ public final class SidebarView: NSView {
     syncPointer()
     onLayoutAnchorsChange?()
   }
+
+  private func placePrimarySyncMark(_ layout: SidebarPageLayout, _ context: SidebarContext) {
+    guard let tooltip = context.host.primaryWindowSyncTooltip else {
+      primarySyncMark?.isHidden = true
+      return
+    }
+    let glyph: NSImageView
+    if let primarySyncMark {
+      glyph = primarySyncMark
+    } else {
+      glyph = NSImageView()
+      glyph.image = NSImage(systemSymbolName: "icloud", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+      glyph.imageScaling = .scaleNone
+      glyph.setAccessibilityElement(true)
+      document.addSubview(glyph)
+      primarySyncMark = glyph
+    }
+    let box = SidebarMetrics.syncGlyphBox
+    let x = railShown ? (bounds.width - box) / 2 : bounds.width - SidebarMetrics.inset - SidebarMetrics.dividerLineInset - box
+    let top = layout.openTabsTop - (railShown ? SidebarRail.listTop : box)
+    let y = layout.item("divider").map { $0.frame.midY - box / 2 } ?? top
+    glyph.frame = NSRect(x: x, y: y, width: box, height: box)
+    glyph.contentTintColor = context.palette.textSecondary
+    if glyph.toolTip != tooltip {
+      glyph.toolTip = tooltip
+      glyph.setAccessibilityLabel(tooltip)
+    }
+    glyph.isHidden = false
+  }
+
+  #if DEBUG
+  public func debugPrimarySyncMark() -> [String: Any] {
+    let glyph = primarySyncMark
+    return [
+      "visible": glyph.map { !$0.isHiddenOrHasHiddenAncestor && $0.image != nil } ?? false,
+      "symbol": glyph?.image != nil ? "icloud" : "",
+      "tooltip": glyph?.toolTip ?? "",
+      "accessibilityLabel": glyph?.accessibilityLabel() ?? "",
+      "mode": railShown ? "rail" : "full",
+      "dark": context?.palette.dark ?? false,
+      "divider": pageLayout.item("divider") != nil,
+    ]
+  }
+  #endif
 
   private func syncPill() {
     let top = scroll.contentView.bounds.minY

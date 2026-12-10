@@ -69,6 +69,9 @@ public struct BrowserMenuContext {
 
   public func row(_ command: String, arg: String? = nil) -> BrowserMenuRow? {
     if let row = ViewMenuCommand.row(command, arg: arg, windowId: window?.id, state: state, product: product) { return row }
+    if command == "makePrimaryWindow" {
+      return BrowserMenuRow(checked: window.map { state.isPrimaryWindow($0.id) } ?? false)
+    }
     var row = BrowserMenuRow()
     let hasPage = window != nil && page?.url.isEmpty == false
     if Self.anyPageCommands.contains(command) || Self.externalPageCommands.contains(command) {

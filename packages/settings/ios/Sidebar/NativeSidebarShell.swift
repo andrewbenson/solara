@@ -4,6 +4,7 @@ import SolaraShell
 import Foundation
 import SolaraModel
 import SolaraStore
+import SolaraSyncAdapter
 import SolaraUI
 
 @MainActor
@@ -12,6 +13,8 @@ enum NativeSidebarShell {
   private static var observer: UUID?
   private static var shellAppeared: NSObjectProtocol?
   private static var columns: [String: SidebarShellColumn] = [:]
+  private static var syncPresentationTask: Task<Void, Never>?
+  private static var syncPresentation = (profiles: Set<String>(), deviceNames: [String]())
 
   nonisolated static var enabled: Bool {
     NativeWindowShell.enabled
@@ -28,7 +31,33 @@ enum NativeSidebarShell {
     receive(SettingsJS.shared.latestValue(topic))
   }
 
-  static func adopt(_ column: SidebarShellColumn) { columns[column.windowId] = column }
+  static func adopt(_ column: SidebarShellColumn) {
+    columns[column.windowId] = column
+    guard syncPresentationTask == nil else { return }
+    syncPresentation = readSyncPresentation()
+    let updates = SyncModule.presentationUpdates()
+    syncPresentationTask = Task {
+      for await _ in updates {
+        let next = readSyncPresentation()
+        guard next != syncPresentation else { continue }
+        syncPresentation = next
+        for column in columns.values { column.host.presentationChanged() }
+        NativeLayoutChrome.presentationChanged()
+      }
+    }
+  }
+
+  private static func readSyncPresentation() -> (profiles: Set<String>, deviceNames: [String]) {
+    guard let presentation = SyncModule.presentation, presentation.bool("enabled") == true else { return ([], []) }
+    let flags = presentation.dict("profileFlags") ?? [:]
+    let profiles = Set(flags.compactMap { $0.value as? Bool == true ? $0.key : nil })
+    let names = presentation.list("devices").compactMap(SyncAdapter.device).filter { !$0.current }.map(\.name)
+    return (profiles, names)
+  }
+
+  static func primarySyncTooltip(state: BrowserState, windowId: String) -> String? {
+    state.primaryWindowSyncTooltip(windowId, syncedProfiles: syncPresentation.profiles, otherDeviceNames: syncPresentation.deviceNames)
+  }
 
   static func release(_ column: SidebarShellColumn) {
     if columns[column.windowId] === column { columns[column.windowId] = nil }
@@ -64,7 +93,7 @@ enum NativeSidebarShell {
     NativeSidebar.hosts[windowId] = host
     let column = SidebarShellColumn(windowId: windowId, host: host)
     host.onPresentation = { [weak column] state, host in column?.applyLegacyChrome(state: state, host: host) }
-    columns[windowId] = column
+    adopt(column)
     shell.mount(.sidebar, column)
     return column
   }
@@ -300,13 +329,17 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
     let list = host.view.convert(host.view.bounds, to: nil)
     let height = window?.contentView?.bounds.height ?? 0
     let rect = { (r: CGRect) -> [Double] in [r.minX, height - r.maxY, r.width, r.height] }
-    return [
+    var snapshot: [String: Any] = [
       "nativeDrops": debugNativeDrops, "frame": rect(inWindow), "list": rect(list), "header": given.header, "bottom": footerInset, "clip": given.clip,
       "slot": shellView?.slot(containing: self)?.rawValue ?? NSNull(), "hidden": isHiddenOrHasHiddenAncestor,
       "hover": host.view.current?.hoverKey ?? NSNull(),
       "reactUnder": reactUnderList().map { [$0.0, $0.1.minX, height - $0.1.maxY, $0.1.width, $0.1.height] },
       "chrome": chrome.isHidden ? NSNull() : chrome.describe(), "downloads": chrome.downloadsRect.map(rect) ?? NSNull(),
     ]
+    #if DEBUG
+    snapshot["primarySyncMark"] = host.view.current?.debugPrimarySyncMark()
+    #endif
+    return snapshot
   }
 
   private func reactUnderList() -> [(String, CGRect)] {
@@ -1184,8 +1217,7 @@ struct NativeLayoutAppearance {
       dark: look.dark, theme: look.tokens, dots: dots, savedWidth: geometry.savedWidth, iconsOnly: geometry.iconsOnly,
       dropOver: dropOver, update: update, currentProfileId: window.profileId,
       sidebarPosition: NativeWindowShell.nativeLayoutActive(windowId) ? window.effectiveSidebarPosition(state.settings) : "left",
-      windowFullscreen: windowFullscreen, primaryWindow: state.isPrimaryWindow(windowId),
-      linkedWindowName: state.syncedWindowTitle(windowId))
+      windowFullscreen: windowFullscreen, linkedWindowName: state.syncedWindowTitle(windowId))
   }
 
   func controls(state: BrowserState, window: BrowserWindow) -> StripControlsState {

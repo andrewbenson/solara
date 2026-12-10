@@ -1294,6 +1294,7 @@ final class DividerRowView: SidebarRowView {
   private let clearButton = DividerButton(title: "Clear", symbol: "arrow.down", iconWidth: 8)
   private let gap = CALayer()
   private var reveal: CGFloat = 0
+  private var glyphReserve: CGFloat = 0
 
   override var pressScales: Bool { false }
 
@@ -1318,7 +1319,9 @@ final class DividerRowView: SidebarRowView {
 
   override func render() {
     guard let context else { return }
-    if tidyButton.isHidden == context.host.tidy || clearButton.isHidden == context.host.clear { needsLayout = true }
+    let reserve = context.host.primaryWindowSyncTooltip == nil ? 0 : SidebarMetrics.syncGlyphBox + SidebarMetrics.syncGlyphGap
+    if tidyButton.isHidden == context.host.tidy || clearButton.isHidden == context.host.clear || glyphReserve != reserve { needsLayout = true }
+    glyphReserve = reserve
     tidyButton.isHidden = !context.host.tidy
     clearButton.isHidden = !context.host.clear
     for button in [tidyButton, clearButton] { button.palette = context.palette }
@@ -1355,7 +1358,8 @@ final class DividerRowView: SidebarRowView {
 
   private func layoutLine(animated: Bool) {
     let inset = reveal * buttonsWidth
-    let frame = CGRect(x: 9, y: (bounds.height - 1) / 2, width: max(0, bounds.width - 18 - inset), height: 1)
+    let edge = SidebarMetrics.dividerLineInset
+    let frame = CGRect(x: edge, y: (bounds.height - 1) / 2, width: max(0, bounds.width - edge * 2 - glyphReserve - inset), height: 1)
     if animated {
       let resize = CABasicAnimation(keyPath: "bounds.size.width")
       resize.fromValue = line.presentation()?.bounds.width ?? line.bounds.width
@@ -1373,7 +1377,7 @@ final class DividerRowView: SidebarRowView {
   }
 
   override func layoutBody() {
-    var right = bounds.width - 9
+    var right = bounds.width - SidebarMetrics.dividerLineInset - glyphReserve
     if !clearButton.isHidden {
       let w = clearButton.fittingWidth
       clearButton.frame = NSRect(x: right - w, y: 0, width: w, height: bounds.height)

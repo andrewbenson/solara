@@ -183,6 +183,22 @@ extension BrowserState {
     return primaryWindow(window.profileId) == windowId
   }
 
+  public func primaryWindowSyncTooltip(_ windowId: String, syncedProfiles: Set<String>, otherDeviceNames: [String]) -> String? {
+    guard let window = windows[windowId], syncedProfiles.contains(window.profileId),
+      isPrimaryWindow(windowId), windows.values.contains(where: {
+        $0.id != windowId && $0.profileId == window.profileId && !$0.incognito && !$0.isSmall
+      }) else { return nil }
+
+    let destination: String
+    switch otherDeviceNames.count {
+    case 0: destination = "your other Macs"
+    case 1: destination = otherDeviceNames[0]
+    case 2: destination = "\(otherDeviceNames[0]) and \(otherDeviceNames[1])"
+    default: destination = "\(otherDeviceNames[0]) and \(otherDeviceNames.count - 1) others"
+    }
+    return "These tabs sync with \(destination)"
+  }
+
   public func isUnboundPrimaryTab(_ id: String) -> Bool {
     guard let tab = tabs[id], primaryWindow(tab.profileId) == tab.windowId else { return false }
     return primaryTabs[tab.profileId]?.unbound.contains(id) == true && !tab.pinned

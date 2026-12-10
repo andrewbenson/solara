@@ -83,8 +83,12 @@ import Testing
     try store.dispatch(Command("navigate", ["a", "solara://history"]))
     #expect(store.menuHistoryFacts("a").backToNewTab)
     #expect(!store.menuHistoryFacts("a").newTabShown)
-    try store.dispatch(Command("updateTab", ["a", ["url": "", "navigation": .null]]))
+    var shown = false
+    try store.transact { shown = try $0.setForwardOverlay(id: "a", generation: nil, showing: true) }
+    #expect(shown)
+    #expect(store.state.tabs["a"]?.url == "")
     #expect(store.menuHistoryFacts("a").newTabShown)
+    #expect(store.menuHistoryFacts("a").backToNewTab)
   }
 
   @discardableResult private func run(_ command: String, arg: String? = nil, windowId: String? = "w", store: Store) throws -> ViewMenuPlan {

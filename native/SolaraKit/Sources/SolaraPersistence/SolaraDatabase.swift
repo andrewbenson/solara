@@ -260,6 +260,7 @@ public struct WorkspaceRows: Sendable, Equatable {
   static let pinKinds = ["parked", "choices", "sync"]
   static let archiveKinds = ["closedTabs", "closedWindows", "closedGroups", "deletedGroups", "cleanedTabs"]
   static let valueKeys = ["profileOrder", "orphanedProfileData", "windowOrder", "focusedWindowId", "lastProfileId", "launchTab", "launchBackdrop", "linkProfile", "primaryTabs", "windowFocusOrder"]
+  static let primaryValueKeys: Set<String> = ["primaryTabs", "windowFocusOrder"]
 
   public init() {}
 
@@ -426,7 +427,7 @@ enum Rows {
       for (position, row) in now.enumerated() { try statement.execute(arguments: [kind, position, row.id, row.closedAt, row.payload]) }
     }
     for key in WorkspaceRows.valueKeys {
-      if key == "primaryTabs", rows.values[key] == nil {
+      if WorkspaceRows.primaryValueKeys.contains(key), rows.values[key] == nil {
         if previous?.values[key] != nil { try db.execute(sql: "DELETE FROM workspace WHERE key = ?", arguments: [key]) }
         continue
       }

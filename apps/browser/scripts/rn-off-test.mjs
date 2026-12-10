@@ -41,8 +41,9 @@ listener this script owns, so any request React Native makes for its bundle or t
   little-solara  open an outside link in Little Solara, use its native chrome, expand and close
   settings  run Settings actions with React Native off and on, with a password CSV round trip across both
   primary-window  native layout: a second window of a synced profile adds the sync button beside the profile name,
-           shown while the pointer is over the header; the rail has none. Closing it or turning off sync removes it live.
-           --shots writes header captures in light and dark, hovered and resting.
+           shown while the pointer is over the header; a linked window shows its own, and each opens a menu of the
+           Window menu's sync commands. The rail has none. Closing, Don't Sync and turning off sync remove it live.
+           --shots writes primary header captures (light/dark, hovered/resting) and linked header captures (hovered).
   sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
            joins with A's recovery phrase, a profile rename on each reaches the other), then a third with React Native
            on, its JS from Metro on METRO_PORT, joins, swaps renames with A and keeps syncing while its JS thread is
@@ -579,39 +580,56 @@ async function runPrimaryWindowMark() {
         (s) => s.status === "updated" && s.lastSyncedAt > 0, 60000);
 
       const ordinaryWindows = (s) => s.windows.filter((w) => w.kind === "browser" && !w.incognito);
+      const linkedTooltip = /^Synced as “.+” with your other Macs$/;
       const mark = (shown, count, mode, appearance) => until(
         `the ${appearance} ${mode} header sync button is ${shown ? "present" : "absent"} with ${count} ordinary window(s)`,
         async () => {
           const s = await snapshot(app);
           const sidebar = browserWindow(s)?.sidebarShell;
           return { windows: ordinaryWindows(s).map(({ id, profileId }) => ({ id, profileId })),
-            sync: sidebar?.primarySyncMark ?? null, chrome: sidebar?.chrome ?? null,
-            secondSync: ordinaryWindows(s).find((w) => w.id !== "w1")?.sidebarShell?.primarySyncMark ?? null };
+            sync: sidebar?.primarySyncMark ?? null, chrome: sidebar?.chrome ?? null };
         },
-        ({ windows, sync, chrome, secondSync }) => windows.length === count && windows.every((w) => w.profileId === "default") &&
+        ({ windows, sync, chrome }) => windows.length === count && windows.every((w) => w.profileId === "default") &&
           chrome !== null && (shown
             ? sync !== null && sync.tooltip === tooltip && sync.accessibilityLabel === tooltip && sync.accessibilityElement === true &&
               chrome.indicator !== null && Math.abs(sync.rect[0] - (chrome.indicator[0] + chrome.indicator[2] - 12)) < 0.5 &&
               (chrome.headerDownloads === null || sync.rect[0] + sync.rect[2] <= chrome.headerDownloads[0])
-            : sync === null) &&
-          secondSync === null);
-      const column = async () => (await app.probe("driver.b", { action: "sidebarColumn", windowId: "w1" })).value;
-      const pointer = (x, y) => app.probe("driver.b", { action: "pointer", windowId: "w1", x, y });
-      const reveal = async (hovered, appearance) => {
-        const frame = (await column()).frame;
-        if (hovered) await pointer(frame[0] + 30, frame[1] + 20);
-        else await pointer(frame[0] + frame[2] + 200, frame[1] + 300);
-        return until(`the ${appearance} header sync button is ${hovered ? "shown on hover" : "faded out"}`,
-          async () => (await column())?.chrome?.headerSync ?? null,
+            : sync === null), 20000);
+      const linkedMark = (windowId, shown) => until(`the linked window's header sync button is ${shown ? "present" : "absent"}`,
+        async () => {
+          const s = await snapshot(app);
+          return s.windows.find((w) => w.id === windowId)?.sidebarShell?.primarySyncMark ?? null;
+        },
+        (sync) => shown
+          ? sync !== null && linkedTooltip.test(sync.tooltip) && sync.accessibilityLabel === sync.tooltip && sync.accessibilityElement === true
+          : sync === null, 30000);
+      const column = async (windowId) => (await app.probe("driver.b", { action: "sidebarColumn", windowId })).value;
+      const pointer = (windowId, x, y) => app.probe("driver.b", { action: "pointer", windowId, x, y });
+      const reveal = async (hovered, appearance, windowId = "w1") => {
+        const frame = (await column(windowId)).frame;
+        if (hovered) await pointer(windowId, frame[0] + 30, frame[1] + 20);
+        else await pointer(windowId, frame[0] + frame[2] + 200, frame[1] + 300);
+        return until(`the ${appearance} header sync button in ${windowId} is ${hovered ? "shown on hover" : "faded out"}`,
+          async () => (await column(windowId))?.chrome?.headerSync ?? null,
           (sync) => sync !== null && sync.headerHovered === hovered && sync.alpha === (hovered ? 1 : 0) &&
-            sync.accessibilityElement === true && sync.accessibilityLabel === tooltip);
+            sync.accessibilityElement === true && sync.accessibilityLabel === sync.tooltip, 20000);
       };
+      const syncMenu = (windowId, choice = null) => app.probe("driver.b", { action: "syncMenu", windowId, choice });
       const workspace = (method, ...parameters) => app.probe("sync.suite", { action: "workspace", method, parameters });
-      const capture = async (appearance, state) => {
+      const capture = async (name, windowId = "w1") => {
         if (!shots) return;
         mkdirSync(shots, { recursive: true });
-        const image = await app.probe("view.capture", { windowId: "w1" }, { timeout: 15000 });
-        copyFileSync(join(app.data, image.artifact), join(shots, `primary-sync-header-${appearance}-${state}.png`));
+        const image = await app.probe("view.capture", { windowId }, { timeout: 15000 });
+        copyFileSync(join(app.data, image.artifact), join(shots, `${name}.png`));
+      };
+      const selectTile = async (windowId) => {
+        const tile = await until(`the fixed pinned tile is visible in ${windowId}`, async () =>
+          (await app.probe("sidebar.row", { windowId, id: "t3" })).frame, (frame) => frame?.width > 0, 20000);
+        assert.equal((await app.probe("input.click", {
+          windowId, x: tile.x + tile.width / 2, y: tile.y + tile.height / 2,
+        })).delivered, true);
+        await until(`the fixed pinned tile is selected in ${windowId}`, () => snapshot(app),
+          (s) => s.windows.find((w) => w.id === windowId)?.selectedTabId === "t3", 20000);
       };
 
       await app.probe("sync.suite", { action: "workspace", method: "createProfile", parameters: [{ name: "Personal" }] });
@@ -620,38 +638,56 @@ async function runPrimaryWindowMark() {
       await press(app, "n", 45, ["command"], inPage);
       const two = await mark(true, 2, "full", "light");
       const second = two.windows.find((w) => w.id !== "w1");
+      await workspace("newTab", second.id, { url: pages.url("linked-window") });
       await workspace("pinTabs", ["t2"], true, true);
       await workspace("pinTabs", ["t3"], true, false);
-      const tile = await until("the fixed pinned tile is visible", async () =>
-        (await app.probe("sidebar.row", { windowId: "w1", id: "t3" })).frame, (frame) => frame?.width > 0);
-      assert.equal((await app.probe("input.click", {
-        windowId: "w1", x: tile.x + tile.width / 2, y: tile.y + tile.height / 2,
-      })).delivered, true);
-      await until("the fixed pinned tile is selected", () => snapshot(app),
-        (s) => browserWindow(s)?.selectedTabId === "t3");
+      await selectTile("w1");
       const resting = await reveal(false, "light");
-      await capture("light", "resting");
+      await capture("primary-sync-header-light-resting");
       const hovered = await reveal(true, "light");
-      await capture("light", "hovered");
+      await capture("primary-sync-header-light-hovered");
+      await reveal(false, "light");
       await workspace("updateSettings", { appearance: "dark" });
       await mark(true, 2, "full", "dark");
       await reveal(true, "dark");
-      await capture("dark", "hovered");
+      await capture("primary-sync-header-dark-hovered");
       await reveal(false, "dark");
-      await capture("dark", "resting");
+      await capture("primary-sync-header-dark-resting");
+
+      const primaryMenu = await syncMenu("w1");
+      assert.deepEqual(primaryMenu.items.map(({ title, enabled }) => ({ title, enabled })),
+        [{ title: "Primary Window", enabled: false }], "the primary's menu is only its header");
+      const linked = await linkedMark(second.id, true);
+      const linkedName = linked.tooltip.match(/“(.+)”/)[1];
+      const linkedMenu = await syncMenu(second.id);
+      assert.deepEqual(linkedMenu.items.map((row) => row.separator ? "-" : [row.title, row.enabled]),
+        [[linkedName, false], "-", ["Rename…", true], ["Don’t Sync This Window", true], ["Move into Primary", true]],
+        "the linked window's menu reuses the Window menu commands");
+      await reveal(true, "dark", second.id);
+      await capture("linked-sync-header-dark-hovered", second.id);
+      await reveal(false, "dark", second.id);
+      await workspace("updateSettings", { appearance: "light" });
+      await reveal(true, "light", second.id);
+      await capture("linked-sync-header-light-hovered", second.id);
+      await reveal(false, "light", second.id);
+
       await workspace("updateSettings", { sidebarIconsOnly: true });
-      const rail = await mark(false, 2, "rail", "dark");
-      await workspace("updateSettings", { sidebarIconsOnly: false, appearance: "light" });
+      const rail = await mark(false, 2, "rail", "light");
+      await linkedMark(second.id, false);
+      await workspace("updateSettings", { sidebarIconsOnly: false });
       await mark(true, 2, "full", "light");
+      const unsynced = await syncMenu(second.id, "dontSyncWindow");
+      assert.equal(unsynced.accepted, true, "Don’t Sync This Window ran from the menu");
+      await linkedMark(second.id, false);
       await workspace("pinTabs", ["t2", "t3"], false);
-      await press(app, "w", 13, ["command"], { ...inPage, windowId: second.id });
+      await workspace("closeWindow", second.id);
       const closed = await mark(false, 1, "full", "light");
       await press(app, "n", 45, ["command"], inPage);
       await mark(true, 2, "full", "light");
       const stopped = await app.probe("sync.suite", { action: "stop", deleteData: false }, { timeout: 30000 });
       assert.equal(stopped.ok, true, "sync stopped while both windows stayed open");
       const syncOff = await mark(false, 2, "full", "light");
-      return { one, two, resting, hovered, rail, closed, syncOff };
+      return { one, two, resting, hovered, primaryMenu: primaryMenu.items, linkedMenu: linkedMenu.items, rail, closed, syncOff };
     });
   } finally {
     if (app) await stop(app);

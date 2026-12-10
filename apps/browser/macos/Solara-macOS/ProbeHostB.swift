@@ -36,7 +36,7 @@ enum ProbeHostB {
       "extensionOpen", "extensionPin", "extensionClose", "extensionSidePanel", "extensionDismiss",
       "extensionMenu", "extensionToolbar", "extensionSidebar", "extensionSidebarLayout",
       "fakeActiveClicks", "windowMouse", "pageEngine", "togglePageEngine", "castToggle",
-      "infoPopoverPress", "dismissPopupNavigation":
+      "infoPopoverPress", "dismissPopupNavigation", "syncMenu":
       return try await extensions(action, args: args, windowId: windowId, window: window, store: store, checkAction: checkAction)
     case "pointer", "hit":
       return try pointerControl(action, args: args, windowId: windowId, window: window, checkAction: checkAction)
@@ -146,6 +146,20 @@ enum ProbeHostB {
       try checkAction(window)
       _ = try store.dispatch(Command("navigate", [.string(tabId), "data:text/html,<title>Popup dismissed</title>"]), origin: .native)
       return ["applied": true]
+    case "syncMenu":
+      guard Set(args.keys) == keys.union(["choice"]), args["choice"] is NSNull ||
+        ["renameSyncedWindow", "dontSyncWindow", "foldSyncedWindow"].contains(args["choice"] as? String ?? ""),
+        let column = NativeSidebarShell.column(windowId) else { throw ProbeFailure.invalidArgument }
+      try checkAction(window)
+      guard ShellContextMenuTest.input("arm", choice: args["choice"] as? String)["error"] == nil else { throw ProbeFailure.notReady }
+      defer { _ = ShellContextMenuTest.input("clear", choice: nil) }
+      column.showSyncMenu()
+      for _ in 0..<40 {
+        let model = ShellContextMenuTest.input("read", choice: nil)
+        if model["items"] != nil { return model }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      throw ProbeFailure.notReady
     case "extensionMenu":
       guard let source = args["source"] as? String, args["choice"] is NSNull ||
         ["name", "sidePanel", "options", "pin", "enable"].contains(args["choice"] as? String ?? "")

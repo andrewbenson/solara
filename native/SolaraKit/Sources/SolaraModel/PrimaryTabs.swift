@@ -200,14 +200,21 @@ extension BrowserState {
         $0.id != windowId && $0.profileId == window.profileId && !$0.incognito && !$0.isSmall
       }) else { return nil }
 
-    let destination: String
-    switch otherDeviceNames.count {
-    case 0: destination = "your other Macs"
-    case 1: destination = otherDeviceNames[0]
-    case 2: destination = "\(otherDeviceNames[0]) and \(otherDeviceNames[1])"
-    default: destination = "\(otherDeviceNames[0]) and \(otherDeviceNames.count - 1) others"
+    return "These tabs sync with \(Self.syncDestination(otherDeviceNames))"
+  }
+
+  public func linkedWindowSyncTooltip(_ windowId: String, otherDeviceNames: [String]) -> String? {
+    guard let name = syncedWindowTitle(windowId) else { return nil }
+    return "Synced as \u{201C}\(name)\u{201D} with \(Self.syncDestination(otherDeviceNames))"
+  }
+
+  public static func syncDestination(_ names: [String]) -> String {
+    switch names.count {
+    case 0: "your other Macs"
+    case 1: names[0]
+    case 2: "\(names[0]) and \(names[1])"
+    default: "\(names[0]) and \(names.count - 1) others"
     }
-    return "These tabs sync with \(destination)"
   }
 
   public func isUnboundPrimaryTab(_ id: String) -> Bool {

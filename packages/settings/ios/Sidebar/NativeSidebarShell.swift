@@ -55,6 +55,11 @@ enum NativeSidebarShell {
     return (profiles, names)
   }
 
+  static func syncTooltip(state: BrowserState, windowId: String) -> String? {
+    primarySyncTooltip(state: state, windowId: windowId)
+      ?? state.linkedWindowSyncTooltip(windowId, otherDeviceNames: syncPresentation.deviceNames)
+  }
+
   static func primarySyncTooltip(state: BrowserState, windowId: String) -> String? {
     state.primaryWindowSyncTooltip(windowId, syncedProfiles: syncPresentation.profiles, otherDeviceNames: syncPresentation.deviceNames)
   }
@@ -407,10 +412,33 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
       shell?.update { $0.sidebarWidth = CGFloat(SidebarChromeMetrics.defaultWidth) }
       writeSidebarWidth(SidebarChromeMetrics.defaultWidth)
     case .installUpdate: AppUpdater.shared.installPendingUpdate(nil)
+    case .syncMenu: showSyncMenu()
     case .iconsOnly(let on):
       let full = SidebarResizeMath.clamp(chrome.state?.savedWidth ?? SidebarChromeMetrics.defaultWidth)
       shell?.update { $0.sidebarWidth = CGFloat(on ? SidebarRail.width : full) }
       writeSidebar("setWindowSidebar", [.string(windowId), ["sidebarIconsOnly": .bool(on)]])
+    }
+  }
+
+  func showSyncMenu() {
+    guard let store = WorkspaceWrites.store, chrome.state?.syncTooltip != nil,
+      !store.memory.closingWindows.contains(windowId) else { return }
+    let state = store.state
+    let primary = state.isPrimaryWindow(windowId)
+    guard primary || state.windowObject(windowId) != nil else { return }
+    var rows: [[String: Any]] = [["id": "name", "title": primary ? "Primary Window" : state.syncedWindowTitle(windowId) ?? "", "enabled": false]]
+    if !primary {
+      rows.append(["separator": true])
+      for (title, command) in [("Rename\u{2026}", "renameSyncedWindow"), ("Don\u{2019}t Sync This Window", "dontSyncWindow"), ("Move into Primary", "foldSyncedWindow")] {
+        let available = WorkspaceMenuCommand.available(command, windowId: windowId, state: state, closing: store.memory.closingWindows) == true
+        rows.append(["id": command, "title": title, "enabled": available])
+      }
+    }
+    let target = windowId
+    ShellMenus.choose(rows) { [weak store] choice in
+      guard let choice, choice != "name", let store, WorkspaceWrites.store === store,
+        store.state.windows[target] != nil, !store.memory.closingWindows.contains(target) else { return }
+      _ = NativeWorkspaceCommands.perform(choice, windowId: target)
     }
   }
 
@@ -1217,8 +1245,7 @@ struct NativeLayoutAppearance {
       dark: look.dark, theme: look.tokens, dots: dots, savedWidth: geometry.savedWidth, iconsOnly: geometry.iconsOnly,
       dropOver: dropOver, update: update, currentProfileId: window.profileId,
       sidebarPosition: NativeWindowShell.nativeLayoutActive(windowId) ? window.effectiveSidebarPosition(state.settings) : "left",
-      windowFullscreen: windowFullscreen, linkedWindowName: state.syncedWindowTitle(windowId),
-      syncTooltip: NativeSidebarShell.primarySyncTooltip(state: state, windowId: windowId))
+      windowFullscreen: windowFullscreen, syncTooltip: NativeSidebarShell.syncTooltip(state: state, windowId: windowId))
   }
 
   func controls(state: BrowserState, window: BrowserWindow) -> StripControlsState {

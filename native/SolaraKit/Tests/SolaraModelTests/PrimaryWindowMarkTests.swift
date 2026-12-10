@@ -40,4 +40,17 @@ final class PrimaryWindowMarkTests: XCTestCase {
     state.windows.remove(["other"])
     XCTAssertNil(state.primaryWindowSyncTooltip("primary", syncedProfiles: [profile], otherDeviceNames: ["Studio"]))
   }
+
+  func testSyncDestinationNamesTheOtherMacs() {
+    XCTAssertEqual(BrowserState.syncDestination([]), "your other Macs")
+    XCTAssertEqual(BrowserState.syncDestination(["Studio"]), "Studio")
+    XCTAssertEqual(BrowserState.syncDestination(["Studio", "Air"]), "Studio and Air")
+    XCTAssertEqual(BrowserState.syncDestination(["Studio", "Air", "Mini"]), "Studio and 2 others")
+  }
+
+  func testAWindowWithoutAnObjectHasNoLinkedTooltip() {
+    var state = BrowserState()
+    state.windows["w"] = BrowserWindow(id: "w", profileId: "default", incognito: false, frame: nil, createdAt: 0)
+    XCTAssertNil(state.linkedWindowSyncTooltip("w", otherDeviceNames: ["Studio"]))
+  }
 }

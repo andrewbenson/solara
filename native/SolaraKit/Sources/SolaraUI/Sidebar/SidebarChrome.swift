@@ -44,7 +44,6 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
   public var sidebarPosition: String?
   public var windowFullscreen: Bool?
   public var update: SidebarUpdatePillState?
-  public var linkedWindowName: String?
   public var syncTooltip: String?
 
   public var rail: Bool { iconsOnly == true }
@@ -52,7 +51,7 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
   public init(
     controls: StripControlsState, downloads: Bool, addressBar: Bool, dark: Bool, theme: [String: String], dots: [SidebarChromeDot], savedWidth: Double,
     iconsOnly: Bool = false, dropOver: Bool = false, update: SidebarUpdatePillState? = nil, currentProfileId: String? = nil, sidebarPosition: String? = nil,
-    windowFullscreen: Bool? = nil, linkedWindowName: String? = nil, syncTooltip: String? = nil
+    windowFullscreen: Bool? = nil, syncTooltip: String? = nil
   ) {
     self.controls = controls
     self.downloads = downloads
@@ -67,7 +66,6 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
     self.update = update
     self.sidebarPosition = sidebarPosition
     self.windowFullscreen = windowFullscreen
-    self.linkedWindowName = linkedWindowName
     self.syncTooltip = syncTooltip
   }
 
@@ -88,6 +86,7 @@ public enum SidebarChromeAction: Equatable, Sendable {
   case resetWidth
   case installUpdate
   case iconsOnly(Bool)
+  case syncMenu
 }
 
 public enum SidebarChromeMetrics {
@@ -141,7 +140,7 @@ public enum SidebarChromeMetrics {
 
   public static func footerHeight(_ state: SidebarChromeState) -> CGFloat {
     let updateBand = state.rail ? SidebarUpdatePillMetrics.railBand : SidebarUpdatePillMetrics.band
-    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand) + (state.linkedWindowName == nil ? 0 : 20)
+    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand)
   }
 
   public static func footerDownloads(_ state: SidebarChromeState) -> Bool { state.addressBar || state.rail }
@@ -223,12 +222,11 @@ public final class SidebarChromeView: NSView {
   let headerProfile = StripIconButton()
   let headerDownloads = StripIconButton()
   let headerSync = StripIconButton()
+  public var syncAnchor: NSView { headerSync }
   private var headerHovered = false
   let footerDownloads = StripIconButton()
   let resize = SidebarResizeHandle()
   let updatePill = SidebarUpdatePill()
-  let linkedLabel = NSTextField(labelWithString: "")
-  let linkedIcon = NSImageView()
   private var dots: [SidebarProfileDot] = []
   let profileScroll = SidebarProfileScrollView()
   let profileRow = FlippedContainerView()
@@ -271,6 +269,7 @@ public final class SidebarChromeView: NSView {
     headerSync.radius = 10
     headerSync.isHidden = true
     headerSync.alphaValue = 0
+    headerSync.onPress = { [weak self] in self?.onAction(.syncMenu) }
     fullScreenHeader.addSubview(headerSync)
     headerProfile.radius = 8
     headerProfile.isHidden = true
@@ -309,11 +308,6 @@ public final class SidebarChromeView: NSView {
     resize.savedWidth = { [weak self] in self?.state?.savedWidth ?? SidebarChromeMetrics.defaultWidth }
     resize.railShown = { [weak self] in self?.state?.rail ?? false }
     addSubview(resize)
-    linkedLabel.font = .systemFont(ofSize: 10, weight: .medium)
-    linkedLabel.alignment = .left
-    linkedIcon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
-    addSubview(linkedLabel)
-    addSubview(linkedIcon)
     tooltip.isHidden = true
     addSubview(tooltip)
   }
@@ -485,7 +479,7 @@ public final class SidebarChromeView: NSView {
     }
     headerDownloads.isHidden = !inHeader || !state.downloads
     headerSync.set(
-      "arrow.triangle.2.circlepath.circle", size: SidebarChromeMetrics.syncSymbol, weight: .regular, color: color("icon"), hover: .clear, pressed: .clear,
+      "arrow.triangle.2.circlepath.circle", size: SidebarChromeMetrics.syncSymbol, weight: .regular, color: color("icon"), hover: color("toolbarHover"), pressed: color("toolbarPressed"),
       tooltip: state.syncTooltip)
     headerSync.name = state.syncTooltip
     headerSync.isHidden = !syncShown
@@ -543,18 +537,6 @@ public final class SidebarChromeView: NSView {
         x: state.rail ? ((width - pillWidth) / 2).rounded() : pill.sideInset,
         y: bounds.height - footer - pill.gap - height, width: pillWidth, height: height)
     }
-
-    let markY = bounds.height - footerHeight + 2
-    let linked = state.linkedWindowName
-    linkedLabel.stringValue = linked ?? ""
-    linkedIcon.toolTip = linked
-    linkedIcon.setAccessibilityLabel(linked)
-    linkedLabel.isHidden = linked == nil || state.rail
-    linkedLabel.textColor = color("textPrimary")
-    linkedLabel.frame = NSRect(x: 24, y: markY, width: max(0, width - 32), height: 16)
-    linkedIcon.isHidden = linked == nil
-    linkedIcon.contentTintColor = color("icon")
-    linkedIcon.frame = NSRect(x: state.rail ? (width - 16) / 2 : 6, y: markY, width: 16, height: 16)
 
     let resizeTop = state.rail ? header : SidebarChromeMetrics.header
     resize.frame = NSRect(

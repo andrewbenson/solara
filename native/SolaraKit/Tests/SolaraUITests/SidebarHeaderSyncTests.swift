@@ -41,6 +41,15 @@ struct SidebarHeaderSyncTests {
     #expect(chrome(sync: tooltip, addressBar: true).describe()["headerSync"] is NSNull)
   }
 
+  @Test func pressingTheSyncButtonAsksForItsMenu() {
+    let chrome = chrome(sync: tooltip)
+    var actions: [SidebarChromeAction] = []
+    chrome.onAction = { actions.append($0) }
+    chrome.headerSync.onPress?()
+    #expect(actions == [.syncMenu])
+    #expect(chrome.syncAnchor === chrome.headerSync)
+  }
+
   @Test func theNameGivesUpRoomForTheSyncButton() throws {
     let without = try #require(chrome(sync: nil).describe()["indicator"] as? [Double])
     let with = try #require(chrome(sync: tooltip).describe()["indicator"] as? [Double])

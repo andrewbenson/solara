@@ -27,6 +27,7 @@ public enum ScriptState {
 
   public static func windowTitle(_ state: BrowserState, _ windowId: String) -> String {
     guard let window = state.windows[windowId] else { return "" }
+    if let name = state.syncedWindowTitle(windowId) { return name }
     let tab = state.activeTabId(windowId).flatMap { state.tabs[$0] }
     let others = state.viewTabIds(windowId).count - 1
     let label = tab.map(tabLabel) ?? "New Tab"

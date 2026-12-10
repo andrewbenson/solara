@@ -23,6 +23,7 @@ public enum WorkspaceMenuCommand {
     "moveTabToWindow", "moveTabToProfile", "selectTab", "selectLastTab", "nextTab", "previousTab",
     "newWindow", "newIncognitoWindow", "newLittleSolara", "closeWindow", "reopenClosedWindow", "mergeAllWindows", "makePrimaryWindow",
     "togglePin", "togglePinnedRow", "closeTabGroup", "tidyPins",
+    "dontSyncWindow", "resumeWindowSync", "renameSyncedWindow", "foldSyncedWindow",
   ]
 
   public static let unavailableInSmall: Set<String> = [
@@ -136,8 +137,18 @@ public enum WorkspaceMenuCommand {
       guard let number = command == "selectLastTab" ? 9 : arg.flatMap(Int.init), (1...9).contains(number) else { return WorkspaceMenuPlan() }
       return run("activateNumberedTab", [targetWindow, .number(Double(number))])
     case "nextTab", "previousTab": return run("cycle", [targetWindow, .number(command == "nextTab" ? 1 : -1)])
+    case "dontSyncWindow", "resumeWindowSync":
+      guard !window.incognito, !window.isSmall, !state.settings.bool("shareTabsAcrossWindows"),
+        let list = state.primaryTabs[window.profileId], list.objectDevice != nil, list.windowId != windowId,
+        state.isWindowSyncDisabled(windowId) == (command == "resumeWindowSync") else { return WorkspaceMenuPlan() }
+      return run("setWindowSync", [targetWindow, .bool(command == "resumeWindowSync")])
+    case "renameSyncedWindow", "foldSyncedWindow":
+      guard state.windowObject(windowId) != nil else { return WorkspaceMenuPlan() }
+      return run(command, [targetWindow])
     case "makePrimaryWindow":
       guard !window.incognito, !window.isSmall, !state.settings.bool("shareTabsAcrossWindows"),
+        !state.isWindowSyncDisabled(windowId),
+        !state.hasSeparateWindowObject(windowId, outside: window.profileId),
         let primary = state.primaryTabs[window.profileId], primary.windowId != windowId else { return WorkspaceMenuPlan() }
       return run(command, [targetWindow])
     case "mergeAllWindows": return run("mergeAllWindows", [targetWindow])

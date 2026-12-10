@@ -45,13 +45,14 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
   public var windowFullscreen: Bool?
   public var update: SidebarUpdatePillState?
   public var primaryWindow: Bool?
+  public var linkedWindowName: String?
 
   public var rail: Bool { iconsOnly == true }
 
   public init(
     controls: StripControlsState, downloads: Bool, addressBar: Bool, dark: Bool, theme: [String: String], dots: [SidebarChromeDot], savedWidth: Double,
     iconsOnly: Bool = false, dropOver: Bool = false, update: SidebarUpdatePillState? = nil, currentProfileId: String? = nil, sidebarPosition: String? = nil,
-    windowFullscreen: Bool? = nil, primaryWindow: Bool? = nil
+    windowFullscreen: Bool? = nil, primaryWindow: Bool? = nil, linkedWindowName: String? = nil
   ) {
     self.controls = controls
     self.downloads = downloads
@@ -67,6 +68,7 @@ public struct SidebarChromeState: Decodable, Equatable, Sendable {
     self.sidebarPosition = sidebarPosition
     self.windowFullscreen = windowFullscreen
     self.primaryWindow = primaryWindow
+    self.linkedWindowName = linkedWindowName
   }
 
   public static func decode(_ json: String) -> SidebarChromeState? {
@@ -135,7 +137,7 @@ public enum SidebarChromeMetrics {
 
   public static func footerHeight(_ state: SidebarChromeState) -> CGFloat {
     let updateBand = state.rail ? SidebarUpdatePillMetrics.railBand : SidebarUpdatePillMetrics.band
-    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand) + (state.primaryWindow == true ? 20 : 0)
+    return footerRowHeight(state) + (state.update == nil ? 0 : updateBand) + (state.primaryWindow == true || state.linkedWindowName != nil ? 20 : 0)
   }
 
   public static func footerDownloads(_ state: SidebarChromeState) -> Bool { state.addressBar || state.rail }
@@ -525,12 +527,20 @@ public final class SidebarChromeView: NSView {
     }
 
     let markY = bounds.height - footerHeight + 2
-    primaryLabel.isHidden = state.primaryWindow != true || state.rail
+    let linked = state.linkedWindowName
+    let marked = state.primaryWindow == true || linked != nil
+    primaryLabel.stringValue = linked ?? "Primary Window"
+    primaryIcon.image = NSImage(systemSymbolName: linked == nil ? "macwindow" : "link", accessibilityDescription: linked ?? "Primary Window")
+    primaryIcon.toolTip = linked ?? "Primary Window"
+    primaryIcon.setAccessibilityLabel(linked ?? "Primary Window")
+    primaryLabel.isHidden = !marked || state.rail
     primaryLabel.textColor = color("textPrimary")
-    primaryLabel.frame = NSRect(x: 0, y: markY, width: width, height: 16)
-    primaryIcon.isHidden = state.primaryWindow != true || !state.rail
+    let labelInset: CGFloat = linked == nil ? 0 : 24
+    primaryLabel.alignment = linked == nil ? .center : .left
+    primaryLabel.frame = NSRect(x: labelInset, y: markY, width: max(0, width - labelInset - 8), height: 16)
+    primaryIcon.isHidden = !marked || !state.rail && linked == nil
     primaryIcon.contentTintColor = color("icon")
-    primaryIcon.frame = NSRect(x: (width - 16) / 2, y: markY, width: 16, height: 16)
+    primaryIcon.frame = NSRect(x: state.rail ? (width - 16) / 2 : 6, y: markY, width: 16, height: 16)
 
     let resizeTop = state.rail ? header : SidebarChromeMetrics.header
     resize.frame = NSRect(

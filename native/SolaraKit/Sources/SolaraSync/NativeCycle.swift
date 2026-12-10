@@ -584,8 +584,11 @@ private final class NativeCycle {
     }
     adapters.append(tabs)
     if snapshot.nativeWorkspace, types.contains(.tabs) {
-      adapters.append(NativeStringAdapter(PrimaryTabsAdapter(
-        store: host.store, profile: id, scope: syncID, dispatch: host.applyNativePrimaryTabs, checkpoint: host.checkpointPrimaryTabs)))
+      for prefix in [PrimaryTabRecords.prefix, WindowObjectRecords.prefix] {
+        adapters.append(NativeStringAdapter(PrimaryTabsAdapter(
+          store: host.store, profile: id, scope: syncID, dispatch: host.applyNativePrimaryTabs,
+          checkpoint: host.checkpointPrimaryTabs, device: snapshot.device, prefix: prefix)))
+      }
     }
     if ownsData, types.contains(.passwords), let passwords = host.passwords(profile: id, engine: engine, syncID: syncID) {
       adapters.append(NativeStringAdapter(passwords, passwordField: passwords is LedgerPasswordsAdapter ? "s" : "p"))

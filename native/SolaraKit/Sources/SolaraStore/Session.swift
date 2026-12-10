@@ -146,6 +146,7 @@ public final class Session {
   }
 
   var primaryTabsApplying = false
+  var windowObjectDragTabs = Set<String>()
 
   public func set(_ next: BrowserState) {
     let prev = state

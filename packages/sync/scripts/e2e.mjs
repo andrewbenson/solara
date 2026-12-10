@@ -15,11 +15,15 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
 const options = process.argv.slice(4);
 const primary = options.includes("--primary");
+const windowObjects = options.includes("--window-objects");
+const baselineOption = options.find((arg) => arg.startsWith("--step-one-app="));
+const baselineApp = baselineOption && path.resolve(baselineOption.slice("--step-one-app=".length));
 const legacyOption = options.find((arg) => arg.startsWith("--legacy-swift-app="));
 const legacyPath = legacyOption?.slice("--legacy-swift-app=".length);
-if (options.some((arg) => arg !== "--primary" && arg !== legacyOption) ||
-    (legacyOption && (!primary || !legacyPath))) {
-  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary [--legacy-swift-app=<0.4.11 Debug app>]]");
+if (options.some((arg) => !["--primary", "--window-objects", legacyOption, baselineOption].includes(arg)) ||
+    (legacyOption && (!(primary || windowObjects) || !legacyPath)) ||
+    (baselineOption && (!windowObjects || legacyOption || !baselineOption.slice("--step-one-app=".length)))) {
+  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app>]");
 }
 const legacyApp = legacyPath && path.resolve(legacyPath);
 const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
@@ -50,7 +54,7 @@ async function start(name) {
     note(`B: 0.4.11 selected Swift sync, pid ${app.pid}, log ${app.log}`);
     return;
   }
-  const app = apps[name] = await launch(APP, {
+  const app = apps[name] = await launch(name === "B" && baselineApp ? baselineApp : APP, {
     data: dir, probe: true, onboarded: true, ready: false,
     env,
   });
@@ -274,19 +278,28 @@ const server = http
       res.writeHead(204).end();
       return;
     }
-    const name = new URL(req.url, W).pathname.slice(1).replace(".html", "");
+    const page = new URL(req.url, W);
+    const name = page.pathname.slice(1).replace(".html", "");
+    const windowTitle = page.searchParams.get("windowTitle");
+    if (windowTitle && ["Research Overview", "Design Notes", "Product Brief", "Review Feedback", "Release Checklist",
+      "Reference Library", "Interview Notes", "Follow-ups"].includes(windowTitle)) {
+      res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      res.end(`<!doctype html><title>${windowTitle}</title><h1>${windowTitle}</h1>`);
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(`<!doctype html><title>ACE2E ${name} page</title><h1>${name}</h1>`);
   })
   .listen(PORT, "127.0.0.1");
 await new Promise((r, j) => (server.once("listening", r), server.once("error", j)));
 
-try {
+suite: try {
   const started = await Promise.allSettled([start("A"), start("B")]);
   const notStarted = started.find((r) => r.status === "rejected");
   if (notStarted) throw notStarted.reason;
 
-  check("A turns on sync", (await peer("A").create()).ok);
+  const created = await peer("A").create();
+  check("A turns on sync", created.ok, created.error ?? "");
   const phrase = (await peer("A").words()).join(" ");
   check("the phrase is 24 words", phrase.split(" ").length === 24);
   const folder = await peer("A").addFolder("ACE2E Folder");
@@ -341,6 +354,71 @@ try {
   const bMenu = await peer("B").menu();
   check("B's overflow menu: a Your Tabs item with Recent Tabs", /^Your .+ Tabs$/.test(bMenu?.title ?? "") &&
     bMenu.children?.[0]?.title === "Recent Tabs" && text(bMenu).includes("ACE2E open page"), text(bMenu));
+
+  if (windowObjects) {
+    const current = peer("A");
+    const target = peer("B");
+    await current.settings({ shareTabsAcrossWindows: false });
+    await target.settings({ shareTabsAcrossWindows: false });
+    await sync("A", "B");
+    const source = await current.command("createWindow", { profileId: "default" });
+    const objectPage = (title) => `${W}/window-object.html?windowTitle=${encodeURIComponent(title)}`;
+    const url = objectPage("Research Overview");
+    const originalTab = await current.command("newTab", source, { url });
+    await inHistory("A", url);
+    const folderPages = ["Design Notes", "Product Brief", "Review Feedback", "Release Checklist", "Reference Library", "Interview Notes", "Follow-ups"];
+    if (!legacyApp && !baselineApp) {
+      const ids = [originalTab];
+      for (const title of folderPages) {
+        const page = objectPage(title);
+        ids.push(await current.command("newTab", source, { url: page }));
+        await inHistory("A", page);
+      }
+      await current.command("groupTabs", ids.slice(0, 5), { pinned: false, name: "Project Notes" });
+      await current.command("renameSyncedWindow", source, "Research");
+    }
+    const ownOffer = await until("A offers the separate window", async () =>
+      (await current.command("windowOffers", "default"))?.find((offer) => offer.tabs.some((tab) => tab.url === url)),
+      ["A", "B"], 45_000);
+    check("an offer doesn't open a tab on B", !(await target.view()).tabs.some((tab) => tab.url === url));
+    if (legacyApp || baselineApp) {
+      await sync("B", "A");
+      check("older peer leaves the object available", (await current.command("windowOffers", "default"))
+        .some((offer) => offer.id === ownOffer.id));
+      await start("C");
+      await peer("C").settings({ shareTabsAcrossWindows: false });
+      check("current verifier joins the mixed folder", (await peer("C").recover(phrase)).ok);
+      await until("the object crosses the mixed folder intact", async () =>
+        (await peer("C").command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id),
+        ["A", "B", "C"], 45_000);
+      check("the current verifier can see the object after an older peer syncs", true);
+    } else {
+      await until("B receives the offer", async () =>
+        (await target.command("windowOffers", "default"))?.some((offer) => offer.id === ownOffer.id &&
+          offer.name === "Research" && offer.tabs.length === folderPages.length + 1),
+        ["A", "B"], 45_000);
+      check("in-process list and hover card snapshots render", (await target.probe("windowOfferSnapshots")).ok);
+      const { window } = await target.view();
+      await target.command("openSyncedWindow", window, ownOffer.id);
+      const linked = (await windowTabs("B", window)).find((tab) => tab.url === url);
+      check("B opens the offer in the primary as a local group", !!linked);
+      if (!linked) throw new Error("B's linked group did not contain the requested tab");
+      check("the linked group does not publish into A's primary",
+        !(await windowTabs("A", (await current.view()).window)).some((tab) => tab.url === url));
+      await target.command("closeTab", linked.id);
+      await until("a close in B's group reaches A's separate window", async () =>
+        !(await windowTabs("A", source)).some((tab) => tab.url === url), ["B", "A"], 45_000);
+      check("both Macs edit the same object", true);
+      await target.command("foldSyncedWindow", window, ownOffer.id);
+      await until("the fold closes A's separate window and brings the tabs to its primary", async () =>
+        !(await current.view()).windowIds.includes(source) &&
+          (await current.command("windowOffers", "default"))?.every((offer) => offer.id !== ownOffer.id) &&
+          (await windowTabs("A", (await current.view()).window)).some((tab) => tab.url === objectPage("Design Notes")),
+        ["B", "A"], 45_000);
+      check("folding puts the remaining tabs in the shared primary", true);
+    }
+    break suite;
+  }
 
   if (primary) {
     const first = await openPrimary("A", "first");

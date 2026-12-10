@@ -1621,6 +1621,7 @@ public class SyncModule: Module {
       try stageNativeStop(doc, deleteData: mayDeleteChain, admitted: admitted)
       try await recoverNativeLifecycle(admitted: admitted)
       nativeReadyTransaction = nil
+      _ = try? Self.nativeSyncStore()?.dispatch(Command("primaryTabSyncStopped", []), origin: .sync, fromSync: true)
       return true
     } catch { return false }
   }

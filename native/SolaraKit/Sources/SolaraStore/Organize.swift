@@ -297,14 +297,18 @@ extension Session {
     return next
   }
 
-  public func closingGroup(_ s: BrowserState, _ groupId: String, deleted: Bool = false) -> BrowserState {
+  func closingRoot(_ s: BrowserState, _ groupId: String) -> TabGroup? {
     var g = s.groups[groupId]
     var p = g?.parentId.flatMap { s.groups[$0] }
     while let current = g, let parent = p, parent.tabIds.count == current.tabIds.count {
       g = parent
       p = parent.parentId.flatMap { s.groups[$0] }
     }
-    guard let g, let w = s.windows[g.windowId] else { return s }
+    return g
+  }
+
+  public func closingGroup(_ s: BrowserState, _ groupId: String, deleted: Bool = false) -> BrowserState {
+    guard let g = closingRoot(s, groupId), let w = s.windows[g.windowId] else { return s }
     let nested = nestedSnapshot(s, g)
     let entry = ClosedGroup(
       id: newId("cg"),
@@ -475,7 +479,8 @@ extension Session {
       next = rebuildNested(next, groupId, entry.group.id, ids, entry.nested)
       if let index, entry.group.pinned, parent == nil { next = atSavedIndex(next, windowId, next.groups[groupId]!.tabIds, index) }
     }
-    if let first = ids.first, !first.isEmpty { return activated(next, first) }
+    next = reattachLinkedWindow(next, entry: entry, window: windowId, group: groupId, tabs: ids)
+    if let first = ids.first, !first.isEmpty, let shown = ids.first(where: { next.tabs[$0] != nil }) { return activated(next, shown) }
     return next
   }
 
@@ -484,12 +489,12 @@ extension Session {
     let active = s.activeTabId(windowId)
     let grouped = Set(s.groups.values.flatMap(\.tabIds))
     let inSplit = Set(s.splits.values.flatMap(\.tabIds))
-    var primary = s.primaryTabIDs()
-    if sharesTabs(s), !primary.isEmpty {
-      let families = Set(primary.compactMap { s.tabs[$0].map(familyKey) })
-      primary.formUnion(s.tabs.values.filter { families.contains(familyKey($0)) }.map(\.id))
+    var shared = s.sharedPlacementTabIDs()
+    if sharesTabs(s), !shared.isEmpty {
+      let families = Set(shared.compactMap { s.tabs[$0].map(familyKey) })
+      shared.formUnion(s.tabs.values.filter { families.contains(familyKey($0)) }.map(\.id))
     }
-    func keep(_ t: Tab) -> Bool { t.id == active || primary.contains(t.id) || s.inPinnedContainer(t.id) || s.live[t.id]?.playingAudio == true }
+    func keep(_ t: Tab) -> Bool { t.id == active || shared.contains(t.id) || s.inPinnedContainer(t.id) || s.live[t.id]?.playingAudio == true }
     let used = sharedLastUsed(s)
     let duplicateIdleFor = min(inactiveForMs, duplicateIdleForMs)
     var out = Set<String>()

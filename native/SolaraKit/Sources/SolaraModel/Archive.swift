@@ -319,6 +319,7 @@ public struct ClosedWindow: JSONConvertible {
   public var sidebarWidth: Double?
   public var sidebarIconsOnly: Bool?
   public var sidePanelWidth: Double?
+  public var windowSyncDisabled: Bool?
   public var tabs: [ClosedWindowTab]
   public var groups: [ClosedWindowGroup]
   public var closedAt: Double
@@ -341,7 +342,7 @@ public struct ClosedWindow: JSONConvertible {
   public init(json: JSONObject) throws {
     let f = Fields(json, known: ["kind", "id", "window", "tabs", "groups", "closedAt"])
     id = f.string("id")
-    let w = Fields(f.value("window")?.object ?? [:], known: ["profileId", "sidebarOpen", "frame", "tabLayout", "fullScreen", "sidebarPosition", "sidebarWidth", "sidebarIconsOnly", "sidePanelWidth"])
+    let w = Fields(f.value("window")?.object ?? [:], known: ["profileId", "sidebarOpen", "frame", "tabLayout", "fullScreen", "sidebarPosition", "sidebarWidth", "sidebarIconsOnly", "sidePanelWidth", "windowSyncDisabled"])
     profileId = w.string("profileId")
     sidebarOpen = w.bool("sidebarOpen")
     frame = w.optionalNumbers("frame")
@@ -351,6 +352,7 @@ public struct ClosedWindow: JSONConvertible {
     sidebarWidth = w.optionalNumber("sidebarWidth")
     sidebarIconsOnly = w.optionalBool("sidebarIconsOnly")
     sidePanelWidth = w.optionalNumber("sidePanelWidth")
+    windowSyncDisabled = w.optionalBool("windowSyncDisabled")
     windowExtra = w.extra
     windowKeyOrder = w.order
     absent = w.absent(["frame"])
@@ -371,6 +373,7 @@ public struct ClosedWindow: JSONConvertible {
     w.optional("sidebarWidth", sidebarWidth)
     w.optional("sidebarIconsOnly", sidebarIconsOnly)
     w.optional("sidePanelWidth", sidePanelWidth)
+    w.optional("windowSyncDisabled", windowSyncDisabled)
     if !absent.contains("frame") { w.nullable("frame", frame) }
     var e = Encoder(extra: extra, order: keyOrder)
     e.set("kind", "window")

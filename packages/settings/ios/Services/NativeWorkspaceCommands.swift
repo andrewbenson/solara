@@ -799,6 +799,27 @@ enum NativeWorkspaceCommands {
       return true
     }
     guard let action = plan.commands.first else { return true }
+    if command == "makePrimaryWindow", let target = action.args.first?.string, let object = store.state.windowObject(target) {
+      guard let window = WindowHost.window(id: target) else { return true }
+      let alert = NSAlert()
+      alert.messageText = "Make this the primary window?"
+      alert.informativeText = "Its tabs will join your shared tabs on every Mac."
+      alert.addButton(withTitle: "Make Primary")
+      alert.addButton(withTitle: "Cancel")
+      alert.beginSheetModal(for: window) { [weak store] response in
+        guard response == .alertFirstButtonReturn, let store, WorkspaceWrites.store === store,
+          store.state.windowObject(target)?.id == object.id, !store.memory.closingWindows.contains(target) else { return }
+        let before = store.state
+        _ = try? store.dispatch(Command("makePrimaryWindow", [.string(target), true]), origin: .native)
+        materializeChanges(before: before, after: store.state)
+        FrameUpdates.flush()
+      }
+      return true
+    }
+    if command == "renameSyncedWindow", let target = action.args.first?.string {
+      NativeSyncedWindows.rename(target, store: store)
+      return true
+    }
     if let target = action.args.first?.string, action.name == "closeGroup" || action.name == "tidyPins" {
       if let focus = plan.focusWindow {
         _ = try? store.dispatch(Command("setFocusedWindow", [.string(focus)]), origin: .native)

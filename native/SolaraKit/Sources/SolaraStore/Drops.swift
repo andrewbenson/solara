@@ -62,6 +62,8 @@ extension Session {
     guard let dropped = dropping(s, ids, drop) else { return false }
     let next = sharedPrimaryDrop(dropped, ids: ids, drop: drop)
     guard !sameRef(next, s) else { return false }
+    windowObjectDragTabs = Set(ids)
+    defer { windowObjectDragTabs.removeAll() }
     set(next)
     return true
   }

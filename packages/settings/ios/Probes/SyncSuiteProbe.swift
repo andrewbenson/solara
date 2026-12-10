@@ -11,7 +11,8 @@ import SolaraSyncAdapter
 public enum SyncSuiteProbe {
   private static let extensions = Set(["hkgfoiooedgoejojocmhlaklaeopbecg", "aapbdbdomjkkjkaonfhkkikfgjllcleb"])
   private static let workspace = Set(["newTab", "closeTab", "settleNewTab", "pinTabs", "placeTabs", "groupTabs",
-    "updateGroup", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow"])
+    "updateGroup", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow",
+    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow"])
   private static let bookmarks = Set(["addBookmark", "addBookmarkFolder", "removeBookmark", "updateBookmark", "moveBookmark"])
 
   public static func run(_ action: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -31,7 +32,11 @@ public enum SyncSuiteProbe {
       guard let method = args["method"] as? String, workspace.contains(method),
         let raw = args["parameters"] as? [Any] else { return ["error": "invalid command"] }
       let input = try JSONValue.parse(String(decoding: JSONSerialization.data(withJSONObject: raw), as: UTF8.self)).array ?? []
+      let before = store.state
       let outcome = try store.dispatch(Command(method, input), origin: .native)
+      if ["createWindow", "openSyncedWindow", "foldSyncedWindow"].contains(method) {
+        NativeWorkspaceCommands.materializeChanges(before: before, after: store.state)
+      }
       return ["result": project(outcome.result)]
     case "bookmarks":
       guard let method = args["method"] as? String, bookmarks.contains(method),
@@ -57,11 +62,14 @@ public enum SyncSuiteProbe {
       let settingNames = ["appearance", "searchEngine", "showFullUrl", "cleanUpInactiveTabsAfterHours"]
       let syncNames = ["status", "enabled", "error", "pending", "types", "devices", "remoteTabRecords", "deviceId"]
       return ["bookmarks": bookmark?["document"] ?? NSNull(), "bookmarksReady": bookmark?["ready"] ?? false,
-        "window": state.windowOrder.first as Any? ?? NSNull(),
+        "window": state.windowOrder.first as Any? ?? NSNull(), "windowIds": state.windowOrder,
         "active": state.windowOrder.first.flatMap { state.activeTabId($0) } as Any? ?? NSNull(),
         "tabs": tabRows, "groups": groups, "profile": project(state.profiles[profile].map { .object($0.json) }),
         "settings": Dictionary(uniqueKeysWithValues: settingNames.map { ($0, project(settings[$0])) }),
         "sync": presentation.filter { syncNames.contains($0.key) }]
+    case "windowOfferSnapshots":
+      guard let root = env["SOLARA_DATA_DIR"] else { return ["ok": false] }
+      return ["ok": NativeSyncedWindows.snapshot(store: store, directory: URL(fileURLWithPath: root, isDirectory: true))]
     case "menu":
       guard let id = store.state.windowOrder.first else { return [:] }
       return ["menu": project(NativeSidebarMenus.devSyncedDevicesMenu(id))]

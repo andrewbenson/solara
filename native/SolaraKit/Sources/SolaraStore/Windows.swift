@@ -168,6 +168,7 @@ extension Session {
       var entry = ClosedWindow(
         id: newId("cw"), profileId: w.profileId, sidebarOpen: w.sidebarOpen, frame: w.frame, tabs: entryTabs, groups: groups, closedAt: now)
       entry.keepPresentation(of: w)
+      if s.isWindowSyncDisabled(id) { entry.windowSyncDisabled = true }
       entry.absent = w.absent.intersection(["frame"])
       closedWindows = Array((closedWindows + [entry]).suffix(maxClosedWindows))
     }
@@ -578,6 +579,7 @@ extension Session {
     base.tabs = tabs
     base.groups = groups
     base.closedWindows = s.closedWindows.filter { $0.id != entry.id }
+    w.disablesWindowSync = entry.windowSyncDisabled == true
     var next = withWindow(base, w)
     let shown = w.activeTabIds[w.profileId] ?? w.tabIds[0]
     next = adoptParkedPins(next, id, w.profileId)

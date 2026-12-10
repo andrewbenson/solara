@@ -428,6 +428,7 @@ extension Session {
       next = groupWithOpener(next, id, beside.openerId, background: false)
     }
     set(next)
+    if state.activeTabId(windowId) == id { recordWindowObjectActivation(id, previous: base.activeTabId(windowId)) }
     return id
   }
 
@@ -457,6 +458,7 @@ extension Session {
     if s.peeks[tab.windowId]?.sourceId == id { next = withoutPeek(next, tab.windowId) }
     if let shown, shown != id, !switchKeepsOpeners(s, shown, id) { next = forgetOpeners(next, tab.windowId) }
     set(next)
+    recordWindowObjectActivation(id, previous: shown)
   }
 
   public func handOffPin(_ id: String) {

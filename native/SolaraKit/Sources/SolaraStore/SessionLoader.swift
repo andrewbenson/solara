@@ -65,6 +65,9 @@ extension Session {
         }
         var entry = ClosedWindow(id: newId("cw"), profileId: w.profileId, sidebarOpen: w.sidebarOpen, frame: w.frame, tabs: tabs, groups: [], closedAt: now)
         entry.keepPresentation(of: w)
+        if w.disablesWindowSync || primary.values.contains(where: { $0.scratchWindows.contains(w.id) }) {
+          entry.windowSyncDisabled = true
+        }
         entry.absent = w.absent.intersection(["frame"])
         if tabs.contains(where: { !$0.snapshot.url.isEmpty }) { closed.append(entry) }
       }

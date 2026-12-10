@@ -22,7 +22,14 @@ export function syncSuite(app) {
     words: async () => (await drive("words")).words,
     recover: (phrase) => drive("recover", { phrase }),
     sync: () => drive("syncNow"),
-    create: () => probe("create"),
+    create: async () => {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const result = await probe("create");
+        if (result.ok || result.error !== "Sync storage is unavailable." || Date.now() >= deadline) return result;
+        await sleep(250);
+      }
+    },
     stop: (deleteData = false) => probe("stop", { deleteData }),
     history: async () => (await probe("history")).entries,
     deleteHistory: (url) => probe("deleteHistory", { url }),

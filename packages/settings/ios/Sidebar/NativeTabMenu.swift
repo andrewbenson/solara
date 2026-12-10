@@ -459,6 +459,10 @@ enum NativeSidebarMenus {
     let empty = [TabMenuItem(title: "Empty", enabled: false)]
     var items = [TabMenuItem(id: "open", title: "Open Tabs", symbol: "square.stack", enabled: !open.isEmpty, children: open)]
     if !window.incognito, let devices = syncedDevices(devices) { items.append(devices) }
+    if !window.incognito, !window.isSmall, !state.settings.bool("shareTabsAcrossWindows"),
+      state.primaryTabs[window.profileId]?.objectDevice != nil {
+      items.append(.init(id: "windowOffers", title: "Synced Windows…", symbol: "macwindow.on.rectangle"))
+    }
     items += [
       .init(id: "closed", title: "Recently Closed", symbol: "clock.arrow.circlepath", enabled: !recent.isEmpty, children: recent.isEmpty ? empty : recent),
       .init(id: "cleaned", title: "Recently Cleaned", symbol: "wand.and.stars", enabled: !cleanedItems.isEmpty, children: cleanedItems.isEmpty ? empty : cleanedItems),
@@ -516,6 +520,7 @@ enum NativeSidebarMenus {
     switch choice {
     case "newTab": _ = NativeWorkspaceCommands.perform("newTab", windowId: window.id); return
     case "search": _ = NativeWorkspaceCommands.perform("searchTabs", windowId: window.id); return
+    case "windowOffers": NativeSyncedWindows.show(window.id, store: store); return
     case "clean": command = Command("cleanUpTabs", [id])
     case "closeAll": return NativeSidebarUndo.clear(windowId: window.id, store: store)
     case "mute":

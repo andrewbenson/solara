@@ -851,7 +851,12 @@ move that empties the primary hands presentation to the window holding its moved
 that window is showing another profile. Undo restores the original tab bindings. Tabs already in a window receiving an automatic handoff stay local and carry a local-only marker until
 moved into the shared list. An explicit Make This the Primary Window selection enrolls the target's
 eligible tabs. If Undo restores a tab closed by a remote peer, that row stays local.
-Inactivity cleanup skips the shared tabs.
+Inactivity cleanup skips every tab bound to a shared placement, in the primary or a synced window,
+so with sync on it only acts on scratch and unsynced windows. Stop Sync lifts this until the next
+sync cycle runs. A tab clean-up closes while sync is stopped loses its shared identity first, so
+the close stays on this Mac; on rejoin the shared tab is projected again. That covers every
+clean-up, automatic or a manual ⌥⌘K: those tabs come back into the shared window on rejoin. Tabs
+you close by hand stay closed.
 
 The profile scope has independent `wtab:<id>:page` and `wtab:<id>:place` records. Placement is a
 container and fractional position. Moving a tab to another local window leaves that page there
@@ -874,5 +879,54 @@ an explicit copy. A received primary projection is excluded from the receiving M
 listing. Primary records include regular HTTP and HTTPS tabs without URL credentials. Private,
 temporary, and local-only pages keep their local behavior. When a bound tab navigates to a
 non-web URL, its last shared web destination remains in the list. Re-linking a profile keeps
-the tab identities and close markers. Regular groups and splits retain
-local presentation. Syncing window objects and their groups is the next increment.
+the tab identities and close markers. Primary window groups and splits retain
+local presentation, with the exception of groups folded in from a synced window object.
+
+## Synced window objects
+
+With the same tab sync settings, a second regular window offers the tabs of the profile it shows.
+Synced Windows in the sidebar overflow lists that profile's offers. Opening one as a tab group
+adds a linked group to this Mac's primary window. Opening as a window creates a separate local
+presentation. In either presentation, two Macs that open the same object edit its shared tabs.
+The disclosure control opens one tab as a local copy. Search matches window names, tab titles and URLs.
+
+`wobj:` records carry the origin, display metadata, explicit name, name freeze, withdrawal and fold.
+An object has one `window-<UUID>` container in the existing `wtab:` placement records. A tab moved
+out of its linked group into the primary gets a new placement for the same identity. Move into
+Primary folds the object's tabs into a shared group. A live close marker wins over both forms of
+placement. Undo Close Window restores a tab closed or moved away by a peer as a local tab.
+
+The list shows current profile offers from other Macs. A window with no shareable tabs has no
+offer. Switching the source window to another profile pauses its offer and publication until the
+original profile is shown again. The object and tab identities survive this pause. Name numbers
+are reserved for the lifetime of an object’s name. Active-tab metadata is updated on selection
+rather than when a peer projects or reconciles the window.
+
+Closing, deleting or ungrouping a linked wrapper ends its presentation on this Mac. Ungrouping
+leaves its tabs local. Reopening a closed or deleted linked wrapper re-attaches it to its object,
+with the identities still placed there, while the offer is live. A reattached tab takes the shared
+page if it changed meanwhile. A reopened tab whose identity this Mac already shows in another tab,
+for example one the owner moved into the primary, is dropped rather than kept as a second copy.
+The other tabs come back local when the offer is gone. A drag out of the wrapper into the primary moves that tab's identity.
+Move into Primary folds the whole presentation. Make This the Primary Window asks for
+confirmation before folding a separate synced window. Inner groups keep local tabs when their
+shared members change.
+
+Window › Don’t Sync This Window withdraws the offer and excludes the window from Your Devices,
+including after Undo Close Window and Reopen Closed Window. Withdrawal tombstones the object's
+tab pages, titles and placements, and terminal withdrawal markers stop late records from
+bringing this data back. A withdrawal that reaches a Mac where the tab has since moved into the
+primary or another object gives that tab a new identity there, so it stays shared. The new
+identity is derived from the old one, so every Mac that reissues it writes the same records. A
+Mac only carries over a field it edited itself as a firm edit; fields it merely received are
+provisional copies that yield to any value another Mac has already published for the new identity,
+so a passive Mac never overwrites the mover's newer page. A new identity that already carries a
+close marker closes the tab instead of binding it. Older encrypted
+batches follow the normal compaction rules. Undo of a
+synced object window restores the existing offer and reuses identities that still belong to it.
+Closing a window ends its presentation here while preserving the offer. The confirmation and
+expiry rules for closing windows are the next increment.
+
+Older versions can coexist with newer peers and use their existing primary and Your Devices
+presentations. Downgrading a Mac that has used window objects to a step-1 build is unsupported
+(owner decision, 2026-11-08).

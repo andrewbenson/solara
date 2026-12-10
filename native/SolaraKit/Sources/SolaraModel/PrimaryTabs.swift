@@ -10,6 +10,12 @@ public enum PrimaryTabRecords {
     public let title: String
     public let customTitle: String?
     public let position: String
+    public let groups: [JSONValue]
+    public let fold: String?
+
+    public var offerJSON: JSONValue {
+      ["id": .string(id), "url": .string(url), "title": .string(customTitle ?? title), "groups": .array(groups)]
+    }
   }
 
   public static func key(_ id: String, _ field: String) -> String { "\(prefix)\(id):\(field)" }
@@ -18,7 +24,7 @@ public enum PrimaryTabRecords {
     guard key.hasPrefix(prefix) else { return nil }
     let parts = key.dropFirst(prefix.count).split(separator: ":", omittingEmptySubsequences: false)
     guard parts.count == 2, !parts[0].isEmpty, parts[0].utf8.count <= 64,
-      ["page", "title", "place", "closed"].contains(parts[1]) else { return nil }
+      ["page", "title", "place", "closed", "withdrawn"].contains(parts[1]) else { return nil }
     guard parts[0].utf8.allSatisfy({ $0 == 45 || (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
     return String(parts[0])
   }
@@ -37,7 +43,7 @@ public enum PrimaryTabRecords {
 
   public static func valid(_ value: JSONValue, for key: String) -> Bool {
     guard identity(key) != nil else { return false }
-    if key.hasSuffix(":closed") { return value == .bool(true) }
+    if key.hasSuffix(":closed") || key.hasSuffix(":withdrawn") { return value == .bool(true) }
     if key.hasSuffix(":page") { return value["u"]?.string.map(eligibleURL) == true }
     if key.hasSuffix(":title") {
       return value["u"]?.string.map(eligibleURL) == true && value["t"]?.string != nil
@@ -56,15 +62,23 @@ public enum PrimaryTabRecords {
   }
 
   public static func primary(_ records: [(String, JSONValue)]) -> [Entry] {
-    let valid = JSMap(records.filter { Self.valid($0.1, for: $0.0) })
-    return valid.compactMap { record -> Entry? in
-      guard record.key.hasSuffix(":place"), let id = identity(record.key), valid[key(id, "closed")] == nil,
-        record.value["c"] == .string(container), let position = record.value["pos"]?.string,
-        let page = Self.page(id, records: valid), let url = page["u"]?.string else { return nil }
-      return Entry(id: id, url: url, title: page["t"]?.string ?? "", customTitle: page["label"]?.string, position: position)
-    }.sorted {
-      if $0.position != $1.position { return jsKeyPrecedes($0.position, $1.position) }
-      return jsKeyPrecedes($0.id, $1.id)
+    containers(JSMap(records.filter { Self.valid($0.1, for: $0.0) }))[container] ?? []
+  }
+
+  public static func containers(_ records: JSONObject) -> [String: [Entry]] {
+    let rows = records.compactMap { record -> (String, Entry)? in
+      guard record.key.hasSuffix(":place"), let id = identity(record.key),
+        records[key(id, "closed")] != true, records[key(id, "withdrawn")] != true,
+        let container = record.value["c"]?.string, let position = record.value["pos"]?.string,
+        let page = Self.page(id, records: records), let url = page["u"]?.string else { return nil }
+      return (container, Entry(id: id, url: url, title: page["t"]?.string ?? "", customTitle: page["label"]?.string,
+        position: position, groups: record.value["g"]?.array ?? [], fold: record.value["f"]?.string))
+    }
+    return Dictionary(grouping: rows, by: { $0.0 }).mapValues {
+      $0.map(\.1).sorted {
+        if $0.position != $1.position { return jsKeyPrecedes($0.position, $1.position) }
+        return jsKeyPrecedes($0.id, $1.id)
+      }
     }
   }
 }
@@ -72,6 +86,12 @@ public enum PrimaryTabRecords {
 public struct PrimaryTabState: JSONConvertible {
   public private(set) var scope: String
   public var windowId: String?
+  public var objectDevice: String?
+  public var objects = JSMap<WindowObjectPlacement>()
+  public var scratchWindows = Set<String>()
+  public var withdrawnLocalTabs = Set<String>()
+  public var syncStopped = false
+  public var provisional = Set<String>()
   public var records = JSONObject()
   public var authored = Set<String>()
   public var deferredPages = Set<String>()
@@ -87,7 +107,16 @@ public struct PrimaryTabState: JSONConvertible {
     guard let scope = value["scope"]?.string, !scope.isEmpty else { throw ModelDecodeError("primary tabs scope") }
     self.scope = scope
     windowId = value["windowId"]?.string
-    records = (value["records"]?.object ?? [:]).filter { PrimaryTabRecords.valid($1, for: $0) }
+    objectDevice = value["windowObjectDevice"]?.string
+    objects = JSMap((value["windowObjects"]?.object ?? [:]).compactMap { entry in
+      guard UUID(uuidString: entry.key) != nil, let placement = try? WindowObjectPlacement(value: entry.value) else { return nil }
+      return (entry.key, placement)
+    })
+    scratchWindows = Set(value["scratchWindows"]?.array?.compactMap(\.string) ?? [])
+    withdrawnLocalTabs = Set(value["withdrawnLocalTabs"]?.array?.compactMap(\.string) ?? [])
+    syncStopped = value["syncStopped"] == true
+    provisional = Set(value["provisional"]?.array?.compactMap(\.string) ?? [])
+    records = (value["records"]?.object ?? [:]).filter { WindowObjectRecords.validRecord($1, for: $0) }
     authored = Set(value["authored"]?.array?.compactMap(\.string) ?? [])
     deferredPages = Set(value["deferredPages"]?.array?.compactMap(\.string) ?? [])
     unbound = Set(value["unbound"]?.array?.compactMap(\.string) ?? [])
@@ -108,14 +137,20 @@ public struct PrimaryTabState: JSONConvertible {
     guard !PrimaryTabRecords.same(records[key], value) else { return }
     records[key] = value
     authored.insert(key)
+    provisional.remove(key)
   }
 
   public var json: JSONObject {
-    [
+    var out: JSONObject = [
       "scope": .string(scope), "windowId": JSONValue(windowId), "records": .object(records), "authored": JSONValue(authored.sorted()),
       "unbound": JSONValue(unbound.sorted()), "deferredPages": JSONValue(deferredPages.sorted()), "bindings": .object(bindings.mapValues(JSONValue.string)), "local": JSONValue(local.sorted()),
+      "windowObjectDevice": JSONValue(objectDevice), "windowObjects": .object(objects.mapValues(\.jsonValue)),
+      "scratchWindows": JSONValue(scratchWindows.sorted()), "withdrawnLocalTabs": JSONValue(withdrawnLocalTabs.sorted()),
       "parked": .object(parked.mapValues(\.jsonValue)), "groups": .array(groups.map(\.jsonValue)),
     ]
+    if syncStopped { out["syncStopped"] = true }
+    if !provisional.isEmpty { out["provisional"] = JSONValue(provisional.sorted()) }
+    return out
   }
 }
 
@@ -124,6 +159,15 @@ extension BrowserState {
     Set(primaryTabs.values.flatMap { list in
       list.bindings.compactMap { id, tab in
         list.records[PrimaryTabRecords.key(id, "place")]?["c"] == .string(PrimaryTabRecords.container) ? tab : nil
+      }
+    })
+  }
+
+  public func sharedPlacementTabIDs() -> Set<String> {
+    Set(primaryTabs.values.filter { !$0.syncStopped }.flatMap { list in
+      list.bindings.compactMap { id, tab in
+        let container = list.records[PrimaryTabRecords.key(id, "place")]?["c"]?.string
+        return container == PrimaryTabRecords.container || WindowObjectRecords.identity(container) != nil ? tab : nil
       }
     })
   }
@@ -147,7 +191,11 @@ extension BrowserState {
   public func receivedPrimaryTabIDs(_ profileId: String) -> Set<String> {
     guard !settings.bool("shareTabsAcrossWindows"), let list = primaryTabs[profileId] else { return [] }
     return Set(list.bindings.compactMap { id, tabId in
-      list.windowId == tabs[tabId]?.windowId && !list.local.contains(id) ? tabId : nil
+      guard let tab = tabs[tabId], !list.local.contains(id) else { return nil }
+      let container = list.records[PrimaryTabRecords.key(id, "place")]?["c"]?.string
+      if container == PrimaryTabRecords.container { return list.windowId == tab.windowId ? tabId : nil }
+      if let object = WindowObjectRecords.identity(container), list.objects[object]?.window == tab.windowId { return tabId }
+      return nil
     })
   }
 }

@@ -140,7 +140,7 @@ extension Session {
     let placed = Groups.withGroupsPlaced(s, group.windowId, groups)
     next.groups = placed.groups
     next.windows = placed.windows
-    set(next)
+    set(detachLinkedWindow(groupId, in: next))
   }
 
   public func newNestedGroup(_ parentId: String) -> String {
@@ -163,11 +163,22 @@ extension Session {
     return group.id
   }
 
-  public func closeGroup(_ groupId: String) { set(closingGroup(state, groupId)) }
+  public func closeGroup(_ groupId: String) { set(closingLinkedGroup(groupId, deleted: false)) }
 
-  public func deleteGroup(_ groupId: String) { set(closingGroup(state, groupId, deleted: true)) }
+  public func deleteGroup(_ groupId: String) { set(closingLinkedGroup(groupId, deleted: true)) }
 
-  public func placeTabs(_ ids: [String], _ placement: TabPlacement) { set(placing(state, ids, placement)) }
+  private func closingLinkedGroup(_ groupId: String, deleted: Bool) -> BrowserState {
+    let before = state
+    let closed = closingRoot(before, groupId)?.id ?? groupId
+    let after = closingGroup(before, groupId, deleted: deleted)
+    return detachLinkedWindow(closed, in: archivingLinkedWindow(closed, before: before, after: after))
+  }
+
+  public func placeTabs(_ ids: [String], _ placement: TabPlacement) {
+    windowObjectDragTabs = Set(ids)
+    defer { windowObjectDragTabs.removeAll() }
+    set(placing(state, ids, placement))
+  }
 
   public func pinTabs(_ ids: [String], pinned: Bool, row: Bool?) {
     let s = state
@@ -285,13 +296,27 @@ extension Session {
     return id
   }
 
+  private func detachingStoppedBindings(_ state: BrowserState, _ ids: [String]) -> BrowserState {
+    var next = state
+    for (profile, original) in state.primaryTabs where original.syncStopped {
+      var list = original
+      for (identity, tab) in original.bindings where ids.contains(tab) {
+        list.bindings[identity] = nil
+        list.deferredPages.remove(identity)
+      }
+      if list != original { next.primaryTabs[profile] = list }
+    }
+    return next
+  }
+
   public func cleanUpTabs(_ windowId: String, inactiveForMs: Double?) -> Int {
     let s = state
     let hours = s.settings.number("cleanUpInactiveTabsAfterHours")
     let ids = cleanUpCandidates(s, windowId, inactiveForMs ?? (hours.flatMap { $0 != 0 ? $0 * 3_600_000 : nil } ?? cleanUpAfterMs))
     if ids.isEmpty { return 0 }
-    let entries = closedEntries(s, ids)
-    var next = closeQuietly(s, ids)
+    let base = detachingStoppedBindings(s, ids)
+    let entries = closedEntries(base, ids)
+    var next = closeQuietly(base, ids)
     if s.windows[windowId]?.incognito == true {
       let own = keptAWeek(next.privateCleanedTabs[windowId] ?? [], now, \.closedAt) + entries
       next.privateCleanedTabs[windowId] = Array(own.suffix(maxCleaned))

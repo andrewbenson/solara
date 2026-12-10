@@ -400,10 +400,12 @@ public final class DeviceTabsAdapter: SyncAdapter {
     if retired { return Extraction(values: [], ignore: { $0 != key }) }
     let s = store.state
     let received = s.receivedPrimaryTabIDs(profileId)
+    let withdrawn = s.primaryTabs[profileId]?.withdrawnLocalTabs ?? []
     let open = s.tabs.map(\.value)
       .filter { t in
         t.profileId == profileId && !t.pinned && t.newTabPlaceholder != true && !(t.unloaded ?? false) && isDeviceTabUrl(t.url) && !(s.windows[t.windowId]?.incognito ?? false)
-          && s.peeks[t.windowId]?.tabId != t.id && !received.contains(t.id)
+          && s.peeks[t.windowId]?.tabId != t.id && !s.isWindowSyncDisabled(t.windowId)
+          && !s.isWindowObjectHidden(t.windowId, profile: profileId) && !received.contains(t.id) && !withdrawn.contains(t.id)
       }
       .enumerated().sorted { a, z in a.element.lastActiveAt != z.element.lastActiveAt ? a.element.lastActiveAt > z.element.lastActiveAt : a.offset < z.offset }
       .prefix(maxDeviceTabs)

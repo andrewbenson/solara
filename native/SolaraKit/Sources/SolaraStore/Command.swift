@@ -36,7 +36,8 @@ public struct Command: Sendable, Equatable {
     "switchPageEngine", "handOffPin", "activateIndex", "cycle", "navigate", "updateTab", "navigated", "faviconChanged",
     "closeCommandTabs", "openSidebarLiveItem", "reopenCommandClosed", "restoreCommandWindow", "duplicateTab", "togglePin", "moveTab",
     "moveTabBy", "createWindow", "closeWindow", "setChromeWindowClosePending", "commitChromeWindowClose", "restoreClosingWindow", "forgetClosedWindow", "setWindowKeptOnClose",
-    "setWindowFrame", "setWindowFullScreen", "toggleSidebar", "makePrimaryWindow", "syncPrimaryTabs", "settlePrimaryTabEdits", "publishPrimaryTitles",
+    "setWindowFrame", "setWindowFullScreen", "toggleSidebar", "makePrimaryWindow", "syncPrimaryTabs", "primaryTabSyncStopped", "settlePrimaryTabEdits", "publishPrimaryTitles",
+    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow",
     "switchProfile", "tabMenuSelection", "tabMenuMoveToWindow", "moveTabsToWindow", "moveTabToProfile", "mergeAllWindows", "reopenClosed", "reopenClosedTab", "reopenClosedWindow",
     "restoreClosed", "createProfile", "updateProfile", "deleteProfile", "reorderProfiles", "setDefaultProfile", "profileDataDeleted",
     "createGroup", "updateGroup", "addTabsToGroup", "removeTabsFromGroup", "ungroup", "newNestedGroup", "closeGroup", "deleteGroup",
@@ -264,10 +265,24 @@ extension Session {
     case "setWindowKeptOnClose": setWindowKeptOnClose(try a.requireString(0), a.bool(1))
     case "setWindowFrame": setWindowFrame(try a.requireString(0), a[1]?.array?.compactMap(\.number) ?? [])
     case "setWindowFullScreen": setWindowFullScreen(try a.requireString(0), a.bool(1))
-    case "makePrimaryWindow": makePrimaryWindow(try a.requireString(0))
+    case "windowOffers":
+      result = .array(state.windowOffers(try a.requireString(0)).map(\.json))
+    case "openSyncedWindow":
+      windowOfferCommand(try a.requireString(0), object: a.string(1), asWindow: a.bool(2) == true, tab: a.string(3))
+    case "foldSyncedWindow":
+      foldSyncedWindow(try a.requireString(0), object: a.string(1))
+    case "setWindowSync":
+      setWindowSync(try a.requireString(0), enabled: a.bool(1) == true)
+    case "renameSyncedWindow":
+      renameSyncedWindow(try a.requireString(0), name: try a.requireString(1))
+    case "makePrimaryWindow": makePrimaryWindow(try a.requireString(0), confirmedObject: a.bool(1))
     case "syncPrimaryTabs":
       guard fromSyncOrigin else { throw CommandError("syncPrimaryTabs requires the Swift sync owner") }
-      result = syncPrimaryTabs(try a.requireString(0), scope: try a.requireString(1), changes: a.object(2), base: a.object(3))
+      result = syncPrimaryTabs(try a.requireString(0), scope: try a.requireString(1), changes: a.object(2), base: a.object(3), device: a.string(4),
+        withdrawnObjects: Set(a[5]?.array?.compactMap(\.string) ?? []))
+    case "primaryTabSyncStopped":
+      guard fromSyncOrigin else { throw CommandError("primaryTabSyncStopped requires the Swift sync owner") }
+      markPrimaryTabSyncStopped()
     case "publishPrimaryTitles":
       guard fromSyncOrigin else { throw CommandError("publishPrimaryTitles requires the Swift sync owner") }
       publishPrimaryTitles(try a.requireString(0), scope: try a.requireString(1), pulledPages: a.object(2))

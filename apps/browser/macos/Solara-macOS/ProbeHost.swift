@@ -280,6 +280,7 @@ final class ProbeHost {
             self.reply(["id": id, "protocol": 1, "result": ["handledBy": handledBy as Any? ?? NSNull()]], id: id, expiresAtMs: expires)
           }
           continue
+        case "driver.b": ProbeHostB.dispatch(request, checkGate: { try self.checkGate(request) }, checkAction: { try self.checkAction(request, window: $0) }, reply: { self.reply($0, id: id, expiresAtMs: request.expiresAtMs) }); continue
         #endif
         case "earlyWindow.decision":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
@@ -341,16 +342,25 @@ final class ProbeHost {
           }
           continue
         case "view.capture":
-          guard Set(request.args.keys) == ["windowId"],
+          let keys = Set(request.args.keys)
+          guard keys == ["windowId"] || (keys == ["windowId", "target"] && request.args["target"] as? String == "sidebarAddress"),
             let windowId = request.args["windowId"] as? String, !windowId.isEmpty, windowId.utf8.count <= 128 else { throw ProbeFailure.invalidArgument }
           guard NativeStoreHandle.store?.state.windows[windowId] != nil,
             let window = WindowHost.window(id: windowId), let content = window.contentView else { throw ProbeFailure.windowGone }
+          let view: NSView
+          if request.args["target"] != nil {
+            guard let sidebar = SidebarAddressBars.shared.existing(windowId), sidebar.window === window,
+              !sidebar.isHiddenOrHasHiddenAncestor else { throw ProbeFailure.notReady }
+            view = sidebar
+          } else {
+            view = content
+          }
           let artifact = ".solara-probe-window-\(UUID().uuidString.lowercased()).png"
           try files.checkArtifactBudget()
           try checkAction(request, window: window)
           let dragBefore = Self.tabDrag(TabDragRead.snapshot)
           let sequenceBefore = DragPreviewRead.snapshot["sequence"] as? Int
-          guard let png = try ProbeCapture.shared.withPreparedWindow(window, render: { WindowCaptureRead.png(windowId: windowId) })
+          guard let png = try ProbeCapture.shared.withPreparedWindow(window, render: { WindowCaptureRead.png(view: view) })
           else { throw ProbeFailure.notReady }
           let dragAfter = Self.tabDrag(TabDragRead.snapshot)
           let consistent = NSDictionary(dictionary: dragBefore).isEqual(to: dragAfter)
@@ -360,7 +370,7 @@ final class ProbeHost {
           })
           let scale = window.backingScaleFactor
           response = ["id": id, "protocol": 1, "result": ["artifact": artifact,
-            "width": Int(content.bounds.width * scale), "height": Int(content.bounds.height * scale), "scale": scale,
+            "width": Int(view.bounds.width * scale), "height": Int(view.bounds.height * scale), "scale": scale,
             "tabDrag": dragBefore, "consistent": consistent]]
         case "onboarding.next":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }

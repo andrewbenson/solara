@@ -33,6 +33,7 @@ enum NativeSplitChrome {
   private static var pageFeedback: [PageRegistration: PageFeedback] = [:]
   private static var toolbars: [String: [String: ToolbarState]] = [:]
   private static var toolbarPresenters: [String: [String: NativeToolbarPresenter]] = [:]
+  private static var sidebarAddressPresenters: [String: NativeToolbarPresenter] = [:]
   private static let favicons: SidebarFavicons = {
     let made = SidebarFavicons()
     made.loader = { request in try await NativeSidebar.favicon(request) }
@@ -595,6 +596,9 @@ enum NativeSplitChrome {
   static func projectToolbars(windowId: String, projection: WindowGuestProjection, windowToolbar: Bool, toolbarHidden: Bool,
     nativeInput: WindowLayoutInput? = nil) {
     guard panesEnabled, let style = toolbarStyles[windowId] else { return }
+    if !ReactNativeLaunch.startsThisLaunch {
+      projectSidebarAddress(windowId: windowId, layout: nativeInput, style: style)
+    }
     let tabIds = projection.toolbarTabIds(windowToolbar: windowToolbar)
     for (tabId, presenter) in toolbarPresenters[windowId] ?? [:] where !tabIds.contains(tabId) {
       toolbarPresenters[windowId]?[tabId] = nil
@@ -616,19 +620,37 @@ enum NativeSplitChrome {
         }
         toolbarPresenters[windowId, default: [:]][tabId] = presenter
       }
-      let facts = nativeInput.map { input in
-        let pageId = NativeStoreHandle.store?.state.tabs[tabId]?.pageIn ?? tabId
-        let feedback = PageIssuer.shared?.binding(tabId: pageId)?.registration.flatMap { pageFeedback[$0] }
-        return ToolbarPresenter.PageFacts(fullscreenTabs: input.fullscreenTabId.map { [$0] } ?? [],
-          insecure: feedback?.insecure, capture: feedback?.capture, popups: PanePrompts.popupCounts()[tabId] ?? 0,
-          popover: NativeSelectionTools.popoverSnapshot()[tabId])
-      } ?? toolbarPageFacts[tabId]
+      let facts = nativeInput.map { nativeToolbarFacts(tabId: tabId, layout: $0) } ?? toolbarPageFacts[tabId]
       presenter.update(ToolbarPresenter.windowInput(windowId: windowId, tabId: tabId,
         windowToolbar: projection.split == nil, toolbarHidden: toolbarHidden, style: style, facts: facts))
     }
   }
 
+  private static func projectSidebarAddress(windowId: String, layout: WindowLayoutInput?, style: ToolbarPresenter.Style) {
+    guard let layout, layout.layout.addressBarInSidebar else {
+      sidebarAddressPresenters.removeValue(forKey: windowId)?.end()
+      return
+    }
+    let tabId = layout.selectedTabId ?? ""
+    guard let input = ToolbarPresenter.sidebarInput(windowId: windowId, tabId: tabId,
+      width: layout.presentation.sidebarWidth, style: style, facts: nativeToolbarFacts(tabId: tabId, layout: layout)) else { return }
+    if sidebarAddressPresenters[windowId] == nil {
+      SidebarAddressBridge.install()
+      sidebarAddressPresenters[windowId] = NativeToolbarPresenter { _, state in SidebarAddressBars.shared.set(windowId, state: state) }
+    }
+    sidebarAddressPresenters[windowId]?.update(input)
+  }
+
+  private static func nativeToolbarFacts(tabId: String, layout: WindowLayoutInput) -> ToolbarPresenter.PageFacts {
+    let pageId = NativeStoreHandle.store?.state.tabs[tabId]?.pageIn ?? tabId
+    let feedback = PageIssuer.shared?.binding(tabId: pageId)?.registration.flatMap { pageFeedback[$0] }
+    return ToolbarPresenter.PageFacts(fullscreenTabs: layout.fullscreenTabId.map { [$0] } ?? [],
+      insecure: feedback?.insecure, capture: feedback?.capture, popups: PanePrompts.popupCounts()[tabId] ?? 0,
+      popover: NativeSelectionTools.popoverSnapshot()[tabId])
+  }
+
   static func endToolbars(_ windowId: String) {
+    sidebarAddressPresenters.removeValue(forKey: windowId)?.end()
     if !ReactNativeLaunch.startsThisLaunch { toolbarStyles[windowId] = nil }
     guard let presenters = toolbarPresenters.removeValue(forKey: windowId) else { return }
     for presenter in presenters.values { presenter.end() }

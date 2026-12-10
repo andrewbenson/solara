@@ -911,7 +911,7 @@ public enum ContextMenuProbe {
 }
 
 @MainActor
-private enum ShellContextMenuTest {
+enum ShellContextMenuTest {
   private static var armedUntil: Date?
   private static var choice: String?
   private static var snapshot: [String: Any] = [:]

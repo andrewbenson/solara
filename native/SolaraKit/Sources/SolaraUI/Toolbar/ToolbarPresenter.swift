@@ -63,6 +63,7 @@ public struct ToolbarPresenter {
     let darkStripes: String?
     let update: ToolbarUpdateState?
     let card: String?
+    let sidebarLook: SidebarFieldLook?
 
     public init(dark: Bool, tokens: [String: String], update: ToolbarUpdateState? = nil) {
       let secondary = tokens["textSecondary"] ?? "#808080"
@@ -76,6 +77,12 @@ public struct ToolbarPresenter {
       self.darkStripes = nil
       self.update = update
       self.card = tokens["card"]
+      self.sidebarLook = SidebarFieldLook(
+        resting: tokens["pinnedResting"] ?? (dark ? "#FFFFFF1A" : "#0000000D"),
+        stroke: tokens["pinnedRestingStroke"] ?? (dark ? "#FFFFFF24" : "#0000002E"),
+        hover: tokens["tabHover"] ?? (dark ? "#FFFFFF29" : "#FFFFFF8C"),
+        placeholder: tokens["placeholder"] ?? (dark ? "#FFFFFF87" : "#00000066"),
+        prompt: "Search or enter address")
     }
   }
 
@@ -120,6 +127,16 @@ public struct ToolbarPresenter {
       editRequest: facts?.editRequest ?? 0, popups: facts?.popups ?? 0, capture: facts?.capture, popover: facts?.popover,
       progress: facts?.progress, newTabShown: facts?.newTabShown ?? false, backToNewTab: facts?.backToNewTab ?? false,
       historyKnown: facts?.historyKnown ?? false, historyHeld: facts?.historyHeld, card: style.card)
+  }
+
+  public static func sidebarInput(windowId: String, tabId: String, width: CGFloat, style: Style, facts: PageFacts?) -> Input? {
+    guard let look = style.sidebarLook else { return nil }
+    var input = windowInput(windowId: windowId, tabId: tabId, windowToolbar: false, toolbarHidden: true, style: style, facts: facts)
+    input.sidebar = look
+    let hostRoom: CGFloat = 84
+    let accessoryRoom = width - 2 * SidebarMetrics.inset - 10 - 3 - hostRoom + 2
+    input.extensionLimit = max(1, Int((accessoryRoom / 30).rounded(.down)))
+    return input
   }
 
   public struct Translation: Sendable {

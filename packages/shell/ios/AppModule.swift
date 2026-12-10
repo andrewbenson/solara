@@ -653,7 +653,12 @@ public class AppModule: Module {
   }
 
   static func snapshotData(windowId: String, transparent: Bool = false) -> Data? {
-    guard let view = WindowManager.shared.windows[windowId]?.contentView, let layer = view.layer else { return nil }
+    guard let view = WindowManager.shared.windows[windowId]?.contentView else { return nil }
+    return snapshotData(view: view, transparent: transparent)
+  }
+
+  static func snapshotData(view: NSView, transparent: Bool = false) -> Data? {
+    guard let layer = view.layer else { return nil }
     let scale = view.window?.backingScaleFactor ?? 2
     let size = view.bounds.size
     guard let pixels = snapshotPixelSize(size, scale: scale) else { return nil }
@@ -1100,6 +1105,10 @@ enum KeyEquivalents {
 public enum WindowCaptureRead {
   public static func png(windowId: String) -> Data? {
     AppModule.snapshotData(windowId: windowId)
+  }
+
+  public static func png(view: NSView) -> Data? {
+    AppModule.snapshotData(view: view)
   }
 }
 #endif

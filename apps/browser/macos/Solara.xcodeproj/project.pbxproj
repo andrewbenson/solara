@@ -17,6 +17,7 @@
 		8BCF4D4113B3117AB0BC70B7 /* libPods-Solara-macOS.a in Frameworks */ = {isa = PBXBuildFile; fileRef = C1D4F94ED9B4A4D62FC468D0 /* libPods-Solara-macOS.a */; };
 		8F617A53519DD1FCC02CBCA4 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE21821D6B4527B7E023B602 /* main.swift */; };
 		9C21C633DCE93A2C521A0862 /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BFBFB605DF6F35370DCDEB9 /* ExpoModulesProvider.swift */; };
+		BDEC08000000000000000001 = {isa = PBXBuildFile; fileRef = BDEC08000000000000000002; };
 		A10000000000000000000001 /* ProbeHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* ProbeHost.swift */; };
 		A10200000000000000000001 /* ProbeHostA.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000002 /* ProbeHostA.swift */; };
 		EB6C4E3A222E6D1BF85AB612 /* Solara.sdef in Resources */ = {isa = PBXBuildFile; fileRef = 4F6F34DACD396890604E4F3F /* Solara.sdef */; };
@@ -32,6 +33,7 @@
 		6BFBFB605DF6F35370DCDEB9 /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-Solara-macOS/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
 		6C96C95BC8CBBF15652C0101 /* solara */ = {isa = PBXFileReference; lastKnownFileType = folder; name = solara; path = ../assets/solara; sourceTree = SOURCE_ROOT; };
 		6C96C95BC8CBBF15652C0102 /* app-icon-solara.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "app-icon-solara.png"; path = "../assets/app-icon-solara.png"; sourceTree = SOURCE_ROOT; };
+		BDEC08000000000000000002 = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeHostB.swift; sourceTree = "<group>"; };
 		A10000000000000000000002 /* ProbeHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeHost.swift; sourceTree = "<group>"; };
 		A10200000000000000000002 /* ProbeHostA.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeHostA.swift; sourceTree = "<group>"; };
 		A1D3E7F00C0FF1D3E7F00001 /* Identity.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Identity.xcconfig; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 				514201592437B4B40078DB4F /* Solara.entitlements */,
 				DE21821D6B4527B7E023B602 /* main.swift */,
 				B5B616A5F60952076D0F8358 /* AppDelegate.swift */,
+				BDEC08000000000000000002,
 				A10000000000000000000002 /* ProbeHost.swift */,
 				A10200000000000000000002 /* ProbeHostA.swift */,
 				ECCA23360FAE34CDF7FD998D /* BrowserWindow.swift */,
@@ -381,6 +384,7 @@
 			files = (
 				8F617A53519DD1FCC02CBCA4 /* main.swift in Sources */,
 				6AFA04B3BADCFAB2D5E0529A /* AppDelegate.swift in Sources */,
+				BDEC08000000000000000001,
 				A10000000000000000000001 /* ProbeHost.swift in Sources */,
 				A10200000000000000000001 /* ProbeHostA.swift in Sources */,
 				793DD2DF8D4FBD44ADF01157 /* BrowserWindow.swift in Sources */,

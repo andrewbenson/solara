@@ -271,7 +271,8 @@ final class ProbeHost {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: UInt16(keyCode))
             else { throw ProbeFailure.invalidArgument }
-            responder.keyDown(with: event)
+            NSApp.postEvent(event, atStart: true)
+            responder.keyDown(with: NSApp.nextEvent(matching: .keyDown, until: .distantPast, inMode: .default, dequeue: true) ?? event)
             response = ["id": id, "protocol": 1, "result": ["handledBy": "responder"]]
             break
           }

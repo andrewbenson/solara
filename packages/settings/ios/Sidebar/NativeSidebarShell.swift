@@ -426,7 +426,7 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
     let state = store.state
     let primary = state.isPrimaryWindow(windowId)
     guard primary || state.windowObject(windowId) != nil else { return }
-    var rows: [[String: Any]] = [["id": "name", "title": primary ? "Primary Window" : state.syncedWindowTitle(windowId) ?? "", "enabled": false]]
+    var rows: [[String: Any]] = [["id": "name", "title": primary ? chrome.state?.syncTooltip ?? "" : state.syncedWindowTitle(windowId) ?? "", "enabled": false]]
     if !primary {
       rows.append(["separator": true])
       for (title, command) in [("Rename\u{2026}", "renameSyncedWindow"), ("Don\u{2019}t Sync This Window", "dontSyncWindow"), ("Move into Primary", "foldSyncedWindow")] {

@@ -40,6 +40,20 @@ final class WindowObjectTests: XCTestCase {
     XCTAssertEqual(Set(try offers(store).compactMap { $0["name"]?.string }), ["Research", "Example (2)"])
   }
 
+  func testTiedTopSitesNameBothSitesUntilOneLeads() throws {
+    let store = Store()
+    _ = try window(store)
+    try pull(store)
+    let tied = try window(store)
+    _ = try open(store, tied, "https://beta.example/one")
+    _ = try open(store, tied, "https://alpha.example/two")
+    _ = try open(store, tied, "https://beta.example/three")
+    _ = try open(store, tied, "https://alpha.example/four")
+    XCTAssertEqual(try offers(store).first?["name"], "Alpha & Beta")
+    _ = try open(store, tied, "https://alpha.example/five")
+    XCTAssertEqual(try offers(store).first?["name"], "Alpha")
+  }
+
   func testAnAutomaticNameFreezesWhenAnotherDeviceOpensTheWindow() throws {
     let source = Store()
     let receiver = Store()

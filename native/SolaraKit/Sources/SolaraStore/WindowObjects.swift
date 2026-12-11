@@ -178,7 +178,9 @@ extension Session {
       return left == right ? jsKeyPrecedes($0, $1) : left > right
     }
     guard let first = ranked.first else { return "" }
-    let count = (sites[first]?.count ?? 0) * 5 >= members.count * 2 ? 1 : 2
+    let top = sites[first]?.count ?? 0
+    let tied = ranked.count > 1 && sites[ranked[1]]?.count == top
+    let count = !tied && top * 5 >= members.count * 2 ? 1 : 2
     return ranked.prefix(count).compactMap { sites[$0].map { siteName($0.map { ($0.url, $0.title) }) } }.joined(separator: " & ")
   }
 

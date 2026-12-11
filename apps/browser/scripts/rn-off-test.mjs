@@ -329,7 +329,10 @@ if (legs.includes("safe")) {
 }
 
 let pageName = "off";
-if (legs.includes("off") || legs.includes("audit")) await runLaunch("off");
+if (legs.includes("off") || legs.includes("audit")) {
+  await runLaunch("off");
+  auditing = false;
+}
 if (legs.includes("onboarding")) await runOnboarding();
 if (legs.includes("little-solara")) await runLittleSolara();
 if (legs.includes("newtab")) await runNewTab();
@@ -656,7 +659,7 @@ async function runPrimaryWindowMark() {
 
       const primaryMenu = await syncMenu("w1");
       assert.deepEqual(primaryMenu.items.map(({ title, enabled }) => ({ title, enabled })),
-        [{ title: "Primary Window", enabled: false }], "the primary's menu is only its header");
+        [{ title: tooltip, enabled: false }], "the primary's menu is only its sync line");
       const linked = await linkedMark(second.id, true);
       const linkedName = linked.tooltip.match(/“(.+)”/)[1];
       const linkedMenu = await syncMenu(second.id);

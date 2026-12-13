@@ -243,7 +243,7 @@ final class StripProfileIndicator: StripHoverView {
   private let label = StripLabel()
   private let symbol = SymbolView()
   private var fills: (hover: NSColor, pressed: NSColor) = (.clear, .clear)
-  private var showName = true
+  private(set) var showName = true
   private var enabled = true
   var allowsKeyboardActivation = false
   var leadingPadding: CGFloat = StripControlsLayout.pad { didSet { placeContents() } }

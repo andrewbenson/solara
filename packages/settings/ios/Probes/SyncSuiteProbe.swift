@@ -12,7 +12,7 @@ public enum SyncSuiteProbe {
   private static let extensions = Set(["hkgfoiooedgoejojocmhlaklaeopbecg", "aapbdbdomjkkjkaonfhkkikfgjllcleb"])
   private static let workspace = Set(["newTab", "closeTab", "settleNewTab", "pinTabs", "placeTabs", "groupTabs",
     "updateGroup", "createProfile", "updateProfile", "updateSettings", "createWindow", "moveTabsToWindow", "closeWindow",
-    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow", "reopenClosedWindow"])
+    "windowOffers", "openSyncedWindow", "foldSyncedWindow", "setWindowSync", "renameSyncedWindow", "reopenClosedWindow", "setWindowSidebar"])
   private static let bookmarks = Set(["addBookmark", "addBookmarkFolder", "removeBookmark", "updateBookmark", "moveBookmark"])
 
   public static func run(_ action: String, _ args: [String: Any]) async throws -> [String: Any] {

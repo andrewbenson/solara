@@ -589,14 +589,15 @@ async function runPrimaryWindowMark() {
         async () => {
           const s = await snapshot(app);
           const sidebar = browserWindow(s)?.sidebarShell;
-          return { windows: ordinaryWindows(s).map(({ id, profileId }) => ({ id, profileId })),
-            sync: sidebar?.primarySyncMark ?? null, chrome: sidebar?.chrome ?? null };
+          const chrome = sidebar?.chrome ? { indicator: sidebar.chrome.indicator, headerDownloads: sidebar.chrome.headerDownloads } : null;
+          return { chrome, sync: sidebar?.primarySyncMark ?? null,
+            windows: ordinaryWindows(s).map(({ id, profileId }) => ({ id, profileId })) };
         },
         ({ windows, sync, chrome }) => windows.length === count && windows.every((w) => w.profileId === "default") &&
           chrome !== null && (shown
             ? sync !== null && sync.tooltip === tooltip && sync.accessibilityLabel === tooltip && sync.accessibilityElement === true &&
-              chrome.indicator !== null && Math.abs(sync.rect[0] - (chrome.indicator[0] + chrome.indicator[2] - 12)) < 0.5 &&
-              (chrome.headerDownloads === null || sync.rect[0] + sync.rect[2] <= chrome.headerDownloads[0])
+              chrome.indicator !== null &&
+              (chrome.headerDownloads === null || Math.abs(sync.rect[0] + sync.rect[2] + 2 - chrome.headerDownloads[0]) < 0.5)
             : sync === null), 20000);
       const linkedMark = (windowId, shown) => until(`the linked window's header sync button is ${shown ? "present" : "absent"}`,
         async () => {
@@ -608,14 +609,23 @@ async function runPrimaryWindowMark() {
           : sync === null, 30000);
       const column = async (windowId) => (await app.probe("driver.b", { action: "sidebarColumn", windowId })).value;
       const pointer = (windowId, x, y) => app.probe("driver.b", { action: "pointer", windowId, x, y });
-      const reveal = async (hovered, appearance, windowId = "w1") => {
+      const trailingSlot = (value) => value.chrome.headerDownloads
+        ? value.chrome.headerDownloads[0] - 2 - 34 : value.frame[2] - 7 - 34;
+      const reveal = async (hovered, appearance, windowId = "w1", downloads = false, inSlot = true) => {
         const frame = (await column(windowId)).frame;
         if (hovered) await pointer(windowId, frame[0] + 30, frame[1] + 20);
         else await pointer(windowId, frame[0] + frame[2] + 200, frame[1] + 300);
-        return until(`the ${appearance} header sync button in ${windowId} is ${hovered ? "shown on hover" : "faded out"}`,
-          async () => (await column(windowId))?.chrome?.headerSync ?? null,
-          (sync) => sync !== null && sync.headerHovered === hovered && sync.alpha === (hovered ? 1 : 0) &&
-            sync.accessibilityElement === true && sync.accessibilityLabel === sync.tooltip, 20000);
+        const value = await until(
+          `the ${appearance} header sync button in ${windowId} is ${hovered ? "shown on hover" : "faded out"} at the trailing edge ${downloads ? "beside" : "without"} downloads`,
+          () => column(windowId),
+          (value) => {
+            const sync = value?.chrome?.headerSync ?? null;
+            return sync !== null && sync.headerHovered === hovered && sync.alpha === (hovered ? 1 : 0) &&
+              sync.accessibilityElement === true && sync.accessibilityLabel === sync.tooltip &&
+              (value.chrome.headerDownloads !== null) === downloads &&
+              (!inSlot || Math.abs(sync.rect[0] - trailingSlot(value)) < 0.5) && sync.rect[2] === 34;
+          }, 20000);
+        return { ...value.chrome.headerSync, downloads: value.chrome.headerDownloads, width: value.frame[2] };
       };
       const syncMenu = (windowId, choice = null) => app.probe("driver.b", { action: "syncMenu", windowId, choice });
       const workspace = (method, ...parameters) => app.probe("sync.suite", { action: "workspace", method, parameters });
@@ -648,31 +658,91 @@ async function runPrimaryWindowMark() {
       const resting = await reveal(false, "light");
       await capture("primary-sync-header-light-resting");
       const hovered = await reveal(true, "light");
-      await capture("primary-sync-header-light-hovered");
+      await capture("primary-sync-header-light-hovered-no-downloads");
       await reveal(false, "light");
       await workspace("updateSettings", { appearance: "dark" });
       await mark(true, 2, "full", "dark");
       await reveal(true, "dark");
-      await capture("primary-sync-header-dark-hovered");
+      await capture("primary-sync-header-dark-hovered-no-downloads");
       await reveal(false, "dark");
       await capture("primary-sync-header-dark-resting");
 
       const primaryMenu = await syncMenu("w1");
       assert.deepEqual(primaryMenu.items.map(({ title, enabled }) => ({ title, enabled })),
         [{ title: tooltip, enabled: false }], "the primary's menu is only its sync line");
+      await workspace("newTab", "w1", { url: pages.url("download.txt") });
+      await until("the download finishes", () => snapshot(app), (s) => s.downloads?.finished > 0, 15000);
+      const downloadsPanel = (s) => browserWindow(s)?.overlays?.find((o) => o.kind === "downloads");
+      if (downloadsPanel(await snapshot(app))) {
+        await press(app, "\u001b", 53, [], inPage);
+        await until("Escape closes the panel opened by the download", () => snapshot(app), (s) => !downloadsPanel(s));
+      }
+      await selectTile("w1");
+      const nameEnd = (value) => value.chrome.indicator[0] + value.chrome.indicator[2];
+      const syncInk = (value) => value.chrome.headerSync.rect[0] + 7.5;
+      const textClear = (value) => value?.chrome?.indicator && value.chrome.indicatorShowsName === true &&
+        nameEnd(value) - 9 <= syncInk(value) - 4 + 0.5;
+      await reveal(false, "dark", "w1", true);
+      const workResting = (await column("w1")).chrome;
+      const withDownloads = await reveal(true, "dark", "w1", true);
+      const workHovered = (await until("Work at 190 pt cuts to stay 4 pt from the shown arrows and keeps its name",
+        () => column("w1"), textClear, 20000)).chrome;
+      await capture("primary-sync-header-dark-hovered-with-downloads");
+      await reveal(false, "dark", "w1", true);
+      await workspace("updateSettings", { appearance: "light" });
+      await reveal(true, "light", "w1", true);
+      await capture("primary-sync-header-light-hovered-with-downloads");
+      await reveal(false, "light", "w1", true);
+      await workspace("updateProfile", "default", { name: "Personal Projects and Long Research Notes" });
+      const longResting = await until("a long profile name runs to the downloads button at rest", () => column("w1"),
+        (value) => value?.chrome?.headerSync && value.chrome.headerDownloads && value.chrome.indicator &&
+          Math.abs(nameEnd(value) + 2 - value.chrome.headerDownloads[0]) < 0.5, 20000);
+      await reveal(true, "light", "w1", true);
+      const longHovered = await until("a long profile name cuts 4 pt before the shown sync arrows and keeps its name", () => column("w1"),
+        (value) => textClear(value) && nameEnd(value) - 9 > syncInk(value) - 4 - 1.5, 20000);
+      await capture("primary-sync-header-light-hovered-long-name");
+      await reveal(false, "light", "w1", true);
+      await until("the long profile name gets its full width back", () => column("w1"),
+        (value) => value?.chrome?.indicator && Math.abs(nameEnd(value) - nameEnd(longResting)) < 0.5, 20000);
+      await workspace("setWindowSidebar", "w1", { sidebarWidth: 170 });
+      const narrowResting = await until("a long name in a 170 pt sidebar shows the profile icon at rest", () => column("w1"),
+        (value) => value?.frame?.[2] === 170 && value.chrome.indicator && value.chrome.indicatorShowsName === false, 20000);
+      await reveal(true, "light", "w1", true, false);
+      const narrowHovered = (await column("w1")).chrome;
+      assert.deepEqual(narrowHovered.indicator, narrowResting.chrome.indicator, "the narrow icon form keeps its frame on hover");
+      assert.equal(narrowHovered.indicatorShowsName, false, "the narrow icon form stays the icon on hover");
+      const iconEnd = narrowHovered.indicator[0] + (narrowHovered.indicator[2] - 16 + 4 - 9) / 2 + 16;
+      assert.ok(narrowHovered.headerSync.rect[0] + 7.5 >= iconEnd + 4 - 0.5,
+        `the arrows keep 4 pt from the profile icon: ${q(narrowHovered.headerSync.rect)} after ${iconEnd}`);
+      await capture("primary-sync-header-light-hovered-narrow-icon");
+      await reveal(false, "light", "w1", true, false);
+      await workspace("updateProfile", "default", { name: "Work" });
+      await workspace("setWindowSidebar", "w1", { sidebarWidth: 240 });
+      await until("the sidebar is 240 pt", () => column("w1"), (value) => value?.frame?.[2] === 240, 20000);
+      await reveal(false, "light", "w1", true);
+      const roomyResting = (await column("w1")).chrome;
+      await reveal(true, "light", "w1", true);
+      const roomyHovered = (await column("w1")).chrome;
+      assert.deepEqual(roomyHovered.indicator, roomyResting.indicator, "Work in a 240 pt header keeps its width on hover");
+      await capture("primary-sync-header-light-hovered-roomy");
+      await reveal(false, "light", "w1", true);
+      await workspace("setWindowSidebar", "w1", { sidebarWidth: 190 });
+      await until("the sidebar is back at 190 pt", () => column("w1"), (value) => value?.frame?.[2] === 190, 20000);
+      await workspace("updateSettings", { appearance: "dark" });
       const linked = await linkedMark(second.id, true);
       const linkedName = linked.tooltip.match(/“(.+)”/)[1];
       const linkedMenu = await syncMenu(second.id);
       assert.deepEqual(linkedMenu.items.map((row) => row.separator ? "-" : [row.title, row.enabled]),
         [[linkedName, false], "-", ["Rename…", true], ["Don’t Sync This Window", true], ["Move into Primary", true]],
         "the linked window's menu reuses the Window menu commands");
-      await reveal(true, "dark", second.id);
+      const linkedDownloads = (await column(second.id)).chrome.headerDownloads !== null;
+      await reveal(true, "dark", second.id, linkedDownloads);
       await capture("linked-sync-header-dark-hovered", second.id);
-      await reveal(false, "dark", second.id);
+      await reveal(false, "dark", second.id, linkedDownloads);
       await workspace("updateSettings", { appearance: "light" });
-      await reveal(true, "light", second.id);
+      await reveal(true, "light", second.id, linkedDownloads);
       await capture("linked-sync-header-light-hovered", second.id);
-      await reveal(false, "light", second.id);
+      await reveal(false, "light", second.id, linkedDownloads);
 
       await workspace("updateSettings", { sidebarIconsOnly: true });
       const rail = await mark(false, 2, "rail", "light");
@@ -690,7 +760,12 @@ async function runPrimaryWindowMark() {
       const stopped = await app.probe("sync.suite", { action: "stop", deleteData: false }, { timeout: 30000 });
       assert.equal(stopped.ok, true, "sync stopped while both windows stayed open");
       const syncOff = await mark(false, 2, "full", "light");
-      return { one, two, resting, hovered, primaryMenu: primaryMenu.items, linkedMenu: linkedMenu.items, rail, closed, syncOff };
+      return { one, two, resting, hovered, withDownloads, linkedDownloads,
+        work: { resting: workResting.indicator, hovered: workHovered.indicator },
+        longName: { resting: longResting.chrome.indicator, hovered: longHovered.chrome.indicator, sync: longHovered.chrome.headerSync.rect },
+        narrow: { resting: narrowResting.chrome.indicator, hovered: narrowHovered.indicator, sync: narrowHovered.headerSync.rect },
+        roomy: { resting: roomyResting.indicator, hovered: roomyHovered.indicator },
+        primaryMenu: primaryMenu.items, linkedMenu: linkedMenu.items, rail, closed, syncOff };
     });
   } finally {
     if (app) await stop(app);

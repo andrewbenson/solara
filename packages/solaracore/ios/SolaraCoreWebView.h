@@ -87,6 +87,7 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 + (NSArray<NSDictionary<NSString *, id> *> *)devPictureInPicture NS_SWIFT_NAME(devPictureInPicture());
 + (NSString *)devPictureInPictureAction:(NSString *)action NS_SWIFT_NAME(devPictureInPictureAction(_:));
 #if DEBUG
++ (NSInteger)devLiveClosedPageViews NS_SWIFT_NAME(devLiveClosedPageViews());
 + (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value
     NS_SWIFT_NAME(devRevealProbe(_:tabId:value:));
 #endif

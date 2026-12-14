@@ -251,6 +251,28 @@ NSMutableDictionary<NSNumber *, NSMutableArray *> *RecentEvents() {
   return events;
 }
 
+NSHashTable<NSView *> *ClosedPageViews() {
+  static NSHashTable *views = [NSHashTable weakObjectsHashTable];
+  return views;
+}
+
+id EventRecord(id value) {
+  if ([value isKindOfClass:NSString.class]) return [value length] > 200 ? [value substringToIndex:200] : value;
+  if ([value isKindOfClass:NSNumber.class] || value == NSNull.null) return value;
+  if (([value isKindOfClass:NSArray.class] || [value isKindOfClass:NSDictionary.class]) &&
+      [NSJSONSerialization isValidJSONObject:value])
+    return value;
+  return NSStringFromClass([value class]);
+}
+
+void ForgetEvents(SolaraCoreTab *tab) {
+#if DEBUG
+  if (!tab) return;
+  [RecentEvents() removeObjectForKey:@(solaracore_host::BrowserId(tab))];
+  if (NSView *page = tab.view) [ClosedPageViews() addObject:page];
+#endif
+}
+
 void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
 #if DEBUG
   NSMutableArray *list = RecentEvents()[@(browserId)];
@@ -267,10 +289,7 @@ void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
     id count = payload[@"count"];
     brief[@"count"] = [count isKindOfClass:NSNumber.class] ? @(MIN([count unsignedIntegerValue], (NSUInteger)255)) : @0;
   } else {
-    for (NSString *key in payload) {
-      id value = payload[key];
-      brief[key] = [value isKindOfClass:NSString.class] && [value length] > 200 ? [value substringToIndex:200] : value;
-    }
+    for (NSString *key in payload) brief[key] = EventRecord(payload[key]);
   }
   [list addObject:@{@"name" : name, @"payload" : brief, @"t" : @(round(CACurrentMediaTime() * 1000))}];
   if (list.count > 80) [list removeObjectAtIndex:0];
@@ -1687,6 +1706,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
     [SolaraCoreServices call:@"ac_tab_restore_tag" profile:_profile args:@{@"tab" : @(tab.tabId), @"key" : _transferKey}
               completion:^(NSDictionary *) {}];
   [[SolaraCoreWindowController holding:tab] noteClosing:tab];
+  ForgetEvents(tab);
   [self detach];
   [tab closeNow];
 }
@@ -2901,6 +2921,10 @@ void SolaraCoreWebViewsSetFieldTiming(BOOL on) {
   return moved;
 }
 
++ (NSInteger)devLiveClosedPageViews {
+  return (NSInteger)ClosedPageViews().allObjects.count;
+}
+
 + (BOOL)devCredentialRouteLeak {
   NSString *key = nil;
   @autoreleasepool {
@@ -3758,6 +3782,7 @@ static NSString *LinkKeyAction(NSString *key) {
   if (tab == _tab) [self postUnreadEvent:@"closed" payload:@{}];
   [SolaraCoreEarlyWindow dropPage:tab];
   if (_closing || tab != _tab) return;
+  ForgetEvents(tab);
   const BOOL withWindow = [tab respondsToSelector:@selector(closingWithWindow)] && tab.closingWithWindow;
   NSMutableDictionary *payload = [NSMutableDictionary dictionary];
   if (withWindow) payload[@"withWindow"] = @YES;

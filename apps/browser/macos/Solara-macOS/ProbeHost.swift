@@ -701,7 +701,7 @@ final class ProbeHost {
       "removeDownload": ["id"], "notice": ["windowId", "kind", "mode", "argument"],
       "noticeState": ["mode", "argument"], "hero": ["windowId"], "switchProfile": ["windowId", "profileId"],
       "captureShaders": ["directory"], "markFixture": ["windowId", "url"], "zoom": ["windowId", "tabId"],
-      "zoomClick": ["windowId", "tabId"],
+      "zoomClick": ["windowId", "tabId"], "closedPageViews": [],
     ]
     guard fields[action] == keys else { throw ProbeFailure.invalidArgument }
     if keys.contains("windowId") {
@@ -765,6 +765,7 @@ final class ProbeHost {
       guard let id = args["id"] as? String, store.state.downloads.contains(where: { $0.id == id })
       else { throw ProbeFailure.invalidArgument }
     }
+    if action == "closedPageViews" { return ["alive": SolaraCoreWebView.devLiveClosedPageViews()] }
     return try PageDriverProbe.perform(action, args: args, store: store)
   }
 

@@ -52,6 +52,7 @@ public struct StoreConfig: Sendable, Equatable {
   public var replicaProfilesFromDisk = false
   public var nativePrivateSessionEffects = false
   public var reportsDocumentCommits = false
+  public var retainsReplicaHistory = true
   public var profileDataTombstones: URL?
 
   public init() {}

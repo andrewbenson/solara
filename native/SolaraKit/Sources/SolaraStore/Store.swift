@@ -54,6 +54,8 @@ public final class Store: Sendable {
     var findVisibilityRevisions: [String: Int] = [:]
     var ring: [Patch] = []
     var ringStart = 0
+    var oldestOrphanedProfileDataRevision: Int
+    var orphanedProfileDataChanges: [(rev: Int, queue: [String])] = []
     var held: Session? = nil
     var heldSince: Double = 0
     var heldFromSync = false
@@ -61,6 +63,11 @@ public final class Store: Sendable {
     var replaying = false
     var sequencedCommands: [(command: Command, origin: Origin)] = []
     var sequencedHead = 0
+
+    var oldestProfileDataReplayRevision: Int {
+      let (oldest, overflow) = rev.subtractingReportingOverflow(Store.ringSize)
+      return max(oldestOrphanedProfileDataRevision, overflow ? Int.min : oldest)
+    }
 
     func suffix(since requested: Int) -> [Patch]? {
       if requested >= rev { return [] }
@@ -73,7 +80,7 @@ public final class Store: Sendable {
       return (offset..<ring.count).map { ring[(ringStart + $0) % ring.count] }
     }
 
-    mutating func record(_ patch: Patch, state next: BrowserState, commit: Commit) {
+    mutating func record(_ patch: Patch, state next: BrowserState, commit: Commit, retainsReplicaHistory: Bool) {
       let changes = commit.changes
       if state.ui.focusedWindowId != next.ui.focusedWindowId { focusRevision = patch.rev }
       for id in changes.windows.upserted {
@@ -119,6 +126,17 @@ public final class Store: Sendable {
       }
       state = next
       rev = patch.rev
+      if !retainsReplicaHistory {
+        if changes.lists.contains("orphanedProfileData") {
+          orphanedProfileDataChanges.append((rev, next.orphanedProfileData))
+        }
+        let oldest = oldestProfileDataReplayRevision
+        if let first = orphanedProfileDataChanges.first, first.rev <= oldest {
+          let kept = orphanedProfileDataChanges.firstIndex { $0.rev > oldest } ?? orphanedProfileDataChanges.count
+          orphanedProfileDataChanges.removeFirst(kept)
+        }
+        return
+      }
       if ring.count < Store.ringSize {
         ring.append(patch)
       } else {
@@ -209,7 +227,7 @@ public final class Store: Sendable {
     var memory = memory ?? StoreMemory(ids: IdSource.random(now: clock()))
     var state = state
     normalizePageState(&state, memory: &memory)
-    core = Mutex(Core(state: state, memory: memory, rev: rev))
+    core = Mutex(Core(state: state, memory: memory, rev: rev, oldestOrphanedProfileDataRevision: rev))
     published = Mutex(state)
     delivery.withLock { $0.deliveredRev = rev }
   }
@@ -263,7 +281,7 @@ public final class Store: Sendable {
   public var displayState: BrowserState { published.withLock { $0 } }
 
   private func record(_ core: inout Core, _ patch: Patch, state: BrowserState, commit: Commit) {
-    core.record(patch, state: state, commit: commit)
+    core.record(patch, state: state, commit: commit, retainsReplicaHistory: config.retainsReplicaHistory)
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.event("storeCommit", String(patch.rev))
     #endif
@@ -549,6 +567,23 @@ public final class Store: Sendable {
     sequence { core.withLock { $0.suffix(since: rev) } }
   }
 
+  func orphanedProfileDataChanges(since rev: Int) -> [[String]]? {
+    sequence {
+      core.withLock { core in
+        if config.retainsReplicaHistory {
+          return core.suffix(since: rev)?.flatMap { patch in
+            patch.lists.compactMap { name, value in
+              guard name == "orphanedProfileData", case .strings(let queue) = value else { return nil }
+              return queue
+            }
+          }
+        }
+        guard rev >= core.oldestProfileDataReplayRevision else { return nil }
+        return core.orphanedProfileDataChanges.compactMap { change in change.rev > rev ? change.queue : nil }
+      }
+    }
+  }
+
   public func setPrivateSessionGeneration(session: String, generation: String) {
     sequence { core.withLock { core in
       core.memory.privateSessionGenerations[JSKey(session)] = generation
@@ -589,6 +624,8 @@ public final class Store: Sendable {
         }
         core.ring.removeAll(keepingCapacity: false)
         core.ringStart = 0
+        core.orphanedProfileDataChanges.removeAll(keepingCapacity: false)
+        core.oldestOrphanedProfileDataRevision = core.rev
       }
       return true
     }

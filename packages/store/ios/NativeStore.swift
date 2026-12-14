@@ -20,6 +20,7 @@ public final class NativeStore: Sendable {
     config.safeMode = safeMode
     config.nativePrivateSessionEffects = true
     config.reportsDocumentCommits = true
+    config.retainsReplicaHistory = ReactNativeLaunch.startsThisLaunch
     config.handOffPinsImmediately = false
     config.earlyLaunchTab = earlyLaunchTabSwitch(folder)
     return config

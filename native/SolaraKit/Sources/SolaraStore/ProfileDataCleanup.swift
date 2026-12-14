@@ -140,12 +140,8 @@ public final class ProfileDataCleanup {
   private func reconcile() {
     let snapshot = store.snapshot
     if let observedRev {
-      if let patches = store.patches(since: observedRev) {
-        for patch in patches {
-          for (name, value) in patch.lists where name == "orphanedProfileData" {
-            if case .strings(let queue) = value { observe(queue) }
-          }
-        }
+      if let queues = store.orphanedProfileDataChanges(since: observedRev) {
+        for queue in queues { observe(queue) }
       } else {
         generations.removeAll()
       }

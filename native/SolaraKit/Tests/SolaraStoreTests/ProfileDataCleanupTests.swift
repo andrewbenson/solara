@@ -132,8 +132,13 @@ private final class ProfileCleanupGate {
   }
 }
 
-private func cleanupStore(_ state: BrowserState = BrowserState(settings: Settings.hydrated(from: nil))) -> Store {
-  Store(state: state, memory: StoreMemory(ids: IdSource(launch: UUID().uuidString)), checksInvariants: true, clock: { 1_000 })
+private func cleanupStore(_ state: BrowserState = BrowserState(settings: Settings.hydrated(from: nil)),
+  retainsReplicaHistory: Bool = true
+) -> Store {
+  var config = StoreConfig()
+  config.retainsReplicaHistory = retainsReplicaHistory
+  return Store(state: state, memory: StoreMemory(ids: IdSource(launch: UUID().uuidString)), config: config,
+    checksInvariants: true, clock: { 1_000 })
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct ProfileDataCleanupTests {
@@ -433,15 +438,15 @@ private func cleanupStore(_ state: BrowserState = BrowserState(settings: Setting
     #expect(store.state.orphanedProfileData == ["kept", "later"])
   }
 
-  @Test(arguments: [false, true])
-  func removalAndReentryOffMainCannotBeAcknowledgedByTheOldCallback(named: Bool) async throws {
+  @Test(arguments: [false, true], [false, true])
+  func removalAndReentryOffMainCannotBeAcknowledgedByTheOldCallback(named: Bool, retainsReplicaHistory: Bool) async throws {
     var state = BrowserState(settings: Settings.hydrated(from: nil))
     var current = state.profiles[Settings.defaultProfileID]!
     current.dataId = "active-data"
     state.profiles[current.id] = current
     let engine = named ? "retired" : ""
     state.orphanedProfileData = [engine]
-    let store = cleanupStore(state)
+    let store = cleanupStore(state, retainsReplicaHistory: retainsReplicaHistory)
     let deletion = ProfileCleanupGate()
     defer { deletion.cancel() }
     var attempts = 0

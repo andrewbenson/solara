@@ -3,6 +3,27 @@ import SolaraStore
 import Testing
 
 @Suite struct PagePatchRingTests {
+  @Test func nativeOnlyStoreDeliversCloseWithoutRetainingReplicaHistory() throws {
+    var config = StoreConfig()
+    config.retainsReplicaHistory = false
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), config: config)
+    let window = try #require(try store.dispatch(Command("createWindow")).result?.string)
+    let tab = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": "https://example.com/"]])).result?.string)
+    let beforeClose = store.rev
+    let close = try store.dispatch(Command("closeTab", [.string(tab)]), origin: .native)
+
+    #expect(close.patch.json["closedTabs"]?.array?.count == 1)
+    #expect(store.state.closedTabs.first?.tabId == tab)
+    #expect(store.patches(since: beforeClose) == nil)
+    #expect(store.patches(since: store.rev)?.isEmpty == true)
+    if case .snapshot(let rev, let state) = store.catchUp(sinceRev: beforeClose) {
+      #expect(rev == close.rev)
+      #expect(state.closedTabs.first?.tabId == tab)
+    } else {
+      Issue.record("expected a snapshot for a revision the store did not retain")
+    }
+  }
+
   @Test func exactCapacityAndWrapRetainMixedLiveAndWorkspaceRevisions() throws {
     let (store, id) = try phaseAPageFixture()
     try store.dispatch(phaseAReport(id, phaseACreated(store, id)))

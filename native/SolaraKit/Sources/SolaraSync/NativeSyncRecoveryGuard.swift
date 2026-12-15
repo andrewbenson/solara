@@ -1,3 +1,5 @@
+import CryptoKit
+import Foundation
 import SolaraModel
 import SolaraSyncCore
 
@@ -9,7 +11,7 @@ public struct NativeSyncRecoveryMemory: Sendable, CustomStringConvertible, Custo
   let device: JSKey
   var unverified: Set<JSKey>
   var looked: JSMap<Set<JSKey>>
-  var delivered = JSMap<JSMap<Set<JSKey>>>()
+  var delivered = JSMap<JSMap<Set<SHA256.Digest>>>()
   var baselines = JSMap<JSMap<JSMap<String>>>()
   var revival: JSONObject
 
@@ -45,10 +47,11 @@ final class NativeSyncRecoveryGuard {
   private let now: Double
   private let since: Double
   private(set) var looked: Set<JSKey>?
-  private(set) var delivered: JSMap<Set<JSKey>>
+  private(set) var delivered: JSMap<Set<SHA256.Digest>>
   private(set) var baselines: JSMap<JSMap<String>>
   private(set) var revival: [LogFile]?
   private(set) var verified = false
+  private var priorStamps = JSMap<HLC>()
   private var pulled = false
   private var downloading = false
   private var ready = Set<JSKey>()
@@ -109,22 +112,28 @@ final class NativeSyncRecoveryGuard {
     return adapters.map { GuardedAdapter($0, recovery: self, retiring: retiring) }
   }
 
-  func observe(_ listing: Listing, parsed: [ParsedFile]) {
-    downloading = !listing.pending.isEmpty || !listing.damaged.isEmpty || parsed.count != listing.files.count
-    for file in parsed {
-      switch file {
-      case .log(let log):
-        for op in log.ops { noteDelivered(op.k, value: op.v, stamp: op.h) }
-      case .snapshot(let snapshot):
-        for (key, record) in snapshot.records { noteDelivered(key, value: record.v, stamp: record.h) }
-      }
+  func beginPull() {
+    priorStamps = state.records.mapValues(\.h)
+  }
+
+  func classify(_ hasIncompleteFiles: Bool) {
+    downloading = hasIncompleteFiles
+    priorStamps = [:]
+  }
+
+  func observe(_ file: ParsedFile) {
+    switch file {
+    case .log(let log):
+      for op in log.ops { noteDelivered(op.k, value: op.v, stamp: op.h) }
+    case .snapshot(let snapshot):
+      for (key, record) in snapshot.records { noteDelivered(key, value: record.v, stamp: record.h) }
     }
   }
 
   private func noteDelivered(_ key: String, value: JSONValue, stamp: HLC) {
-    if let old = state.records[key], !BookmarkString.precedes(old.h, stamp) { return }
+    if let old = priorStamps[key], !BookmarkString.precedes(old, stamp) { return }
     var values = delivered[key] ?? []
-    values.insert(JSKey(recoveryChoice(value)))
+    values.insert(deliveredDigest(value))
     delivered[key] = values
   }
 
@@ -302,7 +311,7 @@ final class NativeSyncRecoveryGuard {
     let delivered = self.delivered
     let downloading = rebuilding && stillDownloading
     func fromFolder(_ key: String, _ value: JSONValue) -> Bool {
-      delivered[key]?.contains(JSKey(recoveryChoice(value))) == true
+      delivered[key]?.contains(deliveredDigest(value)) == true
         || (!rebuilding && prefix != "pw:" && unapplied.contains(JSKey(key)))
     }
     func edited(_ key: String, _ value: JSONValue) -> Bool {
@@ -362,4 +371,9 @@ private func recoveryChoice(_ value: JSONValue?) -> String {
   var value = value ?? .null
   if var fields = value.object, fields.removeValue(forKey: "pos") != nil { value = .object(fields) }
   return BookmarkWire.canonicalBookmark(value, omittingPrototype: true)
+}
+
+
+private func deliveredDigest(_ value: JSONValue) -> SHA256.Digest {
+  SHA256.hash(data: Data(recoveryChoice(value).utf8))
 }

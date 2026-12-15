@@ -508,7 +508,9 @@ private final class NativeCycle {
       let guardForScope = NativeSyncRecoveryGuard(memory, scope: scope, state: state, now: snapshot.now)
       recovery = guardForScope
       guarded = try await guardForScope.prepare(adapters, retiring: retiring)
+      options.willPull = guardForScope.beginPull
       options.willIngest = guardForScope.observe
+      options.didClassify = guardForScope.classify
       let didPull = options.didPull
       options.didPull = {
         let recovered: JSMap<[Op]>

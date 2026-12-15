@@ -78,7 +78,9 @@ struct NativeSyncRecoveryGuardTests {
     options.bookmarkWire = true
     options.writtenKeysOnly = true
     journal?.configure(&options)
+    options.willPull = recovery.beginPull
     options.willIngest = recovery.observe
+    options.didClassify = recovery.classify
     options.didPull = { try recovery.afterPull(device: "local") }
     options.canCompact = { recovery.verified }
     options.canApply = recovery.permitsApply

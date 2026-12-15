@@ -157,6 +157,25 @@ public struct FileMeta: Sendable, Equatable {
     unknown = unknownKeys(json, ["d", "k", "s", "vv", "at"])
   }
 
+  var fingerprint: String? {
+    get { unknown["folderFingerprint"]?.string }
+    set { unknown["folderFingerprint"] = newValue.map(JSONValue.string) }
+  }
+
+  var batchDigest: String? {
+    get { unknown["folderBatchDigest"]?.string }
+    set { unknown["folderBatchDigest"] = newValue.map(JSONValue.string) }
+  }
+
+  var snapshotOrigins: JSMap<Double>? {
+    get { unknown["folderSnapshotOrigins"].map(numbers) }
+    set { unknown["folderSnapshotOrigins"] = newValue.map { .object($0.mapValues(JSONValue.number)) } }
+  }
+
+  func matches(_ version: String?) -> Bool {
+    version != nil && version == fingerprint
+  }
+
   var json: JSONValue {
     var out: JSONObject = ["d": .string(d), "k": .string(k.rawValue)]
     if let s { out["s"] = .number(s) }

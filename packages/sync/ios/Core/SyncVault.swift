@@ -166,19 +166,145 @@ public final class SyncVault {
   }
 
   public func readFromExistingChain(scope: String, skipping known: [String]) throws -> Listing {
+    try read(scope: scope, names: namesFromExistingChain(scope), skipping: Set(known.filter(Base32.isTag)))
+  }
+
+  private func namesFromExistingChain(_ scope: String) throws -> [String] {
     let directory = scopeURL(scope)
-    let names: [String]
     do {
-      names = try fileManager.contentsOfDirectory(atPath: directory.path)
+      return try fileManager.contentsOfDirectory(atPath: directory.path)
     } catch let error as NSError where
       (error.domain == NSCocoaErrorDomain && error.code == CocoaError.fileReadNoSuchFile.rawValue) ||
       (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)) {
       let scopeName = directory.lastPathComponent
       let scopes = try fileManager.contentsOfDirectory(atPath: chainURL.path)
       guard !scopes.contains(scopeName), !scopes.contains(".\(scopeName).icloud") else { throw error }
-      return Listing()
+      return []
     }
-    return read(scope: scope, names: names, skipping: Set(known.filter(Base32.isTag)))
+  }
+
+  public struct Entry: Sendable {
+    public let id: String
+    public let fingerprint: String?
+    let modified: TimeInterval?
+    public let isDownloaded: Bool
+  }
+
+  public enum EntryRead: Sendable {
+    case payload(Data)
+    case pending
+    case notDownloaded
+    case damaged(TimeInterval)
+  }
+
+  public func entriesFromExistingChain(_ scope: String) throws -> [Entry] {
+    let names = try namesFromExistingChain(scope)
+    let directory = scopeURL(scope)
+    let suffix = ".\(Self.fileExtension)"
+    let cloudSuffix = "\(suffix).icloud"
+    var entries: [String: Entry] = [:]
+    for name in names {
+      if name.hasSuffix(suffix) {
+        let id = String(name.dropLast(suffix.count))
+        guard Base32.isTag(id) else { continue }
+        let url = directory.appendingPathComponent(name)
+        let version = Self.version(at: url)
+        entries[id] = Entry(id: id, fingerprint: version?.fingerprint, modified: version?.modified, isDownloaded: Self.isDownloaded(url))
+      } else if name.hasPrefix("."), name.hasSuffix(cloudSuffix) {
+        let id = String(name.dropFirst().dropLast(cloudSuffix.count))
+        guard Base32.isTag(id), entries[id] == nil else { continue }
+        entries[id] = Entry(id: id, fingerprint: nil, modified: nil, isDownloaded: false)
+      }
+    }
+    return entries.values.sorted { $0.id < $1.id }
+  }
+
+  private static func version(at url: URL) -> (fingerprint: String, modified: TimeInterval)? {
+    var info = stat()
+    guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+    let m = info.st_mtimespec, c = info.st_ctimespec
+    return ("\(info.st_dev):\(info.st_ino):\(info.st_size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)",
+      Double(m.tv_sec) + Double(m.tv_nsec) / 1e9)
+  }
+
+  private func fileURL(scope: String, id: String) -> URL {
+    scopeURL(scope).appendingPathComponent("\(id).\(Self.fileExtension)")
+  }
+
+  private static func isDownloaded(_ url: URL) -> Bool {
+    let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+    return values?.isUbiquitousItem != true || values?.ubiquitousItemDownloadingStatus == .current
+  }
+
+  public func readEntry(_ entry: Entry, scope: String, requestDownload: Bool) -> EntryRead {
+    let url = fileURL(scope: scope, id: entry.id)
+    if !entry.isDownloaded || !Self.isDownloaded(url) {
+      if requestDownload { try? fileManager.startDownloadingUbiquitousItem(at: url) }
+      return .notDownloaded
+    }
+    do {
+      let data = try coordinate(reading: url) { url -> Data? in
+        guard let fingerprint = entry.fingerprint, Self.version(at: url)?.fingerprint == fingerprint else { return nil }
+        let data = try Data(contentsOf: url)
+        return Self.version(at: url)?.fingerprint == fingerprint ? data : nil
+      }
+      guard let data else {
+        return entry.fingerprint == nil ? .damaged(0) : .pending
+      }
+      return .payload(try keys.open(data, scopeTag: keys.scopeTag(scope), fileId: entry.id))
+    } catch {
+      return .damaged(max(0, Date().timeIntervalSince1970 - (entry.modified ?? Date().timeIntervalSince1970)))
+    }
+  }
+
+  public func firstPruneWitness(scope: String, candidates: [(id: String, fingerprint: String)]) -> String? {
+    let iCloud = SyncFolder.isInICloudDrive(folder.resolvingSymlinksInPath())
+    return candidates.first {
+      Base32.isTag($0.id) && Self.isPruneWitness(fileURL(scope: scope, id: $0.id), version: $0.fingerprint, iCloud: iCloud)
+    }?.id
+  }
+
+  private static func isPruneWitness(_ candidate: URL, version: String, iCloud: Bool) -> Bool {
+    var url = candidate
+    url.removeAllCachedResourceValues()
+    guard Self.version(at: url)?.fingerprint == version,
+      let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemDownloadingStatusKey])
+    else { return false }
+    if values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current { return false }
+    return !(iCloud || values.isUbiquitousItem == true) || values.ubiquitousItemIsUploaded == true
+  }
+
+  public func pruneCovered(
+    scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)],
+    modifiedBefore: TimeInterval, admitted: () -> Bool
+  ) throws -> [String] {
+    guard Base32.isTag(snapshot), chainExists() else { throw CocoaError(.fileWriteUnknown) }
+    let witness = fileURL(scope: scope, id: snapshot)
+    let iCloud = SyncFolder.isInICloudDrive(folder.resolvingSymlinksInPath())
+    func covers(_ url: URL) -> Bool { Self.isPruneWitness(url, version: version, iCloud: iCloud) }
+    guard covers(witness) else { return [] }
+    var removed: [String] = []
+    for target in targets where target.id != snapshot && Base32.isTag(target.id) {
+      try Task.checkCancellation()
+      guard admitted() else { throw CancellationError() }
+      let url = fileURL(scope: scope, id: target.id)
+      guard Self.version(at: url)?.fingerprint == target.fingerprint, Self.isDownloaded(url) else { continue }
+      var coordinationError: NSError?
+      var deleted = false
+      NSFileCoordinator(filePresenter: nil).coordinate(
+        readingItemAt: witness, options: [.withoutChanges], writingItemAt: url, options: [.forDeleting],
+        error: &coordinationError
+      ) { covering, candidate in
+        var candidate = candidate
+        candidate.removeAllCachedResourceValues()
+        guard admitted(), covers(covering), Self.isDownloaded(candidate), let current = Self.version(at: candidate),
+          current.fingerprint == target.fingerprint, current.modified <= modifiedBefore
+        else { return }
+        if (try? fileManager.removeItem(at: candidate)) != nil { deleted = true }
+      }
+      if deleted { removed.append(target.id) }
+    }
+    return removed
   }
 
   private func read(scope: String, names: [String], skipping known: Set<String>) -> Listing {

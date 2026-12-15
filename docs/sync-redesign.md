@@ -1019,3 +1019,20 @@ after the redesign has shipped, not during it.
 
 Each step's commit message lists the `todo` marks it removed. A step that can't turn its tests
 green without touching a later step's files is split again, not merged ahead of its order.
+
+
+## Native folder replay and retention
+
+The encrypted replica checkpoint records fingerprints for authenticated folder files and compact
+receipt evidence for local logs and snapshots. Publication and recovery still use the existing
+batch identity and version vectors. Pull keeps snapshot-before-log ordering while opening one
+file at a time. The fingerprint and receipt evidence are local metadata. Mixed-version peers use
+the same log and snapshot format. Known placeholder IDs keep their checkpoint metadata without
+requesting a download or supplying a journal receipt. A known bad file that remains unreadable
+keeps its original give-up time.
+
+A verified cycle can prune an old file once another snapshot covers it and, for iCloud, has
+finished uploading. It selects the eligible snapshot with the greatest total contiguous coverage. The snapshot's contiguous vector must cover the log sequence, or both the
+older snapshot's vector and the origins of its records. Files with an unfilled sequence gap can
+remain past the grace period. File coordination checks that both the covering snapshot and the
+candidate still have the versions the replica verified.

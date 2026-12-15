@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SolaraModel
 import SolaraSyncCore
@@ -159,18 +160,6 @@ public struct NativeSyncJournal: Sendable {
     for batches: [LogFile], scope: String, state: ScopeState, transport: SyncTransport, now: Double, giveUp: Double
   ) async throws -> [Double: Receipt] {
     guard !batches.isEmpty else { return [:] }
-    let ignored = state.files.filter { _, file in file.k == .bad }.keys.compactMap(NativeWireKeys.decode)
-    let listing: Listing
-    do { listing = try await transport.read(scope, ignored) } catch is CancellationError { throw CancellationError() }
-    catch { throw Failure.inconclusiveListing }
-    try Task.checkCancellation()
-    let present = Set<JSKey>(listing.present.map(JSKey.init))
-    let classifiedIDs = listing.files.map(\.id) + listing.pending + listing.damaged.map(\.id)
-    let classified = Set<JSKey>(classifiedIDs.map(JSKey.init))
-    guard !present.contains(JSKey("")), present.count == listing.present.count, classified.count == classifiedIDs.count,
-      classified.isSubset(of: present), present.isSubset(of: classified.union(ignored.map(JSKey.init)))
-    else { throw Failure.inconclusiveListing }
-
     var incomplete = false
     func noteDamage(_ id: String, age: Double = 0) {
       let key = BookmarkString.encode(id)
@@ -178,11 +167,7 @@ public struct NativeSyncJournal: Sendable {
       state.damaged[key] = firstSeen
       if now - firstSeen <= giveUp { incomplete = true }
     }
-    for (id, age) in listing.damaged {
-      guard age.isFinite, age >= 0 else { throw Failure.inconclusiveListing }
-      noteDamage(id, age: age)
-    }
-    for id in listing.pending {
+    func notePending(_ id: String) {
       let key = BookmarkString.encode(id)
       let firstSeen = min(state.pendingSince?[key] ?? now, now)
       if state.pendingSince == nil { state.pendingSince = [:] }
@@ -195,16 +180,66 @@ public struct NativeSyncJournal: Sendable {
     }
     var coverage: Double = 0
     var matches: [Double: Receipt] = [:]
-    for (id, payload) in listing.files {
-      try Task.checkCancellation()
-      guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file)
-      else { noteDamage(id); continue }
+    func inspect(_ id: String, _ file: JSONValue) throws {
       if file["kind"] == "log" {
-        guard file["device"] == .string(device), let sequence = file["seq"]?.number, let batch = matching[sequence] else { continue }
+        guard file["device"] == .string(device), let sequence = file["seq"]?.number, let batch = matching[sequence] else { return }
         guard file == batch.json else { throw Failure.conflictingBatch }
         matches[sequence] = .log(BookmarkString.encode(id))
       } else {
         coverage = max(coverage, file["vv"]?[device]?.number ?? 0)
+      }
+    }
+    if let folder = transport as? NativeSyncFolderTransport {
+      for entry in try await folder.inventory(scope) {
+        try Task.checkCancellation()
+        let known = state.files[entry.id]
+        if known != nil && !entry.isDownloaded { continue }
+        if let known, known.matches(entry.fingerprint) {
+          switch known.k {
+          case .bad: continue
+          case .snapshot:
+            coverage = max(coverage, known.vv?[device] ?? 0)
+            continue
+          case .log:
+            guard known.d.jsEquals(device), let sequence = known.s, let batch = matching[sequence] else { continue }
+            if let digest = known.batchDigest {
+              guard digest == Self.digest(batch.json) else { throw Failure.conflictingBatch }
+              matches[sequence] = .log(entry.id)
+              continue
+            }
+          }
+        }
+        switch try await folder.readReplica(scope, entry, requestDownload: known == nil) {
+        case .file(let file): try inspect(entry.id, file)
+        case .notDownloaded where known != nil: continue
+        case .pending, .notDownloaded: notePending(entry.id)
+        case .damaged(let age):
+          if known?.k != .bad { noteDamage(entry.id, age: age) }
+        }
+      }
+    } else {
+      let ignored = state.files.filter { _, file in file.k == .bad }.keys.compactMap(NativeWireKeys.decode)
+      let listing: Listing
+      do { listing = try await transport.read(scope, ignored) } catch is CancellationError { throw CancellationError() }
+      catch { throw Failure.inconclusiveListing }
+      try Task.checkCancellation()
+      let present = Set<JSKey>(listing.present.map(JSKey.init))
+      let classifiedIDs = listing.files.map(\.id) + listing.pending + listing.damaged.map(\.id)
+      let classified = Set<JSKey>(classifiedIDs.map(JSKey.init))
+      guard !present.contains(JSKey("")), present.count == listing.present.count, classified.count == classifiedIDs.count,
+        classified.isSubset(of: present), present.isSubset(of: classified.union(ignored.map(JSKey.init)))
+      else { throw Failure.inconclusiveListing }
+
+      for (id, age) in listing.damaged {
+        guard age.isFinite, age >= 0 else { throw Failure.inconclusiveListing }
+        noteDamage(id, age: age)
+      }
+      for id in listing.pending { notePending(id) }
+      for (id, payload) in listing.files {
+        try Task.checkCancellation()
+        guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file)
+        else { noteDamage(id); continue }
+        try inspect(id, file)
       }
     }
     guard !incomplete else { throw Failure.inconclusiveListing }
@@ -212,5 +247,9 @@ public struct NativeSyncJournal: Sendable {
       matches[batch.seq] = .snapshot
     }
     return matches
+  }
+
+  static func digest(_ file: JSONValue) -> String {
+    Data(SHA256.hash(data: Data(file.bookmarkText(sortedKeys: true).utf8))).base64EncodedString()
   }
 }

@@ -67,6 +67,62 @@ public actor NativeSyncFolderTransport: SyncTransport {
     return Listing(files: files, pending: raw.pending, damaged: damaged, present: raw.present)
   }
 
+  enum ReplicaRead: Sendable {
+    case file(JSONValue)
+    case pending
+    case notDownloaded
+    case damaged(Double)
+  }
+
+  func inventory(_ scope: String) throws -> [SyncVault.Entry] {
+    try checkAdmission()
+    do {
+      return try autoreleasepool { try vault.entriesFromExistingChain(scope) }
+    } catch {
+      throw NativeSyncJournal.Failure.inconclusiveListing
+    }
+  }
+
+  func readReplica(_ scope: String, _ entry: SyncVault.Entry, requestDownload: Bool) throws -> ReplicaRead {
+    try checkAdmission()
+    return autoreleasepool {
+      switch vault.readEntry(entry, scope: scope, requestDownload: requestDownload) {
+      case .pending: return .pending
+      case .notDownloaded: return .notDownloaded
+      case .damaged(let age): return .damaged(age * 1_000)
+      case .payload(let data):
+        guard let file = try? JSONValue.parseBookmark(data, strictSyntax: true), admissibleReplicaFile(file) else {
+          return .damaged(0)
+        }
+        guard sealedPasswords, hasPasswordRecords(file) else { return .file(file) }
+        guard let text = String(data: data, encoding: .utf8),
+          let sealed = try? PasswordValues.convert(text, .folderFile, .seal, keys: keys),
+          let converted = try? JSONValue.parseBookmark(sealed, strictSyntax: true) else { return .damaged(0) }
+        return .file(converted)
+      }
+    }
+  }
+
+  private func hasPasswordRecords(_ file: JSONValue) -> Bool {
+    if file["kind"] == "log" {
+      return file["ops"]?.array?.contains { $0["k"]?.string?.jsStartsWith("pw:") == true } == true
+    }
+    return file["records"]?.object?.contains { key, _ in key.jsStartsWith("pw:") } == true
+  }
+
+  func firstPruneWitness(_ scope: String, candidates: [(id: String, fingerprint: String)]) throws -> String? {
+    try checkAdmission()
+    return vault.firstPruneWitness(scope: scope, candidates: candidates)
+  }
+
+  func prune(_ scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)], before: Double) throws -> [String] {
+    try checkAdmission()
+    let removed = try vault.pruneCovered(scope: scope, snapshot: snapshot, version: version, targets: targets,
+      modifiedBefore: before / 1_000, admitted: admitted)
+    try checkAdmission()
+    return removed
+  }
+
   public func write(_ scope: String, _ payload: String) throws -> String {
     try checkAdmission()
     guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file) else {

@@ -250,16 +250,43 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   it is in the replica. Seqs that arrive out of order wait in `extra` until the gap fills
   (tested).
 
+### Native folder reads
+
+The Swift replica inventories encrypted file names and fingerprints (size, modification and change
+times, and file identity). Its encrypted local scope checkpoint keeps a fingerprint with each
+authenticated file. Existing checkpoints without fingerprints recheck each available file once.
+The replica skips downloads for already known file IDs and checks their fingerprints when they
+return. A file given up as bad keeps that status if it still fails to open after a fingerprint
+change. A repaired file is ingested normally. The replica opens one file at a time. It ingests snapshots before logs to preserve the meaning of collected
+tombstones. The snapshot pass queues log metadata. The second pass opens logs whose sequences
+are still uncovered.
+
+Journal replay uses the same inventory. A present, unchanged snapshot can supply its saved version
+vector. A present, unchanged local log can supply its saved digest, compared to the canonical
+batch. Fresh or changed files are checked individually. Missing or evicted files supply no
+receipt, and a recent inconclusive read of an unknown or changed file still holds back replay.
+
 ### Compaction
 
 - **When.** A device writes a snapshot of its replica when a scope has more than 40 files and no
-  snapshot has been written in 10 minutes.
+  snapshot has been written in 10 minutes. Swift skips a redundant write when a surviving
+  snapshot already covers the current contiguous vector.
 - **What it leaves out.** Tombstones older than 45 days are dropped from the snapshot, and so are
   history records older than 90 days.
-- **What it removes.** Then it removes, once they're an hour old, the files the snapshot covers:
-  logs `(d, s)` with `s ≤ vv[d]`, and snapshots whose `vv` it dominates.
-- **Why that's safe.** A snapshot is self-contained, so any device can start from it, and
-  concurrent compactions only remove files covered by their own snapshot.
+- **What it removes.** Swift retries pruning each verified cycle, including cycles that write
+  no snapshot. The eligible snapshot with the largest total contiguous version vector is checked
+  first, so a newer lagging or unuploaded snapshot need not prevent cleanup. An authenticated
+  snapshot covers logs `(d, s)` with `s ≤ vv[d]`. It covers an
+  older snapshot only if its vector also covers every record origin in that snapshot, including
+  origins beyond the older vector. The original publication time and the local file modification
+  time must both be at least an hour old. Damaged files stay because their origins cannot be
+  authenticated. Unavailable, replaced and uncovered files also stay.
+- **Why that's safe.** A snapshot is self-contained, so a Mac can reconstruct covered data even
+  after days offline. iCloud snapshots must report a completed upload before they can cover
+  a deletion. Coordinated deletion rechecks the replacement and target fingerprints. Snapshot
+  replacement always advances by publication time and then by file ID, so concurrent pruning
+  cannot delete snapshots in a cycle. The encrypted files and wire records keep their existing
+  format for older Macs.
 - **Missing logs keep tombstones.** While a replica is missing a log that a later one from the
   same device skipped past (its version vector has a gap), compaction keeps tombstones up to
   90 days instead of 45, since that log could hold an older write that would otherwise come

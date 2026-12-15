@@ -1,4 +1,5 @@
 import SolaraModel
+import SolaraSyncCore
 
 public final class ScopeState: @unchecked Sendable {
   public var records = JSMap<SyncRecord>()
@@ -248,7 +249,9 @@ public struct ScopeOptions {
   var nativeJournal: NativeSyncJournal?
   public var writtenKeysOnly = false
   var legacyNativeWorkspaceOutcomes = false
-  var willIngest: ((Listing, [ParsedFile]) -> Void)?
+  var willPull: (() -> Void)?
+  var willIngest: ((ParsedFile) -> Void)?
+  var didClassify: ((Bool) -> Void)?
   var didPull: (() throws -> Void)?
   var canCompact: (() -> Bool)?
   var canApply: ((String) -> Bool)?
@@ -492,7 +495,9 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
       id = options.nativeJournal == nil ? received : BookmarkString.encode(received)
     }
     try Task.checkCancellation()
-    if let id { state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at) }
+    if let id, state.files[id]?.fingerprint == nil {
+      state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at)
+    }
     state.journal!.removeFirst()
     markApplied(state, file.device, file.seq)
     see(state, file.device, now)
@@ -586,50 +591,146 @@ private func listingForPull(
 public func pull(_ state: ScopeState, _ transport: SyncTransport, _ scope: String, _ clock: Clock, _ now: Double, _ options: ScopeOptions = ScopeOptions()) async throws
   -> OrderedSet<String>
 {
-  let damagedGiveUp = options.damagedGiveUp
   let strict = options.nativeJournal != nil
+  if options.bookmarkWire, let folder = transport as? NativeSyncFolderTransport {
+    return try await pullNative(state, folder, scope, clock, now, options)
+  }
   let listing = try await listingForPull(state, transport, scope, strict: strict)
   try Task.checkCancellation()
   var changed = OrderedSet<String>()
   var parsed: [(id: String, file: ParsedFile)] = []
-  func bad(_ id: String) {
-    state.damaged[id] = min(state.damaged[id] ?? now, now)
-    if now - state.damaged[id]! > damagedGiveUp {
-      state.files[id] = FileMeta(d: "", k: .bad, at: now)
-      state.damaged.removeValue(forKey: id)
+  options.willPull?()
+  for (id, payload) in listing.files {
+    if let file = parseFile(payload, bookmarkWire: options.bookmarkWire, strict: strict) {
+      options.willIngest?(file)
+      parsed.append((id, file))
+    } else {
+      noteBadFile(state, id, now: now, giveUp: options.damagedGiveUp)
     }
   }
-  for (id, payload) in listing.files {
-    if let file = parseFile(payload, bookmarkWire: options.bookmarkWire, strict: strict) { parsed.append((id, file)) } else { bad(id) }
-  }
-  for (id, _) in listing.damaged { bad(id) }
-  options.willIngest?(listing, parsed.map(\.file))
+  for (id, _) in listing.damaged { noteBadFile(state, id, now: now, giveUp: options.damagedGiveUp) }
+  options.didClassify?(!listing.pending.isEmpty || !listing.damaged.isEmpty || parsed.count != listing.files.count)
   let ordered = parsed.stableSorted { a, b in
     if case .snapshot = a.file, case .log = b.file { return true }
     return false
   }
   for (id, file) in ordered {
-    switch file {
-    case .snapshot(let snapshot):
-      ingestSnapshot(state, snapshot, clock, &changed)
-      state.files[id] = FileMeta(d: snapshot.device, k: .snapshot, vv: snapshot.vv, at: snapshot.at)
-    case .log(let log):
-      ingestLog(state, log, clock, &changed)
-      state.files[id] = FileMeta(d: log.device, k: .log, s: log.seq, at: log.at)
-    }
+    state.files[id] = ingestFile(state, file, clock, &changed)
     state.damaged.removeValue(forKey: id)
   }
-  let present = OrderedSet(listing.present)
+  finishPull(state, present: listing.present, pending: listing.pending, now: now, giveUp: options.damagedGiveUp)
+  return changed
+}
+
+private func noteBadFile(_ state: ScopeState, _ id: String, now: Double, giveUp: Double, fingerprint: String? = nil) {
+  state.damaged[id] = min(state.damaged[id] ?? now, now)
+  if now - state.damaged[id]! > giveUp {
+    var meta = FileMeta(d: "", k: .bad, at: now)
+    meta.fingerprint = fingerprint
+    state.files[id] = meta
+    state.damaged.removeValue(forKey: id)
+  }
+}
+
+private func ingestFile(_ state: ScopeState, _ file: ParsedFile, _ clock: Clock, _ changed: inout OrderedSet<String>) -> FileMeta {
+  switch file {
+  case .snapshot(let snapshot):
+    ingestSnapshot(state, snapshot, clock, &changed)
+    return FileMeta(d: snapshot.device, k: .snapshot, vv: snapshot.vv, at: snapshot.at)
+  case .log(let log):
+    ingestLog(state, log, clock, &changed)
+    return FileMeta(d: log.device, k: .log, s: log.seq, at: log.at)
+  }
+}
+
+private func pullNative(
+  _ state: ScopeState, _ folder: NativeSyncFolderTransport, _ scope: String, _ clock: Clock, _ now: Double, _ options: ScopeOptions
+) async throws -> OrderedSet<String> {
+  let entries = try await folder.inventory(scope)
+  try Task.checkCancellation()
+  options.willPull?()
+  var changed = OrderedSet<String>()
+  var pending: [String] = []
+  var logs: [(SyncVault.Entry, FileMeta)] = []
+  var incomplete = false
+  func noteUnread(_ entry: SyncVault.Entry, _ result: NativeSyncFolderTransport.ReplicaRead) {
+    let known = state.files[entry.id]
+    if case .notDownloaded = result, known != nil { return }
+    if case .damaged = result, var known, known.k == .bad {
+      known.fingerprint = entry.fingerprint
+      state.files[entry.id] = known
+      state.damaged.removeValue(forKey: entry.id)
+      return
+    }
+    if known?.k != .bad { state.files.removeValue(forKey: entry.id) }
+    incomplete = true
+    if case .damaged = result {
+      noteBadFile(state, entry.id, now: now, giveUp: options.damagedGiveUp, fingerprint: entry.fingerprint)
+    } else {
+      pending.append(entry.id)
+    }
+  }
+
+  for entry in entries {
+    let known = state.files[entry.id]
+    if let known, !entry.isDownloaded || known.matches(entry.fingerprint) { continue }
+    let result = try await folder.readReplica(scope, entry, requestDownload: known == nil)
+    guard case .file(let value) = result else { noteUnread(entry, result); continue }
+    state.files.removeValue(forKey: entry.id)
+    if value["kind"] == "log" {
+      let device = value["device"]!.string!
+      let seq = value["seq"]!.number!
+      let at = value["at"]!.number!
+      var meta = FileMeta(d: device, k: .log, s: seq, at: at)
+      meta.fingerprint = entry.fingerprint
+      if options.nativeJournal?.belongs(to: device) == true {
+        meta.batchDigest = NativeSyncJournal.digest(value)
+      }
+      logs.append((entry, meta))
+    } else {
+      let snapshot = SnapshotFile(json: value)
+      options.willIngest?(.snapshot(snapshot))
+      var meta = ingestFile(state, .snapshot(snapshot), clock, &changed)
+      meta.fingerprint = entry.fingerprint
+      var origins = snapshot.vv
+      for record in snapshot.records.values {
+        origins[record.o.device] = max(origins[device: record.o.device], record.o.seq)
+      }
+      meta.snapshotOrigins = origins
+      state.files[entry.id] = meta
+      state.damaged.removeValue(forKey: entry.id)
+    }
+  }
+  for (entry, meta) in logs {
+    if isApplied(state, Origin(meta.d, meta.s!)) {
+      see(state, meta.d, meta.at)
+    } else {
+      let result = try await folder.readReplica(scope, entry, requestDownload: true)
+      guard case .file(let value) = result, value["kind"] == "log" else { noteUnread(entry, result); continue }
+      let log = LogFile(json: value)
+      options.willIngest?(.log(log))
+      ingestLog(state, log, clock, &changed)
+    }
+    state.files[entry.id] = meta
+    state.damaged.removeValue(forKey: entry.id)
+  }
+  try Task.checkCancellation()
+  options.didClassify?(incomplete)
+  finishPull(state, present: entries.map(\.id), pending: pending, now: now, giveUp: options.damagedGiveUp)
+  return changed
+}
+
+private func finishPull(_ state: ScopeState, present ids: [String], pending: [String], now: Double, giveUp: Double) {
+  let present = OrderedSet(ids)
   for id in state.files.keys where !present.contains(id) { state.files.removeValue(forKey: id) }
   for id in state.damaged.keys where !present.contains(id) { state.damaged.removeValue(forKey: id) }
-  state.pending = Double(listing.pending.count)
+  state.pending = Double(pending.count)
   var pendingSince = JSMap<Double>()
-  for id in listing.pending { pendingSince[id] = min(state.pendingSince?[id] ?? now, now) }
-  state.pendingSince = listing.pending.isEmpty ? nil : pendingSince
-  let downloading = pendingSince.values.contains { now - $0 <= damagedGiveUp }
+  for id in pending { pendingSince[id] = min(state.pendingSince?[id] ?? now, now) }
+  state.pendingSince = pending.isEmpty ? nil : pendingSince
+  let downloading = pendingSince.values.contains { now - $0 <= giveUp }
   state.waitingAfterPull = downloading || !state.damaged.isEmpty
   state.downloadingRecently = (pendingSince.values + state.damaged.values).contains { now - $0 <= downloadHoldMs }
-  return changed
 }
 
 func applyAdapter(
@@ -693,14 +794,53 @@ func applyAdapter(
   return left
 }
 
+private func pruneNative(
+  _ state: ScopeState, _ transport: NativeSyncFolderTransport, _ scope: String, _ now: Double, _ grace: Double
+) async throws {
+  let candidates = state.files.compactMap { id, file -> (id: String, fingerprint: String, sequences: Double, at: Double)? in
+    guard file.k == .snapshot, let fingerprint = file.fingerprint, let coverage = file.vv else { return nil }
+    return (id, fingerprint, coverage.values.reduce(0, +), file.at)
+  }.sorted { a, b in
+    if a.sequences != b.sequences { return a.sequences > b.sequences }
+    if a.at != b.at { return a.at > b.at }
+    return a.id > b.id
+  }
+  guard !candidates.isEmpty,
+    let witness = try await transport.firstPruneWitness(scope, candidates: candidates.map { ($0.id, $0.fingerprint) }),
+    let snapshot = state.files[witness], let coverage = snapshot.vv, let version = snapshot.fingerprint else { return }
+  let targets = state.files.compactMap { id, file -> (id: String, fingerprint: String)? in
+    guard id != witness, now - file.at >= grace, let fingerprint = file.fingerprint else { return nil }
+    switch file.k {
+    case .log:
+      guard covered(coverage, Origin(file.d, file.s ?? .infinity)) else { return nil }
+    case .snapshot:
+      guard file.at < snapshot.at || (file.at == snapshot.at && id < witness),
+        let origins = file.snapshotOrigins, origins.allSatisfy({ d, s in coverage[device: d] >= s }) else { return nil }
+    case .bad:
+      return nil
+    }
+    return (id, fingerprint)
+  }
+  guard !targets.isEmpty else { return }
+  for id in try await transport.prune(scope, snapshot: witness, version: version, targets: targets, before: now - grace) {
+    state.files.removeValue(forKey: id)
+  }
+}
+
 @discardableResult
 public func compact(
   _ state: ScopeState, _ transport: SyncTransport, _ scope: String, _ device: String, _ now: Double, _ options: ScopeOptions = ScopeOptions(),
   force: Bool = false
 ) async throws -> Bool {
-  let count = Double(state.files.count)
+  let nativeFolder = options.nativeJournal == nil ? nil : transport as? NativeSyncFolderTransport
+  if let nativeFolder { try await pruneNative(state, nativeFolder, scope, now, options.pruneGrace) }
+  let count = Double(nativeFolder == nil ? state.files.count : state.files.values.filter { $0.k != .bad }.count)
   let newestSnapshot = ([state.snapshotAt] + state.files.values.filter { $0.k == .snapshot }.map(\.at)).reduce(-Double.infinity) { jsMax($0, $1) }
   if !force && (count <= options.compactAfterFiles || now - newestSnapshot < options.compactInterval) { return false }
+  if !force, nativeFolder != nil, state.files.values.contains(where: { file in
+    guard file.k == .snapshot, let coverage = file.vv else { return false }
+    return state.vv.allSatisfy { d, s in coverage[device: d] >= s }
+  }) { return false }
   try await flush(state, transport, scope, device, now, options)
   var records = JSMap<SyncRecord>()
   let tombstoneTTL = state.extra.isEmpty ? options.tombstoneTTL : 2 * options.tombstoneTTL

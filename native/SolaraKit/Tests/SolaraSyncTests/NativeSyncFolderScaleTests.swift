@@ -3,6 +3,7 @@ import Foundation
 import SolaraModel
 import SolaraStore
 import SolaraSyncCore
+import Synchronization
 import Testing
 @testable import SolaraSync
 
@@ -20,47 +21,255 @@ import Testing
     let directory = vault.chainURL.appendingPathComponent(tag)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let state = ScopeState()
-    let journal = try makeJournal("local")
     let padding = Data(repeating: 0x78, count: 1_500_000)
+    let old = start - ScopeOptions().pruneGrace - 2
     let batch = LogFile(device: "local", seq: 1, at: start, ops: [])
+    let clock = Clock(device: "local", now: { start })
+    restoreJournal(state, [batch], clock)
     let count = 3_000
     for i in 1...count {
       try autoreleasepool {
-        let prefix = #"{"v":1,"kind":"log","device":"peer","seq":\#(i),"at":\#(start),"ops":[{"k":"wtab:fixture:title","h":"000000001.0000.peer","v":""#
+        let prefix = #"{"v":1,"kind":"log","device":"peer","seq":\#(i),"at":\#(old),"ops":[{"k":"wtab:fixture:title","h":"000000001.0000.peer","v":""#
         var body = Data(prefix.utf8)
         body.append(padding)
         body.append(contentsOf: #""}]}"#.utf8)
         let id = SyncKeys.newFileId()
         let encrypted = try keys.seal(body, scopeTag: tag, fileId: id)
         try encrypted.write(to: directory.appendingPathComponent("\(id).nns"))
-        state.files[id] = FileMeta(d: "peer", k: .log, s: Double(i), at: start)
+        state.files[id] = FileMeta(d: "peer", k: .log, s: Double(i), at: old)
       }
     }
     state.vv["peer"] = Double(count)
-    _ = try vault.writeToExistingChain(scope: scope, payload: Data(batch.json.bookmarkText().utf8))
-    let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false)
-    let began = ContinuousClock.now
-    let before = footprint().current
-    let receipts = try await journal.receipts(for: [batch], scope: scope, state: state, transport: transport, now: start, giveUp: 86_400_000)
-    let measured = footprint()
-    print("sync receipt: files=\(count + 1) elapsed=\(began.duration(to: .now)) baseline=\(before) peak=\(measured.peak) bytes")
-    #expect(receipts[1] != nil)
-    #expect(measured.peak < 300_000_000)
-
-    let clock = Clock(device: "local", now: { start })
+    let witness = SnapshotFile(device: "peer", at: old, vv: ["peer": Double(count)], seen: [:], records: [:])
+    let witnessID = try vault.writeToExistingChain(scope: scope, payload: Data(witness.json.bookmarkText().utf8))
+    let localID = try vault.writeToExistingChain(scope: scope, payload: Data(batch.json.bookmarkText().utf8))
+    let journal = try makeJournal("local", replaying: [batch])
     var options = ScopeOptions()
     journal.configure(&options)
-    let coldPull = ContinuousClock.now
-    _ = try await pull(state, transport, scope, clock, start, options)
-    let pulled = footprint()
+    let began = ContinuousClock.now
+    let before = footprint().current
+    let checkpoint = folder.appendingPathComponent("checkpoint.json")
+    try Data(state.json.bookmarkText().utf8).write(to: checkpoint)
+    var converged: ScopeState?
+    for cycle in 1...80 {
+      let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false, scanBudget: .seconds(3))
+      let cycleBegan = ContinuousClock.now
+      let restored = try ScopeState(json: JSONValue.parseBookmark(Data(contentsOf: checkpoint), strictSyntax: true))
+      let result = try await syncScope(scope: scope, state: restored, transport: transport, adapters: [], clock: clock,
+        device: "local", now: { start }, options: options)
+      try Data(restored.json.bookmarkText().utf8).write(to: checkpoint, options: .atomic)
+      let elapsed = cycleBegan.duration(to: .now)
+      print("sync scale cycle \(cycle): elapsed=\(elapsed) files=\(restored.files.count) deferred=\(result.scanDeferred)")
+      #expect(elapsed < .seconds(15))
+      if !result.scanDeferred && restored.files.count <= 2 {
+        converged = restored
+        break
+      }
+    }
+    let restored = try #require(converged)
+    let measured = footprint()
+    let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false)
+    let entries = try await transport.inventory(scope)
+    print("sync scale fixtures=\(count + 2) elapsed=\(began.duration(to: .now)) baseline=\(before) peak=\(measured.peak) bytes")
+    #expect(writtenSeq(restored) == 1)
+    #expect(Set(entries.map(\.id)) == Set([witnessID, localID]))
+    #expect(measured.peak < 300_000_000)
+
     let warm = ContinuousClock.now
-    let retry = try await journal.receipts(for: [batch], scope: scope, state: ScopeState(json: state.json),
-      transport: transport, now: start, giveUp: 86_400_000)
+    let retry = try await journal.receipts(for: [batch], scope: scope, state: restored,
+      transport: transport, now: start, giveUp: options.damagedGiveUp)
     let warmTime = warm.duration(to: .now)
-    print("sync pull: elapsed=\(coldPull.duration(to: warm)) peak=\(pulled.peak) bytes; warm receipt=\(warmTime)")
-    #expect(pulled.peak < 300_000_000)
-    #expect(retry[1] != nil)
+    print("sync scale warm receipt=\(warmTime)")
+    if case .log(let id) = retry[1] { #expect(id == localID) }
+    else { Issue.record("The local batch must supply its own receipt") }
     #expect(warmTime < .seconds(10))
+  }
+
+  @Test func aColdReplayScanConvergesWithinRepeatedWatchdogBudgets() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let vault = SyncVault(folder: folder, keys: keys)
+    let count = 180
+    let old = start - ScopeOptions().pruneGrace - 2
+    let state = ScopeState()
+    state.joined = true
+    let batch = LogFile(device: "local", seq: 1, at: old, ops: [
+      Op(k: "fixture:local", h: "000000002.0000.local", v: "published"),
+    ])
+    let clock = Clock(device: "local", now: { start })
+    restoreJournal(state, [batch], clock)
+    for i in 1...count {
+      let snapshot = SnapshotFile(device: "peer", at: old - Double(count - i),
+        vv: ["peer": Double(i)], seen: [:], records: [:])
+      let id = try vault.write(scope: scope, payload: Data(snapshot.json.bookmarkText().utf8))
+      state.files[id] = FileMeta(d: "peer", k: .snapshot, vv: snapshot.vv, at: snapshot.at)
+    }
+    let localID = try vault.write(scope: scope, payload: Data(batch.json.bookmarkText().utf8))
+    let budget = ScanWatchdog()
+    let journal = try makeJournal("local", replaying: [batch])
+    var options = ScopeOptions()
+    journal.configure(&options)
+    options.canCompact = { false }
+    let checkpoint = folder.appendingPathComponent("checkpoint.json")
+    try Data(state.json.bookmarkText().utf8).write(to: checkpoint)
+    var counts: [Int] = []
+    var checkpointChanges = 0
+    var timeouts = 0
+    var converged = false
+    for cycle in 1...24 {
+      budget.reset()
+      let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+        admitted: budget.admit, scanShouldYield: { _ in budget.shouldYield })
+      let saved = try JSONValue.parseBookmark(Data(contentsOf: checkpoint), strictSyntax: true)
+      let reloaded = ScopeState(json: saved)
+      do {
+        _ = try await syncScope(scope: scope, state: reloaded, transport: transport, adapters: [], clock: clock,
+          device: "local", now: { start }, options: options)
+        if reloaded.json != saved { checkpointChanges += 1 }
+        try Data(reloaded.json.bookmarkText().utf8).write(to: checkpoint, options: .atomic)
+      } catch is CancellationError {
+        timeouts += 1
+      }
+      let persisted = try ScopeState(json: JSONValue.parseBookmark(Data(contentsOf: checkpoint), strictSyntax: true))
+      counts.append(persisted.files.values.filter { $0.fingerprint != nil }.count)
+      if writtenSeq(persisted) == 0 {
+        #expect(persisted.vv["local"] == nil)
+      } else {
+        #expect(persisted.records["fixture:local"]?.v == "published")
+      }
+      if writtenSeq(persisted) == 1, persisted.vv["peer"] == Double(count), counts.last == count + 1 {
+        let inspector = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false)
+        let entries = try await inspector.inventory(scope)
+        #expect(Set(entries.map(\.id)).contains(localID))
+        #expect(entries.count == count + 1)
+        print("slow replay scan converged in \(cycle) cycles")
+        converged = true
+        break
+      }
+    }
+    print("slow replay scan: virtual watchdog trips=\(timeouts), checkpoint changes=\(checkpointChanges), checkpointed fingerprints per cycle=\(counts)")
+    #expect(timeouts == 0)
+    #expect(converged)
+    #expect(checkpointChanges == counts.count)
+  }
+
+  @Test func revokedColdScanReusesVerifiedFilesWithThePreviousCheckpoint() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let vault = SyncVault(folder: folder, keys: keys)
+    let count = 80
+    for seq in 1...count {
+      let snapshot = SnapshotFile(device: "peer", at: start, vv: ["peer": Double(seq)], seen: [:], records: [:])
+      _ = try vault.write(scope: scope, payload: Data(snapshot.json.bookmarkText().utf8))
+    }
+    let previous = ScopeState().json
+    let clock = Clock(device: "local", now: { start })
+    let scanMemory = NativeSyncScanMemory()
+    var options = ScopeOptions()
+    try makeJournal("local").configure(&options)
+    options.canCompact = { false }
+    let interrupted = ScopeState(json: previous)
+    let first = ScanWatchdog(limit: 64)
+    let revoked = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+      admitted: first.admit, scanBudget: .seconds(15), scanMemory: scanMemory)
+    await #expect(throws: CancellationError.self) {
+      try await syncScope(scope: scope, state: interrupted, transport: revoked, adapters: [], clock: clock,
+        device: "local", now: { start }, options: options)
+    }
+    let resumed = ScopeState(json: previous)
+    let second = ScanWatchdog(limit: 130)
+    let retry = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+      admitted: second.admit, scanBudget: .seconds(15), scanMemory: scanMemory)
+    let store = Store()
+    try store.dispatch(Command("createWindow"))
+    let window = try #require(store.state.windowOrder.first)
+    try store.dispatch(Command("newTab", [.string(window), ["url": "https://fixture.invalid/"]]))
+    let tabs = DeviceTabsAdapter(store: store, profileId: Settings.defaultProfileID, deviceId: "local", name: { "Fixture" })
+    let result = try await syncScope(scope: scope, state: resumed, transport: retry, adapters: [tabs],
+      clock: Clock(device: "local", now: { start }), device: "local", now: { start }, options: options)
+    #expect(!result.scanDeferred)
+    #expect(resumed.vv["peer"] == Double(count))
+    #expect(resumed.files.values.filter { $0.fingerprint != nil }.count == count)
+    #expect(writtenSeq(resumed) == 1)
+    #expect(resumed.records["tabs:local"]?.v["tabs"]?.array?.first?["u"] == "https://fixture.invalid/")
+  }
+
+  @Test func revokedReceiptScanResumesWithoutMarkingReplicaFilesApplied() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let vault = SyncVault(folder: folder, keys: keys)
+    let batch = LogFile(device: "local", seq: 1, at: start, ops: [])
+    let localID = try vault.write(scope: scope, payload: Data(batch.json.bookmarkText().utf8))
+    for seq in 1...80 {
+      let peer = LogFile(device: "peer", seq: Double(seq), at: start, ops: [])
+      _ = try vault.write(scope: scope, payload: Data(peer.json.bookmarkText().utf8))
+    }
+    let previous = ScopeState().json
+    let journal = try makeJournal("local", replaying: [batch])
+    let scanMemory = NativeSyncScanMemory()
+    let first = ScanWatchdog(limit: 64)
+    let revoked = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+      admitted: first.admit, scanBudget: .seconds(15), scanMemory: scanMemory)
+    let state = ScopeState(json: previous)
+    await #expect(throws: CancellationError.self) {
+      try await journal.receipts(for: [batch], scope: scope, state: state, transport: revoked, now: start,
+        giveUp: ScopeOptions().damagedGiveUp, budget: revoked.beginScan(scope))
+    }
+    let resumed = ScopeState(json: previous)
+    let second = ScanWatchdog(limit: 130)
+    let retry = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+      admitted: second.admit, scanBudget: .seconds(15), scanMemory: scanMemory)
+    let receipts = try await journal.receipts(for: [batch], scope: scope, state: resumed, transport: retry, now: start,
+      giveUp: ScopeOptions().damagedGiveUp, budget: retry.beginScan(scope))
+    if case .log(let id) = receipts[1] { #expect(id == localID) }
+    else { Issue.record("The existing local batch must supply the receipt") }
+    #expect(resumed.files.isEmpty)
+    #expect(resumed.vv.isEmpty)
+    #expect(writtenSeq(resumed) == 0)
+  }
+
+  @Test func receiptScanRevalidatesAReplacedFileBeforeAcknowledgingReplay() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let vault = SyncVault(folder: folder, keys: keys)
+    for seq in 1...50 {
+      let batch = LogFile(device: "peer", seq: Double(seq), at: start, ops: [])
+      _ = try vault.write(scope: scope, payload: Data(batch.json.bookmarkText().utf8))
+    }
+    let batch = LogFile(device: "local", seq: 1, at: start, ops: [])
+    let id = String(repeating: "2", count: 26)
+    let tag = keys.scopeTag(scope)
+    let file = vault.chainURL.appendingPathComponent(tag).appendingPathComponent("\(id).nns")
+    func write(_ value: JSONValue) throws {
+      try keys.seal(Data(value.bookmarkText().utf8), scopeTag: tag, fileId: id).write(to: file, options: .atomic)
+    }
+    try write(batch.json)
+    let state = ScopeState()
+    restoreJournal(state, [batch], Clock(device: "local", now: { start }))
+    let journal = try makeJournal("local", replaying: [batch])
+    let watchdog = ScanWatchdog()
+    let first = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false,
+      admitted: watchdog.admit, scanShouldYield: { _ in watchdog.shouldYield })
+    await #expect(throws: NativeSyncScanBudget.Deferred.self) {
+      try await journal.receipts(for: [batch], scope: scope, state: state, transport: first, now: start,
+        giveUp: ScopeOptions().damagedGiveUp, budget: first.beginScan(scope))
+    }
+    #expect(writtenSeq(state) == 0)
+    #expect(state.files[id] == nil)
+    #expect(state.unknown["folderReceiptScan"]?[id]?["version"]?.string != nil)
+    let fields = try #require(batch.json.object)
+    let reordered = JSONValue.object(JSONObject(fields.reversed().map { ($0.key, $0.value) }))
+    #expect(reordered.bookmarkText(sortedKeys: true) == batch.json.bookmarkText(sortedKeys: true))
+    #expect(reordered.bookmarkText() != batch.json.bookmarkText())
+    try write(reordered)
+    let resumed = ScopeState(json: state.json)
+    let retry = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false, scanBudget: .seconds(15))
+    await #expect(throws: NativeSyncJournal.Failure.conflictingBatch) {
+      try await journal.receipts(for: [batch], scope: scope, state: resumed, transport: retry, now: start,
+        giveUp: ScopeOptions().damagedGiveUp, budget: retry.beginScan(scope))
+    }
+    #expect(writtenSeq(resumed) == 0)
+    #expect(resumed.files[id] == nil)
   }
 
   @Test func repairsAChangedFilePreviouslyClassifiedAsBad() async throws {
@@ -324,10 +533,14 @@ import Testing
     #expect(PrimaryTabRecords.primary(records.map { ($0.key, $0.value) }).first?.title == "Edit 120")
   }
 
-  private func makeJournal(_ device: String) throws -> NativeSyncJournal {
+  private func makeJournal(_ device: String, replaying: [LogFile] = []) throws -> NativeSyncJournal {
     let document: JSONObject = ["v": 1, "enabled": true, "deviceId": .string(device)]
     let recovery = try LegacySyncRecovery.load(document: document, deltas: [], batches: [], sealedPasswords: false, now: start) { name, _, _ in
-      name == LegacySyncRecovery.stateName ? .opened(["app": ScopeState().json]) : .missing
+      if name == LegacySyncRecovery.stateName { return .opened(["app": ScopeState().json]) }
+      if name == LegacySyncRecovery.journalName, !replaying.isEmpty {
+        return .opened(["journal": [scope: .array(replaying.map(\.json))]])
+      }
+      return .missing
     }
     return try #require(try NativeSyncJournal(recovery: recovery, keys: keys, enabled: true,
       read: { _ in .missing }, insertDurablyIfAbsent: { _, _ in true }))
@@ -349,6 +562,24 @@ import Testing
     }
     precondition(status == KERN_SUCCESS)
     return (info.phys_footprint, UInt64(info.ledger_phys_footprint_peak))
+  }
+}
+
+private final class ScanWatchdog: Sendable {
+  private let spent = Mutex(0)
+  private let limit: Int
+
+  init(limit: Int = 120) { self.limit = limit }
+
+  var shouldYield: Bool { spent.withLock { $0 >= 80 } }
+
+  func reset() { spent.withLock { $0 = 0 } }
+
+  func admit() -> Bool {
+    spent.withLock {
+      $0 += 2
+      return $0 < limit
+    }
   }
 }
 

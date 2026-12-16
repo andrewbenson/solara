@@ -731,6 +731,55 @@ extension NativeCycleTests {
 }
 
 extension NativeCycleTests {
+  @Test func coldAppScanStillAllowsProfileTabAndPinPublication() async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "deferred" })
+    var snapshot = try fixture.snapshot()
+    let host = try RecordedCycleHost(fixture, snapshot)
+    snapshot.types = [.tabs, .pinned]
+    snapshot.links = JSMap(snapshot.links.compactMap { id, link in
+      guard host.store.state.profiles[id] != nil, var fields = link.object else { return nil }
+      fields["enabled"] = .bool(id == Settings.defaultProfileID)
+      return (id, .object(fields))
+    })
+    let app = ScopeState()
+    app.joined = true
+    let profile = ScopeState()
+    profile.joined = true
+    snapshot.scopes = ["app": app.json, "p:primary": profile.json]
+    snapshot.scopeRuntime = [:]
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let keys = SyncKeys(entropy: Data(repeating: 42, count: 32))
+    let vault = SyncVault(folder: folder, keys: keys)
+    for seq in 1...80 {
+      let file = SnapshotFile(device: "peer", at: snapshot.now, vv: ["peer": Double(seq)], seen: [:], records: [:])
+      _ = try vault.write(scope: "app", payload: Data(file.json.bookmarkText().utf8))
+    }
+    let checks = Mutex(0)
+    let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false, scanShouldYield: { _ in
+      checks.withLock {
+        $0 += 1
+        return $0 == 13
+      }
+    })
+    let metadata: JSONObject = ["v": 1, "enabled": true, "deviceId": .string(snapshot.device)]
+    let recovery = try LegacySyncRecovery.load(document: metadata, deltas: [], batches: [], sealedPasswords: false, now: snapshot.now) { name, _, _ in
+      name == LegacySyncRecovery.stateName ? .opened(["app": app.json]) : .missing
+    }
+    let journal = try #require(try NativeSyncJournal(recovery: recovery, keys: keys, enabled: true,
+      read: { _ in .missing }, insertDurablyIfAbsent: { _, _ in true }))
+    let result = try await runDurableSyncCycle(snapshot, host: host, transport: transport, journal: journal)
+    let savedApp = ScopeState(json: try #require(result.scopes["app"]))
+    let classified = savedApp.files.values.filter { $0.fingerprint != nil }.count
+    #expect(classified < 80)
+    let files = try await transport.read("p:primary", [])
+    let records = try files.files.flatMap { _, payload in
+      LogFile(json: try JSONValue.parseBookmark(payload)).ops.map(\.k)
+    }
+    #expect(records.contains("tabs:local"))
+    #expect(records.contains { $0.jsStartsWith("pin:t:") })
+  }
+
   @Test func joiningSkipsProfileIDsThatDecodeLossily() async throws {
     let fixture = try #require(FrozenCycleCase.load().first { $0.description == "wire" })
     var snapshot = try fixture.snapshot()

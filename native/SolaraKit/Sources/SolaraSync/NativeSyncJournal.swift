@@ -157,7 +157,7 @@ public struct NativeSyncJournal: Sendable {
   }
 
   func receipts(
-    for batches: [LogFile], scope: String, state: ScopeState, transport: SyncTransport, now: Double, giveUp: Double
+    for batches: [LogFile], scope: String, state: ScopeState, transport: SyncTransport, now: Double, giveUp: Double, budget: NativeSyncScanBudget? = nil
   ) async throws -> [Double: Receipt] {
     guard !batches.isEmpty else { return [:] }
     var incomplete = false
@@ -178,6 +178,8 @@ public struct NativeSyncJournal: Sendable {
     for batch in batches {
       guard matching.updateValue(batch, forKey: batch.seq) == nil else { throw Failure.invalidBatch }
     }
+    var expectedDigests: [Double: String] = [:]
+    var expectedOrderedDigests: [Double: String] = [:]
     var coverage: Double = 0
     var matches: [Double: Receipt] = [:]
     func inspect(_ id: String, _ file: JSONValue) throws {
@@ -190,33 +192,89 @@ public struct NativeSyncJournal: Sendable {
       }
     }
     if let folder = transport as? NativeSyncFolderTransport {
-      for entry in try await folder.inventory(scope) {
+      let entries = try await folder.inventory(scope)
+      var cache = budget == nil ? [:] : state.unknown["folderReceiptScan"]?.object ?? [:]
+      if budget != nil {
+        for (id, value) in folder.scanMemory.receipts(scope) { cache[id] = value }
+        let present = Set<JSKey>(entries.map { JSKey($0.id) })
+        cache = JSONObject(cache.filter { present.contains(JSKey($0.key)) })
+      }
+      let firstReplay = matching.keys.min()!
+      var snapshots: [(SyncVault.Entry, Double)] = []
+      var completed = false
+      defer {
+        if budget != nil {
+          if completed { cache = JSONObject(cache.filter { $0.value["file"] != nil }) }
+          state.unknown["folderReceiptScan"] = cache.isEmpty ? nil : .object(cache)
+          folder.saveReceiptScan(scope, cache)
+        }
+      }
+      for entry in entries {
         try Task.checkCancellation()
         let known = state.files[entry.id]
         if known != nil && !entry.isDownloaded { continue }
-        if let known, known.matches(entry.fingerprint) {
-          switch known.k {
-          case .bad: continue
-          case .snapshot:
-            coverage = max(coverage, known.vv?[device] ?? 0)
-            continue
-          case .log:
-            guard known.d.jsEquals(device), let sequence = known.s, let batch = matching[sequence] else { continue }
-            if let digest = known.batchDigest {
-              guard digest == Self.digest(batch.json) else { throw Failure.conflictingBatch }
-              matches[sequence] = .log(entry.id)
-              continue
-            }
+        var meta: FileMeta?
+        var orderedDigest: String?
+        if let known, known.matches(entry.fingerprint), known.k != .log || known.batchDigest != nil || !known.d.jsEquals(device) {
+          meta = known
+        } else {
+          let scanned: NativeSyncScanEntry
+          if let cached = NativeSyncScanEntry(cache[entry.id], matching: entry) {
+            scanned = cached
+          } else {
+            if budget?.exhausted == true { throw NativeSyncScanBudget.Deferred() }
+            let result = try await folder.readReplica(scope, entry, requestDownload: known == nil)
+            scanned = NativeSyncScanEntry(entry, result: result, journal: self)
+            if budget != nil { cache[entry.id] = scanned.saved }
+          }
+          meta = scanned.file
+          orderedDigest = scanned.saved["orderedBatchDigest"]?.string
+          switch scanned.unread {
+          case .notDownloaded where known != nil: break
+          case .pending, .notDownloaded: notePending(entry.id)
+          case .damaged(let age):
+            if known?.k != .bad { noteDamage(entry.id, age: age) }
+          default: break
           }
         }
-        switch try await folder.readReplica(scope, entry, requestDownload: known == nil) {
-        case .file(let file): try inspect(entry.id, file)
-        case .notDownloaded where known != nil: continue
-        case .pending, .notDownloaded: notePending(entry.id)
-        case .damaged(let age):
-          if known?.k != .bad { noteDamage(entry.id, age: age) }
+        if let meta {
+          switch meta.k {
+          case .bad: break
+          case .snapshot:
+            if let sequence = meta.vv?[device], sequence >= firstReplay {
+              snapshots.append((entry, sequence))
+            }
+          case .log:
+            guard meta.d.jsEquals(device), let sequence = meta.s, let batch = matching[sequence] else { continue }
+            guard try await folder.receiptAvailable(scope, entry) else {
+              if known == nil { notePending(entry.id) }
+              continue
+            }
+            if let orderedDigest {
+              let expected = expectedOrderedDigests[sequence] ?? Self.digest(batch.json, sortedKeys: false)
+              expectedOrderedDigests[sequence] = expected
+              guard orderedDigest == expected else { throw Failure.conflictingBatch }
+            } else {
+              let expected = expectedDigests[sequence] ?? Self.digest(batch.json)
+              expectedDigests[sequence] = expected
+              guard meta.batchDigest == expected else { throw Failure.conflictingBatch }
+            }
+            matches[sequence] = .log(entry.id)
+          }
         }
       }
+      completed = true
+      try await folder.checkAdmission()
+      if !incomplete, let lowest = batches.filter({ matches[$0.seq] == nil }).map(\.seq).min() {
+        for (entry, sequence) in snapshots.sorted(by: { $0.1 > $1.1 }) where sequence >= lowest {
+          if try await folder.receiptAvailable(scope, entry) {
+            coverage = sequence
+            break
+          }
+          if state.files[entry.id] == nil { notePending(entry.id) }
+        }
+      }
+      if incomplete, budget != nil { throw NativeSyncScanBudget.Deferred() }
     } else {
       let ignored = state.files.filter { _, file in file.k == .bad }.keys.compactMap(NativeWireKeys.decode)
       let listing: Listing
@@ -249,7 +307,7 @@ public struct NativeSyncJournal: Sendable {
     return matches
   }
 
-  static func digest(_ file: JSONValue) -> String {
-    Data(SHA256.hash(data: Data(file.bookmarkText(sortedKeys: true).utf8))).base64EncodedString()
+  static func digest(_ file: JSONValue, sortedKeys: Bool = true) -> String {
+    Data(SHA256.hash(data: Data(file.bookmarkText(sortedKeys: sortedKeys).utf8))).base64EncodedString()
   }
 }

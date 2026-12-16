@@ -362,7 +362,7 @@ private final class NativeCycle {
       app.awaitRemote = snapshot.joining ? true : nil
       scopes["app"] = app
     }
-    settleThemes(app)
+    if app.unknown["folderPullScan"] == nil { settleThemes(app) }
     if !snapshot.retiring, snapshot.types.contains(.settings) {
       let settings = host.store.state.settings.own
       var keys = OrderedSet(app.unapplied)
@@ -373,10 +373,10 @@ private final class NativeCycle {
       }
       app.unapplied = keys.elements
     }
-    if !snapshot.retiring, !snapshot.joining { try linkProfiles(app) }
-    _ = try await runScope("app", state: app, adapters: appAdapters(app), retiring: snapshot.retiring)
+    if !snapshot.retiring, !snapshot.joining, app.unknown["folderPullScan"] == nil { try linkProfiles(app) }
+    let appProgress = try await runScope("app", state: app, adapters: appAdapters(app), retiring: snapshot.retiring)
     try Task.checkCancellation()
-    if app.joined {
+    if appProgress != .deferred, app.joined {
       do {
         try linkProfiles(app)
       } catch is ThemePairingRefusal {
@@ -384,10 +384,17 @@ private final class NativeCycle {
         return await result(joining: snapshot.joining, pending: snapshot.pending, waiting: waiting.elements, completed: false)
       }
     }
-    confirmThemes(app)
+    if appProgress != .deferred { confirmThemes(app) }
 
     var pending = app.pending
-    for (id, link) in links {
+    let folder = transport as? NativeSyncFolderTransport
+    let ordered = folder?.scanMemory.orderedProfiles(links.keys) ?? links.keys
+    for id in ordered {
+      guard let link = links[id] else { continue }
+      if folder?.cycleBudgetExhausted == true {
+        pending += scopes["p:\(syncIdOf(link))"]?.pending ?? 0
+        continue
+      }
       let profile = host.store.state.profiles[id]
       let retire = snapshot.retiring || link["retire"]?.truthy == true || profile == nil
       if !retire, link["enabled"]?.truthy != true { continue }
@@ -415,10 +422,12 @@ private final class NativeCycle {
         return await result(joining: snapshot.joining, pending: snapshot.pending, waiting: waiting.elements, completed: false)
       }
       let (adapters, extensions) = try profileAdapters(id, engine: engine, syncID: syncIdOf(link), profile: profile, retiring: retire)
-      let allowsReconcile = try await runScope(scope, state: state, adapters: adapters, retiring: retire)
+      let progress = try await runScope(scope, state: state, adapters: adapters, retiring: retire)
+      folder?.scanMemory.visitedProfile(id)
       try Task.checkCancellation()
       pending += state.pending
-      if allowsReconcile, let extensions {
+      guard progress != .deferred else { continue }
+      if progress == .applied, let extensions {
         try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now)
         try Task.checkCancellation()
       }
@@ -484,7 +493,9 @@ private final class NativeCycle {
     return true
   }
 
-  private func runScope(_ scope: String, state: ScopeState, adapters: [SyncAdapter], retiring: Bool) async throws -> Bool {
+  private enum ScopeProgress { case applied, held, deferred }
+
+  private func runScope(_ scope: String, state: ScopeState, adapters: [SyncAdapter], retiring: Bool) async throws -> ScopeProgress {
     var options = ScopeOptions()
     switch persistence {
     case .replay(let frozen):
@@ -510,6 +521,8 @@ private final class NativeCycle {
       guarded = try await guardForScope.prepare(adapters, retiring: retiring)
       options.willPull = guardForScope.beginPull
       options.willIngest = guardForScope.observe
+      options.saveScanObservation = guardForScope.saveScanObservation
+      options.restoreScanObservation = guardForScope.restoreScanObservation
       options.didClassify = guardForScope.classify
       let didPull = options.didPull
       options.didPull = {
@@ -529,11 +542,11 @@ private final class NativeCycle {
       recoveryMemory?.looked[scope] = nil
       recoveryMemory?.delivered[scope] = nil
     }
-    _ = try await syncScope(
+    let cycle = try await syncScope(
       scope: scope, state: state, transport: transport, adapters: guarded, clock: clock,
       device: wireDevice, now: { snapshot.now }, options: options)
     if let recovery {
-      recovery.settle(adapters, allTypes: snapshot.types.count == SyncDataType.allCases.count)
+      if !cycle.scanDeferred { recovery.settle(adapters, allTypes: snapshot.types.count == SyncDataType.allCases.count) }
       if recovery.verified { recoveryMemory?.unverified.remove(JSKey(scope)) }
       recoveryMemory?.looked[scope] = recovery.looked
       recoveryMemory?.delivered[scope] = recovery.looked.map { _ in recovery.delivered }
@@ -545,7 +558,8 @@ private final class NativeCycle {
         recoveryMemory?.revival[scope] = recovery.revival.map { .array($0.map(\.json)) }
       }
     }
-    return recovery?.permitsApply("ext:") != false
+    if cycle.scanDeferred { return .deferred }
+    return recovery?.permitsApply("ext:") != false ? .applied : .held
   }
 
   private func appAdapters(_ app: ScopeState) -> [SyncAdapter] {
@@ -641,7 +655,7 @@ private final class NativeCycle {
   }
 
   private func dueProfileRemovals(_ app: ScopeState) -> [String] {
-    guard !snapshot.joining, !profileRemovals.isEmpty else { return [] }
+    guard !snapshot.joining, !profileRemovals.isEmpty, app.unknown["folderPullScan"] == nil else { return [] }
     func removedHere(_ removal: SyncProfileRemoval) -> Bool {
       removal.ids.allSatisfy { id in
         let record = app.records[BookmarkString.encode("prof:\(id)")]

@@ -1,3 +1,4 @@
+import Foundation
 import SolaraModel
 import SolaraSyncCore
 
@@ -78,6 +79,53 @@ public final class ScopeState: @unchecked Sendable {
     out["pending"] = .number(pending)
     for (key, value) in unknown { out[key] = value }
     return .object(out)
+  }
+}
+
+struct NativeSyncPullResume: Sendable {
+  struct Basis: Equatable, Sendable {
+    let records: JSMap<SyncRecord>
+    let files: JSMap<FileMeta>
+    let vv: JSMap<Double>
+    let extra: JSMap<[Double]>
+
+    init(_ state: ScopeState) {
+      records = state.records
+      files = state.files
+      vv = state.vv
+      extra = state.extra
+    }
+  }
+
+  let basis: Basis
+  let pulled: Basis
+  let seen: JSMap<Double>
+  let damaged: JSMap<Double>
+  let pendingSince: JSMap<Double>?
+  let changed: [String]
+  let entries: JSONObject
+  let observation: JSONValue?
+  let clock: HLC
+
+  func restore(_ state: ScopeState, clock: Clock) {
+    state.records = pulled.records
+    state.files = pulled.files
+    state.vv = pulled.vv
+    state.extra = pulled.extra
+    for (device, time) in seen { see(state, device, time) }
+    for (id, at) in damaged { state.damaged[id] = min(state.damaged[id] ?? at, at) }
+    for id in pulled.files.keys where pulled.files[id] != basis.files[id] { state.damaged[id] = nil }
+    if let pendingSince {
+      if state.pendingSince == nil { state.pendingSince = [:] }
+      for (id, at) in pendingSince {
+        let firstSeen = min(state.pendingSince?[id] ?? at, at)
+        state.pendingSince?[id] = firstSeen
+      }
+    }
+    state.unapplied = OrderedSet(state.unapplied + changed).elements
+    state.unknown["folderPullScan"] = .object(entries)
+    state.unknown["folderScanObserved"] = observation
+    clock.observe(self.clock)
   }
 }
 
@@ -251,6 +299,9 @@ public struct ScopeOptions {
   var legacyNativeWorkspaceOutcomes = false
   var willPull: (() -> Void)?
   var willIngest: ((ParsedFile) -> Void)?
+  var saveScanObservation: (() -> JSONValue)?
+  var restoreScanObservation: ((JSONValue) -> Void)?
+  var scanBudget: NativeSyncScanBudget?
   var didClassify: ((Bool) -> Void)?
   var didPull: (() throws -> Void)?
   var canCompact: (() -> Bool)?
@@ -470,7 +521,7 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
     try Task.checkCancellation()
     await settleDurable(state)
     receipts = try await nativeJournal.receipts(
-      for: replaying, scope: scope, state: state, transport: transport, now: now, giveUp: options.damagedGiveUp)
+      for: replaying, scope: scope, state: state, transport: transport, now: now, giveUp: options.damagedGiveUp, budget: options.scanBudget)
   } else if let persist = options.persist {
     try await persist(journal)
     try Task.checkCancellation()
@@ -648,11 +699,39 @@ private func pullNative(
 ) async throws -> OrderedSet<String> {
   let entries = try await folder.inventory(scope)
   try Task.checkCancellation()
+  let budget = options.scanBudget
+  let basis = budget.map { _ in NativeSyncPullResume.Basis(state) }
+  if let basis, let resume = folder.scanMemory.takePull(scope), resume.basis == basis {
+    resume.restore(state, clock: clock)
+  }
+  if let saved = state.unknown["folderScanObserved"] { options.restoreScanObservation?(saved) }
   options.willPull?()
   var changed = OrderedSet<String>()
   var pending: [String] = []
   var logs: [(SyncVault.Entry, FileMeta)] = []
   var incomplete = false
+  var completed = false
+  var completedObservation: JSONValue?
+  var scanned = state.unknown["folderPullScan"]?.object ?? [:]
+  let receiptScan = state.unknown["folderReceiptScan"]?.object ?? [:]
+  if budget != nil {
+    let present = Set<JSKey>(entries.map { JSKey($0.id) })
+    scanned = JSONObject(scanned.filter { present.contains(JSKey($0.key)) })
+  }
+  defer {
+    if let basis {
+      let observation = completedObservation ?? options.saveScanObservation?()
+      let unapplied = OrderedSet(state.unapplied + changed.elements).elements
+      if !completed {
+        state.unapplied = unapplied
+        state.unknown["folderPullScan"] = .object(scanned)
+        state.unknown["folderScanObserved"] = observation
+      }
+      folder.savePullScan(scope, NativeSyncPullResume(
+        basis: basis, pulled: .init(state), seen: state.seen, damaged: state.damaged,
+        pendingSince: state.pendingSince, changed: unapplied, entries: scanned, observation: observation, clock: clock.last), completed: completed)
+    }
+  }
   func noteUnread(_ entry: SyncVault.Entry, _ result: NativeSyncFolderTransport.ReplicaRead) {
     let known = state.files[entry.id]
     if case .notDownloaded = result, known != nil { return }
@@ -668,25 +747,44 @@ private func pullNative(
       noteBadFile(state, entry.id, now: now, giveUp: options.damagedGiveUp, fingerprint: entry.fingerprint)
     } else {
       pending.append(entry.id)
+      if state.pendingSince == nil { state.pendingSince = [:] }
+      let firstSeen = min(state.pendingSince?[entry.id] ?? now, now)
+      state.pendingSince?[entry.id] = firstSeen
     }
   }
 
   for entry in entries {
+    try Task.checkCancellation()
     let known = state.files[entry.id]
     if let known, !entry.isDownloaded || known.matches(entry.fingerprint) { continue }
-    let result = try await folder.readReplica(scope, entry, requestDownload: known == nil)
-    guard case .file(let value) = result else { noteUnread(entry, result); continue }
-    state.files.removeValue(forKey: entry.id)
-    if value["kind"] == "log" {
-      let device = value["device"]!.string!
-      let seq = value["seq"]!.number!
-      let at = value["at"]!.number!
-      var meta = FileMeta(d: device, k: .log, s: seq, at: at)
-      meta.fingerprint = entry.fingerprint
-      if options.nativeJournal?.belongs(to: device) == true {
-        meta.batchDigest = NativeSyncJournal.digest(value)
+    if let cached = NativeSyncScanEntry(scanned[entry.id], matching: entry) {
+      if let log = cached.file, log.k == .log {
+        state.files.removeValue(forKey: entry.id)
+        logs.append((entry, log))
+        continue
       }
-      logs.append((entry, meta))
+      if let unread = cached.unread {
+        noteUnread(entry, unread)
+        continue
+      }
+    }
+    if let log = NativeSyncScanEntry(receiptScan[entry.id], matching: entry)?.file, log.k == .log {
+      state.files.removeValue(forKey: entry.id)
+      logs.append((entry, log))
+      continue
+    }
+    if budget?.exhausted == true { throw NativeSyncScanBudget.Deferred() }
+    let result = try await folder.readReplica(scope, entry, requestDownload: known == nil)
+    guard case .file(let value) = result else {
+      if budget != nil { scanned[entry.id] = NativeSyncScanEntry(entry, result: result, journal: nil).saved }
+      noteUnread(entry, result)
+      continue
+    }
+    if value["kind"] == "log" {
+      state.files.removeValue(forKey: entry.id)
+      let evidence = NativeSyncScanEntry(entry, result: result, journal: options.nativeJournal)
+      if budget != nil { scanned[entry.id] = evidence.saved }
+      logs.append((entry, evidence.file!))
     } else {
       let snapshot = SnapshotFile(json: value)
       options.willIngest?(.snapshot(snapshot))
@@ -702,21 +800,33 @@ private func pullNative(
     }
   }
   for (entry, meta) in logs {
+    try Task.checkCancellation()
     if isApplied(state, Origin(meta.d, meta.s!)) {
       see(state, meta.d, meta.at)
     } else {
+      if budget?.exhausted == true { throw NativeSyncScanBudget.Deferred() }
       let result = try await folder.readReplica(scope, entry, requestDownload: true)
-      guard case .file(let value) = result, value["kind"] == "log" else { noteUnread(entry, result); continue }
+      guard case .file(let value) = result, value["kind"] == "log" else {
+        if budget != nil { scanned[entry.id] = NativeSyncScanEntry(entry, result: result, journal: nil).saved }
+        noteUnread(entry, result)
+        continue
+      }
       let log = LogFile(json: value)
       options.willIngest?(.log(log))
       ingestLog(state, log, clock, &changed)
     }
     state.files[entry.id] = meta
     state.damaged.removeValue(forKey: entry.id)
+    scanned[entry.id] = nil
   }
-  try Task.checkCancellation()
+  try await folder.checkAdmission()
+  if budget != nil { completedObservation = options.saveScanObservation?() }
   options.didClassify?(incomplete)
   finishPull(state, present: entries.map(\.id), pending: pending, now: now, giveUp: options.damagedGiveUp)
+  state.unknown["folderPullScan"] = nil
+  state.unknown["folderReceiptScan"] = nil
+  state.unknown["folderScanObserved"] = nil
+  completed = true
   return changed
 }
 
@@ -795,7 +905,8 @@ func applyAdapter(
 }
 
 private func pruneNative(
-  _ state: ScopeState, _ transport: NativeSyncFolderTransport, _ scope: String, _ now: Double, _ grace: Double
+  _ state: ScopeState, _ transport: NativeSyncFolderTransport, _ scope: String, _ now: Double, _ grace: Double,
+  _ budget: NativeSyncScanBudget?
 ) async throws {
   let candidates = state.files.compactMap { id, file -> (id: String, fingerprint: String, sequences: Double, at: Double)? in
     guard file.k == .snapshot, let fingerprint = file.fingerprint, let coverage = file.vv else { return nil }
@@ -822,7 +933,7 @@ private func pruneNative(
     return (id, fingerprint)
   }
   guard !targets.isEmpty else { return }
-  for id in try await transport.prune(scope, snapshot: witness, version: version, targets: targets, before: now - grace) {
+  for id in try await transport.prune(scope, snapshot: witness, version: version, targets: targets, before: now - grace, budget: budget) {
     state.files.removeValue(forKey: id)
   }
 }
@@ -833,7 +944,8 @@ public func compact(
   force: Bool = false
 ) async throws -> Bool {
   let nativeFolder = options.nativeJournal == nil ? nil : transport as? NativeSyncFolderTransport
-  if let nativeFolder { try await pruneNative(state, nativeFolder, scope, now, options.pruneGrace) }
+  if let nativeFolder { try await pruneNative(state, nativeFolder, scope, now, options.pruneGrace, options.scanBudget) }
+  if options.scanBudget?.exhausted == true { return false }
   let count = Double(nativeFolder == nil ? state.files.count : state.files.values.filter { $0.k != .bad }.count)
   let newestSnapshot = ([state.snapshotAt] + state.files.values.filter { $0.k == .snapshot }.map(\.at)).reduce(-Double.infinity) { jsMax($0, $1) }
   if !force && (count <= options.compactAfterFiles || now - newestSnapshot < options.compactInterval) { return false }
@@ -895,17 +1007,30 @@ public struct CycleResult: Sendable, Equatable {
   public var changed: Int
   public var pending: Double
   public var compacted: Bool
+  public var scanDeferred = false
 }
 
 public func syncScope(
   scope: String, state: ScopeState, transport: SyncTransport, adapters: [SyncAdapter], clock: Clock, device: String, now: () -> Double,
   options: ScopeOptions = ScopeOptions()
 ) async throws -> CycleResult {
+  var options = options
+  let folder = transport as? NativeSyncFolderTransport
+  options.scanBudget = folder?.beginScan(scope)
   state.extractedHook = options.extracted
   state.bookmarkWire = options.bookmarkWire
-  var published = try await publish(state, adapters, clock, device, now()).count
-  try await flush(state, transport, scope, device, now(), options)
-  let changed = try await pull(state, transport, scope, clock, now(), options)
+  let resumingPull = options.scanBudget != nil
+    && (state.unknown["folderPullScan"] != nil || folder?.scanMemory.hasPull(scope) == true)
+  var published = resumingPull ? 0 : try await publish(state, adapters, clock, device, now()).count
+  let changed: OrderedSet<String>
+  do {
+    try await flush(state, transport, scope, device, now(), options)
+    changed = try await pull(state, transport, scope, clock, now(), options)
+  } catch is NativeSyncScanBudget.Deferred {
+    state.waitingAfterPull = true
+    state.downloadingRecently = true
+    return CycleResult(published: published, changed: 0, pending: state.pending, compacted: false, scanDeferred: true)
+  }
   try Task.checkCancellation()
   try options.didPull?()
   let trackWireRefusals = options.nativeJournal != nil
@@ -960,8 +1085,13 @@ public func syncScope(
     state.joined = true
     state.awaitRemote = nil
   }
-  try await flush(state, transport, scope, device, now(), options)
-  let compacted = if options.canCompact?() != false { try await compact(state, transport, scope, device, now(), options) } else { false }
+  var publicationDeferred = false
+  do {
+    try await flush(state, transport, scope, device, now(), options)
+  } catch is NativeSyncScanBudget.Deferred {
+    publicationDeferred = true
+  }
+  let compacted = if !publicationDeferred, options.scanBudget?.exhausted != true, options.canCompact?() != false { try await compact(state, transport, scope, device, now(), options) } else { false }
   if trackWireRefusals {
     let present = refusals.elements.filter { state.records.contains($0) && !resolvedRefusals.contains(JSKey($0)) }
     if present.isEmpty {
@@ -970,5 +1100,5 @@ public func syncScope(
       state.unknown["wireRefusals"] = JSONValue(present)
     }
   }
-  return CycleResult(published: published, changed: changed.count, pending: state.pending, compacted: compacted)
+  return CycleResult(published: published, changed: changed.count, pending: state.pending, compacted: compacted, scanDeferred: publicationDeferred)
 }

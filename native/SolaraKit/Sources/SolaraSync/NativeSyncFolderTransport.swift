@@ -1,6 +1,117 @@
 import Foundation
+import os
 import SolaraModel
 import SolaraSyncCore
+
+public final class NativeSyncScanMemory: Sendable {
+  private struct Progress: Sendable {
+    var receipts = JSMap<JSONObject>()
+    var pulls = JSMap<NativeSyncPullResume>()
+    var lastProfile: String?
+  }
+
+  private let progress = OSAllocatedUnfairLock(initialState: Progress())
+
+  public init() {}
+
+  func receipts(_ scope: String) -> JSONObject { progress.withLock { $0.receipts[scope] ?? [:] } }
+
+  func saveReceipts(_ scope: String, _ entries: JSONObject) {
+    progress.withLock { $0.receipts[scope] = entries.isEmpty ? nil : entries }
+  }
+
+  func hasPull(_ scope: String) -> Bool { progress.withLock { $0.pulls[scope] != nil } }
+
+  func takePull(_ scope: String) -> NativeSyncPullResume? {
+    progress.withLock { $0.pulls.removeValue(forKey: scope) }
+  }
+
+  func savePull(_ scope: String, _ resume: NativeSyncPullResume) {
+    progress.withLock { $0.pulls[scope] = resume }
+  }
+
+  func clearVerifiedWork(receipts: Set<JSKey>, pulls: Set<JSKey>) {
+    progress.withLock {
+      for scope in receipts { $0.receipts[scope.text] = nil }
+      for scope in pulls { $0.pulls[scope.text] = nil }
+    }
+  }
+
+  func orderedProfiles(_ profiles: [String]) -> [String] {
+    let last = progress.withLock { $0.lastProfile }
+    guard let last, let index = profiles.firstIndex(of: last) else { return profiles }
+    let next = profiles.index(after: index)
+    return Array(profiles[next...] + profiles[..<next])
+  }
+
+  func visitedProfile(_ profile: String) { progress.withLock { $0.lastProfile = profile } }
+}
+
+final class NativeSyncScanBudget: Sendable {
+  private let limit: Duration?
+  private let cycleDeadline: ContinuousClock.Instant?
+  private let started = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+  private let shouldYield: (@Sendable (ContinuousClock.Instant) -> Bool)?
+
+  init(limit: Duration?, cycleDeadline: ContinuousClock.Instant?, shouldYield: (@Sendable (ContinuousClock.Instant) -> Bool)?) {
+    self.limit = limit
+    self.cycleDeadline = cycleDeadline
+    self.shouldYield = shouldYield
+  }
+
+  var exhausted: Bool {
+    let now = ContinuousClock.now
+    let start = started.withLock { start in
+      if let start { return start }
+      start = now
+      return now
+    }
+    return cycleDeadline.map { now >= $0 } == true
+      || limit.map { start.duration(to: now) >= $0 } == true || shouldYield?(start) == true
+  }
+
+  struct Deferred: Error {}
+}
+
+struct NativeSyncScanEntry {
+  let saved: JSONValue
+
+  init?(_ saved: JSONValue?, matching entry: SyncVault.Entry) {
+    guard let saved, saved["version"]?.string == entry.fingerprint,
+      saved["downloaded"]?.bool == entry.isDownloaded else { return nil }
+    self.saved = saved
+  }
+
+  init(_ entry: SyncVault.Entry, result: NativeSyncFolderTransport.ReplicaRead, journal: NativeSyncJournal?) {
+    var saved: JSONObject = ["downloaded": .bool(entry.isDownloaded)]
+    saved["version"] = entry.fingerprint.map(JSONValue.string)
+    switch result {
+    case .file(let value):
+      let device = value["device"]!.string!
+      var meta = FileMeta(
+        d: device, k: value["kind"] == "log" ? .log : .snapshot, s: value["seq"]?.number,
+        vv: value["vv"].map(numbers), at: value["at"]!.number!)
+      meta.fingerprint = entry.fingerprint
+      if meta.k == .log, journal?.belongs(to: device) == true {
+        meta.batchDigest = NativeSyncJournal.digest(value)
+        saved["orderedBatchDigest"] = .string(NativeSyncJournal.digest(value, sortedKeys: false))
+      }
+      saved["file"] = meta.json
+    case .pending: saved["pending"] = true
+    case .notDownloaded: saved["evicted"] = true
+    case .damaged(let age): saved["damaged"] = .number(age)
+    }
+    self.saved = .object(saved)
+  }
+
+  var file: FileMeta? { saved["file"].map(FileMeta.init(json:)) }
+  var unread: NativeSyncFolderTransport.ReplicaRead? {
+    if let age = saved["damaged"]?.number { return .damaged(age) }
+    if saved["pending"] == true { return .pending }
+    if saved["evicted"] == true { return .notDownloaded }
+    return nil
+  }
+}
 
 public actor NativeSyncFolderTransport: SyncTransport {
   public enum Failure: Error {
@@ -12,19 +123,65 @@ public actor NativeSyncFolderTransport: SyncTransport {
   private let keys: SyncKeys
   private let sealedPasswords: Bool
   private let admitted: @Sendable () -> Bool
+  nonisolated let scanMemory: NativeSyncScanMemory
+  private nonisolated let scanBudget: Duration?
+  private nonisolated let cycleDeadline: ContinuousClock.Instant?
+  private nonisolated let scanShouldYield: (@Sendable (ContinuousClock.Instant) -> Bool)?
+  private struct ScannedScopes: Sendable {
+    var receipts: Set<JSKey> = []
+    var pulls: Set<JSKey> = []
+  }
+  private let scannedScopes = OSAllocatedUnfairLock(initialState: ScannedScopes())
 
-  public init(folder: URL, keys: SyncKeys, sealedPasswords: Bool, admitted: @escaping @Sendable () -> Bool = { true }) {
+  public init(
+    folder: URL, keys: SyncKeys, sealedPasswords: Bool, admitted: @escaping @Sendable () -> Bool = { true },
+    scanBudget: Duration? = nil, cycleDeadline: ContinuousClock.Instant? = nil,
+    scanMemory: NativeSyncScanMemory = NativeSyncScanMemory(),
+    scanShouldYield: (@Sendable (ContinuousClock.Instant) -> Bool)? = nil
+  ) {
+
     vault = SyncVault(folder: folder, keys: keys)
     self.keys = keys
     self.sealedPasswords = sealedPasswords
     self.admitted = admitted
+    self.scanBudget = scanBudget
+    self.cycleDeadline = cycleDeadline
+    self.scanMemory = scanMemory
+    self.scanShouldYield = scanShouldYield
   }
 
   public init(folder: URL, entropy: Data, sealedPasswords: Bool) {
     self.init(folder: folder, keys: SyncKeys(entropy: entropy), sealedPasswords: sealedPasswords)
   }
 
-  private func checkAdmission() throws {
+  nonisolated func beginScan(_ scope: String) -> NativeSyncScanBudget? {
+    guard scanBudget != nil || cycleDeadline != nil || scanShouldYield != nil else { return nil }
+    return NativeSyncScanBudget(limit: scanBudget, cycleDeadline: cycleDeadline, shouldYield: scanShouldYield)
+  }
+
+  nonisolated var cycleBudgetExhausted: Bool {
+    cycleDeadline.map { ContinuousClock.now >= $0 } == true
+  }
+
+  nonisolated func saveReceiptScan(_ scope: String, _ entries: JSONObject) {
+    scanMemory.saveReceipts(scope, entries)
+    scannedScopes.withLock { _ = $0.receipts.insert(JSKey(scope)) }
+  }
+
+  nonisolated func savePullScan(_ scope: String, _ resume: NativeSyncPullResume, completed: Bool) {
+    scanMemory.savePull(scope, resume)
+    scannedScopes.withLock {
+      $0.pulls.insert(JSKey(scope))
+      if completed { $0.receipts.insert(JSKey(scope)) }
+    }
+  }
+
+  public nonisolated func scanCheckpointSaved() {
+    let saved = scannedScopes.withLock { $0 }
+    scanMemory.clearVerifiedWork(receipts: saved.receipts, pulls: saved.pulls)
+  }
+
+  func checkAdmission() throws {
     try Task.checkCancellation()
     guard admitted() else { throw CancellationError() }
   }
@@ -83,6 +240,11 @@ public actor NativeSyncFolderTransport: SyncTransport {
     }
   }
 
+  func receiptAvailable(_ scope: String, _ entry: SyncVault.Entry) throws -> Bool {
+    try checkAdmission()
+    return vault.receiptAvailable(entry, scope: scope)
+  }
+
   func readReplica(_ scope: String, _ entry: SyncVault.Entry, requestDownload: Bool) throws -> ReplicaRead {
     try checkAdmission()
     return autoreleasepool {
@@ -115,10 +277,12 @@ public actor NativeSyncFolderTransport: SyncTransport {
     return vault.firstPruneWitness(scope: scope, candidates: candidates)
   }
 
-  func prune(_ scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)], before: Double) throws -> [String] {
+  func prune(_ scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)], before: Double,
+    budget: NativeSyncScanBudget?
+  ) throws -> [String] {
     try checkAdmission()
     let removed = try vault.pruneCovered(scope: scope, snapshot: snapshot, version: version, targets: targets,
-      modifiedBefore: before / 1_000, admitted: admitted)
+      modifiedBefore: before / 1_000, admitted: admitted, shouldYield: { budget?.exhausted == true })
     try checkAdmission()
     return removed
   }

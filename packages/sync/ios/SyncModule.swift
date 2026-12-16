@@ -1834,13 +1834,17 @@ public class SyncModule: Module {
       permit.admitted && storeFence() && installation.admitted() && Self.sealed.latched == sealed
     }
     let keys = SolaraSyncCore.SyncKeys(entropy: installation.entropy)
-    let transport = NativeSyncFolderTransport(
-      folder: URL(fileURLWithPath: folder, isDirectory: true), keys: keys, sealedPasswords: sealed, admitted: admitted)
     let anchor = OSAllocatedUnfairLock<(@Sendable () -> Bool)?>(initialState: nil)
     let setupAt = metadata["setupAt"]?.number ?? 0
     let prefix = "\(folder)\n\(device)@\(JSONValue.number(setupAt).text())\n"
     let replica = session.replica
     replica.bind(prefix)
+    let watchdog = SyncSession.replicaWatchdogMilliseconds
+    let transport = NativeSyncFolderTransport(
+      folder: URL(fileURLWithPath: folder, isDirectory: true), keys: keys, sealedPasswords: sealed, admitted: admitted,
+      scanBudget: retiring ? nil : .milliseconds(min(8_000, watchdog / 8)),
+      cycleDeadline: retiring ? nil : ContinuousClock.now.advanced(by: .milliseconds(watchdog / 2)),
+      scanMemory: replica.scans)
     let durable = NativeSyncApplyFence(admitted: admitted)
     guard let host = makeNativeCycleHost(
       device: device, ledgerPrefix: prefix, forced: forced, memory: replica.adapters, intents: replica.intents,
@@ -1938,6 +1942,7 @@ public class SyncModule: Module {
         let refused = result.scopes.values.reduce(0) { $0 + ($1["wireRefusals"]?.array?.count ?? 0) }
         if refused > 0 { NativeSyncDiagnostic.wireRefused.log(count: refused) }
         replica.update(result)
+        transport.scanCheckpointSaved()
         session.checkpointSaved()
         if Self.damagedStateRepair == .pending {
           Self.damagedStateRepair = .repaired

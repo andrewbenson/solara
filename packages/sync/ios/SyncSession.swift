@@ -230,6 +230,17 @@ final class SyncSession {
 
   #endif
 
+  static let replicaWatchdogMilliseconds: Int = {
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    if environment["SOLARA_DATA_DIR"]?.isEmpty == false,
+      let value = environment["SOLARA_SYNC_WATCHDOG_MS"].flatMap(Int.init), (2_000...115_000).contains(value) {
+      return value
+    }
+    #endif
+    return 115_000
+  }()
+
   private func run(_ force: Bool) async throws {
     guard eligible(), !closed, !sleeping, !held else { throw NativeSyncScheduler.Failure.idle }
     let ticket = UUID().uuidString
@@ -245,7 +256,7 @@ final class SyncSession {
             self?.finish(ticket, outcome: "interrupted", busy: 0)
             return
           }
-          try await Task.sleep(for: .seconds(115))
+          try await Task.sleep(for: .milliseconds(Self.replicaWatchdogMilliseconds))
           guard self?.request?.ticket == ticket else { return }
           NativeSyncDiagnostic.cycleTimedOut.log(type: .error)
           self?.request?.expired = true

@@ -118,6 +118,7 @@ enum Base32 {
   }
 
   static func isTag(_ name: String) -> Bool {
-    name.count == 26 && name.allSatisfy { alphabet.contains($0) }
+    let bytes = name.utf8
+    return bytes.count == 26 && bytes.allSatisfy { (97...122).contains($0) || (50...55).contains($0) }
   }
 }

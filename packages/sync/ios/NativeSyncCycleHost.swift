@@ -329,6 +329,7 @@ final class NativeSyncReplica {
   private(set) var adapters = NativeSyncAdapterMemory()
   private(set) var intents = NativeExtensionIntents()
   private(set) var recovery: NativeSyncRecoveryMemory?
+  private(set) var scans = NativeSyncScanMemory()
   private(set) var scopeRuntime = JSMap<SyncScopeRuntime>()
   private(set) var tileFolders = JSMap<[String]>()
   private(set) var bookmarkLinks: BookmarkLinkCheckpoint?
@@ -340,6 +341,7 @@ final class NativeSyncReplica {
     adapters = NativeSyncAdapterMemory()
     intents = NativeExtensionIntents()
     recovery = nil
+    scans = NativeSyncScanMemory()
     scopeRuntime = [:]
     tileFolders = [:]
     bookmarkLinks = nil
@@ -351,7 +353,8 @@ final class NativeSyncReplica {
     scopeRuntime = result.scopeRuntime
     tileFolders = result.tileFolders
     bookmarkLinks = result.bookmarkLinkCheckpoint
-    removalScope = result.scopes["app"]
+    let app = result.scopes["app"]
+    if app?["folderPullScan"] == nil { removalScope = app }
   }
 
   static func readRemoval(_ value: JSONValue) throws -> SyncProfileRemoval {

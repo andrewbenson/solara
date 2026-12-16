@@ -11,7 +11,7 @@ public struct NativeSyncRecoveryMemory: Sendable, CustomStringConvertible, Custo
   let device: JSKey
   var unverified: Set<JSKey>
   var looked: JSMap<Set<JSKey>>
-  var delivered = JSMap<JSMap<Set<SHA256.Digest>>>()
+  var delivered = JSMap<JSMap<Set<Data>>>()
   var baselines = JSMap<JSMap<JSMap<String>>>()
   var revival: JSONObject
 
@@ -47,7 +47,7 @@ final class NativeSyncRecoveryGuard {
   private let now: Double
   private let since: Double
   private(set) var looked: Set<JSKey>?
-  private(set) var delivered: JSMap<Set<SHA256.Digest>>
+  private(set) var delivered: JSMap<Set<Data>>
   private(set) var baselines: JSMap<JSMap<String>>
   private(set) var revival: [LogFile]?
   private(set) var verified = false
@@ -113,7 +113,20 @@ final class NativeSyncRecoveryGuard {
   }
 
   func beginPull() {
-    priorStamps = state.records.mapValues(\.h)
+    if state.unknown["folderScanObserved"] == nil { priorStamps = state.records.mapValues(\.h) }
+  }
+
+  func saveScanObservation() -> JSONValue {
+    ["stamps": .object(priorStamps.mapValues(JSONValue.string)),
+     "delivered": .object(delivered.mapValues { JSONValue($0.map { $0.base64EncodedString() }.sorted()) })]
+  }
+
+  func restoreScanObservation(_ saved: JSONValue) {
+    priorStamps = JSMap((saved["stamps"]?.object ?? [:]).compactMap { key, value in value.string.map { (key, $0) } })
+    for (key, values) in saved["delivered"]?.object ?? [:] {
+      let digests = (values.array ?? []).compactMap { $0.string.flatMap { Data(base64Encoded: $0) } }
+      delivered[key] = (delivered[key] ?? []).union(digests)
+    }
   }
 
   func classify(_ hasIncompleteFiles: Bool) {
@@ -374,6 +387,6 @@ private func recoveryChoice(_ value: JSONValue?) -> String {
 }
 
 
-private func deliveredDigest(_ value: JSONValue) -> SHA256.Digest {
-  SHA256.hash(data: Data(recoveryChoice(value).utf8))
+private func deliveredDigest(_ value: JSONValue) -> Data {
+  Data(SHA256.hash(data: Data(recoveryChoice(value).utf8)))
 }

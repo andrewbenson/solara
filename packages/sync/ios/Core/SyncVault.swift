@@ -199,7 +199,7 @@ public final class SyncVault {
 
   public func entriesFromExistingChain(_ scope: String) throws -> [Entry] {
     let names = try namesFromExistingChain(scope)
-    let directory = scopeURL(scope)
+    let directory = scopeURL(scope).path
     let suffix = ".\(Self.fileExtension)"
     let cloudSuffix = "\(suffix).icloud"
     var entries: [String: Entry] = [:]
@@ -207,9 +207,8 @@ public final class SyncVault {
       if name.hasSuffix(suffix) {
         let id = String(name.dropLast(suffix.count))
         guard Base32.isTag(id) else { continue }
-        let url = directory.appendingPathComponent(name)
-        let version = Self.version(at: url)
-        entries[id] = Entry(id: id, fingerprint: version?.fingerprint, modified: version?.modified, isDownloaded: Self.isDownloaded(url))
+        let version = Self.version(atPath: directory + "/" + name)
+        entries[id] = Entry(id: id, fingerprint: version?.fingerprint, modified: version?.modified, isDownloaded: version?.isDownloaded ?? true)
       } else if name.hasPrefix("."), name.hasSuffix(cloudSuffix) {
         let id = String(name.dropFirst().dropLast(cloudSuffix.count))
         guard Base32.isTag(id), entries[id] == nil else { continue }
@@ -220,15 +219,27 @@ public final class SyncVault {
   }
 
   private static func version(at url: URL) -> (fingerprint: String, modified: TimeInterval)? {
+    guard let version = Self.version(atPath: url.path) else { return nil }
+    return (version.fingerprint, version.modified)
+  }
+
+  private static func version(atPath path: String) -> (fingerprint: String, modified: TimeInterval, isDownloaded: Bool)? {
     var info = stat()
-    guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
     let m = info.st_mtimespec, c = info.st_ctimespec
     return ("\(info.st_dev):\(info.st_ino):\(info.st_size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)",
-      Double(m.tv_sec) + Double(m.tv_nsec) / 1e9)
+      Double(m.tv_sec) + Double(m.tv_nsec) / 1e9, info.st_flags & UInt32(SF_DATALESS) == 0 || isDownloaded(URL(fileURLWithPath: path)))
+  }
+
+  public func receiptAvailable(_ entry: Entry, scope: String) -> Bool {
+    guard entry.isDownloaded, let version = entry.fingerprint else { return false }
+    let url = fileURL(scope: scope, id: entry.id)
+    guard let current = Self.version(atPath: url.path), current.isDownloaded, current.fingerprint == version else { return false }
+    return Self.isDownloaded(url)
   }
 
   private func fileURL(scope: String, id: String) -> URL {
-    scopeURL(scope).appendingPathComponent("\(id).\(Self.fileExtension)")
+    scopeURL(scope).appendingPathComponent("\(id).\(Self.fileExtension)", isDirectory: false)
   }
 
   private static func isDownloaded(_ url: URL) -> Bool {
@@ -267,7 +278,7 @@ public final class SyncVault {
   private static func isPruneWitness(_ candidate: URL, version: String, iCloud: Bool) -> Bool {
     var url = candidate
     url.removeAllCachedResourceValues()
-    guard Self.version(at: url)?.fingerprint == version,
+    guard let current = Self.version(atPath: url.path), current.isDownloaded, current.fingerprint == version,
       let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemDownloadingStatusKey])
     else { return false }
     if values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current { return false }
@@ -276,7 +287,7 @@ public final class SyncVault {
 
   public func pruneCovered(
     scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)],
-    modifiedBefore: TimeInterval, admitted: () -> Bool
+    modifiedBefore: TimeInterval, admitted: () -> Bool, shouldYield: () -> Bool = { false }
   ) throws -> [String] {
     guard Base32.isTag(snapshot), chainExists() else { throw CocoaError(.fileWriteUnknown) }
     let witness = fileURL(scope: scope, id: snapshot)
@@ -287,8 +298,10 @@ public final class SyncVault {
     for target in targets where target.id != snapshot && Base32.isTag(target.id) {
       try Task.checkCancellation()
       guard admitted() else { throw CancellationError() }
+      if shouldYield() { break }
       let url = fileURL(scope: scope, id: target.id)
-      guard Self.version(at: url)?.fingerprint == target.fingerprint, Self.isDownloaded(url) else { continue }
+      guard let version = Self.version(atPath: url.path), version.isDownloaded, version.fingerprint == target.fingerprint,
+        version.modified <= modifiedBefore, Self.isDownloaded(url) else { continue }
       var coordinationError: NSError?
       var deleted = false
       NSFileCoordinator(filePresenter: nil).coordinate(

@@ -111,7 +111,7 @@ function selection(asked) {
     console.error(`no such check: ${unknown.join(", ")} (--list shows them)`);
     process.exit(64);
   }
-  if (!asked.length) return { run: new Set(index.filter((name) => !["notifications-one-requester", "bookmarks-distribution-default"].includes(name))), deps: new Map() };
+  if (!asked.length) return { run: new Set(index.filter((name) => !["notifications-one-requester", "bookmarks-distribution-default", "widevine-install"].includes(name))), deps: new Map() };
   if (asked.includes("bookmarks-distribution-default") && asked.some((name) => name !== "bookmarks-distribution-default" && name !== "boot")) throw new Error("bookmarks-distribution-default requires its own fresh distribution-policy run");
   const run = new Set(["boot", ...asked]);
   const deps = new Map();
@@ -8256,6 +8256,127 @@ try {
     await until("Play's cookie page", async () => (await state()).tabs.find((x) => x.profileId === play && x.url?.includes("cookie?play") && !x.loading), 10000);
     await sleep(1000);
     return { personal, play };
+  });
+
+  // MARK: Widevine
+
+  const widevineId = "oimompecagnajdejgnnjijobebaeigek";
+  const widevineAsk = `navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }])
+    .then((a) => a.createMediaKeys().then(() => (window.__wv = "ok:" + a.keySystem)), (e) => (window.__wv = "err:" + e.name))`;
+  const widevineComponent = async () => ((await cef("components()")) ?? []).find((c) => c.id === widevineId) ?? null;
+  const widevineInstalledOnDisk = () => {
+    const found = [];
+    const walk = (dir, depth) => {
+      if (depth > 4 || !existsSync(dir)) return;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name === "WidevineCdm") found.push(join(dir, entry.name));
+        else walk(join(dir, entry.name), depth + 1);
+      }
+    };
+    walk(data, 0);
+    return found.filter((dir) => readdirSync(dir).some((name) => /^\d+\./.test(name)));
+  };
+  const localState = () => {
+    const file = join(data, "Chromium", "Local State");
+    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  };
+  const widevineAnswer = async (target) => until("the page's Widevine answer", async () => {
+    const r = await cdp(target, "Runtime.evaluate", { expression: "String(window.__wv)", returnByValue: true });
+    return r.result.value !== "undefined" ? r.result.value : null;
+  }, 20000);
+  const askWidevine = async (tabId, url) => {
+    const target = await pageFor(tabId, url);
+    await cdp(target, "Runtime.evaluate", { expression: "window.__wv = undefined", returnByValue: true });
+    await cdp(target, "Runtime.evaluate", { expression: widevineAsk, userGesture: true });
+    return target;
+  };
+  const widevineNetlogHits = (file) => {
+    if (!existsSync(file)) throw new Error(`no net log at ${file}`);
+    const text = readFileSync(file, "utf8");
+    const urls = [...text.matchAll(/"url":"([^"]+)"/g)].map((m) => m[1]);
+    return { urls: urls.length, widevine: [...new Set(urls.filter((u) => !/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(u) && (u.includes(widevineId) || /widevine/i.test(u))))] };
+  };
+
+  await check("widevine-consent", async () => {
+    const netlog = join(scratch, "widevine-netlog.json");
+    await stopApp();
+    await launch("app-widevine.out.log", {}, [], { switches: `--log-net-log=${netlog}` });
+    await appUp("app-widevine.out.log");
+    const before = { component: await widevineComponent(), onDisk: widevineInstalledOnDisk(), consent: localState().helium?.widevine_consent ?? null };
+    if (before.component && before.component.version !== "0.0.0.0") throw new Error(`Widevine is already there on a fresh profile: ${JSON.stringify(before.component)}`);
+    if (before.onDisk.length) throw new Error(`a Widevine CDM is on disk before any prompt: ${before.onDisk}`);
+    const tab = await openTab(`${base}/a?widevine-decline`, "Page A");
+    const target = await askWidevine(tab.id, "widevine-decline");
+    const request = await until("the Widevine install prompt", async () => promptState(tab.id, "permission"), 15000);
+    if (!request.permissions?.includes("widevineInstall")) throw new Error(`the prompt asks for ${JSON.stringify(request.permissions)}, not widevineInstall`);
+    await sleep(3000);
+    const whileAsking = { component: await widevineComponent(), onDisk: widevineInstalledOnDisk() };
+    await promptAnswer(tab.id, "permission", request.id, "deny");
+    const answer = await widevineAnswer(target);
+    if (answer.startsWith("ok:")) throw new Error(`the page got Widevine after a decline: ${answer}`);
+    await sleep(10000);
+    const afterDecline = { component: await widevineComponent(), onDisk: widevineInstalledOnDisk(), consent: localState().helium?.widevine_consent ?? null };
+    if (afterDecline.onDisk.length || (afterDecline.component && afterDecline.component.version !== "0.0.0.0")) throw new Error(`Widevine installed after a decline: ${JSON.stringify(afterDecline)}`);
+    await stopApp();
+    const net = widevineNetlogHits(netlog);
+    if (net.widevine.length) throw new Error(`Widevine requests before any consent: ${net.widevine.join(", ")}`);
+    if (afterDecline.consent === true || localState().helium?.widevine_consent === true) throw new Error("consent was recorded after a decline");
+    await appUp("app-widevine-2.out.log");
+    const again = await openTab(`${base}/a?widevine-decline-again`, "Page A");
+    const targetAgain = await askWidevine(again.id, "widevine-decline-again");
+    const answerAgain = await widevineAnswer(targetAgain);
+    await sleep(4000);
+    const reasked = await promptState(again.id, "permission");
+    if (reasked) throw new Error(`asked again after a decline and a relaunch: ${JSON.stringify(reasked)}`);
+    if (answerAgain.startsWith("ok:")) throw new Error(`the page got Widevine after a decline and a relaunch: ${answerAgain}`);
+    const after = { component: await widevineComponent(), onDisk: widevineInstalledOnDisk() };
+    if (after.onDisk.length) throw new Error(`Widevine installed after the relaunch: ${after.onDisk}`);
+    return { before, prompt: request.permissions, whileAsking, answer, afterDecline, netlog: net, relaunch: { answer: answerAgain, reasked: false, ...after } };
+  });
+
+  await check("widevine-install", async () => {
+    if (exited) await appUp("app-widevine-3.out.log");
+    const tab = await openTab(`${secureBase}/b?widevine`, "Page B");
+    await askWidevine(tab.id, "b?widevine");
+    const request = await until("the Widevine install prompt", async () => promptState(tab.id, "permission"), 15000);
+    if (!request.permissions?.includes("widevineInstall")) throw new Error(`the prompt asks for ${JSON.stringify(request.permissions)}, not widevineInstall`);
+    const askedAt = Date.now();
+    await promptAnswer(tab.id, "permission", request.id, "accept");
+    const component = await until("the Widevine CDM installed", async () => {
+      const c = await widevineComponent();
+      return c && c.version && c.version !== "0.0.0.0" ? c : null;
+    }, 240000);
+    const installMs = Date.now() - askedAt;
+    const onDisk = widevineInstalledOnDisk();
+    if (!onDisk.length) throw new Error("the component reports a version but no CDM is on disk");
+    const consent = await until("consent recorded", async () => localState().helium?.widevine_consent === true || null, 15000).catch(() => false);
+    await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reload()`);
+    await sleep(2000);
+    let local = await widevineAnswer(await askWidevine(tab.id, "b?widevine"));
+    let relaunched = false;
+    if (!local.startsWith("ok:")) {
+      await stopApp();
+      await appUp("app-widevine-4.out.log");
+      relaunched = true;
+      const again = await openTab(`${secureBase}/b?widevine-after-relaunch`, "Page B");
+      local = await widevineAnswer(await askWidevine(again.id, "widevine-after-relaunch"));
+    }
+    if (local !== "ok:com.widevine.alpha") throw new Error(`the allowed page didn't get Widevine: ${local}`);
+    const demoUrl = "https://shaka-project.github.io/shaka-player-release/demo/";
+    const demo = { id: await freshTab(demoUrl) };
+    await askWidevine(demo.id, "shaka-player-release");
+    const playback = await until("the Widevine playback prompt", async () => promptState(demo.id, "permission"), 15000).catch(() => null);
+    if (playback) {
+      if (!playback.permissions?.includes("protectedMedia")) throw new Error(`the demo's prompt asks for ${JSON.stringify(playback.permissions)}, not protectedMedia`);
+      await promptAnswer(demo.id, "permission", playback.id, "accept");
+      await sleep(1500);
+      await evalApp(`return ac.webviews.get(${jsLiteral(demo.id)}).reload()`);
+      await until("the demo page again", async () => (await state()).tabs.find((t) => t.id === demo.id && !t.loading), 60000);
+    }
+    const demoAnswer = await widevineAnswer(await askWidevine(demo.id, "shaka-player-release"));
+    if (demoAnswer !== "ok:com.widevine.alpha") throw new Error(`the Widevine demo page didn't get Widevine: ${demoAnswer}`);
+    return { prompt: request.permissions, component, installMs, onDisk, consent, relaunched, local, demo: { url: demoUrl, playbackPrompt: playback?.permissions ?? null, answer: demoAnswer } };
   });
 
   await check("quit", async () => {

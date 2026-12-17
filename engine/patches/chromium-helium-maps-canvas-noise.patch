@@ -1,7 +1,5 @@
 SPDX-License-Identifier: GPL-3.0-only
 
-diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 89ef3ef..6185183 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -168,6 +168,7 @@ source_set("browser") {
@@ -12,8 +10,6 @@ index 89ef3ef..6185183 100644
      "//components/input",
      "//components/lens:buildflags",
      "//components/language/core/common",
-diff --git a/content/browser/DEPS b/content/browser/DEPS
-index d77a458..702b2db 100644
 --- a/content/browser/DEPS
 +++ b/content/browser/DEPS
 @@ -14,6 +14,7 @@ include_rules = [
@@ -24,11 +20,9 @@ index d77a458..702b2db 100644
    "+components/grit",
    "+components/language_detection/content/common",
    "+components/power_monitor",
-diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
-index 63d8024..b05aa6d 100644
 --- a/content/browser/renderer_host/navigation_controller_impl.cc
 +++ b/content/browser/renderer_host/navigation_controller_impl.cc
-@@ -4776,7 +4776,8 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
+@@ -4779,7 +4779,8 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
            url::Origin(),
            // The correct storage key will be computed before committing the
            // navigation.
@@ -38,11 +32,9 @@ index 63d8024..b05aa6d 100644
            std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
            params.post_content_type, original_url_for_renderer,
            common_params->method, params.can_load_local_resources,
-diff --git a/content/browser/renderer_host/navigation_entry_impl.cc b/content/browser/renderer_host/navigation_entry_impl.cc
-index b17da22..ada150a 100644
 --- a/content/browser/renderer_host/navigation_entry_impl.cc
 +++ b/content/browser/renderer_host/navigation_entry_impl.cc
-@@ -1048,7 +1048,8 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
+@@ -1062,7 +1062,8 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
            url::Origin(),
            // The correct storage key will be computed before committing the
            // navigation.
@@ -52,11 +44,9 @@ index b17da22..ada150a 100644
            std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
            std::string(), original_url_for_renderer, original_method,
            GetCanLoadLocalResources(), frame_entry.page_state().ToEncodedData(),
-diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index c342382..2abcd3d 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -48,6 +48,7 @@
+@@ -49,6 +49,7 @@
  #include "base/types/pass_key.h"
  #include "build/build_config.h"
  #include "build/buildflag.h"
@@ -64,7 +54,7 @@ index c342382..2abcd3d 100644
  #include "components/viz/host/host_frame_sink_manager.h"
  #include "content/browser/agent_cluster_key.h"
  #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
-@@ -480,6 +481,19 @@ void AddAdditionalRequestHeaders(
+@@ -483,6 +484,19 @@ void AddAdditionalRequestHeaders(
    }
  }
  
@@ -84,7 +74,7 @@ index c342382..2abcd3d 100644
  bool ShouldPropagateUserActivation(const url::Origin& previous_origin,
                                     const url::Origin& new_origin) {
    if ((previous_origin.scheme() != "http" &&
-@@ -1391,7 +1405,7 @@ std::unique_ptr<NavigationRequest> NavigationRequest::CreateRendererInitiated(
+@@ -1416,7 +1430,7 @@ std::unique_ptr<NavigationRequest> NavigationRequest::CreateRendererInitiated(
            url::Origin(),
            // The correct storage key will be computed before committing the
            // navigation.
@@ -93,7 +83,7 @@ index c342382..2abcd3d 100644
            /*redirects=*/std::vector<GURL>(),
            /*redirect_params=*/
            std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
-@@ -1568,7 +1582,8 @@ NavigationRequest::CreateForSynchronousRendererCommit(
+@@ -1592,7 +1606,8 @@ NavigationRequest::CreateForSynchronousRendererCommit(
            url::Origin(),
            // The correct storage key is computed right after creating the
            // NavigationRequest below.
@@ -103,7 +93,7 @@ index c342382..2abcd3d 100644
            /*redirect_params=*/
            std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
            /*post_content_type=*/std::string(), original_url_for_renderer,
-@@ -10301,6 +10316,14 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
+@@ -10396,6 +10411,14 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
      noise_tokens_ = HeliumNoiseTokenData::GetTokensForMainFrame(
          frame_tree_node()->navigator().controller().GetBrowserContext(),
          origin_to_commit.value());
@@ -118,19 +108,9 @@ index c342382..2abcd3d 100644
    }
  
    if (ready_to_commit_callback_for_testing_) {
-diff --git a/content/browser/renderer_host/navigation_request_browsertest.cc b/content/browser/renderer_host/navigation_request_browsertest.cc
-index fb2023f..7ba50c3 100644
 --- a/content/browser/renderer_host/navigation_request_browsertest.cc
 +++ b/content/browser/renderer_host/navigation_request_browsertest.cc
-@@ -20,6 +20,7 @@
- #include "base/strings/utf_string_conversions.h"
- #include "base/test/bind.h"
- #include "base/test/metrics/histogram_tester.h"
-+#include "base/test/scoped_feature_list.h"
- #include "base/values.h"
- #include "build/build_config.h"
- #include "content/browser/process_lock.h"
-@@ -621,6 +622,190 @@ class NavigationRequestBrowserTest_IsolateAllSites
+@@ -624,6 +624,190 @@ class NavigationRequestBrowserTest_IsolateAllSites
    }
  };
  
@@ -321,8 +301,6 @@ index fb2023f..7ba50c3 100644
  class NavigationRequestDownloadBrowserTest
      : public NavigationRequestBrowserTest {
   protected:
-diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 97060c3..46bf804 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
 @@ -1019,6 +1019,8 @@ void FillMiscNavigationParams(
@@ -334,8 +312,6 @@ index 97060c3..46bf804 100644
    navigation_params->navigation_timings = BuildNavigationTimings(
        common_params.navigation_start, *commit_params.navigation_timing,
        common_params.input_start);
-diff --git a/third_party/blink/public/mojom/navigation/navigation_params.mojom b/third_party/blink/public/mojom/navigation/navigation_params.mojom
-index ab7cc45..a821519 100644
 --- a/third_party/blink/public/mojom/navigation/navigation_params.mojom
 +++ b/third_party/blink/public/mojom/navigation/navigation_params.mojom
 @@ -26,6 +26,7 @@ import "third_party/blink/public/mojom/fetch/fetch_api_request.mojom";
@@ -355,8 +331,6 @@ index ab7cc45..a821519 100644
    // The complete list of redirect URLs in chronological order that occurred
    // during the lifecycle of this navigation. This includes both "prior"
    // redirects (e.g. those that happened prior to starting this navigation
-diff --git a/third_party/blink/public/web/web_navigation_params.h b/third_party/blink/public/web/web_navigation_params.h
-index 392fd85..b838654 100644
 --- a/third_party/blink/public/web/web_navigation_params.h
 +++ b/third_party/blink/public/web/web_navigation_params.h
 @@ -25,6 +25,7 @@
@@ -367,45 +341,43 @@ index 392fd85..b838654 100644
  #include "third_party/blink/public/common/storage_key/storage_key.h"
  #include "third_party/blink/public/common/tokens/tokens.h"
  #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-shared.h"
-@@ -595,6 +596,8 @@ struct BLINK_EXPORT WebNavigationParams {
-   // will inherit the Accept-Language header value of the top-level document.
-   WebString reduced_accept_language;
+@@ -581,6 +582,8 @@ struct BLINK_EXPORT WebNavigationParams {
+   // where the value is coming from.
+   bool ancestor_or_self_has_cspee = false;
  
 +  std::optional<HeliumNoiseTokenMap> document_helium_noise_tokens;
 +
    // Carries on the `navigational_delivery_type` in `NavigationParam` on the
    // renderer side.
    network::mojom::NavigationDeliveryType navigation_delivery_type =
-diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 6bd9689..2fb743a 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -456,6 +456,7 @@ struct SameSizeAsDocumentLoader
+@@ -463,6 +463,7 @@ struct SameSizeAsDocumentLoader
+   Vector<DocumentLoader::Preconnect> preconnects;
    std::optional<Vector<KURL>> ad_auction_components;
    std::unique_ptr<ExtraData> extra_data;
-   AtomicString reduced_accept_language;
 +  const std::optional<HeliumNoiseTokenMap> document_helium_noise_tokens;
    network::mojom::NavigationDeliveryType navigation_delivery_type;
    std::optional<ViewTransitionState> view_transition_state;
    std::optional<FencedFrame::RedactedFencedFrameProperties>
-@@ -628,6 +629,8 @@ DocumentLoader::DocumentLoader(
+@@ -636,6 +637,8 @@ DocumentLoader::DocumentLoader(
+           CopyWebHistoryItems(params_->navigation_api_forward_entries)),
        navigation_api_previous_entry_(params_->navigation_api_previous_entry),
        extra_data_(std::move(extra_data)),
-       reduced_accept_language_(params_->reduced_accept_language),
 +      document_helium_noise_tokens_(
 +          std::move(params_->document_helium_noise_tokens)),
        navigation_delivery_type_(params_->navigation_delivery_type),
        view_transition_state_(std::move(params_->view_transition_state)),
        storage_access_api_status_(params_->load_with_storage_access),
-@@ -823,6 +826,7 @@ DocumentLoader::CreateWebNavigationParamsToCloneDocument() {
+@@ -830,6 +833,7 @@ DocumentLoader::CreateWebNavigationParamsToCloneDocument() {
+       params->ad_auction_components->emplace_back(KURL(url));
      }
    }
-   params->reduced_accept_language = reduced_accept_language_;
 +  params->document_helium_noise_tokens = document_helium_noise_tokens_;
    params->navigation_delivery_type = navigation_delivery_type_;
    params->load_with_storage_access = storage_access_api_status_;
    params->can_use_device_bound_session_js_api =
-@@ -3123,7 +3127,9 @@ void DocumentLoader::CommitNavigation() {
+@@ -3136,7 +3140,9 @@ void DocumentLoader::CommitNavigation() {
    frame_->DomWindow()->SetCanvasNoiseToken(std::nullopt);
  
    frame_->DomWindow()->SetHeliumNoiseTokens(
@@ -416,13 +388,11 @@ index 6bd9689..2fb743a 100644
  
    // Previous same-document navigation tasks are not relevant once a
    // cross-document navigation has happened.
-diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
-index eec8825..7a39a74 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.h
 +++ b/third_party/blink/renderer/core/loader/document_loader.h
-@@ -905,6 +905,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
-   // Reduced accept language for top-level frame.
-   const AtomicString reduced_accept_language_;
+@@ -900,6 +900,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+ 
+   std::unique_ptr<ExtraData> extra_data_;
  
 +  const std::optional<HeliumNoiseTokenMap> document_helium_noise_tokens_;
    const network::mojom::NavigationDeliveryType navigation_delivery_type_;

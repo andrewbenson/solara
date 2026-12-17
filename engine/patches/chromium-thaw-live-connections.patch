@@ -1,7 +1,6 @@
-diff --git a/components/performance_manager/freezing/freezing_policy.cc b/components/performance_manager/freezing/freezing_policy.cc
 --- a/components/performance_manager/freezing/freezing_policy.cc
 +++ b/components/performance_manager/freezing/freezing_policy.cc
-@@ -31,6 +31,9 @@
+@@ -33,6 +33,9 @@
  #include "components/performance_manager/public/resource_attribution/origin_in_browsing_instance_context.h"
  #include "components/performance_manager/public/resource_attribution/resource_contexts.h"
  #include "components/performance_manager/public/resource_attribution/resource_types.h"
@@ -11,12 +10,10 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
  #include "content/public/common/url_constants.h"
  #include "services/metrics/public/cpp/metrics_utils.h"
  #include "services/metrics/public/cpp/ukm_builders.h"
-@@ -103,6 +106,37 @@
- bool IsPageCapturingDisplay(const PageNode* page_node) {
-   return PageLiveStateDecorator::Data::FromPageNode(page_node)
+@@ -109,6 +112,37 @@ bool IsPageCapturingDisplay(const PageNode* page_node) {
        ->IsCapturingDisplay();
-+}
-+
+ }
+ 
 +const base::FeatureParam<base::TimeDelta> kSolaraUnconnectedUnfreezeInterval{
 +    &features::kInfiniteTabsFreezing, "solara_unconnected_unfreeze_interval",
 +    base::TimeDelta()};
@@ -46,10 +43,12 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
 +  return SolaraKeepsConnectedPagesLive() && !has_live_connection
 +             ? kSolaraUnconnectedUnfreezeInterval.Get()
 +             : features::kInfiniteTabsFreezing_UnfreezeInterval.Get();
- }
- 
++}
++
  }  // namespace
-@@ -131,12 +165,10 @@
+ 
+ struct FreezingPolicy::PageFreezingState
+@@ -135,12 +169,10 @@ struct FreezingPolicy::PageFreezingState
    // counted, to avoid a thundering herd of tabs being unfrozen on resume.
    std::pair<base::LiveTicks, base::LiveTicks>
    GetCurrentOrNextUnfreezePeriodStart(base::LiveTicks now) const {
@@ -65,17 +64,17 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
      CHECK_LT(previous_unfreeze_time, now);
  
      if ((previous_unfreeze_time +
-@@ -180,6 +212,9 @@
-   // are unfrozen at different tabs as much as possible, but also cannot learn
+@@ -185,6 +217,9 @@ struct FreezingPolicy::PageFreezingState
    // anything about other unrelated tabs.
    std::optional<base::LiveTicks> periodic_unfreeze_phase;
-+
+ 
 +  base::TimeDelta unfreeze_interval =
 +      features::kInfiniteTabsFreezing_UnfreezeInterval.Get();
- 
++
    // Reasons not to freeze the page.
    CannotFreezeReasonSet cannot_freeze_reasons;
-@@ -462,6 +497,7 @@
+ 
+@@ -457,6 +492,7 @@ void FreezingPolicy::UpdateFrozenState(
    bool eligible_for_freezing_on_battery_saver = false;
    bool is_in_periodic_unfreeze = false;
    bool all_pages_have_freeze_vote = true;
@@ -83,7 +82,7 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
  
    const double high_cpu_proportion = features::kFreezingHighCPUProportion.Get();
  
-@@ -476,6 +512,11 @@
+@@ -471,6 +507,11 @@ void FreezingPolicy::UpdateFrozenState(
        all_pages_have_freeze_vote = false;
      }
  
@@ -95,16 +94,16 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
      if (is_periodic_unfreezing_active &&
          page_freezing_state.IsInUnfreezePeriod(now)) {
        is_in_periodic_unfreeze = true;
-@@ -506,7 +547,7 @@
+@@ -501,7 +542,7 @@ void FreezingPolicy::UpdateFrozenState(
    } else if (is_freezing_enabled_by_user_ &&
               can_freeze_per_type_tracker.CanFreeze(
                   FreezingType::kInfiniteTabs) &&
 -             !is_in_periodic_unfreeze &&
 +             !is_in_periodic_unfreeze && !has_live_connection &&
-              base::FeatureList::IsEnabled(features::kInfiniteTabsFreezing)) {
+              infinite_tab_freezing_status_ !=
+                  InfiniteTabFreezingStatus::kInactive) {
      should_be_frozen = true;
-   } else if (is_freezing_enabled_by_user_ &&
-@@ -1328,6 +1369,8 @@
+@@ -1305,6 +1346,8 @@ void FreezingPolicy::StartPeriodicUnfreezeTimer(const PageNode* page_node,
    }
    auto& state = GetFreezingState(page_node);
    CHECK(!state.periodic_unfreeze_timer.IsRunning());
@@ -113,30 +112,16 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
    state.periodic_unfreeze_timer.Start(
        FROM_HERE, state.GetDelayUntilNextUnfreezeStateChange(now),
        base::BindOnce(&FreezingPolicy::OnPeriodicUnfreezeTimer,
-diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -1619,6 +1619,7 @@
-     "reduce_accept_language/reduce_accept_language_throttle.cc",
-     "reduce_accept_language/reduce_accept_language_throttle.h",
+@@ -1636,6 +1636,7 @@ source_set("browser") {
+     "quota/quota_manager_host.cc",
+     "quota/quota_manager_host.h",
      "renderer_host/agent_scheduling_group_host.cc",
 +    "renderer_host/solara_live_connection.cc",
      "renderer_host/agent_scheduling_group_host.h",
      "renderer_host/agent_scheduling_group_host_factory.h",
      "renderer_host/ancestor_throttle.cc",
-diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
---- a/content/public/browser/BUILD.gn
-+++ b/content/public/browser/BUILD.gn
-@@ -32,6 +32,7 @@
-     "allow_service_worker_result.cc",
-     "allow_service_worker_result.h",
-     "anchor_element_preconnect_delegate.h",
-+    "solara_live_connection.h",
-     "attribution_data_model.cc",
-     "attribution_data_model.h",
-     "auction_result.h",
-diff --git a/content/browser/renderer_host/solara_live_connection.cc b/content/browser/renderer_host/solara_live_connection.cc
-new file mode 100644
 --- /dev/null
 +++ b/content/browser/renderer_host/solara_live_connection.cc
 @@ -0,0 +1,29 @@
@@ -169,8 +154,16 @@ new file mode 100644
 +}
 +
 +}
-diff --git a/content/public/browser/solara_live_connection.h b/content/public/browser/solara_live_connection.h
-new file mode 100644
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -33,6 +33,7 @@ source_set("browser_sources") {
+     "allow_service_worker_result.cc",
+     "allow_service_worker_result.h",
+     "anchor_element_preconnect_delegate.h",
++    "solara_live_connection.h",
+     "attribution_data_model.cc",
+     "attribution_data_model.h",
+     "auction_result.h",
 --- /dev/null
 +++ b/content/public/browser/solara_live_connection.h
 @@ -0,0 +1,19 @@

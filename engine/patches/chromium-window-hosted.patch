@@ -1,81 +1,6 @@
---- a/components/remote_cocoa/app_shim/bridged_content_view.h
-+++ b/components/remote_cocoa/app_shim/bridged_content_view.h
-@@ -71,6 +71,13 @@
- // ends.
- @property(assign, nonatomic) BOOL deferInputContextActivation;
- 
-+// Solara: a view the embedder added as a subview of this one to show its
-+// own UI over the widget's views (SolaraCore's windows, engine/solaracore). Hit
-+// testing and accessibility ask it first, so
-+// the points it covers reach its views and assistive technologies see its
-+// tree rather than the widget's views underneath.
-+@property(weak, nonatomic) NSView* solaraEmbeddedView;
-+
- // Initialize the NSView -> views::View bridge. |viewToHost| must be non-NULL.
- - (instancetype)initWithBridge:(remote_cocoa::NativeWidgetNSWindowBridge*)bridge
-                         bounds:(gfx::Rect)rect;
---- a/components/remote_cocoa/app_shim/bridged_content_view.mm
-+++ b/components/remote_cocoa/app_shim/bridged_content_view.mm
-@@ -220,7 +220,8 @@
- @synthesize bridge = _bridge;
- @synthesize drawMenuBackgroundForBlur = _drawMenuBackgroundForBlur;
- @synthesize keyDownEventForTesting = _keyDownEvent;
-+@synthesize solaraEmbeddedView = _solaraEmbeddedView;
- @synthesize deferInputContextActivation = _deferInputContextActivation;
- 
- - (instancetype)initWithBridge:(remote_cocoa::NativeWidgetNSWindowBridge*)bridge
-                         bounds:(gfx::Rect)bounds {
-@@ -291,6 +292,13 @@
-   // This is important when the window has a native titlebar, in which case the
-   // superview is taller than the contentView.
-   NSPoint pointInView = [self convertPoint:point fromView:self.superview];
-+
-+  // Solara: the embedder's views come first.
-+  if (NSView* embedded = [self solaraEmbeddedSubview]) {
-+    if (NSView* hit = [embedded hitTest:pointInView]) {
-+      return hit;
-+    }
-+  }
-   gfx::Point flippedPoint(point.x, NSHeight(self.frame) - pointInView.y);
-   remote_cocoa::mojom::HitTestResult hitTestResult;
-   _bridge->host()->GetHitTestResult(flippedPoint, &hitTestResult);
-@@ -1714,6 +1722,10 @@
- // NSAccessibility formal protocol implementation:
- 
- - (NSArray*)accessibilityChildren {
-+  // Solara: the embedder's views cover the widget's.
-+  if (NSView* embedded = [self solaraEmbeddedSubview]) {
-+    return NSAccessibilityUnignoredChildren(@[ embedded ]);
-+  }
-   if (id accessible = _bridge->host_helper()->GetNativeViewAccessible())
-     return @[ accessible ];
-   return [super accessibilityChildren];
-@@ -1722,10 +1734,22 @@
- // NSAccessibility informal protocol implementation:
- 
- - (id)accessibilityHitTest:(NSPoint)point {
-+  if (NSView* embedded = [self solaraEmbeddedSubview]) {
-+    if (id hit = [embedded accessibilityHitTest:point]) {
-+      return hit;
-+    }
-+  }
-   return [_bridge->host_helper()->GetNativeViewAccessible()
-       accessibilityHitTest:point];
- }
- 
-+// Solara: solaraEmbeddedView while it is a visible subview of this view.
-+- (NSView*)solaraEmbeddedSubview {
-+  NSView* embedded = self.solaraEmbeddedView;
-+  return embedded && embedded.superview == self && !embedded.hidden ? embedded
-+                                                                     : nil;
-+}
-+
- - (id)accessibilityFocusedUIElement {
-   // This function should almost-never be called because when |self| is the
-   // first responder for the key NSWindow, NativeWidgetMacNSWindowHost's
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
-@@ -614,7 +614,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -613,7 +613,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
    OnActiveTabChanged(change, selection);
  }
  
@@ -104,7 +29,7 @@
  
  #include <algorithm>
  
-@@ -169,6 +170,15 @@
+@@ -174,6 +175,15 @@ bool UnloadController::HandleBeforeClose() {
    return false;
  }
  
@@ -120,7 +45,7 @@
  void UnloadController::OnWindowClosing() {
    // There may be situations where async tasks, such as
    // UnloadController::ProcessPendingTabs, may call into OnWindowClosing() after
-@@ -179,8 +189,27 @@
+@@ -184,10 +194,29 @@ void UnloadController::OnWindowClosing() {
      return;
    }
  
@@ -133,8 +58,8 @@
 +      g_solara_browser_close_cancelled(browser_.get());
 +    }
      return;
-+  }
-+
+   }
+ 
 +  if (g_solara_browser_will_close_tabs &&
 +      !browser_->GetTabStripModel()->empty()) {
 +    const bool kept_tabs_moved = g_solara_browser_will_close_tabs(browser_.get());
@@ -145,10 +70,12 @@
 +      ProcessPendingTabs(false);
 +      return;
 +    }
-   }
- 
++  }
++
    // Don't use GetForProfileIfExisting here, we want to force creation of the
-@@ -549,6 +578,10 @@
+   // session service so that user can restore what was open.
+   SessionServiceBase* service =
+@@ -597,6 +626,10 @@ UnloadController::GetTabsNeedingBeforeUnloadFired() const {
    for (int i = 0; i < browser_->tab_strip_model()->count(); ++i) {
      content::WebContents* const contents =
          browser_->tab_strip_model()->GetWebContentsAt(i);
@@ -156,10 +83,10 @@
 +        g_solara_keeps_tab_on_close(browser_.get(), contents)) {
 +      continue;
 +    }
-     const bool should_fire_beforeunload =
-         contents->NeedToFireBeforeUnloadOrUnloadEvents() ||
-         DevToolsWindow::NeedsToInterceptBeforeUnload(contents);
-@@ -586,6 +619,11 @@
+     // Evaluate tab unload handlers (e.g., `ActorTaskUnloadHandler`) first.
+     // If a handler indicates that beforeunload should be skipped for this tab
+     // (for example, if the user already confirmed tab closure via a custom
+@@ -660,6 +693,11 @@ void UnloadController::CancelWindowClose() {
    }
  
    chrome::OnClosingAllBrowsers(false);
@@ -171,7 +98,7 @@
  }
  
  ////////////////////////////////////////////////////////////////////////////////
-@@ -632,6 +670,12 @@
+@@ -706,6 +744,12 @@ void UnloadController::OnTabStripModelChanged(
  }
  
  void UnloadController::TabStripEmpty() {
@@ -184,3 +111,77 @@
    // Set state_ here, so that extensions, etc, do not attempt to add tabs to the
    // browser before it closes.
    if (state_ == State::kIdle) {
+--- a/components/remote_cocoa/app_shim/bridged_content_view.h
++++ b/components/remote_cocoa/app_shim/bridged_content_view.h
+@@ -71,6 +71,13 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // ends.
+ @property(assign, nonatomic) BOOL deferInputContextActivation;
+ 
++// Solara: a view the embedder added as a subview of this one to show its
++// own UI over the widget's views (SolaraCore's windows, engine/solaracore). Hit
++// testing and accessibility ask it first, so
++// the points it covers reach its views and assistive technologies see its
++// tree rather than the widget's views underneath.
++@property(weak, nonatomic) NSView* solaraEmbeddedView;
++
+ // Initialize the NSView -> views::View bridge. |viewToHost| must be non-NULL.
+ - (instancetype)initWithBridge:(remote_cocoa::NativeWidgetNSWindowBridge*)bridge
+                         bounds:(gfx::Rect)rect;
+--- a/components/remote_cocoa/app_shim/bridged_content_view.mm
++++ b/components/remote_cocoa/app_shim/bridged_content_view.mm
+@@ -264,6 +264,7 @@ @implementation BridgedContentView
+ @synthesize bridge = _bridge;
+ @synthesize drawMenuBackgroundForBlur = _drawMenuBackgroundForBlur;
+ @synthesize keyDownEventForTesting = _keyDownEvent;
++@synthesize solaraEmbeddedView = _solaraEmbeddedView;
+ @synthesize deferInputContextActivation = _deferInputContextActivation;
+ 
+ - (instancetype)initWithBridge:(remote_cocoa::NativeWidgetNSWindowBridge*)bridge
+@@ -416,6 +417,13 @@ - (NSView*)hitTest:(NSPoint)point {
+   // This is important when the window has a native titlebar, in which case the
+   // superview is taller than the contentView.
+   NSPoint pointInView = [self convertPoint:point fromView:self.superview];
++
++  // Solara: the embedder's views come first.
++  if (NSView* embedded = [self solaraEmbeddedSubview]) {
++    if (NSView* hit = [embedded hitTest:pointInView]) {
++      return hit;
++    }
++  }
+   gfx::Point flippedPoint(point.x, NSHeight(self.frame) - pointInView.y);
+   remote_cocoa::mojom::HitTestResult hitTestResult;
+   _bridge->host()->GetHitTestResult(flippedPoint, &hitTestResult);
+@@ -1920,6 +1928,10 @@ - (void)draggingSession:(NSDraggingSession*)session
+ // NSAccessibility formal protocol implementation:
+ 
+ - (NSArray*)accessibilityChildren {
++  // Solara: the embedder's views cover the widget's.
++  if (NSView* embedded = [self solaraEmbeddedSubview]) {
++    return NSAccessibilityUnignoredChildren(@[ embedded ]);
++  }
+   if (id accessible = _bridge->host_helper()->GetNativeViewAccessible())
+     return @[ accessible ];
+   return [super accessibilityChildren];
+@@ -1928,10 +1940,22 @@ - (NSArray*)accessibilityChildren {
+ // NSAccessibility informal protocol implementation:
+ 
+ - (id)accessibilityHitTest:(NSPoint)point {
++  if (NSView* embedded = [self solaraEmbeddedSubview]) {
++    if (id hit = [embedded accessibilityHitTest:point]) {
++      return hit;
++    }
++  }
+   return [_bridge->host_helper()->GetNativeViewAccessible()
+       accessibilityHitTest:point];
+ }
+ 
++// Solara: solaraEmbeddedView while it is a visible subview of this view.
++- (NSView*)solaraEmbeddedSubview {
++  NSView* embedded = self.solaraEmbeddedView;
++  return embedded && embedded.superview == self && !embedded.hidden ? embedded
++                                                                     : nil;
++}
++
+ - (id)accessibilityFocusedUIElement {
+   // This function should almost-never be called because when |self| is the
+   // first responder for the key NSWindow, NativeWidgetMacNSWindowHost's

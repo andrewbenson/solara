@@ -1,5 +1,3 @@
-diff --git a/chrome/app_shim/BUILD.gn b/chrome/app_shim/BUILD.gn
-index c5629cd..85af400 100644
 --- a/chrome/app_shim/BUILD.gn
 +++ b/chrome/app_shim/BUILD.gn
 @@ -10,6 +10,7 @@ import("//build/util/branding.gni")
@@ -10,11 +8,9 @@ index c5629cd..85af400 100644
    sources = [
      "../app/chrome_crash_reporter_client.h",
      "app_shim_application.h",
-diff --git a/chrome/app_shim/app_shim_controller.mm b/chrome/app_shim/app_shim_controller.mm
-index f1d6d60..2c62008 100644
 --- a/chrome/app_shim/app_shim_controller.mm
 +++ b/chrome/app_shim/app_shim_controller.mm
-@@ -132,6 +132,12 @@ - (void)commandFromDock:(id)sender {
+@@ -136,6 +136,12 @@ - (void)commandFromDock:(id)sender {
  @end
  
  namespace {
@@ -27,7 +23,7 @@ index f1d6d60..2c62008 100644
  // The maximum amount of time to wait for Chrome's AppShimListener to be
  // ready.
  constexpr base::TimeDelta kPollTimeoutSeconds = base::Seconds(60);
-@@ -833,12 +839,20 @@ explicit ScopedSynchronizeThreads(
+@@ -941,12 +947,20 @@ bool IsProcessDeadOrExiting(pid_t pid) {
  void AppShimController::BindNotificationProvider(
      mojo::PendingReceiver<mac_notifications::mojom::MacNotificationProvider>
          provider) {
@@ -48,7 +44,7 @@ index f1d6d60..2c62008 100644
    if (!notification_service_un()) {
      std::move(callback).Run(
          mac_notifications::mojom::RequestPermissionResult::kRequestFailed);
-@@ -852,6 +866,9 @@ explicit ScopedSynchronizeThreads(
+@@ -966,6 +980,9 @@ bool IsProcessDeadOrExiting(pid_t pid) {
          service,
      mojo::PendingRemote<mac_notifications::mojom::MacNotificationActionHandler>
          handler) {
@@ -58,7 +54,7 @@ index f1d6d60..2c62008 100644
    CHECK(
        base::FeatureList::IsEnabled(features::kAppShimNotificationAttribution));
    // TODO(crbug.com/40616749): Once ad-hoc signed app shims become the
-@@ -899,7 +916,7 @@ explicit ScopedSynchronizeThreads(
+@@ -997,7 +1014,7 @@ bool IsProcessDeadOrExiting(pid_t pid) {
  
  mac_notifications::MacNotificationServiceUN*
  AppShimController::notification_service_un() {
@@ -67,7 +63,7 @@ index f1d6d60..2c62008 100644
      return nullptr;
    }
    return static_cast<mac_notifications::MacNotificationServiceUN*>(
-@@ -1012,7 +1029,8 @@ explicit ScopedSynchronizeThreads(
+@@ -1109,7 +1126,8 @@ bool IsProcessDeadOrExiting(pid_t pid) {
  }
  
  bool AppShimController::ShouldCreateNotificationServiceUN() const {
@@ -77,10 +73,9 @@ index f1d6d60..2c62008 100644
      return false;
    }
    if (!base::FeatureList::IsEnabled(
-diff --git a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc b/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
 --- a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
 +++ b/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
-@@ -44,6 +44,7 @@
+@@ -46,6 +46,7 @@
  #include "chrome/browser/browser_process_platform_part.h"
  #include "chrome/browser/notifications/mac/notification_platform_bridge_mac.h"
  #include "chrome/browser/notifications/mac/notification_utils.h"
@@ -88,7 +83,7 @@ diff --git a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc b/chrome/brows
  #include "chrome/browser/profiles/avatar_menu.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/profiles/profile_attributes_entry.h"
-@@ -1655,9 +1656,11 @@
+@@ -1696,9 +1697,11 @@ void AppShimManager::OnShimWillTerminate(AppShimHost* host) {
    AppState* app_state = found_app->second.get();
    CHECK(app_state, base::NotFatalUntil::M161);
  
@@ -103,11 +98,9 @@ diff --git a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc b/chrome/brows
  
    CHECK(!app_state->did_save_last_active_profiles_on_terminate,
          base::NotFatalUntil::M161);
-diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index 5f5e54c..fcd4267 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -300,6 +300,7 @@
+@@ -304,6 +304,7 @@ void OnLocalStatePrefsLoaded();
  #include "chrome/grit/generated_resources.h"
  #include "components/os_crypt/async/browser/key_provider.h"
  #include "components/os_crypt/async/browser/keychain_key_provider.h"
@@ -115,18 +108,18 @@ index 5f5e54c..fcd4267 100644
  #endif
  
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-@@ -354,6 +355,10 @@
- 
+@@ -359,6 +360,10 @@ class UnavailableKeyProvider : public os_crypt_async::KeyProvider {
  using content::BrowserThread;
  using content::ChildProcessSecurityPolicy;
-+
+ 
 +#if BUILDFLAG(IS_MAC)
 +void (*g_solara_notification_quit)(base::OnceClosure) = nullptr;
 +#endif
- 
++
  #if BUILDFLAG(IS_MAC)
  namespace {
-@@ -2033,16 +2038,25 @@
+ 
+@@ -2058,16 +2063,25 @@ void BrowserProcessImpl::Unpin() {
    CHECK(base::RunLoop::IsRunningOnCurrentThread());
  
  #if BUILDFLAG(IS_MAC)
@@ -159,8 +152,6 @@ index 5f5e54c..fcd4267 100644
  }
  
  // Mac is currently not supported.
-diff --git a/chrome/browser/notifications/mac/mac_notification_provider_factory.cc b/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
-index c233352..63a72ff 100644
 --- a/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
 +++ b/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
 @@ -20,12 +20,18 @@
@@ -202,19 +193,17 @@ index c233352..63a72ff 100644
        return apps::AppShimManager::Get()->LaunchNotificationProvider(
            web_app_id_);
    }
-diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
-index ff6d2d0..5011b21 100644
 --- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
 +++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
-@@ -22,6 +22,7 @@
- #include "chrome/browser/notifications/mac/notification_utils.h"
+@@ -24,6 +24,7 @@
+ #include "chrome/services/mac_notifications/public/cpp/mac_notification_metrics.h"
  #include "content/public/browser/browser_task_traits.h"
  #include "content/public/browser/browser_thread.h"
 +#include "solara/core/ac_hooks.h"  // nogncheck
  #include "mojo/public/cpp/bindings/callback_helpers.h"
  
  namespace {
-@@ -323,6 +324,9 @@
+@@ -362,6 +363,9 @@ NotificationDispatcherMojo::GetOrCreateService() {
      provider_.set_disconnect_handler(base::BindOnce(
          &NotificationDispatcherMojo::OnServiceDisconnectedGracefully,
          base::Unretained(this), ShutdownType::kUnexpected));
@@ -224,19 +213,17 @@ index ff6d2d0..5011b21 100644
      provider_->BindNotificationService(service_.BindNewPipeAndPassReceiver(),
                                         handler_.BindNewPipeAndPassRemote());
      service_.set_disconnect_handler(base::BindOnce(
-diff --git a/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc b/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
-index ec0919a..f49151d 100644
 --- a/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
 +++ b/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
-@@ -7,6 +7,7 @@
- #include <utility>
+@@ -10,6 +10,7 @@
+ #include <vector>
  
  #include "base/barrier_closure.h"
 +#include "base/check.h"
+ #include "base/containers/span.h"
  #include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/functional/callback.h"
-@@ -27,6 +28,10 @@
+ #include "base/files/file_path.h"
+@@ -34,6 +35,10 @@
  #include "third_party/blink/public/common/notifications/notification_constants.h"
  #include "ui/message_center/public/cpp/notification.h"
  #include "ui/message_center/public/cpp/notification_types.h"
@@ -247,7 +234,7 @@ index ec0919a..f49151d 100644
  
  namespace {
  
-@@ -81,6 +86,11 @@
+@@ -117,6 +122,11 @@ NotificationPlatformBridgeMac::~NotificationPlatformBridgeMac() {
  // static
  std::unique_ptr<NotificationPlatformBridge>
  NotificationPlatformBridge::Create() {
@@ -259,7 +246,7 @@ index ec0919a..f49151d 100644
    auto banner_dispatcher = std::make_unique<NotificationDispatcherMojo>(
        std::make_unique<MacNotificationProviderFactory>(
            mac_notifications::NotificationStyle::kBanner));
-@@ -103,7 +113,8 @@
+@@ -139,7 +149,8 @@ NotificationPlatformBridge::Create() {
  // static
  bool NotificationPlatformBridge::CanHandleType(
      NotificationHandler::Type notification_type) {
@@ -269,11 +256,9 @@ index ec0919a..f49151d 100644
  }
  
  void NotificationPlatformBridgeMac::Display(
-diff --git a/chrome/browser/notifications/notification_display_service_impl.cc b/chrome/browser/notifications/notification_display_service_impl.cc
-index 555b3c0..6b10d9a 100644
 --- a/chrome/browser/notifications/notification_display_service_impl.cc
 +++ b/chrome/browser/notifications/notification_display_service_impl.cc
-@@ -57,6 +57,12 @@
+@@ -52,6 +52,12 @@
  #include "chrome/browser/safe_browsing/tailored_security/notification_handler_desktop.h"
  #endif
  
@@ -286,7 +271,7 @@ index 555b3c0..6b10d9a 100644
  // static
  NotificationDisplayServiceImpl* NotificationDisplayServiceImpl::GetForProfile(
      Profile* profile) {
-@@ -74,6 +80,11 @@ void NotificationDisplayServiceImpl::RegisterProfilePrefs(
+@@ -69,6 +75,11 @@ void NotificationDisplayServiceImpl::RegisterProfilePrefs(
  
  NotificationDisplayServiceImpl::NotificationDisplayServiceImpl(Profile* profile)
      : profile_(profile) {
@@ -298,8 +283,6 @@ index 555b3c0..6b10d9a 100644
    // TODO(peter): Move these to the NotificationDisplayServiceFactory.
    if (profile_) {
      AddNotificationHandler(
-diff --git a/chrome/browser/notifications/notification_platform_bridge_delegator.cc b/chrome/browser/notifications/notification_platform_bridge_delegator.cc
-index d28134c..f4b5b5e 100644
 --- a/chrome/browser/notifications/notification_platform_bridge_delegator.cc
 +++ b/chrome/browser/notifications/notification_platform_bridge_delegator.cc
 @@ -30,6 +30,10 @@
@@ -350,8 +333,6 @@ index d28134c..f4b5b5e 100644
    if (!success) {
      // Fall back to the message center if initialization failed. Initialization
      // must always succeed on platforms where the message center is unavailable.
-diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index aa154c5..36a984a 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
 @@ -18,6 +18,9 @@
@@ -364,7 +345,7 @@ index aa154c5..36a984a 100644
  #include "build/chromeos_buildflags.h"
  #include "chrome/browser/accessibility/accessibility_labels_service.h"
  #include "chrome/browser/background/background_contents_service_factory.h"
-@@ -194,6 +197,11 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+@@ -197,6 +200,11 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
  }
  
  void OffTheRecordProfileImpl::Init() {
@@ -376,7 +357,6 @@ index aa154c5..36a984a 100644
    FullBrowserTransitionManager::Get()->OnProfileCreated(this);
  
    BrowserContextDependencyManager::GetInstance()->CreateBrowserContextServices(
-diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
 @@ -39,6 +39,9 @@
@@ -387,9 +367,9 @@ diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/p
 +#include "solara/core/ac_hooks.h"  // nogncheck
 +#endif
  #include "build/chromeos_buildflags.h"
- #include "chrome/browser/after_startup_task_utils.h"
- #include "chrome/browser/autocomplete/autocomplete_scoring_model_service_factory.h"
-@@ -1151,6 +1154,11 @@
+ #include "chrome/browser/background/background_contents_service_factory.h"
+ #include "chrome/browser/background_fetch/background_fetch_delegate_factory.h"
+@@ -1181,6 +1184,11 @@ ExtensionSpecialStoragePolicy* ProfileImpl::GetExtensionSpecialStoragePolicy() {
  
  void ProfileImpl::OnLocaleReady(CreateMode create_mode) {
    TRACE_EVENT0("browser", "ProfileImpl::OnLocaleReady");
@@ -401,8 +381,6 @@ diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/p
  
    // Migrate obsolete prefs.
    MigrateObsoleteProfilePrefs(GetPrefs(), GetPath());
-diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index 64e5e13..3f75041 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
 @@ -41,6 +41,9 @@
@@ -415,7 +393,7 @@ index 64e5e13..3f75041 100644
  #include "build/chromeos_buildflags.h"
  #include "chrome/browser/accessibility/accessibility_labels_service.h"
  #include "chrome/browser/accessibility/accessibility_labels_service_factory.h"
-@@ -1517,8 +1520,18 @@ void ProfileManager::DoFinalInit(ProfileInfo* profile_info,
+@@ -1525,8 +1528,18 @@ void ProfileManager::DoFinalInit(ProfileInfo* profile_info,
    TRACE_EVENT0("browser", "ProfileManager::DoFinalInit");
  
    Profile* profile = profile_info->GetRawProfile();
@@ -434,19 +412,17 @@ index 64e5e13..3f75041 100644
    DoFinalInitLogging(profile);
  
    // Set the |created| flag now so that PROFILE_ADDED handlers can use
-diff --git a/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.mm b/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.mm
-index 9aa3199..ab779f8 100644
 --- a/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.mm
 +++ b/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.mm
-@@ -33,6 +33,7 @@
- #include "components/prefs/pref_service.h"
+@@ -30,6 +30,7 @@
+ #include "chrome/common/chrome_features.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/common/content_switches.h"
 +#include "solara/core/ac_hooks.h"  // nogncheck
  
  namespace web_app {
  
-@@ -150,6 +151,9 @@ bool UseAdHocSigningForWebAppShims() {
+@@ -118,6 +119,9 @@ void RevealAppShimInFinder(const std::string& app_id) {
  }
  
  bool UseNotificationAttributionForWebAppShims() {
@@ -454,5 +430,5 @@ index 9aa3199..ab779f8 100644
 +    return false;
 +  }
    return base::FeatureList::IsEnabled(
-              features::kAppShimNotificationAttribution) &&
-          UseAdHocSigningForWebAppShims();
+       features::kAppShimNotificationAttribution);
+ }

@@ -26,7 +26,7 @@ export type Download = {
 export type PermissionKind =
   | "camera" | "microphone" | "screen" | "location" | "notifications" | "clipboard" | "midi"
   | "multipleDownloads" | "localFonts" | "idleDetection" | "storageAccess" | "windowManagement" | "fileSystem"
-  | "keyboardLock" | "pointerLock" | "protectedMedia" | "protocolHandler" | "sensors" | "localNetwork"
+  | "keyboardLock" | "pointerLock" | "protectedMedia" | "widevineInstall" | "protocolHandler" | "sensors" | "localNetwork"
   | "vr" | "ar" | "handTracking" | "identityProvider" | "webAppInstallation" | "capturedSurfaceControl"
   | "diskQuota" | "cameraPanTiltZoom";
 

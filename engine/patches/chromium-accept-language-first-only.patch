@@ -1,0 +1,17 @@
+Accept-Language and navigator.languages name only the first preferred language again (the header adds its base
+language, "en-US,en;q=0.9"). Helium's reduce-accept-language-headers.patch turns on kReduceAcceptLanguage, but
+Chromium 159 removed what that feature did in content (the reduced language carried through DocumentLoader to the page),
+so 159 sent every preferred language. kReduceAcceptLanguageCount, on by default, caps the list both
+GetLanguagesWithMaxCount callers use, the network context's Accept-Language and the renderer's accept languages; its
+MaxAcceptLanguage now defaults to 1 instead of 10. Translate, spellcheck and the Languages settings keep the full list.
+
+--- a/components/language/core/common/language_experiments.cc
++++ b/components/language/core/common/language_experiments.cc
+@@ -28,6 +28,6 @@
+                    kMaxAcceptLanguage,
+                    &kReduceAcceptLanguageCount,
+                    /*name=*/"MaxAcceptLanguage",
+-                   /*default_value=*/10);
++                   /*default_value=*/1);
+ 
+ }  // namespace language

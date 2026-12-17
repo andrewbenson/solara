@@ -29,7 +29,12 @@
 #include "solara/core/ac_browser.h"
 #include "solara/core/ac_fake_media.h"
 #include "solara/core/ac_test_system_permissions.h"
+#include "third_party/widevine/cdm/buildflags.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+#include "chrome/browser/media/helium_widevine_permission.h"
+#endif
 
 namespace solaracore {
 
@@ -59,8 +64,11 @@ NSString* KindName(permissions::RequestType type) {
     case RequestType::kIdleDetection:
       return @"idleDetection";
     case RequestType::kStorageAccess:
-    case RequestType::kTopLevelStorageAccess:
       return @"storageAccess";
+    case RequestType::kWidevineInstall:
+      return @"widevineInstall";
+    case RequestType::kWidevinePlayback:
+      return @"protectedMedia";
     case RequestType::kWindowManagement:
       return @"windowManagement";
     case RequestType::kFileSystemAccess:
@@ -243,6 +251,17 @@ class ACPermissionPrompt : public permissions::PermissionPrompt {
       return;
     }
     if (result == "accept") {
+#if BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+      for (const auto& request : delegate->Requests()) {
+        if (request->request_type() == permissions::RequestType::kWidevineInstall ||
+            request->request_type() == permissions::RequestType::kWidevinePlayback) {
+          static_cast<helium::WidevineRequest*>(request.get())->OnAccepted();
+        }
+      }
+      if (!Current()) {
+        return;
+      }
+#endif
       bool one_time = !remember;
       for (const auto& request : delegate->Requests()) {
         one_time &= permissions::PermissionUtil::DoesSupportTemporaryGrants(

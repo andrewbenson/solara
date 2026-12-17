@@ -33,6 +33,9 @@ class TestSystemPermissions : public system_permission_settings::PlatformHandle 
   TestSystemPermissions(bool denied, base::TimeDelta answer_after)
       : denied_(denied), answer_after_(answer_after) {}
 
+  bool HasInitializedPermissionState(ContentSettingsType type) const override {
+    return true;
+  }
   bool CanPrompt(ContentSettingsType type) override {
     if (!IsMedia(type)) {
       return Real()->CanPrompt(type);

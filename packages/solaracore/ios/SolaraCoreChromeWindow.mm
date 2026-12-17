@@ -2492,6 +2492,8 @@ NSDictionary<NSString *, NSArray<NSString *> *> *PermissionKinds() {
     @"diskQuota" : @[ @"internaldrive", @"", @"Allow %@ to store files on your device?" ],
     @"windowManagement" : @[ @"macwindow.on.rectangle", @"displays to open and place windows" ],
     @"fileSystem" : @[ @"folder", @"files" ],
+    @"protectedMedia" : @[ @"lock.shield", @"", @"Allow %@ to play protected content?" ],
+    @"widevineInstall" : @[ @"arrow.down.circle", @"", @"Install Widevine so %@ can play protected content?" ],
     @"keyboardLock" : @[ @"keyboard", @"keyboard" ],
     @"pointerLock" : @[ @"cursorarrow", @"mouse pointer" ],
     @"protocolHandler" : @[ @"envelope", @"", @"Make %@ your default mail app?" ],

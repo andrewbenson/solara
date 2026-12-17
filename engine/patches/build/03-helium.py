@@ -7,9 +7,13 @@ entirely: no stage fetches them, and the hunks of Helium's patches that edit the
 
   pins           the Helium checkouts are at the pinned commits, unmodified, made for this Chromium; deps.ini
                  downloads nothing Solara doesn't omit
-  guard          every skipped patch is still in Helium's series, and no applied patch's added lines touch what a
-                 skip protects (Safe Storage, passwords, Sparkle, the product dir, mDNS) beyond the reviewed allowlist
-  patches        helium-chromium's series, then helium-macos's, minus SKIP and minus the omitted downloads' files;
+  guard          every skipped patch is still in Helium's series, and no applied patch's added lines (nor a file
+                 the mount stage copies) touch what a skip protects (Safe Storage, passwords, Sparkle, the product
+                 dir, mDNS) beyond the reviewed allowlist
+  mount          Helium's own source files (helium-chromium's chromium/, which its patches build on) copied into the
+                 tree, minus MOUNT_SKIP and the omitted downloads; a different file already there fails the stage
+  patches        helium-chromium's series (its shared and macOS entries, not OTHER_PLATFORMS'), then helium-macos's,
+                 minus SKIP and minus the omitted downloads' files;
                  patch -p1 -l -N with no fuzz (Helium allows 2; a patch that needs it fails here instead)
   fixups         saving passwords, addresses and cards on by default
   domsub         Helium's domain substitution, minus domsub-keep-store.txt (the Web Store and extension updates)
@@ -60,7 +64,10 @@ SKIP = {
     'helium/core/rbe-nativelink-config.patch': 'Helium\'s remote build setup',
     'helium/macos/rbe-linux-clang-wrapper.patch': 'Helium\'s remote build setup',
     'helium/macos/chromium-signing.patch': 'Helium\'s signing flow; scripts/release.sh signs Solara',
+    'helium/macos/updater/sparkle-sources.patch': 'Sparkle\'s sources for the framework\'s updater; the app has its own',
 }
+
+OTHER_PLATFORMS = ('helium/linux/', 'helium/windows/', 'ungoogled-chromium/windows/')
 
 GUARD_MARKERS = [
     ('keychain_password_mac.mm', False), ('Safe Storage', False), ('Storage Key', False),
@@ -92,8 +99,19 @@ FIXUPS = [
 
 OMITTED = ('third_party/ublock/', 'components/helium_onboarding/', 'third_party/search_engines_data/resources_internal/')
 
-STAGES = ['pins', 'guard', 'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources']
-MUTATING = {'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources'}
+MOUNT_SKIP = {
+    'third_party/sparkle/': 'Sparkle inside the framework; the app has its own updater',
+    'third_party/winsparkle/': 'Windows updater',
+    'chrome/updater/': 'Helium\'s Sparkle and WinSparkle build files',
+    'chrome/browser/win/': 'Windows updater glue',
+    'chrome/installer/helium_update_helper/': 'Windows updater',
+    'buildtools/helium_rbe/': 'Helium\'s remote build setup',
+    'buildtools/reclient_cfgs/': 'Helium\'s remote build setup',
+    'chrome/browser/mac/sparkle_glue.': 'Sparkle inside the framework; the app has its own updater',
+}
+
+STAGES = ['pins', 'guard', 'mount', 'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources']
+MUTATING = {'mount', 'patches', 'fixups', 'domsub', 'namesub', 'brand-namesub', 'version', 'resources'}
 
 
 class StageError(Exception):
@@ -116,7 +134,8 @@ def series(repo):
 def helium_patches(ctx):
     for repo, tag in ((ctx.hc, 'helium-chromium'), (ctx.hm, 'helium-macos')):
         for name in series(repo):
-            yield tag, name, repo / 'patches' / name
+            if not name.startswith(OTHER_PLATFORMS):
+                yield tag, name, repo / 'patches' / name
 
 
 def git(repo, *args):
@@ -157,6 +176,23 @@ def stage_pins(ctx):
     print(f'Helium {config["helium-chromium"]["tag"]} / macOS {config["helium-macos"]["tag"]} on Chromium {chromium}')
 
 
+def mounted_files(ctx):
+    root = ctx.hc / 'chromium'
+    if not root.is_dir():
+        return []
+    files = sorted(f.relative_to(root).as_posix() for f in root.rglob('*') if f.is_file())
+    return [f for f in files if not f.startswith(tuple(MOUNT_SKIP) + OMITTED)]
+
+
+def mount_guard_hits(ctx):
+    for rel in mounted_files(ctx):
+        for raw in open(ctx.hc / 'chromium' / rel, encoding='utf-8', errors='replace'):
+            line = raw.rstrip('\n')
+            for marker, any_case in GUARD_MARKERS:
+                if (marker.lower() in line.lower()) if any_case else (marker in line):
+                    yield f'mount:{rel}', marker, '+' + line, rel
+
+
 def guard_hits(name, path):
     target = None
     for raw in open(path, encoding='utf-8', errors='replace'):
@@ -186,6 +222,11 @@ def stage_guard(ctx):
             seen.add(key)
             if key not in GUARD_ALLOWED:
                 problems.append(f'{name} ({target}) touches what a skip protects [{marker}]: {line[:160]}')
+    for name, marker, line, target in mount_guard_hits(ctx):
+        key = (name, marker, line)
+        seen.add(key)
+        if key not in GUARD_ALLOWED:
+            problems.append(f'{name} touches what a skip protects [{marker}]: {line[:160]}')
     for key in sorted(GUARD_ALLOWED - seen):
         problems.append(f'allowlisted guard hit is gone (re-review and update GUARD_ALLOWED): {key}')
     if problems:
@@ -271,6 +312,20 @@ def run_patch(ctx, path, dry):
 def write_report(ctx, rows):
     ctx.report.parent.mkdir(parents=True, exist_ok=True)
     ctx.report.write_text('repo\tpatch\tstatus\tdetail\n' + ''.join('\t'.join(r) + '\n' for r in rows))
+
+
+def stage_mount(ctx):
+    root = ctx.hc / 'chromium'
+    files = mounted_files(ctx)
+    conflicts = [rel for rel in files
+                 if (ctx.tree / rel).exists() and (ctx.tree / rel).read_bytes() != (root / rel).read_bytes()]
+    if conflicts:
+        raise StageError('the tree already has different files at: ' + ', '.join(conflicts[:20]))
+    for rel in files:
+        target = ctx.tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / rel, target)
+    print(f'mounted {len(files)} Helium source files; left out {", ".join(sorted(MOUNT_SKIP))}')
 
 
 def stage_patches(ctx):
@@ -461,7 +516,7 @@ def write_marker(marker, lines):
 
 
 HANDLERS = {
-    'pins': stage_pins, 'guard': stage_guard, 'patches': stage_patches, 'fixups': stage_fixups,
+    'pins': stage_pins, 'guard': stage_guard, 'mount': stage_mount, 'patches': stage_patches, 'fixups': stage_fixups,
     'domsub': stage_domsub, 'namesub': stage_namesub, 'brand-namesub': stage_brand_namesub,
     'version': stage_version, 'resources': stage_resources,
 }

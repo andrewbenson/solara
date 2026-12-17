@@ -1,0 +1,85 @@
+The component updater also fetches the Widevine CDM (oimompecagnajdejgnnjijobebaeigek), on top of the security
+components chromium-component-updater-security-only.patch allows. Helium's drm-consent patches decide whether it is
+installed and used at all: nothing is fetched before the user agrees to protected content. It is downloaded from the
+same Google hosts as the other components, with CUP and publisher-proof checks unchanged. Helium's prompt asks its
+services settings whether component updates may run, and Solara never turns Helium's services on, so it reads
+Chrome's own component updates switch (local state `component_updates.component_updates_enabled`) instead. Drop this patch (an
+incremental rebuild) to turn Widevine downloads off.
+
+--- a/components/component_updater/component_updater_service.cc
++++ b/components/component_updater/component_updater_service.cc
+@@ -61,6 +61,7 @@
+         "efniojlnjndmcbiieegkicadnoecjjef",
+         "giekcmmlnklenlaomppkphknjmnnpneh",
+         "hfnkpimlhhgieaddgfemjhofmfblmnib",
++        "oimompecagnajdejgnnjijobebaeigek",
+     });
+ 
+ }  // namespace
+--- a/components/component_updater/component_updater_service_unittest.cc
++++ b/components/component_updater/component_updater_service_unittest.cc
+@@ -769,8 +769,9 @@
+   const std::string ssl_error_assistant = "giekcmmlnklenlaomppkphknjmnnpneh";
+   const std::string denied = "jebgalgnebhfojomionfpkfelancnnkf";
+   const std::string unregistered = "ihfokbkgjpifnbbojhneepfflplebdkc";
++  const std::string widevine = "oimompecagnajdejgnnjijobebaeigek";
+   for (const std::string& id :
+-       {crl_set, denied, pki_metadata, ssl_error_assistant}) {
++       {crl_set, denied, pki_metadata, ssl_error_assistant, widevine}) {
+     ASSERT_TRUE(component_updater().RegisterComponent(ComponentRegistration(
+         id, {}, base::ToVector(update_client::jebg_hash), base::Version("1.0"),
+         {}, {}, nullptr, base::MakeRefCounted<MockInstaller>(), false, true,
+@@ -794,12 +795,12 @@
+   std::move(crx_data_callback)
+       .Run(
+           {denied, crl_set, unregistered, pki_metadata, denied,
+-           ssl_error_assistant},
++           ssl_error_assistant, widevine},
+           base::BindLambdaForTesting(
+               [&](const std::vector<std::optional<update_client::CrxComponent>>&
+                       result) { crxs = result; }));
+ 
+-  ASSERT_EQ(6u, crxs.size());
++  ASSERT_EQ(7u, crxs.size());
+   EXPECT_FALSE(crxs[0]);
+   ASSERT_TRUE(crxs[1]);
+   EXPECT_EQ(crl_set, crxs[1]->app_id);
+@@ -809,6 +810,8 @@
+   EXPECT_FALSE(crxs[4]);
+   ASSERT_TRUE(crxs[5]);
+   EXPECT_EQ(ssl_error_assistant, crxs[5]->app_id);
++  ASSERT_TRUE(crxs[6]);
++  EXPECT_EQ(widevine, crxs[6]->app_id);
+ }
+ 
+ TEST_F(ComponentUpdaterTest, Cancel) {
+--- a/chrome/browser/media/helium_widevine_permission.cc
++++ b/chrome/browser/media/helium_widevine_permission.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/component_updater/component_updater_service.h"
++#include "components/component_updater/pref_names.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+@@ -363,7 +364,8 @@
+     // Another tab may have installed Widevine since this prompt was shown.
+     if (!installing_ && component_ == Component::kMissing &&
+         !component_updater::IsWidevineReady() &&
+-        !ShouldAccessComponentUpdateService(*profile()->GetPrefs())) {
++        !g_browser_process->local_state()->GetBoolean(
++            prefs::kComponentUpdatesEnabled)) {
+       ShowResult(Stage::kUpdatesDisabled);
+       return;
+     }
+@@ -410,7 +412,8 @@
+     }
+ 
+     if (!success) {
+-      ShowResult(ShouldAccessComponentUpdateService(*profile()->GetPrefs())
++      ShowResult(g_browser_process->local_state()->GetBoolean(
++                     prefs::kComponentUpdatesEnabled)
+                      ? Stage::kFailed
+                      : Stage::kUpdatesDisabled);
+       return;

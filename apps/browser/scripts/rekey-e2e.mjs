@@ -619,7 +619,7 @@ async function start(app, run, env, { until = "devtools", timeout = 120000 } = {
   const log = join(run.dir, `launch-${++run.launches}.log`);
   run.logs.push(log);
   writeFileSync(join(run.data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
-  const full = { SOLARA_BACKGROUND: "1", SOLARA_DATA_DIR: run.data, SOLARA_REMOTE_DEBUGGING_PORT: String(port), SOLARA_JS_LOCATION: "localhost:8081", SOLARA_TEST_REAUTH: "granted", ...env, SOLARA_CHROMIUM_SWITCHES: legacyKeySwitch };
+  const full = { SOLARA_BACKGROUND: "1", SOLARA_DATA_DIR: run.data, SOLARA_REMOTE_DEBUGGING_PORT: String(port), SOLARA_REACT_NATIVE: "1", SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT ?? 8081}`, SOLARA_TEST_REAUTH: "granted", ...env, SOLARA_CHROMIUM_SWITCHES: legacyKeySwitch };
   const before = binaryPids(binary);
   if (before.size) throw new Error(`${binary} is already running (${[...before]})`);
   await uiGateLaunching(binary);

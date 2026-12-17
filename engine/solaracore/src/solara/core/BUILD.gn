@@ -99,6 +99,8 @@ source_set("core") {
     "//chrome/browser/extensions",
     "//chrome/browser/performance_manager",
     "//chrome/browser/permissions/system",
+    "//chrome/browser/media:helium_widevine",
+    "//third_party/widevine/cdm:buildflags",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/printing",
     "//chrome/browser/ssl",

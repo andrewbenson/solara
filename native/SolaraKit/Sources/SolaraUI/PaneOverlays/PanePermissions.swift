@@ -197,6 +197,7 @@ extension PanePromptSpecs {
     "keyboardLock": PermissionKind(icon: "keyboard", noun: "keyboard"),
     "pointerLock": PermissionKind(icon: "cursorarrow", noun: "mouse pointer"),
     "protectedMedia": PermissionKind(icon: "lock.shield", question: { "Allow \($0) to play protected content?" }),
+    "widevineInstall": PermissionKind(icon: "arrow.down.circle", question: { "Install Widevine so \($0) can play protected content?" }),
     "protocolHandler": PermissionKind(icon: "envelope", question: { "Make \($0) your default mail app?" }),
     "sensors": PermissionKind(icon: "gyroscope", noun: "motion sensors"),
     "localNetwork": PermissionKind(icon: "network", noun: "devices on your local network"),

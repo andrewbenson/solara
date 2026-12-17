@@ -57,6 +57,8 @@ What the build adds:
 | `chromium-webstore-direct.patch` | Web Store installs and extension updates go straight to Google, as before Helium. It reverts what Helium's `proxy-extension-downloads` and `spoof-extension-downloader-platform` and ungoogled's `disable-webstore-urls` do (Helium's later patches need them, so they can't be skipped): the store update URL is `clients2.google.com` again (Helium's proxy needs onboarding consent, so every install and update went to a dummy host), pending installs (sync ones included), effective update URLs, the standalone installer and `ExtensionUpdater` (the update service again, which carries the Omaha attributes) no longer swap in the proxy, requests name the real platform (`os=mac`, `prod=chromiumcrx`) instead of Windows, and `ChromeContentVerifierDelegate::IsFromStore`, the store's dedicated process and the downloader's defaults are Chromium's code again (content verification itself stays unenforced, as in unbranded Chromium before Helium). Helium's no-utm_source choice stays |
 | `chromium-extension-updates.patch` | The extension update service (`ChromeUpdateClientConfig::UpdateUrl`) checks `https://clients2.google.com/service/update2/json`: Helium leaves `ConfiguratorImpl::UpdateUrl` empty, and domain substitution cut off its default host. (Its first hunk, undoing ungoogled's early `return` in `UpdateCheckerImpl::CheckForUpdates`, went: Helium's `reenable-update-checks` does the same) |
 | `chromium-component-updater-security-only.patch` | The component updater fetches only the security components: CRLSet (`hfnkpimlhhgieaddgfemjhofmfblmnib`), PKI Metadata (`efniojlnjndmcbiieegkicadnoecjjef`: CT log list, Chrome Root Store, pins) and the SSL error assistant (`giekcmmlnklenlaomppkphknjmnnpneh`). `CrxUpdateService::GetCrxComponents` hands update_client no data for any other id, so scheduled and on-demand checks leave them out of the request; they stay registered, so a bundled or installed copy still loads, and a check of one ends in "Update error" without a request. `ChromeConfigurator` (the component updater's alone; the extension updater keeps its own) checks `https://update.googleapis.com/service/update2/json` with no override and no http fallback (Helium leaves `ConfiguratorImpl::UpdateUrl` empty, so nothing reads `kUpdaterJSONDefaultUrl`), sends no pings, and downloads in Chrome's network stack only (no background cache, so no NSURLSession). Its fetcher gets a destination policy (`NetworkFetcherChromiumFactory`'s `AllowedDestinationPredicate`, null for the extension updater): the update check may go only to that URL, downloads only to https `dl.google.com` or `*.gvt1.com` (any path) or `www.google.com/dl/` (port 443), checked on the first URL and on every redirect, so the server's http mirrors fail over to the https ones and a redirect elsewhere stops before it is followed; an empty request body is refused. Its requests keep only an allowlist of fields: `protocol`, `ismachine`, `dedup`, `acceptformat`, `sessionid`, `requestid` (both random per check), `@updater`, `prodversion`, `updaterversion`, `@os`, `arch`, `os`, the channels, and per component `appid`, `version` and `updatecheck`. The persisted fields Chrome uses to tie one check to the next stay out (`ping` with its `ping_freshness` UUID and day counts, `cohort*`, `installdate`, `iid`, `brand`, `cached_items`), and so do `lang`, `hw`, `dlpref`, `domainjoined` and `updaters`; the source IP address and the versions sent can still let Google correlate checks. CUP signing of the response and CRX3 publisher-proof and key-hash checks are Chrome's, unchanged. On Helium it also undoes `helium/core/component-updates.patch`: every component registers again (Helium registers only CRLSet and Widevine, so PKI Metadata never loaded), the update URL is Google's instead of `services.helium.imput.net/com` (which needs onboarding consent Solara never asks for), and chrome://components loses Helium's "Helium services" error text; and it turns CUP back on (`ConfiguratorImpl::EnabledCupSigning`, which Helium's `reenable-update-checks` turns off; the extension update service reads it too). Since PKI Metadata replaces the compiled Chrome Root Store with any newer one, a root we distrust must also be in `kSPKIBlockList`: that list joins every CRLSet, downloaded or built in ([Blocking a compromised certificate](#blocking-a-compromised-certificate)) |
+| `chromium-widevine-component.patch` | The component updater also fetches the Widevine CDM (`oimompecagnajdejgnnjijobebaeigek`) on top of the security components above, from the same Google hosts with CUP and publisher proof unchanged. Helium's `drm-consent`, `drm-settings`, `drm-page-info` and `drm-permission-prompt` decide whether it is installed and used: `helium_widevine_install.cc` registers and downloads it only once the user has agreed to protected content (`kHeliumWidevineConsent`), and `widevine-vmp` builds without CDM host verification, so services that require Google's VMP signing (Netflix, Disney+ and the like) still refuse playback while ordinary Widevine L3 pages play. Its own patch so Widevine downloads can be turned off with an incremental rebuild |
+| `chromium-accept-language-first-only.patch` | Accept-Language and `navigator.languages` name only the first preferred language (the header adds its base language): `kMaxAcceptLanguage` defaults to 1. Helium's `reduce-accept-language-headers` stopped doing this in Chromium 159; Translate, spellcheck and the Languages settings keep the full list |
 | `chromium-extension-omaha-attributes.patch` | Google's kill switch for extensions works again: the update check's `_malware`, `_policy_violation` and `_potentially_uws` answers reach `ExtensionService::PerformActionBasedOnOmahaAttributes` and its `OmahaAttributesHandler`, which blocklist (malware: unloaded, "This extension contains malware.") or greylist (disabled) the extension, as in Chrome. It restores what `fix-building-without-safebrowsing` cut with Safe Browsing: the handler in `chrome/browser/extensions/BUILD.gn` and `ExtensionService`, `ChromeExtensionSystem`'s forwarding, `UpdateService::OnCrxStateChange`'s call, and the bodies of `ExtensionRegistrar::OnBlocklistState*`/`OnGreylistState*`. Safe Browsing's own verdict handlers stay cut |
 | `chromium-extension-management-policy-hook.patch` | Every profile's extension `ManagementPolicy` gets our providers (`solara::RegisterManagementPolicyProviders`, `ac_scripts_policy.cc`) before it loads any extension: the unpacked "Solara Scripts" extension at `<data dir>/Scripts/extension` may only hold content scripts (manifest keys, no permissions, plain script files), checked on install, reload, enable and every startup, so a manifest rewritten on disk can't side-load a privileged extension. `ac_extensions_install` of that folder refuses a symlinked folder and, while it runs, any unpacked install from another path; the policy also follows the folder's own extension id, and `ACContentBrowserClient` blocks navigation to any of its pages (`AddScriptsPagesThrottle`) |
 | `chromium-extension-sync-installer-hook.patch` | Tells SolaraCore which installs are sync installs, per installer: `ExtensionUpdater::CreateUpdateInstaller` calls `g_solara_sync_installer_created` (profile, id, installer) for a pending install that came from sync, and `CrxInstaller::ReportSuccessFromUIThread` calls `g_solara_crx_installing` (context, installer, extension) on the UI thread just before it hands the registrar the extension. `ac_extensions_sync.cc` keeps the sync installers until their callback runs, so an install is a sync install exactly when the installer completing it is one of them, and the user's own Web Store install of the same id is told apart from a sync install that was cancelled or is still running (extension sync, `docs/sync.md` › Extensions) |
@@ -497,7 +499,7 @@ The live tree in `~/chromium-build` has been Helium's since 2026-10-23 (0.2.40-n
 |---|---|---|
 | 1. Fetch Chromium's tag (`CHROMIUM_VERSION` in `env.sh`) at depth 1 and check it out, refusing unless the tag on Chromium's server and the checkout are both `CHROMIUM_COMMIT`, then `gclient sync --no-history` of its deps for the Mac with the PGO profiles (`checkout_pgo_profiles`), then its hooks; clears the series base | `01-sync.sh` | ~40 min, 30 GB (deps alone, re-cloned: 7 min; 3.5 min for 156 on 2026-10-25, every git dep deleted first) |
 | 2. Write `out/Release_GN_arm64/args.gn` from `gn_defines.sh`, then `gn gen` | `02-gn-args.sh` | 5 s |
-| 3. Helium, as Solara takes it ([Helium](#helium)), in stages: `pins` (the checkouts are at the pinned commits, unmodified and made for this Chromium, and `deps.ini` downloads nothing we don't leave out), `guard`, `patches` (Helium's series, then helium-macos's, minus the skip list, with no fuzz), `fixups`, `domsub`, `namesub`, `brand-namesub` (the app's product name, [The engine's identity](#the-engines-identity)), `version`, `resources`. It runs once per tree: `.helium-stages-src`, beside the tree, records the stages that ran and refuses a second run or one that died mid-stage. Each patch's result goes to `~/chromium-build/logs/helium-patches.tsv` | `03-helium.py` | 2.5 min (2026-10-25: the patches 15 s, the substitutions and resources 2 min) |
+| 3. Helium, as Solara takes it ([Helium](#helium)), in stages: `pins` (the checkouts are at the pinned commits, unmodified and made for this Chromium, and `deps.ini` downloads nothing we don't leave out), `guard`, `mount` (the files Helium adds, from helium-chromium's `chromium/`), `patches` (Helium's series, then helium-macos's, minus the skip list, with no fuzz), `fixups`, `domsub`, `namesub`, `brand-namesub` (the app's product name, [The engine's identity](#the-engines-identity)), `version`, `resources`. It runs once per tree: `.helium-stages-src`, beside the tree, records the stages that ran and refuses a second run or one that died mid-stage. Each patch's result goes to `~/chromium-build/logs/helium-patches.tsv` | `03-helium.py` | 2.5 min (2026-10-25: the patches 15 s, the substitutions and resources 2 min) |
 | 4. Our series: `apply-chromium-patches.sh` (`series.py capture-base` and `apply --phase chromium`: the patches, then the layers `engine/chromium/apply.sh` and `engine/solaracore/apply.sh`) | `04-series.sh` | seconds once every patch applies |
 | 5. Regenerate the offline page (`game-resource.sh`), compile `chrome_framework` (SolaraCore; the app's build stages it from `out/Release_GN_arm64`) | `05-build.sh` | first build 2.5 h (official, ThinLTO, PGO; 2026-10-18), 2 h for 156 at siso's full parallelism (2026-10-25: 1 h 51 min of compiling, then 7.5 min to the linked framework; free memory never under 59 %); incremental: the compile, then a ThinLTO relink of the framework, about 7 min (its cache, `thinlto-cache`, keeps that short) |
 
@@ -558,8 +560,10 @@ the `.gclient` asks for (Chromium's DEPS pins an older one; the first build on 2
 
 ## Helium
 
-[Helium](https://github.com/imputnet/helium-chromium) is built on ungoogled-chromium. Step 3 (`03-helium.py`) applies
-helium-chromium 0.20.1's series and then helium-macos 0.20.1.1's, as `patch -p1 -l -N` with no fuzz (Helium allows 2).
+[Helium](https://github.com/imputnet/helium-chromium) is built on ungoogled-chromium. Step 3 (`03-helium.py`) copies
+the files Helium adds (helium-chromium's `chromium/` folder, the `mount` stage, minus `MOUNT_SKIP`: Sparkle, WinSparkle,
+the Windows updater and the remote build setup) and then applies helium-chromium's series (its shared and macOS
+entries; since 0.23.0 it holds every platform's) and helium-macos's, as `patch -p1 -l -N` with no fuzz (Helium allows 2).
 Helium's build-time downloads (its uBlock Origin, the onboarding page, the non-free search engine data) are never
 fetched, and the hunks of its patches that edit them are left out.
 
@@ -577,6 +581,7 @@ fetched, and the hunks of its patches that edit them are left out.
 | `helium/ui/crash-dialog` | a startup infobar asking to upload crashes to `crash.helium.computer` |
 | `helium/core/use-system-python3`, `helium/core/rbe-nativelink-config`, `helium/macos/rbe-linux-clang-wrapper` | Helium's build setup (`.gn`'s `script_executable` would rerun every action; its remote build) |
 | `helium/macos/chromium-signing` | Helium's signing flow; `scripts/release.sh` signs Solara |
+| `helium/macos/updater/sparkle-sources` | Sparkle's sources for the framework's updater (helium-macos's only patch since 0.23.1.1) |
 
 The `guard` stage checks, before anything is applied, that every skipped patch is still in Helium's series and that no
 applied patch's added lines touch what a skip protects, beyond the reviewed hits in `GUARD_ALLOWED`. Some patches
@@ -648,6 +653,59 @@ applied them before Helium): `0005-disable-default-extensions` (without its `web
 leaves out stay out, as before: `disable-download-quarantine` (Chrome quarantines every download itself, with
 `com.apple.quarantine` and its source URL in `kMDItemWhereFroms`), `prefs-always-prompt-for-download-directory`
 (Chrome's default, save to Downloads without asking, is Solara's) and `enable-extra-locales`.
+
+### 0.22.6 → 0.23.1 (Chromium 159.0.8154.58, 2026-12-16)
+
+Built on workhorse-studio-macos for 0.5.0-nightly.7, with the .107 `out/`, stage marker, domain-substitution cache,
+series base and git dep checkouts kept beside the tree as `*.107-aside`. siso moved to the version 159's DEPS names
+(`git_revision:59d84e3b054313652b74928f5a9c550f4a951723`, newer than our old pin). Helium 0.23 changed its layout:
+
+- **The files Helium adds moved out of its patches** into a `chromium/` folder its tooling copies into the tree before
+  patching (helium_services, the onboarding WebUI, the bangs manager, the pins service, flag entries, extstore fixups,
+  Brave's containers, helium_noise, 313 files). Step 3's new `mount` stage copies them, minus `MOUNT_SKIP`, before
+  `patches`; without it every Helium patch still applies but the tree lacks the sources its BUILD.gn files name. The
+  guard scans the mounted files too.
+- **helium-macos's patches moved into helium-chromium's series**, together with Linux's and Windows'
+  (`OTHER_PLATFORMS` are left out); helium-macos 0.23.1.1 holds only `sparkle-sources.patch`, now skipped.
+- **Widevine** comes with Helium: `widevine-vmp`, `drm-consent`, `drm-settings`, `drm-page-info`,
+  `drm-permission-prompt` and `widevine-helper-entitlements` apply; our `chromium-widevine-component.patch` lets the
+  CDM through the component updater.
+
+The guard passed with the same four allowances; 390 Helium patches applied without fuzz. The Safe Storage patches and
+`ac_safe_storage.mm` are unchanged. `chromium-segmentation-platform-off.patch` is gone: Helium's
+`disable-google-features` turns off `kSegmentationPlatformFeature` and `kSegmentationPlatformUkmEngine` on every
+platform, exactly what it did. Refreshed for 159: `chromium-helium-branding` (helium:// copy rewrite, Brave's Full
+Disk Access link and the services row in `privacy_page.html.ts`), `chromium-autofill-address-bubble-window` (its
+save-card hunk went: `AutofillBubbleControllerBase::GetAutofillBubbleHandler` now returns null for a tab without a
+window itself), `chromium-side-panel-hook` (the four hooks sit before the `SidePanelUI` checks), `chromium-window-hosted`
+(the kept-tab skip ahead of the tab unload handlers), `chromium-helium-maps-canvas-noise`,
+`chromium-notification-platform-bridge-hook`, `chromium-ungoogled-disable-missing-key-warning` and eight context-only
+refreshes. `series.py apply` again called `chromium-auto-pip-setting-inherits-in-incognito.patch` already applied
+when it wasn't; its hunk now carries the `AUTO_PICTURE_IN_PICTURE` line as context, so it can't match another
+`Register` call.
+
+Three Chromium changes broke our behaviour without breaking a patch, all caught by acceptance:
+
+- **Save-password offers.** 159 shows them from `UpdateBubbleAndIconVisibility` through the tab's password page action
+  and the autofill bubble manager, which SolaraCore tabs don't have, so `ShowBubble` and our hook were never reached.
+  `chromium-password-bubble-hook` also offers our prompt there when the controller wants the bubble open.
+- **Accept-Language.** 159 dropped what `kReduceAcceptLanguage` did in content (the reduced language carried through
+  `DocumentLoader`), so Helium's `reduce-accept-language-headers` turns on a feature that no longer does anything and
+  every preferred language went out again. `chromium-accept-language-first-only.patch` sets `kMaxAcceptLanguage`
+  (`kReduceAcceptLanguageCount`, on by default) to 1, which both callers of `GetLanguagesWithMaxCount` use: the network
+  context's header (`en-US,en;q=0.9`) and the renderer's `navigator.languages` (`["en-US"]`). Helium upstream had no fix
+  at 159.0.8154.107. `startup-accept-language` checks both.
+- **Widevine's prompt.** Helium installs Widevine from its own bubble's `OnAccept` (`WidevineRequest::OnAccepted`), which
+  Solara's native prompt never calls; `ac_permissions.mm` now calls it for `kWidevineInstall`/`kWidevinePlayback`
+  before granting, and names them `widevineInstall` and `protectedMedia` for the app. `helium_widevine_permission.cc`
+  checked `ShouldAccessComponentUpdateService` (always false in Solara, which has no Chrome updater); our Widevine patch
+  reads `prefs::kComponentUpdatesEnabled` instead (local state, on unless a policy turns it off).
+
+The layer also needed `ACFindBar::IsMatchCase`/`SetMatchCase` (new pure virtuals), `tabs::TabDialogManager::From`,
+`HasInitializedPermissionState` on the test system permissions, and `kTopLevelStorageAccess` is gone. The full build took
+2 h 12 min to the first layer error on the VM's 12 cores, then incremental. `acceptance.mjs` gained `widevine-consent`
+(no Widevine request in a net log before consent; a decline installs nothing and isn't asked again after a relaunch) and
+`widevine-install` (left out of the default run: it downloads the CDM from Google and opens Shaka's demo).
 
 ### 0.22.4 → 0.22.6 (Chromium 158.0.8127.107, 2026-12-06)
 

@@ -57,11 +57,9 @@ void NoteTabShownByHost(content::WebContents* contents, bool shown) {
     prompts->OnVisibilityChanged(contents->GetVisibility());
   }
   if (auto* tab = tabs::TabInterface::MaybeGetFromContents(contents)) {
-    if (auto* features = tab->GetTabFeatures()) {
-      if (auto* dialogs = features->tab_dialog_manager()) {
-        if (dialogs->UpdateDialogVisibility()) {
-          dialogs->UpdateModalDialogBounds();
-        }
+    if (auto* dialogs = tabs::TabDialogManager::From(tab)) {
+      if (dialogs->UpdateDialogVisibility()) {
+        dialogs->UpdateModalDialogBounds();
       }
     }
   }

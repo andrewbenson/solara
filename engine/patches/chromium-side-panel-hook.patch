@@ -1,17 +1,17 @@
 --- a/chrome/browser/ui/extensions/extension_side_panel_utils.cc
 +++ b/chrome/browser/ui/extensions/extension_side_panel_utils.cc
-@@ -3,6 +3,8 @@
- // found in the LICENSE file.
+@@ -4,6 +4,8 @@
  
  #include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
-+
-+#include "solara/core/ac_hooks.h"  // nogncheck
  
++#include "solara/core/ac_hooks.h"  // nogncheck
++
  #include "chrome/browser/tab_list/tab_list_interface.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-@@ -20,6 +22,14 @@
- #include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
- #endif
+ #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+@@ -14,6 +16,14 @@
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/common/extension_id.h"
  
 +// Solara: SolaraCore (engine/solaracore) shows extension side panels in its own
 +// panel for the tabs it hosts.
@@ -24,7 +24,7 @@
  namespace extensions::side_panel_util {
  
  namespace {
-@@ -63,6 +73,13 @@
+@@ -57,6 +67,13 @@ void ToggleExtensionSidePanel(BrowserWindowInterface* browser_window,
      return;
    }
  
@@ -35,10 +35,10 @@
 +    return;
 +  }
 +
- #if BUILDFLAG(ENABLE_EXTENSIONS)
-   auto* organizer_controller =
-       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
-@@ -88,6 +105,13 @@
+   SidePanelUI* side_panel_ui = SidePanelUI::From(browser_window);
+   if (!side_panel_ui) {
+     return;
+@@ -71,6 +88,13 @@ void ToggleExtensionSidePanel(BrowserWindowInterface* browser_window,
  void OpenGlobalExtensionSidePanel(BrowserWindowInterface& browser_window,
                                    content::WebContents* web_contents,
                                    const ExtensionId& extension_id) {
@@ -49,10 +49,10 @@
 +    return;
 +  }
 +
- #if BUILDFLAG(ENABLE_EXTENSIONS)
-   auto* organizer_controller =
-       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
-@@ -172,6 +196,13 @@
+   SidePanelUI* side_panel_ui = SidePanelUI::From(&browser_window);
+   if (!side_panel_ui) {
+     return;
+@@ -144,6 +168,13 @@ void OpenGlobalExtensionSidePanel(BrowserWindowInterface& browser_window,
  void OpenContextualExtensionSidePanel(BrowserWindowInterface& browser_window,
                                        content::WebContents& web_contents,
                                        const ExtensionId& extension_id) {
@@ -63,24 +63,24 @@
 +    return;
 +  }
 +
- #if BUILDFLAG(ENABLE_EXTENSIONS)
-   auto* organizer_controller =
-       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
-@@ -211,6 +242,13 @@
- void CloseGlobalExtensionSidePanel(BrowserWindowInterface* browser_window,
-                                    const ExtensionId& extension_id) {
-   if (!browser_window) {
-+    return;
-+  }
-+
+   SidePanelEntry::Key extension_key =
+       SidePanelEntry::Key(SidePanelEntry::Id::kExtension, extension_id);
+ 
+@@ -175,6 +206,13 @@ void CloseGlobalExtensionSidePanel(BrowserWindowInterface* browser_window,
+     return;
+   }
+ 
 +  // Solara: SolaraCore may draw extension side panels itself.
 +  if (g_solara_extension_side_panel &&
 +      g_solara_extension_side_panel(browser_window, nullptr, extension_id,
 +                                       /*open=*/false)) {
-     return;
-   }
- 
-@@ -262,6 +300,13 @@
++    return;
++  }
++
+   SidePanelUI* side_panel_ui = SidePanelUI::From(browser_window);
+   SidePanelEntry::Key extension_key =
+       SidePanelEntry::Key(SidePanelEntry::Id::kExtension, extension_id);
+@@ -212,6 +250,13 @@ void CloseContextualExtensionSidePanel(BrowserWindowInterface* browser_window,
      return;
    }
  
@@ -91,6 +91,6 @@
 +    return;
 +  }
 +
- #if BUILDFLAG(ENABLE_EXTENSIONS)
-   auto* organizer_controller =
-       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
+   const SidePanelEntry::Key extension_key(SidePanelEntry::Id::kExtension,
+                                           extension_id);
+ 

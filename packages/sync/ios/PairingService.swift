@@ -341,8 +341,8 @@ public final class PairingServices: PairingJoining, CustomReflectable {
       let markerExists = lstat(markerPath, &markerInfo) == 0
       let markerUncertain = !markerExists && errno != ENOENT
       let document = bytes.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-      let version = document?["v"] as? Int
-      guard bytes == nil || version == 1 || version == 2 else { throw PairingCoordinator.Failure.unavailable }
+      let version = document.flatMap(PairingInstallationHost.installationDocumentVersion).map(Int.init)
+      guard bytes == nil || version != nil else { throw PairingCoordinator.Failure.unavailable }
       retryRequired = markerExists || markerUncertain || version == 2 && document?["enabled"] as? Bool == true
       let committed = try PairingInstallationHost.committedTarget(dataDirectory: dataDirectory, keys: keys)
       retryRequired = committed != nil || version == 2 && document?["enabled"] as? Bool == true

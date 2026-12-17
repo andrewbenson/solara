@@ -16,7 +16,7 @@ public actor NativeSyncCheckpointStorage {
   }
 
   enum Step: String, CaseIterable {
-    case prepared, stateWritten, metadataWritten
+    case stateStaged, prepared, stateWritten, metadataWritten
   }
 
   private struct Replacement: Codable {
@@ -35,11 +35,19 @@ public actor NativeSyncCheckpointStorage {
     }
   }
 
-  private struct Transaction: Codable {
+  private struct LegacyTransaction: Codable {
     let state: Replacement
     let metadata: Replacement
   }
 
+  private struct StagedTransaction: Codable {
+    let stateName: String
+    let beforeState: Data?
+    let afterState: Data
+    let metadata: Replacement
+  }
+
+  private static let stagedState = "sync-checkpoint-state.nns"
   private static let marker = "sync-checkpoint.nns"
   private static let metadataName = "sync.json"
   private let directory: URL
@@ -49,6 +57,7 @@ public actor NativeSyncCheckpointStorage {
   private let admitted: @Sendable () -> Bool
   private let pruningIsAnchored: @Sendable () -> Bool
   private let boundary: @Sendable (String) -> Void
+  private var verifiedParts: [JSKey: LocalDocuments.CheckpointFiles.PartStamp] = [:]
 
   public init(
     directory: URL, keys: SyncKeys, admitted: @escaping @Sendable () -> Bool = { true },
@@ -66,6 +75,51 @@ public actor NativeSyncCheckpointStorage {
 
   public init(directory: URL, entropy: Data, admitted: @escaping @Sendable () -> Bool = { true }) throws {
     try self.init(directory: directory, keys: SyncKeys(entropy: entropy), admitted: admitted)
+  }
+
+  public static func savePreferences(
+    directory: URL, expected: String?, contents: String, admitted: @Sendable () -> Bool
+  ) throws -> Bool {
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    return try files.withExclusiveAccess(wait: true) {
+      guard admitted(), try files.readCurrent(Self.marker) == nil,
+        try files.readCurrent(Self.metadataName) == expected.map({ Data($0.utf8) }),
+        case .admitted(let next) = LegacySyncMetadata(.contents(contents)) else { return false }
+      switch LegacySyncMetadata(expected.map(DocumentRead.contents) ?? .missing) {
+      case .admitted(let prior):
+        guard ["checkpointFormat", "v", "enabled", "deviceId", "joinTransaction", "setupAt",
+          "stopGeneration", "bootstrap", "installation"].allSatisfy({ next[$0] == prior[$0] }),
+          prior["enabled"] != true || next["folder"] == prior["folder"]
+        else { return false }
+      case .missing:
+        guard next["enabled"] == false else { return false }
+      case .refused: return false
+      }
+      guard admitted() else { return false }
+      try files.replace(Data(contents.utf8), at: Self.metadataName)
+      return true
+    }
+  }
+
+  public static func clearInactiveCheckpoint(
+    directory: URL, expected: String, stopped: Bool, admitted: @Sendable () -> Bool
+  ) throws -> Bool {
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    return try files.withExclusiveAccess(wait: true) {
+      guard admitted(), try files.readCurrent(marker) == nil, try files.readCurrent(metadataName) == Data(expected.utf8),
+        case .admitted(let doc) = LegacySyncMetadata(.contents(expected)), doc["checkpointFormat"] != 1,
+        doc["enabled"] == .bool(!stopped)
+      else { return false }
+      if stopped, doc["v"] == 2, doc["joinTransaction"] == nil { return true }
+      guard let state = stateName(for: doc), admitted() else { return false }
+      if stopped { try files.remove(state) }
+      for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        where NativeSyncCheckpointParts.isPart(name, stateName: state) {
+        guard admitted() else { return false }
+        try files.remove(name)
+      }
+      return true
+    }
   }
 
   public static func saveLiveCheckpoint(
@@ -88,7 +142,7 @@ public actor NativeSyncCheckpointStorage {
   public func admitLive(sealedPasswords: Bool, now: Double, repairing: Bool) throws -> NativeSyncRecoveryAdmission {
     guard repairing else { return try admitLive(sealedPasswords: sealedPasswords, now: now) }
     try recover()
-    return try files.withExclusiveAccess {
+    return try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       do {
@@ -100,7 +154,7 @@ public actor NativeSyncCheckpointStorage {
   }
 
   public func repairable(sealedPasswords: Bool, now: Double) -> Bool {
-    let planned = try? files.withExclusiveAccess { () throws -> Bool in
+    let planned = try? files.withExclusiveAccess(wait: true) { () throws -> Bool in
       guard admitted(), try files.read(Self.marker) == nil else { return false }
       _ = try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: true, repair: .plan)
       return true
@@ -109,23 +163,58 @@ public actor NativeSyncCheckpointStorage {
   }
 
   public func removeSupersededDeltas(sealedPasswords: Bool, generation: Double) throws {
-    try files.withExclusiveAccess {
+    try removeDeltas(sealedPasswords: sealedPasswords, generation: generation, epoch: nil, candidates: nil)
+  }
+
+  public func removeObsoleteDeltas(
+    recovery: LegacySyncRecovery, checkpoint: NativeSyncCheckpoint.Generation
+  ) throws {
+    guard recovery.recordsKnown, let device = recovery.document["deviceId"]?.string else { return }
+    let candidates = recovery.removals.filter { name in
+      guard let id = LegacySyncDeltaName.parse(name) else { return false }
+      return id.device.jsEquals(device) && id.generation < checkpoint.number - 1
+    }
+    guard !candidates.isEmpty else { return }
+    try removeDeltas(sealedPasswords: recovery.sealedPasswords, generation: checkpoint.number,
+      epoch: checkpoint.epoch, candidates: candidates)
+  }
+
+  private func removeDeltas(
+    sealedPasswords: Bool, generation: Double, epoch: String?, candidates: [String]?
+  ) throws {
+    try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       let metadata = try documentRead(files.read(Self.metadataName))
       guard case .admitted(let document) = LegacySyncMetadata(metadata), let device = document["deviceId"]?.string,
         let text = metadata.contentsForCheckpoint, let stateName = Self.stateName(for: text)
       else { throw Failure.refused }
-      let saved = LegacySyncLocalRead(try documentRead(files.read(stateName)), kind: .state, sealedPasswords: sealedPasswords, keys: keys)
-      guard saved.value?["~n"] == .number(generation), saved.value?["~device"] == .string(device) else { throw Failure.refused }
+      let rawState = try files.read(stateName)
+      let header: JSONValue?
+      if document["checkpointFormat"] == 1 {
+        guard let manifest = NativeSyncCheckpointParts.Manifest.open(rawState, keys: keys, stateName: stateName),
+          sealedPasswords || !manifest.sealedPasswords else { throw Failure.refused }
+        try requireParts(manifest.ids, stateName: stateName, verifyUnseen: true)
+        header = .object(manifest.header)
+      } else {
+        header = LegacySyncLocalRead(try documentRead(rawState), kind: .state, sealedPasswords: sealedPasswords, keys: keys).value
+      }
+      guard header?["~n"] == .number(generation), header?["~device"] == .string(device),
+        epoch == nil || header?["~epoch"] == epoch.map({ .string(BookmarkString.encode($0)) })
+      else { throw Failure.refused }
       let namespace = stateName.jsSlice(0, -LegacySyncRecovery.stateName.jsLength)
-      let listing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-      for name in listing where name.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) {
-        if let id = LegacySyncDeltaName.parse(name.jsSlice(namespace.jsLength)), id.device.jsEquals(device),
-          id.generation >= generation - 1 { continue }
+      let listing = try candidates ?? FileManager.default.contentsOfDirectory(atPath: directory.path)
+        .filter { $0.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) }
+        .map { $0.jsSlice(namespace.jsLength) }
+      for name in listing {
+        let id = LegacySyncDeltaName.parse(name)
+        if let id, id.device.jsEquals(device), id.generation >= generation - 1 { continue }
         try checkAdmission()
-        try files.removeEvidence(name)
-        boundary("repairDeltaRemoved")
+        if candidates != nil {
+          guard let id, id.device.jsEquals(device), pruningIsAnchored() else { throw Failure.refused }
+        }
+        try files.removeEvidence(namespace + name)
+        boundary(candidates == nil ? "repairDeltaRemoved" : "obsoleteDeltaRemoved")
       }
     }
   }
@@ -136,16 +225,40 @@ public actor NativeSyncCheckpointStorage {
     case indeterminate
   }
 
+  public func checkpointUsesSealedPasswords() -> Bool {
+    guard let text = try? documentRead(files.readCurrent(Self.metadataName)).contentsForCheckpoint,
+      let name = Self.stateName(for: text), let state = try? files.readCurrent(name)
+    else { return false }
+    return NativeSyncCheckpointParts.Manifest.open(state, keys: keys, stateName: name)?.sealedPasswords == true
+  }
+
   public func takeoverVerdict(now: Double) -> TakeoverVerdict {
-    let verdict = try? files.withExclusiveAccess { () throws -> TakeoverVerdict in
+    let verdict = try? files.withExclusiveAccess(wait: true) { () throws -> TakeoverVerdict in
       guard admitted(), try files.read(Self.marker) == nil,
         let text = try? documentRead(files.read(Self.metadataName)).contentsForCheckpoint,
-        Self.stateName(for: text) != nil
+        let name = Self.stateName(for: text)
       else { return .indeterminate }
+      let segmented: OpenedCheckpoint?
+      if case .admitted(let document) = LegacySyncMetadata(.contents(text)), document["checkpointFormat"] == 1 {
+        if let manifest = NativeSyncCheckpointParts.Manifest.open(try files.read(name), keys: keys, stateName: name) {
+          segmented = try openSegmentedState(manifest, name: name, sealedPasswords: manifest.sealedPasswords)
+        } else {
+          segmented = (.refused, nil)
+        }
+      } else {
+        segmented = nil
+      }
+      let formats = segmented?.manifest?.sealedPasswords == true ? [true] : [false, true]
       var damaged = true
-      for sealedPasswords in [false, true] {
+      for sealedPasswords in formats {
         do {
-          _ = try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: true)
+          var opened = segmented
+          if sealedPasswords, let segmented, let manifest = segmented.manifest, !manifest.sealedPasswords,
+            let snapshot = segmented.read.value?.object {
+            let converted = try NativeSyncCheckpointParts.sealingPasswords(in: snapshot, keys: keys)
+            opened = (.opened(.object(converted)), manifest)
+          }
+          _ = try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: true, opened: opened)
           return .admissible
         } catch Failure.refused {
         } catch {
@@ -161,7 +274,7 @@ public actor NativeSyncCheckpointStorage {
     sealedPasswords: Bool, now: Double, allowMissingState: Bool
   ) throws -> NativeSyncRecoveryAdmission {
     try recover()
-    return try files.withExclusiveAccess {
+    return try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       return try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: allowMissingState)
@@ -172,15 +285,19 @@ public actor NativeSyncCheckpointStorage {
     case plan, perform
   }
 
+  private typealias OpenedCheckpoint = (read: LegacySyncLocalRead, manifest: NativeSyncCheckpointParts.Manifest?)
+
   private func admission(
-    sealedPasswords: Bool, now: Double, allowMissingState: Bool, repair: Repair? = nil
+    sealedPasswords: Bool, now: Double, allowMissingState: Bool, repair: Repair? = nil, opened: OpenedCheckpoint? = nil
   ) throws -> NativeSyncRecoveryAdmission {
     let metadata = try documentRead(files.read(Self.metadataName))
     guard case .admitted(let before) = LegacySyncMetadata(metadata),
       let metadataText = metadata.contentsForCheckpoint, let stateName = Self.stateName(for: metadataText)
     else { throw Failure.refused }
     let namespace = stateName.jsSlice(0, -LegacySyncRecovery.stateName.jsLength)
-    let savedState = try documentRead(files.read(stateName))
+    let rawState = try files.read(stateName)
+    let savedState = try documentRead(rawState)
+    let openedState = try opened ?? openState(rawState, name: stateName, segmented: before["checkpointFormat"] == 1, sealedPasswords: sealedPasswords)
     let listing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     let deltas = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) }
     let batches = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.batchPrefix) }
@@ -195,12 +312,15 @@ public actor NativeSyncCheckpointStorage {
       }
       reads[name.jsSlice(namespace.jsLength)] = read
     }
+    let header = openedState.manifest?.header
+    let generationFloor = header?["~device"] == before["deviceId"] ? header?["~n"]?.number ?? 0 : 0
     let recovery = try LegacySyncRecovery.load(
       document: before, deltas: deltas.map { $0.jsSlice(namespace.jsLength) },
       batches: batches.map { $0.jsSlice(namespace.jsLength) }, sealedPasswords: sealedPasswords, now: now,
-      repairing: repair != nil
+      repairing: repair != nil, generationFloor: generationFloor
     ) { name, kind, part in
       try checkAdmission()
+      if name == LegacySyncRecovery.stateName { return openedState.read }
       let read = reads[name] ?? .missing
       let opened = LegacySyncLocalRead(read, kind: kind, part: part, sealedPasswords: sealedPasswords, keys: keys)
       if allowMissingState, repair == nil, kind == .journal, part != nil, opened.value == nil { throw Failure.refused }
@@ -208,11 +328,13 @@ public actor NativeSyncCheckpointStorage {
     }
     let clearedInstallation = savedState == .contents("") && batches.isEmpty && before["profiles"]?.object?.isEmpty == true
       && (before["seqs"] == nil || before["seqs"]?.object?.isEmpty == true)
-    var rebuildingMissing = allowMissingState && (savedState == .missing || clearedInstallation) && deltas.isEmpty
+    var rebuildingMissing = allowMissingState && before["checkpointFormat"] != 1
+      && (savedState == .missing || clearedInstallation) && deltas.isEmpty
     if repair != nil {
       guard recovery.repairing, !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
         recovery.recordsKnown || recovery.rebuildsUnknownState,
-        try opensInNeitherFormat(savedState, kind: .state, part: nil, sealedPasswords: sealedPasswords) || recovery.stateRead.value != nil,
+        try (recovery.stateRead.value != nil || ((openedState.manifest?.sealedPasswords != true || sealedPasswords)
+          && opensInNeitherFormat(savedState, kind: .state, part: nil, sealedPasswords: sealedPasswords))),
         try recovery.removals.allSatisfy({ name in
           guard let id = LegacySyncBatchName.parse(name) else { return true }
           let read = reads[name] ?? .missing
@@ -228,7 +350,8 @@ public actor NativeSyncCheckpointStorage {
     }
     guard let checkpoint = try NativeSyncCheckpoint(
       recovery: recovery, keys: keys, metadata: metadata, state: savedState, storage: self,
-      enabled: true, rebuildingMissingState: rebuildingMissing, usesRecoveryCoverage: allowMissingState
+      rebuildingMissingState: rebuildingMissing, usesRecoveryCoverage: allowMissingState,
+      openedState: openedState.read, manifest: openedState.read.value == nil ? nil : openedState.manifest
     ), let journal = try NativeSyncJournal(
       recovery: recovery, keys: keys, enabled: true, rebuildingMissingState: rebuildingMissing,
       read: { try await self.read($0) },
@@ -244,6 +367,31 @@ public actor NativeSyncCheckpointStorage {
       }
     }
     return NativeSyncRecoveryAdmission(recovery: recovery, checkpoint: checkpoint, journal: journal)
+  }
+
+  private func openState(
+    _ bytes: Data?, name: String, segmented: Bool, sealedPasswords: Bool
+  ) throws -> OpenedCheckpoint {
+    guard segmented else {
+      return (LegacySyncLocalRead(try documentRead(bytes), kind: .state, sealedPasswords: sealedPasswords, keys: keys), nil)
+    }
+    guard let manifest = NativeSyncCheckpointParts.Manifest.open(bytes, keys: keys, stateName: name) else {
+      return (.refused, nil)
+    }
+    return try openSegmentedState(manifest, name: name, sealedPasswords: sealedPasswords)
+  }
+
+  private func openSegmentedState(
+    _ manifest: NativeSyncCheckpointParts.Manifest, name: String, sealedPasswords: Bool
+  ) throws -> OpenedCheckpoint {
+    do {
+      let snapshot = try authenticateParts { read in
+        try NativeSyncCheckpointParts.load(manifest, sealedPasswords: sealedPasswords, keys: keys, stateName: name, read: read)
+      }
+      return (.opened(.object(snapshot)), manifest)
+    } catch Failure.refused {
+      return (.refused, manifest)
+    }
   }
 
   private func opensInNeitherFormat(_ read: DocumentRead, kind: LocalDocuments.Kind, part: String?, sealedPasswords: Bool) throws -> Bool {
@@ -266,7 +414,7 @@ public actor NativeSyncCheckpointStorage {
   }
 
   private func insertBatch(_ name: String, contents: String) throws -> Bool {
-    try files.withExclusiveAccess {
+    try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       try journals.insert(name, contents: contents)
@@ -276,18 +424,25 @@ public actor NativeSyncCheckpointStorage {
   }
 
   public func recover() throws {
-    try files.withExclusiveAccess {
+    try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
-      guard let marker = try files.read(Self.marker) else { return }
+      guard let marker = try files.read(Self.marker) else {
+        try removeUnpreparedState()
+        return
+      }
       let bytes = try keys.open(marker, scopeTag: "local", fileId: Self.marker)
-      let transaction = try PropertyListDecoder().decode(Transaction.self, from: bytes)
+      let decoder = PropertyListDecoder()
       try checkAdmission()
-      try finish(transaction, after: { _ in })
+      if let staged = try? decoder.decode(StagedTransaction.self, from: bytes) {
+        try finish(staged, verifyParts: true, after: { _ in })
+      } else {
+        try finish(decoder.decode(LegacyTransaction.self, from: bytes), after: { _ in })
+      }
     }
   }
 
   public func read(_ name: String) throws -> DocumentRead {
-    try files.withExclusiveAccess {
+    try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       let text: String?
@@ -307,8 +462,14 @@ public actor NativeSyncCheckpointStorage {
     try compareAndCommit(edits, after: { boundary($0.rawValue) })
   }
 
-  func compareAndCommit(_ edits: [NativeSyncCheckpoint.Edit], after: (Step) throws -> Void) throws -> Bool {
-    try files.withExclusiveAccess {
+  func compareAndCommit(_ edits: [NativeSyncCheckpoint.Edit], parts: NativeSyncCheckpointParts) throws -> Bool {
+    try compareAndCommit(edits, parts: parts, after: { boundary($0.rawValue) })
+  }
+
+  func compareAndCommit(
+    _ edits: [NativeSyncCheckpoint.Edit], parts: NativeSyncCheckpointParts? = nil, after: (Step) throws -> Void
+  ) throws -> Bool {
+    try files.withExclusiveAccess(wait: true) {
       try checkAdmission()
       guard try files.read(Self.marker) == nil else { throw Failure.pendingRecovery }
       guard let metadata = edits.first(where: { $0.name == Self.metadataName }),
@@ -332,6 +493,12 @@ public actor NativeSyncCheckpointStorage {
           else { throw Failure.refused }
           guard try journals.read(edit.name).map({ Data($0.utf8) }) == expected else { return false }
         }
+        if case .admitted(let document) = LegacySyncMetadata(.contents(metadataText)), document["checkpointFormat"] == 1 {
+          guard let manifest = NativeSyncCheckpointParts.Manifest.open(beforeState, keys: keys, stateName: stateName) else {
+            throw Failure.refused
+          }
+          try requireParts(manifest.ids, stateName: stateName, verifyUnseen: true)
+        }
         boundary("beforeJournalPrune")
         for edit in prune {
           try checkAdmission()
@@ -342,18 +509,187 @@ public actor NativeSyncCheckpointStorage {
         return true
       }
 
-      let transaction = Transaction(
-        state: Replacement(name: state.name, before: beforeState, after: afterState),
+      if beforeState == afterState {
+        if beforeMetadata != afterMetadata {
+          try checkAdmission()
+          try files.replace(afterMetadata, at: metadata.name)
+          try after(.metadataWritten)
+        }
+        return true
+      }
+      let beforeStateHash = beforeState.map(Self.digest)
+      let afterStateHash = Self.digest(afterState)
+      let transaction = StagedTransaction(
+        stateName: state.name, beforeState: beforeStateHash, afterState: afterStateHash,
         metadata: Replacement(name: metadata.name, before: beforeMetadata, after: afterMetadata))
       let encoded = try PropertyListEncoder().encode(transaction)
       guard encoded.count < UInt32.max else { throw Failure.refused }
       let marker = try keys.seal(encoded, scopeTag: "local", fileId: Self.marker)
       try checkAdmission()
+      try removeUnpreparedState()
+      if let parts {
+        var batchAnchor: String?
+        for (id, bytes) in parts.parts {
+          try checkAdmission()
+          let name = NativeSyncCheckpointParts.name(id, stateName: stateName)
+          if try files.checkpointPartStamp(name) != nil {
+            do {
+              try verifyParts([JSKey(id)], stateName: stateName)
+              try files.syncCheckpointPart(at: name)
+              batchAnchor = name
+              boundary("checkpointPartReused")
+              continue
+            } catch Failure.refused {}
+          }
+          try files.stageCheckpointPart(bytes, at: name)
+          try verifyParts([JSKey(id)], stateName: stateName)
+          batchAnchor = name
+          boundary(name)
+        }
+        try checkAdmission()
+        if let batchAnchor { try files.syncCheckpointPart(at: batchAnchor, finishing: true) }
+        try requireParts(parts.manifest.ids, stateName: stateName, verifyUnseen: true)
+      }
+      try checkAdmission()
+      try files.stageCheckpointState(afterState)
+      try after(.stateStaged)
+      try checkAdmission()
       try files.insert(marker, at: Self.marker)
       try after(.prepared)
-      try finish(transaction, after: after)
+      try finish(transaction, verifyParts: false, after: after)
+      if let parts { try? collectParts(stateName: stateName, retaining: parts.manifest.ids) }
       return true
     }
+  }
+
+  private func authenticateParts<T>(_ authenticate: ((String) throws -> Data?) throws -> T) throws -> T {
+    var verified: [JSKey: LocalDocuments.CheckpointFiles.PartStamp] = [:]
+    let value = try authenticate { name in
+      guard let part = try files.readCheckpointPart(name) else { return nil }
+      boundary("checkpointPartRead:\(part.bytes.count)")
+      verified[JSKey(name)] = part.stamp
+      return part.bytes
+    }
+    verifiedParts.merge(verified) { _, latest in latest }
+    return value
+  }
+
+  private func verifyParts(_ ids: Set<JSKey>, stateName: String) throws {
+    try authenticateParts { read in
+      try NativeSyncCheckpointParts.verify(ids, stateName: stateName, keys: keys, read: read)
+    }
+  }
+
+  private func requireParts(_ ids: Set<JSKey>, stateName: String, verifyUnseen: Bool) throws {
+    var unseen = Set<JSKey>()
+    for id in ids {
+      try checkAdmission()
+      let name = NativeSyncCheckpointParts.name(id.text, stateName: stateName)
+      guard let stamp = try files.checkpointPartStamp(name) else { throw Failure.refused }
+      if let verified = verifiedParts[JSKey(name)] {
+        if verified != stamp { unseen.insert(id) }
+      } else if verifyUnseen {
+        unseen.insert(id)
+      }
+    }
+    try verifyParts(unseen, stateName: stateName)
+  }
+
+  private static func digest(_ bytes: Data) -> Data {
+    Data(SHA256.hash(data: bytes))
+  }
+
+  private func removeUnpreparedState() throws {
+    if try files.read(Self.stagedState) != nil {
+      try checkAdmission()
+      try files.remove(Self.stagedState)
+    }
+  }
+
+  private func collectPartsIfNeeded(stateName: String, metadata: String) throws {
+    let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      .filter(LocalDocuments.CheckpointFiles.isCheckpointPart)
+    guard !names.isEmpty, case .admitted(let document) = LegacySyncMetadata(.contents(metadata)) else { return }
+    let state = try files.read(stateName)
+    if let manifest = NativeSyncCheckpointParts.Manifest.open(state, keys: keys, stateName: stateName) {
+      try collectParts(stateName: stateName, retaining: manifest.ids, listing: names)
+    } else if document["checkpointFormat"] != 1 {
+      let read = try documentRead(state)
+      let legacy = LegacySyncLocalRead(read, kind: .state, sealedPasswords: false, keys: keys)
+      if legacy == .missing || legacy.value != nil
+        || LegacySyncLocalRead(read, kind: .state, sealedPasswords: true, keys: keys).value != nil
+      {
+        try collectParts(stateName: stateName, retaining: [], listing: names.filter {
+          NativeSyncCheckpointParts.isPart($0, stateName: stateName)
+        })
+      }
+    }
+  }
+
+  private func collectParts(stateName: String, retaining ids: Set<JSKey>, listing: [String]? = nil) throws {
+    let retained = Set<JSKey>(ids.map { JSKey(NativeSyncCheckpointParts.name($0.text, stateName: stateName)) })
+    let names = try listing ?? FileManager.default.contentsOfDirectory(atPath: directory.path)
+    for name in names where !retained.contains(JSKey(name)) && NativeSyncCheckpointParts.isPart(name, stateName: stateName) {
+      try checkAdmission()
+      try files.remove(name)
+      verifiedParts[JSKey(name)] = nil
+      boundary("checkpointPartRemoved")
+    }
+  }
+
+  private func finish(_ transaction: StagedTransaction, verifyParts: Bool, after: (Step) throws -> Void) throws {
+    let metadata = transaction.metadata
+    let state = transaction.stateName
+    guard metadata.name == Self.metadataName,
+      let text = String(data: metadata.after, encoding: .utf8), Self.stateName(for: text) == state
+    else { throw Failure.refused }
+    let currentMetadata = try files.read(metadata.name)
+    let currentState = try files.read(state)
+    let currentHash = currentState.map(Self.digest)
+    let stateWritten = currentHash == transaction.afterState
+    let metadataWritten = currentMetadata == metadata.after
+    guard metadataWritten || metadata.matchesBefore(currentMetadata),
+      stateWritten || (metadata.matchesBefore(currentMetadata) && currentHash == transaction.beforeState)
+    else { throw Failure.refused }
+    let nextState = try stateWritten ? currentState : files.read(Self.stagedState)
+    if !stateWritten, nextState.map(Self.digest) != transaction.afterState { throw Failure.refused }
+    let manifest: NativeSyncCheckpointParts.Manifest?
+    if verifyParts, case .admitted(let document) = LegacySyncMetadata(.contents(text)), document["checkpointFormat"] == 1 {
+      guard let opened = NativeSyncCheckpointParts.Manifest.open(nextState, keys: keys, stateName: state) else { throw Failure.refused }
+      do {
+        try self.verifyParts(opened.ids, stateName: state)
+      } catch Failure.refused {
+        guard !stateWritten, metadata.matchesBefore(currentMetadata) else { throw Failure.refused }
+        if let oldMetadata = currentMetadata, let oldText = String(data: oldMetadata, encoding: .utf8),
+          let oldName = Self.stateName(for: oldText), oldName == state,
+          case .admitted(let prior) = LegacySyncMetadata(.contents(oldText)) {
+          if prior["checkpointFormat"] == 1 {
+            guard let old = NativeSyncCheckpointParts.Manifest.open(currentState, keys: keys, stateName: state) else { throw Failure.refused }
+            try self.verifyParts(old.ids, stateName: state)
+          } else if currentState != nil {
+            let old = try documentRead(currentState)
+            guard try !opensInNeitherFormat(old, kind: .state, part: nil, sealedPasswords: opened.sealedPasswords) else {
+              throw Failure.refused
+            }
+          }
+        } else {
+          throw Failure.refused
+        }
+        try checkAdmission()
+        try files.remove(Self.marker)
+        try removeUnpreparedState()
+        if let currentMetadata, let text = String(data: currentMetadata, encoding: .utf8) {
+          try collectPartsIfNeeded(stateName: state, metadata: text)
+        }
+        return
+      }
+      manifest = opened
+    } else {
+      manifest = nil
+    }
+    if !stateWritten { try files.promoteStagedState(to: state) }
+    try finishMetadata(metadata, written: metadataWritten, after: after)
+    if let manifest { try? collectParts(stateName: state, retaining: manifest.ids) }
   }
 
   private func checkAdmission() throws {
@@ -361,7 +697,7 @@ public actor NativeSyncCheckpointStorage {
     guard admitted() else { throw Failure.refused }
   }
 
-  private func finish(_ transaction: Transaction, after: (Step) throws -> Void) throws {
+  private func finish(_ transaction: LegacyTransaction, after: (Step) throws -> Void) throws {
     let metadata = transaction.metadata
     let state = transaction.state
     guard metadata.name == Self.metadataName,
@@ -375,6 +711,10 @@ public actor NativeSyncCheckpointStorage {
       stateWritten || (metadata.matchesBefore(currentMetadata) && state.matchesBefore(currentState))
     else { throw Failure.refused }
     if !stateWritten { try files.replace(state.after, at: state.name) }
+    try finishMetadata(metadata, written: metadataWritten, after: after)
+  }
+
+  private func finishMetadata(_ metadata: Replacement, written metadataWritten: Bool, after: (Step) throws -> Void) throws {
     try after(.stateWritten)
     if !metadataWritten { try files.replace(metadata.after, at: metadata.name) }
     try after(.metadataWritten)
@@ -383,11 +723,16 @@ public actor NativeSyncCheckpointStorage {
   }
 
   private static func stateName(for metadata: String) -> String? {
-    guard case .admitted(let doc) = LegacySyncMetadata(.contents(metadata)), doc["enabled"] == true else { return nil }
+    guard case .admitted(let doc) = LegacySyncMetadata(.contents(metadata)), doc["enabled"] == true,
+      doc["v"] != 2 || doc["bootstrap"]?["phase"] == "ready" || doc["bootstrap"]?["phase"] == "onboarding-completed"
+    else { return nil }
+    return stateName(for: doc)
+  }
+
+  private static func stateName(for doc: JSONObject) -> String? {
     if doc["v"] == 2 {
       guard let transaction = doc["joinTransaction"]?.string, let decoded = NativeWireKeys.decode(transaction),
-        decoded.utf8.count == 64, decoded.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-        doc["bootstrap"]?["phase"] == "ready" || doc["bootstrap"]?["phase"] == "onboarding-completed"
+        decoded.utf8.count == 64, decoded.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
       else { return nil }
       return "sync-pairing-\(decoded)-\(LegacySyncRecovery.stateName)"
     }

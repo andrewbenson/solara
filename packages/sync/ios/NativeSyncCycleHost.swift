@@ -380,7 +380,7 @@ final class NativeSyncReplica {
   }
 
   static func projection(
-    saved: JSONValue, result: SyncCycleReplay, heldPasswords: JSONObject, ledgerPause: String?
+    saved: JSONValue, lastSyncedAt: Double, result: SyncCycleReplay, heldPasswords: JSONObject, ledgerPause: String?
   ) -> String {
     let scopes = JSONObject(result.scopes.map { name, scope in
       var prefixes = name == "app" ? ["dev:", "prof:", "share:", "pth:"] : ["tabs:"]
@@ -396,6 +396,7 @@ final class NativeSyncReplica {
       ]))
     })
     var document = saved.object ?? [:]
+    document["lastSyncedAt"] = .number(lastSyncedAt)
     document["scopes"] = .object(scopes)
     return JSONValue.object([
       "status": "updated",

@@ -114,6 +114,9 @@ for (const refused of [false, true]) test(`engine batch seal pending with refusa
   assert.deepEqual(h.calls, refused ? [] : ["save sync-batch.nns"]);
 });
 
+const pairingMetadataSerialization = engineSource.slice(engineSource.indexOf("function diskSyncMetadata("), engineSource.indexOf("function load()"));
+const enginePairingWriter = engineSource.slice(engineSource.indexOf("async function writePairingDoc("), engineSource.indexOf("async function checkpointPairing("));
+
 for (const refused of [false, true]) test(`engine queued pairing write with refusal ${refused}`, async () => {
   const h = await shell();
   let finishQueue;
@@ -121,7 +124,7 @@ for (const refused of [false, true]) test(`engine queued pairing write with refu
   const engine = engineWriters(h, {
     DOC: "sync.json", savedJson: null, pairingWrites: queue, generation: 1, newerFormat: false, doc: {}, loaded: false,
     PAIRING_RECOVERY: "recovery", withPairingPreferences: (next) => next, readDocument: h.context.readDocument, preserveThemeAcknowledgements() {},
-  }, engineSource.slice(engineSource.indexOf("async function writePairingDoc("), engineSource.indexOf("async function checkpointPairing(")), "writePairingDoc");
+  }, pairingMetadataSerialization + enginePairingWriter, "writePairingDoc");
   const pending = engine.writePairingDoc({ profiles: {}, types: {} }, 1);
   if (refused) h.refuse();
   finishQueue();

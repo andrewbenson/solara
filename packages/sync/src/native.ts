@@ -46,6 +46,8 @@ type SyncNative = {
   nativeLifecyclePending?(): boolean;
   recoverNativeLifecycleForLegacy?(): Promise<boolean>;
   nativeCheckpointPending?(): boolean;
+  writeNativeSyncPreferences?(expected: string | null, contents: string): Promise<boolean>;
+  clearStoppedNativeCheckpoint?(expected: string): Promise<boolean>;
   recoverNativeCheckpoint?(): Promise<boolean>;
   retireNativeSync?(redesign: boolean): Promise<boolean>;
   resolveNativeHeldPasswords?(profile: string, restore: boolean): Promise<boolean>;

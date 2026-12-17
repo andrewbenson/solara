@@ -180,6 +180,10 @@ async function trustedMac(name, folder, env = {}, commands = ["pairing.trusted.a
   caseEvidence(name).instances.add(app.data);
   note(`${name} T: pid ${app.pid}, DevTools ${app.port}`);
   await needs(app, "sync.enable", "pairing.trusted.state", "state.snapshot", ...commands);
+  if (commands.includes("pairing.trusted.arm")) {
+    const accounting = path.join(app.data, "Application Support", "sync-pairing", "accounting.json");
+    await until("T restores pairing accounting before enabling sync", () => fs.existsSync(accounting), Boolean);
+  }
   await until("T enables sync through its Settings bridge", (remaining) => app.probe("sync.enable", {}, { timeout: Math.min(60000, remaining) }), (s) => s.enabled === true);
   const chains = await until("T's chain in the folder", async () => fs.readdirSync(folder).filter((n) => /^[a-z2-7]{26}$/.test(n)), (c) => c.length === 1);
   const { deviceId } = await until("T saves an enabled sync document with a canonical device ID",

@@ -185,8 +185,17 @@ final class PairingInstallationHost: PairingInstallationHosting {
       let prior = value["priorState"] as? String, !prior.isEmpty, prior.utf8.count <= 128 else { return false }
     return true
   }
+  static func installationDocumentVersion(_ doc: [String: Any]) -> UInt64? {
+    guard let version = integer(doc["v"]) else { return nil }
+    let segmented = boolean(doc["enabled"]) == true && integer(doc["checkpointFormat"]) == 1
+    switch (version, segmented) {
+    case (1, false), (2, false): return version
+    case (3, true), (4, true): return version - 2
+    default: return nil
+    }
+  }
   private static func supported(_ doc: [String: Any]) -> Bool {
-    guard let version = integer(doc["v"]), version == 1 || version == 2, let enabled = boolean(doc["enabled"]) else { return false }
+    guard let version = installationDocumentVersion(doc), let enabled = boolean(doc["enabled"]) else { return false }
     if let stopped = doc["stopGeneration"], integer(stopped) == nil { return false }
     if version == 1 { return true }
     guard let stop = integer(doc["stopGeneration"]), let joining = boolean(doc["joining"]), let bootstrap = doc["bootstrap"] as? [String: Any],
@@ -435,7 +444,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   }
 
   private func validateDocument(_ doc: [String: Any], record: Record, ready: Bool) throws {
-    guard Self.integer(doc["v"]) == 2, doc["enabled"] as? Bool == true,
+    guard Self.installationDocumentVersion(doc) == 2, doc["enabled"] as? Bool == true,
       doc["folder"] as? String == record.folder, doc["deviceId"] as? String == record.installation.device,
       doc["joinTransaction"] as? String == PairingMailbox.hex(record.installation.transaction),
       Self.integer(doc["stopGeneration"]) == record.stopGeneration,

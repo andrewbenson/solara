@@ -29,17 +29,22 @@ public actor NativeSyncCheckpoint {
   private let read: @Sendable (String) async throws -> DocumentRead
   private let commit: @Sendable ([Edit]) async throws -> Bool
   private let recoverStorage: @Sendable () async throws -> Void
+  private let segmentStorage: NativeSyncCheckpointStorage?
+  private var manifest: NativeSyncCheckpointParts.Manifest?
   private struct Attempt {
     let metadata: DocumentRead
     let state: DocumentRead
     let generation: Double
     let written: JSONObject
+    let snapshot: JSONObject
+    let manifest: NativeSyncCheckpointParts.Manifest?
   }
 
   private var metadata: DocumentRead
   private var state: DocumentRead
   private var generation: Double
   private var written: JSONObject
+  private var savedSnapshot: JSONObject
   private var busy = false
   private var uncertain: Attempt?
 
@@ -54,6 +59,21 @@ public actor NativeSyncCheckpoint {
     recoverStorage: @escaping @Sendable () async throws -> Void = {},
     compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool
   ) throws {
+    try self.init(recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: enabled,
+      rebuildingMissingState: rebuildingMissingState, usesRecoveryCoverage: usesRecoveryCoverage,
+      read: read, recoverStorage: recoverStorage, compareAndCommitDurably: compareAndCommitDurably,
+      openedState: LegacySyncLocalRead(state, kind: .state, sealedPasswords: recovery.sealedPasswords, keys: keys),
+      segmentStorage: nil, manifest: nil)
+  }
+
+  private init?(
+    recovery: LegacySyncRecovery, keys: SyncKeys, metadata: DocumentRead, state: DocumentRead, enabled: Bool,
+    rebuildingMissingState: Bool, usesRecoveryCoverage: Bool,
+    read: @escaping @Sendable (String) async throws -> DocumentRead,
+    recoverStorage: @escaping @Sendable () async throws -> Void,
+    compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool,
+    openedState: LegacySyncLocalRead, segmentStorage: NativeSyncCheckpointStorage?, manifest: NativeSyncCheckpointParts.Manifest?
+  ) throws {
     guard enabled else { return nil }
     guard recovery.recordsKnown || (rebuildingMissingState && recovery.rebuildsUnknownState),
       !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
@@ -61,7 +81,7 @@ public actor NativeSyncCheckpoint {
       doc["enabled"] == true, let device = doc["deviceId"]?.string, !device.isEmpty, NativeWireKeys.decode(device) != nil,
       ["v", "enabled", "deviceId", "folder", "installation", "joinTransaction", "stopGeneration", "bootstrap", "profiles", "types", "retired"]
         .allSatisfy({ doc[$0] == recovery.document[$0] }),
-      LegacySyncLocalRead(state, kind: .state, sealedPasswords: recovery.sealedPasswords, keys: keys) == recovery.stateRead
+      openedState == recovery.stateRead
     else { throw Failure.refusedRecovery }
 
     if doc["v"] == 2 {
@@ -81,9 +101,12 @@ public actor NativeSyncCheckpoint {
     self.recoverStorage = recoverStorage
     commit = compareAndCommitDurably
     self.metadata = metadata
+    self.segmentStorage = segmentStorage
+    self.manifest = manifest
     self.state = state
     generation = recovery.highestGeneration
     written = doc["seqs"]?.object ?? [:]
+    savedSnapshot = recovery.stateRead.value?.object ?? [:]
   }
 
   public init?(
@@ -101,6 +124,18 @@ public actor NativeSyncCheckpoint {
       read: { try await storage.read($0) },
       recoverStorage: { try await storage.recover() },
       compareAndCommitDurably: { try await storage.compareAndCommit($0) })
+  }
+
+  init?(
+    recovery: LegacySyncRecovery, keys: SyncKeys, metadata: DocumentRead, state: DocumentRead,
+    storage: NativeSyncCheckpointStorage, rebuildingMissingState: Bool, usesRecoveryCoverage: Bool,
+    openedState: LegacySyncLocalRead, manifest: NativeSyncCheckpointParts.Manifest?
+  ) throws {
+    try self.init(recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: true,
+      rebuildingMissingState: rebuildingMissingState, usesRecoveryCoverage: usesRecoveryCoverage,
+      read: { try await storage.read($0) }, recoverStorage: { try await storage.recover() },
+      compareAndCommitDurably: { try await storage.compareAndCommit($0) },
+      openedState: openedState, segmentStorage: storage, manifest: manifest)
   }
 
   public struct Generation: Sendable {
@@ -150,33 +185,74 @@ public actor NativeSyncCheckpoint {
       else { throw Failure.invalidCheckpoint }
     }
 
-    let next = generation + 1
+    var meta = document
+    meta["scopes"] = nil
+    meta["seqs"] = .object(cursors)
     var snapshot = scopes
+    if savedSnapshot["~n"] == .number(generation), savedSnapshot["~device"] == .string(device),
+      let savedEpoch = savedSnapshot["~epoch"]?.string, let epoch = NativeWireKeys.decode(savedEpoch),
+      case .admitted(var prior) = LegacySyncMetadata(metadata) {
+      snapshot["~n"] = .number(generation)
+      snapshot["~epoch"] = .string(savedEpoch)
+      snapshot["~device"] = .string(device)
+      prior["scopes"] = nil
+      let priorSyncTime = prior["lastSyncedAt"]
+      prior["lastSyncedAt"] = meta["lastSyncedAt"]
+      if snapshot == savedSnapshot, meta == prior, checkpointMatchesPasswordFormat() {
+        let priorText = metadata.contents
+        let text = meta["lastSyncedAt"] == priorSyncTime
+          ? priorText : try strictText(LegacySyncMetadata.diskDocument(meta))
+        try await apply([
+          Edit(name: "sync.json", expected: metadata, contents: text),
+          Edit(name: stateName, expected: state, contents: state.contents),
+        ], failure: .refusedCheckpoint)
+        if let text { metadata = .contents(text) }
+        try await prune(pruning, scopes: scopes, cursors: cursors)
+        return Generation(number: generation, epoch: epoch)
+      }
+    }
+    let next = generation + 1
     let epoch = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     snapshot["~n"] = .number(next)
     snapshot["~epoch"] = .string(BookmarkString.encode(epoch))
     snapshot["~device"] = .string(device)
-    var meta = document
-    meta["scopes"] = nil
-    meta["seqs"] = .object(cursors)
-    let body = try strictText(snapshot)
-    let metaText = try strictText(meta)
     let ciphertext: String
-    do {
-      if recovery.sealedPasswords {
-        ciphertext = try LocalDocuments.seal(body, .state, keys: keys).base64EncodedString()
-      } else {
-        ciphertext = try keys.seal(Data(body.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: nil)).base64EncodedString()
-      }
-    } catch { throw Failure.invalidCheckpoint }
-
+    let parts: NativeSyncCheckpointParts?
+    if segmentStorage != nil {
+      let prepared = try NativeSyncCheckpointParts.prepare(snapshot, previous: savedSnapshot, manifest: manifest,
+        sealedPasswords: recovery.sealedPasswords, keys: keys, stateName: stateName)
+      parts = prepared
+      ciphertext = try prepared.manifest.seal(keys: keys, stateName: stateName)
+      meta["checkpointFormat"] = 1
+    } else {
+      parts = nil
+      meta["checkpointFormat"] = nil
+      let body = try strictText(snapshot)
+      do {
+        if recovery.sealedPasswords {
+          ciphertext = try LocalDocuments.seal(body, .state, keys: keys).base64EncodedString()
+        } else {
+          ciphertext = try keys.seal(Data(body.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: nil)).base64EncodedString()
+        }
+      } catch { throw Failure.invalidCheckpoint }
+    }
+    let metaText = try strictText(LegacySyncMetadata.diskDocument(meta))
     let edits = [
       Edit(name: "sync.json", expected: metadata, contents: metaText),
       Edit(name: stateName, expected: state, contents: ciphertext),
     ]
-    let attempt = Attempt(metadata: .contents(metaText), state: .contents(ciphertext), generation: next, written: cursors)
+    let attempt = Attempt(metadata: .contents(metaText), state: .contents(ciphertext), generation: next, written: cursors,
+      snapshot: snapshot, manifest: parts?.manifest)
     do {
-      try await apply(edits, failure: .refusedCheckpoint)
+      if let segmentStorage, let parts {
+        let committed: Bool
+        do { committed = try await segmentStorage.compareAndCommit(edits, parts: parts) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw Failure.refusedCheckpoint }
+        guard committed else { throw Failure.refusedCheckpoint }
+      } else {
+        try await apply(edits, failure: .refusedCheckpoint)
+      }
     } catch {
       uncertain = attempt
       throw error
@@ -185,6 +261,13 @@ public actor NativeSyncCheckpoint {
     try Task.checkCancellation()
     try await prune(pruning, scopes: scopes, cursors: cursors)
     return Generation(number: next, epoch: epoch)
+  }
+
+  private func checkpointMatchesPasswordFormat() -> Bool {
+    if segmentStorage != nil { return manifest?.sealedPasswords == recovery.sealedPasswords }
+    guard recovery.sealedPasswords else { return true }
+    guard let text = state.contents, let bytes = Data(base64Encoded: text) else { return false }
+    return (try? keys.open(bytes, scopeTag: "local", fileId: LocalDocuments.Kind.state.fileId)) != nil
   }
 
   private func reloadAfterRefusal() async throws {
@@ -217,6 +300,8 @@ public actor NativeSyncCheckpoint {
     state = attempt.state
     generation = attempt.generation
     written = attempt.written
+    savedSnapshot = attempt.snapshot
+    manifest = attempt.manifest
     uncertain = nil
   }
 
@@ -262,7 +347,7 @@ public actor NativeSyncCheckpoint {
     do {
       try await apply(edits, failure: .refusedPrune)
     } catch {
-      uncertain = Attempt(metadata: metadata, state: state, generation: generation, written: written)
+      uncertain = Attempt(metadata: metadata, state: state, generation: generation, written: written, snapshot: savedSnapshot, manifest: manifest)
       throw error
     }
     try Task.checkCancellation()

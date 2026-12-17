@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { credential, syncSuiteReady } from "./sync-suite.mjs";
@@ -10,12 +10,15 @@ const args = process.argv.slice(2);
 const options = args.filter((arg) => arg.startsWith("--"));
 const [sourceApp, upgradedApp, scratch] = args.filter((arg) => !arg.startsWith("--"));
 const passwords = !options.includes("--no-passwords");
-if (!sourceApp || !upgradedApp || !scratch || options.some((option) => option !== "--no-passwords")) {
-  console.log(`usage: upgrade-handover-e2e.mjs <source Debug app> <upgraded Debug app> <fresh scratch directory> [--no-passwords]
+const sealedRepair = options.includes("--sealed-repair");
+const refusedDowngrade = options.includes("--expect-downgrade-refused");
+if (!sourceApp || !upgradedApp || !scratch || options.some((option) => !["--no-passwords", "--expect-downgrade-refused", "--sealed-repair"].includes(option))) {
+  console.log(`usage: upgrade-handover-e2e.mjs <source Debug app> <upgraded Debug app> <fresh scratch directory> [--no-passwords] [--expect-downgrade-refused] [--sealed-repair]
 
 Two hidden Swift peers share a scratch folder. A quits with unpublished edits while the folder is read-only.
 The upgraded app takes ownership of A's durable journal, publishes each pending edit once and merges B's edits.
-The test also exercises the other peer's upgrade, bidirectional edits, and recovery from unreadable local state and batch files.`);
+The test also exercises the other peer's upgrade, bidirectional edits, and recovery from unreadable local state and batch files.
+Use --expect-downgrade-refused with the segmented build first and the older build second.`);
   process.exit(args.includes("--help") ? 0 : 2);
 }
 mkdirSync(scratch);
@@ -48,12 +51,14 @@ const client = (name) => drivers[name];
 const title = (mark) => `Handover fixture ${mark}`;
 const bookmarkURL = (mark) => `${local}/bookmark/${encodeURIComponent(mark)}`;
 const bookmarks = new Map();
+const repairBookmarks = ["after-damage", "pending-before-state-damage", "after-repair"];
+const repairParents = new Map();
 const expected = { profileName: null, appearance: null, intensity: theme.intensity };
 
-async function start(name, app) {
+async function start(name, app, env = {}) {
   peer[name] = await launch(resolve(app), {
     data: resolve(scratch, name), keepData: true, probe: true, onboarded: true, ready: false,
-    env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_TEST_REAUTH: "granted" },
+    env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_TEST_REAUTH: "granted", ...(sealedRepair ? { SOLARA_SYNC_REDESIGN: "1" } : {}), ...env },
   });
   drivers[name] = await syncSuiteReady(peer[name]);
   assert.equal((await peer[name].probe("storeUnavailable.state")).reactNativeStarted, false);
@@ -81,7 +86,7 @@ async function until(label, condition, sync = true, timeout = 60000) {
 
 async function addBookmark(name, mark) {
   bookmarks.set(mark, title(mark));
-  return client(name).addBookmark(title(mark), bookmarkURL(mark));
+  return client(name).addBookmark(title(mark), bookmarkURL(mark), repairParents.get(mark));
 }
 
 async function nodeId(name, mark) {
@@ -195,10 +200,112 @@ function setWritable(path, writable) {
 const pendingBatches = (name) => readdirSync(resolve(scratch, name)).filter((file) => file.startsWith("sync-journal-b-"));
 const pendingScopes = (name) => new Set(pendingBatches(name).map((file) => file.match(/^sync-journal-b-([0-9a-f]+)-/)?.[1])).size;
 
-try {
+function checkpointFiles(name) {
+  const directory = resolve(scratch, name);
+  return Object.fromEntries(readdirSync(directory)
+    .filter((file) => /^(?:sync\.json|sync-(?:state|journal|checkpoint).*\.nns)$/.test(file))
+    .map((file) => [file, readFileSync(resolve(directory, file))]));
+}
+
+async function verifyDowngradeRefused(installation) {
+  const checkpoint = checkpointFiles("A");
+  const metadata = JSON.parse(checkpoint["sync.json"].toString("utf8"));
+  assert.equal(metadata.checkpointFormat, 1);
+  assert.equal(metadata.v, 3);
+  assert.equal(metadata.types.extensions, false);
+  const parts = Object.entries(checkpoint).filter(([file]) => file.startsWith("sync-checkpoint-part-"));
+  assert.ok(parts.length > 0);
+  assert.ok(parts.every(([, bytes]) => (bytes.length - 32) % 1024 === 0 && !bytes.includes(login.password)),
+    "local checkpoint parts are padded and contain no plaintext fixture password");
+  const batches = (await folderBatches("B")).filter((batch) => batch.device === installation);
+  await start("A", upgradedApp);
+  await until("older A refuses the newer checkpoint", async () => (await client("A").view()).sync.status === "unavailable", false);
+  await client("A").sync();
+  assert.equal((await client("A").view()).sync.status, "unavailable");
+  await quit("A");
+  assert.deepEqual(checkpointFiles("A"), checkpoint, "the older build preserves metadata, checkpoint parts and pending journal bytes");
+  assert.deepEqual((await folderBatches("B")).filter((batch) => batch.device === installation), batches, "the older build does not publish to the shared folder");
+  console.log("PASS nightly.6 refused the segmented checkpoint and preserved its pending work");
+
+  await start("A", sourceApp);
+  await verify("restoring the segmented build publishes the held work and converges");
+  assert.equal(currentDevice(await client("A").view()), installation);
+  const ops = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.operations);
+  assert.equal(ops.filter((op) => op.value?.u === bookmarkURL("added-while-pending")).length, 1);
+  console.log("PASS the segmented build resumed the same installation and published the pending bookmark once");
+}
+
+async function verifySealedPartRepair() {
+  await start("A", sourceApp);
+  await start("B", sourceApp);
+  await client("A").changePassword(login.origin, login.username, login.password);
+  assert.equal((await client("A").create()).ok, true);
+  assert.equal((await client("B").recover((await client("A").words()).join(" "))).ok, true);
+  await until("password sync converges", async () => await loginMatches("B"));
+  const directory = resolve(scratch, "A");
+  const ledger = resolve(directory, "sync-pw-ledger.json");
+  const metadata = () => JSON.parse(readFileSync(resolve(directory, "sync.json"), "utf8"));
+  await until("sealed checkpoint and ledger saved", () => metadata().v === 3 && readdirSync(directory).includes("sync-pw-ledger.json"));
+  assert.equal((await peer.A.probe("sync.driver", { action: "sealed" })).sealed, true);
+  const device = metadata().deviceId;
+  const removePart = () => {
+    const part = readdirSync(directory).find((name) => name.startsWith("sync-checkpoint-part-"));
+    assert.ok(part);
+    unlinkSync(resolve(directory, part));
+  };
+
+  setWritable(folder, false);
+  try {
+    await addBookmark("A", "sealed-pending");
+    await until("sealed installation journals the held edit", () => pendingBatches("A").length > 0);
+    await quit("A");
+  } finally {
+    setWritable(folder, true);
+  }
+  removePart();
+  const unreadableLedger = Buffer.from("synthetic unreadable ledger");
+  writeFileSync(ledger, unreadableLedger);
+  await start("A", upgradedApp, { SOLARA_NATIVE_SYNC: "0" });
+  await until("the damaged installation selects its engine", async () => await engine("A") !== "undecided", false);
+  assert.equal(await engine("A"), "swift", "the fallback override keeps the migrated installation on Swift");
+  await until("sealed missing part rebuilds", async () => (await peer.A.probe("sync.status")).swiftRepair === "repaired");
+  await until("sealed repair publishes the pending edit", async () => Object.values(JSON.parse((await client("B").view()).bookmarks).nodes)
+    .some(({ url }) => url === bookmarkURL("sealed-pending")));
+  assert.equal(metadata().deviceId, device);
+  assert.equal(metadata().v, 3);
+  assert.deepEqual(readFileSync(ledger), unreadableLedger);
+  assert.equal(await loginMatches("A"), true);
+  const operations = (await folderBatches("B")).filter((batch) => batch.device === device).flatMap((batch) => batch.operations);
+  assert.equal(operations.filter((op) => op.value?.u === bookmarkURL("sealed-pending")).length, 1);
+  console.log("PASS sealed part repair preserved the installation and unreadable ledger and published the held edit once");
+
+  await quit("A");
+  removePart();
+  const offlineFolder = resolve(scratch, "offline-for-stop");
+  renameSync(folder, offlineFolder);
+  try {
+    await start("A", upgradedApp);
+    await until("the second repair is still pending with the folder offline", async () =>
+      (await peer.A.probe("sync.status")).swiftRepair === "pending", false);
+    assert.equal((await client("A").stop()).ok, true);
+    assert.equal(metadata().enabled, false);
+    assert.equal(readdirSync(directory).some((name) => name.startsWith("sync-checkpoint-part-")), false);
+    assert.deepEqual(readFileSync(ledger), unreadableLedger);
+  } finally {
+    renameSync(offlineFolder, folder);
+  }
+  console.log("PASS Stop from damaged segmented state preserved the local password ledger and removed checkpoint parts");
+}
+
+async function testHandover() {
   await start("A", sourceApp);
   await start("B", sourceApp);
   for (const mark of ["baseline", "renamed-while-pending", "deleted-while-pending"]) await addBookmark("A", mark);
+  for (const mark of repairBookmarks) {
+    const parent = await client("A").addFolder(title(mark));
+    assert.ok(parent, "the bookmark repair fixture has a dedicated folder");
+    repairParents.set(mark, parent);
+  }
   await client("A").profile({ theme });
   await client("A").settings({ appearance: "dark" });
   await client("A").command("pinTabs", [await client("A").open(pinURL)], true);
@@ -213,6 +320,17 @@ try {
   const installation = currentDevice(await client("A").view());
   assert.ok(installation, "the source device has a Sync identity");
   assert.deepEqual(pendingBatches("A"), [], "nothing pending before the read-only folder");
+  if (refusedDowngrade) {
+    await until("A saves its extension sync preference after migration", async () => (
+      await peer.A.probe("sync.driver", { action: "setType", type: "extensions", enabled: false })
+    ).ok === true, false);
+    const preferences = JSON.parse(readFileSync(resolve(scratch, "A", "sync.json"), "utf8"));
+    assert.equal(preferences.v, 3);
+    assert.equal(preferences.types.extensions, false);
+    assert.equal((await client("A").view()).sync.enabled, true);
+    assert.equal(await engine("A"), "swift");
+    console.log("PASS the settings toggle preserved the segmented sync installation");
+  }
 
   setWritable(folder, false);
   try {
@@ -238,6 +356,8 @@ try {
   } finally {
     setWritable(folder, true);
   }
+
+  if (refusedDowngrade) return verifyDowngradeRefused(installation);
 
   await addBookmark("B", "B-while-A-updates");
   await start("A", upgradedApp);
@@ -310,10 +430,15 @@ try {
   await addBookmark("A", "after-repair");
   await verify("the launch after the repair runs Swift and converges");
   const ops = (await folderBatches("B")).filter((batch) => batch.device === installation).flatMap((batch) => batch.operations);
-  for (const mark of ["after-damage", "pending-before-state-damage", "after-repair"]) {
+  for (const mark of repairBookmarks) {
     assert.equal(ops.filter((op) => op.value?.u === bookmarkURL(mark)).length, 1, `${mark} was published once`);
   }
   console.log("PASS the repairs and the subsequent launch published each edit once");
+}
+
+try {
+  if (sealedRepair) await verifySealedPartRepair();
+  else await testHandover();
 } finally {
   await Promise.allSettled(Object.keys(peer).map(quit));
   server.close();

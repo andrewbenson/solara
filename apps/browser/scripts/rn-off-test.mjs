@@ -823,7 +823,7 @@ async function runNativeSync() {
     };
     const bFiles = () => {
       const doc = JSON.parse(readFileSync(join(b.data, "sync.json"), "utf8"));
-      const namespace = doc.v === 2 ? `sync-pairing-${doc.joinTransaction}-` : "";
+      const namespace = doc.v === 2 || doc.v === 4 ? `sync-pairing-${doc.joinTransaction}-` : "";
       return { device: doc.deviceId, namespace, path: (name) => join(b.data, namespace + name) };
     };
     const repaired = async (label) => {

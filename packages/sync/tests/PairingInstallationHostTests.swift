@@ -394,9 +394,16 @@ final class PairingInstallationHostTests: XCTestCase {
     try f.host.acknowledgeReady(transaction: transaction, generation: 1)
     try JSONSerialization.data(withJSONObject: ["set:appearance": ["v": "edited"], "prof:synced-default": profile]).write(to: authoritative)
     XCTAssertNil(try f.host.reconcileApplied(operation))
+    let metadata = f.data.appendingPathComponent("sync.json")
+    var migrated = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as? [String: Any])
+    migrated["v"] = 4
+    migrated["checkpointFormat"] = 1
+    try JSONSerialization.data(withJSONObject: migrated).write(to: metadata)
     f.recreate()
     XCTAssertNoThrow(try f.host.acknowledgeReady(transaction: transaction, generation: 1))
     XCTAssertEqual(f.host.committedState(), .installed)
+    XCTAssertNoThrow(try f.host.stopCurrentInstallation())
+    XCTAssertNil(f.host.committedState())
   }
 
   func testCommittedRecoveryStateUsesDurableAdmissionAndStopHighwater() throws {

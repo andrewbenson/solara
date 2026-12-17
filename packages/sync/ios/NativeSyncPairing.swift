@@ -40,7 +40,7 @@ struct NativeSyncInstallationDocument: Sendable {
 
   mutating func save(admitted: @Sendable () -> Bool) throws {
     fields["scopes"] = nil
-    let next = JSONValue.object(fields).text()
+    let next = JSONValue.object(LegacySyncMetadata.diskDocument(fields)).text()
     guard try DocumentStore.compareAndWrite("sync.json", expected: text.map { Data($0.utf8) }, contents: next, admitted: admitted)
     else { throw PairingInstallationHost.Failure.unavailable }
     text = next

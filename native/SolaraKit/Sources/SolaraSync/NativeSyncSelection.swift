@@ -38,6 +38,10 @@ public final class NativeSyncLatch: Sendable {
 
   public var undecidedSwift: Bool { decision.withLock { $0 == nil && swiftByDefault } }
 
+  public func requireSwift() {
+    decision.withLock { $0 = .swift }
+  }
+
   public func repairWithJavaScript() -> Bool {
     decision.withLock { decided in
       guard decided == nil, swiftByDefault else { return false }

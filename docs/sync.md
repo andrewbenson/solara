@@ -579,9 +579,9 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
 
 From 0.4.11 every build runs sync on the Swift engine (`native/SolaraKit/Sources/SolaraSync`, driven by
 `packages/sync/ios/SyncSession.swift`); before that only nightly builds did, and stable ran the TypeScript engine
-below. `SOLARA_NATIVE_SYNC=0` brings the TypeScript engine back as a fallback (docs/kill-switches.md › Sync). Both
-read and write the same folder format, `sync.json` and sealed state, so Macs on either engine sync together, and a
-Mac switching engines keeps its device and state. When Swift claims sync it takes over what JS left pending: the
+below. `SOLARA_NATIVE_SYNC=0` selects the TypeScript fallback for an installation that still has a monolithic
+checkpoint (docs/kill-switches.md › Sync). Once the Mac saves a segmented checkpoint, it keeps running Swift even
+with the override set. The engines share the same sync folder format, so Macs running either engine can sync together. When Swift claims sync it takes over what JS left pending: the
 saved outbox, journalled batches (`sync-journal.nns`, `sync-journal-b-*`) published once under their own seqs, the
 password ledger and a join committed but not yet bootstrapped. JS taking over from Swift counts a batch Swift marked
 `publication: 1` as published only when the folder holds the same batch. The default
@@ -590,8 +590,10 @@ to a bookmark, settings, the profile, its theme and history, then starts the upg
 bundle with that same data directory. The test verifies convergence and a single publication
 of each edit. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
 is repaired by Swift in that same launch, exactly as JS's load repairs it (`NativeSyncCheckpointStorage.admitLive`
-with `repairing`, `LegacySyncRecovery.load` with `repairing`), and stays on Swift; only a damage Swift refuses to
-touch runs JS for that launch (docs/kill-switches.md › Sync). `upgrade-handover-e2e.mjs` repairs a damaged batch and
+with `repairing`, `LegacySyncRecovery.load` with `repairing`). If a segmented checkpoint loses a part, Swift
+rebuilds from the sync folder with the same device identity and pending journal. Password sync holds an unreadable
+ledger without replacing it. Stop remains available. A repair refusal can select JS only for a monolithic checkpoint
+(docs/kill-switches.md › Sync). `upgrade-handover-e2e.mjs` repairs a damaged batch and
 then an unreadable state holding a pending batch, and `rn-off-test.mjs sync` repairs a damaged batch, an empty delta
 of a lost compaction, an unparsable delta and an unreadable state with React Native off, and a repair killed between
 two removals.
@@ -606,8 +608,7 @@ completion all go to that owner, which then refreshes and schedules. JS never cl
 with React Native on it waits for the owner (`nativeSyncStarted`), forwards its actions to it, and mirrors what Swift
 sends (`nativeSyncPresentation`, `nativeSyncProjection`) into `useSync` and its copy of `sync.json` for its callers; a
 React Native reload doesn't touch the owner. A damaged local state is repaired by the owner's first cycle, the same with
-React Native on or off. With React Native off a launch whose latch picks JS (the `=0` fallback, or a damaged state Swift
-refuses to repair) syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in
+React Native on or off. With React Native off a launch whose latch picks JS for a monolithic installation syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in
 Settings, and leaves the state untouched for a launch with React Native on.
 
 ## Cycle

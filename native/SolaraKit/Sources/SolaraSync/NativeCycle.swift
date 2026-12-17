@@ -467,6 +467,7 @@ private final class NativeCycle {
       saved = JSMap(scopes.map { name, scope in
         var fields = scope.json.object!
         fields["base"] = .object(scope.base.mapValues { .string(BookmarkString.encode($0)) })
+        fields[ScopeState.historyBaselineExpiryField] = scope.historyBaselineExpiry.map(JSONValue.number)
         return (BookmarkString.encode(name), .object(fields))
       })
       effects = []
@@ -559,7 +560,9 @@ private final class NativeCycle {
       }
     }
     if cycle.scanDeferred { return .deferred }
-    return recovery?.permitsApply("ext:") != false ? .applied : .held
+    if recovery?.permitsApply("ext:") == false { return .held }
+    if scope != "app" { removeExpiredHistoryBaselines(state, now: snapshot.now) }
+    return .applied
   }
 
   private func appAdapters(_ app: ScopeState) -> [SyncAdapter] {

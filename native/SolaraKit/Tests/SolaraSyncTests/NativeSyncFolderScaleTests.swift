@@ -12,6 +12,253 @@ import Testing
   private let scope = "p:fixture"
   private let start = 1_800_000_000_000.0
 
+  @Test func expiredHistoryBaselinesOnlyRetainLiveOrPendingEvidence() {
+    let state = ScopeState()
+    let old: JSONValue = ["vt": [.number(start - historyWindowMs - 1)]]
+    let recent: JSONValue = ["vt": [.number(start)]]
+    let keys = ["h:expired", "h:record", "h:pending", "h:queued", "h:recent", "bookmark:unrelated"]
+    for key in keys { state.base[key] = old.bookmarkText() }
+    state.base["h:recent"] = recent.bookmarkText()
+    state.records["h:record"] = SyncRecord(h: "000000001.0000.local", v: old, o: Origin("local", 1))
+    state.unapplied = ["h:pending"]
+    state.outbox = [Op(k: "h:queued", h: "000000001.0000.local", v: .null)]
+    removeExpiredHistoryBaselines(state, now: start)
+    #expect(state.base.keys == Array(keys.dropFirst()))
+  }
+
+  @Test func twoYearsOfHistoryBaselineCleanup() {
+    let state = ScopeState()
+    let day = 86_400_000.0
+    let old: JSONValue = ["vt": [.number(start - 730 * day)]]
+    let recent: JSONValue = ["vt": [.number(start)]]
+    for index in 0..<12_000 { state.base["h:fixture-\(index)"] = (index < 6_000 ? old : recent).bookmarkText() }
+    let clock = ContinuousClock()
+    let first = clock.measure { removeExpiredHistoryBaselines(state, now: start) }
+    let quiet = clock.measure { removeExpiredHistoryBaselines(state, now: start + 1) }
+    print("history baseline cleanup first=\(first) quiet=\(quiet)")
+    #expect(state.base.count == 6_000)
+    #expect(first < .seconds(2))
+    #expect(quiet < .milliseconds(5))
+    removeExpiredHistoryBaselines(state, now: start + historyWindowMs + 1)
+    #expect(state.base.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func checkpointWriteVolume(cold: Bool) async throws {
+    if cold && ProcessInfo.processInfo.environment["SOLARA_SYNC_SCALE"] != "1" { return }
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("folder")
+    let local = root.appendingPathComponent("local")
+    try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+    let vault = SyncVault(folder: folder, keys: keys)
+    let size = 3_000
+    let checkpointScope = "app"
+    let before = ScopeState()
+    before.joined = true
+    if cold {
+      let tag = keys.scopeTag(checkpointScope)
+      let directory = vault.chainURL.appendingPathComponent(tag)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let padding = Data(repeating: 0x78, count: 1_500_000)
+      let old = start - ScopeOptions().pruneGrace - 2
+      for i in 1...size {
+        try autoreleasepool {
+          var body = Data(#"{"v":1,"kind":"log","device":"peer","seq":\#(i),"at":\#(old),"ops":[{"k":"fixture","h":"000000001.0000.peer","v":""#.utf8)
+          body.append(padding)
+          body.append(contentsOf: #""}]}"#.utf8)
+          let id = SyncKeys.newFileId()
+          try keys.seal(body, scopeTag: tag, fileId: id).write(to: directory.appendingPathComponent("\(id).nns"))
+          before.files[id] = FileMeta(d: "peer", k: .log, s: Double(i), at: old)
+        }
+      }
+      before.vv["peer"] = Double(size)
+      let witness = SnapshotFile(device: "peer", at: old, vv: before.vv, seen: [:], records: [:])
+      _ = try vault.writeToExistingChain(scope: checkpointScope, payload: Data(witness.json.bookmarkText().utf8))
+    } else {
+      try vault.createChain()
+    }
+    let metadata: JSONValue = ["v": 1, "enabled": true, "deviceId": "local", "lastSyncedAt": .number(start)]
+    try Data(metadata.bookmarkText().utf8).write(to: local.appendingPathComponent("sync.json"))
+    let state: JSONValue = [checkpointScope: before.json]
+    try Data(keys.seal(Data(state.bookmarkText().utf8), scopeTag: "local", fileId: "state").base64EncodedString().utf8)
+      .write(to: local.appendingPathComponent("sync-state.nns"))
+
+    let meter = CheckpointWriteMeter(directory: local)
+    let clock = Clock(device: "local", now: { start })
+    var volumes: [Int] = []
+    var converged = false
+    for cycle in 1...(cold ? 80 : 3) {
+      let now = start + Double(cycle) * 1_000
+      let storage = try NativeSyncCheckpointStorage(directory: local, keys: keys, boundary: meter.observe)
+      let admission = try await storage.admitLive(sealedPasswords: false, now: now)
+      var document = admission.recovery.document
+      let restored = ScopeState(json: try #require(document["scopes"]?[checkpointScope]))
+      var options = ScopeOptions()
+      admission.journal.configure(&options)
+      let checked = Mutex(0)
+      let transport = NativeSyncFolderTransport(folder: folder, keys: keys, sealedPasswords: false, scanShouldYield: { _ in
+        checked.withLock {
+          $0 += 1
+          return $0 > 400
+        }
+      })
+      let replay = try await syncScope(scope: checkpointScope, state: restored, transport: transport, adapters: [], clock: clock,
+        device: "local", now: { now }, options: options)
+      document["scopes"] = [checkpointScope: restored.json]
+      document["lastSyncedAt"] = .number(now)
+      let bytes = try await meter.save { try await admission.checkpoint.save(document: document) }
+      volumes.append(bytes)
+      let fields = try #require(restored.json.object).map { ($0.key, $0.value.bookmarkText().utf8.count) }
+        .sorted { $0.0 < $1.0 }.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
+      print("checkpoint cold=\(cold) cycle=\(cycle) bytes=\(bytes) state=\(meter.size("sync-state.nns")) \(fields)")
+      if cold && !replay.scanDeferred && restored.files.count <= 2 {
+        converged = true
+        break
+      }
+    }
+    print("checkpoint cold=\(cold) total=\(volumes.reduce(0, +)) maxSave=\(volumes.max() ?? 0)")
+    if cold {
+      #expect(converged)
+      #expect(volumes.reduce(0, +) < 400_000_000)
+      #expect((volumes.max() ?? 0) < 8_000_000)
+    } else {
+      #expect(volumes.dropFirst().allSatisfy { (1..<4_096).contains($0) })
+    }
+  }
+
+  @Test func browsingCheckpointWriteVolume() async throws {
+    let directory = scratch()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let profiles = ["personal", "work", "research"]
+    let devices = ["local", "desktop", "laptop"]
+    let positionKey = "pin:weekly-planning"
+    var scopes: JSONObject = ["app": browsingScope(devices).json]
+    for (index, profile) in profiles.enumerated() {
+      let replica = browsingScope(devices)
+      let pages = [23_000, 9_000, 4_600][index]
+      let day = 86_400_000.0
+      for page in 0..<pages {
+        let title = "Reference \(page): background, examples and related reading"
+        let url = "https://library-\(page % 73).example.test/collection/\(profile)/topics/reference-and-resources/article-\(page)"
+        let last = start - Double(page % 89) * day - Double(page) * 1_000
+        let visits = page % 3 == 0 ? [last - 730 * day, last - 35 * day, last] : [last]
+        browsingRecord(replica, "h:\(url)", ["t": .string(title), "n": .number(Double(visits.count)), "vt": .array(visits.map(JSONValue.number))],
+          from: devices[page % devices.count])
+      }
+      for bookmark in 0..<[1_800, 1_200, 600][index] {
+        browsingRecord(replica, "bm:bookmark-\(bookmark)", ["u": .string("https://reading.example.test/archive/\(bookmark)"),
+          "t": .string("Reading list item \(bookmark)"), "p": .string("folder-\(bookmark % 45)"), "i": .number(Double(bookmark))])
+      }
+      for device in devices {
+        let tabs: [JSONValue] = (0..<30).map {
+          ["u": .string("https://reading.example.test/\(profile)/workspace/\($0 % 6)/document/\($0)"), "t": .string("Working notes \($0)")]
+        }
+        browsingRecord(replica, "tabs:\(device)", ["n": .string(device), "tabs": .array(tabs)], from: device)
+      }
+      for pin in 0..<80 {
+        browsingRecord(replica, "pin:tab-\(pin)", ["u": .string("https://projects.example.test/space/\(pin % 6)/board/\(pin)"),
+          "t": .string("Project board \(pin)"), "s": .string("space-\(pin % 6)")])
+      }
+      browsingRecord(replica, positionKey, ["u": "https://projects.example.test/planning", "t": "Weekly planning", "s": "space-0"])
+      for extensionIndex in 0..<16 {
+        browsingRecord(replica, "ext:fixture-\(extensionIndex)", ["n": .string("Extension \(extensionIndex)"), "e": true])
+      }
+      for login in 0..<120 {
+        browsingRecord(replica, "pw:https://login-\(login).example.test:fixture",
+          ["o": .string("https://login-\(login).example.test"), "u": "fixture", "p": "synthetic"])
+      }
+      scopes["p:" + profile] = replica.json
+    }
+    let metadata: JSONValue = ["v": 1, "enabled": true, "deviceId": "local", "lastSyncedAt": .number(start),
+      "profiles": .object(JSONObject(profiles.map { ($0, ["syncId": .string($0), "enabled": true]) }))]
+    try Data(metadata.bookmarkText().utf8).write(to: directory.appendingPathComponent("sync.json"))
+    try Data(keys.seal(Data(JSONValue.object(scopes).bookmarkText().utf8), scopeTag: "local", fileId: "state").base64EncodedString().utf8)
+      .write(to: directory.appendingPathComponent("sync-state.nns"))
+
+    let meter = CheckpointWriteMeter(directory: directory)
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys,
+      pruningIsAnchored: { true }, boundary: meter.observe)
+    let initial = meter.size("sync-state.nns")
+    print("browsing initial=\(initial)")
+    #expect((23_500_000...25_300_000).contains(initial))
+    for (name, scope) in scopes {
+      let fields = try #require(scope.object).map { ($0.key, $0.value.bookmarkText().utf8.count) }
+      print("browsing scope=\(name) total=\(scope.bookmarkText().utf8.count) "
+        + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " "))
+    }
+    let profile = "p:personal"
+    let tabs = try #require(scopes[profile]?["records"]?["tabs:local"]?["v"]?["tabs"]?.array)
+    let historyKey = "h:https://library-0.example.test/collection/personal/topics/reference-and-resources/article-0"
+    let history = try #require(scopes[profile]?["records"]?[historyKey]?["v"]?.object)
+    let visits = try #require(history["vt"]?.array)
+    let transport = BrowsingTransport()
+    let actions: [(String, BrowsingEdit?, Int?)] = [
+      ("warm", nil, nil),
+      ("history-revisit", BrowsingEdit("h:", historyKey, ["t": history["t"]!, "n": 4, "vt": .array(visits + [.number(start + 60_000)])]), 1_000_000),
+      ("history-new", BrowsingEdit("h:", "h:https://new-reading.example.test/notes", ["t": "New reading", "n": 1, "vt": [.number(start + 120_000)]]), 1_000_000),
+      ("tab-move", BrowsingEdit("tabs:", "tabs:local", ["n": "local", "tabs": .array([tabs[10]] + tabs.prefix(10) + tabs.dropFirst(11))]), 256_000),
+      ("pin-edit", BrowsingEdit("pin", positionKey, ["u": "https://projects.example.test/planning", "t": "Weekly planning", "s": "space-1"]), 256_000),
+      ("quiet", nil, 4_096),
+    ]
+    for (cycle, action) in actions.enumerated() {
+      let (name, adapter, ceiling) = action
+      let now = start + Double(cycle) * 60_000
+      let admission = try await storage.admitLive(sealedPasswords: false, now: now)
+      var document = admission.recovery.document
+      var saved = try #require(document["scopes"]?.object)
+      let replica = ScopeState(json: try #require(saved[profile]))
+      let clock = Clock(device: "local", last: document["clock"]?.string, now: { now })
+      var options = ScopeOptions()
+      admission.journal.configure(&options)
+      options.canCompact = { false }
+      let result = try await syncScope(scope: profile, state: replica, transport: transport, adapters: adapter.map { [$0] } ?? [],
+        clock: clock, device: "local", now: { now }, options: options)
+      #expect(result.published == (adapter == nil ? 0 : 1))
+      if result.published > 0 { document["clock"] = .string(clock.last) }
+      saved[profile] = replica.json
+      document["scopes"] = .object(saved)
+      document["lastSyncedAt"] = .number(now)
+      let began = ContinuousClock.now
+      if cycle == 0 { print("migration measured start") }
+      let bytes = try await meter.save {
+        try await admission.checkpoint.save(document: document, pruning: admission.recovery.journal)
+      }
+      if cycle == 0 { print("migration measured end \(began.duration(to: .now))") }
+      if name == "quiet" {
+        let metadata = try await storage.read("sync.json")
+        if case .contents(let text) = metadata {
+          #expect(try JSONValue.parseBookmark(text, strictSyntax: true)["lastSyncedAt"] == .number(now))
+        } else {
+          Issue.record("Missing checkpoint metadata after a quiet cycle")
+        }
+      }
+      print("browsing action=\(name) checkpoint=\(bytes) partReads=\(meter.partReads) state=\(meter.size("sync-state.nns")) segments=\(meter.segmentSize())")
+      if cycle > 0 { #expect(meter.partReads < 1_000_000) }
+      if let ceiling { #expect(ceiling == 0 ? bytes == 0 : (1..<ceiling).contains(bytes)) }
+    }
+    #expect(meter.journalsPruned == 4)
+  }
+
+  private func browsingScope(_ devices: [String]) -> ScopeState {
+    let replica = ScopeState()
+    replica.joined = true
+    replica.seq = 20
+    replica.snapshotAt = start
+    for device in devices {
+      replica.vv[device] = 20
+      if device != "local" { replica.extra[device] = [22, 23] }
+      replica.seen[device] = start - 60_000
+    }
+    return replica
+  }
+
+  private func browsingRecord(_ replica: ScopeState, _ key: String, _ value: JSONValue, from device: String = "local") {
+    replica.records[key] = SyncRecord(h: editHLC(Stamped(at: start - 86_400_000), device), v: value, o: Origin(device, 20))
+    replica.base[key] = syncCanonical(value)
+  }
+
   @Test(.enabled(if: ProcessInfo.processInfo.environment["SOLARA_SYNC_SCALE"] == "1"))
   func replayReceiptUsesBoundedMemory() async throws {
     let folder = scratch()
@@ -562,6 +809,109 @@ import Testing
     }
     precondition(status == KERN_SUCCESS)
     return (info.phys_footprint, UInt64(info.ledger_phys_footprint_peak))
+  }
+}
+
+private final class BrowsingEdit: SyncAdapter {
+  let prefix: String
+  let key: String
+  let value: JSONValue
+
+  init(_ prefix: String, _ key: String, _ value: JSONValue) {
+    self.prefix = prefix
+    self.key = key
+    self.value = value
+  }
+
+  func extract(_ context: ExtractContext) async throws -> Extraction? {
+    Extraction(values: [(key, value)], ignore: { _ in true })
+  }
+
+  func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
+    true
+  }
+}
+
+private actor BrowsingTransport: SyncTransport {
+  private var files: [(id: String, payload: String)] = []
+
+  func write(_ scope: String, _ payload: String) async throws -> String {
+    let id = SyncKeys.newFileId()
+    files.append((id, payload))
+    return id
+  }
+
+  func read(_ scope: String, _ known: [String]) async throws -> Listing {
+    Listing(files: files.filter { !known.contains($0.id) }, pending: ["evicted-log"],
+      damaged: [("damaged-log", 10)], present: files.map(\.id) + ["evicted-log", "damaged-log"])
+  }
+
+  func remove(_ scope: String, _ ids: [String]) async throws {}
+}
+
+private final class CheckpointWriteMeter: Sendable {
+  private let directory: URL
+  private let writes = Mutex((bytes: 0, inodes: Set<UInt64>()))
+  private let reads = Mutex(0)
+  private let pruned = Mutex(0)
+
+  var journalsPruned: Int { pruned.withLock { $0 } }
+  var partReads: Int { reads.withLock { $0 } }
+
+  init(directory: URL) { self.directory = directory }
+
+  func size(_ name: String) -> Int {
+    let attrs = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
+    return (attrs?[.size] as? NSNumber)?.intValue ?? 0
+  }
+
+  func segmentSize() -> Int {
+    ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+      .filter { $0.hasPrefix("sync-checkpoint-part-") }.reduce(0) { $0 + size($1) }
+  }
+
+  func observe(_ step: String) {
+    if step == "journalPruned" {
+      pruned.withLock { $0 += 1 }
+      return
+    }
+    if step.hasPrefix("checkpointPartRead:"), let bytes = Int(step.dropFirst("checkpointPartRead:".count)) {
+      reads.withLock { $0 += bytes }
+      return
+    }
+    if step.hasPrefix("sync-checkpoint-part-") {
+      countIfNew(step)
+      return
+    }
+    let name: String
+    switch step {
+    case "stateStaged": name = "sync-checkpoint-state.nns"
+    case "prepared": name = "sync-checkpoint.nns"
+    case "stateWritten": name = "sync-state.nns"
+    case "metadataWritten": name = "sync.json"
+    default: return
+    }
+    countIfNew(name)
+  }
+
+  private func countIfNew(_ name: String) {
+    let path = directory.appendingPathComponent(name).path
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+      let inode = attrs[.systemFileNumber] as? NSNumber, let size = attrs[.size] as? NSNumber
+    else { return }
+    writes.withLock {
+      if $0.inodes.insert(inode.uint64Value).inserted { $0.bytes += size.intValue }
+    }
+  }
+
+  func save(_ write: () async throws -> NativeSyncCheckpoint.Generation) async rethrows -> Int {
+    writes.withLock { $0 = (0, []) }
+    reads.withLock { $0 = 0 }
+    countIfNew("sync-state.nns")
+    countIfNew("sync.json")
+    writes.withLock { $0.bytes = 0 }
+    _ = try await write()
+    return writes.withLock { $0.bytes }
   }
 }
 

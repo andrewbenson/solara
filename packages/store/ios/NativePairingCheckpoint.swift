@@ -20,7 +20,8 @@ extension NativeStore {
     let before = try Data(contentsOf: documentURL)
     guard before.count <= 4 * 1024 * 1024, let document = try JSONSerialization.jsonObject(with: before) as? [String: Any],
       let bootstrap = document["bootstrap"] as? [String: Any],
-      document["v"] as? Int == 2, document["enabled"] as? Bool == true,
+      document["enabled"] as? Bool == true,
+      document["v"] as? Int == ((document["checkpointFormat"] as? Int == 1) ? 4 : 2),
       document["joinTransaction"] as? String == operation["transaction"] as? String,
       bootstrap["generation"] as? NSNumber == operation["generation"] as? NSNumber,
       let actualLinks = document["profiles"] as? [String: Any],

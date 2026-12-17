@@ -112,6 +112,19 @@ final class PairingFirstInstallationTests: XCTestCase {
     try assertFreshArm(f, service)
   }
 
+  func testSegmentedUnpairedInstallationCanAddADevice() throws {
+    let f = try Fixture()
+    try f.enable()
+    let url = f.data.appendingPathComponent("sync.json")
+    var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    document["v"] = 3
+    document["checkpointFormat"] = 1
+    try JSONSerialization.data(withJSONObject: document).write(to: url)
+    let service = service(f)
+    defer { shutdown(service) }
+    try assertFreshArm(f, service)
+  }
+
   func testVersionOneUpgradeWithEmptyPairingDirectoryCanArm() throws {
     let f = try Fixture()
     try f.enable()

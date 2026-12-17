@@ -86,7 +86,14 @@ async function prepareTrusted(data, folder) {
   await driver.drive("rename", { name: fixtureName });
   const { id } = await driver.run("createProfile", { name: extraProfile });
   assert.ok(id);
-  assert.equal((await driver.create()).ok, true);
+  const accounting = file(data, "Application Support/sync-pairing/accounting.json");
+  await until("trusted app restores pairing accounting before enabling sync", () => existsSync(accounting), trusted);
+  await until("trusted app enables sync", async () => {
+    const result = await driver.create();
+    if (result.ok) return true;
+    assert.equal(result.error, "Sync storage is unavailable.");
+    return false;
+  }, trusted);
   await sync(trusted);
   await until("trusted app publishes its default profile", () => doc(data).profiles?.default?.syncId
     && syncProbe(trusted).state().then((state) => state.status === "updated"), trusted);
@@ -139,6 +146,11 @@ try {
         await crash(interrupted, data, boundary);
         const binding = doc(data).bootstrap;
         assert.equal(binding.phase, "binding-persisted");
+        const namespace = `sync-pairing-${doc(data).joinTransaction}-`;
+        const state = file(data, namespace + "sync-state.nns");
+        const part = file(data, namespace + "sync-checkpoint-part-" + "a".repeat(26) + ".nns");
+        const unrelated = file(data, "sync-checkpoint-part-" + "b".repeat(26) + ".nns");
+        for (const path of [state, part, unrelated]) writeFileSync(path, "synthetic checkpoint");
         const offline = file(root, "offline");
         renameSync(folder, offline);
         const joining = await start(data, folder);
@@ -146,6 +158,9 @@ try {
         const stopped = doc(data);
         assert.equal(stopped.bootstrap?.phase, "stopped");
         assert.ok(stopped.stopGeneration > binding.generation);
+        assert.equal(existsSync(state), false);
+        assert.equal(existsSync(part), false);
+        assert.equal(existsSync(unrelated), true);
         await quit(joining);
         renameSync(offline, folder);
         const restarted = await start(data, folder);

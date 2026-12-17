@@ -97,6 +97,7 @@ type ProfileLink = {
 
 type SyncDoc = {
   v: 1 | 2;
+  checkpointFormat?: 1;
   bootstrap?: Bootstrap;
   joinTransaction?: string;
   installation?: PairingInstallation;
@@ -230,6 +231,7 @@ let cycleForcesPasswords = false;
 let locked = false;
 let loaded = true;
 let newerFormat = false;
+const NATIVE_CHECKPOINT = "This installation requires the native sync engine. You can still stop sync.";
 const NEWER_FORMAT = "This Mac's sync settings were saved by a newer version of Solara. Update Solara to keep syncing.";
 const PASSWORDS_FROM_NEWER_VERSION = "Passwords aren't syncing: a newer version of Solara saved this Mac's password records. Update Solara to sync passwords again.";
 const passwordsRefused = () => syncRedesign.on && doc.types.passwords && ledgerFromNewerVersion();
@@ -293,15 +295,38 @@ const passwordAdapters = new Map<string, Adapter>();
 const extensionAdapters = new Map<string, ExtensionsAdapter>();
 
 let recoveringNativeState = false;
+let nativeCheckpointOnly = false;
+let nativePreferenceWrites = Promise.resolve(true);
+let pendingNativePreferences: { desired: SyncDoc } | undefined;
+
+type DiskSyncMetadata = Omit<SyncDoc, "v"> & { v: number };
+
+function logicalSyncDocument(saved: DiskSyncMetadata): SyncDoc {
+  if (isObject(saved) && saved.enabled === true && saved.checkpointFormat === 1) {
+    if (saved.v === 3) return { ...saved, v: 1 };
+    if (saved.v === 4) return { ...saved, v: 2 };
+  }
+  return saved as SyncDoc;
+}
+
+function diskSyncMetadata(fields: Omit<SyncDoc, "scopes">): string {
+  if (fields.enabled && fields.checkpointFormat === 1) return JSON.stringify({ ...fields, v: fields.v === 2 ? 4 : 3 });
+  const { checkpointFormat: _format, ...metadata } = fields;
+  return JSON.stringify(metadata);
+}
 
 function load() {
   if (recoveringNativeState) return;
   try {
     const json = readDocument(DOC);
     if (json) {
-      const saved = JSON.parse(json) as SyncDoc;
-      newerFormat = !isObject(saved) || (saved.v !== 1 && (saved.v !== 2 || !bootstrapValid(saved)));
-      if (!newerFormat) doc = { ...emptyDoc(), ...saved, types: { ...defaultTypes(), ...saved.types }, scopes: {} };
+      const raw = JSON.parse(json) as DiskSyncMetadata;
+      const saved = logicalSyncDocument(raw);
+      const refused = !isObject(saved) || (saved.v !== 1 && (saved.v !== 2 || !bootstrapValid(saved)))
+        || (raw.enabled === true && raw.checkpointFormat === 1 && raw.v === saved.v);
+      nativeCheckpointOnly = !refused && raw.v !== saved.v && !nativeReplicaSelected();
+      newerFormat = refused || nativeCheckpointOnly;
+      if (!refused) doc = { ...emptyDoc(), ...saved, types: { ...defaultTypes(), ...saved.types }, scopes: {} };
       if (!newerFormat) loadRemovals();
     }
     savedJson = json ?? "";
@@ -573,21 +598,42 @@ const compactionDue = () =>
   Date.now() - compactedAt >= COMPACT_MS;
 
 function saveNativePreferences() {
-  if (nativeQuitPaused() || SyncNative?.nativeCheckpointPending?.()) return;
+  const expected = generation;
+  const request = { desired: copyJson(doc) };
+  let base: SyncDoc;
+  try {
+    base = pendingNativePreferences?.desired ?? (savedJson ? logicalSyncDocument(JSON.parse(savedJson)) : emptyDoc());
+  } catch { return Promise.resolve(false); }
+  pendingNativePreferences = request;
+  nativePreferenceWrites = nativePreferenceWrites.then(async () => {
+    for (let attempt = 0; attempt < 3 && expected === generation && !nativeQuitPaused() && !newerFormat; attempt++) {
+      const saved = await writeNativePreferences(base, request.desired);
+      if (!saved) continue;
+      if (expected === generation && readDocument(DOC) === saved.text) {
+        savedJson = saved.text;
+        if (pendingNativePreferences === request) doc = { ...saved.document, scopes: doc.scopes };
+      }
+      return true;
+    }
+    return false;
+  }).catch(() => false).finally(() => {
+    if (pendingNativePreferences === request) pendingNativePreferences = undefined;
+  });
+  return nativePreferenceWrites;
+}
+
+async function writeNativePreferences(base: SyncDoc, desired: SyncDoc) {
   const committed = readDocument(DOC);
-  if (committed && savedJson && committed !== savedJson) {
-    try {
-      const base = JSON.parse(savedJson) as SyncDoc;
-      const latest = JSON.parse(committed) as SyncDoc;
-      if (latest.deviceId !== doc.deviceId || latest.joinTransaction !== doc.joinTransaction || latest.enabled !== doc.enabled) return;
-      doc = mergeNativePreferences(base, doc, { ...latest, scopes: doc.scopes });
-      savedJson = committed;
-    } catch { return; }
-  }
-  const { scopes: _scopes, ...meta } = doc;
-  const text = JSON.stringify(meta);
-  if (text === savedJson || !writeDocumentIfCurrent(DOC, committed, text)) return;
-  savedJson = text;
+  const latest = committed ? logicalSyncDocument(JSON.parse(committed)) : emptyDoc();
+  if (latest.v !== desired.v || latest.deviceId !== desired.deviceId || latest.joinTransaction !== desired.joinTransaction || latest.enabled !== desired.enabled) return null;
+  const document = mergeNativePreferences(base, desired, latest);
+  document.checkpointFormat = latest.checkpointFormat;
+  const { scopes: _scopes, ...meta } = document;
+  const text = diskSyncMetadata(meta);
+  const written = text === committed || (SyncNative?.writeNativeSyncPreferences
+    ? await SyncNative.writeNativeSyncPreferences(committed, text)
+    : writeDocumentIfCurrent(DOC, committed, text));
+  return written ? { document, text } : null;
 }
 
 function receiptMetadata(value: SyncDoc) {
@@ -628,7 +674,7 @@ function saveLegacyMetadata() {
     const current = readDocument(DOC);
     if (!preserveThemeAcknowledgements(doc, current)) return;
     const { scopes, ...meta } = doc;
-    const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
+    const json = diskSyncMetadata(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
     if (json === savedJson) return;
     if (json === current || writeDocumentIfCurrent(DOC, current, json)) {
       savedJson = json;
@@ -642,7 +688,7 @@ function save() {
   void pushBookmarkSyncLinks();
   if (newerFormat || syncHeld()) return;
   if (nativeReplicaSelected()) {
-    if (!stoppingWithNative && (!doc.enabled || !pairingPending() || pairingAdmitted)) saveNativePreferences();
+    if (!stoppingWithNative && (!doc.enabled || !pairingPending() || pairingAdmitted)) void saveNativePreferences();
     return;
   }
   if (doc.v === 2 && (pairingAdmission || pairingRecovery)) return;
@@ -655,7 +701,7 @@ function save() {
     if (!pairingAdmitted) return;
     preserveThemeAcknowledgements(doc);
     const { scopes, ...meta } = doc;
-    const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
+    const json = diskSyncMetadata(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)])) } : meta);
     if (json !== savedJson) void writePairingDoc({ ...doc }, generation, false).catch(publishStalled);
   } else {
     saveLegacyMetadata();
@@ -953,7 +999,7 @@ type NativeCycleProjection =
   | { status: "unavailable" | "missing" | "reset" | "pairing-ready" | "pairing-offline" | "pairing-stalled" };
 
 function mergeNativePreferences(before: SyncDoc, current: SyncDoc, projected: SyncDoc): SyncDoc {
-  const merge = <T>(prior: Record<string, T>, local: Record<string, T>, remote: Record<string, T>) => {
+  const merge = <T>(prior: Record<string, T> = {}, local: Record<string, T> = {}, remote: Record<string, T> = {}) => {
     const merged = new Map(Object.entries(remote));
     for (const key of new Set([...Object.keys(prior), ...Object.keys(local)])) {
       if (JSON.stringify(prior[key]) === JSON.stringify(local[key])) continue;
@@ -1021,6 +1067,7 @@ function nativeHandoverRefused() {
 async function drainSyncWrites() {
   while (sealing) await sealing;
   await pairingWrites;
+  await nativePreferenceWrites;
 }
 
 function followNativeSync(native: NonNullable<typeof SyncNative>) {
@@ -1650,16 +1697,18 @@ export function adoptProfileThemeForImport(profileId: string): Promise<boolean> 
     if (link) delete link.themeAdopting;
     let accepted = false;
     try {
-      if (doc.v === 2 && !nativeReplicaSelected()) {
+      if (nativeReplicaSelected()) {
+        if (!await saveNativePreferences()) return false;
+      } else if (doc.v === 2 && !nativeReplicaSelected()) {
         await writePairingDoc({ ...doc }, expected, false);
       } else {
         for (let attempt = 0; attempt < 3; attempt++) {
           const { scopes, ...meta } = doc;
-          const json = JSON.stringify(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([key, state]) => [key, writtenSeq(state)])) } : meta);
+          const json = diskSyncMetadata(loaded ? { ...meta, seqs: Object.fromEntries(Object.entries(scopes).map(([key, state]) => [key, writtenSeq(state)])) } : meta);
           if (await saveDocument(DOC, json) === false || expected !== generation || persistenceRefused()) return false;
           if (readDocument(DOC) !== json) return false;
           const { scopes: currentScopes, ...currentMeta } = doc;
-          const current = JSON.stringify(loaded ? { ...currentMeta, seqs: Object.fromEntries(Object.entries(currentScopes).map(([key, state]) => [key, writtenSeq(state)])) } : currentMeta);
+          const current = diskSyncMetadata(loaded ? { ...currentMeta, seqs: Object.fromEntries(Object.entries(currentScopes).map(([key, state]) => [key, writtenSeq(state)])) } : currentMeta);
           if (current !== json) continue;
           savedJson = json;
           break;
@@ -1821,7 +1870,7 @@ async function writePairingDoc(next: SyncDoc, expected: number, phaseChange = tr
       const receiptsOnly = preserveThemeAcknowledgements(candidate, current);
       if (conflicts > 0 && !receiptsOnly) throw new Error(PAIRING_RECOVERY);
       const { scopes, ...meta } = candidate;
-      const json = JSON.stringify(meta);
+      const json = diskSyncMetadata(meta);
       if (!(await saveDocumentIfCurrent(DOC, current, json))) {
         if (++conflicts === 3) throw new Error(PAIRING_RECOVERY);
         continue;
@@ -1830,7 +1879,7 @@ async function writePairingDoc(next: SyncDoc, expected: number, phaseChange = tr
       if (readDocument(DOC) !== json || expected !== generation) throw new Error(PAIRING_RECOVERY);
       const latest = withPairingPreferences(candidate);
       const { scopes: _scopes, ...latestMeta } = latest;
-      if (JSON.stringify(latestMeta) !== json) { candidate = latest; continue; }
+      if (diskSyncMetadata(latestMeta) !== json) { candidate = latest; continue; }
       if (phaseChange) doc = latest;
       else { doc.types = latest.types; doc.profiles = latest.profiles; doc.seqs = latest.seqs; }
       savedJson = json;
@@ -1959,6 +2008,7 @@ async function recoverPairing(host: PairingNative | null) {
   if (doc.v === 2 && doc.bootstrap?.phase === "stopped") {
     publishUi({ status: "off", error: null });
     if (host) await deadline(host.stopInstallation(doc.installation ?? null, doc.stopGeneration ?? 0));
+    await SyncNative?.clearStoppedNativeCheckpoint?.(savedJson);
     return;
   }
   if (!host) throw new Error(PAIRING_RECOVERY);
@@ -2314,6 +2364,7 @@ async function stopPairing() {
     if (host) await deadline(host.stopInstallation(installed ?? null, stopGeneration));
     if (generation !== expected) return;
     await writePairingDoc(next, expected);
+    await SyncNative?.clearStoppedNativeCheckpoint?.(savedJson);
     locked = false;
     loaded = true;
     publishUi({ status: "off", error: null });
@@ -2541,6 +2592,22 @@ async function stopSyncInstallation(deleteData: boolean, interrupted?: () => boo
   }
   SyncNative?.invalidatePairing?.("stop");
   if (!metadataLoaded) load();
+  if (nativeCheckpointOnly && !interrupted?.()) {
+    if (stopping) return;
+    stopping = true;
+    try {
+      if (!await SyncNative?.stopNativeInstallation?.(deleteData, syncRedesign.on)) {
+        publishStalled("Solara couldn't save the stopped sync installation.");
+        return;
+      }
+      load();
+      generation++;
+      publishUi({ status: "off", error: null });
+      return "stopped";
+    } finally {
+      stopping = false;
+    }
+  }
   if (newerFormat || interrupted?.()) return;
   if (doc.v === 2 || pairingAdmission || pairingRecovery) {
     await stopPairing();
@@ -2590,21 +2657,23 @@ async function turnOff(native: NonNullable<typeof SyncNative>, deleteData: boole
   }
   if (interrupted?.()) return;
   const device = doc.deviceId;
-  if (!interrupted && device) await native.forget(device);
   const next = { ...emptyDoc(), folder, types: doc.types };
-  if (interrupted) {
-    if (interrupted()) return;
-    const { scopes: _scopes, ...meta } = next;
-    const text = JSON.stringify({ ...meta, seqs: {} });
-    try {
-      const saved = await saveDocument(DOC, text);
-      if (interrupted()) return;
-      if (saved === false || readDocument(DOC) !== text) throw new Error("Sync metadata write refused");
-      savedJson = text;
-    } catch {
-      publishStalled("Solara couldn't save the stopped sync installation.");
-      return;
+  const { scopes: _scopes, ...meta } = next;
+  const text = diskSyncMetadata({ ...meta, seqs: {} });
+  try {
+    const committed = readDocument(DOC);
+    const active = committed && logicalSyncDocument(JSON.parse(committed));
+    if (!active || !active.enabled || active.deviceId !== device || active.v !== doc.v
+      || !await saveDocumentIfCurrent(DOC, committed, text) || readDocument(DOC) !== text) {
+      throw new Error("Sync metadata write refused");
     }
+    if (interrupted?.()) return;
+    savedJson = text;
+    await native.clearStoppedNativeCheckpoint?.(text);
+    if (interrupted?.()) return;
+  } catch {
+    publishStalled("Solara couldn't save the stopped sync installation.");
+    return;
   }
   generation++;
   revivalBatches = new Map();
@@ -2617,7 +2686,7 @@ async function turnOff(native: NonNullable<typeof SyncNative>, deleteData: boole
   clearState();
   save();
   publishUi({ status: "off", error: null });
-  if (interrupted && device) await native.forget(device);
+  if (device) await native.forget(device);
   return deletionFailed ? "remoteDeletionFailed" as const : "stopped" as const;
 }
 
@@ -2929,7 +2998,9 @@ function startAdmittedSync(host?: PairingNative) {
   if (__DEV__ && SyncNative.nativeSyncTestSealed?.()) syncRedesign.on = true;
   if (nativeReplicaSelected() && SyncNative.nativeSyncMetadataAdmitted?.() === false) return refuseSyncRecovery();
   load();
-  if (newerFormat) return publishUi({ status: "unavailable", error: NEWER_FORMAT });
+  if (newerFormat) return nativeCheckpointOnly
+    ? publishUi({ status: "stalled", error: NATIVE_CHECKPOINT })
+    : publishUi({ status: "unavailable", error: NEWER_FORMAT });
   if (__DEV__) {
     (globalThis as { acSync?: object }).acSync = {
       useSync, syncNow, turnOnSync, enterRecoveryPhrase, stopSync, setTypeSynced, setProfileSynced, addRemoteProfile, removeRemoteProfile, setSyncFolder, folderInfo,

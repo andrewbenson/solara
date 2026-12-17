@@ -91,7 +91,6 @@ struct NativeSyncScanEntry {
       var meta = FileMeta(
         d: device, k: value["kind"] == "log" ? .log : .snapshot, s: value["seq"]?.number,
         vv: value["vv"].map(numbers), at: value["at"]!.number!)
-      meta.fingerprint = entry.fingerprint
       if meta.k == .log, journal?.belongs(to: device) == true {
         meta.batchDigest = NativeSyncJournal.digest(value)
         saved["orderedBatchDigest"] = .string(NativeSyncJournal.digest(value, sortedKeys: false))
@@ -104,7 +103,12 @@ struct NativeSyncScanEntry {
     self.saved = .object(saved)
   }
 
-  var file: FileMeta? { saved["file"].map(FileMeta.init(json:)) }
+  var file: FileMeta? {
+    guard let value = saved["file"] else { return nil }
+    var meta = FileMeta(json: value)
+    meta.fingerprint = saved["version"]?.string
+    return meta
+  }
   var unread: NativeSyncFolderTransport.ReplicaRead? {
     if let age = saved["damaged"]?.number { return .damaged(age) }
     if saved["pending"] == true { return .pending }

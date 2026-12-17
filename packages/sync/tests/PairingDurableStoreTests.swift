@@ -387,6 +387,24 @@ final class PairingDurableStoreTests: XCTestCase {
     XCTAssertEqual(restored?.revision, 0)
     XCTAssertEqual(restored?.reveals, [])
   }
+  func testCheckpointBatchUsesOneFullBarrierAndPlainReads() throws {
+    let root = try temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let barriers = Barriers()
+    let io = PairingPOSIXDurableIO(barriers: barriers)
+    try io.prepare(root)
+    barriers.calls = []
+    let first = root.appendingPathComponent("first")
+    let last = root.appendingPathComponent("last")
+    try io.stageBatchMember(Data([1]), at: first)
+    try io.stageBatchMember(Data([2]), at: last)
+    XCTAssertEqual(try io.readIfPresent(first, limit: 4), Data([1]))
+    XCTAssertNil(try io.readIfPresent(root.appendingPathComponent("missing"), limit: 4))
+    XCTAssertEqual(barriers.calls, ["file.sync", "file.sync"])
+    try io.syncBatchMember(at: last, finishing: true)
+    XCTAssertEqual(barriers.calls, ["file.sync", "file.sync", "directory.sync", "file.fullSync"])
+  }
+
   func testPOSIXFileBarrierFallbackPrecedesDirectoryPublication() throws {
     let root = try temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }

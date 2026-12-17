@@ -3,8 +3,26 @@ import SolaraModel
 import SolaraSyncCore
 
 public final class ScopeState: @unchecked Sendable {
-  public var records = JSMap<SyncRecord>()
-  public var base = JSMap<String>()
+  private var recordMap = JSMap<SyncRecord>()
+  private var baseMap = JSMap<String>()
+
+  public var records: JSMap<SyncRecord> {
+    get { recordMap }
+    _modify {
+      historyBaselineExpiry = nil
+      yield &recordMap
+    }
+  }
+
+  public var base: JSMap<String> {
+    get { baseMap }
+    _modify {
+      historyBaselineExpiry = nil
+      yield &baseMap
+    }
+  }
+  var historyBaselineExpiry: Double?
+  static let historyBaselineExpiryField = "historyBaselineExpiry"
   public var unapplied: [String] = []
   public var vv = JSMap<Double>()
   public var extra = JSMap<[Double]>()
@@ -53,12 +71,13 @@ public final class ScopeState: @unchecked Sendable {
     }
     snapshotAt = json["snapshotAt"]?.number ?? 0
     pending = json["pending"]?.number ?? 0
+    historyBaselineExpiry = json[Self.historyBaselineExpiryField]?.number
     for (key, value) in json.object ?? [:] where !ScopeState.knownKeys.contains(where: { $0.jsEquals(key) }) { unknown[key] = value }
   }
 
   static let knownKeys = [
     "records", "base", "unapplied", "vv", "extra", "files", "damaged", "pendingSince", "seq", "outbox", "journal", "seen", "joined", "awaitRemote",
-    "applyAs", "snapshotAt", "pending",
+    "applyAs", "snapshotAt", "pending", historyBaselineExpiryField,
   ]
 
   public var json: JSONValue {
@@ -756,7 +775,14 @@ private func pullNative(
   for entry in entries {
     try Task.checkCancellation()
     let known = state.files[entry.id]
-    if let known, !entry.isDownloaded || known.matches(entry.fingerprint) { continue }
+    if var known, !entry.isDownloaded || known.matches(entry.fingerprint) {
+      scanned[entry.id] = nil
+      if known.unknown["folderSnapshotOrigins"] != nil, known.vv != nil {
+        known.snapshotOrigins = known.snapshotOrigins
+        state.files[entry.id] = known
+      }
+      continue
+    }
     if let cached = NativeSyncScanEntry(scanned[entry.id], matching: entry) {
       if let log = cached.file, log.k == .log {
         state.files.removeValue(forKey: entry.id)

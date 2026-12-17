@@ -212,11 +212,15 @@ public struct NativeSyncJournal: Sendable {
       for entry in entries {
         try Task.checkCancellation()
         let known = state.files[entry.id]
-        if known != nil && !entry.isDownloaded { continue }
+        if known != nil && !entry.isDownloaded {
+          cache[entry.id] = nil
+          continue
+        }
         var meta: FileMeta?
         var orderedDigest: String?
         if let known, known.matches(entry.fingerprint), known.k != .log || known.batchDigest != nil || !known.d.jsEquals(device) {
           meta = known
+          cache[entry.id] = nil
         } else {
           let scanned: NativeSyncScanEntry
           if let cached = NativeSyncScanEntry(cache[entry.id], matching: entry) {

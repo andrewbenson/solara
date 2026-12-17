@@ -2,10 +2,33 @@ import Foundation
 
 public enum LocalDocuments {
   public struct CheckpointFiles: Sendable {
+    public struct PartStamp: Equatable, Sendable {
+      let device: Int32
+      let inode: UInt64
+      let size: Int64
+      let changeSeconds: Int
+      let changeNanoseconds: Int
+
+      init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        changeSeconds = info.st_ctimespec.tv_sec
+        changeNanoseconds = info.st_ctimespec.tv_nsec
+      }
+    }
+
     public enum Failure: Error { case refused }
 
     private static let namePattern = try! NSRegularExpression(
-      pattern: #"\A(?:sync\.json|sync-checkpoint\.nns|(?:sync-pairing-[0-9a-f]{64}-)?sync-state\.nns)\z"#)
+      pattern: #"\A(?:sync\.json|sync-checkpoint(?:-state)?\.nns|(?:sync-pairing-[0-9a-f]{64}-)?(?:sync-state\.nns|sync-checkpoint-part-[a-z2-7]{26}\.nns))\z"#)
+    public static let unpairedPartPrefix = "sync-checkpoint-part-"
+
+    public static func isCheckpointPart(_ name: String) -> Bool {
+      name.hasSuffix(".nns") && name.contains(unpairedPartPrefix)
+        && namePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+    }
+
     private let directory: URL
 
     public init(directory: URL) throws {
@@ -14,12 +37,34 @@ public enum LocalDocuments {
       self.directory = resolved
     }
 
-    public func withExclusiveAccess<T>(_ work: () throws -> T) throws -> T {
-      try PairingPOSIXDurableIO().withExclusiveDirectory(directory, work)
+    public func withExclusiveAccess<T>(wait: Bool = false, _ work: () throws -> T) throws -> T {
+      try PairingPOSIXDurableIO().withExclusiveDirectory(directory, wait: wait, work)
     }
 
     public func read(_ name: String) throws -> Data? {
       try PairingPOSIXDurableIO().readDurablyIfPresent(url(name), limit: Int.max)
+    }
+
+    public func readCurrent(_ name: String) throws -> Data? {
+      try PairingPOSIXDurableIO().readIfPresent(url(name), limit: Int.max)
+    }
+
+    public func readCheckpointPart(_ name: String) throws -> (bytes: Data, stamp: PartStamp)? {
+      guard let (bytes, stamp) = try PairingPOSIXDurableIO().readImmutableIfPresent(url(name), limit: Int.max) else { return nil }
+      return (bytes, PartStamp(stamp))
+    }
+
+    public func checkpointPartStamp(_ name: String) throws -> PartStamp? {
+      guard Self.isCheckpointPart(name) else { throw Failure.refused }
+      return try PairingPOSIXDurableIO().immutableStamp(try url(name)).map(PartStamp.init)
+    }
+
+    public func stageCheckpointPart(_ data: Data, at name: String) throws {
+      try PairingPOSIXDurableIO().stageBatchMember(data, at: url(name))
+    }
+
+    public func syncCheckpointPart(at name: String, finishing: Bool = false) throws {
+      try PairingPOSIXDurableIO().syncBatchMember(at: url(name), finishing: finishing)
     }
 
     public func readEvidence(_ name: String) throws -> Data? {
@@ -44,6 +89,16 @@ public enum LocalDocuments {
 
     public func replace(_ data: Data, at name: String) throws {
       try PairingPOSIXDurableIO().replace(data, at: url(name))
+    }
+
+    public func stageCheckpointState(_ data: Data) throws {
+      try PairingPOSIXDurableIO().stageDurably(data, at: url("sync-checkpoint-state.nns"))
+    }
+
+    public func promoteStagedState(to name: String) throws {
+      let target = try url(name)
+      guard name.hasSuffix("sync-state.nns") else { throw Failure.refused }
+      try PairingPOSIXDurableIO().renameDurably(url("sync-checkpoint-state.nns"), to: target)
     }
 
     public func remove(_ name: String) throws {

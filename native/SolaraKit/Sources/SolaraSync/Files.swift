@@ -168,8 +168,21 @@ public struct FileMeta: Sendable, Equatable {
   }
 
   var snapshotOrigins: JSMap<Double>? {
-    get { unknown["folderSnapshotOrigins"].map(numbers) }
-    set { unknown["folderSnapshotOrigins"] = newValue.map { .object($0.mapValues(JSONValue.number)) } }
+    get {
+      if let full = unknown["folderSnapshotOrigins"] { return numbers(full) }
+      guard let extra = unknown["folderSnapshotExtraOrigins"]?.object, var origins = vv else { return nil }
+      for (device, value) in extra {
+        guard let sequence = value.number, sequence.isFinite, sequence >= 0 else { return nil }
+        origins[device] = max(origins[device: device], sequence)
+      }
+      return origins
+    }
+    set {
+      unknown["folderSnapshotOrigins"] = nil
+      unknown["folderSnapshotExtraOrigins"] = newValue.map {
+        .object($0.filter { device, sequence in sequence > (vv?[device] ?? 0) }.mapValues(JSONValue.number))
+      }
+    }
   }
 
   func matches(_ version: String?) -> Bool {

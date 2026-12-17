@@ -57,12 +57,14 @@ and bundle load inactive. Safe Mode and the store-unavailable window always star
 ## Sync (0.4.11)
 
 From 0.4.11 every build, stable and nightly, Debug and Release, runs sync on the Swift engine.
-To use the JavaScript sync engine from 0.4.10, set both `SOLARA_REACT_NATIVE=1` and `SOLARA_NATIVE_SYNC=0`.
-This fallback works in Debug and Release. With React Native off, only Swift sync can run.
+Before an installation has a segmented checkpoint, set both `SOLARA_REACT_NATIVE=1` and `SOLARA_NATIVE_SYNC=0`
+to use the JavaScript sync engine from 0.4.10. This fallback works in Debug and Release. After migration to a
+segmented checkpoint, the installation stays on Swift with either setting of `SOLARA_NATIVE_SYNC`. With React
+Native off, only Swift sync can run.
 `NativeSyncSelection` in SolaraSync reads it once at launch, and the JS engine takes the same answer from it, so the
 two never disagree.
 
-Switching either way keeps the sync folder, the device, the key and the saved state, and loses nothing: Swift takes
+For monolithic checkpoints, switching engines keeps the sync folder, the device, the key and the saved state, and loses nothing: Swift takes
 over the JS engine's saved state, outbox and journalled batches at its first claim (the path 0.4.10 stable Macs take
 when they update), and JS takes over from Swift the way a nightly Mac switched back to stable did (Swift marks the
 batches it makes `publication: 1`, and JS sends a marked batch again only when the folder doesn't hold it). One case
@@ -79,20 +81,21 @@ won't open or isn't this device's, a delta of another device or more than one co
 state won't read), rebuilds every scope after a gap or a lost state behind the same guard JS uses, publishes the
 journalled batches once, and its checkpoint is the compaction; then it removes the deltas JS's compaction would, logs
 "damaged local state: Swift repaired it" and reports `swiftRepair: "repaired"`. A kill at any point leaves files the
-next launch repairs the same way. Swift refuses a repair, and the launch runs JS as before, when a file it would remove
+next launch repairs the same way. For monolithic checkpoints, a Swift repair refusal can switch the launch to JS.
+Swift refuses a repair when a file it would remove
 opens in the other seal format, a file opens but its JSON won't parse in Swift (JS's parser accepts some text Swift's
 refuses, so Swift never deletes such a file), or a read fails: then the repair launch logs
 "damaged local state: this launch runs JS sync to repair it" and `sync.status` reports `repair`. A locked key, sync off,
 a pending checkpoint or anything else uncertain keeps Swift without a repair. So does an unreadable legacy
 `sync-journal.nns`, which JS ignores and Swift refuses to admit: such a Mac stalls on Swift (a known gap). The choice is made once and holds for the
 launch: whatever reads the engine first fixes it, so a JS repair decided too late changes nothing and logs "JS repair
-refused". Damage that appears after a launch's first checkpoint still stalls until the next launch. With the
-development-only `SOLARA_SYNC_REDESIGN` on, JS holds unreadable batches instead of removing them, so neither engine
-repairs there. One rare case remains, as with a manual `=0`: if a batch Swift had just published (before its
+refused". Damage that appears after a launch's first checkpoint still stalls until the next launch. Swift rebuilds a damaged segmented checkpoint in place with sealed passwords, preserving its pending journal and
+holding unreadable password ledgers. If Swift cannot repair the segmented checkpoint, the installation stays on
+Swift and Stop remains available. With the development-only `SOLARA_SYNC_REDESIGN` on, unreadable sealed journal
+batches still refuse repair. One rare case remains, as with a manual `=0`: if a batch Swift had just published (before its
 checkpoint) is the file that gets damaged, the repair removes it and can reuse its seq for different edits, which Macs
 that already applied the first batch skip.
-With React Native off (the default) only Swift sync runs: a launch that chooses the fallback, or a damaged
-state Swift refuses to repair, syncs nothing, logs "sync needs React Native this launch" and shows sync as unavailable.
+With React Native off (the default) only Swift sync runs. A monolithic installation that chooses the fallback syncs nothing, logs "sync needs React Native this launch" and shows sync as unavailable.
 For launches through Finder, set both variables with `launchctl setenv SOLARA_REACT_NATIVE 1` and
 `launchctl setenv SOLARA_NATIVE_SYNC 0`, then quit and reopen Solara. Unset both variables with
 `launchctl unsetenv` and relaunch to return to the defaults.

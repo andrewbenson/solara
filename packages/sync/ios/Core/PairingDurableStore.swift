@@ -412,11 +412,38 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     return bytes
   }
 
+  func readIfPresent(_ url: URL, limit: Int) throws -> Data? {
+    try read(url, limit: limit, allowMissing: true, durable: false)
+  }
+
   func readDurablyIfPresent(_ url: URL, limit: Int) throws -> Data? {
     try read(url, limit: limit, allowMissing: true, durable: true)
   }
 
-  private func read(_ url: URL, limit: Int, allowMissing: Bool, durable: Bool) throws -> Data? {
+  func readImmutableIfPresent(_ url: URL, limit: Int) throws -> (Data, stat)? {
+    var stamp: stat?
+    let bytes = try read(url, limit: limit, allowMissing: true, durable: false) { stamp = $0 }
+    guard let bytes, let stamp else { return nil }
+    return (bytes, stamp)
+  }
+
+  func immutableStamp(_ url: URL) throws -> stat? {
+    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    defer { close(parent) }
+    var info = stat()
+    if fstatat(parent, url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+      if errno == ENOENT { return nil }
+      throw PairingDurableStore.Failure.storage
+    }
+    guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid(), info.st_size >= 0 else {
+      throw PairingDurableStore.Failure.storage
+    }
+    return info
+  }
+
+  private func read(
+    _ url: URL, limit: Int, allowMissing: Bool, durable: Bool, stamp: ((stat) -> Void)? = nil
+  ) throws -> Data? {
     let parent = try directory(url.deletingLastPathComponent(), create: false)
     defer { close(parent) }
     let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -440,6 +467,13 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     }
     var trailing: UInt8 = 0
     guard Darwin.read(fd, &trailing, 1) == 0 else { throw PairingDurableStore.Failure.storage }
+    if let stamp {
+      var after = stat()
+      guard fstat(fd, &after) == 0, after.st_size == info.st_size, after.st_nlink == info.st_nlink,
+        after.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec, after.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec
+      else { throw PairingDurableStore.Failure.storage }
+      stamp(info)
+    }
     if durable {
       if barriers.fullSync(fd) != 0 { guard barriers.sync(fd) == 0 else { throw PairingDurableStore.Failure.storage } }
       guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
@@ -447,7 +481,7 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     return bytes
   }
 
-  private func write(_ bytes: Data, name: String, parent: Int32) throws {
+  private func write(_ bytes: Data, name: String, parent: Int32, fullBarrier: Bool = true) throws {
     let fd = try checked(openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600))
     var descriptorOpen = true
     do {
@@ -460,7 +494,9 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
           offset += count
         }
       }
-      if barriers.fullSync(fd) != 0 { guard barriers.sync(fd) == 0 else { throw PairingDurableStore.Failure.storage } }
+      if !fullBarrier || barriers.fullSync(fd) != 0 {
+        guard barriers.sync(fd) == 0 else { throw PairingDurableStore.Failure.storage }
+      }
       descriptorOpen = false
       guard close(fd) == 0 else { throw PairingDurableStore.Failure.storage }
     } catch {
@@ -487,6 +523,47 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     guard renameat(parent, temp, parent, url.lastPathComponent) == 0, barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
   }
 
+  func stageBatchMember(_ bytes: Data, at url: URL) throws {
+    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    defer { close(parent) }
+    let temp = ".pending-" + UUID().uuidString
+    defer { unlinkat(parent, temp, 0) }
+    try write(bytes, name: temp, parent: parent, fullBarrier: false)
+    guard renameat(parent, temp, parent, url.lastPathComponent) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
+  func syncBatchMember(at url: URL, finishing: Bool) throws {
+    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    defer { close(parent) }
+    let fd = try checked(openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK))
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid() else {
+      throw PairingDurableStore.Failure.storage
+    }
+    if finishing {
+      guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+      if barriers.fullSync(fd) == 0 { return }
+    }
+    guard barriers.sync(fd) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
+  func stageDurably(_ bytes: Data, at url: URL) throws {
+    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    defer { close(parent) }
+    try write(bytes, name: url.lastPathComponent, parent: parent)
+    guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
+  func renameDurably(_ source: URL, to destination: URL) throws {
+    let directoryURL = source.deletingLastPathComponent()
+    guard directoryURL == destination.deletingLastPathComponent() else { throw PairingDurableStore.Failure.storage }
+    let parent = try directory(directoryURL, create: false)
+    defer { close(parent) }
+    guard renameat(parent, source.lastPathComponent, parent, destination.lastPathComponent) == 0,
+      barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+  }
+
   func removeDurably(_ url: URL) throws {
     let parent = try directory(url.deletingLastPathComponent(), create: false)
     defer { close(parent) }
@@ -494,10 +571,12 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
     guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
   }
 
-  func withExclusiveDirectory<T>(_ url: URL, _ work: () throws -> T) throws -> T {
+  func withExclusiveDirectory<T>(_ url: URL, wait: Bool = false, _ work: () throws -> T) throws -> T {
     let fd = try directory(url, create: false)
     defer { close(fd) }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PairingDurableStore.Failure.storage }
+    while flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+      guard wait, errno == EINTR else { throw PairingDurableStore.Failure.storage }
+    }
     return try work()
   }
 }

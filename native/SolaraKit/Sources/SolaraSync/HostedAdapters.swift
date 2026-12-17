@@ -307,6 +307,33 @@ public func historyExpired(_ key: String, _ value: JSONValue, _ now: Double) -> 
   key.jsStartsWith("h:") && lastVisitOf(value) < now - historyWindowMs
 }
 
+func removeExpiredHistoryBaselines(_ state: ScopeState, now: Double) {
+  if let expiry = state.historyBaselineExpiry, now <= expiry { return }
+  var expiry = Double.greatestFiniteMagnitude
+  var expired = Set<JSKey>()
+  for (key, text) in state.base {
+    guard key.jsStartsWith("h:"), state.records[key] == nil,
+      let base = BookmarkWire.base(text, enabled: state.bookmarkWire),
+      let visits = base["vt"]?.array, !visits.isEmpty, visits.allSatisfy({ $0.number?.isFinite == true })
+    else { continue }
+    let deadline = lastVisitOf(base) + historyWindowMs
+    if deadline < now { expired.insert(JSKey(key)) }
+    else { expiry = min(expiry, deadline) }
+  }
+  if !expired.isEmpty {
+    let held = state.unknown["heldOutbox"]?.array?.map(Op.init(json:)) ?? []
+    let queued = state.outbox + held + (state.journal ?? []).flatMap(\.ops)
+    let pending = Set<JSKey>((state.unapplied + queued.map(\.k)).map(JSKey.init))
+    let removed = expired.subtracting(pending)
+    if !removed.isEmpty { state.base = state.base.filter { key, _ in !removed.contains(JSKey(key)) } }
+    if removed.count != expired.count {
+      state.historyBaselineExpiry = nil
+      return
+    }
+  }
+  state.historyBaselineExpiry = expiry
+}
+
 func sameValueZero(_ a: JSONValue, _ b: JSONValue) -> Bool {
   if case .number(let x) = a, case .number(let y) = b { return x == y || (x.isNaN && y.isNaN) }
   return jsStrict(a, b)

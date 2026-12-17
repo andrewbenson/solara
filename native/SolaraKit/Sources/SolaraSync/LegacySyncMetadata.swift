@@ -10,7 +10,7 @@ public enum LegacySyncMetadata: Sendable, Equatable {
     case .missing, .contents(""):
       self = .missing
     case .contents(let text):
-      guard let value = try? JSONValue.parseBookmark(text, strictSyntax: true), !syncDocIsNewer(value), let saved = value.object else {
+      guard let value = try? JSONValue.parseBookmark(text, strictSyntax: true), let saved = Self.admittedFields(value) else {
         self = .refused
         return
       }
@@ -31,6 +31,26 @@ public enum LegacySyncMetadata: Sendable, Equatable {
     case .failure:
       self = .refused
     }
+  }
+
+  private static func admittedFields(_ value: JSONValue) -> JSONObject? {
+    guard var fields = value.object else { return nil }
+    if fields["checkpointFormat"] == 1, fields["enabled"] == true {
+      if fields["v"] == 3 { fields["v"] = 1 }
+      else if fields["v"] == 4 { fields["v"] = 2 }
+      else { return nil }
+    }
+    return syncDocIsNewer(.object(fields)) ? nil : fields
+  }
+
+  public static func diskDocument(_ fields: JSONObject) -> JSONObject {
+    var disk = fields
+    if fields["enabled"] == true, fields["checkpointFormat"] == 1 {
+      disk["v"] = fields["v"] == 2 ? 4 : 3
+    } else {
+      disk["checkpointFormat"] = nil
+    }
+    return disk
   }
 }
 

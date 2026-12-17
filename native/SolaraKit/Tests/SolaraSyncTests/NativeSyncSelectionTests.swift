@@ -46,6 +46,14 @@ struct NativeSyncSelectionTests {
     #expect(latch.decided == .repair)
   }
 
+  @Test func migratedInstallationsKeepSwiftWithTheFallbackOverride() {
+    let latch = NativeSyncLatch(override: "0")
+    latch.requireSwift()
+    #expect(latch.engine == .swift)
+    #expect(!latch.usesJavaScript)
+    #expect(!latch.repairWithJavaScript())
+  }
+
   @Test func theFallbackNeverBecomesARepair() {
     let latch = NativeSyncLatch(override: "0")
     #expect(!latch.undecidedSwift)
@@ -181,6 +189,42 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(!settled.recovery.repairing)
     #expect(await store.takeoverVerdict(now: now + 1) == .admissible)
     return admission
+  }
+
+  @Test(arguments: [false, true])
+  func aDamagedSealedPartKeepsTheJournalAndLedger(missing: Bool) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try storage(directory)
+    let initial = try await store.admitLive(sealedPasswords: true, now: now)
+    var doc = initial.recovery.document
+    let scope = ScopeState()
+    scope.records["set:fixture"] = SyncRecord(h: formatHLC(now, 0, "fixture"), v: ["v": true], o: Origin("fixture", 1))
+    doc["scopes"] = ["app": scope.json]
+    let saved = try await initial.checkpoint.save(document: doc)
+    let part = try #require(try names(directory).first(where: { NativeSyncCheckpointParts.isPart($0, stateName: LegacySyncRecovery.stateName) }))
+    if missing {
+      try FileManager.default.removeItem(at: directory.appending(path: part))
+    } else {
+      try write(directory, part, Data("corrupt synthetic part".utf8))
+    }
+    try writeBatch(directory, 1)
+    let ledger = "sync-pw-ledger.json"
+    let unreadable = Data("unreadable synthetic ledger".utf8)
+    try write(directory, ledger, unreadable)
+    #expect(await store.checkpointUsesSealedPasswords())
+    #expect(await store.takeoverVerdict(now: now) == .damaged)
+    #expect(await store.repairable(sealedPasswords: true, now: now))
+    #expect(!(await store.repairable(sealedPasswords: false, now: now)))
+    let repaired = try await store.admitLive(sealedPasswords: true, now: now, repairing: true)
+    #expect(repaired.recovery.document["deviceId"] == "fixture")
+    #expect(repaired.recovery.journal["app"]?.array == [batch(1)])
+    #expect(repaired.recovery.document["scopes"]?["app"]?["rebuild"] != nil)
+    let rebuilt = try await repaired.checkpoint.save(document: repaired.recovery.document)
+    #expect(rebuilt.number > saved.number)
+    #expect(await store.takeoverVerdict(now: now) == .admissible)
+    #expect(try Data(contentsOf: directory.appending(path: ledger)) == unreadable)
+    #expect(try names(directory).contains(batchName(1)))
   }
 
   @Test(arguments: ["garbage", ""])
@@ -333,7 +377,11 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(try names(directory).count == 5)
     let admission = try await repairAndSave(directory)
     #expect(admission.recovery.journal["app"]?.array == [batch(1)])
-    #expect(try names(directory) == ["sync.json", LegacySyncRecovery.stateName, batchName(1)])
+    let name = LegacySyncRecovery.stateName
+    let bytes = try Data(contentsOf: directory.appendingPathComponent(name))
+    let manifest = try #require(NativeSyncCheckpointParts.Manifest.open(bytes, keys: keys, stateName: name))
+    let parts = manifest.ids.map { NativeSyncCheckpointParts.name($0.text, stateName: name) }
+    #expect(try names(directory) == Set(["sync.json", name, batchName(1)] + parts))
     let again = try await storage(directory).admitLive(sealedPasswords: false, now: now + 3, repairing: true)
     #expect(!again.recovery.repairing)
     #expect(again.recovery.document["scopes"]?["app"]?["journal"]?.array == [batch(1)])

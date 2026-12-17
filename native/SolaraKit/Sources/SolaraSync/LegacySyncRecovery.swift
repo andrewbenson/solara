@@ -90,7 +90,7 @@ public struct LegacySyncRecovery: Sendable {
     batches: [String],
     sealedPasswords: Bool,
     now: Double,
-    repairing: Bool = false,
+    repairing: Bool = false, generationFloor: Double = 0,
     open: (String, LocalDocuments.Kind, String?) throws -> LegacySyncLocalRead
   ) throws -> Self {
     try Task.checkCancellation()
@@ -114,7 +114,7 @@ public struct LegacySyncRecovery: Sendable {
     let saved = state.value?.object ?? [:]
     var scopes: JSONObject = saved.filteringValues(readableScope)
     var removals: [String] = []
-    var highest = saved["~n"]?.number ?? 0
+    var highest = max(generationFloor, saved["~n"]?.number ?? 0)
     var replayed: LegacySyncDeltaName?
     var gap = false
     if deltas != nil {
@@ -285,6 +285,7 @@ private func restoreLegacySyncJournal(_ batches: [JSONValue], in scope: inout JS
   }
   scope["records"] = .object(records)
   scope["base"] = .object(base)
+  if sequence > saved { scope[ScopeState.historyBaselineExpiryField] = nil }
   scope["vv"] = .object(coverage.vv.mapValues(JSONValue.number))
   scope["extra"] = .object(coverage.extra.mapValues { .array($0.map(JSONValue.number)) })
   scope["seq"] = .number(max(sequence, written))

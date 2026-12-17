@@ -421,7 +421,7 @@ final class LittleSolaraHost {
       placement = NativeOmniboxPanel(open: true, ready: false, tabId: page.id, text: ui?.json["panel"]?["initialText"]?.string ?? "",
         placement: geometry, style: style, variant: .sidebar)
     }
-    panel.projectSmallPanel(placement, theme: NewTabTheme(dark: look.dark, tokens: look.tokens))
+    panel.projectSmallPanel(placement, theme: .searchSurface(dark: look.dark))
     paneOverlays?.relayout()
   }
 

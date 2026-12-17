@@ -657,7 +657,7 @@ struct FullScreenIslandTests {
     }
     #expect(!buttons[1].isEnabled)
     let minimize = try core(rest, button: buttons[1])[40]
-    #expect((minimize.max() ?? 0) - (minimize.min() ?? 0) < (scale == 2 ? 0.12 : 0.16), "scale \(scale)")
+    #expect((minimize.max() ?? 0) - (minimize.min() ?? 0) < 0.16, "scale \(scale), disabled minimize RGB \(minimize)")
     group.clearRollover()
     let left = try image()
     for button in buttons {

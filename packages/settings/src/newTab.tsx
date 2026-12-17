@@ -14,7 +14,6 @@ export type NativeNewTabProps = ViewProps & {
   tabId: string;
   under: number;
   dark: boolean;
-  theme: Record<string, string>;
   marks: { sun: string; back: string; front: string };
   driven?: boolean;
   offline?: boolean;

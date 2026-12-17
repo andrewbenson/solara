@@ -36,18 +36,16 @@ final class NativeNewTabPage: NSView {
     return hit === self ? nil : hit
   }
 
-  func project(_ state: BrowserState, window model: BrowserWindow, under: CGFloat, in slot: NSView) {
+  func project(_ state: BrowserState, under: CGFloat, in slot: NSView) {
     if frame != slot.bounds { frame = slot.bounds }
     autoresizingMask = [.width, .height]
     let theme = ThemeScopeProjection.project(state, windowId: windowId)
-    let appearance = NativeLayoutAppearance(state: state, profileId: model.profileId, incognito: model.incognito)
-    var tokens = appearance.tokens
+    var tokens = NewTabTheme.standardTokens(dark: theme.dark)
+    tokens["panel"] = theme.dark ? "#2A2A2A" : "#FFFFFF"
+    tokens["panelBorder"] = theme.dark ? "#FFFFFF1A" : "#0000001A"
     tokens["panelShadowOpacity"] = theme.dark ? "0.5" : "0.18"
-    tokens["goButton"] = theme.dark ? "#DCCBD8" : "#0F182C"
-    tokens["goButtonText"] = theme.dark ? "#1A1418" : "#FFFFFF"
     let onboarding = NativeOnboarding.isActive(in: windowId)
     host.dark = theme.dark
-    host.themeTokens = tokens
     host.hero.under = under
     host.hero.onboarding = onboarding
     host.marks = NewTabBundleAssets.marks(color: theme.profileColor, retina: (slot.window?.backingScaleFactor ?? 2) > 1)

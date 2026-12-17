@@ -158,7 +158,6 @@ final class NativeNewTabHost: NSView {
     guard canFocusHero else { return }
     hero.focusBar()
   }
-  var themeTokens: [String: String] = [:]
   var dark = false
   var marks: [String: String] = [:]
   private var loadedMarks: [String: String] = [:]
@@ -199,7 +198,7 @@ final class NativeNewTabHost: NSView {
   }
 
   func propsDidUpdate() {
-    hero.theme = NewTabTheme(dark: dark, tokens: themeTokens)
+    hero.dark = dark
     if marks != loadedMarks { updateMarkImages() }
     bindContext()
   }

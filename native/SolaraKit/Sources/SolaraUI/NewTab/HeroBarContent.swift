@@ -320,8 +320,8 @@ struct AddChipView: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 5) {
-        SymbolImage(name: "arrow.up.right", size: 10, weight: .medium, color: Color(nsColor: .secondaryLabelColor), box: CGSize(width: 14, height: 14))
-        Text("Open a tab or file").font(.system(size: 13)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+        SymbolImage(name: "arrow.up.right", size: 10, weight: .medium, color: env.theme.textSecondary.color, box: CGSize(width: 14, height: 14))
+        Text("Open a tab or file").font(.system(size: 13)).foregroundStyle(env.theme.textSecondary.color)
       }
       .padding(.leading, 10)
       .padding(.trailing, 13)
@@ -403,7 +403,7 @@ struct HeroBarContent: View {
       HStack(spacing: 0) {
         AddChipView { model.events.openChip() }
         Spacer(minLength: 0)
-        IconButtonView(icon: "mic", size: 14, color: Color(nsColor: .secondaryLabelColor), tooltip: "Dictate") { model.dictatePressed() }
+        IconButtonView(icon: "mic", size: 14, color: env.theme.textSecondary.color, tooltip: "Dictate") { model.dictatePressed() }
         GoButtonView(label: model.goLabel, enabled: model.goEnabled) { model.goPressed() }
       }
       .padding(.leading, 13)

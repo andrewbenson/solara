@@ -53,7 +53,6 @@ public class NewTabModule: Module {
       Prop("tabId") { (view: NativeNewTabView, v: String) in MainActor.assumeIsolated { view.host.tabId = v } }
       Prop("under") { (view: NativeNewTabView, v: Double?) in MainActor.assumeIsolated { view.host.hero.under = v ?? 0 } }
       Prop("dark") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.dark = v ?? false } }
-      Prop("theme") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.host.themeTokens = v ?? [:] } }
       Prop("offline") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.hero.fetcher = v == true ? nil : NewTabNetwork.fetcher } }
       Prop("driven") { (view: NativeNewTabView, v: Bool?) in MainActor.assumeIsolated { view.host.driven = v ?? false } }
       Prop("marks") { (view: NativeNewTabView, v: [String: String]?) in MainActor.assumeIsolated { view.host.marks = v ?? [:] } }

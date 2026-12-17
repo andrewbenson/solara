@@ -65,8 +65,10 @@ final class HeroTextField: NSTextField {
 
   func styleEditor() {
     guard let editor = currentEditor() as? NSTextView else { return }
-    editor.selectedTextAttributes = [.backgroundColor: selectionColor]
-    editor.insertionPointColor = textColor ?? .labelColor
+    let color = textColor ?? .labelColor
+    if editor.textColor != color { editor.textColor = color }
+    editor.selectedTextAttributes = [.backgroundColor: selectionColor, .foregroundColor: color]
+    editor.insertionPointColor = color
   }
 }
 
@@ -322,10 +324,10 @@ struct HeroFieldView: NSViewRepresentable {
 
   private func style(_ field: HeroTextField) {
     if field.font?.pointSize != fontSize { field.font = .systemFont(ofSize: fontSize) }
-    field.textColor = model.variant == .sidebar ? theme.textPrimary.ns : .labelColor
+    if field.textColor != theme.textPrimary.ns { field.textColor = theme.textPrimary.ns }
     field.selectionColor = theme.selection.ns
     let placeholder = model.placeholder
-    let placeholderColor = model.variant == .sidebar ? theme.placeholder.ns : NSColor.placeholderTextColor
+    let placeholderColor = theme.placeholder.ns
     if field.placeholderAttributedString?.string != placeholder || field.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor != placeholderColor {
       field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.foregroundColor: placeholderColor, .font: NSFont.systemFont(ofSize: fontSize)])
     }

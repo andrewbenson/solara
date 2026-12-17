@@ -3,7 +3,7 @@ import { useRef } from "react";
 import { StyleSheet } from "react-native";
 import { heroBarFocus } from "../../lib/focusClaims";
 import type { Theme } from "../../lib/theme";
-import { useNativeBar, useThemeTokens } from "../omnibox/nativeBar";
+import { useNativeBar } from "../omnibox/nativeBar";
 
 export type HeroLayout = { height: number; headingHeight: number };
 
@@ -25,7 +25,6 @@ export function NativeNewTabHero({
   onLayout(layout: HeroLayout): void;
 }) {
   const ref = useRef<NativeNewTabHandle>(null);
-  const themeProps = useThemeTokens(theme);
   const props = useNativeBar({ ref, windowId, tabId, driverId: `${windowId}:hero`, focusTag: heroBarFocus(tabId) });
 
   return (
@@ -37,7 +36,6 @@ export function NativeNewTabHero({
       onIntro={onIntro}
       under={under}
       dark={!!theme.dark}
-      theme={themeProps}
       marks={marks}
       {...props}
       onBarLayout={(e) => onLayout({ height: e.nativeEvent.height, headingHeight: e.nativeEvent.headingHeight })}

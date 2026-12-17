@@ -98,7 +98,7 @@ import Testing
   }
 
   #if DEBUG
-  @Test func postedAppKitMouseMovesShowHoldAndDismissThePeekWithoutAPointerOverride() async throws {
+  @Test func appKitMouseMovesShowHoldAndDismissThePeekWithoutAPointerOverride() async throws {
     await configurePairingTestApplication()
     let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -131,26 +131,22 @@ import Testing
       scheduledHide = item
       return item
     }
-    func post(_ point: CGPoint) async throws {
+    func send(_ point: CGPoint) throws {
       let location = view.convert(point, to: nil)
       let event = try #require(NSEvent.mouseEvent(
         with: .mouseMoved, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
       receivedLocation = nil
-      NSApp.postEvent(event, atStart: false)
-      let deliveredBy = ContinuousClock.now + .seconds(60)
-      while receivedLocation != location && ContinuousClock.now < deliveredBy {
-        try await Task.sleep(for: .milliseconds(10))
-      }
+      NSApp.sendEvent(event)
       try #require(receivedLocation == location)
     }
     #expect(view.watching)
-    try await post(CGPoint(x: 300, y: 160))
+    try send(CGPoint(x: 300, y: 160))
     #expect(!view.live)
-    try await post(CGPoint(x: 300, y: 2))
+    try send(CGPoint(x: 300, y: 2))
     try #require(view.live)
     view.step(by: 0.2)
-    try await post(CGPoint(x: 520, y: 30))
+    try send(CGPoint(x: 520, y: 30))
     let holdUntil = ContinuousClock.now + .milliseconds(600)
     repeat {
       #expect(view.live)
@@ -158,7 +154,7 @@ import Testing
     } while ContinuousClock.now < holdUntil
     #expect(view.live)
     #expect(scheduledHide == nil)
-    try await post(CGPoint(x: 520, y: 160))
+    try send(CGPoint(x: 520, y: 160))
     let hide = try #require(scheduledHide)
     hide.perform()
     view.step(by: 0.2)

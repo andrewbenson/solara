@@ -27,7 +27,8 @@ public final class NewTabHeroView: NSView {
   public var fetcher: SuggestFetcher? { didSet { if fetcher !== oldValue { model?.setFetcher(fetcher) } } }
   public var bangStore: BangStore?
   public var favicons: NewTabFavicons? { didSet { refreshEnvironment() } }
-  public var theme = NewTabTheme.fallbackLight { didSet { if theme != oldValue { applyTheme() } } }
+  public var dark = false { didSet { if dark != oldValue { applyTheme() } } }
+  var theme: NewTabTheme { .searchSurface(dark: dark) }
   public var incognito = false { didSet { model?.incognito = incognito; needsLayout = true } }
   public var onboarding = false {
     didSet {

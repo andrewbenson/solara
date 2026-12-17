@@ -1,4 +1,5 @@
 import AppKit
+import SolaraModel
 import SolaraOmnibox
 import SwiftUI
 import Testing
@@ -39,6 +40,47 @@ struct NewTabGlassTests {
     let content = try #require(descendants(hero, of: NSHostingView<AnyView>.self).first)
     #expect(content.isDescendant(of: glass))
     #expect(content.frame == glass.bounds.insetBy(dx: NewTabLayout.barBorder, dy: NewTabLayout.barBorder))
+  }
+
+  @Test(arguments: [false, true]) func heroAndTabSearchMatchTheCardWhenSidebarInkFlips(dark: Bool) throws {
+    let gray = dark ? 0.7 : 0.4
+    var state = BrowserState(settings: SolaraModel.Settings.hydrated(from: [
+      "spacesFollowAppearance": true, "lightColorsKeepWhiteText": false,
+    ]))
+    state.ui.appDark = dark
+    state.profiles["gray"] = Profile(id: "gray", name: "Fixture Gray", color: "neutral", icon: nil, createdAt: 0)
+    state.profiles["gray"]?.theme = [
+      "mode": "auto", "intensity": 1, "translucency": 0, "grain": 0, "texture": "grain",
+      "stops": [["x": 0.5, "y": 0.5, "color": ["r": .number(gray), "g": .number(gray), "b": .number(gray), "a": 1]]],
+    ]
+    state.windows["w"] = BrowserWindow(id: "w", profileId: "gray", incognito: false, frame: nil, createdAt: 0)
+    let scope = ThemeScopeProjection.project(state, windowId: "w")
+    let sidebarInk = try #require(scope.sidebarInk)
+    let expectedText = try #require(CSSColor(dark ? "#FFFFFF" : "#000000"))
+    #expect(scope.dark == dark)
+    #expect(sidebarInk["textPrimary"].flatMap(CSSColor.init) == CSSColor(dark ? "#000000" : "#FFFFFF"))
+
+    let hero = NewTabHeroView(frame: NSRect(x: 0, y: 0, width: 1000, height: 800))
+    hero.dark = scope.dark
+    hero.layout()
+    let glass = try #require(descendants(hero, of: NSGlassEffectView.self).first)
+    let expectedAppearance: NSAppearance.Name = dark ? .darkAqua : .aqua
+    #expect(glass.appearance?.bestMatch(from: [.darkAqua, .aqua]) == expectedAppearance)
+    #expect(hero.theme.textPrimary == expectedText)
+    #expect(hero.theme.textSecondary.withAlpha(1) == expectedText)
+    #expect(hero.theme.textTertiary.withAlpha(1) == expectedText)
+    #expect(hero.theme.commandBarSelected.withAlpha(1) == CSSColor(dark ? "#FFFFFF" : "#0F182C"))
+    #expect(hero.theme.commandBarSelected.alpha >= 0.12)
+
+    let search = TabSearchPanelView(favicons: SidebarFavicons())
+    search.frame = hero.bounds
+    search.set(TabSearchState(open: [.init(kind: "tab", id: "guide", title: "Fixture guide", url: "https://guide.example/")],
+      closed: [], dark: scope.dark, theme: sidebarInk))
+    let field = try #require(descendants(search, of: NSTextField.self).first { $0.isEditable })
+    #expect(field.textColor == expectedText.ns)
+    if let searchGlass = descendants(search, of: NSGlassEffectView.self).first {
+      #expect(searchGlass.appearance?.bestMatch(from: [.darkAqua, .aqua]) == expectedAppearance)
+    }
   }
 
   @Test func thePanelUsesItsProfileAppearanceAndKeepsContentAtTheTargetFrame() throws {
@@ -121,7 +163,7 @@ struct NewTabGlassTests {
     defer { window.close() }
     let hero = NewTabHeroView(frame: NSRect(origin: .zero, size: window.contentView!.bounds.size))
     window.contentView = hero
-    hero.theme = dark ? .fallbackDark : .fallbackLight
+    hero.dark = dark
     let profile = UUID().uuidString
     hero.configure(NewTabIdentity(windowId: UUID().uuidString, tabId: UUID().uuidString, profileId: profile))
     let model = try #require(hero.model)
@@ -130,6 +172,8 @@ struct NewTabGlassTests {
       HistoryRow(url: "https://glass-\(i).example/", title: "Glass reference \(i) — a long title for layered material legibility", favicon: nil, visits: Double(20 - i), lastVisit: Date().timeIntervalSince1970 * 1000 - Double(i))
     }, profileId: profile)
     #expect(settle(hero) { hero.barFrame.height == NewTabLayout.barHeight })
+    let field = try #require(descendants(hero, of: HeroTextField.self).first)
+    #expect(field.textColor == hero.theme.textPrimary.ns)
     let resting = hero.barFrame
     let glass = try #require(descendants(hero, of: NSGlassEffectView.self).first)
     let mark = try #require(descendants(hero, of: MarkView.self).first)

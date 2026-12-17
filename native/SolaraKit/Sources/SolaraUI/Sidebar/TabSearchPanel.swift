@@ -225,26 +225,30 @@ public final class TabSearchPanelView: NSView, NSTextFieldDelegate {
     scroll.contentView.scroll(to: .zero)
     scroll.reflectScrolledClipView(scroll.contentView)
     if field.currentEditor() == nil { window?.makeFirstResponder(field) }
+    styleEditor(.searchSurface(dark: next.dark))
   }
 
   public func set(_ next: TabSearchState) {
     state = next
-    let palette = Self.palette(next)
-    let tokens = next.theme
-    func color(_ key: String, _ fallback: NSColor) -> NSColor { tokens[key].flatMap { CSSColor($0)?.ns } ?? fallback }
-    panel.paint(fill: color("panel", palette.dark ? .black : .white), border: color("panelBorder", .clear), shadowOpacity: Double(tokens["panelShadowOpacity"] ?? "") ?? 0, glassTheme: NewTabTheme(dark: next.dark, tokens: tokens))
-    glass.set("magnifyingglass", size: TabSearchMetrics.glassSize, weight: .medium, color: palette.textPrimary)
-    field.textColor = palette.textPrimary
+    let theme = NewTabTheme.searchSurface(dark: next.dark)
+    panel.paint(fill: theme.ntpBarSolid.ns, border: theme.ntpBarBorder.ns,
+      shadowOpacity: Double(next.theme["panelShadowOpacity"] ?? "") ?? 0, glassTheme: theme)
+    glass.set("magnifyingglass", size: TabSearchMetrics.glassSize, weight: .medium, color: theme.textPrimary.ns)
+    field.textColor = theme.textPrimary.ns
     field.placeholderAttributedString = NSAttributedString(
-      string: "Search Tabs", attributes: [.font: NSFont.systemFont(ofSize: TabSearchMetrics.fieldFont), .foregroundColor: panel.usesGlass ? palette.textSecondary : color("placeholder", palette.textTertiary)])
-    if let editor = field.currentEditor() as? NSTextView {
-      editor.insertionPointColor = palette.textPrimary
-      editor.selectedTextAttributes = [.backgroundColor: color("selection", .selectedTextBackgroundColor)]
-    }
-    empty.textColor = palette.textTertiary
-    let dividerColor = panel.usesGlass ? palette.textPrimary.withAlphaComponent(next.dark ? 0.12 : 0.1) : palette.divider
-    PrimitiveMotion.setInstantly { divider.layer?.backgroundColor = dividerColor.cgColor }
+      string: "Search Tabs", attributes: [.font: NSFont.systemFont(ofSize: TabSearchMetrics.fieldFont), .foregroundColor: theme.placeholder.ns])
+    styleEditor(theme)
+    empty.textColor = theme.textTertiary.ns
+    PrimitiveMotion.setInstantly { divider.layer?.backgroundColor = theme.textPrimary.withAlpha(next.dark ? 0.12 : 0.1).cg }
     refreshRows()
+  }
+
+  private func styleEditor(_ theme: NewTabTheme) {
+    guard let editor = field.currentEditor() as? NSTextView else { return }
+    let text = theme.textPrimary.ns
+    if editor.textColor != text { editor.textColor = text }
+    editor.insertionPointColor = text
+    editor.selectedTextAttributes = [.backgroundColor: theme.selection.ns, .foregroundColor: text]
   }
 
   @objc private func accessibilityDisplayChanged() {
@@ -256,22 +260,12 @@ public final class TabSearchPanelView: NSView, NSTextFieldDelegate {
     NSWorkspace.shared.notificationCenter.removeObserver(self)
   }
 
-  private static func palette(_ state: TabSearchState) -> SidebarPalette {
-    var host = SidebarHostState(profileId: "", dark: state.dark)
-    host.theme = state.theme
-    if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-      host.theme["textSecondary"] = state.dark ? "#FFFFFFC7" : "#000000B8"
-      host.theme["textTertiary"] = state.dark ? "#FFFFFFAD" : "#000000A3"
-      host.theme["icon"] = state.dark ? "#FFFFFFE6" : "#000000D9"
-    }
-    return SidebarPalette(host)
-  }
-
   private func refreshRows() {
     guard let state else { return }
     sections = TabSearchMetrics.sections(field.stringValue, state)
     rows = sections.flatMap(\.rows)
-    let palette = Self.palette(state)
+    let theme = NewTabTheme.searchSurface(dark: state.dark)
+    let iconPalette = SidebarPalette(SidebarHostState(profileId: "", dark: theme.dark))
     let shownSections = sections.filter { !$0.rows.isEmpty }
     while titleViews.count < shownSections.count {
       let title = NSTextField(labelWithString: "")
@@ -282,7 +276,7 @@ public final class TabSearchPanelView: NSView, NSTextFieldDelegate {
     while titleViews.count > shownSections.count { titleViews.removeLast().removeFromSuperview() }
     for (view, section) in zip(titleViews, shownSections) {
       view.stringValue = section.title
-      view.textColor = palette.textTertiary
+      view.textColor = theme.textTertiary.ns
     }
     while rowViews.count < rows.count {
       let row = TabSearchRowView()
@@ -300,7 +294,7 @@ public final class TabSearchPanelView: NSView, NSTextFieldDelegate {
     while rowViews.count > rows.count { rowViews.removeLast().removeFromSuperview() }
     for (index, (view, row)) in zip(rowViews, rows).enumerated() {
       view.icon.favicons = favicons
-      view.set(row, palette: palette, selectedFill: panel.usesGlass ? palette.textPrimary.withAlphaComponent(0.12) : state.theme["rowSelected"].flatMap { CSSColor($0)?.ns }, selected: index == selected, glass: panel.usesGlass)
+      view.set(row, theme: theme, iconPalette: iconPalette, selected: index == selected, glass: panel.usesGlass)
     }
     empty.isHidden = !rows.isEmpty
     empty.stringValue = "No tabs match \u{201C}\(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))\u{201D}"
@@ -538,24 +532,24 @@ final class TabSearchRowView: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
-  func set(_ row: TabSearchState.Row, palette: SidebarPalette, selectedFill: NSColor?, selected: Bool, glass: Bool = false) {
-    icon.set(TabIconSpec(url: row.url, favicon: row.favicon, customIcon: row.icon, profileId: row.profileId, size: TabSearchMetrics.icon), palette: palette)
+  func set(_ row: TabSearchState.Row, theme: NewTabTheme, iconPalette: SidebarPalette, selected: Bool, glass: Bool) {
+    icon.set(TabIconSpec(url: row.url, favicon: row.favicon, customIcon: row.icon, profileId: row.profileId, size: TabSearchMetrics.icon), palette: iconPalette)
     PrimitiveMotion.setInstantly {
-      iconPlate.backgroundColor = glass ? NSColor(white: palette.dark ? 1 : 0, alpha: palette.dark ? 0.1 : 0.05).cgColor : nil
+      iconPlate.backgroundColor = glass ? theme.textPrimary.withAlpha(theme.dark ? 0.1 : 0.05).cg : nil
     }
     title.text = row.title
-    title.color = palette.textPrimary
+    title.color = theme.textPrimary.ns
     hasURL = !row.url.isEmpty
     url.isHidden = !hasURL
     url.text = "\u{2014} \(row.display)"
-    url.color = palette.textSecondary
+    url.color = theme.textSecondary.ns
     detail.stringValue = row.detail ?? ""
     detail.isHidden = (row.detail ?? "").isEmpty
-    detail.textColor = palette.textTertiary
+    detail.textColor = theme.textTertiary.ns
     closed = row.kind == "closed"
     clock.isHidden = !closed
-    if closed { clock.set("clock.arrow.circlepath", size: TabSearchMetrics.clockSize, color: palette.textTertiary) }
-    fill = selectedFill
+    if closed { clock.set("clock.arrow.circlepath", size: TabSearchMetrics.clockSize, color: theme.textTertiary.ns) }
+    fill = theme.commandBarSelected.ns
     setAccessibilityLabel(row.title)
     self.selected = selected
     paint()

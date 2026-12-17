@@ -109,7 +109,7 @@ enum NativeCommandPanels {
     let panel = NativeOmniboxPanel(open: projection.open, ready: !projection.open && !floating && !projection.developer && state.peeks[windowId] == nil && attached,
       tabId: tabId, text: text, placement: placement, style: style, variant: sidebar ? .sidebar : .panel, opensTab: opensTab, floating: floating)
     if panel.open, !view.panelShown { NativeSidebarHoverCard.dismiss() }
-    view.projectPanel(panel, theme: NewTabTheme(dark: dark, tokens: [:]))
+    view.projectPanel(panel, theme: .searchSurface(dark: dark))
   }
 
   private struct AddressAnchor {

@@ -60,6 +60,15 @@ public struct NewTabTheme: Equatable, Sendable {
 
   public static let fallbackDark = NewTabTheme(dark: true, tokens: [:])
   public static let fallbackLight = NewTabTheme(dark: false, tokens: [:])
+
+  public static func searchSurface(dark: Bool) -> NewTabTheme {
+    var theme = dark ? fallbackDark : fallbackLight
+    theme.textSecondary = theme.textPrimary.withAlpha(0.74)
+    theme.textTertiary = theme.textPrimary.withAlpha(0.68)
+    theme.placeholder = theme.textTertiary
+    theme.commandBarSelected = theme.commandBarSelected.withAlpha(dark ? 0.16 : 0.12)
+    return theme
+  }
 }
 
 public struct CSSColor: Equatable, Sendable {

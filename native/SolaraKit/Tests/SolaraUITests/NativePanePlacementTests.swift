@@ -229,8 +229,12 @@ struct NativePanePlacementTests {
     view.install(try snapshot(state, width: 1000), state: state)
     let toolbar = try #require(view.toolbar("a"))
     let oldField = try #require(ToolbarWebKitPillTests.fieldIn(toolbar))
+    let outgoingClick = oldField.onClick
     var clicks: [String] = []
     view.onToolbarClick = { tabId, _ in clicks.append(tabId) }
+    outgoingClick(ToolbarClick(id: "url", kind: .press))
+    #expect(clicks == ["a"])
+    clicks.removeAll()
     state.windows["pane-placement"]?.activeTabIds["p"] = "b"
     view.install(try snapshot(state, width: 1000), state: state)
     #expect(view.toolbar("b") === toolbar)
@@ -238,7 +242,7 @@ struct NativePanePlacementTests {
     #expect(field.sample()["text"] as? String == "new.test/new")
     #expect(field.sample()["lock"] == nil)
     #expect(toolbar.urlEditView == nil)
-    oldField.onClick(ToolbarClick(id: "url", kind: .press))
+    outgoingClick(ToolbarClick(id: "url", kind: .press))
     #expect(clicks.isEmpty)
     field.onClick(ToolbarClick(id: "url", kind: .press))
     #expect(clicks == ["b"])

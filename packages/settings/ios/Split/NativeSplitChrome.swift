@@ -856,7 +856,6 @@ final class NativePaneLayoutHost {
     let windowId = shell.windowId
     guard snapshot.input.split == nil, state.settings.string("newTabOpens") != "commandBar",
       let tabId = snapshot.input.selectedTabId,
-      let model = state.windows[windowId],
       NewTabContext.resolve(state, windowId: windowId, tabId: tabId)?.active == true,
       let slot = PaneOverlays.shared.container(windowId: windowId, tabId: tabId, layer: .native),
       slot.window != nil, !slot.isHiddenOrHasHiddenAncestor else {
@@ -869,7 +868,7 @@ final class NativePaneLayoutHost {
       newTabPage = NativeNewTabPage(windowId: windowId, tabId: tabId)
     }
     let under = snapshot.input.layout.addressBarInSidebar ? ShellMetrics.toolbarHeight : 0
-    newTabPage?.project(state, window: model, under: under, in: slot)
+    newTabPage?.project(state, under: under, in: slot)
   }
 
   private func placeLibraryPages(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {

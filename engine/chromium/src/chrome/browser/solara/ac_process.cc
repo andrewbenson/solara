@@ -33,7 +33,6 @@
 #include "content/public/browser/browser_thread.h"
 
 namespace solara {
-namespace {
 
 std::optional<base::DictValue> ArgsOf(const char* args_json, Reply& reply) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -48,6 +47,8 @@ std::optional<base::DictValue> ArgsOf(const char* args_json, Reply& reply) {
   }
   return std::move(*parsed).TakeDict();
 }
+
+namespace {
 
 const char* TypeName(task_manager::Task::Type type) {
   using task_manager::Task;

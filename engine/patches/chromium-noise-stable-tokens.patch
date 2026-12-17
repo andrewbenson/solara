@@ -1,0 +1,279 @@
+Disguised fingerprint: a regular profile's noise tokens stay the same across launches, so sites that remember a
+device by its canvas, audio and hardware readings stop seeing a new one after every restart. Helium draws them anew
+for each browser context at every launch (base::RandUint64), and LinkedIn and the like then sign the owner out.
+SolaraCore (engine/solaracore ac_noise_tokens.cc) keeps them in the profile's `solara.noise_tokens` pref (registered
+here, never synced); tokens are still derived per top-level site. Clearing a site's cookies gives that site, and only
+it, new tokens through a salt; clearing all cookies regenerates every token, as Helium already did, and stores the new
+ones. Private and other off-the-record contexts never load or store and stay random per session.
+`solara.noise_enabled` (Local State) is Settings › Privacy's switch: off, every profile is off, as with Helium's own
+per-profile `helium.noise.enabled`.
+
+--- a/content/browser/helium_noise/noise_token_data.h
++++ b/content/browser/helium_noise/noise_token_data.h
+@@ -9,6 +9,10 @@
+ #ifndef CONTENT_BROWSER_HELIUM_NOISE_NOISE_TOKEN_DATA_H_
+ #define CONTENT_BROWSER_HELIUM_NOISE_NOISE_TOKEN_DATA_H_
+ 
++#include <cstdint>
++#include <set>
++#include <string>
++
+ #include "base/containers/flat_map.h"
+ #include "base/supports_user_data.h"
+ #include "content/common/content_export.h"
+@@ -27,7 +31,25 @@
+ }  // namespace url
+ 
+ namespace content {
++class BrowserContext;
++}  // namespace content
+ 
++// Solara: SolaraCore (engine/solaracore) keeps a regular profile's noise tokens
++// and per-site salts in its prefs, so sites see the same values across
++// launches.
++using SolaraNoiseTokenValues =
++    base::flat_map<blink::HeliumNoiseFeature, uint64_t>;
++using SolaraNoiseSiteSalts = base::flat_map<std::string, uint64_t>;
++extern bool (*g_solara_noise_tokens_load)(content::BrowserContext* context,
++                                          SolaraNoiseTokenValues* tokens,
++                                          SolaraNoiseSiteSalts* site_salts);
++extern void (*g_solara_noise_tokens_store)(
++    content::BrowserContext* context,
++    const SolaraNoiseTokenValues& tokens,
++    const SolaraNoiseSiteSalts& site_salts);
++
++namespace content {
++
+ class BrowserContext;
+ 
+ // A user data class that generates and stores BrowserContext-associated noise
+@@ -66,6 +88,11 @@
+   // Regenerates all noise tokens, returning a HeliumNoiseTokenData instance.
+   static HeliumNoiseTokenData* RegenerateTokens(BrowserContext* context);
+ 
++  // Solara: gives the sites (registrable domains or hosts) new tokens, leaving
++  // every other site's tokens as they are.
++  static void RotateSiteTokens(BrowserContext* context,
++                               const std::set<std::string>& sites);
++
+  private:
+   // Helper to get or create HeliumNoiseTokenData for a BrowserContext.
+   static HeliumNoiseTokenData* GetBrowserTokens(
+@@ -74,6 +101,11 @@
+   // Map of noise tokens per feature for a BrowserContext.
+   base::flat_map<blink::HeliumNoiseFeature, blink::HeliumNoiseToken>
+       session_tokens_;
++
++  // Solara: a salt per site whose tokens were rotated by clearing its data.
++  SolaraNoiseSiteSalts site_salts_;
++
++  void Store(BrowserContext* context) const;
+ };
+ 
+ }  // namespace content
+--- a/content/browser/helium_noise/noise_token_data.cc
++++ b/content/browser/helium_noise/noise_token_data.cc
+@@ -17,6 +17,7 @@
+ #include "base/containers/span.h"
+ #include "base/numerics/byte_conversions.h"
+ #include "base/rand_util.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/unguessable_token.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/content_browser_client.h"
+@@ -27,9 +28,31 @@
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
++// Solara: SolaraCore
++bool (*g_solara_noise_tokens_load)(content::BrowserContext* context,
++                                   SolaraNoiseTokenValues* tokens,
++                                   SolaraNoiseSiteSalts* site_salts) = nullptr;
++void (*g_solara_noise_tokens_store)(content::BrowserContext* context,
++                                    const SolaraNoiseTokenValues& tokens,
++                                    const SolaraNoiseSiteSalts& site_salts) =
++    nullptr;
++
+ namespace content {
+ 
+ namespace {
++
++bool SolaraKeepsTokens(BrowserContext* context) {
++  return g_solara_noise_tokens_load && g_solara_noise_tokens_store &&
++         !context->IsOffTheRecord();
++}
++
++uint64_t SolaraNonZeroRandom() {
++  uint64_t value = 0;
++  while (value == 0) {
++    value = base::RandUint64();
++  }
++  return value;
++}
+ const void* const kBrowserContextNoiseTokenKeys =
+     &kBrowserContextNoiseTokenKeys;
+ 
+@@ -75,15 +98,65 @@
+     BrowserContext* context) {
+   HeliumNoiseTokenData* data = static_cast<HeliumNoiseTokenData*>(
+       context->GetUserData(&kBrowserContextNoiseTokenKeys));
+-
+   if (data != nullptr) {
+     return data;
+   }
+-
++  // Solara: a regular profile reuses the tokens it stored.
++  if (SolaraKeepsTokens(context)) {
++    SolaraNoiseTokenValues stored;
++    SolaraNoiseSiteSalts salts;
++    if (g_solara_noise_tokens_load(context, &stored, &salts)) {
++      auto loaded = std::make_unique<HeliumNoiseTokenData>();
++      bool complete = true;
++      for (auto& [feature, token] : loaded->session_tokens_) {
++        auto it = stored.find(feature);
++        if (it == stored.end() || it->second == 0) {
++          complete = false;
++          break;
++        }
++        token = blink::HeliumNoiseToken(it->second);
++      }
++      if (complete) {
++        loaded->site_salts_ = std::move(salts);
++        HeliumNoiseTokenData* result = loaded.get();
++        context->SetUserData(&kBrowserContextNoiseTokenKeys,
++                             std::move(loaded));
++        return result;
++      }
++    }
++  }
+   return RegenerateTokens(context);
+ }
+ 
++void HeliumNoiseTokenData::Store(BrowserContext* context) const {
++  if (!SolaraKeepsTokens(context)) {
++    return;
++  }
++  SolaraNoiseTokenValues values;
++  for (const auto& [feature, token] : session_tokens_) {
++    values[feature] = token.Value();
++  }
++  g_solara_noise_tokens_store(context, values, site_salts_);
++}
++
+ // static
++void HeliumNoiseTokenData::RotateSiteTokens(
++    BrowserContext* context,
++    const std::set<std::string>& sites) {
++  HeliumNoiseTokenData* data = GetBrowserTokens(context);
++  bool rotated = false;
++  for (const std::string& site : sites) {
++    if (!site.empty()) {
++      data->site_salts_[site] = SolaraNonZeroRandom();
++      rotated = true;
++    }
++  }
++  if (rotated) {
++    data->Store(context);
++  }
++}
++
++// static
+ blink::HeliumNoiseTokenMap HeliumNoiseTokenData::GetTokens(
+     BrowserContext* context,
+     const net::SchemefulSite& top_level_site) {
+@@ -92,6 +165,13 @@
+   std::string site = !top_level_site.opaque()
+                          ? top_level_site.Serialize()
+                          : base::UnguessableToken::Create().ToString();
++  // Solara: a site whose data was cleared gets tokens of its own.
++  if (!top_level_site.opaque()) {
++    auto salt = data->site_salts_.find(top_level_site.GetURL().host());
++    if (salt != data->site_salts_.end()) {
++      site += "#" + base::NumberToString(salt->second);
++    }
++  }
+ 
+   blink::HeliumNoiseTokenMap result;
+   for (const auto& [feature, session_token] : data->session_tokens_) {
+@@ -150,7 +230,8 @@
+   HeliumNoiseTokenData* result = new_data.get();
+   context->SetUserData(&kBrowserContextNoiseTokenKeys,
+                        std::move(new_data));
+-
++  // Solara: the new tokens replace the stored ones, salts included.
++  result->Store(context);
+   return result;
+ }
+ 
+--- a/content/browser/browsing_data/browsing_data_remover_impl.cc
++++ b/content/browser/browsing_data/browsing_data_remover_impl.cc
+@@ -53,6 +53,7 @@
+ #include "content/public/browser/storage_partition_config.h"
+ #include "content/public/common/content_client.h"
+ #include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "net/base/schemeful_site.h"
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/mojom/clear_data_filter.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+@@ -741,6 +742,18 @@
+       base::FeatureList::IsEnabled(blink::features::kHeliumNoise) &&
+       filter_builder->MatchesMostOriginsAndDomains()) {
+     content::HeliumNoiseTokenData::RegenerateTokens(browser_context_);
++  } else if (remove_mask & DATA_TYPE_COOKIES &&
++             base::FeatureList::IsEnabled(blink::features::kHeliumNoise) &&
++             filter_builder->GetMode() ==
++                 BrowsingDataFilterBuilder::Mode::kDelete) {
++    // Solara: clearing some sites' cookies gives those sites new tokens.
++    std::set<std::string> sites(
++        filter_builder->GetRegisterableDomains().begin(),
++        filter_builder->GetRegisterableDomains().end());
++    for (const url::Origin& origin : filter_builder->GetOrigins()) {
++      sites.emplace(net::SchemefulSite(origin).GetURL().host());
++    }
++    content::HeliumNoiseTokenData::RotateSiteTokens(browser_context_, sites);
+   }
+ 
+   // Embedder data.
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -1639,6 +1639,8 @@
+     PrefRegistrySimple* registry) {
+   registry->RegisterBooleanPref(prefs::kHeliumWidevineConsent, false);
+   registry->RegisterBooleanPref(prefs::kHeliumProtectedContentEnabled, true);
++  // Solara: the Disguised fingerprint switch, for every profile.
++  registry->RegisterBooleanPref("solara.noise_enabled", true);
+   registry->RegisterFilePathPref(prefs::kDiskCacheDir, base::FilePath());
+   registry->RegisterIntegerPref(prefs::kDiskCacheSize, 0);
+   registry->RegisterStringPref(prefs::kIsolateOrigins, std::string());
+@@ -1663,6 +1665,8 @@
+   registry->RegisterBooleanPref(prefs::kDisable3DAPIs, false);
+   registry->RegisterBooleanPref(prefs::kEnableHyperlinkAuditing, false);
+   registry->RegisterBooleanPref(prefs::kHeliumNoiseEnabled, true);
++  // Solara: SolaraCore keeps the profile's noise tokens here, never synced.
++  registry->RegisterDictionaryPref("solara.noise_tokens");
+   // Register user prefs for mapping SitePerProcess and IsolateOrigins in
+   // user policy in addition to the same named ones in Local State (which are
+   // used for mapping the command-line flags).
+--- a/chrome/browser/helium_noise/helium_noise_settings.cc
++++ b/chrome/browser/helium_noise/helium_noise_settings.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/helium_noise/helium_noise_settings.h"
+ 
+ #include "base/feature_list.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/pref_names.h"
+@@ -45,6 +46,12 @@
+     return HeliumNoiseState::kGloballyDisabled;
+   }
+ 
++  // Solara: Settings › Privacy turns it off for every profile at once.
++  PrefService* local_state = g_browser_process->local_state();
++  if (local_state && !local_state->GetBoolean("solara.noise_enabled")) {
++    return HeliumNoiseState::kGloballyDisabled;
++  }
++
+   if (!CanSetHeliumNoiseForOrigin(url)) {
+     return HeliumNoiseState::kEnabled;
+   }

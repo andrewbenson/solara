@@ -2,15 +2,18 @@
 #define SOLARA_CORE_AC_CONTENT_HOOKS_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
 #include "base/values.h"
 #include "extensions/common/extension_id.h"
+#include "third_party/blink/public/common/helium_noise/noise_token.h"
 
 class GURL;
 
@@ -142,5 +145,14 @@ extern bool (*g_solara_devtools_may_attach)(
 extern bool (*g_solara_devtools_may_input)(
     content::DevToolsAgentHostClient* root_client,
     content::RenderFrameHost* frame);
+
+using SolaraNoiseTokenValues = base::flat_map<blink::HeliumNoiseFeature, uint64_t>;
+using SolaraNoiseSiteSalts = base::flat_map<std::string, uint64_t>;
+extern bool (*g_solara_noise_tokens_load)(content::BrowserContext* context,
+                                          SolaraNoiseTokenValues* tokens,
+                                          SolaraNoiseSiteSalts* site_salts);
+extern void (*g_solara_noise_tokens_store)(content::BrowserContext* context,
+                                           const SolaraNoiseTokenValues& tokens,
+                                           const SolaraNoiseSiteSalts& site_salts);
 
 #endif

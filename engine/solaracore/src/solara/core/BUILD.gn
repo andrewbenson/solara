@@ -50,6 +50,8 @@ source_set("core") {
     "ac_modal_dialog_host.mm",
     "ac_navigation_hold.mm",
     "ac_navigation_hold.h",
+    "ac_noise_tokens.cc",
+    "ac_noise_tokens.h",
     "ac_pinned_links.h",
     "ac_pinned_links.mm",
     "ac_page_channel.h",

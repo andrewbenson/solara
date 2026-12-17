@@ -68,6 +68,7 @@ const usesPageA = [
   "fullscreen-pip", "pip-fullscreen-space", "webkit-picture-in-picture", "pip-document-back-to-tab", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
   "permission-prompt", "popup-blocked", "move-tab-slow-mount", "move-last-tab-slow-mount",
   "move-tab-closed-while-parked", "move-tab-to-window", "title-bar-close", "last-used-profile",
+  "fingerprint-stable", "fingerprint-site-exception",
 ];
 const needs = {
   ...Object.fromEntries([...usesPageA, "task-manager", "internal-pages-not-history", "second-profile"].map((name) => [name, ["open-url"]])),
@@ -8256,6 +8257,110 @@ try {
     await until("Play's cookie page", async () => (await state()).tabs.find((x) => x.profileId === play && x.url?.includes("cookie?play") && !x.loading), 10000);
     await sleep(1000);
     return { personal, play };
+  });
+
+  // MARK: Disguised fingerprint
+
+  const fingerprintRead = `(() => {
+    const c = document.createElement("canvas");
+    c.width = 240;
+    c.height = 64;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 240, 64);
+    grad.addColorStop(0, "#f60");
+    grad.addColorStop(0.5, "#3a7");
+    grad.addColorStop(1, "#06f");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 240, 64);
+    g.font = "20px Helvetica";
+    g.fillStyle = "#123";
+    g.fillText("Solara fingerprint 0123", 8, 40);
+    const d = g.getImageData(0, 0, 240, 64).data;
+    let h = 0xcbf29ce4 >>> 0;
+    for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619) >>> 0;
+    return h.toString(16);
+  })()`;
+  const fingerprintOrigin = `http://adpage.test:${server.address().port}`;
+  const fingerprintAt = async (url, title = "Page A") => {
+    const tab = await openTab(url, title);
+    try {
+      const t = await until(`${url}'s page`, () => pageTarget(url.replace(/^https?:\/\/[^/]+/, "")), 15000);
+      const r = await cdp(t, "Runtime.evaluate", { expression: fingerprintRead, returnByValue: true });
+      return r.result.value;
+    } finally {
+      await closeTab(tab.id);
+    }
+  };
+  const fingerprintPrivate = async (tag) => {
+    const w = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/a?${tag}`)} })`);
+    try {
+      const t = await until(`the private ${tag} page`, () => pageTarget(`/a?${tag}`), 15000);
+      return (await cdp(t, "Runtime.evaluate", { expression: fingerprintRead, returnByValue: true })).result.value;
+    } finally {
+      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
+    }
+  };
+  const noiseCall = async (name, args) =>
+    JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraCEF.devFingerprintProbe(${jsLiteral(name)}, ${jsLiteral(JSON.stringify(args))})`, 15000));
+
+  await check("fingerprint-stable", async () => {
+    const a1 = await fingerprintAt(`${base}/a?fp-a1`);
+    const a2 = await fingerprintAt(`${base}/a?fp-a2`);
+    const b1 = await fingerprintAt(`${fingerprintOrigin}/a?fp-b1`);
+    if (a1 !== a2) throw new Error(`the same site read two fingerprints in one session: ${a1}, ${a2}`);
+    if (a1 === b1) throw new Error(`two sites read the same fingerprint: ${a1}`);
+    const private1 = await fingerprintPrivate("fp-p1");
+    if (private1 === a1) throw new Error(`a private window reads the regular profile's fingerprint: ${a1}`);
+    await stopApp();
+    await appUp("app-fingerprint.out.log");
+    const a3 = await fingerprintAt(`${base}/a?fp-a3`);
+    const b2 = await fingerprintAt(`${fingerprintOrigin}/a?fp-b2`);
+    if (a3 !== a1 || b2 !== b1) throw new Error(`a relaunch changed the fingerprints: ${JSON.stringify({ before: [a1, b1], after: [a3, b2] })}`);
+    const private2 = await fingerprintPrivate("fp-p2");
+    if (private2 === private1) throw new Error(`a private window after a relaunch reads the last session's fingerprint: ${private1}`);
+    if (private2 === a3) throw new Error(`a private window reads the regular profile's fingerprint: ${a3}`);
+    const cleared = await cef(`clearSiteData("", ${jsLiteral(base)})`);
+    const a4 = await fingerprintAt(`${base}/a?fp-a4`);
+    const b3 = await fingerprintAt(`${fingerprintOrigin}/a?fp-b3`);
+    if (a4 === a3) throw new Error(`clearing the site's data kept its fingerprint: ${a3}`);
+    if (b3 !== b2) throw new Error(`clearing one site's data changed another site's fingerprint: ${b2} → ${b3}`);
+    await stopApp();
+    await appUp("app-fingerprint-2.out.log");
+    const a5 = await fingerprintAt(`${base}/a?fp-a5`);
+    if (a5 !== a4) throw new Error(`the cleared site's new fingerprint didn't survive a relaunch: ${a4} → ${a5}`);
+    return { site: a1, other: b1, relaunch: [a3, b2], private: [private1, private2], cleared, afterClear: { site: a4, other: b3, relaunch: a5 } };
+  });
+
+  await check("fingerprint-site-exception", async () => {
+    const origin = new URL(base).origin;
+    const on = await fingerprintAt(`${base}/a?fp-on`);
+    const steps = {};
+    try {
+      steps.set = await noiseCall("ac_noise_site_set", { origin, enabled: false });
+      if (steps.set.state !== "offForSite") throw new Error(`turning it off for the site left ${JSON.stringify(steps.set)}`);
+      steps.exceptions = (await noiseCall("ac_noise_exceptions", {})).origins;
+      if (!steps.exceptions?.includes(origin)) throw new Error(`the exceptions list misses ${origin}: ${JSON.stringify(steps.exceptions)}`);
+      const offSite = await fingerprintAt(`${base}/a?fp-off-site`);
+      steps.global = await noiseCall("ac_noise_global", { enabled: false });
+      if (steps.global.enabled !== false) throw new Error(`the global switch didn't turn off: ${JSON.stringify(steps.global)}`);
+      steps.globalState = (await noiseCall("ac_noise_state", { origin: `${fingerprintOrigin}/` })).state;
+      if (steps.globalState !== "offInSettings") throw new Error(`with the switch off another site is ${steps.globalState}`);
+      const unnoised = await fingerprintAt(`${fingerprintOrigin}/a?fp-unnoised`);
+      const unnoisedHere = await fingerprintAt(`${base}/a?fp-unnoised-here`);
+      if (offSite !== unnoisedHere || unnoised !== unnoisedHere) throw new Error(`"Off for this site" doesn't read the unnoised canvas: ${JSON.stringify({ offSite, unnoised, unnoisedHere })}`);
+      if (on === offSite) throw new Error(`the noised and unnoised canvas read the same: ${on}`);
+      await noiseCall("ac_noise_global", { enabled: true });
+      steps.restored = await noiseCall("ac_noise_site_set", { origin, enabled: true });
+      if (steps.restored.state !== "on") throw new Error(`turning it back on left ${JSON.stringify(steps.restored)}`);
+      const back = await fingerprintAt(`${base}/a?fp-back`);
+      if (back !== on) throw new Error(`turning it back on changed the site's fingerprint: ${on} → ${back}`);
+      steps.after = (await noiseCall("ac_noise_exceptions", {})).origins;
+      if (steps.after?.includes(origin)) throw new Error(`${origin} stayed in the exceptions list`);
+      return { on, offSite, unnoised, ...steps };
+    } finally {
+      await noiseCall("ac_noise_global", { enabled: true }).catch(() => null);
+      await noiseCall("ac_noise_site_set", { origin, enabled: true }).catch(() => null);
+    }
   });
 
   // MARK: Widevine

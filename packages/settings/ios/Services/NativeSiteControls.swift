@@ -121,6 +121,7 @@ final class NativeSiteMenu {
   private var settings: JSONValue?
   private var displayed: SitePanelState?
   private var blocker: JSONValue?
+  private var fingerprint: JSONValue?
   private var expanded: String?
   private var cleared: String?
   private var closed = false
@@ -222,12 +223,14 @@ final class NativeSiteMenu {
     if let token = refreshToken {
       settings = nil
       blocker = nil
+      fingerprint = nil
       security = nil
       cleared = nil
       let captured = context
       let pageScope = scope
       Task { [weak self] in await self?.readPermissions(captured, scope: pageScope, token: token) }
       Task { [weak self] in await self?.readBlocker(captured, scope: pageScope, token: token) }
+      Task { [weak self] in await self?.readFingerprint(captured, scope: pageScope, token: token) }
       Task { [weak self] in
         guard let self else { return }
         let info = await self.page("getSecurityInfo", scope: pageScope)
@@ -242,6 +245,7 @@ final class NativeSiteMenu {
   private func render() {
     var visible = context.object ?? [:]
     if let security { visible["security"] = security }
+    if let fingerprint { visible["fingerprint"] = fingerprint }
     guard let state = SiteControlsLogic.state(context: .object(visible), expanded: expanded, featured: session.featured, settings: settings, blocker: blocker, cleared: cleared), state != displayed else { return }
     displayed = state
     body.update(state)
@@ -282,6 +286,42 @@ final class NativeSiteMenu {
     guard matches(c, scope: scope), session.accepts(token: token) else { return }
     blocker = result
     render()
+  }
+
+  private func readFingerprint(_ c: JSONValue, scope: PageActionScope?, token: Int) async {
+    guard matches(c, scope: scope), c["pageEngine"] != "webkit", let origin = SiteControlsLogic.origin(c["url"]?.string ?? "") else { return }
+    let profile = c["profile"]?.string ?? ""
+    let result = await EngineCalls.result({ done in SolaraCoreServices.disguisedFingerprintState(profile: profile, origin: origin) { done($0) } }, NativeSiteControls.json)
+    guard matches(c, scope: scope), session.accepts(token: token), result["state"]?.string != nil else { return }
+    fingerprint = ["state": result["state"] ?? .null]
+    render()
+  }
+
+  private func toggleFingerprint() async {
+    let scope = self.scope
+    let captured = context
+    guard let state = fingerprint?["state"]?.string, matches(captured, scope: scope),
+      let origin = SiteControlsLogic.origin(captured["url"]?.string ?? "") else { return }
+    if state == "offInSettings" {
+      dismiss()
+      showSettings("privacy")
+      return
+    }
+    let profile = captured["profile"]?.string ?? ""
+    let result = await EngineCalls.result({ done in
+      SolaraCoreServices.setDisguisedFingerprint(state != "on", profile: profile, origin: origin) { done($0) }
+    }, NativeSiteControls.json)
+    guard matches(captured, scope: scope) else { return }
+    guard let next = result["state"]?.string else {
+      Self.toastId -= 1
+      NativeSplitChrome.showNativeToast(.init(id: Self.toastId, title: "Couldn't Change the Disguised Fingerprint",
+        message: "It's as it was on \(SiteControlsLogic.host(captured["url"]?.string ?? "")). Try again.", icon: "exclamationmark.triangle"),
+        windowId: captured["windowId"]?.string ?? "")
+      return
+    }
+    fingerprint = ["state": .string(next), "pending": true]
+    render()
+    _ = await page("reload", scope: scope)
   }
 
   private func page(_ method: String, _ args: [Any] = [], scope: PageActionScope?) async -> JSONValue {
@@ -332,6 +372,7 @@ final class NativeSiteMenu {
     case .developer(let changed):
       updateSettings(["developerMode": changed])
     case .blocker: Task { await toggleBlocker() }
+    case .fingerprint: Task { await toggleFingerprint() }
     case .keepAwake(let sites):
       updateSettings([KeepAwakeSites.settingKey: sites])
     case .sleepSettings(let detail):

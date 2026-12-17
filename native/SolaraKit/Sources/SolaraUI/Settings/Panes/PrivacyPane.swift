@@ -131,6 +131,17 @@ public protocol PrivacyServices: AnyObject {
   func removeExternalAppAllowance(profile: String, origin: String, scheme: String) async
   func zoomLevels(profile: String) async -> [String: Double]
   func setZoom(profile: String, host: String, zoom: Double) async
+  func disguisedFingerprint() async -> Bool?
+  func setDisguisedFingerprint(_ on: Bool) async
+  func disguisedFingerprintExceptions(profile: String) async -> [String]
+  func restoreDisguisedFingerprint(profile: String, origin: String) async
+}
+
+public extension PrivacyServices {
+  func disguisedFingerprint() async -> Bool? { nil }
+  func setDisguisedFingerprint(_ on: Bool) async {}
+  func disguisedFingerprintExceptions(profile: String) async -> [String] { [] }
+  func restoreDisguisedFingerprint(profile: String, origin: String) async {}
 }
 
 struct BlockerCategory: Identifiable {
@@ -170,6 +181,9 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   var origins: [String: [String]] = [:]
   var appLinks: [String: [ExternalAppAllowance]] = [:]
   var zoom: [String: [String: Double]] = [:]
+  var disguisedFingerprint: Bool?
+  var fingerprintExceptions: [String: [String]] = [:]
+  var fingerprintProfileId: String
   var sitePermissionsProfileId: String
   var appLinksProfileId: String
   var zoomProfileId: String
@@ -182,6 +196,7 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
     self.store = store
     let profile = store.string("defaultProfileId")
     sitePermissionsProfileId = profile
+    fingerprintProfileId = profile
     appLinksProfileId = profile
     zoomProfileId = profile
   }
@@ -190,6 +205,7 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   var sitePermissionsProfile: String { store.engineProfile(sitePermissionsProfileId) }
   var appLinksProfile: String { store.engineProfile(appLinksProfileId) }
   var zoomProfile: String { store.engineProfile(zoomProfileId) }
+  var fingerprintProfile: String { store.engineProfile(fingerprintProfileId) }
 
   public func isLoaded(_ place: SettingsPlace) -> Bool {
     let profile = defaultEngineProfile
@@ -203,7 +219,9 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
     let origins = Task { await loadOrigins(profile) }
     let appLinks = Task { await loadAppLinks(profile) }
     let zoom = Task { await loadZoom(profile) }
+    let fingerprint = Task { await loadFingerprint(profile) }
     await blocker.value
+    await fingerprint.value
     await origins.value
     await appLinks.value
     await zoom.value
@@ -231,6 +249,23 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   func loadOrigins(_ profile: String) async { origins[profile] = await services.siteSettingsOrigins(profile: profile) }
   func loadAppLinks(_ profile: String) async { appLinks[profile] = await services.externalAppAllowances(profile: profile) }
   func loadZoom(_ profile: String) async { zoom[profile] = await services.zoomLevels(profile: profile) }
+
+  func loadFingerprint(_ profile: String) async {
+    disguisedFingerprint = await services.disguisedFingerprint()
+    fingerprintExceptions[profile] = await services.disguisedFingerprintExceptions(profile: profile)
+  }
+
+  func setDisguisedFingerprint(_ on: Bool) async {
+    disguisedFingerprint = on
+    await services.setDisguisedFingerprint(on)
+    disguisedFingerprint = await services.disguisedFingerprint()
+  }
+
+  func disguiseAgain(_ origin: String) async {
+    let profile = fingerprintProfile
+    await services.restoreDisguisedFingerprint(profile: profile, origin: origin)
+    fingerprintExceptions[profile] = await services.disguisedFingerprintExceptions(profile: profile)
+  }
 
   static func categoryOn(_ state: ContentBlockerState, _ category: FilterListCategory) -> Bool {
     state.enabled && state.lists.contains { $0.category == category && $0.enabled }
@@ -345,6 +380,7 @@ struct PrivacyPane: View {
     SettingsForm {
       ContentBlockingSection(model: model)
       AllowedHostsSection(model: model)
+      DisguisedFingerprintSection(model: model)
       SitePermissionsSection(model: model)
       AppLinksSection(model: model)
       ZoomLevelsSection(model: model)
@@ -364,6 +400,9 @@ struct PrivacyPane: View {
     }
     .task(id: model.zoomProfile) {
       if model.zoom[model.zoomProfile] == nil { await model.loadZoom(model.zoomProfile) }
+    }
+    .task(id: model.fingerprintProfile) {
+      await model.loadFingerprint(model.fingerprintProfile)
     }
     .alert("Turn Off Ad Blocker?", isPresented: $model.confirmingAdsOff) {
       Button("Turn Off") { Task { await model.setCategory(.ads, on: false) } }
@@ -415,6 +454,39 @@ struct AllowedHostsSection: View {
             SettingsFavicon(url: "https://\(host)", profile: model.defaultEngineProfile)
           } control: {
             Button("Block Again") { Task { await model.blockAgain(host) } }
+          }
+        }
+      }
+    }
+  }
+}
+
+struct DisguisedFingerprintSection: View {
+  @Bindable var model: PrivacyPaneModel
+
+  var body: some View {
+    SettingsSection("Disguised fingerprint") {
+      SettingRow("privacy.disguisedFingerprint") {
+        Toggle("", isOn: Binding(
+          get: { model.disguisedFingerprint ?? true },
+          set: { on in Task { await model.setDisguisedFingerprint(on) } }
+        ))
+        .labelsHidden()
+        .toggleStyle(.settingsSwitch)
+        .disabled(model.disguisedFingerprint == nil)
+      }
+    }
+    let profile = model.fingerprintProfile
+    let origins = model.fingerprintExceptions[profile] ?? []
+    if !origins.isEmpty || model.store.profiles.count > 1 && model.fingerprintExceptions.values.contains(where: { !$0.isEmpty }) {
+      SettingsSection("Sites without a disguised fingerprint") {
+        PrivacyProfilePicker(model: model, selection: $model.fingerprintProfileId)
+      } content: {
+        ForEach(origins, id: \.self) { origin in
+          PrivacyIconRow(title: PrivacyPaneModel.withoutScheme(origin)) {
+            SettingsFavicon(url: origin, profile: profile)
+          } control: {
+            Button("Disguise Again") { Task { await model.disguiseAgain(origin) } }
           }
         }
       }

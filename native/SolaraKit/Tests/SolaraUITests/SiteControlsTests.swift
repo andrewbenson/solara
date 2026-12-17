@@ -45,6 +45,30 @@ import SolaraStore
     #expect(webkit.on == true && webkit.pressable == true)
   }
 
+  @Test func disguisedFingerprintRowFollowsTheEngineStateBelowBlocking() throws {
+    func row(_ fingerprint: JSONValue?, _ patch: JSONObject = [:]) throws -> SitePanelItem? {
+      var c = context(patch).object ?? [:]
+      if let fingerprint { c["fingerprint"] = fingerprint }
+      return try rows(.object(c), blocker: ["enabled": true, "allowed": false]).first { $0.id == "fingerprint" }
+    }
+    let on = try #require(try row(["state": "on"]))
+    #expect(on.title == "Disguised Fingerprint" && on.icon == "touchid" && on.value == "On" && on.on == true && on.pressable == true)
+    let site = try #require(try row(["state": "offForSite"]))
+    #expect(site.value == "Off for this site" && site.on == false && site.pressable == true)
+    let settings = try #require(try row(["state": "offInSettings"]))
+    #expect(settings.value == "Off in Settings" && settings.on == false)
+    let pending = try #require(try row(["state": "offForSite", "pending": true]))
+    #expect(pending.value == "Reload to apply")
+    let loading = try #require(try row(nil))
+    #expect(loading.value == "…" && loading.pressable == false)
+    #expect(try row(["state": "unavailable"]) == nil)
+    #expect(try row(["state": "on"], ["pageEngine": "webkit"]) == nil)
+    let ids = try rows(context(["fingerprint": ["state": "on"]]), blocker: ["enabled": true, "allowed": false]).compactMap(\.id)
+    let blocker = try #require(ids.firstIndex(of: "blocker"))
+    #expect(ids[blocker + 1] == "fingerprint")
+    #expect(SiteControlsLogic.action(.press("fingerprint", .zero), context: context()) == .fingerprint)
+  }
+
   @Test func webKitReportsPartialListCoverage() throws {
     let item = try #require(rows(context(["pageEngine": "webkit"]), blocker: ["enabled": true, "allowed": false, "ready": true, "unsupportedLists": ["unknown"]]).first { $0.id == "blocker" })
     #expect(item.value == "On · some lists unavailable")

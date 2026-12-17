@@ -29,6 +29,7 @@ chromium chromium-extension-updates.patch
 chromium chromium-component-updater-security-only.patch
 chromium chromium-widevine-component.patch
 chromium chromium-accept-language-first-only.patch
+chromium chromium-noise-stable-tokens.patch
 chromium chromium-extension-omaha-attributes.patch
 chromium chromium-extension-management-policy-hook.patch
 chromium chromium-extension-sync-installer-hook.patch

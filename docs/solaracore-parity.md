@@ -390,6 +390,7 @@ Plain Chromium code over Chrome's services (`engine/chromium/src/chrome/browser/
 | `ac_autofill_*` | the address and card functions |
 | `ac_extensions_*`, `ac_search_engines_list` | `SolaraExtensions` |
 | `ac_zoom_list`, `ac_zoom_set` | `getZoomLevels`, `setZoom` |
+| `ac_noise_global`, `ac_noise_state`, `ac_noise_site_set`, `ac_noise_exceptions` | `SolaraCoreServices.disguisedFingerprint*` (site panel row, Settings › Privacy) |
 | `ac_browsing_data_clear` | `clearBrowsingData`, the default profile's `deleteProfileData` |
 | `ac_downloads_*` (list, cancel, pause, resume, keep, remove; events `downloads.changed`/`removed`) | `onDownload` and the download functions |
 | `ac_site_settings_*`, `ac_site_data_clear` | the site-settings functions, both `clearSiteData`s |

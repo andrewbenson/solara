@@ -89,6 +89,15 @@ typedef void (^SolaraCoreResult)(NSDictionary<NSString *, id> *result);
 + (void)resetSiteSettings:(NSString *)profile origin:(NSString *)origin NS_SWIFT_NAME(resetSiteSettings(profile:origin:));
 + (void)clearSiteData:(NSString *)profile origin:(NSString *)origin completion:(SolaraCoreResult)completion
     NS_SWIFT_NAME(clearSiteData(profile:origin:completion:));
++ (void)disguisedFingerprint:(nullable NSNumber *)enabled completion:(SolaraCoreResult)completion
+    NS_SWIFT_NAME(disguisedFingerprint(enabled:completion:));
++ (void)disguisedFingerprintState:(NSString *)profile origin:(NSString *)origin completion:(SolaraCoreResult)completion
+    NS_SWIFT_NAME(disguisedFingerprintState(profile:origin:completion:));
++ (void)setDisguisedFingerprint:(BOOL)enabled profile:(NSString *)profile origin:(NSString *)origin
+                     completion:(SolaraCoreResult)completion
+    NS_SWIFT_NAME(setDisguisedFingerprint(_:profile:origin:completion:));
++ (void)disguisedFingerprintExceptions:(NSString *)profile completion:(void (^)(NSArray<NSString *> *origins))completion
+    NS_SWIFT_NAME(disguisedFingerprintExceptions(profile:completion:));
 
 + (void)externalAppAllowances:(NSString *)profile completion:(void (^)(NSArray *allowances))completion
     NS_SWIFT_NAME(externalAppAllowances(profile:completion:));

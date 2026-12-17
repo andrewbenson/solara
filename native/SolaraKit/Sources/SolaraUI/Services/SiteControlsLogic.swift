@@ -7,6 +7,7 @@ public enum SiteControlsAction: Equatable, Sendable {
   case expand(String)
   case developer(JSONValue)
   case blocker
+  case fingerprint
   case enginePicker
   case clear
   case fullURL(Bool)
@@ -35,6 +36,7 @@ public enum SiteControlsLogic {
       guard let changed = developerSettings(context: context, on: !developerEnabled(context: context)) else { return .none }
       return .developer(changed)
     case "blocker": return .blocker
+    case "fingerprint": return .fingerprint
     case "engine": return .enginePicker
     case "clear": return .clear
     case "sleep": return sleepAction(context: context)
@@ -44,6 +46,23 @@ public enum SiteControlsLogic {
       let type = String(id.dropFirst(5))
       return permissionList(context).contains { $0.id == type } ? .permission(type) : .none
     }
+  }
+
+  static func fingerprintValue(_ fingerprint: JSONValue?) -> String? {
+    guard let fingerprint else { return "…" }
+    if fingerprint["pending"]?.bool == true { return "Reload to apply" }
+    switch fingerprint["state"]?.string {
+    case "on": return "On"
+    case "offForSite": return "Off for this site"
+    case "offInSettings": return "Off in Settings"
+    default: return nil
+    }
+  }
+
+  private static func fingerprintRow(_ fingerprint: JSONValue?) -> [String: Any]? {
+    guard let value = fingerprintValue(fingerprint) else { return nil }
+    return ["kind": "setting", "id": "fingerprint", "icon": "touchid", "title": "Disguised Fingerprint", "value": value,
+            "on": fingerprint?["state"]?.string == "on", "pressable": fingerprint != nil]
   }
 
   private static let permissions: [(id: String, title: String, icon: String, badge: String)] = [
@@ -256,6 +275,7 @@ public enum SiteControlsLogic {
       let blockerValue = unavailable ? "Unavailable · reload to retry" : preparing ? "Preparing…" : webkit && blocker?["ready"]?.bool != true ? "Preparing…" : blocker == nil ? "…" : !enabled ? "Off in Settings" : allowed ? "Off for this site" : !webkit && blocked > 0 ? "On · \(blocked) blocked on this page" : partial ? "On · some lists unavailable" : "On"
       items.append(["kind": "section", "title": "Settings", "tight": true])
       items.append(setting("blocker", "shield.lefthalf.filled", "Block Ads & Trackers", blockerValue, enabled && !allowed && !unavailable && !preparing, blocker != nil && !unavailable && !preparing && (!webkit || blocker?["ready"]?.bool == true)))
+      if !webkit, let row = fingerprintRow(c["fingerprint"]) { items.append(row) }
       let developer = developerEnabled(context: c)
       items.append(setting("developer", "hammer.fill", "Developer Mode", developer ? "On" : "Off", developer, canToggleDeveloper(context: c)))
       let opensIn = c["privatePage"]?.bool == true ? engineName(engine) : c["engineRule"]?.string.map(engineName) ?? recommendedTitle(c)

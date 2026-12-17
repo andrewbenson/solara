@@ -33,6 +33,7 @@
 #include "solara/core/ac_cast_dialog.h"
 #include "solara/core/ac_browser_window.h"
 #include "solara/core/ac_device_chooser.h"
+#include "solara/core/ac_noise_tokens.h"
 
 namespace solaracore {
 
@@ -210,6 +211,7 @@ void DevToolsDockChanged(BrowserWindowInterface* browser,
 void InstallChromeHooks() {
   g_solara_bind_tab_badge = &BindTabBadge;
   InstallPinnedLinkHooks();
+  InstallNoiseTokenStore();
   CHECK(solara::NotificationBridgeConfigured());
   CHECK(!g_solara_notification_bridge_factory);
   g_solara_notification_bridge_factory = &solara::CreateNotificationPlatformBridge;

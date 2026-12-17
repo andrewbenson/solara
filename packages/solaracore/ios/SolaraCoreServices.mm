@@ -594,6 +594,28 @@ void ObserveDownloads() {
   }];
 }
 
++ (void)disguisedFingerprint:(NSNumber *)enabled completion:(SolaraCoreResult)completion {
+  [self call:@"ac_noise_global" profile:@"" args:enabled ? @{@"enabled" : @(enabled.boolValue)} : nil
+      completion:^(NSDictionary *result) { completion(result ?: @{}); }];
+}
+
++ (void)disguisedFingerprintState:(NSString *)profile origin:(NSString *)origin completion:(SolaraCoreResult)completion {
+  [self call:@"ac_noise_state" profile:profile args:@{@"origin" : origin ?: @""}
+      completion:^(NSDictionary *result) { completion(result ?: @{}); }];
+}
+
++ (void)setDisguisedFingerprint:(BOOL)enabled profile:(NSString *)profile origin:(NSString *)origin
+                     completion:(SolaraCoreResult)completion {
+  [self call:@"ac_noise_site_set" profile:profile args:@{@"origin" : origin ?: @"", @"enabled" : @(enabled)}
+      completion:^(NSDictionary *result) { completion(result ?: @{}); }];
+}
+
++ (void)disguisedFingerprintExceptions:(NSString *)profile completion:(void (^)(NSArray<NSString *> *))completion {
+  [self call:@"ac_noise_exceptions" profile:profile args:nil completion:^(NSDictionary *result) {
+    completion([result[@"origins"] isKindOfClass:NSArray.class] ? result[@"origins"] : @[]);
+  }];
+}
+
 + (void)externalAppAllowances:(NSString *)profile completion:(void (^)(NSArray *))completion {
   [self call:@"ac_external_apps_allowances" profile:profile args:nil completion:^(NSDictionary *result) {
     completion([result[@"allowances"] isKindOfClass:NSArray.class] ? result[@"allowances"] : @[]);

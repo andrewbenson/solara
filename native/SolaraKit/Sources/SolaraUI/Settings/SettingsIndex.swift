@@ -385,6 +385,15 @@ public struct SettingsIndex: Sendable {
             keywords: ["filter lists", "annoyances", "malware", "regional", "ad block settings"]
           ),
         ]),
+        Section(section: "Disguised fingerprint", rows: [
+          Row(
+            key: "disguisedFingerprint",
+            title: "Disguised fingerprint",
+            description: "Adds small random differences to what sites can measure about your Mac, so they can't recognize it across sites.",
+            caption: "Adds small random differences so websites can't recognize your Mac across sites.",
+            keywords: ["fingerprinting", "fingerprint", "canvas", "noise", "tracking", "privacy"]
+          ),
+        ]),
         Section(section: "Site permissions", rows: [
           Row(
             key: "sitePermissions",

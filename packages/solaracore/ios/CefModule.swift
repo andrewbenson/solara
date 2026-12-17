@@ -217,6 +217,13 @@ public class CefModule: Module {
       guard environment["SOLARA_BACKGROUND"] == "1", !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty else { return [:] }
       return MainActor.assumeIsolated { SolaraCoreSiteControlsBridge.webKitBlockerStatus(host: host) }
     }.runOnQueue(.main)
+    AsyncFunction("devFingerprintProbe") { (name: String, args: String, promise: Promise) in
+      let environment = ProcessInfo.processInfo.environment
+      guard environment["SOLARA_BACKGROUND"] == "1", !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty,
+        ["ac_noise_state", "ac_noise_site_set", "ac_noise_exceptions", "ac_noise_global"].contains(name)
+      else { return promise.resolve(#"{"error":"fingerprint probe unavailable"}"#) }
+      SolaraCoreEngineBridge.call(name, profile: "", args: args) { promise.resolve($0) }
+    }.runOnQueue(.main)
     AsyncFunction("devCanonicalBookmarkURL") { (draftJSON: String) -> [String: Any] in
       let environment = ProcessInfo.processInfo.environment
       guard environment["SOLARA_BACKGROUND"] == "1", !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty else {

@@ -212,7 +212,8 @@ void InstallSink() {
   auto call = (ac_engine_call_t)Symbol(name.UTF8String);
   if (!call) return completion(JSON(@{@"error" : [NSString stringWithFormat:@"the engine has no %@", name]}));
   static NSSet<NSString *> *processCalls = [NSSet setWithArray:@[
-    @"ac_tabs_memory", @"ac_tabs_cpu", @"ac_tasks_list", @"ac_components_list", @"ac_task_manager_open", @"ac_battery_saver"
+    @"ac_tabs_memory", @"ac_tabs_cpu", @"ac_tasks_list", @"ac_components_list", @"ac_task_manager_open", @"ac_battery_saver",
+    @"ac_noise_global"
   ]];
   if ([processCalls containsObject:name]) {
     if (!SolaraCoreHost.isStarted) return completion(JSON(@{@"error" : @"engine not started"}));
@@ -225,11 +226,12 @@ void InstallSink() {
   if (solaracore_host::IsIncognito(profile)) {
     static NSSet<NSString *> *session = [NSSet setWithArray:@[
       @"ac_site_settings_get", @"ac_site_settings_origins", @"ac_site_settings_set", @"ac_site_settings_reset",
-      @"ac_site_data_clear", @"ac_zoom_list", @"ac_zoom_set"
+      @"ac_site_data_clear", @"ac_zoom_list", @"ac_zoom_set", @"ac_noise_state", @"ac_noise_site_set",
+      @"ac_noise_exceptions"
     ]];
     static NSSet<NSString *> *changes = [NSSet setWithArray:@[
       @"ac_site_settings_set", @"ac_site_settings_reset", @"ac_site_data_clear", @"ac_zoom_set", @"ac_external_apps_remove",
-      @"ac_browsing_data_clear"
+      @"ac_browsing_data_clear", @"ac_noise_site_set"
     ]];
     if ([session containsObject:name] && EngineABI() >= 2) {
       NSData *bytes = [(args.length ? args : @"{}") dataUsingEncoding:NSUTF8StringEncoding];

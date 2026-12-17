@@ -68,6 +68,26 @@ final class PrivacyAdapter: PrivacyServices {
     }
   }
 
+  func disguisedFingerprint() async -> Bool? {
+    await EngineCalls.result({ done in SolaraCoreServices.disguisedFingerprint(enabled: nil) { done($0) } }) {
+      EngineCalls.failed($0, "disguisedFingerprint") ? nil : $0.bool("enabled")
+    }
+  }
+
+  func setDisguisedFingerprint(_ on: Bool) async {
+    _ = await EngineCalls.result({ done in SolaraCoreServices.disguisedFingerprint(enabled: NSNumber(value: on)) { done($0) } }) { _ in true }
+  }
+
+  func disguisedFingerprintExceptions(profile: String) async -> [String] {
+    await withCheckedContinuation { continuation in
+      SolaraCoreServices.disguisedFingerprintExceptions(profile: profile) { continuation.resume(returning: $0) }
+    }
+  }
+
+  func restoreDisguisedFingerprint(profile: String, origin: String) async {
+    _ = await EngineCalls.result({ done in SolaraCoreServices.setDisguisedFingerprint(true, profile: profile, origin: origin) { done($0) } }) { _ in true }
+  }
+
   func externalAppAllowances(profile: String) async -> [ExternalAppAllowance] {
     let chromium: [ExternalAppAllowance] = await withCheckedContinuation { continuation in
       SolaraCoreServices.externalAppAllowances(profile: profile) { list in

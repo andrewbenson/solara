@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -148,11 +149,16 @@ extern bool (*g_solara_devtools_may_input)(
 
 using SolaraNoiseTokenValues = base::flat_map<blink::HeliumNoiseFeature, uint64_t>;
 using SolaraNoiseSiteSalts = base::flat_map<std::string, uint64_t>;
-extern bool (*g_solara_noise_tokens_load)(content::BrowserContext* context,
-                                          SolaraNoiseTokenValues* tokens,
-                                          SolaraNoiseSiteSalts* site_salts);
-extern void (*g_solara_noise_tokens_store)(content::BrowserContext* context,
-                                           const SolaraNoiseTokenValues& tokens,
-                                           const SolaraNoiseSiteSalts& site_salts);
+using SolaraNoiseSiteSecret = std::array<uint8_t, 32>;
+extern bool (*g_solara_noise_tokens_load)(
+    content::BrowserContext* context,
+    SolaraNoiseTokenValues* tokens,
+    SolaraNoiseSiteSalts* site_salts,
+    std::optional<SolaraNoiseSiteSecret>* site_secret);
+extern void (*g_solara_noise_tokens_store)(
+    content::BrowserContext* context,
+    const SolaraNoiseTokenValues& tokens,
+    const SolaraNoiseSiteSalts& site_salts,
+    const SolaraNoiseSiteSecret& site_secret);
 
 #endif

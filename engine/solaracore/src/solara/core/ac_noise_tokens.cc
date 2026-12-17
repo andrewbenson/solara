@@ -1,5 +1,6 @@
 #include "solara/core/ac_noise_tokens.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -35,7 +36,8 @@ std::optional<uint64_t> StoredNumber(const base::Value& value) {
 
 bool LoadNoiseTokens(content::BrowserContext* context,
                      SolaraNoiseTokenValues* tokens,
-                     SolaraNoiseSiteSalts* site_salts) {
+                     SolaraNoiseSiteSalts* site_salts,
+                     std::optional<SolaraNoiseSiteSecret>* site_secret) {
   PrefService* prefs = RegularProfilePrefs(context);
   if (!prefs) {
     return false;
@@ -50,10 +52,17 @@ bool LoadNoiseTokens(content::BrowserContext* context,
       }
     }
   }
-  if (const base::DictValue* sites = stored.FindDict("sites")) {
-    for (const auto [site, value] : *sites) {
-      if (std::optional<uint64_t> salt = StoredNumber(value)) {
-        (*site_salts)[site] = *salt;
+  const std::string* encoded_secret = stored.FindString("site_secret");
+  SolaraNoiseSiteSecret secret;
+  if (encoded_secret && base::HexStringToSpan(*encoded_secret, secret)) {
+    *site_secret = secret;
+    if (const base::DictValue* sites = stored.FindDict("sites")) {
+      for (const auto [key, value] : *sites) {
+        std::array<uint8_t, 16> digest;
+        std::optional<uint64_t> salt = StoredNumber(value);
+        if (salt && base::HexStringToSpan(key, digest)) {
+          (*site_salts)[key] = *salt;
+        }
       }
     }
   }
@@ -62,7 +71,8 @@ bool LoadNoiseTokens(content::BrowserContext* context,
 
 void StoreNoiseTokens(content::BrowserContext* context,
                       const SolaraNoiseTokenValues& tokens,
-                      const SolaraNoiseSiteSalts& site_salts) {
+                      const SolaraNoiseSiteSalts& site_salts,
+                      const SolaraNoiseSiteSecret& site_secret) {
   PrefService* prefs = RegularProfilePrefs(context);
   if (!prefs) {
     return;
@@ -72,11 +82,15 @@ void StoreNoiseTokens(content::BrowserContext* context,
     values.Set(base::NumberToString(static_cast<int>(feature)), base::NumberToString(token));
   }
   base::DictValue sites;
-  for (const auto& [site, salt] : site_salts) {
-    sites.Set(site, base::NumberToString(salt));
+  for (const auto& [key, salt] : site_salts) {
+    sites.Set(key, base::NumberToString(salt));
   }
-  prefs->SetDict(kNoiseTokensPref,
-                 base::DictValue().Set("tokens", std::move(values)).Set("sites", std::move(sites)));
+  prefs->SetDict(
+      kNoiseTokensPref,
+      base::DictValue()
+          .Set("tokens", std::move(values))
+          .Set("sites", std::move(sites))
+          .Set("site_secret", base::HexEncodeLower(site_secret)));
 }
 
 }

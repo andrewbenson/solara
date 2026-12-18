@@ -10,6 +10,8 @@
 	<string></string>
 	<key>ACFeedbackURL</key>
 	<string>https://github.com/$(AC_RELEASE_REPO)/issues/new?body=%s</string>
+	<key>ACiCloudContainerIdentifier</key>
+	<string>$(AC_ICLOUD_CONTAINER_IDENTIFIER)</string>
 	<key>ACReleaseNotesURL</key>
 	<string>$(AC_NOTES_URL)</string>
 	<key>ACReleaseRepo</key>

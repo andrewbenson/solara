@@ -506,21 +506,41 @@ struct PairingPOSIXDurableIO: PairingDurableIO {
   }
 
   func createExclusive(_ bytes: Data, at url: URL) throws {
-    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    try createExclusive(bytes, at: url, existing: nil)
+  }
+
+  func createExclusive(_ bytes: Data, at url: URL, staging: URL? = nil, existing: (() throws -> Void)?) throws {
+    let parentURL = url.deletingLastPathComponent()
+    let parent = try directory(parentURL, create: false)
     defer { close(parent) }
+    let source = try staging.map { try directory($0, create: false) } ?? parent
+    defer { if staging != nil { close(source) } }
     let temp = ".pending-" + UUID().uuidString
-    defer { unlinkat(parent, temp, 0) }
-    try write(bytes, name: temp, parent: parent)
-    guard renameatx_np(parent, temp, parent, url.lastPathComponent, UInt32(RENAME_EXCL)) == 0, barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+    defer { unlinkat(source, temp, 0) }
+    try write(bytes, name: temp, parent: source)
+    if renameatx_np(source, temp, parent, url.lastPathComponent, UInt32(RENAME_EXCL)) != 0 {
+      guard errno == EEXIST, let existing else { throw PairingDurableStore.Failure.storage }
+      try existing()
+    }
+    guard barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
   }
 
   func replace(_ bytes: Data, at url: URL) throws {
-    let parent = try directory(url.deletingLastPathComponent(), create: false)
+    try replace(bytes, at: url, staging: nil)
+  }
+
+  func replace(_ bytes: Data, at url: URL, staging: URL?) throws {
+    let parentURL = url.deletingLastPathComponent()
+    let parent = try directory(parentURL, create: false)
     defer { close(parent) }
+    let source = try staging.map { try directory($0, create: false) } ?? parent
+    defer { if staging != nil { close(source) } }
     let temp = ".pending-" + UUID().uuidString
-    defer { unlinkat(parent, temp, 0) }
-    try write(bytes, name: temp, parent: parent)
-    guard renameat(parent, temp, parent, url.lastPathComponent) == 0, barriers.sync(parent) == 0 else { throw PairingDurableStore.Failure.storage }
+    defer { unlinkat(source, temp, 0) }
+    try write(bytes, name: temp, parent: source)
+    guard renameat(source, temp, parent, url.lastPathComponent) == 0, barriers.sync(parent) == 0 else {
+      throw PairingDurableStore.Failure.storage
+    }
   }
 
   func stageBatchMember(_ bytes: Data, at url: URL) throws {

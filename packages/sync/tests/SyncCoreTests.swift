@@ -78,6 +78,144 @@ final class SyncVaultTests: XCTestCase {
     try? FileManager.default.removeItem(at: folder)
   }
 
+  func testDeleteRequiresReachableFolder() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    try FileManager.default.removeItem(at: folder)
+    XCTAssertThrowsError(try target.delete())
+  }
+
+  func testDeleteRetriesAfterLateChildWithMarkerIntact() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    try vault.write(scope: "app", payload: Data("payload".utf8))
+    let retired = folder.appendingPathComponent(".deleted-\(vault.chainURL.lastPathComponent)-\(try XCTUnwrap(target.identity))")
+    let late = retired.appendingPathComponent("late")
+    XCTAssertThrowsError(try target.delete(boundary: {
+      if $0 == "beforeRmdir" { try Data("arrived late".utf8).write(to: late) }
+    }))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: late.path))
+    let proof = folder.appendingPathComponent(retired.lastPathComponent + ".marker")
+    XCTAssertEqual(try String(contentsOf: proof, encoding: .utf8), target.identity)
+    XCTAssertEqual(try target.leftoverPath(), retired.path)
+    XCTAssertEqual(try target.delete(), .deleted)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: retired.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: proof.path))
+  }
+
+  func testDeleteLegacyAsideAndRecreatedChainIndependently() throws {
+    try vault.createChain()
+    let old = try XCTUnwrap(vault.deleteTarget())
+    XCTAssertThrowsError(try old.delete { if $0 == "afterMarker" { throw CancellationError() } })
+    let tag = vault.chainURL.lastPathComponent
+    let legacy = folder.appendingPathComponent(".deleted-\(tag)")
+    try FileManager.default.moveItem(at: URL(fileURLWithPath: try XCTUnwrap(old.leftoverPath())), to: legacy)
+    try vault.write(scope: "app", payload: Data("older writer".utf8))
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    let replacement = try XCTUnwrap(vault.deleteTarget())
+    XCTAssertNotEqual(old.identity, replacement.identity)
+    XCTAssertThrowsError(try replacement.delete { if $0 == "afterMarker" { throw CancellationError() } })
+    let aside = try XCTUnwrap(replacement.leftoverPath())
+    XCTAssertNotEqual(aside, legacy.path)
+    XCTAssertEqual(try old.leftoverPath(), legacy.path)
+    let live = Data("another older writer".utf8)
+    try vault.write(scope: "app", payload: live)
+    XCTAssertEqual(try old.delete(mayRetireLiveChain: { false }), .deleted)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: aside))
+    XCTAssertEqual(try replacement.delete(mayRetireLiveChain: { false }), .deleted)
+    XCTAssertEqual(vault.read(scope: "app", skipping: []).files.map(\.payload), [live])
+  }
+
+  func testChainIdentityPlaceholderDefersAdoptionAndDelete() throws {
+    try vault.createChain()
+    try vault.write(scope: "app", payload: Data("payload".utf8))
+    let target = try XCTUnwrap(vault.deleteTarget())
+    let identity = vault.chainURL.appendingPathComponent(".chain-id")
+    let placeholder = vault.chainURL.appendingPathComponent("..chain-id.icloud")
+    try FileManager.default.moveItem(at: identity, to: placeholder)
+    XCTAssertThrowsError(try vault.adoptLegacyChainIdentity(admitted: { true }))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: identity.path))
+    XCTAssertEqual(try target.delete(), .unverified)
+    try FileManager.default.moveItem(at: placeholder, to: identity)
+    XCTAssertEqual(try target.delete(), .deleted)
+  }
+
+  func testConcurrentLegacyIdentitiesRemainValid() throws {
+    for useSecond in [false, true] {
+      try vault.write(scope: "app", payload: Data("older writer".utf8))
+      try vault.adoptLegacyChainIdentity(admitted: { true })
+      let first = try XCTUnwrap(vault.deleteTarget())
+      let second = SyncKeys.newFileId()
+      try Data(second.utf8).write(to: vault.chainURL.appendingPathComponent(".chain-id-" + second))
+      let target = useSecond ? SyncVault.DeleteTarget(folder: first.folder, tag: first.tag, identity: second) : first
+      XCTAssertEqual(try target.delete(), .deleted)
+    }
+  }
+
+  func testDeleteChecksAdmissionBeforeAndAfterMarking() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    var admitted = true
+    XCTAssertEqual(try target.delete(admitted: { admitted }, boundary: {
+      if $0 == "beforeMarker" { admitted = false }
+    }), .unverified)
+    XCTAssertTrue(vault.chainExists())
+    admitted = true
+    XCTAssertEqual(try target.delete(admitted: { admitted }, boundary: {
+      if $0 == "markerWritten" { admitted = false }
+    }), .unverified)
+    XCTAssertFalse(vault.chainExists())
+    XCTAssertNotNil(try target.leftoverPath())
+    XCTAssertEqual(try target.delete(), .deleted)
+  }
+
+  func testDeleteWithUnsupportedExclusiveRename() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    XCTAssertEqual(try target.delete(admitted: { true }, boundary: { _ in }, exclusiveRename: { _, _ in ENOTSUP }), .deleted)
+    XCTAssertFalse(vault.chainExists())
+  }
+
+  func testDeletePreservesReplacementInsideOriginalDirectory() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    for child in try FileManager.default.contentsOfDirectory(at: vault.chainURL, includingPropertiesForKeys: nil) {
+      try FileManager.default.removeItem(at: child)
+    }
+    try vault.createChain()
+    try vault.write(scope: "app", payload: Data("replacement".utf8))
+    XCTAssertEqual(try target.delete(), .replaced)
+    XCTAssertEqual(vault.read(scope: "app", skipping: []).files.map(\.payload), [Data("replacement".utf8)])
+  }
+
+  func testDeleteMarkerSurvivesFailuresAndRetryVerifiesAbsence() throws {
+    for boundary in ["beforeMarker", "afterMarker", "markerWritten", "removedChild", "beforeRmdir", "afterRmdir"] {
+      try vault.createChain()
+      let target = try XCTUnwrap(vault.deleteTarget())
+      try vault.write(scope: "app", payload: Data("payload".utf8))
+      try vault.write(scope: "other", payload: Data("another".utf8))
+      XCTAssertThrowsError(try target.delete { if $0 == boundary { throw CancellationError() } })
+      XCTAssertEqual(vault.chainExists(), boundary == "beforeMarker")
+      XCTAssertEqual(try target.delete(), .deleted)
+      XCTAssertFalse(vault.chainExists())
+      XCTAssertTrue(try target.isGone())
+      XCTAssertEqual(try target.delete(), .deleted)
+    }
+  }
+
+  func testLegacyChainIdentityRequiresAuthenticatedData() throws {
+    try FileManager.default.createDirectory(at: vault.scopeURL("app"), withIntermediateDirectories: true)
+    let unreadable = vault.scopeURL("app").appendingPathComponent(SyncKeys.newFileId() + ".nns")
+    try Data("not an authenticated record".utf8).write(to: unreadable)
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    XCTAssertNil(try vault.deleteTarget())
+    try vault.write(scope: "app", payload: Data("old log".utf8))
+    try vault.adoptLegacyChainIdentity(admitted: { false })
+    XCTAssertNil(try vault.deleteTarget())
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    XCTAssertNotNil(try vault.deleteTarget())
+  }
+
   func testFolderHoldsNoPlaintext() throws {
     try vault.createChain()
     let secrets = ["https://secret-bank.example/login", "Quarterly Plans", "hunter2-password", "alice@example.com"]
@@ -86,7 +224,7 @@ final class SyncVaultTests: XCTestCase {
     XCTAssertFalse(files.isEmpty)
     for url in files {
       let name = url.deletingPathExtension().lastPathComponent
-      XCTAssertTrue(Base32.isTag(name), name)
+      XCTAssertTrue(Base32.isTag(name) || name == ".chain-id", name)
       for secret in secrets + ["default", "app"] {
         XCTAssertFalse(url.path.dropFirst(folder.path.count).contains(secret))
       }
@@ -101,7 +239,7 @@ final class SyncVaultTests: XCTestCase {
     let other = SyncVault(folder: folder, keys: SyncKeys(entropy: RecoveryPhrase.generateEntropy()))
     try other.createChain()
     try other.write(scope: "app", payload: Data("theirs".utf8))
-    try vault.deleteChain()
+    XCTAssertEqual(try XCTUnwrap(vault.deleteTarget()).delete(), .deleted)
     XCTAssertFalse(vault.chainExists())
     XCTAssertEqual(other.read(scope: "app", skipping: []).files.count, 1)
   }

@@ -326,6 +326,7 @@ final class NativeSyncApplyFence: SyncDurableApply {
 
 final class NativeSyncReplica {
   private var identity: String?
+  private var transportFolder: String?
   private(set) var adapters = NativeSyncAdapterMemory()
   private(set) var intents = NativeExtensionIntents()
   private(set) var recovery: NativeSyncRecoveryMemory?
@@ -355,6 +356,14 @@ final class NativeSyncReplica {
     bookmarkLinks = result.bookmarkLinkCheckpoint
     let app = result.scopes["app"]
     if app?["folderPullScan"] == nil { removalScope = app }
+  }
+
+  func bindTransport(_ folder: String) {
+    if let transportFolder, !transportFolder.jsEquals(folder) {
+      scans = NativeSyncScanMemory()
+      scopeRuntime = [:]
+    }
+    transportFolder = folder
   }
 
   static func readRemoval(_ value: JSONValue) throws -> SyncProfileRemoval {

@@ -39,7 +39,7 @@ public struct SidebarPresentationInput: Decodable, Sendable {
 public struct SidebarHostState: Decodable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case profileId, dark, theme, border, glow, loading, playing, sleeping, closeHint, backHint, renaming
-    case addressBar, tidy, cleaned, engines, developer, pages, player, stack, pip, capture, badge, upsell, product
+    case addressBar, tidy, cleaned, engines, developer, pages, player, stack, stackTotalCount, pip, capture, badge, upsell, product
   }
 
   public var profileId: String
@@ -66,6 +66,7 @@ public struct SidebarHostState: Decodable, Equatable, Sendable {
   public var pages: [SidebarPageLook]?
   public var player: MediaPlayerState?
   public var stack: [MediaPlayerState]?
+  public var stackTotalCount: Int?
   public var pip: [String]?
   public var capture: [String: TabCapture]?
   public var badge: [String]?
@@ -114,6 +115,7 @@ public struct SidebarHostState: Decodable, Equatable, Sendable {
     if look.profileId != profileId {
       out.player = nil
       out.stack = nil
+      out.stackTotalCount = nil
       out.upsell = nil
     }
     return out

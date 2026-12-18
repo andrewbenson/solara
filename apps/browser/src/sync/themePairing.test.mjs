@@ -543,18 +543,18 @@ test("a normalized native receipt preserves preferences for older v1 metadata", 
   });
 });
 
-test("Settings distinguishes a failed chain deletion from a failed local stop", async () => {
+test("Settings keeps a failed deletion notice after stopping locally", async () => {
   folder.clear();
   const mac = new Mac("stop");
   const engine = await import("./engine.ts?delete-failure");
   const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
   const publish = native.publishPresentation;
-  const remove = native.deleteChain;
+  const remove = native.attemptSyncDeletion;
   let generation;
   let deviceId;
   let attempted = false;
   native.publishPresentation = (text) => { ({ generation, deviceId } = JSON.parse(text)); };
-  native.deleteChain = async () => { attempted = true; throw new Error("remote chain unavailable"); };
+  native.attemptSyncDeletion = async () => { attempted = true; return false; };
   try {
     await mac.with(async () => {
       engine.startSync();
@@ -564,13 +564,15 @@ test("Settings distinguishes a failed chain deletion from a failed local stop", 
       assert.equal(await engine.stopSyncForSettings(true, generation - 1, deviceId), "refused");
       assert.equal(await engine.stopSyncForSettings(true, generation, "other-device"), "refused");
       assert.equal(attempted, false);
-      assert.equal(await engine.stopSyncForSettings(true, generation, deviceId), "remoteDeletionFailed");
+      assert.equal(await engine.stopSyncForSettings(true, generation, deviceId), "stopped");
       assert.equal(attempted, true);
       assert.ok(folder.size > 0);
       assert.equal(engine.useSync.getState().enabled, false);
+      assert.equal(JSON.parse(shell.docs.get("sync.json")).syncDeleteNotices.length, 1);
     });
   } finally {
-    native.deleteChain = remove;
+    if (remove) native.attemptSyncDeletion = remove;
+    else delete native.attemptSyncDeletion;
     native.publishPresentation = publish;
   }
 });

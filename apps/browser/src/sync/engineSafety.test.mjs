@@ -503,6 +503,25 @@ test("B15: Sync Now whose cycle goes offline still forces the password read when
   assert.ok(fake.passwordReads > reads, "which reads the passwords Sync Now asked for");
 });
 
+test("the legacy replica keeps its installation when the old folder becomes a relocation file", async () => {
+  reset();
+  await onAndSynced();
+  const before = JSON.parse(shell.docs.get("sync.json"));
+  const published = files();
+  fake.chain = "unavailable";
+  const relaunched = await launch();
+  relaunched.startSync();
+  await settle();
+  await relaunched.syncNow();
+  await settle();
+  assert.equal(relaunched.useSync.getState().status, "offline");
+  const after = JSON.parse(shell.docs.get("sync.json"));
+  assert.equal(after.enabled, true);
+  assert.equal(after.folder, before.folder);
+  assert.equal(after.deviceId, before.deviceId);
+  assert.deepEqual(files(), published);
+});
+
 test("B16: a seal from before sync was turned off and on again doesn't prune the new device's journal", async () => {
   reset();
   const engine = await onAndSynced();

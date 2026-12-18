@@ -119,7 +119,7 @@ public enum SettingsActionProbe {
       let stopped = await services.stopSync(deleteData: false, installation: installation)
       let off = await waitForSync(services, { !$0.enabled }) != nil
       return ["initial": !initial.enabled, "folder": true, "phrase": wrongPhrase == .wordCount(1),
-              "type": type, "profile": profile, "stop": stopped && off]
+              "type": type, "profile": profile, "stop": stopped == .stopped && off]
     case "memory":
       let trimmed = await withCheckedContinuation { continuation in
         NativeMemoryTrim.shared.trim { ok in continuation.resume(returning: ok) }

@@ -180,6 +180,10 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     invalidate(reason, persistStop: true)
   }
 
+  public func invalidateForSyncSettings(_ reason: String) {
+    invalidate(reason, persistStop: reason != "stop")
+  }
+
   func invalidateForNativeStop() {
     invalidate("stop", persistStop: false)
   }
@@ -265,11 +269,11 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     refresh()
   }
 
-  func bootstrap(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool = true) {
+  func bootstrap(dataDirectory: URL, defaultFolder: @autoclosure @escaping @Sendable () -> URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool = true, pairingFolder: @escaping @Sendable (String) -> URL = { URL(fileURLWithPath: $0, isDirectory: true) }, containerForLegacy: @escaping @Sendable (URL, String) -> URL? = { _, _ in nil }, movedFolder: @escaping @Sendable (String, Data) -> URL? = { _, _ in nil }) {
     lock.lock()
     guard bootstrap == nil, !shutdown else { lock.unlock(); return }
     localStop = { dto, generation in try PairingInstallationHost.stopInstallation(dataDirectory: dataDirectory, dto, stopGeneration: generation) }
-    bootstrap = { [weak self] in self?.configure(dataDirectory: dataDirectory, defaultFolder: defaultFolder, keys: keys, safeMode: safeMode, legacyAcknowledgements: legacyAcknowledgements()) }
+    bootstrap = { [weak self] in self?.configure(dataDirectory: dataDirectory, defaultFolder: defaultFolder, keys: keys, safeMode: safeMode, legacyAcknowledgements: legacyAcknowledgements(), pairingFolder: pairingFolder, containerForLegacy: containerForLegacy, movedFolder: movedFolder) }
     updateTimerLocked()
     lock.unlock()
     DispatchQueue.main.async { [weak self] in self?.installLifecycle() }
@@ -311,7 +315,7 @@ public final class PairingServices: PairingJoining, CustomReflectable {
     }
   }
 
-  private func configure(dataDirectory: URL, defaultFolder: URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool) {
+  private func configure(dataDirectory: URL, defaultFolder: () -> URL, keys: PairingInstallationKeyStoring, safeMode: @escaping () -> Bool, legacyAcknowledgements: @autoclosure @escaping () -> Bool, pairingFolder: @escaping @Sendable (String) -> URL, containerForLegacy: @escaping @Sendable (URL, String) -> URL?, movedFolder: (String, Data) -> URL?) {
     persistPendingStops()
     let ownerEpoch = coordinator?.configurationEpoch
     lock.lock()
@@ -354,7 +358,10 @@ public final class PairingServices: PairingJoining, CustomReflectable {
         }
         lock.unlock()
       }
-      let folder = committed?.folder ?? chosenFolder ?? (document?["folder"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultFolder
+      let installedFolder = (document?["folder"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
+      let enabled = document?["enabled"] as? Bool == true
+      let savedMove = document?["icloudMovedFolder"] as? String
+      let originalFolder = committed?.folder ?? chosenFolder.map { pairingFolder($0.path) } ?? installedFolder ?? pairingFolder(defaultFolder().path)
       let account = document?["deviceId"] as? String
       let keyState: PairingKeyLookup?
       if !safeMode(), let account, (try? PairingFormat.cid(account)) != nil { keyState = keys.pairingLookup(account: account) }
@@ -362,11 +369,19 @@ public final class PairingServices: PairingJoining, CustomReflectable {
       let entropy: Data?
       if case .found(let value) = keyState { entropy = value }
       else { entropy = nil }
-      let enabled = document?["enabled"] as? Bool == true
+      let relocated: URL?
+      if enabled, SyncFolderMove.canAdopt(custom: document?["customSyncFolder"] as? Bool, confirmed: false, adopted: savedMove != nil),
+        let installedFolder, let entropy {
+        relocated = movedFolder(installedFolder.path, entropy)
+      } else {
+        relocated = nil
+      }
+      let folder = originalFolder
       let rootCID = entropy.map { SyncKeys(entropy: $0).chainTag }
       let cid = committed?.installation.cid ?? (enabled ? rootCID : chosenCID) ?? rootCID ?? Base32.encode(Data(repeating: 1, count: 16))
       let mailbox = try PairingMailbox(folder: folder, cid: cid)
       if let committed { guard mailbox.folderIdentity == committed.installation.folderIdentity else { throw PairingCoordinator.Failure.unavailable } }
+      let relocatedMailbox = relocated.flatMap { try? PairingMailbox(folder: $0, cid: cid) }
       let accounting: PairingDurableStore
       if let existing = accountingStore { accounting = existing }
       else {
@@ -374,9 +389,13 @@ public final class PairingServices: PairingJoining, CustomReflectable {
         accounting = try PairingDurableStore(dataDirectory: dataDirectory, syncFolder: folder, firstInstallation: evidence)
         accountingStore = accounting
       }
-      let hostChanged = hostFolderIdentity != mailbox.folderIdentity
+      let hostIdentity = relocatedMailbox?.folderIdentity ?? mailbox.folderIdentity
+      let hostChanged = hostFolderIdentity != hostIdentity
       if hostChanged {
-        let host = PairingInstallationHost(dataDirectory: dataDirectory, folder: folder, folderIdentity: mailbox.folderIdentity, keys: keys, accounting: accounting, legacyAcknowledgements: legacyAcknowledgements())
+        let host = PairingInstallationHost(dataDirectory: dataDirectory, folder: committed?.folder ?? folder,
+          folderIdentity: committed?.installation.folderIdentity ?? mailbox.folderIdentity, keys: keys, accounting: accounting,
+          legacyAcknowledgements: legacyAcknowledgements(), relocatedMailbox: committed != nil ? relocatedMailbox : nil,
+          containerForLegacy: containerForLegacy)
         lock.lock()
         host.projection = projection
         host.revision = storeRevision
@@ -394,15 +413,15 @@ public final class PairingServices: PairingJoining, CustomReflectable {
           for listener in listeners { DispatchQueue.main.async { MainActor.assumeIsolated { listener(state) } } }
         }
         installationHost = host
-        hostFolderIdentity = mailbox.folderIdentity
+        hostFolderIdentity = hostIdentity
         lock.unlock()
         installationRouter.register(host, folderIdentity: mailbox.folderIdentity)
       }
       guard let host = installationHost else { throw PairingCoordinator.Failure.unavailable }
       var trusted = enabled && entropy?.count == 32 && account.flatMap { try? PairingFormat.cid($0) } != nil
       if trusted {
-        let chain = open(folder.appendingPathComponent(cid, isDirectory: true).path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        if chain >= 0 { close(chain) } else { trusted = false }
+        let vault = entropy.map { SyncVault(folder: relocated ?? folder, keys: SyncKeys(entropy: $0)) }
+        trusted = vault?.chainExists() == true
       }
       if version == 2, enabled {
         guard try host.recoverInstallation() != nil else { throw PairingCoordinator.Failure.unavailable }

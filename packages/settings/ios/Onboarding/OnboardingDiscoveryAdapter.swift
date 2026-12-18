@@ -103,6 +103,8 @@ public final class OnboardingPairingBridge: SolaraUI.PairingJoining {
 @MainActor
 final class OnboardingDiscoveryAdapter: OnboardingDiscovering {
   var folder: URL
+  var resolveDefault: (@MainActor () async -> (URL, String))?
+  var folderLabel: String?
 
   init(folder: URL) {
     self.folder = folder
@@ -110,10 +112,20 @@ final class OnboardingDiscoveryAdapter: OnboardingDiscovering {
 
   func start(onResult: @escaping @MainActor (OnboardingDiscoveryResult) -> Void) -> OnboardingDiscoveryHandle {
     let handle = Handle()
-    SyncDiscoveryBridge.run(folder: folder) { outcome in
-      Task { @MainActor in
-        guard !handle.cancelled else { return }
-        onResult(Self.result(outcome))
+    handle.task = Task { [weak self, weak handle] in
+      guard let self, let handle else { return }
+      if let resolveDefault {
+        let selected = await resolveDefault()
+        guard !Task.isCancelled, !handle.cancelled else { return }
+        folder = selected.0
+        folderLabel = selected.1
+      }
+      handle.task = nil
+      SyncDiscoveryBridge.run(folder: folder) { outcome in
+        Task { @MainActor in
+          guard !handle.cancelled else { return }
+          onResult(Self.result(outcome))
+        }
       }
     }
     return handle
@@ -132,6 +144,7 @@ final class OnboardingDiscoveryAdapter: OnboardingDiscovering {
 
   private final class Handle: OnboardingDiscoveryHandle {
     var cancelled = false
-    func cancel() { cancelled = true }
+    var task: Task<Void, Never>?
+    func cancel() { cancelled = true; task?.cancel(); task = nil }
   }
 }

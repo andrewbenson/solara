@@ -40,7 +40,7 @@ struct SidebarPlayerStackTests {
   @Test func newestCardIsInFrontAndOlderOnesPeek() {
     let view = stack(["a", "b", "c"])
     #expect(view.tabIds == ["a", "b", "c"])
-    #expect(view.moreText == "+2")
+    #expect(view.moreText == "")
     #expect(view.cardViews.map(\.peeking) == [false, true, true])
     let order = view.subviews.compactMap { $0 as? SidebarPlayerView }
     #expect(order.last === view.cardViews.first)
@@ -71,8 +71,34 @@ struct SidebarPlayerStackTests {
     view.update(["b", "a"].map(Self.state))
     #expect(view.tabIds == ["b", "a"])
     #expect(view.cardViews.first === b)
-    #expect(view.moreText == "+1")
+    #expect(view.moreText == "")
     #expect(view.cardViews.map(\.peeking) == [false, true])
+  }
+
+  @Test func overflowCountsOnlyPlayersPastTheThirdCard() {
+    let view = stack(["a", "b", "c"])
+    let players = ["a", "b", "c"].map(Self.state)
+    view.update(players, totalCount: 4)
+    #expect(view.moreText == "+1")
+    view.update(players, totalCount: 5)
+    #expect(view.moreText == "+2")
+    view.setOpen(true, animated: false)
+    #expect(view.moreText == "")
+    view.setOpen(false, animated: false)
+    #expect(view.moreText == "+2")
+    view.update(players, totalCount: 3)
+    #expect(view.moreText == "")
+  }
+
+  @Test func overflowBadgeFitsInTheBackCardsPeekStrip() {
+    let view = stack(["a", "b", "c"])
+    view.update(["a", "b", "c"].map(Self.state), totalCount: 4)
+    let back = view.cardFrames[2]
+    let strip = CGRect(x: back.minX, y: back.minY, width: back.width, height: view.cardFrames[1].minY - back.minY)
+    #expect(!view.moreFrame.isEmpty)
+    #expect(strip.contains(view.moreFrame))
+    #expect(view.moreFrame.midY == strip.midY)
+    #expect(view.moreFrame.maxX == view.cardViews[0].volumeIconRightEdge(width: view.cardFrames[0].width))
   }
 
   @Test func actionsCarryTheirCardsTab() {

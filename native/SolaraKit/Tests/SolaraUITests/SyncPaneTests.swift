@@ -15,6 +15,8 @@ final class FakeSyncServices: SyncServices {
   var defaultFolder = "/Users/owner/Library/Mobile Documents/com~apple~CloudDocs/Solara Sync"
   var pickedFolder: String? = "/Users/owner/Dropbox/Sync"
   var turnOnError: String?
+  var stopResult: SyncStopResult = .stopped
+  var onStop: (() -> Void)?
   var phraseResult: SyncPhraseResult = .ok
   var words = ["abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract", "absurd", "abuse", "access", "accident", "account", "accuse", "achieve", "acid", "acoustic", "acquire", "across", "act", "action", "actor", "actress", "actual"]
   var unavailable: String?
@@ -60,9 +62,10 @@ final class FakeSyncServices: SyncServices {
     return phraseResult
   }
 
-  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
     calls.append("stopSync deleteData=\(deleteData) installation=\(installation)")
-    return true
+    onStop?()
+    return stopResult
   }
   func syncNow() async { calls.append("syncNow") }
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) { calls.append("setTypeSynced \(type.rawValue) \(on)") }
@@ -345,6 +348,29 @@ struct SyncPaneModelTests {
     }
   }
 
+  @Test func pairingDeleteRefusalIsVisibleAfterSyncTurnsOff() async {
+    let (model, services) = await SyncFixture.model(SyncFixture.onState())
+    services.stopResult = .deletionRefusedDuringPairing
+    services.onStop = {
+      var off = services.state
+      off.enabled = false
+      off.installation = nil
+      model.apply(off)
+    }
+    model.sheet = .deleteData
+    await model.stop(deleteData: true, confirmation: model.destructiveConfirmation)
+    services.onStop = nil
+    #expect(model.sheet == nil)
+    #expect(model.failure?.contains("still finishing pairing") == true)
+    #expect(model.state?.enabled == false)
+  }
+
+  @Test func deletionNoticeTitleTracksAttemptState() {
+    #expect(SyncDeleteNotice(id: "new", folder: "/sync", deleting: false, attempted: false, error: nil).title == "Old sync data remains")
+    #expect(SyncDeleteNotice(id: "busy", folder: "/sync", deleting: true, attempted: false, error: nil).title == "Deleting old sync data…")
+    #expect(SyncDeleteNotice(id: "failed", folder: "/sync", deleting: false, attempted: true, error: nil).title == "Old sync data couldn’t be deleted")
+  }
+
   @Test func stoppingPassesTheDeleteChoiceAndClosesTheSheet() async {
     let (model, services) = await SyncFixture.model(SyncFixture.onState())
     model.sheet = .deleteData
@@ -381,6 +407,10 @@ struct SyncTextTests {
   }
 
   @Test func folderLabels() {
+    let documents = "/Users/owner/Library/Mobile Documents/iCloud~network~benson~solara/Documents"
+    let container = SyncFolderInfo(path: documents, defaultPath: documents, iCloudAvailable: true,
+      inICloud: true, exists: true, writable: true, hasSyncData: true, container: true)
+    #expect(SyncText.folderLabel(container) == "iCloud Drive › Solara")
     #expect(SyncText.folderLabel(path: "/Users/owner/Library/Mobile Documents/com~apple~CloudDocs/Solara Sync", inICloud: true) == "iCloud Drive › Solara Sync")
     #expect(SyncText.folderLabel(path: "/Users/owner/Library/Mobile Documents/com~apple~CloudDocs", inICloud: true) == "iCloud Drive")
     #expect(SyncText.folderLabel(path: "/Users/owner/Dropbox/Sync", inICloud: false) == "~/Dropbox/Sync")

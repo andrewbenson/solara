@@ -1,11 +1,54 @@
 # Sync
 
-End-to-end-encrypted sync with no server, no account and no Apple entitlement. Every Mac reads
-and writes sealed files in a folder the user picks; any service that syncs a folder carries them
-between Macs. The default is `iCloud Drive › Solara Sync`
-(`~/Library/Mobile Documents/com~apple~CloudDocs/Solara Sync`: iCloud Drive syncs any folder
-under it, with no CloudKit container and no entitlement). Dropbox, a NAS or a USB drive work
-the same way.
+End-to-end-encrypted sync uses a shared folder. The default for new sync chains and pairing
+is iCloud Drive › Solara Sync. Dropbox, a NAS or a USB drive can still carry a folder you
+choose yourself.
+
+To move an existing iCloud chain to iCloud Drive › Solara, let iCloud Drive finish syncing and
+update every Mac to Solara 0.5.0-nightly.8 or later. Open Settings › Sync › Move to the Solara
+Folder and review the devices before confirming. An installation on the exact default path
+follows automatically unless Solara recorded that it chose the folder in the picker. Macs
+with that recorded choice can confirm the move in Settings. Macs using a different folder
+keep using it.
+
+### Moving an existing iCloud chain
+
+Each Mac has its own iCloud Drive replica. A confirmation publishes authenticated intent
+in both folders. Updated Macs with the chain key can copy the encrypted files. A follower
+sticks with its live chain until an authenticated inventory and its files are available in
+the container. The inventory files stay available for new joiners even when later batches
+are compacted. Each sync cycle uses one physical folder for reads, writes and compaction.
+
+The legacy directories stay in place so earlier versions can read them. Upgraded Macs
+keep importing authenticated late writes from the legacy and previously frozen folders.
+The sweep can safely end only after every known writer has stopped writing to legacy and
+the container contains all files through each writer’s final publication. The current
+protocol has no such acknowledgments and keeps sweeping. Imported files remain available
+across compaction, so a receipt delivered ahead of its file cannot suppress a late edit.
+Files published directly to the container still compact normally. Older versions keep writing to legacy and their edits
+participate in sync’s normal conflict resolution, including conflicts with deletions.
+Update all Macs before moving.
+
+A moved chain keeps its pairing mailbox in Solara Sync. A fresh Mac uses the same mailbox
+and reads the approved chain from its current location. A ready container chain can be
+recovered when an older Mac removed the legacy chain. Pairing and recovery wait for
+iCloud Drive to deliver the files needed to use the chain.
+
+**Keep Sync Data** commits Off locally, then attempts to retire the device’s records.
+**Delete My Sync Data** commits Off locally and then makes one attempt to retire the
+recorded chain. For the iCloud default it checks the legacy, container and any historical
+frozen copy. It renames live directories out of use before publishing deletion evidence.
+Older Macs reset when iCloud delivers the legacy rename. Each verified retirement leaves
+an identity-specific completion receipt. If an iCloud replica has never seen the container
+copy, it keeps Delete pending until it can verify retirement there. A peer that sees the
+requested copy can finish retiring it. New or independently recreated chains with a
+different identity are kept.
+
+Settings keeps a pending deletion visible with **Try Again**, **Show in Finder** and
+**Dismiss**. Dismiss remains available while the provider is stalled. Start, Stop, pairing
+and launch do not replay failed local Delete attempts. A chain without a recorded identity
+may require manual removal. A Delete from an older Solara version removes its legacy copy,
+so use an updated Mac when deleting a moved chain.
 
 The UX follows Dia's sync (Settings › Account › Sync in Dia 1.50.1; its strings are quoted from
 its binary below). Dia's data sits on its servers and devices pair with a 6-character code; here
@@ -556,10 +599,25 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
   - Then **Delete Sync Data?**: "Would you also like to permanently delete your synced data
     from the sync folder? …", the checkbox "I understand this cannot be undone", and Keep Sync
     Data / Delete My Sync Data.
-  - Stopping removes this Mac's tabs and name from the other devices and forgets the key. It
-    keeps all local data.
-  - Deleting removes this phrase's chain folder. The other Macs then show Dia's "This device is
-    out of sync. Sync may have been reset from another device." and stop, keeping their data.
+  - **Keep Sync Data** removes this Mac's tabs and name from the other devices and forgets the
+    key. The sync folder and all local browser data are kept.
+  - **Delete My Sync Data** first stops sync on this Mac, removes its pairing and forgets its
+    key, just like **Keep Sync Data**. Local browser data stays on each Mac. A Mac still
+    finishing pairing can stop sync and must leave the shared data in place.
+  - Solara then makes one deletion attempt if the Mac was ready. Under coordinated folder
+    access it checks the identity it recorded while using the chain. It marks the chain,
+    moves it to a directory named for that identity, and keeps the marker until the moved
+    directory is gone. Older versions see the live chain disappear and use their normal
+    missing-sync-data message.
+  - If the attempt fails or Solara quits before it finishes, Settings shows the old folder.
+    **Try Again** can finish removing the moved directory even if another chain has appeared
+    at the original location. If the identity file is waiting for iCloud, Solara requests a
+    download so you can try again later. **Show in Finder** opens the moved directory when
+    Solara can identify it, and **Dismiss** hides the notice. Older chains without a recorded
+    ID may need manual removal.
+  - You can start sync, pair another Mac or enter a recovery phrase while a notice is visible.
+    Those actions and app launch never run a deletion. Requests saved by older versions are
+    shown as notices when Solara cannot verify that their data is already gone.
 - **Pairing a new Mac.** The new Mac's onboarding finds the sync in the folder and offers "Use
   Solara from your other Mac". It says "Open Solara on your other Mac and choose Connect another
   Mac or Review request." On the other Mac, a request shows only a quiet indicator: no sheet, no
@@ -781,7 +839,7 @@ unlock restores eligibility without making automatic identical-key recovery call
   - A third Mac joins from the folder as it is (logs and a snapshot) and converges.
   - Turning sync off on B keeps its bookmarks, history, settings, pinned tabs and passwords, and
     removes its key. A drops B's device and tabs, and what B does while off stays on B.
-  - Delete My Sync Data on A empties the folder. C shows Dia's reset message and stops, and A and C
+  - Delete My Sync Data on A removes the chain directory. C shows Dia's reset message and stops, and A and C
     keep all their data.
 
   The runs found and fixed:

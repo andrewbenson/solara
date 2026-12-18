@@ -9,6 +9,7 @@ final class NativeNewTabNotices {
   static let shared = NativeNewTabNotices()
   static var productName: String { Bundle.main.productName }
   static let releaseDocument = "release-notes.json"
+  private static let syncMoveDocument = "sync-folder-notice.json"
 
   private var started = false
   private var currentVersion = ""
@@ -27,6 +28,18 @@ final class NativeNewTabNotices {
   var page: NewTabNoticeReceipts.Page? { receipts.page }
   var pending: NewTabNoticeReceipts.Pending? { receipts.pending.flatMap { $0.isCurrent(at: Self.now) ? $0 : nil } }
   var checkInDue: Bool { checkIn.isDue(at: Self.now) }
+
+  func claimSyncFolderMoveNotice(at now: Date) -> Bool {
+    guard started, canWrite else { return false }
+    let read = DocumentStore.readResult(Self.syncMoveDocument)
+    guard read["failure"] == nil else { return false }
+    let previous = read["contents"]
+    let saved = previous.flatMap { try? JSONValue.parse($0)["shownAt"]?.number }
+    guard NewTabDailyNotice.isDue(lastShown: saved.map(Date.init(timeIntervalSince1970:)), now: now) else { return false }
+    let document: JSONValue = ["shownAt": .number(now.timeIntervalSince1970)]
+    return (try? DocumentStore.compareAndWrite(Self.syncMoveDocument, expected: previous.map { Data($0.utf8) },
+      contents: document.text(), admitted: { true })) == true
+  }
 
   func start(version: String, pending: JSONValue, refused: Bool) {
     guard !started else { return }

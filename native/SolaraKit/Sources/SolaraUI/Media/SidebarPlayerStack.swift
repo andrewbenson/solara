@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import QuartzCore
 
 public enum MediaStackGeometry {
@@ -67,7 +68,8 @@ public final class SidebarPlayerStack: NSView {
   private var closeTimer: Timer?
   private var pointerOn: Set<ObjectIdentifier> = []
   private var keyMonitor: Any?
-  private let more = NSTextField(labelWithString: "")
+  private let more = SidebarOverflowLabel()
+  private var totalCount = 0
   private var resting = CGRect.zero
 
   public override var isFlipped: Bool { true }
@@ -75,8 +77,6 @@ public final class SidebarPlayerStack: NSView {
   public override init(frame: NSRect) {
     super.init(frame: frame)
     wantsLayer = true
-    more.font = .systemFont(ofSize: 10.5, weight: .semibold)
-    more.alignment = .right
     more.isHidden = true
     addSubview(more)
   }
@@ -108,7 +108,8 @@ public final class SidebarPlayerStack: NSView {
     if frame != target { frame = target }
   }
 
-  public func update(_ players: [MediaPlayerState]) {
+  public func update(_ players: [MediaPlayerState], totalCount: Int? = nil) {
+    self.totalCount = totalCount ?? players.count
     let ids = players.map(\.tabId)
     let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     for card in cards where !ids.contains(card.tabId) { leave(card.view, reduce: reduce) }
@@ -212,18 +213,22 @@ public final class SidebarPlayerStack: NSView {
       }
       if animated, !reduce, delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: run) } else { run() }
     }
-    let extra = cards.count - 1
-    more.stringValue = extra > 0 ? "+\(extra)" : ""
-    more.textColor = .secondaryLabelColor
-    more.sizeToFit()
-    let front = frames.first ?? .zero
-    let top = (frames.last ?? .zero).minY
-    more.frame = CGRect(x: front.maxX - more.frame.width - 6, y: top - 2, width: more.frame.width, height: more.frame.height)
-    NSAnimationContext.runAnimationGroup { ctx in
-      ctx.duration = animated ? MediaStackGeometry.contentFade : 0
-      more.animator().alphaValue = isOpen || extra == 0 ? 0 : 1
+    layoutMore(frames)
+  }
+
+  private func layoutMore(_ frames: [CGRect]) {
+    let extra = totalCount - MediaStack.limit
+    let back = !isOpen && extra > 0 && frames.count == MediaStack.limit ? frames.last : nil
+    let trailingLimit = back.map { $0.maxX - SidebarPlayerView.cardRadius }
+    more.isHidden = back == nil
+    for (i, card) in cards.enumerated() {
+      card.view.volumeIconTrailingLimit = i == 0 ? trailingLimit : nil
     }
-    more.isHidden = extra == 0
+    guard let back, let front = cards.first?.view else { return }
+    more.stringValue = "+\(extra)"
+    let right = front.volumeIconRightEdge(width: frames[0].width)
+    let width = more.glyphWidth
+    more.frame = CGRect(x: right - width, y: back.minY, width: width, height: MediaStackGeometry.peek)
   }
 
   private func pointer(_ on: Bool, card: SidebarPlayerView) {
@@ -290,10 +295,42 @@ public final class SidebarPlayerStack: NSView {
     guard !cards.isEmpty else { return }
     let frames = MediaStackGeometry.frames(count: cards.count, width: bounds.width, open: isOpen, bottom: bounds.height)
     for (i, card) in cards.enumerated() { card.view.frame = frames[i] }
+    layoutMore(frames)
   }
 
   #if DEBUG
   public var cardFrames: [CGRect] { cards.map(\.view.frame) }
   public var moreText: String { more.isHidden ? "" : more.stringValue }
+  var moreFrame: CGRect { more.frame }
   #endif
+}
+
+private final class SidebarOverflowLabel: NSView {
+  private let font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+  var stringValue = "" { didSet { if stringValue != oldValue { needsDisplay = true } } }
+
+  private var line: CTLine {
+    CTLineCreateWithAttributedString(NSAttributedString(string: stringValue, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+  }
+
+  var glyphWidth: CGFloat { CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).width }
+
+  override func isAccessibilityElement() -> Bool { !isHidden }
+  override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+  override func accessibilityValue() -> Any? { stringValue }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    let line = self.line
+    let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    guard ink.height > 0 else { return }
+    let scale = min(1, bounds.height / ink.height)
+    context.saveGState()
+    context.textMatrix = .identity
+    context.translateBy(x: -ink.minX, y: bounds.midY - ink.midY * scale)
+    context.scaleBy(x: 1, y: scale)
+    context.textPosition = .zero
+    CTLineDraw(line, context)
+    context.restoreGState()
+  }
 }

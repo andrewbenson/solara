@@ -856,7 +856,7 @@ public final class SidebarView: NSView {
     let view = player ?? makePlayer()
     view.backdrop = SidebarPalette.parse(context.host.theme["windowTint"])
     view.place(resting: frame)
-    view.update(players)
+    view.update(players, totalCount: context.host.stackTotalCount)
     if view.isHidden || view.alphaValue == 0 { fadePlayer(view, shown: true) }
   }
 

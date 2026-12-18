@@ -31,7 +31,7 @@ source = repo / 'packages/settings/ios/Adapters/SyncAdapter.swift'
 if args.mutation == 'outer':
     mutated = out / 'SyncAdapter-mutant.swift'
     text = source.read_text()
-    before = '  func invalidatePairing(_ reason: String) { PairingServices.shared.invalidate(reason) }'
+    before = '  func invalidatePairing(_ reason: String) { PairingServices.shared.invalidateForSyncSettings(reason) }'
     assert before in text
     mutated.write_text(text.replace(before, '  func invalidatePairing(_ reason: String) {}', 1))
     source = mutated

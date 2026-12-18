@@ -9,7 +9,7 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   static var nativeInstallationEnabled: Bool { SyncModule.nativeInstallationEnabled }
   private static let unavailable = SyncState(status: .unavailable, enabled: false, folder: nil)
 
-  func invalidatePairing(_ reason: String) { PairingServices.shared.invalidate(reason) }
+  func invalidatePairing(_ reason: String) { PairingServices.shared.invalidateForSyncSettings(reason) }
 
   func currentSyncState() async -> SyncState {
     Self.state(SyncModule.presentation) ?? Self.unavailable
@@ -91,12 +91,28 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     return Self.phraseResult(await SettingsAdapters.js("sync.enterRecoveryPhrase", folder, text) as? [String: Any])
   }
 
-  func stopSync(deleteData: Bool, installation: String) async -> Bool {
-    guard let confirmed = SyncModule.settingsInstallation(installation) else { return false }
-    PairingServices.shared.invalidate("stop")
-    if Self.nativeInstallationEnabled { return await SyncModule.stopFromSettings(deleteData: deleteData, installation: installation) }
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
+    guard let confirmed = SyncModule.settingsInstallation(installation) else { return .refused }
+    PairingServices.shared.invalidateForSyncSettings("stop")
+    if Self.nativeInstallationEnabled {
+      let result = await SyncModule.stopFromSettingsResult(deleteData: deleteData, installation: installation)
+      return SyncStopResult(rawValue: result.rawValue) ?? .refused
+    }
     let result = await SettingsAdapters.js("sync.stop", deleteData, confirmed.generation, confirmed.device) as? String
-    return result == "stopped" || result == "remoteDeletionFailed"
+    if result == "remoteDeletionFailed" { return .stopped }
+    return result.flatMap(SyncStopResult.init(rawValue:)) ?? .refused
+  }
+
+  func revealSyncDeletion(_ notice: SyncDeleteNotice) async {
+    await SyncModule.revealSyncDeletion(id: notice.id)
+  }
+
+  func dismissSyncDeletion(id: String) {
+    SyncModule.dismissSyncDeletion(id: id)
+  }
+
+  func retrySyncDeletion(id: String) async {
+    await SyncModule.retrySyncDeletion(id: id)
   }
 
   func syncNow() async {
@@ -139,8 +155,33 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
       inICloud: info.bool("inICloud") ?? false,
       exists: info.bool("exists") ?? false,
       writable: info.bool("writable") ?? false,
-      hasSyncData: info.bool("hasSyncData") ?? false
+      hasSyncData: info.bool("hasSyncData") ?? false,
+      container: info.bool("container") ?? false,
+      containerUnsupported: info.bool("containerUnsupported") ?? false
     )
+  }
+
+  func onboardingFolderInfo() async -> (URL, String)? {
+    let info = await SyncModule.folderDetailsForSettings(nil, joining: true)
+    guard let path = info.string("path") else { return nil }
+    let label = info.bool("container") == true ? "iCloud Drive › Solara" :
+      info.bool("inICloud") == true ? "iCloud Drive › Solara Sync" : path
+    return (URL(fileURLWithPath: path, isDirectory: true), label)
+  }
+
+  func canMoveSyncFolder() async -> Bool { await SyncModule.canMoveSyncFolder() }
+
+  func reviewSyncFolderMove() async throws -> SyncFolderMoveReview? {
+    guard let review = try await SyncModule.reviewSyncFolderMove() else { return nil }
+    return SyncFolderMoveReview(installation: review.installation, devices: review.devices.map {
+      .init(id: $0.id, name: $0.name, version: $0.version)
+    })
+  }
+
+  func moveSyncFolder(installation: String) async -> String? {
+    if Self.nativeInstallationEnabled { return await SyncModule.moveSyncFolder(installation: installation) }
+    guard let confirmed = SyncModule.settingsInstallation(installation) else { return "Sync changed. Open Settings and try again." }
+    return await SettingsAdapters.js("sync.moveFolder", confirmed.device, confirmed.generation) as? String
   }
 
   func recoveryWords() async -> [String]? { await SyncModule.recoveryWordsFromSettings() }
@@ -206,7 +247,12 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
         return held
       },
       passwordsError: dict.string("passwordsError"),
-      installation: dict.string("installation")
+      installation: dict.string("installation"),
+      syncDeleteNotices: dict.list("syncDeleteNotices").compactMap { value in
+        guard let id = value.string("id"), let folder = value.string("folder") else { return nil }
+        return SyncDeleteNotice(id: id, folder: folder, deleting: value.bool("deleting") ?? false,
+                                attempted: value.bool("attempted") ?? false, error: value.string("error"))
+      }
     )
   }
 

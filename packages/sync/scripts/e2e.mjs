@@ -21,15 +21,21 @@ const stepTwo = baselineOption?.startsWith("--step-two-app=") ?? false;
 const baselineApp = baselineOption && path.resolve(baselineOption.slice(baselineOption.indexOf("=") + 1));
 const legacyOption = options.find((arg) => arg.startsWith("--legacy-swift-app="));
 const legacyPath = legacyOption?.slice("--legacy-swift-app=".length);
-if (options.some((arg) => !["--primary", "--window-objects", legacyOption, baselineOption].includes(arg)) ||
+const cutoverOption = options.find((arg) => arg.startsWith("--icloud-cutover-app="));
+const cutoverPath = cutoverOption?.slice("--icloud-cutover-app=".length);
+const cutoverApp = cutoverPath && path.resolve(cutoverPath);
+let upgradedCutoverPeer = false;
+if (options.some((arg) => !["--primary", "--window-objects", legacyOption, baselineOption, cutoverOption].includes(arg)) ||
+    (cutoverOption && (!cutoverApp || options.length !== 1)) ||
     (legacyOption && (!(primary || windowObjects) || !legacyPath)) ||
     (baselineOption && (!windowObjects || legacyOption || !baselineOption.slice(baselineOption.indexOf("=") + 1)))) {
-  throw new Error("Expected a Debug app, a fresh scratch directory, and [--primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app> | --step-two-app=<step 2 Debug app>]");
+  throw new Error("Expected a Debug app, a fresh scratch directory, and [--icloud-cutover-app=<0.5.0-nightly.7 Debug app> | --primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app> | --step-two-app=<step 2 Debug app>]");
 }
 const legacyApp = legacyPath && path.resolve(legacyPath);
 const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
 if (process.argv[3]) fs.mkdirSync(WORK);
-const FOLDER = `${WORK}/folder`;
+const FOLDER = cutoverApp ? `${WORK}/Solara Sync` : `${WORK}/folder`;
+const CONTAINER = `${fs.realpathSync(WORK)}/Documents`;
 const PORT = await freePort();
 const W = `http://127.0.0.1:${PORT}`;
 const DEV = { A: {}, B: {}, C: {} };
@@ -55,7 +61,10 @@ async function start(name) {
     note(`B: 0.4.11 selected Swift sync, pid ${app.pid}, log ${app.log}`);
     return;
   }
-  const app = apps[name] = await launch(name === "B" && baselineApp ? baselineApp : APP, {
+  const oldCutoverPeer = cutoverApp && name === "B" && !upgradedCutoverPeer;
+  if (cutoverApp && !oldCutoverPeer) env.SOLARA_SYNC_CONTAINER_DOCUMENTS = CONTAINER;
+  const build = oldCutoverPeer ? cutoverApp : name === "B" && baselineApp ? baselineApp : APP;
+  const app = apps[name] = await launch(build, {
     data: dir, probe: true, onboarded: true, ready: false,
     env,
   });
@@ -294,7 +303,77 @@ const server = http
   .listen(PORT, "127.0.0.1");
 await new Promise((r, j) => (server.once("listening", r), server.once("error", j)));
 
+async function iCloudCutover() {
+  const metadata = (name) => JSON.parse(fs.readFileSync(path.join(DEV[name].dir, "sync.json"), "utf8"));
+  const isCheckpointPart = (name) => name.startsWith("sync-checkpoint-part-") && name.endsWith(".nns");
+  await start("B");
+  const created = await peer("B").create();
+  if (!created.ok) throw new Error(created.error ?? "The old peer failed to create sync");
+  const phrase = (await peer("B").words()).join(" ");
+  await sync("B");
+  await start("A");
+  await start("C");
+  for (const name of ["A", "C"]) {
+    const recovery = await peer(name).recover(phrase);
+    if (!recovery.ok) throw new Error(`${name} failed to join the legacy folder`);
+  }
+  const marker = "Old peer before the move";
+  await add("B", marker, `${W}/old.html`);
+  await until("both updated peers receive the old peer's edit", async () =>
+    (await peer("A").view()).bookmarks.includes(marker) && (await peer("C").view()).bookmarks.includes(marker), ["B", "A", "C"]);
+  check("existing peers converge in Solara Sync before consent", !fs.existsSync(CONTAINER));
+  const before = metadata("A");
+  check("A already has a segmented checkpoint in its own data directory", before.v === 3 &&
+    before.checkpointFormat === 1 && fs.readdirSync(DEV.A.dir).some(isCheckpointPart));
+  const review = await peer("A").probe("reviewFolderMove");
+  const oldDeviceID = (await state("B")).deviceId;
+  check("Settings reviews three observed devices and includes the old peer", review.eligible &&
+    review.devices.length === 3 && review.devices.some(({ id }) => id === oldDeviceID) &&
+    review.devices.some(({ version }) => typeof version === "string"));
+  await apps.B.quit();
+  delete apps.B;
+  const move = await peer("A").probe("moveFolder");
+  if (!move.ok) throw new Error(move.error ?? "The file move did not complete");
+  check("the old chain stays in place with an authenticated move marker",
+    fs.statSync(FOLDER).isDirectory() && fs.readdirSync(FOLDER).some((name) => /^Solara Move [a-z2-7]{26} ready\.nns$/.test(name)) &&
+    fs.readdirSync(FOLDER, { withFileTypes: true }).some((entry) => entry.isDirectory() && /^[a-z2-7]{26}$/.test(entry.name)));
+  const after = metadata("A");
+  check("relocation preserves the segmented installation and keeps its parts local", after.v === before.v &&
+    after.checkpointFormat === 1 && after.deviceId === before.deviceId && after.folder === before.folder &&
+    after.icloudMovedFolder === CONTAINER && fs.readdirSync(DEV.A.dir).some(isCheckpointPart) &&
+    !fs.readdirSync(CONTAINER, { recursive: true }).some((name) => isCheckpointPart(path.basename(name))));
+  const newMarker = "New peer after the move";
+  await add("A", newMarker, `${W}/new.html`);
+  await until("the other updated peer follows to Documents", async () => {
+    const view = await peer("C").view();
+    return view.sync.folder === CONTAINER && view.bookmarks.includes(newMarker);
+  }, ["A", "C"]);
+  await start("B");
+  await until("the relaunched old peer keeps its legacy installation", async () => {
+    const sync = (await peer("B").view()).sync;
+    return sync.enabled && metadata("B").folder === FOLDER;
+  }, ["B"], 45_000);
+  check("the older peer kept its browsing data", (await peer("B").view()).bookmarks.includes(marker));
+  const lateMarker = "Edit published by the old peer after the move";
+  await add("B", lateMarker, `${W}/late.html`);
+  await until("both updated peers import the old peer’s late publication", async () =>
+    (await peer("A").view()).bookmarks.includes(lateMarker) &&
+    (await peer("C").view()).bookmarks.includes(lateMarker), ["B", "A", "C"]);
+  await apps.B.quit();
+  delete apps.B;
+  upgradedCutoverPeer = true;
+  await start("B");
+  await until("the upgraded peer automatically follows the existing move", async () =>
+    (await peer("B").view()).bookmarks.includes(newMarker) &&
+    (await peer("B").view()).sync.folder === CONTAINER, ["B", "A", "C"]);
+  check("all three peers sync in Documents after the old peer updates", true);
+}
+
 suite: try {
+  if (cutoverApp) {
+    await iCloudCutover();
+    break suite;
+  }
   const started = await Promise.allSettled([start("A"), start("B")]);
   const notStarted = started.find((r) => r.status === "rejected");
   if (notStarted) throw notStarted.reason;
@@ -719,9 +798,10 @@ suite: try {
   for (const [file, full] of complete) fs.writeFileSync(file, full);
   fs.unlinkSync(stub);
   for (const file of second) fs.renameSync(`${file}.aside`, file);
-  await sync("B");
-  b = await state("B");
-  check("once they arrive whole, both apply", text(b.bookmarks).includes("Partial One") && text(b.bookmarks).includes("Partial Two") && b.pending === 0);
+  const wholeFilesApplied = (replica) =>
+    text(replica.bookmarks).includes("Partial One") && text(replica.bookmarks).includes("Partial Two") && replica.pending === 0;
+  b = await settleReplica("complete files reach B", ["B"], () => state("B"), wholeFilesApplied);
+  check("once they arrive whole, both apply", wholeFilesApplied(b));
 
   const files = listFolderEntries(FOLDER);
   const needles = ["ACE2E", "nne2e", "hunter2", "127.0.0.1", "alpha.html", "Bookmark", "duckduckgo", "appearance", "MacBook", "https://", "default", '"pw:https://', '"bm:bar"'];
@@ -743,9 +823,12 @@ suite: try {
   await sync("A");
   await sleep(5000);
   await start("B");
-  await sync("B", "A", "B");
-  [a, b] = [await state("A"), await state("B")];
-  check("B, quit and relaunched, catches up: a new and a deleted bookmark, a row made a tile, a renamed group", text(b.bookmarks).includes("Made While B Was Quit") && !text(b.bookmarks).includes("ACE2E Second from A") && b.rows.length === 0 && b.pinned.some((u) => u.includes("row1")) && text(b.groups).includes("ACE2E Group Renamed"), text(publicState(b)));
+  const caughtUp = (replica) => text(replica.bookmarks).includes("Made While B Was Quit") &&
+    !text(replica.bookmarks).includes("ACE2E Second from A") && replica.rows.length === 0 &&
+    replica.pinned.some((url) => url.includes("row1")) && text(replica.groups).includes("ACE2E Group Renamed");
+  [a, b] = await settleReplica("B catches up after relaunch", ["B", "A"], pair,
+    ([left, right]) => caughtUp(right) && same(left, right));
+  check("B, quit and relaunched, catches up: a new and a deleted bookmark, a row made a tile, a renamed group", caughtUp(b), text(publicState(b)));
   check("A and B converge after B's relaunch", same(a, b), text({ a: publicState(a), b: publicState(b) }));
 
   await start("C");
@@ -794,9 +877,12 @@ suite: try {
   a = await state("A");
   const cBefore = await state("C");
   await peer("A").stop(true);
+  const retirementProof = /^\.deleted-[a-z2-7]{26}-[a-z2-7]{26}(\.complete)?\.marker$/;
+  const remaining = () => fs.readdirSync(FOLDER).filter((name) => !retirementProof.test(name));
+  await until("A's chain leaves the folder", async () => remaining().length === 0, [], 60_000).catch(() => {});
   await sync("C");
   const cAfter = await state("C");
-  check("A's Delete My Sync Data empties the folder", folderIsEmpty(FOLDER));
+  check("A's Delete My Sync Data empties the folder", remaining().length === 0);
   check("C shows Dia's reset message and stops", cAfter.status === "reset" && /reset from another device/.test(cAfter.error ?? "") && !cAfter.enabled, text(cAfter.status));
   check("A and C keep all their data", same(a, await state("A")) && same(cBefore, cAfter));
 } catch (error) {

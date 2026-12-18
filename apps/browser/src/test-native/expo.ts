@@ -134,11 +134,34 @@ function testStore(value: object | null) {
   });
 }
 
+const testSync = (value: object | null) => value && new Proxy(value, {
+  get(target, key) {
+    if (key === "writeStoppedSyncMetadata" && !(key in target)) {
+      return (expected: string, contents: string) => shellNativeModules.SolaraShell.saveDocumentIfCurrent("sync.json", expected, contents);
+    }
+    if (key === "attemptSyncDeletion" && !(key in target)) {
+      return async (id: string) => {
+        const doc = JSON.parse(shellNativeModules.SolaraShell.readDocument("sync.json") ?? "{}");
+        const notice = doc.syncDeleteNotices?.find((notice: { id: string }) => notice.id === id);
+        if (doc.enabled || !notice?.tag || !notice.identity) return false;
+        try {
+          const current = Reflect.get(target, "currentSyncDeleteTarget")?.(notice.folder);
+          if (current?.tag !== notice.tag || current.identity !== notice.identity) return false;
+          await Reflect.get(target, "deleteChain")(notice.folder);
+          return true;
+        } catch { return false; }
+      };
+    }
+    return Reflect.get(target, key);
+  },
+});
+
 export const requireNativeModule: typeof Expo.requireNativeModule = <Module,>(name: string) => (nativeModules[name] ?? {}) as Module;
 
 export const requireOptionalNativeModule: typeof Expo.requireOptionalNativeModule = <Module,>(name: string) =>
   (Object.hasOwn(testModules() ?? {}, name)
-    ? name === "SolaraStoreAdapter" ? testStore(testModules()![name]!) : testModules()![name]
+    ? name === "SolaraStoreAdapter" ? testStore(testModules()![name]!)
+      : name === "SolaraSyncAdapter" ? testSync(testModules()![name]!) : testModules()![name]
     : name in optionalNativeModules ? optionalNativeModules[name]!() : nativeModules[name] ?? null) as Module | null;
 
 export const requireNativeViewManager: typeof Expo.requireNativeViewManager = () => () => null;

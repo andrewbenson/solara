@@ -49,7 +49,12 @@ public struct KeychainKeyStore: SyncKeyStore {
   }
 
   public func delete(account: String) {
-    SecItemDelete(query(account) as CFDictionary)
+    _ = deleteChecked(account: account)
+  }
+
+  func deleteChecked(account: String) -> Bool {
+    let status = SecItemDelete(query(account) as CFDictionary)
+    return status == errSecSuccess || status == errSecItemNotFound
   }
 }
 
@@ -73,5 +78,12 @@ public struct FileKeyStore: SyncKeyStore {
     }
   }
 
-  public func delete(account: String) { try? FileManager.default.removeItem(at: url(account)) }
+  public func delete(account: String) { _ = deleteChecked(account: account) }
+
+  func deleteChecked(account: String) -> Bool {
+    do {
+      try PairingPOSIXDurableIO().removeDurably(url(account))
+      return true
+    } catch { return false }
+  }
 }

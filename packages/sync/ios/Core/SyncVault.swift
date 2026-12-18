@@ -20,11 +20,68 @@ public final class SyncVault {
 
   public func chainExists() -> Bool {
     var isDirectory: ObjCBool = false
-    return fileManager.fileExists(atPath: chainURL.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    guard fileManager.fileExists(atPath: chainURL.path, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
+    return (try? deletionInProgress()) == false
   }
 
   public func createChain() throws {
     try fileManager.createDirectory(at: chainURL, withIntermediateDirectories: true)
+    try? initializeChainIdentity(at: chainURL)
+  }
+
+  private func initializeChainIdentity(at chain: URL) throws {
+    guard try Self.availableChainIdentity(at: chain) == nil else { return }
+    try installChainIdentity(SyncKeys.newFileId(), at: chain)
+  }
+
+  private func installChainIdentity(_ value: String, at chain: URL, name: String = SyncVault.chainIdentityName) throws {
+    guard try Self.chainIdentity(at: chain, name: name) == nil else { return }
+    let identity = chain.resolvingSymlinksInPath().appendingPathComponent(name)
+    let staging = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: chain, create: true)
+    defer { try? fileManager.removeItem(at: staging) }
+    try PairingPOSIXDurableIO().createExclusive(Data(value.utf8), at: identity, staging: try PairingDurableStore.canonical(staging), existing: {
+      guard try Self.chainIdentity(at: chain, name: name) != nil else { throw CocoaError(.fileWriteUnknown) }
+    })
+  }
+
+  func copyChainIdentities(to target: SyncVault, admitted: () -> Bool) throws {
+    guard try chainIsPresent() else { return }
+    let source = try coordinate(reading: chainURL) { try Self.chainIdentities(at: $0) }
+    guard !source.isEmpty else { return }
+    try target.coordinate(writing: target.chainURL, options: []) { chain in
+      let existing = try Self.chainIdentities(at: chain)
+      guard existing.isEmpty || !Set(existing.values).isDisjoint(with: source.values) else { throw CocoaError(.fileWriteFileExists) }
+      for (name, identity) in source {
+        guard admitted() else { throw CancellationError() }
+        try target.installChainIdentity(identity, at: chain, name: name)
+      }
+    }
+  }
+
+  func chainIdentityFiles() throws -> [URL] {
+    try Self.chainIdentities(at: chainURL).keys.sorted().map { chainURL.appendingPathComponent($0) }
+  }
+
+  func adoptLegacyChainIdentity(admitted: () -> Bool) throws {
+    guard admitted(), chainExists() else { return }
+    try coordinate(writing: chainURL, options: []) { chain in
+      guard admitted(), try Self.availableChainIdentity(at: chain) == nil,
+        try Self.chainIdentity(at: chain, name: Self.deletedMarkerName) == nil else { return }
+      let scope = keys.scopeTag("app")
+      let directory = chain.appendingPathComponent(scope, isDirectory: true)
+      let names = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+      let authenticated = names.lazy.filter { $0.pathExtension == Self.fileExtension }.contains { file in
+        let id = file.deletingPathExtension().lastPathComponent
+        guard admitted(), Base32.isTag(id), Self.isDownloaded(file), Self.version(at: file) != nil,
+          let bytes = try? Data(contentsOf: file) else { return false }
+        return (try? keys.open(bytes, scopeTag: scope, fileId: id)) != nil
+      }
+      if authenticated, admitted() {
+        let identity = SyncKeys.newFileId()
+        let file = chain.resolvingSymlinksInPath().appendingPathComponent(Self.legacyIdentityPrefix + identity)
+        try Self.writeIdentity(identity, to: file)
+      }
+    }
   }
 
   @discardableResult
@@ -43,6 +100,7 @@ public final class SyncVault {
     let sealed = try keys.seal(payload, scopeTag: scopeTag, fileId: id)
     let directory = scopeURL(scope)
     if requireChain {
+      guard chainExists() else { throw CocoaError(.fileNoSuchFile) }
       do {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
       } catch let error as CocoaError where error.code == .fileWriteFileExists {
@@ -72,7 +130,7 @@ public final class SyncVault {
       try sealed.write(to: temporary)
     }
     try coordinate(writing: destination, options: .forReplacing) { url in
-      guard admitted() else { throw CancellationError() }
+      guard admitted(), !requireChain || self.chainExists() else { throw CancellationError() }
       try self.fileManager.moveItem(at: temporary, to: url)
       if requireChain {
         try self.syncDurably(url.deletingLastPathComponent(), flags: O_RDONLY | O_DIRECTORY)
@@ -84,6 +142,10 @@ public final class SyncVault {
   }
 
   private func syncDurably(_ url: URL, flags: Int32) throws {
+    try Self.flush(url, flags: flags)
+  }
+
+  private static func flush(_ url: URL, flags: Int32) throws {
     let descriptor = open(url.path, flags | O_CLOEXEC)
     guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
     defer { close(descriptor) }
@@ -117,7 +179,7 @@ public final class SyncVault {
 
   public func remove(scope: String, ids: [String]) {
     let directory = scopeURL(scope)
-    for id in ids {
+    for id in ids where !SyncFolderMove.preservesReplicaFile(in: chainURL, scope: keys.scopeTag(scope), id: id, keys: keys) {
       let url = directory.appendingPathComponent("\(id).\(Self.fileExtension)")
       try? coordinate(writing: url, options: .forDeleting) { url in try self.fileManager.removeItem(at: url) }
       try? fileManager.removeItem(at: directory.appendingPathComponent(".\(id).\(Self.fileExtension).icloud"))
@@ -126,7 +188,7 @@ public final class SyncVault {
 
   public func removeFromExistingChain(scope: String, ids: [String], admitted: () -> Bool) throws {
     let directory = scopeURL(scope)
-    for id in ids {
+    for id in ids where !SyncFolderMove.preservesReplicaFile(in: chainURL, scope: keys.scopeTag(scope), id: id, keys: keys) {
       guard Base32.isTag(id), chainExists(), admitted() else { throw CocoaError(.fileWriteUnknown) }
       for name in ["\(id).\(Self.fileExtension)", ".\(id).\(Self.fileExtension).icloud"] {
         let item = directory.appendingPathComponent(name)
@@ -142,9 +204,413 @@ public final class SyncVault {
     }
   }
 
-  public func deleteChain() throws {
-    guard chainExists() else { return }
-    try coordinate(writing: chainURL, options: .forDeleting) { url in try self.fileManager.removeItem(at: url) }
+  private static let chainIdentityName = ".chain-id"
+  private static let legacyIdentityPrefix = ".chain-id-"
+  private static let deletedMarkerName = ".sync-data-deleted"
+
+  public struct DeleteTarget: Codable, Sendable, Equatable {
+    public let folder: String
+    public let tag: String?
+    public let identity: String?
+
+    public init(folder: String, tag: String?, identity: String?) {
+      self.folder = folder
+      self.tag = tag
+      self.identity = identity
+    }
+
+    public enum Outcome: String, Equatable, Sendable {
+      case deleted, replaced, unverified
+    }
+
+    public static func legacy(folder: String, cid: Data?) -> Self {
+      Self(folder: folder, tag: cid.flatMap { $0.count == 16 ? Base32.encode($0) : nil }, identity: nil)
+    }
+
+    public func isGone() throws -> Bool {
+      guard folder.hasPrefix("/"), let tag, Base32.isTag(tag) else { return false }
+      let parent = URL(fileURLWithPath: folder, isDirectory: true)
+      guard !SyncFolder.isInICloudDrive(parent.resolvingSymlinksInPath()),
+        !parent.path.contains("/Library/CloudStorage/") else { return false }
+      var error: NSError?
+      var result: Result<Bool, Error> = .success(false)
+      NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: parent, options: [.withoutChanges], error: &error) { directory in
+        result = Result {
+          guard directory.resolvingSymlinksInPath().path == parent.resolvingSymlinksInPath().path else { return false }
+          let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+          let prefix = ".deleted-" + tag
+          return !names.contains(tag) && !names.contains(".\(tag).icloud") && !names.contains { name in
+            let item = name.hasSuffix(".icloud") && name.hasPrefix(".") ? String(name.dropFirst().dropLast(7)) : name
+            return !item.hasSuffix(".marker") && (item == prefix || item.hasPrefix(prefix + "-"))
+          }
+        }
+      }
+      if let error { throw error }
+      return try result.get()
+    }
+
+    public func leftoverPath() throws -> String? {
+      guard folder.hasPrefix("/"), let tag, Base32.isTag(tag) else { return nil }
+      let directory = URL(fileURLWithPath: folder, isDirectory: true)
+      let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      return try ownedAside(in: directory, names: names)?.path
+    }
+
+    private func ownedAside(in directory: URL, names: [String]) throws -> URL? {
+      guard let tag, let identity, Base32.isTag(identity) else { return nil }
+      let legacy = ".deleted-" + tag
+      let current = legacy + "-" + identity
+      for name in [current, legacy] where names.contains(name) {
+        let aside = directory.appendingPathComponent(name, isDirectory: true)
+        guard (try? SyncVault.requireDirectory(aside)) != nil else { continue }
+        if let marked = try? SyncVault.chainIdentity(at: aside, name: SyncVault.deletedMarkerName) {
+          if marked == identity { return aside }
+          continue
+        }
+        if let matches = try? matchesIdentity(at: aside, identity: identity), matches { return aside }
+        if name == current, try SyncVault.chainIdentity(at: directory, name: name + ".marker") == identity { return aside }
+      }
+      return nil
+    }
+
+    public static func waitUntilUploaded(
+      _ url: URL, timeout: TimeInterval = 20, admitted: () -> Bool,
+      uploaded: (URL) throws -> Bool = {
+        try $0.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey]).ubiquitousItemIsUploaded == true
+      }
+    ) throws {
+      let deadline = ProcessInfo.processInfo.systemUptime + timeout
+      repeat {
+        guard admitted() else { throw CancellationError() }
+        if try uploaded(url) { return }
+        Thread.sleep(forTimeInterval: 0.2)
+      } while ProcessInfo.processInfo.systemUptime < deadline
+      throw CocoaError(.fileWriteUnknown)
+    }
+
+    fileprivate func liveRefusal(at chain: URL, identity: String) throws -> Outcome? {
+      if try SyncVault.chainIdentity(at: chain, name: SyncVault.legacyIdentityPrefix + identity) == identity { return nil }
+      guard let current = try SyncVault.chainIdentity(at: chain, name: SyncVault.chainIdentityName) else {
+        let names = try FileManager.default.contentsOfDirectory(atPath: chain.path)
+        guard !names.contains("." + SyncVault.chainIdentityName + ".icloud"),
+          !names.contains(where: { $0.hasPrefix("." + SyncVault.legacyIdentityPrefix) && $0.hasSuffix(".icloud") })
+        else { return .unverified }
+        return .replaced
+      }
+      return current == identity ? nil : .replaced
+    }
+
+    fileprivate func matchesIdentity(at chain: URL, identity: String) throws -> Bool {
+      try liveRefusal(at: chain, identity: identity) == nil
+    }
+
+    private func retirementItems(in names: [String], tag: String, identity: String) -> Bool {
+      let legacy = ".deleted-" + tag
+      let current = legacy + "-" + identity
+      return [legacy, current, current + ".marker", tag].contains { name in
+        names.contains(name) || names.contains(".\(name).icloud")
+      }
+    }
+
+    func deletionRefusal() throws -> Outcome? {
+      guard folder.hasPrefix("/"), let tag, Base32.isTag(tag), let identity, Base32.isTag(identity) else { return .unverified }
+      let directory = URL(fileURLWithPath: folder, isDirectory: true)
+      let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      if names.contains(tag) { return try liveRefusal(at: directory.appendingPathComponent(tag), identity: identity) }
+      if try ownedAside(in: directory, names: names) != nil { return nil }
+      let proof = ".deleted-\(tag)-\(identity).marker"
+      if try SyncVault.chainIdentity(at: directory, name: proof) == identity { return nil }
+      return retirementItems(in: names, tag: tag, identity: identity) ? .unverified : nil
+    }
+
+    public func delete(admitted: () -> Bool = { true }, mayRetireLiveChain: () -> Bool = { true },
+                       waitForUpload: ((URL) throws -> Void)? = nil,
+                       boundary: (String) throws -> Void = { _ in }) throws -> Outcome {
+      try delete(admitted: admitted, mayRetireLiveChain: mayRetireLiveChain, waitForUpload: waitForUpload,
+                 boundary: boundary, exclusiveRename: Self.exclusiveRename)
+    }
+
+    func deleteCopy(admitted: () -> Bool, mayRetireLiveChain: () -> Bool, requireObservation: Bool = false,
+                    prepareOnly: Bool = false, boundary: (String) throws -> Void) throws -> Outcome {
+      try delete(admitted: admitted, mayRetireLiveChain: mayRetireLiveChain,
+                 allowAbsent: true, requireObservation: requireObservation, prepareOnly: prepareOnly,
+                 boundary: boundary, exclusiveRename: Self.exclusiveRename)
+    }
+
+    func evidence(_ suffix: String) -> URL {
+      URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(".deleted-\(tag ?? "")-\(identity ?? "")." + suffix)
+    }
+
+    private static func exclusiveRename(_ from: URL, _ to: URL) -> Int32 {
+      renameatx_np(AT_FDCWD, from.path, AT_FDCWD, to.path, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    }
+
+    private static func move(_ from: URL, _ to: URL, exclusiveRename: (URL, URL) -> Int32) throws {
+      let failure = exclusiveRename(from, to)
+      if failure == 0 { return }
+      if failure == ENOTSUP || failure == ENOSYS || failure == EINVAL {
+        var info = stat()
+        if lstat(to.path, &info) != 0, errno == ENOENT, rename(from.path, to.path) == 0 { return }
+      }
+      throw CocoaError(.fileWriteUnknown)
+    }
+
+    func delete(admitted: () -> Bool, mayRetireLiveChain: () -> Bool = { true },
+                waitForUpload: ((URL) throws -> Void)? = nil, allowAbsent: Bool = false, requireObservation: Bool = false,
+                prepareOnly: Bool = false, boundary: (String) throws -> Void, exclusiveRename: (URL, URL) -> Int32) throws -> Outcome {
+      guard folder.hasPrefix("/"), let tag, Base32.isTag(tag), let identity, Base32.isTag(identity) else { return .unverified }
+      let manager = FileManager.default
+      let parent = URL(fileURLWithPath: folder, isDirectory: true)
+      let name = ".deleted-\(tag)-\(identity)"
+      let proofName = name + ".marker"
+      let completionName = name + ".complete.marker"
+
+      func coordinate<T>(_ work: (URL) throws -> T) throws -> T {
+        var error: NSError?
+        var result: Result<T, Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: parent, options: [], error: &error) { directory in
+          result = Result {
+            guard directory.resolvingSymlinksInPath().path == parent.resolvingSymlinksInPath().path else { throw CancellationError() }
+            return try work(directory)
+          }
+        }
+        if let error { throw error }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        return try result.get()
+      }
+
+      let retired: Outcome = try coordinate { directory in
+        guard admitted() else { return .unverified }
+        let chain = directory.appendingPathComponent(tag, isDirectory: true)
+        let aside = directory.appendingPathComponent(name, isDirectory: true)
+        let names = try manager.contentsOfDirectory(atPath: directory.path)
+        guard !names.contains(".\(tag).icloud"), !names.contains(".\(name).icloud") else { return .unverified }
+        let proof = try SyncVault.chainIdentity(at: directory, name: proofName)
+        if let owned = try ownedAside(in: directory, names: names) {
+          if owned != aside {
+            guard !names.contains(name), admitted() else { return .unverified }
+            try Self.move(owned, aside, exclusiveRename: exclusiveRename)
+            try SyncVault.flush(directory, flags: O_RDONLY | O_DIRECTORY)
+          }
+        } else if names.contains(tag) {
+          guard !names.contains(name), mayRetireLiveChain() else { return .unverified }
+          do {
+            if let refusal = try liveRefusal(at: chain, identity: identity) { return refusal }
+          } catch { return .unverified }
+          try boundary("beforeMarker")
+          guard admitted(), mayRetireLiveChain() else { return .unverified }
+          try Self.move(chain, aside, exclusiveRename: exclusiveRename)
+          try SyncVault.flush(directory, flags: O_RDONLY | O_DIRECTORY)
+          try boundary("afterMarker")
+        } else {
+          if requireObservation, try SyncVault.chainIdentity(at: directory, name: completionName) != identity {
+            guard mayRetireLiveChain() else { return .unverified }
+            let requestName = name + ".request.marker"
+            if try SyncVault.chainIdentity(at: directory, name: requestName) == nil {
+              try SyncVault.writeIdentity(identity, to: directory.appendingPathComponent(requestName))
+            }
+            return .unverified
+          }
+          if proof != identity {
+            guard allowAbsent, !retirementItems(in: names, tag: tag, identity: identity), mayRetireLiveChain()
+            else { return .unverified }
+          }
+        }
+        if proof != identity {
+          guard proof == nil, admitted() else { return .unverified }
+          try SyncVault.writeIdentity(identity, to: directory.appendingPathComponent(proofName))
+          try boundary("markerWritten")
+        }
+        return .deleted
+      }
+      guard retired == .deleted, !prepareOnly else { return retired }
+      try waitForUpload?(parent.appendingPathComponent(proofName))
+
+      return try coordinate { directory in
+        guard admitted(), try SyncVault.chainIdentity(at: directory, name: proofName) == identity else { return .unverified }
+        let names = try manager.contentsOfDirectory(atPath: directory.path)
+        guard !names.contains(".\(tag).icloud"), !names.contains(".\(name).icloud") else { return .unverified }
+        if names.contains(tag) {
+          let chain = directory.appendingPathComponent(tag)
+          if try liveRefusal(at: chain, identity: identity) != .replaced { return .unverified }
+        }
+        if names.contains(name) {
+          let aside = directory.appendingPathComponent(name, isDirectory: true)
+          for child in try manager.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil) {
+            guard admitted() else { return .unverified }
+            try manager.removeItem(at: child)
+            try boundary("removedChild")
+          }
+          guard admitted() else { return .unverified }
+          try boundary("beforeRmdir")
+          guard admitted() else { return .unverified }
+          guard rmdir(aside.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+          try SyncVault.flush(directory, flags: O_RDONLY | O_DIRECTORY)
+          let remaining = try manager.contentsOfDirectory(atPath: directory.path)
+          guard !remaining.contains(name), !remaining.contains(".\(name).icloud") else { return .unverified }
+        }
+        guard admitted() else { return .unverified }
+        if try SyncVault.chainIdentity(at: directory, name: completionName) == nil {
+          try SyncVault.writeIdentity(identity, to: directory.appendingPathComponent(completionName))
+        }
+        if names.contains(name) { try boundary("afterRmdir") }
+        return admitted() ? .deleted : .unverified
+      }
+    }
+  }
+
+  private static func deletionIdentity(_ name: String, tag: String, folder: URL) throws -> String? {
+    let prefix = ".deleted-" + tag + "-"
+    let suffix = [".request.marker", ".complete.marker", ".marker"].first { name.hasSuffix($0) } ?? ""
+    guard name.hasPrefix(prefix), !suffix.isEmpty else { return nil }
+    let identity = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+    guard Base32.isTag(identity), try Self.chainIdentity(at: folder, name: name) == identity else { return nil }
+    return identity
+  }
+
+  func deletionRequest() throws -> DeleteTarget? {
+    guard fileManager.fileExists(atPath: folder.path) else { return nil }
+    for name in try fileManager.contentsOfDirectory(atPath: folder.path) where name.hasSuffix(".marker") {
+      guard let identity = try Self.deletionIdentity(name, tag: keys.chainTag, folder: folder), fileManager.fileExists(atPath: chainURL.path) else { continue }
+      let target = DeleteTarget(folder: folder.path, tag: keys.chainTag, identity: identity)
+      if try target.matchesIdentity(at: chainURL, identity: identity) { return target }
+    }
+    return nil
+  }
+
+  static func deletionApplies(tag: String, from folder: URL, to active: URL?) throws -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: folder.path) else { return false }
+    let names = try fm.contentsOfDirectory(atPath: folder.path)
+    for name in names {
+      guard let identity = try deletionIdentity(name, tag: tag, folder: folder) else { continue }
+      guard let active else { return true }
+      let chain = active.appendingPathComponent(tag)
+      guard fm.fileExists(atPath: chain.path) else { return true }
+      let target = DeleteTarget(folder: active.path, tag: tag, identity: identity)
+      if try target.liveRefusal(at: chain, identity: identity) != .replaced { return true }
+    }
+    return false
+  }
+
+  func deletionInProgress() throws -> Bool {
+    try Self.deletionInProgress(tag: keys.chainTag, folder: folder)
+  }
+
+  static func deletionInProgress(tag: String, folder: URL) throws -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: folder.path) else { return false }
+    let chainURL = folder.appendingPathComponent(tag, isDirectory: true)
+    let names = try fm.contentsOfDirectory(atPath: folder.path)
+    let live = names.contains(tag)
+    let prefix = ".deleted-" + tag
+    for name in names where name == prefix || name.hasPrefix(prefix + "-") || (name.hasPrefix("." + prefix + "-") && name.hasSuffix(".icloud")) {
+      let item = name.hasSuffix(".icloud") ? String(name.dropFirst().dropLast(7)) : name
+      if item.hasSuffix(".marker") {
+        guard let identity = try deletionIdentity(item, tag: tag, folder: folder) else { continue }
+        if !live { return true }
+        let target = DeleteTarget(folder: folder.path, tag: tag, identity: identity)
+        if try target.liveRefusal(at: chainURL, identity: identity) != .replaced { return true }
+      } else if !live {
+        let aside = folder.appendingPathComponent(name, isDirectory: true)
+        if name == prefix {
+          if try Self.chainIdentity(at: aside, name: Self.deletedMarkerName) != nil { return true }
+        } else {
+          let identity = String(name.dropFirst(prefix.count + 1))
+          let target = DeleteTarget(folder: folder.path, tag: tag, identity: identity)
+          if Base32.isTag(identity), try target.matchesIdentity(at: aside, identity: identity) { return true }
+        }
+      }
+    }
+    return false
+  }
+
+  public func deleteTarget() throws -> DeleteTarget? {
+    guard try chainIsPresent(), try !deletionInProgress() else { return nil }
+    return try coordinate(reading: chainURL) { url in
+      guard let identity = try Self.availableChainIdentity(at: url) else { return nil }
+      return DeleteTarget(folder: self.folder.path, tag: self.keys.chainTag, identity: identity)
+    }
+  }
+
+  private func chainIsPresent() throws -> Bool {
+    let tag = chainURL.lastPathComponent
+    let names = try fileManager.contentsOfDirectory(atPath: folder.path)
+    if names.contains(tag) { return true }
+    if names.contains(".\(tag).icloud") { throw CocoaError(.fileReadNoSuchFile) }
+    return false
+  }
+
+  private static func writeIdentity(_ identity: String, to file: URL) throws {
+    try Data(identity.utf8).write(to: file, options: .withoutOverwriting)
+    try flush(file, flags: O_RDWR | O_NOFOLLOW)
+    try flush(file.deletingLastPathComponent(), flags: O_RDONLY | O_DIRECTORY)
+  }
+
+  private static func requireDirectory(_ directory: URL) throws {
+    var info = stat()
+    guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
+  }
+
+  private static func availableChainIdentity(at directory: URL) throws -> String? {
+    if let identity = try chainIdentity(at: directory, name: chainIdentityName) { return identity }
+    let identities = try chainIdentities(at: directory)
+    return identities[chainIdentityName] ?? identities.values.min()
+  }
+
+  private static func chainIdentities(at directory: URL) throws -> [String: String] {
+    var identities: [String: String] = [:]
+    identities[chainIdentityName] = try chainIdentity(at: directory, name: chainIdentityName)
+    let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    for name in names where name.hasPrefix(legacyIdentityPrefix) {
+      let identity = String(name.dropFirst(legacyIdentityPrefix.count))
+      if Base32.isTag(identity), try chainIdentity(at: directory, name: name) == identity {
+        identities[name] = identity
+      }
+    }
+    if names.contains(where: { $0.hasPrefix("." + legacyIdentityPrefix) && $0.hasSuffix(".icloud") }) {
+      for name in names where name.hasPrefix("." + legacyIdentityPrefix) && name.hasSuffix(".icloud") {
+        let item = directory.appendingPathComponent(String(name.dropFirst().dropLast(".icloud".count)))
+        try? FileManager.default.startDownloadingUbiquitousItem(at: item)
+      }
+      throw CocoaError(.fileReadUnknown)
+    }
+    return identities
+  }
+
+  private static func chainIdentity(at directory: URL, name: String) throws -> String? {
+    try requireDirectory(directory)
+    let item = directory.appendingPathComponent(name)
+    var info = stat()
+    if lstat(item.path, &info) != 0 {
+      guard errno == ENOENT else { throw CocoaError(.fileReadUnknown) }
+      var placeholder = stat()
+      if lstat(directory.appendingPathComponent(".\(name).icloud").path, &placeholder) != 0 {
+        guard errno == ENOENT else { throw CocoaError(.fileReadUnknown) }
+        return nil
+      }
+      try? FileManager.default.startDownloadingUbiquitousItem(at: item)
+      throw CocoaError(.fileReadUnknown)
+    }
+    guard info.st_flags & UInt32(SF_DATALESS) == 0, isDownloaded(item) else {
+      try? FileManager.default.startDownloadingUbiquitousItem(at: item)
+      throw CocoaError(.fileReadUnknown)
+    }
+    guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadCorruptFile) }
+    let descriptor = open(item.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
+    defer { close(descriptor) }
+    guard fstat(descriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+    guard info.st_flags & UInt32(SF_DATALESS) == 0 else {
+      try? FileManager.default.startDownloadingUbiquitousItem(at: item)
+      throw CocoaError(.fileReadUnknown)
+    }
+    guard info.st_mode & S_IFMT == S_IFREG, info.st_size == 26 else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let bytes = try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).read(upToCount: 27) ?? Data()
+    guard let identity = String(data: bytes, encoding: .utf8), Base32.isTag(identity) else { throw CocoaError(.fileReadCorruptFile) }
+    return identity
   }
 
   public struct File {
@@ -218,7 +684,7 @@ public final class SyncVault {
     return entries.values.sorted { $0.id < $1.id }
   }
 
-  private static func version(at url: URL) -> (fingerprint: String, modified: TimeInterval)? {
+  static func version(at url: URL) -> (fingerprint: String, modified: TimeInterval)? {
     guard let version = Self.version(atPath: url.path) else { return nil }
     return (version.fingerprint, version.modified)
   }
@@ -242,7 +708,7 @@ public final class SyncVault {
     scopeURL(scope).appendingPathComponent("\(id).\(Self.fileExtension)", isDirectory: false)
   }
 
-  private static func isDownloaded(_ url: URL) -> Bool {
+  static func isDownloaded(_ url: URL) -> Bool {
     let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
     return values?.isUbiquitousItem != true || values?.ubiquitousItemDownloadingStatus == .current
   }
@@ -291,6 +757,7 @@ public final class SyncVault {
   ) throws -> [String] {
     guard Base32.isTag(snapshot), chainExists() else { throw CocoaError(.fileWriteUnknown) }
     let witness = fileURL(scope: scope, id: snapshot)
+    let scopeTag = keys.scopeTag(scope)
     let iCloud = SyncFolder.isInICloudDrive(folder.resolvingSymlinksInPath())
     func covers(_ url: URL) -> Bool { Self.isPruneWitness(url, version: version, iCloud: iCloud) }
     guard covers(witness) else { return [] }
@@ -310,7 +777,9 @@ public final class SyncVault {
       ) { covering, candidate in
         var candidate = candidate
         candidate.removeAllCachedResourceValues()
-        guard admitted(), covers(covering), Self.isDownloaded(candidate), let current = Self.version(at: candidate),
+        guard admitted(), covers(covering),
+          !SyncFolderMove.preservesReplicaFile(in: chainURL, scope: scopeTag, id: target.id, keys: keys),
+          Self.isDownloaded(candidate), let current = Self.version(at: candidate),
           current.fingerprint == target.fingerprint, current.modified <= modifiedBefore
         else { return }
         if (try? fileManager.removeItem(at: candidate)) != nil { deleted = true }
@@ -392,7 +861,11 @@ public enum SyncFolder {
   }
 
   public static func isInICloudDrive(_ url: URL) -> Bool {
-    url.standardizedFileURL.path.hasPrefix(iCloudDrive.standardizedFileURL.path)
+    let path = url.standardizedFileURL.path
+    let drive = iCloudDrive.standardizedFileURL
+    return path == drive.path || path.hasPrefix(drive.path + "/")
+      || path.hasPrefix(drive.deletingLastPathComponent().path + "/iCloud~")
+      || (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
   }
 
   public static func hasSyncData(_ folder: URL) -> Bool {

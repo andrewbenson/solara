@@ -25,6 +25,16 @@ public enum SyncSuiteProbe {
     case "create":
       let error = await SyncModule.createFromSettings(folder: folder, inspectionID: nil)
       return ["ok": error == nil, "error": error as Any? ?? NSNull()]
+    case "reviewFolderMove":
+      let review = try await SyncModule.reviewSyncFolderMove()
+      return ["eligible": review != nil, "devices": (review?.devices ?? []).map {
+        ["id": $0.id, "name": $0.name, "version": $0.version as Any? ?? NSNull()]
+      }]
+    case "moveFolder":
+      guard env["SOLARA_SYNC_CONTAINER_DOCUMENTS"] != nil,
+        let review = try await SyncModule.reviewSyncFolderMove() else { return ["ok": false] }
+      let error = await SyncModule.moveSyncFolder(installation: review.installation)
+      return ["ok": error == nil, "error": error as Any? ?? NSNull()]
     case "stop":
       guard let installation = SyncModule.presentation?["installation"] as? String, let deleteData = args["deleteData"] as? Bool else { return ["ok": false] }
       return ["ok": await SyncModule.stopFromSettings(deleteData: deleteData, installation: installation)]
@@ -60,7 +70,7 @@ public enum SyncSuiteProbe {
         "urls": $0.tabIds.compactMap { state.tabs[$0]?.url }] }
       let settings = state.settings.json
       let settingNames = ["appearance", "searchEngine", "showFullUrl", "cleanUpInactiveTabsAfterHours", "syncedWindowClose"]
-      let syncNames = ["status", "enabled", "error", "pending", "types", "devices", "remoteTabRecords", "deviceId"]
+      let syncNames = ["status", "enabled", "error", "pending", "types", "devices", "remoteTabRecords", "deviceId", "folder"]
       return ["bookmarks": bookmark?["document"] ?? NSNull(), "bookmarksReady": bookmark?["ready"] ?? false,
         "window": state.windowOrder.first as Any? ?? NSNull(), "windowIds": state.windowOrder,
         "active": state.windowOrder.first.flatMap { state.activeTabId($0) } as Any? ?? NSNull(),

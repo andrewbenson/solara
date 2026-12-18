@@ -288,8 +288,9 @@ final class SidebarHost {
     host.pip = window.tabIds.filter { NowPlayingStore.shared.pictureInPicture[$0] != nil }
     host.capture = NowPlayingStore.shared.capture
     let stacked = NativeMediaStack.players(state: state, windowId: windowId, look: look)
-    host.player = stacked.first
-    host.stack = stacked
+    host.player = stacked.players.first
+    host.stack = stacked.players
+    host.stackTotalCount = stacked.totalCount
     return host
   }
 

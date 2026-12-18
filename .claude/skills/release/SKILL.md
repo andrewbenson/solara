@@ -158,6 +158,12 @@ the release body there once it's published.
 
 ## 3. Bump and build
 
+For signed nightly and stable releases, set `SOLARA_ICLOUD_PROVISIONING_PROFILE` to the
+Developer ID provisioning profile for the release bundle. The profile must grant
+`iCloud.<bundle id>`, CloudDocuments, the Production environment and its key-value store
+identifier. `RELEASE_PROVISIONING_PROFILE` also works when it points to a profile with those
+same grants. Signing and `--phase check` both verify iCloud Documents on the signed app.
+
 First bring the content blocker up to date. uBlock Origin is bundled as a component extension, which
 never updates itself, so its code is only as fresh as the last release that moved the pin (its filter lists
 update themselves from the network, as uBO's do everywhere):

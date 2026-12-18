@@ -27,6 +27,15 @@ enum DocumentStore {
   static var pending: [(name: String, text: String, done: ((Error?) -> Void)?)] = []
   static func read(_ name: String) -> String? { staged[name] ?? documents[name] }
   static func readDurable(_ name: String) -> String? { documents[name] }
+  static func readResult(_ name: String) -> [String: String] {
+    read(name).map { ["contents": $0] } ?? [:]
+  }
+  static func compareAndWrite(_ name: String, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
+    guard !safeMode, staged[name] == nil, documents[name].map({ Data($0.utf8) }) == expected, admitted() else { return false }
+    if let writeError { throw writeError }
+    documents[name] = contents
+    return true
+  }
   static func write(_ name: String, _ text: String, done: ((Error?) -> Void)? = nil) throws {
     if let writeError { throw writeError }
     staged[name] = text
@@ -148,14 +157,15 @@ final class SyncAdapter: SyncServices {
   func syncStateUpdates() -> AsyncStream<SyncState> { AsyncStream { $0.finish() } }
   func turnOnSync(folder: String) async -> String? { nil }
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult { fatalError() }
-  func stopSync(deleteData: Bool, installation: String) async -> Bool {
-    return true
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
+    return .stopped
   }
   func syncNow() async {}
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) {}
   func setProfileSynced(_ profileId: String, _ on: Bool) {}
   func addRemoteProfile(_ syncId: String) {}
   func folderInfo(path: String?) async -> SyncFolderInfo? { nil }
+  func onboardingFolderInfo() async -> (URL, String)? { nil }
   func recoveryWords() async -> [String]? { nil }
   func phraseUnavailable() async -> String? { nil }
   func recoveryQRCode() async -> Data? { nil }
@@ -178,6 +188,8 @@ enum OnboardingPairingServices {
 @MainActor
 final class OnboardingDiscoveryAdapter: OnboardingDiscovering {
   var folder: URL
+  var resolveDefault: (@MainActor () async -> (URL, String))?
+  var folderLabel: String?
   static var callbacks: [@MainActor (OnboardingDiscoveryResult) -> Void] = []
   init(folder: URL) { self.folder = folder }
   func start(onResult: @escaping @MainActor (OnboardingDiscoveryResult) -> Void) -> OnboardingDiscoveryHandle {

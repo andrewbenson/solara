@@ -73,6 +73,7 @@ public struct BookmarkLinkCheckpoint: Sendable {
 public struct SyncCycleSnapshot: Sendable {
   public var device: String
   public var deviceName: String
+  public var deviceVersion: String?
   private var time: Double
   public var now: Double {
     get { time }
@@ -100,7 +101,7 @@ public struct SyncCycleSnapshot: Sendable {
   public var pending: Double
 
   public init(
-    device: String, deviceName: String, now: Double, clock: HLC? = nil, joining: Bool = false, retiring: Bool = false,
+    device: String, deviceName: String, now: Double, deviceVersion: String? = nil, clock: HLC? = nil, joining: Bool = false, retiring: Bool = false,
     redesign: Bool = false, nativeWorkspace: Bool = false, types: Set<SyncDataType> = Set<SyncDataType>(SyncDataType.allCases),
     links: JSMap<JSONValue> = [:], scopes: JSMap<JSONValue> = [:], retired: JSMap<Double> = [:],
     loadedEngines: Set<JSKey>, newProfileIDs: JSMap<String> = [:], listings: JSMap<Listing>,
@@ -110,6 +111,7 @@ public struct SyncCycleSnapshot: Sendable {
   ) {
     self.device = device
     self.deviceName = deviceName
+    self.deviceVersion = deviceVersion
     time = now.rounded(.down)
     self.clock = clock
     self.joining = joining
@@ -567,7 +569,7 @@ private final class NativeCycle {
 
   private func appAdapters(_ app: ScopeState) -> [SyncAdapter] {
     let name = snapshot.deviceName
-    let device = DeviceAdapter(deviceId: snapshot.device, name: { name }, retired: snapshot.retiring)
+    let device = DeviceAdapter(deviceId: snapshot.device, name: { name }, retired: snapshot.retiring, version: snapshot.deviceVersion)
     if snapshot.retiring { return [device] }
     let enabled: SyncLinks = { self.links.filter { _, link in link["enabled"]?.truthy == true } }
     var adapters: [SyncAdapter] = []

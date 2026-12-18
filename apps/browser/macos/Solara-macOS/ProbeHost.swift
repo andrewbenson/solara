@@ -632,14 +632,15 @@ final class ProbeHost {
     else { throw ProbeFailure.invalidArgument }
     let args = request.args.filter { $0.key != "action" }
     let fields: [String: Set<String>] = [
-      "state": [], "ownership": [], "sealed": [], "sleep": ["sleeping"], "create": [], "stop": [],
+      "state": [], "ownership": [], "sealed": [], "sleep": ["sleeping"], "create": [], "stop": ["deleteData"],
+      "retryDelete": ["id"], "dismissDelete": ["id"],
       "removeProfile": ["id", "token"], "profileRecord": ["id"], "setProfile": ["id", "enabled"], "setType": ["type", "enabled"],
       "holdRetirement": [], "retire": [], "resolveHeld": ["restore"], "passwords": ["username", "secret"], "folderEvidence": ["scope"],
       "bookmark": ["url", "title"], "bookmarkCount": ["title"], "passwordCount": [], "savePassword": ["origin", "username", "secret"],
       "passwordEvidence": [], "deletePassword": ["origin", "username"], "matchPassword": ["origin", "username", "secret"],
       "deleteProfile": ["id"], "createProfiles": [], "createProfile": ["name"], "completePairing": [], "profileNames": [], "openSettings": [],
     ]
-    guard fields[action] == Set(args.keys), args.values.allSatisfy({ value in
+    guard fields[action] == Set(args.keys) || (action == "stop" && args.isEmpty), args.values.allSatisfy({ value in
       if let string = value as? String { return !string.isEmpty && string.utf8.count <= 1024 }
       return (value as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false
     }) else { throw ProbeFailure.invalidArgument }

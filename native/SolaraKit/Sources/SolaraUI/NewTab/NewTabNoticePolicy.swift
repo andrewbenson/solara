@@ -26,6 +26,12 @@ public struct NewTabCheckIn: Equatable, Sendable {
   }
 }
 
+public enum NewTabDailyNotice {
+  public static func isDue(lastShown: Date?, now: Date, calendar: Calendar = .current) -> Bool {
+    lastShown.map { !calendar.isDate($0, inSameDayAs: now) } ?? true
+  }
+}
+
 public enum NewTabNoticeCatalog {
   public static let versions: Set<String> = ["1.0"]
 

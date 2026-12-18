@@ -79,7 +79,7 @@ export function bootstrapValid(value: unknown): boolean {
   if (b.phase === "stopped") {
     if (value.enabled !== false || value.joining !== false || value.stopGeneration < 1) return false;
     if (value.installation === undefined) return b.transaction === null && value.joinTransaction === undefined;
-    return installationValid(value.installation) && value.joinTransaction === value.installation.transaction && b.transaction === value.installation.transaction && b.generation === value.installation.generation && value.stopGeneration > value.installation.stopGeneration && value.folder === value.installation.folder && value.deviceId === value.installation.deviceId;
+    return installationValid(value.installation) && value.joinTransaction === value.installation.transaction && b.transaction === value.installation.transaction && b.generation === value.installation.generation && value.stopGeneration > value.installation.stopGeneration && value.deviceId === value.installation.deviceId;
   }
   if (!installationValid(value.installation)) return false;
   const installed = value.installation;

@@ -102,7 +102,8 @@ import Testing
       var options = ScopeOptions()
       let journal = try #require(try NativeSyncJournal(recovery: recovery, keys: keys, directory: local, enabled: true))
       journal.configure(&options)
-      try vault.deleteChain()
+      let target = try #require(try vault.deleteTarget())
+      #expect(try target.delete() == .deleted)
 
       await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
         try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
@@ -139,7 +140,8 @@ import Testing
       let afterRetry = try await transport.read(fixture.scope, [])
       #expect(afterRetry.present == landed.present)
       #expect(writtenSeq(retry) == fixture.batch.seq)
-      try vault.deleteChain()
+      let retriedTarget = try #require(try vault.deleteTarget())
+      #expect(try retriedTarget.delete() == .deleted)
     }
   }
 
@@ -565,6 +567,136 @@ import Testing
     }
   }
 
+  @Test(arguments: [false, true])
+  func replicaSealsAfterPhraseRecoveryOrPreparedCheckpointReplay(interrupted: Bool) async throws {
+    struct Interrupted: Error {}
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let name = LegacySyncRecovery.stateName
+    let metadata: JSONValue = ["v": 1, "enabled": true, "deviceId": "local", "folder": "/fixture"]
+    let replica = ScopeState()
+    replica.joined = true
+    let body = JSONValue.object(["app": replica.json]).bookmarkText()
+    let prior = try keys.seal(Data(body.utf8), scopeTag: "local", fileId: "state").base64EncodedString()
+    try Data(prior.utf8).write(to: directory.appendingPathComponent(name))
+    try Data(metadata.bookmarkText().utf8).write(to: directory.appendingPathComponent("sync.json"))
+    let writer = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+    let unsealed = try await writer.admitLive(sealedPasswords: false, now: 1)
+    try await unsealed.checkpoint.save(document: unsealed.recovery.document)
+    #expect(!(await writer.checkpointUsesSealedPasswords()))
+
+    let upgrade = try await writer.admitLive(sealedPasswords: true, now: 2)
+    if interrupted {
+      let state = try await writer.read(name)
+      let meta = try await writer.read("sync.json")
+      let snapshot = try #require(upgrade.recovery.stateRead.value?.object)
+      let parts = try NativeSyncCheckpointParts.prepare(snapshot, previous: [:], manifest: nil,
+        sealedPasswords: true, keys: keys, stateName: name)
+      let edits = [
+        NativeSyncCheckpoint.Edit(name: "sync.json", expected: meta, contents: try #require(meta.contentsForTest)),
+        NativeSyncCheckpoint.Edit(name: name, expected: state, contents: try parts.manifest.seal(keys: keys, stateName: name)),
+      ]
+      await #expect(throws: Interrupted.self) {
+        try await writer.compareAndCommit(edits, parts: parts) { if $0 == .prepared { throw Interrupted() } }
+      }
+      #expect(!(await writer.checkpointUsesSealedPasswords()))
+    } else {
+      try await upgrade.checkpoint.save(document: upgrade.recovery.document)
+      #expect(await writer.checkpointUsesSealedPasswords())
+    }
+
+    let sealing = SealedPasswords()
+    #expect(!sealing.latched)
+    let entropy = Data(repeating: 42, count: 32)
+    let recovered = try RecoveryPhrase.entropy(from: RecoveryPhrase.words(for: entropy).joined(separator: " "))
+    let storage = try NativeSyncCheckpointStorage(directory: directory, entropy: interrupted ? entropy : recovered)
+    try await storage.recoverReplicaSealing(latched: sealing.latched, latch: { sealing.latch() })
+    let cycle = try await storage.admitLive(sealedPasswords: sealing.latched, now: 3)
+    #expect(sealing.latched)
+    #expect(cycle.recovery.sealedPasswords)
+    #expect(cycle.recovery.recordsKnown)
+    #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("sync-checkpoint.nns").path))
+  }
+
+  @Test func replicaRepairsDamagedManifestAfterPhraseRecovery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    let metadata = JSONValue.object(["v": 3, "checkpointFormat": 1, "enabled": true, "deviceId": "local"]).text()
+    let name = LegacySyncRecovery.stateName
+    try files.insert(Data(metadata.utf8), at: "sync.json")
+    try files.insert(Data([0xFF]), at: name)
+
+    let entropy = Data(repeating: 42, count: 32)
+    let phrase = RecoveryPhrase.words(for: entropy).joined(separator: " ")
+    let storage = try NativeSyncCheckpointStorage(directory: directory, entropy: RecoveryPhrase.entropy(from: phrase))
+    let sealing = SealedPasswords()
+    try await storage.recoverReplicaSealing(latched: sealing.latched, latch: { sealing.latch() })
+    #expect(sealing.latched)
+
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await storage.admitLive(sealedPasswords: sealing.latched, now: 1, repairing: false)
+    }
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await storage.admitReplica(sealedPasswords: false, now: 1, repairing: false, expectedMetadata: metadata)
+    }
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await storage.admitReplica(sealedPasswords: sealing.latched, now: 1, repairing: false, expectedMetadata: "")
+    }
+    let cycle = try await storage.admitReplica(
+      sealedPasswords: sealing.latched, now: 1, repairing: false, expectedMetadata: metadata)
+    #expect(cycle.recovery.repairing)
+    try await cycle.checkpoint.save(document: cycle.recovery.document)
+    let repaired = try #require(NativeSyncCheckpointParts.Manifest.open(
+      try files.readCurrent(name), keys: keys, stateName: name))
+    #expect(repaired.sealedPasswords)
+  }
+
+  @Test(arguments: [false, true])
+  func unreadableSealedManifestRefusesUnsealedRepair(invalidUTF8: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try LocalDocuments.CheckpointFiles(directory: directory)
+    let metadata = Data(JSONValue.object(["v": 3, "checkpointFormat": 1, "enabled": true, "deviceId": "local"]).text().utf8)
+    let name = LegacySyncRecovery.stateName
+    let manifest = NativeSyncCheckpointParts.Manifest(header: [:], scopes: [:], sealedPasswords: true)
+    try files.insert(metadata, at: "sync.json")
+    try files.insert(Data(try manifest.seal(keys: keys, stateName: name).utf8), at: name)
+    let storage = try NativeSyncCheckpointStorage(directory: directory, keys: keys)
+    #expect(await storage.checkpointUsesSealedPasswords())
+
+    let damaged = invalidUTF8 ? Data([0xFF]) : Data("unreadable".utf8)
+    try files.replace(damaged, at: name)
+    #expect(await storage.checkpointUsesSealedPasswords())
+    #expect(await storage.takeoverVerdict(now: 1) == .damaged)
+    #expect(!(await storage.repairable(sealedPasswords: false, now: 1)))
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await storage.admitLive(sealedPasswords: false, now: 1, repairing: true)
+    }
+    #expect(try files.readCurrent(name) == damaged)
+    #expect(try files.readCurrent("sync.json") == metadata)
+
+    #expect(await storage.repairable(sealedPasswords: true, now: 1))
+    if invalidUTF8 {
+      let stale = try await storage.admitLive(sealedPasswords: true, now: 1, repairing: true)
+      let replacement = Data([0xFE])
+      try files.replace(replacement, at: name)
+      await #expect(throws: NativeSyncCheckpoint.Failure.refusedCheckpoint) {
+        try await stale.checkpoint.save(document: stale.recovery.document)
+      }
+      #expect(try files.readCurrent(name) == replacement)
+    }
+    let repaired = try await storage.admitLive(sealedPasswords: true, now: 1, repairing: true)
+    #expect(repaired.recovery.sealedPasswords)
+    try await repaired.checkpoint.save(document: repaired.recovery.document)
+    let saved = try #require(NativeSyncCheckpointParts.Manifest.open(
+      try files.readCurrent(name), keys: keys, stateName: name))
+    #expect(saved.sealedPasswords)
+  }
+
   @Test func obsoleteDeltasRequireAnAnchoredCheckpointAndLeaveRecentEvidence() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -943,6 +1075,29 @@ import Testing
     #expect(Set(remaining) == Set(unrelated + ["sync.json"]))
   }
 
+  @Test func startingAgainCanDiscardAStoppedCheckpointMarker() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let marker = directory.appending(path: "sync-checkpoint.nns")
+    let stage = directory.appending(path: "sync-checkpoint-state.nns")
+    let metadata = directory.appending(path: "sync.json")
+    let stopped = "{\"v\":1,\"enabled\":false}"
+    let active = "{\"v\":1,\"enabled\":true,\"deviceId\":\"fixture\"}"
+    for file in [marker, stage] { try Data("old checkpoint".utf8).write(to: file) }
+    try Data(active.utf8).write(to: metadata)
+    #expect(try !NativeSyncCheckpointStorage.clearInactiveCheckpoint(directory: directory, expected: active,
+      stopped: true, discardRetiredMarker: true, admitted: { true }))
+    try Data(stopped.utf8).write(to: metadata)
+    #expect(try !NativeSyncCheckpointStorage.clearInactiveCheckpoint(directory: directory, expected: stopped,
+      stopped: true, admitted: { true }))
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+    #expect(try NativeSyncCheckpointStorage.clearInactiveCheckpoint(directory: directory, expected: stopped,
+      stopped: true, discardRetiredMarker: true, admitted: { true }))
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    #expect(!FileManager.default.fileExists(atPath: stage.path))
+  }
+
   @Test(arguments: [false, true], [false, true])
   func interruptedMigrationReusesAuthenticatedParts(sealed: Bool, corrupt: Bool) async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -1264,7 +1419,8 @@ extension NativeSyncJournalTests {
       let (state, options, _, _) = try await freshJournalFor(fixture)
       try await flush(state, transport, fixture.scope, fixture.batch.device, fixture.time, options)
       #expect(writtenSeq(state) == fixture.batch.seq)
-      try vault.deleteChain()
+      let target = try #require(try vault.deleteTarget())
+      #expect(try target.delete() == .deleted)
     }
   }
 

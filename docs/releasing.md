@@ -129,8 +129,9 @@ Owner-only describes the audience, not access control: a public GitHub release r
 Developer ID and notarization setup below applies to signed 0.1.0 and later. Unsigned 0.0.x needs the engine,
 Pods and Sparkle signing key (on the signing Mac), with no Apple identity or notary credentials.
 
-- The identity's **Developer ID Application** certificate (team `AC_TEAM_ID`: `555T74U353`) in the login keychain, and Xcode signed in to the team: the export fetches the Developer ID provisioning profile
-  (`-allowProvisioningUpdates`) that the keychain-group entitlements need.
+- The identity's **Developer ID Application** certificate (team `AC_TEAM_ID`: `555T74U353`) in the login keychain.
+  Set `SOLARA_ICLOUD_PROVISIONING_PROFILE` to the Developer ID profile for the app's bundle ID with the
+  keychain-group and iCloud Documents entitlements.
 - The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
   `AC_SPARKLE_ACCOUNT`: `solara`; `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
   `apps/browser/macos/Solara-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
@@ -164,11 +165,9 @@ Pods and Sparkle signing key (on the signing Mac), with no Apple identity or not
    (`apply.sh --check`), if the version doesn't fit the channel or the notes' `channel`, if it can't read the published
    appcast, or if the build number isn't above every build in it. It writes `dist/<version>/`:
    - archives the Release configuration of `apps/browser/macos` for arm64, staging the engine into its own derived
-     data so a development build restaging can't change it mid-build, and exports it ad hoc in unsigned mode or with Developer ID in signed mode. The signed export is Xcode's
-     (`-allowProvisioningUpdates`, which needs Xcode signed in to the team); with `RELEASE_PROVISIONING_PROFILE` set
-     the archive is signed ad hoc (`AdHoc.xcconfig`) and `scripts/lib/export-developer-id.sh` does the export: it embeds
-     that profile and re-signs inside out with Developer ID, the same identifiers, entitlements, flags and designated
-     requirements Xcode's export gives (`xcodebuild -exportArchive` refuses an Xcode-managed profile with manual signing),
+     data so a development build restaging can't change it mid-build. The signed export embeds the supplied
+     Developer ID profile and signs inside out with `scripts/lib/export-developer-id.sh`. It verifies the
+     iCloud Documents container in the signed entitlements and Info.plist. Unsigned releases use an ad hoc export,
    - leaves out what Solara never loads (`packages/solaracore/scripts/prune-bundle.sh`, after `strip-engine.sh`): Chrome's
      locales other than English and the app's own languages (Chrome takes its locale from the app bundle's
      localizations, and Solara has none, so it runs in en-US whatever the Mac's language), SwiftShader and its Vulkan
@@ -297,10 +296,9 @@ what the identity resolves to:
 Once per release machine:
 
 1. Apple: the team's **Developer ID Application** certificate in the login keychain (release.sh takes the identity whose
-   name ends in `(<team id>)`), and Xcode signed in to the team. The App ID `<bundle id>` has a Developer ID
-   provisioning profile that allows the keychain groups `<team id>.<bundle id>.webauthn`, `.unexportable-keys`
-   and `.secure-payment-confirmation` (`Solara.entitlements`); the export fetches it with `-allowProvisioningUpdates`,
-   and release.sh stops without an `embedded.provisionprofile`.
+   name ends in `(<team id>)`). Supply a Developer ID profile for `<bundle id>` that grants
+   `iCloud.<bundle id>` and the keychain groups `<team id>.<bundle id>.webauthn`, `.unexportable-keys`
+   and `.secure-payment-confirmation` (`Solara.entitlements`).
 2. Notarization: an App Store Connect API key for the team in `scripts/.notary.env`, or a notarytool profile
    (`NOTARY_PROFILE=<profile>`), as in "Once per machine".
 3. The DMG's layout positions icons by name: `scripts/dmg/DS_Store-Solara`, made by `scripts/dmg/layout.sh Solara`.
@@ -405,10 +403,25 @@ latest, so the feed and the download links never move to it) and appends `<tree>
 
 ## Keys from files and phases
 
-`release.sh` can read its keys from files instead of Xcode's export and the login keychain:
-`RELEASE_PROVISIONING_PROFILE`, `SPARKLE_KEY_FILE` and `NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`. Without `--phase`
+`release.sh` reads the Developer ID profile from `SOLARA_ICLOUD_PROVISIONING_PROFILE` or
+`RELEASE_PROVISIONING_PROFILE`. File-based signing inputs also include `SPARKLE_KEY_FILE`
+and `NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`. Without `--phase`
 it does everything in one go; `--phase build|sign|check` runs the build with no keys, then signing and packaging,
 then the launch check once the keys are gone (`RELEASE_BUILD_INPUT` names the build the sign phase reads).
+
+Set `SOLARA_ICLOUD_PROVISIONING_PROFILE` to the path of the Developer ID profile
+with iCloud Documents for a signed nightly or release export. It takes precedence
+over `RELEASE_PROVISIONING_PROFILE`. Either variable must point to a profile
+granting the app's container, CloudDocuments, the Production environment and its
+key-value store identifier. Signed export requires a supplied profile. The
+`--phase check` launch check also verifies the configuration on the signed app. The signing step declares that container's
+public Documents scope using the app's product name. An ordinary ad hoc build
+has no iCloud Documents entitlements.
+
+On the signing Mac, the same variable works with `scripts/agent/build-app` and
+exports the signed app into the build directory's `ProfileSigned` folder. The
+default build identity requires the `.dev` profile. The release profile is for
+`--owner` builds and `release.sh`. Compile-only gates skip profile signing.
 
 `publish.sh` and the staged-rollout step (`rollout-everyone.sh`, in the release skill) take one lock, the branch
 `release-lock` (created atomically through GitHub's API, its commit message naming the holder and the time), before

@@ -84,7 +84,14 @@ if [[ ! -e "$dd" && -n "$build_root" && -d "$(dirname "$build_root")" ]]; then
 fi
 log="$dd/build-app.log"
 . "$repo/scripts/identity.sh"
-app="$dd/Build/Products/$config/$(ac_identity FULL_PRODUCT_NAME)"
+product=$(ac_identity FULL_PRODUCT_NAME)
+app="$dd/Build/Products/$config/$product"
+icloud_profile=${SOLARA_ICLOUD_PROVISIONING_PROFILE:-}
+signed_app=""
+if [[ -n "$icloud_profile" && -z "$compile_only" ]]; then
+  [[ -f "$icloud_profile" ]] || { echo "build-app: no profile at $icloud_profile" >&2; exit 1; }
+  signed_app="$dd/ProfileSigned/$config/$product"
+fi
 
 has_development_profile() {
   python3 -I - "$1" "$2" <<'PY'
@@ -136,6 +143,17 @@ bundle_id=$(ac_identity AC_BUNDLE_ID)
 if [[ -n "$compile_only" ]]; then
   signing=(-xcconfig macos/Dev.xcconfig)
   build_settings=(SKIP_BUNDLING=1 SOLARA_COMPILE_ONLY=1 CODE_SIGNING_ALLOWED=NO)
+elif [[ -n "$signed_app" ]]; then
+  identity=$(security find-identity -v -p codesigning | awk -v team="($team_id)" 'index($0, "Developer ID Application") && index($0, team) { print $2; exit }')
+  [[ -n "$identity" ]] || { echo "build-app: no Developer ID Application identity for $team_id" >&2; exit 1; }
+  if [[ -n "$owner" ]]; then
+    signing=(-xcconfig macos/AdHoc.xcconfig)
+    build_settings+=("AC_ARCHIVE_SIGN_IDENTITY=$identity")
+  else
+    signing=(-xcconfig macos/Dev.xcconfig)
+    build_settings+=("AC_DEV_SIGN_IDENTITY=$identity")
+    bundle_id="$bundle_id.dev"
+  fi
 elif [[ -n "$owner" ]]; then
   if ! has_development_profile "$team_id" "$bundle_id"; then
     signing=(-xcconfig macos/AdHoc.xcconfig)
@@ -162,6 +180,7 @@ native_stamp() {
     cd "$repo" || exit 1
     git ls-files -co --exclude-standard -- \
       apps/browser/macos apps/browser/app.json apps/browser/react-native.config.js \
+      scripts/lib/export-developer-id.sh scripts/lib/icloud-document-entitlements.py \
       'packages/*/ios/*' 'packages/*/expo-module.config.json' packages/shell/docktile \
       packages/solaracore/scripts/embed.sh packages/solaracore/scripts/stage-framework.sh packages/solaracore/scripts/ubo.sh \
       packages/solaracore/scripts/ubol.sh packages/solaracore/scripts/embed-ubol.sh 'packages/solaracore/scripts/ubol-*.mjs' scripts/lib/evalArgs.mjs \
@@ -266,9 +285,13 @@ printf '%s' "$drift" >"$drift_file"
 if [[ -z "$compile_only" ]]; then
   stamp=$(native_stamp) || { echo "build-app: couldn't hash the native files" >&2; exit 1; }
   stamp+=" signing:${signing[*]:-team}"
+  if [[ -n "$signed_app" ]]; then
+    profile_hash=$(shasum -a 256 "$icloud_profile") || exit 1
+    stamp+=" icloud:$identity:$profile_hash"
+  fi
 fi
-if [[ -z "$force" && $config == Debug && -d "$app" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
-  echo "JS-only: Metro reloads it; no build needed (no native file changed since $app was built; --force builds anyway)"
+if [[ -z "$force" && $config == Debug && -d "${signed_app:-$app}" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
+  echo "JS-only: Metro reloads it; no build needed (no native file changed since ${signed_app:-$app} was built; --force builds anyway)"
   exit 0
 fi
 
@@ -345,6 +368,15 @@ if [[ $status -eq 0 ]] && grep -q '\*\* BUILD SUCCEEDED \*\*' "$log"; then
   if [[ -n "$compile_only" ]]; then
     echo "RELEASE COMPILE CHECK SUCCEEDED in $duration"
     exit 0
+  fi
+  if [[ -n "$signed_app" ]]; then
+    if ! "$repo/scripts/lib/export-developer-id.sh" "$app" "$signed_app" "$icloud_profile" \
+      "$app_dir/macos/Solara-macOS/Solara.entitlements" "$identity" "$bundle_id" >>"$log" 2>&1; then
+      echo "build-app: Developer ID export failed (full log: $log)" >&2
+      exit 1
+    fi
+    codesign --verify --deep --strict "$signed_app" || exit 1
+    app="$signed_app"
   fi
   echo "$stamp" >"$stamp_file"
   echo "BUILD SUCCEEDED in $duration"

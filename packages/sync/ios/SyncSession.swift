@@ -123,6 +123,8 @@ final class SyncSession {
     await scheduler.setHeld(sleeping || held, cancelRunning: false)
   }
 
+  func interruptForStop() { interruptWork() }
+
   private func interruptWork() {
     request?.expired = true
     request?.permit.revoke()
@@ -215,6 +217,8 @@ final class SyncSession {
   #if DEBUG
   var holdRetirement = false
   var retirementHeld = false
+  var holdFolderStatus = false
+  var folderStatusHeld = false
   #endif
 
   var ownsSync: Bool { claims == 1 && !closed }
@@ -225,7 +229,7 @@ final class SyncSession {
 
   #if DEBUG
   func status() -> [String: Any] {
-    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true, "retirementHeld": retirementHeld, "sleeping": sleeping]
+    ["claimed": claims, "cycles": cycles, "completed": completed, "checkpoints": checkpoints, "inFlight": request?.accepted == true, "retirementHeld": retirementHeld, "folderStatusHeld": folderStatusHeld, "sleeping": sleeping]
   }
 
   #endif

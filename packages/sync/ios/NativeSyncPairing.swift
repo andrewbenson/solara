@@ -48,6 +48,8 @@ struct NativeSyncInstallationDocument: Sendable {
 
   func joining(_ installation: JSONValue, now: Double) -> JSONObject {
     var next = Self.fresh(types: fields["types"])
+    next["stopCleanupFolder"] = fields["stopCleanupFolder"]
+    next["syncDeleteNotices"] = fields["syncDeleteNotices"]
     next["v"] = 2
     next["profiles"] = fields["profiles"] ?? [:]
     next["enabled"] = true
@@ -192,7 +194,8 @@ struct NativeSyncPairing {
 
     let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
     let clock = Clock(device: device, last: doc.fields["clock"]?.string, now: { now })
-    let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: folder, isDirectory: true),
+    let transportFolder = doc.fields["icloudMovedFolder"]?.string ?? folder
+    let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: transportFolder, isDirectory: true),
       keys: SolaraSyncCore.SyncKeys(entropy: entropy), sealedPasswords: sealed, admitted: admitted)
     guard try await transport.chainStatus() == "ok" else { return "offline" }
     let before = app.json

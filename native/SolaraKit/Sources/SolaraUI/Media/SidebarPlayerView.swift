@@ -11,6 +11,9 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   static let cornerGap: CGFloat = 2
   static let reserveFade: TimeInterval = 0.12
   static let border: CGFloat = 0.5
+  static let cardRadius: CGFloat = 12
+  private static let padding: CGFloat = 7 + border
+  private static let volumeButtonWidth: CGFloat = 24
   public static let gap: CGFloat = 8
   static let dotSize: CGFloat = 8
   public static let closeTooltip = "Close and Pause"
@@ -25,6 +28,9 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   public private(set) var peeking = false
   public internal(set) var leaving = false
   public var backdrop: NSColor?
+  var volumeIconTrailingLimit: CGFloat? {
+    didSet { if volumeIconTrailingLimit != oldValue { needsLayout = true } }
+  }
 
   private let glass = NewTabGlassSurface(frame: .zero)
   private let plateView = MediaCardPlateView()
@@ -67,12 +73,12 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     addSubview(glass)
     plateView.wantsLayer = true
     plate.actions = SurfaceLayer.noActions
-    plate.cornerRadius = 12
+    plate.cornerRadius = Self.cardRadius
     plate.cornerCurve = .continuous
     plateView.layer?.addSublayer(plate)
     plateView.layer?.addSublayer(surface)
     addSubview(plateView)
-    surface.radius = 12
+    surface.radius = Self.cardRadius
     surface.border = 0.5
     artView.iconSize = 18
     artView.iconOpacity = 1
@@ -218,7 +224,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     if let applied = appliedGlass, applied.bounds == bounds, applied.tint == tint, applied.dark == glassDark { return }
     appliedGlass = (bounds, tint, glassDark)
     glass.frame = bounds
-    glass.apply(frame: CGRect(x: 0, y: 0, width: bounds.width, height: Self.height), radius: 12, tint: tint, dark: glassDark, tintStrength: MediaCardLook.glassTintStrength)
+    glass.apply(frame: CGRect(x: 0, y: 0, width: bounds.width, height: Self.height), radius: Self.cardRadius, tint: tint, dark: glassDark, tintStrength: MediaCardLook.glassTintStrength)
   }
 
   private func watchAccessibility() {
@@ -349,7 +355,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   private var cardRect: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: Self.height) }
 
   static func cardPath(width: CGFloat) -> CGPath {
-    CGPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height), cornerWidth: 12, cornerHeight: 12, transform: nil)
+    CGPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height), cornerWidth: cardRadius, cornerHeight: cardRadius, transform: nil)
   }
 
   public func coverageChanged() {
@@ -430,9 +436,9 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     MediaMotion.setInstantly {
       plate.frame = plateView.bounds
       surface.frame = plateView.bounds
-      layer?.shadowPath = CGPath(roundedRect: surface.frame, cornerWidth: 12, cornerHeight: 12, transform: nil)
+      layer?.shadowPath = CGPath(roundedRect: surface.frame, cornerWidth: Self.cardRadius, cornerHeight: Self.cardRadius, transform: nil)
     }
-    let pad: CGFloat = 7 + Self.border
+    let pad = Self.padding
     artView.frame = CGRect(x: pad, y: pad, width: 32, height: 32)
     let textX = pad + 32 + 8
     let textWidth = max(0, width - pad - textX)
@@ -450,11 +456,19 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     play.frame = CGRect(x: pad - 4 + 24, y: row, width: 24, height: 24)
     next.frame = CGRect(x: pad - 4 + 48, y: row, width: 24, height: 24)
     let seekX = pad - 4 + 72 + 6
-    muteButton.frame = CGRect(x: width - pad + 4 - 24, y: row, width: 24, height: 24)
-    seek.frame = CGRect(x: seekX, y: row + 6, width: max(0, width - pad - seekX - 24 - 2), height: 12)
+    let volumeWidth = Self.volumeButtonWidth
+    muteButton.frame = CGRect(x: volumeIconRightEdge(width: width) + volumeIconInset - volumeWidth, y: row, width: volumeWidth, height: volumeWidth)
+    seek.frame = CGRect(x: seekX, y: row + 6, width: max(0, muteButton.frame.minX - seekX - 6), height: 12)
     let size = Self.cornerSize, overhang = Self.cornerOverhang
     closeCorner.frame = CGRect(x: width + overhang - size, y: -overhang, width: size, height: size)
     pipCorner.frame = CGRect(x: width + overhang - size - Self.cornerGap - size, y: -overhang, width: size, height: size)
+  }
+
+  private var volumeIconInset: CGFloat { (Self.volumeButtonWidth - muteButton.symbolWidth) / 2 }
+
+  func volumeIconRightEdge(width: CGFloat) -> CGFloat {
+    let edge = width - Self.padding + 4 - volumeIconInset
+    return min(edge, volumeIconTrailingLimit ?? edge)
   }
 
   public override func updateTrackingAreas() {

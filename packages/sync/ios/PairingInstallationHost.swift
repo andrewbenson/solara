@@ -22,6 +22,8 @@ final class PairingInstallationHost: PairingInstallationHosting {
   private let canonicalizationFailed: Bool
   private let folder: URL
   private let folderIdentity: Data
+  private let relocatedMailbox: PairingMailbox?
+  private let containerForLegacy: @Sendable (URL, String) -> URL?
   private let keys: PairingInstallationKeyStoring
   private let accounting: PairingAccountingStoring
   private let route: String
@@ -36,7 +38,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   var revision: (() -> Int?)?
   var projection: (([String: Any], [String: Any]) throws -> Any)?
 
-  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", legacyAcknowledgements: @autoclosure @escaping () -> Bool = true, io: PairingDurableIO = PairingPOSIXDurableIO()) {
+  init(dataDirectory: URL, folder: URL, folderIdentity: Data, keys: PairingInstallationKeyStoring, accounting: PairingAccountingStoring, route: String = "onboarding", legacyAcknowledgements: @autoclosure @escaping () -> Bool = true, relocatedMailbox: PairingMailbox? = nil, containerForLegacy: @escaping @Sendable (URL, String) -> URL? = { _, _ in nil }, io: PairingDurableIO = PairingPOSIXDurableIO()) {
     let canonical = try? Self.canonicalDataDirectory(dataDirectory)
     let root = canonical ?? dataDirectory
     self.dataDirectory = root
@@ -44,6 +46,8 @@ final class PairingInstallationHost: PairingInstallationHosting {
     canonicalizationFailed = canonical == nil
     self.folder = folder
     self.folderIdentity = folderIdentity
+    self.relocatedMailbox = relocatedMailbox
+    self.containerForLegacy = containerForLegacy
     self.keys = keys
     self.accounting = accounting
     self.route = route
@@ -69,6 +73,11 @@ final class PairingInstallationHost: PairingInstallationHosting {
   static func priorState(_ value: String) -> String {
     let hash = value.utf16.reduce(UInt32(0x811c9dc5)) { ($0 ^ UInt32($1)) &* 0x01000193 }
     return "\(value.utf16.count):\(String(hash, radix: 36))"
+  }
+
+  private static func installationPriorState(_ text: String, _ doc: [String: Any]?) -> String {
+    if doc?["enabled"] as? Bool == false, let prior = doc?["stopCleanupPrior"] as? String { return prior }
+    return priorState(text)
   }
 
   private static let stopLock = NSRecursiveLock()
@@ -203,7 +212,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     if !enabled {
       guard !joining, stop > 0, phase == "stopped" else { return false }
       if let installation = doc["installation"] as? [String: Any] {
-        return descriptorValid(installation) && doc["joinTransaction"] as? String == installation["transaction"] as? String && bootstrap["transaction"] as? String == installation["transaction"] as? String && generation == integer(installation["generation"]) && stop > (integer(installation["stopGeneration"]) ?? maximum) && doc["folder"] as? String == installation["folder"] as? String && doc["deviceId"] as? String == installation["deviceId"] as? String
+        return descriptorValid(installation) && doc["joinTransaction"] as? String == installation["transaction"] as? String && bootstrap["transaction"] as? String == installation["transaction"] as? String && generation == integer(installation["generation"]) && stop > (integer(installation["stopGeneration"]) ?? maximum) && doc["deviceId"] as? String == installation["deviceId"] as? String
       }
       return doc["installation"] == nil && doc["joinTransaction"] == nil && bootstrap["transaction"] is NSNull
     }
@@ -231,21 +240,40 @@ final class PairingInstallationHost: PairingInstallationHosting {
     return (text, doc)
   }
   private func validateFolder(_ installation: PairingInstallation) throws {
+    guard installation.folderIdentity == folderIdentity else { throw Failure.invalid }
+    try validateFolder(folder, identity: folderIdentity, cid: installation.cid)
+  }
+  private func validateFolder(_ folder: URL, identity: Data, cid: String) throws {
     guard !canonicalizationFailed else { throw Failure.unavailable }
-    guard installation.folderIdentity == folderIdentity, folder.isFileURL, folder.standardized.path == folder.path, !folder.path.contains("//") else { throw Failure.invalid }
+    guard folder.isFileURL, folder.standardized.path == folder.path, !folder.path.contains("//") else { throw Failure.invalid }
     let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw Failure.unavailable }
     defer { close(fd) }
     var info = stat()
-    guard fstat(fd, &info) == 0, Data("\(info.st_dev):\(info.st_ino)".utf8) == folderIdentity else { throw Failure.invalid }
-    let cid = openat(fd, installation.cid, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard cid >= 0 else { throw Failure.unavailable }
-    close(cid)
+    guard fstat(fd, &info) == 0, Data("\(info.st_dev):\(info.st_ino)".utf8) == identity else { throw Failure.invalid }
+    let chain = openat(fd, cid, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    if chain >= 0 { close(chain) }
+    else {
+      guard let container = containerForLegacy(folder, cid) else { throw Failure.unavailable }
+      let relocated = open(container.appendingPathComponent(cid, isDirectory: true).path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      guard relocated >= 0 else { throw Failure.unavailable }
+      close(relocated)
+      try accounting.validatePlacement(pairingFolder: container)
+    }
     try accounting.validatePlacement(pairingFolder: folder)
   }
   private func root(_ record: Record) throws -> Data {
     guard try stop() <= record.stopGeneration else { throw Failure.stopped }
-    try validateFolder(record.installation)
+    if let mailbox = relocatedMailbox {
+      guard mailbox.cid == record.installation.cid, let doc = try document().1,
+        doc["customSyncFolder"] as? Bool != true,
+        (doc["icloudMovedFolder"] as? String).map({ $0 == mailbox.folder.path }) ?? true
+      else { throw Failure.invalid }
+      try validateDocument(doc, record: record, ready: false)
+      try validateFolder(mailbox.folder, identity: mailbox.folderIdentity, cid: mailbox.cid)
+    } else {
+      try validateFolder(record.installation)
+    }
     guard try accounting.installationDecision(for: record.installation)?.disposition == .admitted,
       case .found(let root) = keys.pairingLookup(account: record.installation.device), root.count == 32,
       SyncKeys(entropy: root).chainTag == record.installation.cid else { throw Failure.unavailable }
@@ -288,7 +316,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
         guard doc?["enabled"] as? Bool != true else { throw Failure.invalid }
         let stopped = max(try stop(), Self.integer(doc?["stopGeneration"]) ?? 0)
         guard installation.generation > stopped, keys.pairingLookup(account: installation.device) == .absent else { throw Failure.invalid }
-        let value = Record(installation: installation, folder: folder.path, route: route, priorState: Self.priorState(text), stopGeneration: stopped, handle: UUID().uuidString.lowercased())
+        let value = Record(installation: installation, folder: folder.path, route: route, priorState: Self.installationPriorState(text, doc), stopGeneration: stopped, handle: UUID().uuidString.lowercased())
         try write(value, name: "host-installation.json")
         result = true
       }
@@ -328,7 +356,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     guard let value = try record(), value.keySaved, handle == value.handle, priorState == value.priorState else { throw Failure.invalid }
     _ = try root(value)
     let (text, doc) = try document()
-    guard Self.priorState(text) == value.priorState && doc?["enabled"] as? Bool != true else { throw Failure.invalid }
+    guard Self.installationPriorState(text, doc) == value.priorState && doc?["enabled"] as? Bool != true else { throw Failure.invalid }
     var result = Self.dto(value)
     result["phase"] = "prepared"
     return result
@@ -342,7 +370,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     let key = try root(value)
     let (text, doc) = try document()
     if let doc, doc["enabled"] as? Bool == true { try validateDocument(doc, record: value, ready: false) }
-    else { guard Self.priorState(text) == value.priorState else { throw Failure.invalid } }
+    else { guard Self.installationPriorState(text, doc) == value.priorState else { throw Failure.invalid } }
     value.keySaved = true
     try write(value, name: "host-installation.json")
     onKeyAvailable?(value.installation.device, key)
@@ -357,7 +385,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
     let key = try root(value)
     let (text, doc) = try document()
     if let doc, doc["enabled"] as? Bool == true { try validateDocument(doc, record: value, ready: false) }
-    else { guard Self.priorState(text) == value.priorState else { throw Failure.invalid } }
+    else { guard Self.installationPriorState(text, doc) == value.priorState else { throw Failure.invalid } }
     value.keySaved = true
     try write(value, name: "host-installation.json")
     onKeyAvailable?(value.installation.device, key)

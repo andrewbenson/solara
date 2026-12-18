@@ -59,8 +59,11 @@ public struct SyncFolderInfo: Sendable, Equatable {
   public var exists: Bool
   public var writable: Bool
   public var hasSyncData: Bool
+  public var container: Bool
+  public var containerUnsupported: Bool
 
-  public init(path: String, defaultPath: String, iCloudAvailable: Bool, inICloud: Bool, exists: Bool, writable: Bool, hasSyncData: Bool) {
+  public init(path: String, defaultPath: String, iCloudAvailable: Bool, inICloud: Bool, exists: Bool, writable: Bool, hasSyncData: Bool,
+    container: Bool = false, containerUnsupported: Bool = false) {
     self.path = path
     self.defaultPath = defaultPath
     self.iCloudAvailable = iCloudAvailable
@@ -68,6 +71,8 @@ public struct SyncFolderInfo: Sendable, Equatable {
     self.exists = exists
     self.writable = writable
     self.hasSyncData = hasSyncData
+    self.container = container
+    self.containerUnsupported = containerUnsupported
   }
 }
 
@@ -180,6 +185,7 @@ public struct SyncState: Sendable, Equatable {
   public var types: [SyncDataType: Bool]
   public var lastSyncedAt: Date?
   public var error: String?
+  public var syncDeleteNotices: [SyncDeleteNotice]
   public var pending: Int
   public var devices: [SyncDevice]
   public var localProfiles: [SyncLocalProfile]
@@ -200,9 +206,11 @@ public struct SyncState: Sendable, Equatable {
     remoteProfiles: [SyncRemoteProfile] = [],
     heldPasswords: [SyncHeldPasswords] = [],
     passwordsError: String? = nil,
-    installation: String? = nil
+    installation: String? = nil,
+    syncDeleteNotices: [SyncDeleteNotice] = []
   ) {
     self.installation = installation
+    self.syncDeleteNotices = syncDeleteNotices
     self.status = status
     self.enabled = enabled
     self.folder = folder
@@ -244,9 +252,56 @@ public enum SyncPhraseResult: Sendable, Equatable {
   }
 }
 
+public struct SyncDeleteNotice: Identifiable, Equatable, Sendable {
+  public let id: String
+  public let folder: String
+  public let deleting: Bool
+  public let attempted: Bool
+  public let error: String?
+
+  public init(id: String, folder: String, deleting: Bool, attempted: Bool, error: String?) {
+    self.id = id
+    self.folder = folder
+    self.deleting = deleting
+    self.attempted = attempted
+    self.error = error
+  }
+
+  var title: String {
+    if deleting { return "Deleting old sync data…" }
+    return attempted ? "Old sync data couldn’t be deleted" : "Old sync data remains"
+  }
+}
+
+public enum SyncStopResult: String, Sendable {
+  case stopped, deletionRefusedDuringPairing, refused
+}
+
 public enum SyncKitFormat: String, Sendable {
   case pdf
   case text
+}
+
+public struct SyncFolderMoveReview: Sendable {
+  public struct Device: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let version: String?
+
+    public init(id: String, name: String, version: String?) {
+      self.id = id
+      self.name = name
+      self.version = version
+    }
+  }
+
+  public let installation: String
+  public let devices: [Device]
+
+  public init(installation: String, devices: [Device]) {
+    self.installation = installation
+    self.devices = devices
+  }
 }
 
 @MainActor
@@ -257,7 +312,9 @@ public protocol SyncServices: AnyObject {
   func chooseSyncFolder() async -> String?
   func turnOnSync(folder: String) async -> String?
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult
-  func stopSync(deleteData: Bool, installation: String) async -> Bool
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult
+  func dismissSyncDeletion(id: String)
+  func retrySyncDeletion(id: String) async
   func syncNow() async
   func setTypeSynced(_ type: SyncDataType, _ on: Bool)
   func setProfileSynced(_ profileId: String, _ on: Bool)
@@ -266,6 +323,9 @@ public protocol SyncServices: AnyObject {
   func resolveHeldPasswords(_ profileId: String, restore: Bool)
 
   func folderInfo(path: String?) async -> SyncFolderInfo?
+  func canMoveSyncFolder() async -> Bool
+  func reviewSyncFolderMove() async throws -> SyncFolderMoveReview?
+  func moveSyncFolder(installation: String) async -> String?
   func recoveryWords() async -> [String]?
   func phraseUnavailable() async -> String?
   func recoveryQRCode() async -> Data?
@@ -275,10 +335,17 @@ public protocol SyncServices: AnyObject {
   func shareRecoveryKit() async
   func copyRecoveryPhrase() async
   func revealFolder(_ path: String) async
+  func revealSyncDeletion(_ notice: SyncDeleteNotice) async
   func openICloudSettings()
 }
 
 public extension SyncServices {
+  func revealSyncDeletion(_ notice: SyncDeleteNotice) async { await revealFolder(notice.folder) }
+  func dismissSyncDeletion(id: String) {}
+  func retrySyncDeletion(id: String) async {}
+  func canMoveSyncFolder() async -> Bool { false }
+  func reviewSyncFolderMove() async throws -> SyncFolderMoveReview? { nil }
+  func moveSyncFolder(installation: String) async -> String? { "The sync folder is unavailable." }
   func resolveHeldPasswords(_ profileId: String, restore: Bool) {}
   func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool { false }
 }
@@ -337,7 +404,14 @@ public final class SyncPaneModel: SettingsPaneProvider {
   var info: SyncFolderInfo?
   var prepared = false
   var turningOn = false
+  var finishingStop = false
   var failure: String?
+  var canMoveFolder = false
+  var folderMoveReview: SyncFolderMoveReview?
+  var checkingFolderMove = false
+  var movingFolder = false
+  var folderMoveMessage: String?
+
   private(set) var destructiveConfirmation: SyncDestructiveConfirmation?
   var sheet: SyncSheet? {
     didSet {
@@ -392,7 +466,7 @@ public final class SyncPaneModel: SettingsPaneProvider {
   }
 
   public func view(_ place: SettingsPlace) -> AnyView {
-    AnyView(SyncPane(model: self))
+    AnyView(SyncPane(model: self, detail: place.detail))
   }
 
   private func listen() {
@@ -411,6 +485,9 @@ public final class SyncPaneModel: SettingsPaneProvider {
     if let previous, previous.installation != next.installation || (previous.enabled && !next.enabled) ||
         (next.status == .locked && previous.status != .locked) || previous.folder != next.folder {
       presentation &+= 1
+      folderMoveReview = nil
+      folderMoveMessage = nil
+      canMoveFolder = false
       services.invalidatePairing("reload")
       pairing?.surfaceChanged(.removed)
       if sheet?.isDestructive == true { sheet = nil }
@@ -427,8 +504,37 @@ public final class SyncPaneModel: SettingsPaneProvider {
     infoRequest += 1
     let request = infoRequest
     let loaded = await services.folderInfo(path: path ?? state?.folder)
+    let canMove = state?.enabled == true ? await services.canMoveSyncFolder() : false
     guard request == infoRequest else { return }
     info = loaded
+    canMoveFolder = canMove
+    if !canMove { folderMoveReview = nil }
+  }
+
+  func reviewFolderMove() async {
+    guard !checkingFolderMove, !movingFolder else { return }
+    checkingFolderMove = true
+    defer { checkingFolderMove = false }
+    folderMoveMessage = nil
+    let current = presentation
+    do {
+      let review = try await services.reviewSyncFolderMove()
+      guard current == presentation, !Task.isCancelled else { return }
+      folderMoveReview = review
+      if review == nil { folderMoveMessage = "The sync folder is unavailable." }
+    } catch {
+      guard current == presentation else { return }
+      folderMoveMessage = "Solara couldn’t read the list of devices. Let iCloud Drive finish downloading the sync folder, then try again."
+    }
+  }
+
+  func confirmFolderMove() async {
+    guard let review = folderMoveReview, !movingFolder else { return }
+    movingFolder = true
+    defer { movingFolder = false }
+    folderMoveMessage = await services.moveSyncFolder(installation: review.installation)
+    folderMoveReview = nil
+    await reloadInfo()
   }
 
   var noICloud: Bool {
@@ -551,14 +657,21 @@ public final class SyncPaneModel: SettingsPaneProvider {
   }
 
   func stop(deleteData: Bool, confirmation: SyncDestructiveConfirmation?) async {
-    guard let confirmation, confirms(confirmation, sheet: .deleteData) else { return }
+    guard !finishingStop, let confirmation, confirms(confirmation, sheet: .deleteData) else { return }
     services.invalidatePairing("stop")
     pairing?.surfaceChanged(.removed)
     creation?.cancel()
-    let stopped = await services.stopSync(deleteData: deleteData, installation: confirmation.installation)
+    finishingStop = true
+    let result = await services.stopSync(deleteData: deleteData, installation: confirmation.installation)
+    finishingStop = false
+    if result == .deletionRefusedDuringPairing, state?.enabled == false || confirms(confirmation, sheet: .deleteData) {
+      sheet = nil
+      failure = "Sync stopped on this Mac. It was still finishing pairing, so the shared sync data was kept."
+      return
+    }
     guard confirms(confirmation, sheet: .deleteData) else { return }
     sheet = nil
-    failure = stopped ? nil : "Sync could not be stopped. Try again."
+    failure = result == .refused ? "Sync could not be stopped. Try again." : nil
   }
 
   func setType(_ type: SyncDataType, _ on: Bool) {
@@ -623,13 +736,12 @@ enum SyncText {
   }
 
   static func folderLabel(_ info: SyncFolderInfo) -> String {
-    folderLabel(path: info.path, inICloud: info.inICloud)
+    info.container ? "iCloud Drive › Solara" : folderLabel(path: info.path, inICloud: info.inICloud)
   }
 
   static func folderLabel(path: String, inICloud: Bool) -> String {
-    guard inICloud else { return homeRelative(path) }
-    let parts = path.components(separatedBy: "com~apple~CloudDocs")
-    let rest = parts.count > 1 ? parts[1].split(separator: "/").map(String.init) : []
+    guard inICloud, let cloud = path.range(of: "/com~apple~CloudDocs") else { return homeRelative(path) }
+    let rest = path[cloud.upperBound...].split(separator: "/").map(String.init)
     return (["iCloud Drive"] + rest).joined(separator: " › ")
   }
 
@@ -673,16 +785,64 @@ enum SyncText {
 
 struct SyncPane: View {
   @Bindable var model: SyncPaneModel
+  var detail: String? = nil
 
   var body: some View {
     SettingsForm {
+      if model.info?.containerUnsupported == true {
+        Section {
+          Text("This build of Solara can’t use iCloud Drive › Solara.").foregroundStyle(.secondary)
+        }
+      }
       if let state = model.state {
+        ForEach(state.syncDeleteNotices) { notice in
+          Section {
+            SettingRow(title: notice.title,
+                       description: .text([notice.folder, notice.error, "Other Macs may still use the data in this folder."].compactMap { $0 }.joined(separator: "\n"))) {
+              HStack {
+                Button("Try Again") { Task { await model.services.retrySyncDeletion(id: notice.id) } }
+                  .disabled(notice.deleting)
+                Button("Show in Finder") { Task { await model.services.revealSyncDeletion(notice) } }
+                  .disabled(!notice.folder.hasPrefix("/"))
+                Button("Dismiss") { model.services.dismissSyncDeletion(id: notice.id) }
+              }
+            }
+          }
+        }
         if state.status == .unavailable {
           Section {
             Text(state.error ?? SyncText.unavailable).foregroundStyle(.secondary)
           }
         } else if state.enabled {
           if let failure = model.failure { Text(failure).foregroundStyle(.red) }
+          if model.canMoveFolder || model.movingFolder || model.folderMoveMessage != nil {
+            Section {
+              if let review = model.folderMoveReview {
+                Text("Update every Mac to Solara 0.5.0-nightly.8 or later before moving. Older versions stay on Solara Sync and won’t receive new data from the Solara folder until they update.")
+                if review.devices.isEmpty {
+                  Text("No devices have been recorded in this folder yet.").foregroundStyle(.secondary)
+                }
+                ForEach(review.devices) { device in
+                  LabeledContent(device.name, value: device.version ?? "Older version")
+                }
+                HStack {
+                  Button("Cancel") { model.folderMoveReview = nil }
+                    .disabled(model.movingFolder)
+                  Button(model.movingFolder ? "Moving…" : "Move to the Solara Folder") {
+                    Task { await model.confirmFolderMove() }
+                  }
+                  .buttonStyle(.borderedProminent)
+                  .disabled(model.movingFolder)
+                }
+              } else if model.canMoveFolder {
+                SettingRow(title: "Move your sync folder to iCloud Drive › Solara") {
+                  Button("Move to the Solara Folder…") { Task { await model.reviewFolderMove() } }
+                    .disabled(model.checkingFolderMove || model.movingFolder)
+                }
+              }
+              if let message = model.folderMoveMessage { Text(message).foregroundStyle(.secondary) }
+            }
+          }
           SyncOnSections(model: model, state: state)
           if let pairing = model.pairing {
             Section {
@@ -706,6 +866,9 @@ struct SyncPane: View {
           SyncOffSection(model: model, state: state)
         }
       }
+    }
+    .task(id: detail) {
+      if detail?.hasPrefix("moveSyncFolder-") == true { await model.reviewFolderMove() }
     }
     .background {
       if let pairing = model.pairing { SyncPairingSurfaceProbe(model: pairing).frame(width: 0, height: 0) }

@@ -126,7 +126,11 @@ if [ "$phase" != sign ] && [ "$phase" != check ] && [ -z "${SOLARACORE_FRAMEWORK
     echo "release: packing the prebuilt engine for this commit's engine/ ($framework_src)" >&2
   fi
 fi
-provisioning_profile="${RELEASE_PROVISIONING_PROFILE:-}"
+icloud_profile="${SOLARA_ICLOUD_PROVISIONING_PROFILE:-}"
+provisioning_profile="${icloud_profile:-${RELEASE_PROVISIONING_PROFILE:-}}"
+if [ "$unsigned" != 1 ] && [ "$phase" != build ] && [ "$phase" != check ]; then
+  [ -n "$provisioning_profile" ] || die "set SOLARA_ICLOUD_PROVISIONING_PROFILE to a Developer ID profile with iCloud Documents grants"
+fi
 read -r -a extra_build_settings <<<"${RELEASE_BUILD_SETTINGS:-}"
 case "${RELEASE_BUILD_SETTINGS:-}" in
   *SOLARA_PROBES* | *-xcconfig* | *SWIFT_ACTIVE_COMPILATION_CONDITIONS* | *OTHER_SWIFT_FLAGS* | *GCC_PREPROCESSOR_DEFINITIONS*)
@@ -224,10 +228,15 @@ launch_check() {
   [ "$ubo_ok" = 1 ] || die "uBlock Origin wasn't ready and blocking in the exported app (90 s)"
   rm -rf "$check_root"
 }
+verify_icloud_documents() {
+  [ "$unsigned" != 1 ] || return 0
+  codesign -d --entitlements - --xml "$app" 2>/dev/null | python3 -I "$root/scripts/lib/verify-icloud-documents.py" "$app/Contents/Info.plist" "$bundle_id"
+}
 if [ "$phase" = check ]; then
   [ -d "$app" ] || die "no $app: run --phase sign first"
   "$root/scripts/agent/probe-scan" "$app"
   verify_mode
+  verify_icloud_documents
   launch_check
   verify_mode
   echo "Launch check passed: $app"
@@ -282,9 +291,7 @@ fi
 [ -d "$framework_src" ] || die "no SolaraCore framework at $framework_src (engine/solaracore/apply.sh, then build chrome_framework)"
 [ "$phase" = sign ] || [[ " $(lipo -archs "$framework_src/Versions/Current/Chromium Framework" 2>/dev/null) " == *" arm64 "* ]] \
   || die "the SolaraCore framework at $framework_src has no arm64 slice"
-if [ "$phase" = sign ]; then
-  [ "$unsigned" = 1 ] || [ -n "$provisioning_profile" ] || die "--phase sign exports the ad hoc archive --phase build made: set RELEASE_PROVISIONING_PROFILE"
-elif [ -n "$framework_engine" ]; then
+if [ "$phase" != sign ] && [ -n "$framework_engine" ]; then
   [ -n "${SOLARACORE_FRAMEWORK:-}" ] || die "SOLARACORE_FRAMEWORK_ENGINE names the engine tree a prebuilt SOLARACORE_FRAMEWORK was built from; set both or neither"
   [ "$framework_engine" = "$(git -C "$root" rev-parse HEAD:engine)" ] \
     || die "SOLARACORE_FRAMEWORK_ENGINE is $framework_engine but HEAD's engine tree is $(git -C "$root" rev-parse HEAD:engine): that framework wasn't built from this commit's engine"
@@ -400,26 +407,12 @@ if [ "$unsigned" = 1 ]; then
   echo "==> Export (ad hoc, owner only)"
   "$root/scripts/lib/export-unsigned.sh" "$archive/Products/Applications/$app_name" "$app" \
     "$macos/Solara-macOS/Solara.entitlements"
-elif [ -n "$provisioning_profile" ]; then
+else
   app_entitlements="$macos/Solara-macOS/Solara.entitlements"
   grants_browser_passkeys "$provisioning_profile" && app_entitlements="$macos/Solara-macOS/Solara-ICloudPasskeys.entitlements"
   echo "==> Export (Developer ID, $(basename "$provisioning_profile"), $(basename "$app_entitlements"))"
   "$root/scripts/lib/export-developer-id.sh" "$archive/Products/Applications/$app_name" "$app" "$provisioning_profile" \
     "$app_entitlements" "$identity" "$bundle_id" > "$dist/export.log" 2>&1 || { cat "$dist/export.log" >&2; exit 1; }
-else
-  echo "==> Export (Developer ID)"
-  export_options="$dist/ExportOptions-DeveloperID.plist"
-  cp "$macos/ExportOptions-DeveloperID.plist" "$export_options"
-  plutil -replace teamID -string "$team_id" "$export_options"
-  for attempt in 1 2 3 4 5 6; do
-    rm -rf "$dist/export"
-    xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$export_options" \
-      -exportPath "$dist/export" -allowProvisioningUpdates > "$dist/export.log" 2>&1 && break
-    grep -q "A timestamp was expected" "$dist/export.log" && [ "$attempt" -lt 6 ] \
-      || { cat "$dist/export.log" >&2; exit 1; }
-    echo "    no timestamp from Apple (attempt $attempt), exporting again"
-    sleep 10
-  done
 fi
 "$root/scripts/agent/probe-scan" "$app"
 [ "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64 ] || die "the app's executable is $(lipo -archs "$app/Contents/MacOS/$executable"), not arm64"
@@ -475,6 +468,7 @@ fi
 
 echo "==> Verify"
 codesign --verify --deep --strict "$app"
+verify_icloud_documents
 [ -d "$archive/dSYMs/$app_name.dSYM" ] || die "the archive has no $app_name.dSYM"
 entitlements() { codesign -d --entitlements - --xml "$1" 2>/dev/null; }
 info() { plutil -extract "$1" raw "$app/Contents/Info.plist" 2>/dev/null; }

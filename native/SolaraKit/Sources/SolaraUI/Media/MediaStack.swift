@@ -36,6 +36,10 @@ public enum MediaStack {
   }
 
   public static func entries(state: BrowserState, store: [String: NowPlayingStore.Entry], kind: MediaStackKind) -> [MediaStackEntry] {
+    entriesWithTotal(state: state, store: store, kind: kind).entries
+  }
+
+  public static func entriesWithTotal(state: BrowserState, store: [String: NowPlayingStore.Entry], kind: MediaStackKind) -> (entries: [MediaStackEntry], totalCount: Int) {
     var out: [MediaStackEntry] = []
     for (tabId, entry) in store {
       guard !entry.removed, entry.touchedAt > 0, entry.report.controllable, entry.report.playbackState != "none",
@@ -43,6 +47,6 @@ public enum MediaStack {
       out.append(MediaStackEntry(tabId: tabId, windowId: tab.windowId, profileId: tab.profileId, report: entry.report, touchedAt: entry.touchedAt))
     }
     out.sort { $0.touchedAt != $1.touchedAt ? $0.touchedAt > $1.touchedAt : $0.tabId < $1.tabId }
-    return Array(out.prefix(limit))
+    return (Array(out.prefix(limit)), out.count)
   }
 }

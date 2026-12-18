@@ -56,9 +56,14 @@ try {
   await until("Swift persists a checkpoint", async () => (await driver().ownership()).checkpoints > 0);
   console.log("PASS native cycle persisted a checkpoint in the live data folder");
 
+  assert.equal((await driver().run("holdFolderStatus")).ok, true);
+  void driver().sync().catch(() => {});
+  await until("a cycle waiting on folder status", async () => (await driver().ownership()).folderStatusHeld);
   assert.equal((await driver().run("holdRetirement")).ok, true);
   void driver().run("stop").catch(() => {});
   await until("retirement waiting on the folder", async () => (await driver().ownership()).retirementHeld);
+  assert.equal(metadata().enabled, false, "Off commits before the cloud retirement");
+  assert.equal((await driver().ownership()).folderStatusHeld, true, "Stop did not wait for the cycle");
   const retiring = instance;
   const quitApproved = async () => {
     const deadline = Date.now() + 4000;
@@ -75,16 +80,11 @@ try {
   console.log("PASS quit completes with native retirement waiting on the folder");
 
   const before = files();
-  const saved = metadata();
-  assert.equal(saved.enabled, true);
   await start();
-  await until("Swift completes its first cycle after relaunch", async () => (await driver().ownership()).completed > 0);
+  assert.equal(metadata().enabled, false);
   assert.equal((await driver().run("bookmarkCount", { title })).count, 1);
-  assert.equal(metadata().deviceId, saved.deviceId);
-  assert.deepEqual(files(), before, "relaunch does not publish the existing bookmark twice");
-  console.log("PASS native relaunch retained the installation and bookmark without adding a folder file");
-  await edit("published-after-relaunch");
-  console.log("PASS the relaunched native owner published a new edit");
+  assert.deepEqual(files(), before, "relaunch does not publish while Off");
+  console.log("PASS native relaunch retained Off and the local bookmark");
 } finally {
   await instance?.quit({ timeout: 20000 });
 }

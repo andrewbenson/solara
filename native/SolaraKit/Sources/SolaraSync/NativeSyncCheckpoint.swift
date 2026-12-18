@@ -30,6 +30,7 @@ public actor NativeSyncCheckpoint {
   private let commit: @Sendable ([Edit]) async throws -> Bool
   private let recoverStorage: @Sendable () async throws -> Void
   private let segmentStorage: NativeSyncCheckpointStorage?
+  private let unreadableManifest: Data?
   private var manifest: NativeSyncCheckpointParts.Manifest?
   private struct Attempt {
     let metadata: DocumentRead
@@ -72,7 +73,8 @@ public actor NativeSyncCheckpoint {
     read: @escaping @Sendable (String) async throws -> DocumentRead,
     recoverStorage: @escaping @Sendable () async throws -> Void,
     compareAndCommitDurably: @escaping @Sendable ([Edit]) async throws -> Bool,
-    openedState: LegacySyncLocalRead, segmentStorage: NativeSyncCheckpointStorage?, manifest: NativeSyncCheckpointParts.Manifest?
+    openedState: LegacySyncLocalRead, segmentStorage: NativeSyncCheckpointStorage?, manifest: NativeSyncCheckpointParts.Manifest?,
+    unreadableManifest: Data? = nil
   ) throws {
     guard enabled else { return nil }
     guard recovery.recordsKnown || (rebuildingMissingState && recovery.rebuildsUnknownState),
@@ -102,6 +104,7 @@ public actor NativeSyncCheckpoint {
     commit = compareAndCommitDurably
     self.metadata = metadata
     self.segmentStorage = segmentStorage
+    self.unreadableManifest = unreadableManifest
     self.manifest = manifest
     self.state = state
     generation = recovery.highestGeneration
@@ -129,13 +132,13 @@ public actor NativeSyncCheckpoint {
   init?(
     recovery: LegacySyncRecovery, keys: SyncKeys, metadata: DocumentRead, state: DocumentRead,
     storage: NativeSyncCheckpointStorage, rebuildingMissingState: Bool, usesRecoveryCoverage: Bool,
-    openedState: LegacySyncLocalRead, manifest: NativeSyncCheckpointParts.Manifest?
+    openedState: LegacySyncLocalRead, manifest: NativeSyncCheckpointParts.Manifest?, unreadableManifest: Data?
   ) throws {
     try self.init(recovery: recovery, keys: keys, metadata: metadata, state: state, enabled: true,
       rebuildingMissingState: rebuildingMissingState, usesRecoveryCoverage: usesRecoveryCoverage,
       read: { try await storage.read($0) }, recoverStorage: { try await storage.recover() },
       compareAndCommitDurably: { try await storage.compareAndCommit($0) },
-      openedState: openedState, segmentStorage: storage, manifest: manifest)
+      openedState: openedState, segmentStorage: storage, manifest: manifest, unreadableManifest: unreadableManifest)
   }
 
   public struct Generation: Sendable {
@@ -246,7 +249,10 @@ public actor NativeSyncCheckpoint {
     do {
       if let segmentStorage, let parts {
         let committed: Bool
-        do { committed = try await segmentStorage.compareAndCommit(edits, parts: parts) }
+        do {
+          committed = try await segmentStorage.compareAndCommit(edits, parts: parts,
+            unreadableManifest: state.contents == nil ? unreadableManifest : nil)
+        }
         catch is CancellationError { throw CancellationError() }
         catch { throw Failure.refusedCheckpoint }
         guard committed else { throw Failure.refusedCheckpoint }

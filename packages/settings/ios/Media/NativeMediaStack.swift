@@ -60,11 +60,12 @@ enum NativeMediaStack {
     for listener in Array(listeners.values) { listener() }
   }
 
-  static func players(state: BrowserState, windowId: String, look: NativeLayoutAppearance) -> [MediaPlayerState] {
-    guard let window = state.windows[windowId], !NowPlayingStore.shared.entries.isEmpty else { return [] }
-    let shared = MediaStack.entries(state: state, store: NowPlayingStore.shared.entries, kind: window.incognito ? .incognito : .normal)
+  static func players(state: BrowserState, windowId: String, look: NativeLayoutAppearance) -> (players: [MediaPlayerState], totalCount: Int) {
+    guard let window = state.windows[windowId], !NowPlayingStore.shared.entries.isEmpty else { return ([], 0) }
+    let shared = MediaStack.entriesWithTotal(state: state, store: NowPlayingStore.shared.entries, kind: window.incognito ? .incognito : .normal)
     let theme = theme(look)
-    return MediaStack.visible(shared, state: state, windowId: windowId).compactMap { player(tabId: $0.tabId, report: $0.report, state: state, theme: theme, incognito: window.incognito) }
+    let players = MediaStack.visible(shared.entries, state: state, windowId: windowId).compactMap { player(tabId: $0.tabId, report: $0.report, state: state, theme: theme, incognito: window.incognito) }
+    return (players, shared.totalCount)
   }
 
   static func theme(_ look: NativeLayoutAppearance) -> MediaThemeState {

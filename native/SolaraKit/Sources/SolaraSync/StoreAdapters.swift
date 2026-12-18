@@ -357,16 +357,20 @@ public final class DeviceAdapter: SyncAdapter {
   let key: String
   let name: () -> String
   let retired: Bool
+  let version: String?
 
-  public init(deviceId: String, name: @escaping () -> String, retired: Bool = false) {
+  public init(deviceId: String, name: @escaping () -> String, retired: Bool = false, version: String? = nil) {
     key = "dev:\(deviceId)"
     self.name = name
     self.retired = retired
+    self.version = version
   }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
     let key = context.nativeString(key)
-    let values: [(key: String, value: JSONValue?)] = retired ? [] : [(key, JSONValue.object(["n": .string(context.nativeString(name()))]))]
+    var entry: JSONObject = ["n": .string(context.nativeString(name()))]
+    entry["version"] = version.map { .string(context.nativeString($0)) }
+    let values: [(key: String, value: JSONValue?)] = retired ? [] : [(key, .object(entry))]
     return Extraction(values: values, ignore: { $0 != key })
   }
 

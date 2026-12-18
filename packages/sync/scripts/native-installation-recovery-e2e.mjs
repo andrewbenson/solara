@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { syncProbe, syncReady } from "./sync-probe.mjs";
-import { seedCommitted } from "./committed-join-fixture.mjs";
+import { base32, seedCommitted } from "./committed-join-fixture.mjs";
 
 const [app, scratch, ...options] = process.argv.slice(2);
 if (!app || !scratch) throw new Error("Usage: native-installation-recovery-e2e.mjs <Debug app> <fresh scratch directory> [boundary ...]");
@@ -16,14 +17,15 @@ const pairingSteps = [
 ];
 const createSteps = ["installationIntent", "installationKey", "installationChain", "installationDocument"];
 const stopSteps = ["stopIntent", "installationStopGeneration", "stopDocument", "installationKeyForgotten"];
-const all = [...pairingSteps, ...createSteps, ...stopSteps, "installationRemoval", "stopDuringBootstrap"];
+const deleteSteps = ["beforeMarker", "afterMarker", "markerWritten", "removedChild", "beforeRmdir", "afterRmdir"];
+const all = [...pairingSteps, ...createSteps, ...stopSteps, ...deleteSteps, "replacedDelete", "legacyPendingDelete", "legacyDeleteMarker", "installationRemoval", "stopDuringBootstrap"];
 assert.ok(selected.every((step) => all.includes(step)), "known recovery boundaries");
 const fixtureName = "Native recovery profile";
 const extraProfile = "Native removal fixture";
 const running = new Set();
 mkdirSync(scratch, { recursive: true });
 
-const file = (data, name) => resolve(data, name);
+const file = (...segments) => resolve(...segments);
 const doc = (data) => {
   const path = file(data, "sync.json");
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
@@ -41,6 +43,41 @@ async function until(label, predicate, instance, timeout = 35000) {
     await sleep(150);
   } while (Date.now() < end);
   throw new Error(`${label}: deadline`);
+}
+
+function seedOlderChain(data, folder, step) {
+  const key = randomBytes(32);
+  const derive = (label) => hkdfSync("sha256", key, "netnyahoo-sync/v1", label, 32);
+  const nameKey = Buffer.from(derive("name-key"));
+  const tagFor = (label) => base32(createHmac("sha256", nameKey).update(label).digest().subarray(0, 16));
+  const tag = tagFor("chain");
+  const scope = tagFor("scope/app");
+  const device = base32(randomBytes(16));
+  const record = base32(randomBytes(16));
+  const contents = Buffer.from(JSON.stringify({ v: 1, kind: "log", device, seq: 1, at: 1, ops: [] }));
+  const plain = Buffer.alloc(Math.ceil((4 + contents.length) / 1024) * 1024);
+  plain.writeUInt32BE(contents.length);
+  contents.copy(plain, 4);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(derive("file-key")), nonce);
+  cipher.setAAD(Buffer.from(`NNS1${tag}/${scope}/${record}`));
+  const ciphertext = Buffer.concat([Buffer.from("NNS1"), nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  const chain = file(folder, tag);
+  const batch = file(chain, scope, record + ".nns");
+  mkdirSync(file(chain, scope), { recursive: true });
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  writeFileSync(file(data, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
+  writeFileSync(batch, ciphertext, { mode: 0o600 });
+  writeFileSync(file(data, `sync-key-${device}`), key, { mode: 0o600 });
+  const pendingStop = { device, folder, deleteData: true, chainIdentity: "old-filesystem-stamp" };
+  const stopped = { v: 1, enabled: false, deviceId: null, folder, stopGeneration: 1, pendingStop };
+  if (step === "legacyPendingDelete") {
+    json(file(data, "sync.json"), stopped);
+  } else {
+    json(file(data, "sync.json"), { v: 1, enabled: true, deviceId: device, folder, stopGeneration: 0 });
+    json(file(data, "sync-lifecycle.json"), { kind: "stop", device, stopGeneration: 1, deleteData: true, after: stopped });
+  }
+  return { chain, batch, ciphertext, device };
 }
 
 async function start(data, folder, boundary = null, wait = true) {
@@ -103,7 +140,7 @@ async function prepareTrusted(data, folder) {
 }
 
 const create = async (instance) => (await syncProbe(instance).create()).ok;
-const stop = (instance) => syncProbe(instance).run("stop");
+const stop = (instance, deleteData = false) => syncProbe(instance).run("stop", { deleteData });
 
 async function paired(instance, data, device) {
   await until("the committed join reaches ready", async () => {
@@ -154,12 +191,12 @@ try {
         const offline = file(root, "offline");
         renameSync(folder, offline);
         const joining = await start(data, folder);
-        await stop(joining);
+        assert.deepEqual(await stop(joining, true), { ok: true, result: "deletionRefusedDuringPairing" });
         const stopped = doc(data);
+        assert.equal(stopped.syncDeleteNotices, undefined);
         assert.equal(stopped.bootstrap?.phase, "stopped");
         assert.ok(stopped.stopGeneration > binding.generation);
-        assert.equal(existsSync(state), false);
-        assert.equal(existsSync(part), false);
+        await until("the pairing checkpoint is cleared", () => !existsSync(state) && !existsSync(part), joining);
         assert.equal(existsSync(unrelated), true);
         await quit(joining);
         renameSync(offline, folder);
@@ -201,10 +238,68 @@ try {
         assert.deepEqual(await paired(restarted, data, device), receipts, "another cycle does not create extra receipts");
         await quit(restarted);
       }
+    } else if (step === "legacyPendingDelete" || step === "legacyDeleteMarker") {
+      const { chain, batch, ciphertext, device } = seedOlderChain(data, folder, step);
+      const restarted = await start(data, folder);
+      const driver = syncProbe(restarted);
+      await until("the old request becomes a notice", async () =>
+        (await driver.state()).syncDeleteNotices?.length === 1, restarted);
+      const [{ id }] = (await driver.state()).syncDeleteNotices;
+      assert.equal(doc(data).enabled, false);
+      assert.equal(existsSync(chain), true);
+      assert.equal((await driver.run("retryDelete", { id })).ok, false);
+      assert.deepEqual(readFileSync(batch), ciphertext);
+      assert.equal(existsSync(file(chain, ".chain-id")), false);
+      assert.equal(existsSync(file(data, `sync-chain-${device}.json`)), false);
+      assert.match((await driver.state()).syncDeleteNotices[0].error, /couldn’t verify/);
+      assert.equal((await driver.run("dismissDelete", { id })).ok, true);
+      assert.deepEqual((await driver.state()).syncDeleteNotices, []);
+      await quit(restarted);
+    } else if (deleteSteps.includes(step) || step === "replacedDelete") {
+      const boundary = step === "replacedDelete" ? "beforeMarker" : step;
+      mkdirSync(folder, { recursive: true });
+      const owner = await start(data, folder, boundary);
+      assert.equal(await create(owner), true);
+      await sync(owner);
+      const device = doc(data).deviceId;
+      const [tag] = readdirSync(folder).filter((name) => /^[a-z2-7]{26}$/.test(name));
+      assert.ok(tag);
+      arm(data);
+      void stop(owner, true).catch(() => {});
+      await crash(owner, data, boundary);
+      const visible = file(folder, tag);
+      const [retiredName] = readdirSync(folder).filter((name) => name.startsWith(".deleted-" + tag + "-") && !name.endsWith(".marker"));
+      const retired = retiredName && file(folder, retiredName);
+      if (step === "replacedDelete") {
+        const previous = readFileSync(file(visible, ".chain-id"), "utf8");
+        writeFileSync(file(visible, ".chain-id"), previous === "a".repeat(26) ? "b".repeat(26) : "a".repeat(26));
+        writeFileSync(file(visible, "replacement"), "replacement contents");
+      }
+      const restarted = await start(data, folder);
+      const driver = syncProbe(restarted);
+      await until("an interrupted delete is visible in Settings", async () =>
+        (await driver.state()).syncDeleteNotices?.length === 1, restarted);
+      const [{ id }] = (await driver.state()).syncDeleteNotices;
+      assert.equal(doc(data).enabled, false);
+      assert.equal(existsSync(file(data, `sync-key-${device}`)), false);
+      assert.equal(existsSync(visible), boundary === "beforeMarker");
+      assert.equal(!!retired, boundary !== "beforeMarker" && boundary !== "afterRmdir");
+      if (existsSync(visible)) assert.equal(existsSync(file(visible, ".sync-data-deleted")), false);
+      if (boundary === "afterRmdir") assert.ok(readdirSync(folder).some((name) => name.endsWith(".complete.marker")));
+      if (step === "replacedDelete") {
+        assert.equal((await driver.run("retryDelete", { id })).ok, false);
+        assert.match((await driver.state()).syncDeleteNotices[0].error, /different sync chain/);
+        assert.equal(readFileSync(file(visible, "replacement"), "utf8"), "replacement contents");
+      } else {
+        assert.equal((await driver.run("retryDelete", { id })).ok, true);
+        assert.equal(existsSync(visible) || !!retired && existsSync(retired), false);
+        assert.deepEqual((await driver.state()).syncDeleteNotices, []);
+      }
+      await quit(restarted);
     } else {
       mkdirSync(folder, { recursive: true });
       const stopping = stopSteps.includes(step);
-      const boundary = step === "stopIntent" ? "installationIntent" : step === "stopDocument" ? "installationDocument" : step;
+      const boundary = step === "stopIntent" ? "stopBeforeDocument" : step === "stopDocument" ? "installationDocument" : step;
       const owner = await start(data, folder, boundary);
       if (stopping) assert.equal(await create(owner), true);
       const original = doc(data).deviceId;
@@ -212,10 +307,14 @@ try {
       void (stopping ? stop(owner) : create(owner)).catch(() => {});
       await crash(owner, data, boundary);
       const restarted = await start(data, folder);
-      await until("the local intent settles", () => {
-        const intent = file(data, "sync-lifecycle.json");
-        return existsSync(intent) && readFileSync(intent, "utf8") === "";
+      await until("the local install record settles", () => {
+        const intent = file(data, "sync-install.json");
+        return !existsSync(intent) || readFileSync(intent, "utf8") === "";
       }, restarted);
+      if (step === "stopIntent") {
+        assert.equal(doc(data).enabled, true);
+        assert.equal((await stop(restarted)).ok, true);
+      }
       if (step === "installationIntent") {
         assert.equal(doc(data).enabled === true, false, "no key or chain exists before the first commit");
         assert.equal(await create(restarted), true);
@@ -223,7 +322,7 @@ try {
       if (stopping) {
         assert.equal(doc(data).enabled, false);
         assert.ok(doc(data).stopGeneration > 0);
-        assert.equal(existsSync(file(data, `sync-key-${original}`)), false);
+        await until("the stopped key is gone", () => !existsSync(file(data, `sync-key-${original}`)), restarted);
       } else {
         assert.equal(doc(data).enabled, true);
         assert.equal(readdirSync(data).filter((name) => name.startsWith("sync-key-")).length, 1, "exactly one installed key");

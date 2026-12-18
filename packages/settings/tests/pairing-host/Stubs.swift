@@ -155,9 +155,9 @@ final class SyncAdapter: SyncServices {
     return phraseResult
   }
 
-  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
     calls.append("stopSync deleteData=\(deleteData)")
-    return true
+    return .stopped
   }
   func syncNow() async { calls.append("syncNow") }
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) { calls.append("setTypeSynced \(type.rawValue) \(on)") }

@@ -1,6 +1,10 @@
 import AppKit
 import SolaraModel
 import SolaraShaders
+import SolaraShell
+import SolaraStore
+import SolaraSyncAdapter
+import SwiftUI
 import SolaraUI
 
 @MainActor
@@ -12,6 +16,8 @@ final class NativeNewTabPage: NSView {
   private var noticeState = ""
   private var projection: ThemeScopeProjection?
   private var intro: NSView?
+  private var syncMoveNotice: NSHostingView<SyncFolderMoveNotice>?
+  private var syncMoveReminderTask: Task<Void, Never>?
 
   override var isFlipped: Bool { true }
 
@@ -52,6 +58,7 @@ final class NativeNewTabPage: NSView {
     projection = theme
     host.propsDidUpdate()
     if superview !== slot { slot.addSubview(self) }
+    startSyncMoveReminder()
     if let window, notices.isEmpty {
       for kind in [HostedCheckInBanner.kind, HostedPersonalize.kind, HostedPostcard.postcardKind, HostedPostcard.pageKind] {
         guard let content = HostedViews.make(kind, windowId: windowId) else { continue }
@@ -73,9 +80,54 @@ final class NativeNewTabPage: NSView {
   }
 
   func stop() {
+    syncMoveReminderTask?.cancel()
+    syncMoveReminderTask = nil
+    dismissSyncMoveNotice()
     for notice in notices.reversed() { notice.end() }
     notices.removeAll()
     removeFromSuperview()
+  }
+
+  private func startSyncMoveReminder() {
+    guard syncMoveReminderTask == nil else { return }
+    syncMoveReminderTask = Task { [weak self] in
+      while !Task.isCancelled {
+        await self?.updateSyncMoveReminder()
+        do { try await Task.sleep(for: .seconds(20)) } catch { return }
+      }
+    }
+  }
+
+  private var canShowSyncMoveNotice: Bool {
+    guard window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
+      !NativeOnboarding.isActive(in: windowId),
+      let store = NativeStoreHandle.store else { return false }
+    return NewTabNoticeContext.resolve(store.state, windowId: windowId, tabId: tabId,
+      explicitPage: false, closing: store.memory.closingWindows) != nil
+  }
+
+  private func updateSyncMoveReminder() async {
+    guard canShowSyncMoveNotice else { return }
+    let eligible = await SyncModule.canMoveSyncFolder()
+    guard !Task.isCancelled else { return }
+    guard eligible else { dismissSyncMoveNotice(); return }
+    guard canShowSyncMoveNotice, NativeNewTabNotices.shared.claimSyncFolderMoveNotice(at: Date()) else { return }
+    dismissSyncMoveNotice()
+    let notice = NSHostingView(rootView: SyncFolderMoveNotice(move: { [weak self] in
+      self?.dismissSyncMoveNotice()
+      NativeSettingsWindow.navigate(pane: "sync", profileId: nil, detail: "moveSyncFolder-\(UUID().uuidString)")
+      WindowHost.openAuxiliary(id: NativeSettingsWindow.windowId, kind: "settings", title: "Settings")
+    }, later: { [weak self] in self?.dismissSyncMoveNotice() }))
+    let size = notice.fittingSize
+    notice.frame = CGRect(x: 20, y: max(0, bounds.height - size.height - 20), width: size.width, height: size.height)
+    notice.autoresizingMask = [.minYMargin, .maxXMargin]
+    addSubview(notice)
+    syncMoveNotice = notice
+  }
+
+  private func dismissSyncMoveNotice() {
+    syncMoveNotice?.removeFromSuperview()
+    syncMoveNotice = nil
   }
 
   private func showIntro() {
@@ -113,5 +165,25 @@ private enum NewTabBundleAssets {
       Bundle.main.url(forResource: "\(prefix)-\(name.rawValue)\(scale)", withExtension: "png", subdirectory: "solara")
         .map { (name.rawValue, $0.absoluteString) }
     })
+  }
+}
+
+private struct SyncFolderMoveNotice: View {
+  let move: () -> Void
+  let later: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Move your sync folder").font(.headline)
+      Text("Move Solara Sync to the Solara folder in iCloud Drive.")
+        .font(.callout)
+      HStack {
+        Button("Move Now", action: move)
+        Button("Later", action: later)
+      }
+    }
+    .padding(12)
+    .fixedSize()
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
   }
 }

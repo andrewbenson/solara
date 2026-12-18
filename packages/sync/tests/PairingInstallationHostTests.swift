@@ -402,8 +402,79 @@ final class PairingInstallationHostTests: XCTestCase {
     f.recreate()
     XCTAssertNoThrow(try f.host.acknowledgeReady(transaction: transaction, generation: 1))
     XCTAssertEqual(f.host.committedState(), .installed)
+    let container = f.root.appendingPathComponent("Documents", isDirectory: true)
+    _ = try SyncVault(folder: f.folder, keys: SyncKeys(entropy: f.entropy)).write(scope: "app", payload: Data("paired data".utf8))
+    let move = SyncFolderMove(locations: .init(legacy: f.folder, container: container), keys: SyncKeys(entropy: f.entropy))
+    XCTAssertEqual(try move.advance(authorized: true), .container)
+    XCTAssertEqual(try f.host.readInstallation(dto)["folder"] as? String, f.folder.path)
+    migrated["icloudMovedFolder"] = container.path
+    let relocated = try JSONSerialization.data(withJSONObject: migrated)
+    try relocated.write(to: metadata)
+    let mailbox = try PairingMailbox(folder: container, cid: f.installation.cid)
+    f.host = PairingInstallationHost(dataDirectory: f.data, folder: f.folder, folderIdentity: f.installation.folderIdentity,
+      keys: f.keys, accounting: f.store, relocatedMailbox: mailbox)
+    XCTAssertEqual(try f.host.readInstallation(dto)["folder"] as? String, f.folder.path)
+    XCTAssertNoThrow(try f.host.acknowledgeReady(transaction: transaction, generation: 1))
+    XCTAssertEqual(f.host.committedState(), .installed)
+    XCTAssertEqual(try Data(contentsOf: metadata), relocated)
     XCTAssertNoThrow(try f.host.stopCurrentInstallation())
     XCTAssertNil(f.host.committedState())
+  }
+
+  func testPrepareUsesLegacyMailboxWhenOnlyTheReadyContainerChainSurvives() throws {
+    let f = try Fixture()
+    let keys = SyncKeys(entropy: f.entropy)
+    let container = f.root.appendingPathComponent("Documents", isDirectory: true)
+    let legacy = SyncVault(folder: f.folder, keys: keys)
+    _ = try legacy.write(scope: "app", payload: Data("paired data".utf8))
+    let move = SyncFolderMove(locations: .init(legacy: f.folder, container: container), keys: keys)
+    XCTAssertEqual(try move.advance(authorized: true), .container)
+    try FileManager.default.removeItem(at: legacy.chainURL)
+    let legacyFolder = f.folder
+    f.host = PairingInstallationHost(dataDirectory: f.data, folder: legacyFolder, folderIdentity: f.installation.folderIdentity,
+      keys: f.keys, accounting: f.store, containerForLegacy: { folder, cid in
+        guard folder == legacyFolder, cid == keys.chainTag, (try? move.targetReady(in: container)) == true else { return nil }
+        return container
+      })
+    try f.admit()
+    XCTAssertEqual(try f.dto()["folder"] as? String, f.folder.path)
+  }
+
+  func testPendingPairingCanAcknowledgeInitializationUsingTheMovedChain() throws {
+    for phase in ["awaiting-profile", "binding-persisted", "applying"] {
+      let f = try Fixture()
+      try f.admit()
+      let dto = try f.dto()
+      let keys = SyncKeys(entropy: f.entropy)
+      var checkpoint: [String: Any]?
+      if phase != "awaiting-profile" {
+        let transaction = try XCTUnwrap(dto["transaction"] as? String)
+        let name = "sync-bootstrap-\(transaction)-1.nns"
+        let replica: [String: Any] = ["transaction": transaction, "generation": 1, "revision": 1, "plan": ["outcomes": [:]]]
+        let plain = String(decoding: try JSONSerialization.data(withJSONObject: replica, options: [.sortedKeys]), as: UTF8.self)
+        let sealed = try LocalDocuments.seal(plain, .state, keys: keys).base64EncodedString()
+        try Data(sealed.utf8).write(to: f.data.appendingPathComponent(name))
+        checkpoint = ["name": name, "digest": PairingInstallationHost.priorState(plain).split(separator: ":").last.map(String.init)!]
+      }
+      try f.document(dto, phase: phase, checkpoint: checkpoint)
+      let container = f.root.appendingPathComponent("Documents", isDirectory: true)
+      let source = SyncVault(folder: f.folder, keys: keys)
+      let id = try source.write(scope: "app", payload: Data("paired data".utf8))
+      let move = SyncFolderMove(locations: .init(legacy: f.folder, container: container), keys: keys)
+      XCTAssertEqual(try move.advance(authorized: true), .container)
+      let url = f.data.appendingPathComponent("sync.json")
+      var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+      doc["icloudMovedFolder"] = container.path
+      try JSONSerialization.data(withJSONObject: doc).write(to: url)
+      let mailbox = try PairingMailbox(folder: container, cid: f.installation.cid)
+      f.host = PairingInstallationHost(dataDirectory: f.data, folder: f.folder, folderIdentity: f.installation.folderIdentity,
+        keys: f.keys, accounting: f.store, relocatedMailbox: mailbox)
+      XCTAssertEqual(try f.host.readInstallation(dto)["folder"] as? String, f.folder.path)
+      let transaction = try XCTUnwrap(dto["transaction"] as? String)
+      XCTAssertNoThrow(try f.host.acknowledgeInitialization(transaction: transaction, generation: 1))
+      XCTAssertThrowsError(try f.host.acknowledgeReady(transaction: transaction, generation: 1))
+      XCTAssertEqual(try SyncVault(folder: container, keys: keys).readFromExistingChain(scope: "app", skipping: []).files.map(\.id), [id])
+    }
   }
 
   func testCommittedRecoveryStateUsesDurableAdmissionAndStopHighwater() throws {
@@ -511,6 +582,30 @@ final class PairingInstallationHostTests: XCTestCase {
     XCTAssertTrue(prepared)
     XCTAssertEqual(f.keys.pairingLookup(account: f.installation.device), .found(f.entropy))
     XCTAssertEqual(f.keys.pairingLookup(account: installation.device), .absent)
+  }
+
+  func testStopCleanupPreservesPreparedPairingPriorState() throws {
+    let f = try Fixture()
+    let url = f.data.appendingPathComponent("sync.json")
+    var doc: [String: Any] = ["v": 1, "enabled": false, "folder": f.folder.path,
+      "pendingStop": ["device": "old-key", "folder": "/old-folder", "deleteData": true]]
+    let prior = try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys])
+    try prior.write(to: url)
+    try f.admit()
+    let request = try XCTUnwrap(f.host.installationRequest())
+    let digest = PairingInstallationHost.priorState(String(decoding: prior, as: UTF8.self))
+    doc["pendingStop"] = nil
+    doc["stopCleanupFolder"] = "/old-folder"
+    doc["stopCleanupPrior"] = digest
+    try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]).write(to: url)
+    let handle = try XCTUnwrap(request["handle"] as? String)
+    let installation = try f.host.consumeInstallation(handle: handle, priorState: digest)
+    XCTAssertEqual(try f.host.readInstallation(installation)["priorState"] as? String, digest)
+    XCTAssertEqual(try f.host.recoverInstallation()?["priorState"] as? String, digest)
+    doc["folder"] = "/selected-folder"
+    doc["stopCleanupPrior"] = nil
+    try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]).write(to: url)
+    XCTAssertThrowsError(try f.host.consumeInstallation(handle: handle, priorState: digest))
   }
 
   func testPriorStateUsesLiteralUTF16Vectors() {

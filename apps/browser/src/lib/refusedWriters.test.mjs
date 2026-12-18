@@ -163,7 +163,7 @@ for (const refused of [false, true]) test(`engine state seal pending with refusa
     deltaOf: () => ({ whole: false }), writtenOf: () => ({}), stateEra: 0, newEpoch: () => "epoch", STATE: "sync-state.nns",
     sealLocal: () => sealed, stateCleared: false, compactNext: false, compactedAt: 0,
     deltasWritten: {}, removeAll() {}, DELTA_PREFIX: "sync-delta-", pruneJournal() {},
-  }, engineSource.slice(engineSource.indexOf("function save() {"), engineSource.indexOf("function publishUi(")) + "\nconst pendingSave = () => sealing;", "save,pendingSave");
+  }, engineSource.slice(engineSource.indexOf("function save("), engineSource.indexOf("function publishUi(")) + "\nconst pendingSave = () => sealing;", "save,pendingSave");
   engine.save();
   const pending = engine.pendingSave();
   if (refused) h.refuse();

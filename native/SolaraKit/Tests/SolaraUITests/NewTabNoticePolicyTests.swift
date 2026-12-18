@@ -6,6 +6,17 @@ import Testing
 struct NewTabNoticePolicyTests {
   private let now = 800_000_000.0
 
+  @Test func folderReminderReturnsAtLocalMidnight() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let day = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 16)))
+    let next = try #require(calendar.date(byAdding: .day, value: 1, to: day))
+    let shown = next.addingTimeInterval(-60)
+    #expect(NewTabDailyNotice.isDue(lastShown: nil, now: shown, calendar: calendar))
+    #expect(!NewTabDailyNotice.isDue(lastShown: shown, now: next.addingTimeInterval(-1), calendar: calendar))
+    #expect(NewTabDailyNotice.isDue(lastShown: shown, now: next, calendar: calendar))
+  }
+
   @Test func checkInBecomesDueAtSevenDaysAndCompletionSticks() {
     let trial = now - 604_800_000
     let saved: JSONValue = ["defaultBrowserTrialStartedAt": .number(trial)]

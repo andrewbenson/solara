@@ -41,6 +41,8 @@ globalThis.acTestNativeModules = {
       return { files: all.filter(([id]) => !known.includes(id)).map(([id, f]) => ({ id, payload: f.payload })), pending: [], damaged: [], present: all.map(([id]) => id) };
     },
     remove: async () => { calls.remove++; },
+    recordedSyncDeleteTarget: () => ({ tag: "tag", identity: "chain" }),
+    currentSyncDeleteTarget: () => ({ tag: "tag", identity: "chain" }),
     deleteChain: async () => { calls.remove++; },
     sealLocal: async (value) => `sealed:${value}`,
     openLocal: async (value) => value.startsWith("sealed:") ? value.slice(7) : null,
@@ -481,7 +483,8 @@ test("Stop pending bootstrap preserves v2 transaction and quarantined journals w
   assert.equal(saved().bootstrap.phase, "stopped");
   assert.equal(saved().joinTransaction, "a".repeat(64));
   assert.equal(shell.docs.get("sync-journal.nns"), "prior-batch");
-  assert.equal(calls.write + calls.remove + calls.forget, 0);
+  assert.equal(calls.write + calls.remove, 0);
+  assert.equal(calls.forget, 1);
   state.marker = { ...identity(), phase: "key-saved" };
   const again = await launch();
   again.startSync(host);
@@ -601,20 +604,61 @@ test("Stop queues behind an already-issued initial write and remains the final d
   assert.equal(saved().bootstrap.phase, "stopped");
 });
 
-test("stopped paired documents cannot be silently down-converted by phrase, Turn On or local setters", async () => {
-  reset();
-  const { engine, host } = await admit();
-  await engine.stopSync();
-  assert.ok("error" in await engine.turnOnSync("/sync"));
-  assert.ok("error" in await engine.enterRecoveryPhrase("/sync", "words"));
-  engine.setTypeSynced("history", false);
-  await settle();
-  assert.equal(saved().v, 2);
-  assert.equal(saved().bootstrap.phase, "stopped");
-  const again = await launch();
-  again.startSync(host);
-  await settle();
-  assert.equal(saved().enabled, false);
+for (const entry of ["turnOnSync", "enterRecoveryPhrase"]) {
+  test(`a stopped paired installation keeps its metadata until an explicit ${entry}`, async () => {
+    reset();
+    const { engine, host } = await admit();
+    await engine.stopSync();
+    engine.setTypeSynced("history", false);
+    await settle();
+    const stopped = saved();
+    assert.equal(stopped.v, 2);
+    assert.equal(stopped.bootstrap.phase, "stopped");
+    const again = await launch();
+    again.startSync(host);
+    await settle();
+    assert.equal(saved().enabled, false);
+    assert.ok("ok" in await again[entry]("/replacement", "words"));
+    assert.equal(saved().v, 1);
+    assert.equal(saved().enabled, true);
+    assert.equal(saved().folder, "/replacement");
+    assert.equal(saved().stopGeneration, stopped.stopGeneration);
+    assert.notEqual(saved().deviceId, stopped.deviceId);
+  });
+}
+
+test("legacy pending deletion becomes a notice at launch and does not block pairing", async () => {
+  reset({ ...base(), pendingStop: { device: "old-device", folder: "/old-sync", deleteData: true } });
+  const engine = await launch();
+  const { host, state } = hostFor();
+  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+  const { priorStateOf } = await import("./pairingBootstrap.ts");
+  const digest = priorStateOf(shell.docs.get("sync.json"));
+  state.priorOverride = digest;
+  let recovered = 0;
+  native.nativeLifecyclePending = () => !!saved().pendingStop;
+  native.recoverNativeLifecycleForLegacy = async () => {
+    recovered++;
+    const doc = saved();
+    doc.syncDeleteNotices = [{ id: "old-notice", folder: doc.pendingStop.folder }];
+    doc.stopCleanupPrior = digest;
+    delete doc.pendingStop;
+    shell.docs.set("sync.json", JSON.stringify(doc));
+    return true;
+  };
+  try {
+    engine.startSync(host);
+    await settle();
+    assert.equal(recovered, 1);
+    assert.equal(calls.remove, 0);
+    assert.ok("ok" in await engine.joinFromPairing(request(), host));
+    assert.equal(saved().deviceId, "joining-device");
+    assert.equal(saved().syncDeleteNotices.at(-1).folder, "/old-sync");
+    assert.equal(calls.remove, 0);
+  } finally {
+    delete native.recoverNativeLifecycleForLegacy;
+    delete native.nativeLifecyclePending;
+  }
 });
 
 test("after ready ordinary state and publishing counters survive relaunch", async () => {
@@ -1035,18 +1079,114 @@ test("native ready acknowledgment blocks publication and ordinary profile identi
   await cycling;
 });
 
-test("Stop invalidates immediately and persists native Stop even when v2 document write fails", async () => {
+test("Stop invalidates immediately and leaves the host fence untouched when the v2 document write fails", async () => {
   reset();
   const { engine, state } = await admit();
   shell.heldSaves.fail = true;
   const stopping = engine.stopSync();
   assert.deepEqual(invalidations, ["stop"]);
   await stopping;
-  assert.equal(state.stopped, 1);
+  assert.equal(state.stopped, 0);
   assert.equal(calls.write, 0);
 });
 
-test("Stop invalidates with a null installation before blocked marker recovery or document save", async () => {
+for (const nativeOwnsFirst of [false, true]) {
+  test(`JS Stop, relaunch and Start with native workspace ownership first=${nativeOwnsFirst}`, async () => {
+    reset();
+    const initial = await launch();
+    initial.startSync();
+    assert.deepEqual(await initial.turnOnSync("/sync"), { ok: true });
+    await initial.stopSync();
+    assert.equal(saved().enabled, false);
+    const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+    let nativeOwns = nativeOwnsFirst;
+    const observed = [];
+    const recovery = Promise.withResolvers();
+    native.recoverNativeLifecycleForLegacy = async () => {
+      observed.push(nativeOwns);
+      return nativeOwns ? await recovery.promise : false;
+    };
+    try {
+      const relaunched = await launch();
+      relaunched.startSync();
+      await settle();
+      nativeOwns = true;
+      assert.deepEqual(await relaunched.turnOnSync("/sync"), { ok: true });
+      assert.equal(saved().enabled, true);
+      assert.deepEqual(observed, [nativeOwnsFirst]);
+      if (nativeOwnsFirst) recovery.reject(new Error("failed to flush native state"));
+      await settle();
+      assert.equal(relaunched.useSync.getState().enabled, true);
+    } finally {
+      delete native.recoverNativeLifecycleForLegacy;
+    }
+  });
+}
+
+test("Stop and Delete during JS pairing bootstrap stops locally and refuses remote deletion", async () => {
+  reset();
+  const { engine } = await admit();
+  assert.equal(saved().joining, true);
+  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+  const publish = native.publishPresentation;
+  let generation;
+  let attempts = 0;
+  native.publishPresentation = (text) => { ({ generation } = JSON.parse(text)); };
+  native.attemptSyncDeletion = async () => { attempts++; return true; };
+  try {
+    await engine.syncNow();
+    assert.equal(await engine.stopSyncForSettings(true, generation, "joining-device"), "deletionRefusedDuringPairing");
+    assert.equal(saved().enabled, false);
+    assert.equal(saved().syncDeleteNotices, undefined);
+    assert.equal(attempts, 0);
+  } finally {
+    native.publishPresentation = publish;
+    delete native.attemptSyncDeletion;
+  }
+});
+
+test("legacy paired Stop turns off before fencing the host and attempting deletion", async () => {
+  reset();
+  const { engine, host } = await admit();
+  addLog([["prof:r", remoteDefault]]);
+  await engine.syncNow();
+  await engine.syncNow();
+  assert.equal(saved().bootstrap.phase, "ready");
+
+  const stop = host.stopInstallation;
+  host.stopInstallation = async (...args) => {
+    assert.equal(saved().enabled, false);
+    return await stop(...args);
+  };
+  const before = { ...calls };
+  await engine.stopSync({ deleteData: true });
+  assert.equal(saved().enabled, false);
+  assert.equal(engine.useSync.getState().enabled, false);
+  assert.equal(calls.remove, before.remove + 1);
+  assert.equal(calls.forget, before.forget + 1);
+});
+
+test("The native deletion stand-in rejects a replacement identity", async () => {
+  reset();
+  const { engine } = await admit();
+  addLog([["prof:r", remoteDefault]]);
+  await engine.syncNow();
+  await engine.syncNow();
+  assert.equal(saved().bootstrap.phase, "ready");
+  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+  const current = native.currentSyncDeleteTarget;
+  native.currentSyncDeleteTarget = () => ({ tag: "tag", identity: "replacement" });
+  try {
+    await engine.stopSync({ deleteData: true });
+    assert.equal(saved().enabled, false);
+    assert.equal(saved().syncDeleteNotices.at(-1).identity, "chain");
+    assert.equal(calls.remove, 0);
+  } finally {
+    native.currentSyncDeleteTarget = current;
+  }
+});
+
+test("Stop cancels blocked pairing recovery immediately and fences after document save", async () => {
   reset();
   const { host, state } = hostFor();
   host.recoverInstallation = async () => new Promise(() => {});
@@ -1058,10 +1198,11 @@ test("Stop invalidates with a null installation before blocked marker recovery o
   const stopping = engine.stopSync();
   assert.deepEqual(invalidations, ["stop"]);
   await settle();
-  assert.equal(state.stopped, 1);
+  assert.equal(state.stopped, 0);
   shell.heldSaves.on = false;
   shell.heldSaves.queue.shift()();
   await stopping;
+  assert.equal(state.stopped, 1);
 });
 
 test("folder selection invalidates before the native panel wait", async () => {
@@ -1183,7 +1324,7 @@ test("remote-reset forget invalidates before its native keychain wait", async ()
   }
 });
 
-test("v1 Stop durably fences native committed work before the retiring provider cycle", async () => {
+test("v1 Stop fences native committed work after the local stopped document", async () => {
   reset();
   const { host, state } = hostFor();
   const engine = await launch();
@@ -1203,12 +1344,11 @@ test("v1 Stop durably fences native committed work before the retiring provider 
     const stopping = engine.stopSync();
     assert.deepEqual(invalidations, ["stop"]);
     await settle();
-    assert.equal(state.stopped, 1);
-    assert.equal(providerEntered, false);
-    releaseStop();
-    await settle();
+    assert.equal(saved().enabled, false);
     assert.equal(providerEntered, true);
+    assert.ok(state.stopped > 0);
     releaseProvider("ok");
+    releaseStop();
     await stopping;
   } finally {
     native.chainStatus = previous;

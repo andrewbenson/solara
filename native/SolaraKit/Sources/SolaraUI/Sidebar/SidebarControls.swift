@@ -17,6 +17,8 @@ final class SidebarIconButton: NSView {
   var onPress: (() -> Void)?
   var onKeyboardOrAccessibilityPress: (() -> Void)?
 
+  var symbolWidth: CGFloat { symbol.imageWidth }
+
   override var acceptsFirstResponder: Bool { onKeyboardOrAccessibilityPress != nil }
 
   override func keyDown(with event: NSEvent) {

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-public struct SettingsPlace {}
+public struct SettingsPlace { var detail: String? = nil }
 @MainActor public protocol SettingsPaneProvider {
   func isLoaded(_ place: SettingsPlace) -> Bool
   func prepare(_ place: SettingsPlace) async
@@ -10,6 +10,7 @@ public struct SettingsPlace {}
 }
 struct SyncPane: View {
   let model: SyncPaneModel
+  var detail: String? = nil
   var body: some View { EmptyView() }
 }
 enum SyncText { static func folderLabel(_ value: SyncFolderInfo) -> String { value.path } }
@@ -57,9 +58,9 @@ final class Evidence: @unchecked Sendable {
   func chooseSyncFolder() async -> String? { evidence.record("service-entry"); return nil }
   func turnOnSync(folder: String) async -> String? { evidence.record("service-entry"); return nil }
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult { evidence.record("service-entry"); return .unavailable }
-  func stopSync(deleteData: Bool, installation: String) async -> Bool {
+  func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
     evidence.record("service-entry")
-    return true
+    return .stopped
   }
   func syncNow() async {}
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) {}

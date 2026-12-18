@@ -32,6 +32,8 @@ sed -e "s/\$(AppIdentifierPrefix)/$team./g" -e "s/\$(PRODUCT_BUNDLE_IDENTIFIER)/
 ! grep -q '\$(' "$work/app.entitlements" || die "$entitlements_template uses a build setting this export doesn't expand"
 plutil -insert 'com\.apple\.application-identifier' -string "$app_id" "$work/app.entitlements"
 plutil -insert 'com\.apple\.developer\.team-identifier' -string "$team" "$work/app.entitlements"
+cp "$source_app/Contents/Info.plist" "$work/Info.plist"
+python3 -I "$(dirname "$0")/icloud-document-entitlements.py" "$work/profile.plist" "$work/Info.plist" "$work/app.entitlements" "$team" "$identity"
 plutil -lint -s "$work/app.entitlements" || die "the expanded entitlements aren't a valid plist"
 
 sign() {
@@ -57,6 +59,7 @@ identifier() {
 rm -rf "$app"
 mkdir -p "$(dirname "$app")"
 ditto "$source_app" "$app"
+cp "$work/Info.plist" "$app/Contents/Info.plist"
 cp "$profile" "$app/Contents/embedded.provisionprofile"
 while IFS= read -r -d '' code; do
   id="$(identifier "$code")"

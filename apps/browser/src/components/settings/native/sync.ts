@@ -9,6 +9,7 @@ import {
   setProfileSynced,
   setTypeSynced,
   stopSyncForSettings,
+  moveSyncFolder,
   syncNow,
   turnOnSync,
 } from "../../../sync/engine";
@@ -23,6 +24,7 @@ export const syncHandlers: Record<string, SettingsHandler> = {
   },
   "sync.enterRecoveryPhrase": (folder: string, text: string) => enterRecoveryPhrase(folder, text),
   "sync.stop": (deleteData: boolean, generation: number, device: string) => stopSyncForSettings(deleteData, generation, device),
+  "sync.moveFolder": moveSyncFolder,
   "sync.syncNow": () => syncNow(),
   "sync.setTypeSynced": (type: DataType, on: boolean) => setTypeSynced(type, on),
   "sync.setProfileSynced": (profileId: string, on: boolean) => setProfileSynced(profileId, on),

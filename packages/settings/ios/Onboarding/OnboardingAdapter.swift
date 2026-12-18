@@ -45,7 +45,13 @@ final class OnboardingAdapter: OnboardingServices {
   var onRecoveryPhraseConnected: ((Int) -> Void)?
   var onboardingSession: (() -> Int?)?
   var onboardingWindow: (() -> NSWindow?)?
-  private let discovery = OnboardingDiscoveryAdapter(folder: OnboardingAdapter.defaultSyncFolder)
+  private let discovery: OnboardingDiscoveryAdapter = {
+    let discovery = OnboardingDiscoveryAdapter(folder: OnboardingAdapter.defaultSyncFolder)
+    discovery.resolveDefault = {
+      await SyncAdapter().onboardingFolderInfo() ?? (OnboardingAdapter.defaultSyncFolder, "iCloud Drive › Solara Sync")
+    }
+    return discovery
+  }()
 
   static var defaultSyncFolder: URL {
     if let path = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"] {
@@ -61,6 +67,7 @@ final class OnboardingAdapter: OnboardingServices {
 
   var onboardingDiscovery: OnboardingDiscovering? { discovery }
   var onboardingSyncFolder: String? {
+    if let label = discovery.folderLabel { return label }
     let cloud = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
     if discovery.folder.deletingLastPathComponent().standardizedFileURL == cloud.standardizedFileURL {
       return "iCloud Drive › \(discovery.folder.lastPathComponent)"
@@ -102,6 +109,8 @@ final class OnboardingAdapter: OnboardingServices {
   func chooseOnboardingFolder(beforeChange: @MainActor () -> Bool) async -> Bool {
     guard let path = await SyncAdapter().chooseSyncFolder(), !Task.isCancelled else { return false }
     guard beforeChange() else { return false }
+    discovery.resolveDefault = nil
+    discovery.folderLabel = path
     discovery.folder = URL(fileURLWithPath: path, isDirectory: true)
     return true
   }

@@ -84,9 +84,10 @@ private func validBootstrap(_ doc: JSONObject) -> Bool {
 
   guard let installation = doc["installation"]?.object, validInstallation(installation),
     doc["joinTransaction"] == installation["transaction"], bootstrap["transaction"] == installation["transaction"],
-    bootstrap["generation"] == installation["generation"], doc["folder"] == installation["folder"], doc["deviceId"] == installation["deviceId"]
+    bootstrap["generation"] == installation["generation"], doc["deviceId"] == installation["deviceId"]
   else { return false }
   if phase == "stopped" { return stopGeneration > installation["stopGeneration"]!.number! }
+  guard doc["folder"] == installation["folder"] else { return false }
 
   guard doc["enabled"] == true, doc["stopGeneration"] == installation["stopGeneration"],
     doc["joining"] == .bool(phase != "ready" && phase != "onboarding-completed")

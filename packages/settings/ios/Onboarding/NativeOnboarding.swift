@@ -325,6 +325,15 @@ public enum OnboardingRead {
       "defaultBrowserRow": object(NativeOnboarding.drive("find", label))].merging(NativeOnboarding.probeSync) { current, _ in current }
   }
 
+  #if DEBUG
+  public static func fixture(windowId: String, action: String) -> [String: Any] {
+    guard ["home", "finish"].contains(action),
+      object(NativeOnboarding.drive("state", nil))["windowId"] as? String == windowId else { return ["active": false] }
+    return object(action == "home" ? NativeOnboarding.drive("go", "home:0") : NativeOnboarding.drive("finish", nil))
+  }
+
+  #endif
+
   public static func advance() -> [String: Any] { object(NativeOnboarding.drive("next", nil)) }
 
   public static func control(_ label: String) -> [String: Any] { object(NativeOnboarding.drive("control", label)) }

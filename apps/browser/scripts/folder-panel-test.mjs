@@ -1,217 +1,154 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { sidebarPositionSpecified, sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
-
-let nativePollDeadline = null;
-const evaluate = (body, options = {}) => {
-  if (nativePollDeadline !== null && nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms left");
-  return app.eval(body, { ...options, ...(nativePollDeadline === null ? {} : { timeout: 1000 }) });
-};
-const acceptSnapshot = async (deadline, accept, ...args) => {
-  const previous = nativePollDeadline;
-  nativePollDeadline = previous === null ? deadline : Math.min(previous, deadline);
-  try {
-    return await accept(...args);
-  } finally {
-    nativePollDeadline = previous;
-  }
-};
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertSidebarPosition, sidebarPositionSpecified, sidebarSession } from "./sidebar-position-test.mjs";
 
 const args = process.argv.slice(2);
-const appArg = args.find((a) => !a.startsWith("--"));
-if (!appArg || resolve(appArg).startsWith("/Applications/")) {
-  console.error("usage: node folder-panel-test.mjs <Debug Solara.app under apps/browser/build-*> [--keep-data] [--safe-mode]");
+const appArg = args.find((arg) => !arg.startsWith("--"));
+if (!appArg) {
+  console.error("usage: node folder-panel-test.mjs <Debug Solara.app> [--keep-data] [--safe-mode]");
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
 const safeMode = args.includes("--safe-mode");
 const suite = `solara-folder-panel-test-${process.pid}-${Date.now()}`;
 const scratch = mkdtempSync(join(tmpdir(), "ac-folder-panel-"));
+const data = join(scratch, "data");
 const rep = reporter(join(scratch, "folder-panel-test.log"), { name: "folder-panel-test" });
+const rowNames = ["FolderPanelRow#0", "FolderPanelRow#1", "FolderPanelRow#2"];
+const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= 0.5,
+  `${label}: expected ${expected}, got ${actual}`);
 
 let app;
-async function run() {
-  const data = join(scratch, "native");
-  app = await launch(resolve(appArg), { ...(sidebarPositionSpecified ? { session: session(sidebarSession({})) } : {}), data, onboarded: true, ...(safeMode ? { env: { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1" } } : {}) });
-  try {
-    await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devViewFrame && !!ac.pages.tileFolders" });
-    await sleep(4000);
-    const windowId = await evaluate(`return Object.keys(ac.store.getState().windows)[0];`);
-    if (safeMode) {
-      const status = await evaluate(`return globalThis.expo.modules.SolaraStoreAdapter.status();`);
-      assert.ok(status.active && status.safeMode === "option", `safe mode: ${JSON.stringify(status)}`);
-    }
-    await assertSidebarPosition(app, windowId);
-    const win = await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
-    const dev = (action) => evaluate(`return globalThis.expo.modules.SolaraCEF.devWindow(${win}, ${JSON.stringify(action)})`);
-    await dev("fakeActiveClicks");
-    const setup = JSON.parse(await evaluate(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      const ids = ["one", "two", "three"].map((n) => s.newTab(w, { url: "data:text/html,<title>" + n + "</title>" + n, background: true }));
-      s.pinTabs(ids, true);
-      return new Promise((r) => setTimeout(r, 800)).then(() => JSON.stringify({ w, ids, folder: ac.pages.tileFolders.make(ids) }))`));
-    assert.ok(setup.folder, "a folder made");
-    await sleep(1200);
-    const q = JSON.stringify;
-    const anchor = async () => JSON.parse(await evaluate(`return ac.pages.tileFolders.measure(${q(setup.w)}, ${q(setup.folder)}).then((a) => JSON.stringify(a))`));
-    const isOpen = () => evaluate(`return !!ac.pages.tileFolders.panel.getState().open`);
-    const nativePanel = (state) => state.windows.find((window) => window.id === setup.w)?.folderPanel;
-    const untilSnapshot = async (what, accept, ms = 5000) => {
-      const end = Date.now() + ms;
-      let last;
-      while (Date.now() < end) {
-        if (!app.alive) throw new Error(`${what}: app exited`);
-        if (Math.min(end, nativePollDeadline ?? Infinity) - Date.now() < 1000) break;
-        last = await app.snapshot({ windowId: setup.w, tabDrag: true }, { timeout: 1000 }).catch((error) => ({ error: error.message }));
-        if (Date.now() < end && !last.error && last.consistent && await acceptSnapshot(end, accept, last) && Date.now() < end) return last;
-        await sleep(100);
-      }
-      throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
-    };
-    const nativeClosed = async (what) => {
-      await untilSnapshot(what, async (state) => !nativePanel(state) && !(await isOpen()));
-    };
-    const active = () => evaluate(`const s = ac.store.getState(); const w = s.windows[${q(setup.w)}]; return w.activeTabIds[w.profileId]`);
-    const press = async (x, y) => {
-      await dev(`mouse:down:${x},${y}`);
-      await sleep(60);
-      await dev(`mouse:up:${x},${y}`);
-    };
-    const clickTile = async () => {
-      const tile = await anchor();
-      assert.ok(tile, "the folder tile is laid out");
-      await press(tile.x + tile.width / 2, tile.y + tile.height / 2);
-    };
-    const rowFrames = async () => {
-      const rows = [];
-      for (let i = 0; i < 3; i++) rows.push(JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraPages.devViewFrame(${win}, "FolderPanelRow#${i}")`)));
-      return rows.filter((r) => r.found).map(({ x, y, width, height }) => ({ x, y, width, height }));
-    };
-    const out = {};
-    const openedPanel = async (what) => {
-      await untilSnapshot(what, async (state) => {
-        out.opened = await isOpen();
-        out.rows = await rowFrames();
-        const tile = await anchor();
-        const sidebar = JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraPages.devViewFrame(${win}, "SidebarFolderPanelView")`));
-        out.native = sidebar.found;
-        const panel = nativePanel(state);
-        const window = state.windows.find((item) => item.id === setup.w);
-        const card = window?.sidebarDrag?.folderPanel;
-        if (!window || !tile || !sidebar.found || !card || panel?.folderId !== setup.folder || panel.rows.length !== 3 || out.rows.length !== 3 || !out.opened || panel.visible !== out.opened) return false;
-        const titlebar = window.frame.height - window.contentFrame.height;
-        assert.ok(Number.isFinite(titlebar), "the window titlebar height is measured");
-        assert.ok(sidebar.width > 12 && tile.width > 0 && tile.height > 0 && card.w > 0 && card.h > 0, "the sidebar, tile and card have visible frames");
-        assert.ok(Math.abs(card.x - sidebar.x - 6) <= 0.5, "the card is 6 pt inside the sidebar");
-        assert.ok(Math.abs(card.y - tile.y - tile.height - 6) <= 0.5, "the card is 6 pt below the tile");
-        assert.ok(Math.abs(card.w - Math.max(0, sidebar.width - 12)) <= 0.5, "the card width is the sidebar width minus 12 pt");
-        for (let i = 0; i < panel.rows.length; i++) {
-          const row = { ...out.rows[i], y: out.rows[i].y - titlebar };
-          for (const [index, key] of ["x", "y", "width", "height"].entries()) {
-            assert.ok(Math.abs(panel.rows[i][index] - row[key]) <= 0.5, `native row ${i} ${key} differs from the window measurement`);
-          }
-          assert.ok(Math.abs(row.x - card.x - 6.5) <= 0.5, `row ${i} is 6.5 pt inside the card`);
-          assert.ok(Math.abs(row.width - (card.w - 13)) <= 0.5, `row ${i} width is the card width minus 13 pt`);
-          if (i === panel.rows.length - 1) assert.ok(Math.abs(card.y + card.h - row.y - row.height - 9.5) <= 0.5, "the last row is 9.5 pt above the card bottom");
-          assert.ok(row.x >= card.x - 0.5 && row.y >= card.y - 0.5 && row.x + row.width <= card.x + card.w + 0.5 && row.y + row.height <= card.y + card.h + 0.5, `row ${i} is inside the card`);
-        }
-        return true;
-      });
-      return out.opened;
-    };
-    await clickTile();
-    await sleep(700);
-    await openedPanel("native folder panel");
-    if (out.rows[1]) out.rowFirstMouse = await dev(`firstMouse:${Math.round(out.rows[1].x + out.rows[1].width / 2)},${Math.round(out.rows[1].y + out.rows[1].height / 2)}`);
-    if (out.rows[1]) await press(out.rows[1].x + out.rows[1].width / 2, out.rows[1].y + out.rows[1].height / 2);
-    await sleep(500);
-    out.rowShows = (await active()) === setup.ids[1];
-    out.rowCloses = !(await isOpen());
-    {
-      const snapshot = await untilSnapshot("row selects a tab and closes the native panel", async (state) =>
-        !nativePanel(state) && !(await isOpen()) && state.windows.find((window) => window.id === setup.w)?.selectedTabId === await active()
-          && state.windows.find((window) => window.id === setup.w)?.selectedTabId === setup.ids[1]);
-      assert.equal(snapshot.windows.find((window) => window.id === setup.w)?.selectedTabId, setup.ids[1]);
-    }
-    await clickTile();
-    await sleep(700);
-    out.openedAgain = await openedPanel("native folder panel reopened before page click");
-    await press(800, 500);
-    await sleep(500);
-    out.pageCloses = !(await isOpen());
-    await nativeClosed("page click closes the native panel");
-    await clickTile();
-    await sleep(700);
-    const reopened = await openedPanel("native folder panel reopened before tile click");
-    await clickTile();
-    await sleep(700);
-    out.tileCloses = reopened && !(await isOpen());
-    await nativeClosed("tile click closes the native panel");
-    await clickTile();
-    await sleep(700);
-    await openedPanel("native folder panel reopened before Escape");
-    await dev("keys:0:\u001b:53");
-    await sleep(500);
-    out.escCloses = !(await isOpen());
-    await nativeClosed("Escape closes the native panel");
-
-    const second = JSON.parse(await evaluate(`const s = ac.store.getState(); const w = ${q(setup.w)};
-      const ids = ["four", "five", "six"].map((n) => s.newTab(w, { url: "data:text/html,<title>" + n + "</title>" + n, background: true }));
-      s.pinTabs(ids, true);
-      return new Promise((r) => setTimeout(r, 800)).then(() => JSON.stringify({ ids, folder: ac.pages.tileFolders.make(ids) }))`));
-    assert.ok(second.folder && second.folder !== setup.folder, "a second folder made");
-    await sleep(1200);
-    const anchorOf = async (folderId) => JSON.parse(await evaluate(`return ac.pages.tileFolders.measure(${q(setup.w)}, ${q(folderId)}).then((a) => JSON.stringify(a))`));
-    const clickFolder = async (folderId) => {
-      const tile = await anchorOf(folderId);
-      assert.ok(tile, `folder ${folderId} is laid out`);
-      await press(tile.x + tile.width / 2, tile.y + tile.height / 2);
-    };
-    const storeOwns = async () => (await evaluate(`const status = globalThis.expo.modules.SolaraStoreAdapter.status(); return status.active === true && status.frozen === false`)) === true;
-    const storeFrozen = async () => (await evaluate(`const status = globalThis.expo.modules.SolaraStoreAdapter.status(); return status.active === true && status.frozen === true`)) === true;
-    const jsOwns = () => evaluate(`return ac.nativePages.ownsLive()`);
-
-    await clickFolder(setup.folder);
-    await sleep(700);
-    await openedPanel("native folder panel open before the ownership flip");
-    out.ownedBefore = (await storeOwns()) && (await jsOwns()) === true;
-    await evaluate(`return globalThis.expo.modules.SolaraStoreAdapter.freeze()`);
-    await untilSnapshot("the flip closes the native panel", async (state) => !nativePanel(state) && !(await isOpen()) && (await storeFrozen()));
-    out.flipCloses = true;
-    out.jsStillOwns = (await jsOwns()) === true;
-    await clickFolder(second.folder);
-    await sleep(700);
-    await nativeClosed("after freeze the next folder opens no native or JS panel");
-    assert.match(app.output(), /\[sidebar\] folder refused:/, "the folder click logs a refusal");
-    out.flipRefuses = true;
-    rep.say(`native: ${JSON.stringify(out)}`);
-    return out;
-  } finally {
-    await app.quit();
-    if (safeMode) try { execFileSync("defaults", ["delete", suite], { stdio: "ignore" }); } catch {}
-    if (!keep) rmSync(data, { recursive: true, force: true });
+try {
+  app = await launch(resolve(appArg), {
+    data, probe: true, onboarded: true,
+    ...(sidebarPositionSpecified ? { session: session(sidebarSession({})) } : {}),
+    env: {
+      SOLARA_REACT_NATIVE: "0",
+      ...(safeMode ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1" } : {}),
+    },
+  });
+  const ready = await app.waitForSnapshot({}, ({ windows }) => windows.some(({ kind, visible }) => kind === "browser" && visible));
+  const windowId = ready.windows.find(({ kind, visible }) => kind === "browser" && visible).id;
+  const driver = (action, args = {}) => app.probe("sidebar.driver", { action, windowId, ...args });
+  const refusal = () => app.probe("workspace.refusalSnapshot", { windowId });
+  const click = async (x, y) => {
+    const { result } = await driver("mouse", { event: "down", count: 1, x, y });
+    await sleep(60);
+    await driver("mouse", { event: "up", count: 1, x, y });
+    assert.ok(result, `the window receives the click at ${x},${y}`);
+    return result;
+  };
+  const point = (frame, offset = 0) => ({ x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 + offset });
+  const clickAt = ({ x, y }) => click(x, y);
+  const view = (state) => state.windows.find(({ id }) => id === windowId);
+  const awaitPanel = (accept, options = {}) => app.waitForSnapshot({ windowId, ...options }, (state) => {
+    const window = view(state);
+    return window && accept(window);
+  });
+  if (safeMode) {
+    const launchState = await app.probe("storeUnavailable.state");
+    assert.equal(launchState.safeMode, true);
+    assert.equal(launchState.safeModeReason, "option");
   }
+  await assertSidebarPosition(app, windowId);
+  await driver("simulateActiveClicks");
+  const make = async (batch) => {
+    const fixture = await driver("folderFixture", { batch });
+    const { folderId } = fixture;
+    assert.ok(folderId, `the ${batch} folder was created`);
+    assert.equal(fixture.ids.length, 3);
+    await app.waitForSnapshot({ windowId }, ({ tabs }) => fixture.ids.every((id) =>
+      tabs.some((tab) => tab.id === id && tab.pinned && tab.tileFolderId === folderId)));
+    return fixture;
+  };
+  const clickTile = async (id) => {
+    const deadline = Date.now() + 5000;
+    let frame;
+    do {
+      ({ frame } = await app.probe("sidebar.row", { windowId, id }, { timeout: 1000 }));
+      if (frame?.width > 0 && frame.height > 0) break;
+      await sleep(100);
+    } while (Date.now() < deadline);
+    assert.ok(frame?.width > 0 && frame.height > 0, `folder ${id} has a visible tile`);
+    const window = view(await app.snapshot({ windowId }));
+    await clickAt(point(frame, window.frame.height - window.contentFrame.height));
+    return frame;
+  };
+
+  await rep.check("the native folder tile opens and closes, and frozen workspace clicks are refused", async () => {
+    const first = await make("first");
+    const open = async () => {
+      const tile = await clickTile(first.folderId);
+      const state = await awaitPanel((window) => window.folderPanel?.folderId === first.folderId &&
+        window.folderPanel.visible && window.folderPanel.rows.length === 3 && window.sidebarDrag?.folderPanel &&
+        ["SidebarFolderPanelView", ...rowNames].every((name) => window.viewFrames[name]?.found),
+      { tabDrag: true, viewFrames: ["SidebarFolderPanelView", ...rowNames] });
+      return { ...view(state), tile };
+    };
+    const close = (selected) => awaitPanel((window) => !window.folderPanel?.visible &&
+      (selected === undefined || window.selectedTabId === selected));
+
+    const opened = await open();
+    const { folderPanel, tile } = opened;
+    const card = opened.sidebarDrag.folderPanel;
+    const sidebar = opened.viewFrames.SidebarFolderPanelView;
+    const titlebar = opened.frame.height - opened.contentFrame.height;
+    assert.ok(Number.isFinite(titlebar));
+    assert.ok(sidebar.width > 12 && card.w > 0 && card.h > 0, "native sidebar and card are visible");
+    near(card.x, sidebar.x + 6, "card is inset 6 pt from the sidebar");
+    near(card.y, tile.y + tile.height + 6, "card is 6 pt below the folder tile");
+    near(card.w, sidebar.width - 12, "card is inset 6 pt on each side");
+    for (const [index, [x, y, width, height]] of folderPanel.rows.entries()) {
+      const measured = opened.viewFrames[rowNames[index]];
+      for (const [actual, expected, label] of [
+        [x, measured.x, "x"], [y, measured.y - titlebar, "y"], [width, measured.width, "width"], [height, measured.height, "height"],
+      ]) near(actual, expected, `row ${index} measured ${label}`);
+      near(x, card.x + 6.5, `row ${index} leading inset`);
+      near(width, card.w - 13, `row ${index} width`);
+      near(height, 34, `row ${index} height`);
+      assert.ok(x >= card.x - 0.5 && y >= card.y - 0.5 && x + width <= card.x + card.w + 0.5 &&
+        y + height <= card.y + card.h + 0.5, `row ${index} stays inside the card`);
+      if (index > 0) near(y - folderPanel.rows[index - 1][1], 37, `row ${index} pitch`);
+      if (index === 2) near(card.y + card.h - y - height, 9.5, "last row bottom inset");
+    }
+    const target = point(opened.viewFrames[rowNames[1]]);
+    const firstMouse = await driver("firstMouse", target);
+    assert.match(firstMouse.result, /^1 (SolaraUI\.)?FolderPanelRow\b/, "a row takes the first click in a background window");
+    await clickAt(target);
+    await close(first.ids[1]);
+
+    await open();
+    assert.match(await click(800, 500), /RenderWidgetHostViewCocoa/, "the outside click reaches the page");
+    await close();
+    await open();
+    await clickTile(first.folderId);
+    await close();
+    await open();
+    await app.probe("input.key", { windowId, key: "\u001b", keyCode: 53, modifiers: [], send: true });
+    await close();
+
+    const second = await make("second");
+    assert.notEqual(second.folderId, first.folderId);
+    await open();
+    assert.equal((await refusal()).frozen, false);
+    assert.equal((await app.probe("workspace.freeze", { windowId })).frozen, true);
+    await close();
+    const frozen = await refusal();
+    await clickTile(second.folderId);
+    await sleep(700);
+    await close();
+    assert.deepEqual(await refusal(), frozen, "the refused click leaves the frozen workspace unchanged");
+    assert.match(app.output(), /\[sidebar\] folder refused:/, "the frozen folder click logs a refusal");
+  });
+} finally {
+  await app?.quit();
+  if (safeMode) try { execFileSync("defaults", ["delete", suite], { stdio: "ignore" }); } catch {}
+  if (!keep) rmSync(data, { recursive: true, force: true });
 }
-
-await rep.check("a native folder tile opens the panel; a row selects its tab; the page, tile and Escape close it; after the store stands down, folder clicks are refused", async () => {
-  const panel = await run();
-  assert.ok(panel.native, "a SidebarFolderPanelView");
-  assert.ok(panel.opened, "opened");
-  assert.equal(panel.rows.length, 3, "three member rows");
-  for (let i = 0; i < panel.rows.length; i++) {
-    assert.ok(panel.rows[i].width > 0, `row ${i} has a visible frame`);
-    assert.ok(Math.abs(panel.rows[i].height - 34) <= 0.5, `row ${i} is 34 pt high`);
-    if (i > 0) {
-      assert.ok(Math.abs(panel.rows[i].y - panel.rows[i - 1].y - 37) <= 0.5, "member rows have a 37 pt pitch");
-      assert.ok(Math.abs(panel.rows[i].x - panel.rows[0].x) <= 0.5 && Math.abs(panel.rows[i].width - panel.rows[0].width) <= 0.5, "member rows share the panel's column");
-    }
-  }
-  for (const key of ["rowShows", "rowCloses", "openedAgain", "pageCloses", "tileCloses", "escCloses"]) assert.equal(panel[key], true, key);
-  assert.match(String(panel.rowFirstMouse), /^1 (SolaraUI\.)?FolderPanelRow\b/, "a panel row takes a click in a background window");
-  for (const key of ["ownedBefore", "flipCloses", "flipRefuses"]) assert.equal(panel[key], true, key);
-});
-process.exit(rep.summary() ? 0 : 1);
+process.exitCode = rep.summary() ? 0 : 1;

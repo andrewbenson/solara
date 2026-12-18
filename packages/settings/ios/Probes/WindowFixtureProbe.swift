@@ -37,9 +37,19 @@ public enum WindowFixtureProbe {
     }
   }
 
-  public static func openProfileForm(_ windowId: String, store: Store) {
-    NativeSidebarMenus.requestProfileCreation(windowId: windowId, store: store, presetName: "B3 Work",
-      presetShareWith: "default", finished: { _ in })
+  public static func openProfileForm(_ windowId: String, store: Store, name: String = "B3 Work", shareWith: String = "default") {
+    NativeSidebarMenus.requestProfileCreation(windowId: windowId, store: store, presetName: name,
+      presetShareWith: shareWith, finished: { _ in })
+  }
+
+  public static func chromiumSecurity(_ tabId: String) async -> String? {
+    guard let issuer = PageIssuer.shared, let binding = issuer.binding(tabId: tabId) else { return nil }
+    return await withCheckedContinuation { reply in
+      issuer.issue(tabId: tabId, identity: binding.identity, command: .getSecurityInfo) { result in
+        let value = (try? result.get())?.foundation as? [String: Any]
+        reply.resume(returning: value?["chromium"] as? String)
+      }
+    }
   }
 
   public static func scheduler(_ task: String, options: [String: Any]) throws -> [String: Any] {

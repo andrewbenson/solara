@@ -3,22 +3,7 @@ import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.m
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
-
-let nativePollDeadline = null;
-const evaluate = (body, options = {}) => {
-  if (nativePollDeadline !== null && nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms left");
-  return app.eval(body, { ...options, ...(nativePollDeadline === null ? {} : { timeout: 1000 }) });
-};
-const acceptSnapshot = async (deadline, accept, ...args) => {
-  const previous = nativePollDeadline;
-  nativePollDeadline = previous === null ? deadline : Math.min(previous, deadline);
-  try {
-    return await accept(...args);
-  } finally {
-    nativePollDeadline = previous;
-  }
-};
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, port] = process.argv.slice(2);
 if (!appArg) {
@@ -29,7 +14,6 @@ const pass = "native";
 const scratch = mkdtempSync(join(tmpdir(), "ac-hover-shift-"));
 const data = join(scratch, "data");
 const rep = reporter(join(scratch, "hover-shift-test.log"), { name: `hover-shift-test ${pass}` });
-const file = join(data, "report.pdf");
 
 const ids = ["pin1", "pin2", "a1", "a2", "a3", "b1", "b2", ...Array.from({ length: 12 }, (_, i) => `t${i}`)];
 const tab = (id) => {
@@ -41,29 +25,29 @@ const tab = (id) => {
 let app;
 try {
   app = await launch(resolve(appArg), {
-    data, port, probe: true, files: { "report.pdf": "%PDF-1.4\n" },
-    session: session(sidebarSession({ profiles: ["Personal", "Work"], windows: [{ id: "w1", tabIds: ids, activeTabIds: { default: "t2" } }], tabs: ids.map(tab) })),
-    ready: "return !!ac.hoverShift",
+    data, port, probe: true, onboarded: true, files: { "report.pdf": "%PDF-1.4\n" },
+    env: { SOLARA_REACT_NATIVE: "0", SOLARA_NATIVE_WINDOW_LAYOUT: "1" },
+    session: session(sidebarSession({
+      profiles: ["Personal", "Work"],
+      windows: [{ id: "w1", tabIds: ids, activeTabIds: { default: "t2" } }],
+      tabs: ids.map(tab),
+      groups: [
+        { id: "open", windowId: "w1", profileId: "default", name: "Open group", color: "gray", collapsed: false, pinned: false, tabIds: ["a1", "a2", "a3"], createdAt: 1 },
+        { id: "shut", windowId: "w1", profileId: "default", name: "Shut group", color: "blue", collapsed: true, pinned: false, tabIds: ["b1", "b2"], createdAt: 2 },
+      ],
+    })),
   });
+  await app.waitForSnapshot({ windowId: "w1" }, (state) => state.windows[0]?.shell?.contract?.nativeLayout === true);
   await assertSidebarPosition(app);
-  const ac = (body) => evaluate(body, { timeout: 120000 });
-  const untilSnapshot = async (what, accept, ms = 8000, args = {}) => {
-    const end = Date.now() + ms;
-    let last;
-    while (Date.now() < end) {
-      if (!app.alive) throw new Error(`${what}: app exited`);
-      if (Math.min(end, nativePollDeadline ?? Infinity) - Date.now() < 1000) break;
-      last = await app.snapshot({ windowId: "w1", ...args }, { timeout: 1000 });
-      assert.equal(last.schema, 1);
-      if (Date.now() < end && last.consistent && await acceptSnapshot(end, accept, last) && Date.now() < end) return last;
-      await sleep(60);
-    }
-    throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
-  };
+  const page = (action, args = {}) => app.probe("page.inspect", { action, windowId: "w1", ...args });
+  const layout = (tabLayout) => app.probe("layout.fixture", { action: "settings", windowId: "w1", settings: { tabLayout } });
+  const download = (operation) => app.probe("driver.b", { action: "sidebarDownload", windowId: "w1", operation });
   const hoverNative = async (area, expected) => {
-    const first = await untilSnapshot(`${area} hover targets`, (s) => s.windows[0]?.hoverLayout?.targets?.length > 0, 8000, { hoverArea: area });
+    const first = await app.waitForSnapshot({ windowId: "w1", hoverArea: area }, (state) =>
+      state.consistent && state.windows[0]?.shell?.contract?.nativeLayout === true &&
+      state.windows[0]?.hoverLayout?.targets?.length > 0 && (area !== "sidebar" || Boolean(state.windows[0]?.sidebarShell)));
     const targets = first.windows[0].hoverLayout.targets;
-    assert.equal(targets.length, expected, "native/JS hovered target count");
+    assert.equal(targets.length, expected, "snapshot and native sweep cover the same number of targets");
     assert.ok(targets.length <= 128, "bounded hover targets");
     if (area === "downloads") assert.ok(first.windows[0].hoverLayout.hosts > 0, "native downloads host is shown");
     let moved = 0;
@@ -93,27 +77,13 @@ try {
     assert.equal(moved, 0, `${area}: native element frames stay fixed through hover`);
     return moved;
   };
-  const nativeDownloadShifts = async () => {
-    const r = JSON.parse(await ac(`return globalThis.expo.modules.SolaraDownloads.devHoverShifts();`));
-    if (!r.hosts) throw new Error("the native downloads list isn't shown");
-    return { hovered: r.hovered, shifts: r.shifts, forced: r.forced ?? null };
-  };
-
-  const items = await ac(`
-    const s = ac.store.getState();
-    s.createGroup(["a1", "a2", "a3"], { name: "Open group" });
-    const shut = s.createGroup(["b1", "b2"], { name: "Shut group", color: "blue" });
-    s.updateGroup(shut, { collapsed: true });
-    const pr = (n, extra) => ({ number: n, repo: "solara/app", author: "a", authorAvatar: null, draft: false, headRef: "h" + n, baseRef: "main",
-      review: null, mergeable: "mergeable", checks: [], comments: 0, unresolvedThreads: 0, additions: 1, deletions: 1, changedFiles: 1, ...extra });
-    const item = (n, extra) => ({ id: "pr" + n, source: "github", url: "https://example.com/pr/" + n, title: "Pull request " + n + " with a long title",
-      subtitle: "", icon: null, updatedAt: Date.now() - n, section: "authored", pr: pr(n, extra) });
-    const items = [item(1, { review: "approved" }), item(2, {}), item(3, { mergeable: "conflicting" })];
-    s.upsertDownload({ id: "d1", url: "https://example.com/report.pdf", filename: "report.pdf", path: ${JSON.stringify(file)},
-      state: "finished", paused: false, received: 9, total: 9, speed: 0, mimeType: "application/pdf" });
-    s.setDownloadsOpen("w1", false);
-    return items;
-  `);
+  const pr = (n, extra) => ({ number: n, repo: "solara/app", author: "a", authorAvatar: null, draft: false, headRef: "h" + n, baseRef: "main",
+    review: null, mergeable: "mergeable", checks: [], comments: 0, unresolvedThreads: 0, additions: 1, deletions: 1, changedFiles: 1, ...extra });
+  const item = (n, extra) => ({ id: "pr" + n, source: "github", url: "https://example.com/pr/" + n, title: "Pull request " + n + " with a long title",
+    subtitle: "", icon: null, updatedAt: Date.now() - n, section: "authored", pr: pr(n, extra) });
+  const items = [item(1, { review: "approved" }), item(2, {}), item(3, { mergeable: "conflicting" })];
+  await download("addReport");
+  await download("close");
   const { folderId } = await app.probe("live.fixture", {
     seed: { profileId: "default", kind: "pullRequests", sources: ["github"], items, collapsed: false },
   });
@@ -124,47 +94,23 @@ try {
   assert.notEqual((await openItem(items[2].id)).tabId, first.tabId);
   await sleep(1500);
 
-  const surfaces = [
-    ["sidebar", `ac.store.getState().updateSettings({ tabLayout: "sidebar" });`, ["Sidebar"]],
-    ["tab strip", `ac.store.getState().updateSettings({ tabLayout: "top" });`, ["TopTabStrip"]],
-    ["downloads", `ac.store.getState().updateSettings({ tabLayout: "sidebar" }); ac.store.getState().setDownloadsOpen("w1", true);`, ["DownloadsPopover"]],
-  ];
-  for (const [name, setup, scopes] of surfaces) {
+  for (const [name, area, tabLayout] of [
+    ["sidebar", "sidebar", "sidebar"],
+    ["tab strip", "topStrip", "top"],
+    ["downloads", "downloads", "sidebar"],
+  ]) {
     await rep.check(name, async () => {
-      await ac(`${setup} return true;`);
+      await layout(tabLayout);
+      if (area === "downloads") await download("open");
       await sleep(1200);
-      const native = name === "sidebar";
-      const nativeLayout = await ac(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then(s => s?.nativeLayout === true);`);
-      const nativeStrip = name === "tab strip" && (nativeLayout || (await ac(`return globalThis.expo.modules.SolaraHosted.kinds().includes("topStrip");`)));
-      const nativeDownloads = name === "downloads" && (!!JSON.parse(await ac(`return globalThis.expo.modules.SolaraDownloads.devHoverShifts();`)).hosts);
-      const capabilitySnapshot = await untilSnapshot("hosted hover capabilities", async (s) => {
-        if (nativeLayout) return s.windows[0]?.shell?.contract?.nativeLayout === true && (name !== "sidebar" || !!s.windows[0]?.sidebarShell);
-        if (!Array.isArray(s.hostedKinds)) return false;
-        if (native) return s.hostedKinds.includes("sidebar") === await ac(`return globalThis.expo.modules.SolaraHosted.kinds().includes("sidebar");`) && s.hostedKinds.includes("sidebar");
-        if (name === "tab strip") return s.hostedKinds.includes("topStrip") === await ac(`return globalThis.expo.modules.SolaraHosted.kinds().includes("topStrip");`) && s.hostedKinds.includes("topStrip") === nativeStrip;
-        return true;
-      });
-      if (!nativeLayout && name === "sidebar") assert.equal(capabilitySnapshot.hostedKinds.includes("sidebar"), native);
-      if (!nativeLayout && name === "tab strip") assert.equal(capabilitySnapshot.hostedKinds.includes("topStrip"), nativeStrip);
-      const { hovered, shifts, forced = null } = nativeDownloads
-        ? await nativeDownloadShifts()
-        : native
-        ? await ac(`return globalThis.expo.modules.SolaraHosted.sidebarHoverShifts("w1").then((json) => JSON.parse(json)).then((r) => ({ hovered: r.hovered, shifts: r.shifts.map((s) => ({ hovered: s, view: "native row", before: [], after: [] })) }));`)
-        : nativeStrip
-        ? await ac(`return globalThis.expo.modules.SolaraTopStrip.hoverShifts("w1").then((json) => JSON.parse(json)).then((r) => ({ hovered: r.hovered.length, shifts: r.shifts.map((s) => ({ hovered: s, view: "native strip item", before: [], after: [] })) }));`)
-        : await ac(`return ac.hoverShift.check({ scopes: ${JSON.stringify(scopes)} });`);
-      if (!hovered) throw new Error("nothing hover-tracked found");
-      if (native || nativeStrip || nativeDownloads) {
-        const area = nativeDownloads ? "downloads" : native ? "sidebar" : "topStrip";
-        const nativeMoved = await hoverNative(area, hovered);
-        assert.equal(nativeMoved, shifts.length, "native/JS hover shift count");
-      }
-      if (shifts.length) {
-        throw new Error([`${shifts.length} views moved or resized (${hovered} hovered)`,
-          ...shifts.slice(0, 20).flatMap((s) => [`hovering ${s.hovered}`, `  ${s.view}: ${s.before.join(", ")} -> ${s.after.join(", ")}`])].join("\n"));
-      }
-      if (forced) rep.say(`${name}: hover tracking areas installed by the check (forced: ${forced})`);
-      return `${hovered} hovered views, nothing moved${forced ? ` (forced: ${forced})` : ""}`;
+      const sweep = area === "downloads" ? await page("downloadHover") : await page("hoverSweep", { area });
+      if (area === "downloads") assert.ok(sweep.hosts > 0, "the native downloads host is shown");
+      const hovered = Array.isArray(sweep.hovered) ? sweep.hovered.length : sweep.hovered;
+      assert.ok(hovered > 0, "the mounted views have hover-tracked targets");
+      assert.deepEqual(sweep.shifts, [], `${area}: native hover sweep keeps views fixed`);
+      assert.equal(await hoverNative(area, hovered), sweep.shifts.length);
+      if (sweep.forced) rep.say(`${name}: hover tracking areas installed by the check (forced: ${sweep.forced})`);
+      return `${hovered} hovered views, nothing moved`;
     });
   }
 } catch (error) {

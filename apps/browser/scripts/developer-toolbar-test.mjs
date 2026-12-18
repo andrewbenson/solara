@@ -10,12 +10,14 @@ edited (⌘L), and checks:
   - the stripes cover the toolbar band from its top to its bottom, across its width.
 Exits 1 on any failure.`;
 
-import { mkdtempSync, readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
 import { developerPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const argv = process.argv.slice(2);
@@ -25,6 +27,8 @@ if (!argv.length || argv.includes("-h") || argv.includes("--help")) {
 }
 const app = resolve(argv[0]);
 const scratch = argv.includes("--keep") ? resolve(argv[argv.indexOf("--keep") + 1]) : mkdtempSync(join(tmpdir(), "ac-developer-toolbar-"));
+
+mkdirSync(scratch, { recursive: true });
 
 function readPng(path) {
   const buf = readFileSync(path);
@@ -104,92 +108,86 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const results = {};
-let failed = 0;
-const check = (name, ok, detail) => {
-  if (!ok) failed++;
-  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `  (${detail})` : ""}`);
-};
-
-for (const side of ["native"]) {
-  const instance = await launch(app, { data: join(scratch, `data-${side}`), fresh: true, onboarded: true });
-  const inApp = (body) => instance.eval(body, { timeout: 30000 });
-  const untilSnapshot = async (what, accept, ms = 5000) => {
-    const end = Date.now() + ms;
-    let last;
-    while (Date.now() < end) {
-      last = await instance.snapshot().catch((error) => ({ error: error.message }));
-      if (!last.error && accept(last)) return last;
-      await sleep(100);
-    }
-    throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
-  };
-  try {
-    const w = await inApp(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; s.setWindowFrame(w, [80, 80, 1280, 800]); return w;`);
-    for (const appearance of ["light", "dark"]) {
-      const shots = { rest: join(scratch, `${side}-${appearance}-rest.png`), edit: join(scratch, `${side}-${appearance}-edit.png`) };
-      const r = await inApp(`
-        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-        const s = ac.store.getState(), w = ${JSON.stringify(w)};
-        s.closePanel(w);
-        s.updateSettings({ appearance: ${JSON.stringify(appearance)} });
-        s.newTab(w, { url: ${JSON.stringify(`${base}/some/path?x=1`)} });
-        let level = null;
-        return sleep(3000)
-          .then(() => {
-            const st = ac.store.getState(), win = st.windows[w];
-            level = ac.pageState.getState().pages[win.activeTabIds[win.profileId]]?.security?.chromium ?? null;
-            return ac.shell.devSnapshotWindow(w, ${JSON.stringify(shots.rest)});
-          })
-          .then(() => ac.runCommand({ command: "focusCommandBar", arg: null, windowId: w }))
-          .then(() => sleep(900))
-          .then(() => ac.shell.devSnapshotWindow(w, ${JSON.stringify(shots.edit)}))
-          .then(() => ({ level, panel: ac.store.getState().windowUi[w]?.panel?.open ?? false, frame: ac.store.getState().windows[w].frame }));`);
-      await inApp(`return ac.shell.devTypeKeys(${JSON.stringify(w)}, "\\u001b", 20).then(() => new Promise((r) => setTimeout(r, 400))).then(() => 1);`);
-      const rest = readPng(shots.rest), edit = readPng(shots.edit);
-      const scale = Math.round(rest.width / r.frame[2]);
-      const field = [Math.round(336 * scale), Math.round(10 * scale), Math.round(rest.width - 200 * scale), Math.round(42 * scale)];
-      const dark = appearance === "dark";
-      results[`${side}-${appearance}`] = {
-        rest: inkBox(rest, dark, field), edit: inkBox(edit, dark, field), red: redPixels(rest, field), level: r.level, panel: r.panel,
-        stripes: [8, 44].map((y) => striped(rest, scale, y, 300, rest.width / scale - 12)),
-        row: [5, 44].flatMap((y) => Array.from({ length: rest.width }, (_, x) => rgb(rest, x, Math.round(y * scale)).join(","))),
-      };
-    }
-    const edits = await inApp(`
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      const s = ac.store.getState(), w = ${JSON.stringify(w)};
-      const url = () => { const st = ac.store.getState(), win = st.windows[w]; return st.tabs[win.activeTabIds[win.profileId]].url; };
-      const cmdL = () => ac.runCommand({ command: "focusCommandBar", arg: null, windowId: w });
-      cmdL();
-      return sleep(800)
-        .then(() => ac.shell.devTypeKeys(w, ${JSON.stringify(`${base}/other\r`)}, 20))
-        .then(() => sleep(2000))
-        .then(() => { const went = url(); cmdL(); return sleep(800).then(() => ac.shell.devTypeKeys(w, "junk\\u001b", 20)).then(() => sleep(800)).then(() => ({ went, kept: url(), panel: ac.store.getState().windowUi[w]?.panel?.open ?? false })); });`);
-    results[`${side}-edits`] = edits;
-    const snapshot = await untilSnapshot("the edited URL", (state) => state.windows.some((window) => window.id === w &&
-      state.tabs.some((tab) => tab.id === window.selectedTabId && tab.url === edits.kept)));
-    const selected = snapshot.windows.find((window) => window.id === w)?.selectedTabId;
-    results[`${side}-native-url`] = snapshot.tabs.find((tab) => tab.id === selected)?.url;
-  } finally {
-    await instance.quit();
-  }
-}
-server.close();
-
+const windowId = "w1";
+const startURL = `${base}/some/path?x=1`;
+const otherURL = `${base}/other`;
 const near = (a, b) => !!a && !!b && ["left", "right", "top", "bottom"].every((k) => Math.abs(a[k] - b[k]) <= 1);
-const box = (b) => (b ? `${b.left}-${b.right} × ${b.top}-${b.bottom}` : "none");
-for (const appearance of ["light", "dark"]) {
-  const nat = results[`native-${appearance}`];
-  check(`${appearance}: loopback is Chromium's NONE and shows no not-secure badge`, nat.level === "none" && nat.red === 0, `level ${nat.level}, red px ${nat.red}`);
-  check(`${appearance}: the URL doesn't move when editing starts`, near(nat.edit, nat.rest), `rest ${box(nat.rest)}, edit ${box(nat.edit)}`);
-  check(`${appearance}: ⌘L edits in place, no command bar`, !nat.panel, `panel ${nat.panel}`);
-  check(`${appearance}: the stripes fill the toolbar band, top and bottom`, nat.stripes.every((r) => r.ok),
-    nat.stripes.map((r) => `${r.ok ? "striped" : "plain"} ${r.spread}`).join(" / "));
+let instance;
+try {
+  instance = await launch(app, {
+    data: join(scratch, "data"), fresh: true, onboarded: true, probe: true,
+    env: { SOLARA_REACT_NATIVE: "0" },
+    session: session({
+      windows: [{ id: windowId, frame: [80, 80, 1280, 800], activeTabIds: { default: "dev" } }],
+      tabs: [{ id: "dev", url: startURL }],
+      settings: { appearance: "light", addressBar: "toolbar" },
+    }),
+  });
+  const window = windowFixture(instance, windowId);
+  const backdropChecks = [];
+  const press = (key, keyCode, modifiers = []) => instance.probe("input.key", {
+    windowId, key, keyCode, modifiers, ...(modifiers.length ? { send: true } : { responder: true }),
+  });
+  const edit = async () => {
+    await press("l", 37, ["command"]);
+    const state = await instance.waitForSnapshot({ windowId }, ({ windows }) =>
+      /NSTextView|NSTextField|FieldEditor|TextField/.test(windows[0]?.firstResponder));
+    assert.equal(state.windows[0].panelOpen, false, "Cmd-L edits in place");
+  };
+  const capture = async (name) => {
+    const result = await instance.probe("view.capture", { windowId }, { timeout: 10000 });
+    const artifact = join(instance.data, result.artifact);
+    const path = join(scratch, `${name}.png`);
+    copyFileSync(artifact, path);
+    unlinkSync(artifact);
+    const image = readPng(path);
+    assert.equal(image.width, result.width);
+    assert.equal(image.height, result.height);
+    return { image, scale: result.scale };
+  };
+  await window.until("loopback document loaded", (state) =>
+    state.active === "dev" && state.tabs.dev.title === "dev" && state.live.dev?.isLoading === false);
+  for (const appearance of ["light", "dark"]) {
+    await window.settings({ appearance });
+    await sleep(900);
+    const security = await window.command("developerSecurity");
+    assert.equal(security.chromium, "none", "loopback Chromium security level");
+    const { image: rest, scale } = await capture(`${appearance}-rest`);
+    await edit();
+    await sleep(900);
+    const { image: editing } = await capture(`${appearance}-edit`);
+    await press("\u001b", 53);
+    const field = [Math.round(336 * scale), Math.round(10 * scale), Math.round(rest.width - 200 * scale), Math.round(42 * scale)];
+    assert.equal(redPixels(rest, field), 0, `${appearance}: no red not-secure badge`);
+    const startInk = inkBox(rest, appearance === "dark", field);
+    const editInk = inkBox(editing, appearance === "dark", field);
+    assert.ok(near(startInk, editInk), `${appearance}: URL ink moved ${JSON.stringify({ startInk, editInk })}`);
+    for (const y of [8, 44]) {
+      backdropChecks.push({ appearance, y, ...striped(rest, scale, y, 300, rest.width / scale - 12) });
+    }
+  }
+
+  await edit();
+  assert.equal((await window.command("developerType", { text: otherURL })).delivered, true);
+  await press("\r", 36);
+  await window.until("Return navigates the selected tab", (state) => state.active === "dev" &&
+    state.tabs.dev.url === otherURL && state.live.dev?.isLoading === false);
+  const page = await instance.page("/other");
+  assert.equal(await page.eval("location.href"), otherURL, "the renderer committed the typed URL");
+  await edit();
+  assert.equal((await window.command("developerType", { text: "junk" })).delivered, true);
+  await press("\u001b", 53);
+  await sleep(800);
+  const final = await instance.snapshot({ windowId });
+  assert.equal(final.windows[0].selectedTabId, "dev");
+  assert.equal(final.windows[0].panelOpen, false);
+  assert.equal(final.tabs.find((tab) => tab.id === "dev")?.url, otherURL, "Escape keeps the committed native URL");
+  assert.equal(await page.eval("location.href"), otherURL, "Escape keeps the committed renderer URL");
+  const missingStripes = backdropChecks.filter(({ ok }) => !ok);
+  assert.deepEqual(missingStripes, [], "developer stripes fill the top and bottom of the toolbar in both appearances");
+  console.log(`PASS Developer Mode toolbar (captures in ${scratch})`);
+} finally {
+  await instance?.quit();
+  server.closeAllConnections();
+  server.close();
 }
-const e = results["native-edits"];
-check("Return goes to the typed URL, Escape keeps it", e.went.endsWith("/other") && e.kept === e.went && !e.panel, JSON.stringify(e).replace(base, ""));
-check("native snapshot keeps the selected tab at the edited URL", results["native-native-url"] === e.kept,
-  `native ${results["native-native-url"]}, JS ${e.kept}`);
-console.log(failed ? `${failed} failed (snapshots in ${scratch})` : "all pass");
-process.exit(failed ? 1 : 0);

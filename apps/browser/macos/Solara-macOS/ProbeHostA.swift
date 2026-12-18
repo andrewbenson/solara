@@ -394,8 +394,13 @@ enum ProbeHostA {
     try checkAction(window)
     switch action {
     case "profileForm":
-      guard keys.isEmpty else { throw ProbeFailure.invalidArgument }
-      WindowFixtureProbe.openProfileForm(id, store: store)
+      if keys.isEmpty {
+        WindowFixtureProbe.openProfileForm(id, store: store)
+      } else {
+        guard keys == ["staleShare"], args["staleShare"] as? Bool == true,
+          store.state.profiles["p-retired"] != nil else { throw ProbeFailure.invalidArgument }
+        WindowFixtureProbe.openProfileForm(id, store: store, name: "Shared After Delete", shareWith: "p-retired")
+      }
     case "splitGeometry":
       guard keys == ["splitId", "sizes"], let splitId = args["splitId"] as? String,
         let split = store.state.splits[splitId], split.tabIds.allSatisfy(model.tabIds.contains),
@@ -513,7 +518,7 @@ enum ProbeHostA {
     }
     let required: [String: Set<String>] = [
       "anchors": [], "split": ["tabs"], "separate": [], "fullscreen": ["tabId", "entered"],
-      "downloads": [], "downloadHover": [], "seedDownloads": [], "downloadsOpen": ["open"],
+      "downloads": [], "downloadHover": [], "hoverSweep": ["area"], "seedDownloads": [], "downloadsOpen": ["open"],
       "addressBar": ["placement"], "rightClick": ["x", "y"], "tour": [],
     ]
     guard required[action] == keys.subtracting(["windowId"]),
@@ -541,6 +546,11 @@ enum ProbeHostA {
         CFGetTypeID(entered) == CFBooleanGetTypeID() else { throw ProbeFailure.invalidArgument }
       return ["accepted": PageInspectionProbe.fullscreen(tabId, entered.boolValue)]
     case "downloadHover": return try PageInspectionProbe.downloadHoverShifts()
+    case "hoverSweep":
+      guard let area = args["area"] as? String, ["sidebar", "topStrip"].contains(area)
+      else { throw ProbeFailure.invalidArgument }
+      guard let result = try PageInspectionProbe.hoverSweep(id, area: area) else { throw ProbeFailure.notReady }
+      return result
     case "seedDownloads":
       for (index, name) in ["one.zip", "two.pdf"].enumerated() {
         let path = dataPath + "/" + name
@@ -585,9 +595,9 @@ enum ProbeHostA {
       "group": ["name"], "card": ["groupId"], "select": ["active", "selection"],
       "pinTile": ["tabId"], "pins": [], "pinPalette": [], "edge": ["x", "y"], "edgeActive": ["active"],
       "createWindow": [], "closeWindow": [], "closeSidebar": [], "edgeStats": ["reset"],
-      "simulateActiveClicks": [], "hit": ["x", "y"], "accessibility": ["x", "y"], "mouse": ["x", "y", "event", "count"],
+      "simulateActiveClicks": [], "hit": ["x", "y"], "firstMouse": ["x", "y"], "accessibility": ["x", "y"], "mouse": ["x", "y", "event", "count"],
       "fileDrag": ["x", "y", "phase", "url"], "contextMenu": ["x", "y", "choice"],
-      "groupCounters": [], "createGroup": ["name", "tabIds"], "openFixtureTab": ["name"],
+      "groupCounters": [], "createGroup": ["name", "tabIds"], "folderFixture": ["batch"], "openFixtureTab": ["name"],
     ]
     let keys = Set(args.keys).subtracting(["action", "windowId"])
     guard fields[action] == keys, let id = args["windowId"] as? String,
@@ -626,12 +636,15 @@ enum ProbeHostA {
       _ = ACChromeWindowHost.devAction("fakeActiveClicks", window: window)
     case "startDragProbe":
       guard SidebarDriverProbe.startDragProbe(id) else { throw ProbeFailure.notReady }
-    case "hit", "accessibility", "mouse", "fileDrag", "contextMenu":
+    case "hit", "firstMouse", "accessibility", "mouse", "fileDrag", "contextMenu":
       guard let x = Self.number(args["x"]), let y = Self.number(args["y"]), let bounds = window.contentView?.superview?.bounds,
         x >= 0, y >= 0, x < bounds.width, y < bounds.height else { throw ProbeFailure.invalidArgument }
       switch action {
       case "hit":
         return ["hit": ACChromeWindowHost.devAction("hit:\(x),\(y)", window: window) ?? ""]
+      case "firstMouse":
+        guard Set(args.keys) == ["action", "windowId", "x", "y"] else { throw ProbeFailure.invalidArgument }
+        return ["result": ACChromeWindowHost.devAction("firstMouse:\(x),\(y)", window: window) ?? ""]
       case "accessibility":
         return ["label": ACChromeWindowHost.devAction("ax:\(x),\(y)", window: window) ?? ""]
       case "mouse":
@@ -661,6 +674,21 @@ enum ProbeHostA {
         }
         return result ?? [:]
       }
+    case "folderFixture":
+      guard Set(args.keys) == ["action", "windowId", "batch"],
+        let batch = args["batch"] as? String, ["first", "second"].contains(batch),
+        NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen else { throw ProbeFailure.invalidArgument }
+      var ids: [String] = []
+      for name in (batch == "first" ? ["one", "two", "three"] : ["four", "five", "six"]) {
+        let url = "data:text/html,<title>\(name)</title>\(name)"
+        let tab = try store.dispatch(Command("newTab", [.string(id), ["url": .string(url), "background": true]]), origin: .native)
+        guard let tabId = tab.result?.string else { throw ProbeFailure.notReady }
+        ids.append(tabId)
+      }
+      _ = try store.dispatch(Command("pinTabs", [JSONValue(ids), true]), origin: .native)
+      let result = try store.dispatch(Command("newTileFolder", [JSONValue(ids)]), origin: .native)
+      guard let folderId = result.result?.string else { throw ProbeFailure.notReady }
+      return ["ids": ids, "folderId": folderId]
     case "openFixtureTab":
       guard let name = args["name"] as? String, ["a", "b", "c", "d"].contains(name),
         NativeStore.safeMode else { throw ProbeFailure.invalidArgument }

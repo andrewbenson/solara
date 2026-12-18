@@ -60,6 +60,13 @@ public enum PageInspectionProbe {
     (try JSONSerialization.jsonObject(with: Data(DownloadsHoverShifts.check().utf8))) as? [String: Any] ?? [:]
   }
 
+  public static func hoverSweep(_ windowId: String, area: String) throws -> [String: Any]? {
+    let raw = area == "sidebar" ? NativeSidebar.hoverShifts(windowId: windowId)
+      : NativeTopStrip.hoverShifts(windowId: windowId)
+    guard let raw else { return nil }
+    return try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+  }
+
   public static func tour(_ windowId: String) -> Bool {
     NativeWorkspaceCommands.perform("toolTour", windowId: windowId)
   }

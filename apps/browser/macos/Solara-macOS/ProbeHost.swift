@@ -91,7 +91,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
-          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "sync.suite", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "window.fixture", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
+          capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "sync.suite", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "window.fixture", "onboarding.fixture", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
             "settings.ui", "settings.write", "settings.import", "settings.library", "settings.seedArcHolder", "settings.shortcuts", "settings.workspace", "page.driver", "media.pipWindows", "media.pipAction", "media.pipTabs", "media.upscaling", "media.upscalingConditions", "media.windowConditions", "sync.driver"]
           #endif
           response = ["id": id, "protocol": 1, "result": ["protocol": 1, "capabilities": capabilities, "pid": getpid()]]
@@ -128,6 +128,27 @@ final class ProbeHost {
             }
           }
           continue
+        case "onboarding.fixture":
+          let args = request.args
+          guard Set(args.keys) == ["windowId", "action"], let windowId = args["windowId"] as? String,
+            let action = args["action"] as? String, ["home", "finish", "newWindow"].contains(action),
+            let store = NativeStoreHandle.store, let window = WindowHost.window(id: windowId)
+          else { throw ProbeFailure.invalidArgument }
+          try checkAction(request, window: window)
+          let result: [String: Any]
+          if action == "newWindow" {
+            let before = store.state
+            let onboarding = OnboardingRead.snapshot()["state"] as? [String: Any]
+            guard before.windows.count == 1, before.windows[windowId] != nil,
+              onboarding?["active"] as? Bool == true, onboarding?["windowId"] as? String == windowId
+            else { throw ProbeFailure.invalidArgument }
+            let created = try store.dispatch(Command("createWindow", [["frame": [80, 100, 800, 580]]]), origin: .native)
+            WindowFixtureProbe.materialize(before: before, after: store.state)
+            result = ["id": Self.value(created.result?.string)]
+          } else {
+            result = OnboardingRead.fixture(windowId: windowId, action: action)
+          }
+          response = ["id": id, "protocol": 1, "result": result]
         case "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance":
           response = ["id": id, "protocol": 1, "result": try captionProbe(request)]
         case "tab.menu":
@@ -838,6 +859,7 @@ final class ProbeHost {
       "view": [], "layout": [], "open": ["options"], "activate": ["tabId"], "navigate": ["tabId", "url"],
       "select": ["tabIds"], "settings": ["settings"], "toolbarBackdrop": ["tabId", "dark"], "sheet": [], "enableSheets": [],
       "inspectClose": [], "escapeSheet": ["sheetWindow"], "closeWindow": [], "reopenWindow": [],
+      "developerSecurity": [], "developerType": ["text"],
     ]
     guard fields[action] == keys.subtracting(["windowId"]) else { throw ProbeFailure.invalidArgument }
 
@@ -922,6 +944,18 @@ final class ProbeHost {
       _ = try store.dispatch(command, origin: .native)
       WindowFixtureProbe.materialize(before: before, after: store.state)
       return ["tabWindow": Self.value(store.state.windowOrder.first { before.windows[$0] == nil })]
+    case "developerSecurity", "developerType":
+      guard let tabId = store.state.activeTabId(id), let url = store.state.tabs[tabId]?.url,
+        windowFixtureLoopback(url) else { throw ProbeFailure.invalidArgument }
+      if action == "developerSecurity" {
+        return ["chromium": Self.value(await WindowFixtureProbe.chromiumSecurity(tabId))]
+      }
+      guard let text = args["text"] as? String,
+        text == "junk" || (windowFixtureLoopback(text) && URLComponents(string: text)?.path == "/other"),
+        window.firstResponder is NSTextView || window.firstResponder is NSTextField
+      else { throw ProbeFailure.invalidArgument }
+      _ = ACChromeWindowHost.devAction("type:" + text, window: window)
+      return ["delivered": true]
     case "toolbarBackdrop":
       guard let active = store.state.activeTabId(id), active == (try tab(args["tabId"])),
         let dark = args["dark"] as? NSNumber, CFGetTypeID(dark) == CFBooleanGetTypeID()
@@ -1387,7 +1421,7 @@ final class ProbeHost {
       request.args["hoverPresentation"] == nil || ((request.args["hoverPresentation"] as? [NSNumber])?.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }) == true && hoverPresentation?.count == 6 && hoverPresentation!.allSatisfy({ $0.isFinite && abs($0) <= 10000 }) && hoverPresentation![2] > 0 && hoverPresentation![2] <= hoverPresentation![3] && hoverPresentation![4] > 0 && hoverPresentation![4] <= hoverPresentation![5]),
       request.args["hoverArea"] == nil || hoverArea.map({ ["sidebar", "topStrip", "downloads"].contains($0) }) == true,
       dropTargets.count <= 12, viewFrames.count <= 4,
-      viewFrames.allSatisfy({ ["PopoverView", "SidebarTabCardView", "SplitChromeView", "MeetingAlertFrameView", "NativeDeviceChooserView", "NativePromptView", "NativePromptView^3", "PromptPressable#0", "PromptPressable#1", "PromptPressable#2", "PromptPressable#3", "PromptPressable#4", "PromptPressable#5"].contains($0) }),
+      viewFrames.allSatisfy({ ["PopoverView", "SidebarTabCardView", "SidebarFolderPanelView", "FolderPanelRow#0", "FolderPanelRow#1", "FolderPanelRow#2", "SplitChromeView", "MeetingAlertFrameView", "NativeDeviceChooserView", "NativePromptView", "NativePromptView^3", "PromptPressable#0", "PromptPressable#1", "PromptPressable#2", "PromptPressable#3", "PromptPressable#4", "PromptPressable#5"].contains($0) }),
       dropTargets.allSatisfy({ sample in
         sample.count == 3 && (sample["x"] as? Double)?.isFinite == true &&
           (sample["y"] as? Double)?.isFinite == true &&

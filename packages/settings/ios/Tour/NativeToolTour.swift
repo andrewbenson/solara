@@ -115,7 +115,7 @@ enum NativeToolTour {
         }
       }
       if !topTabs, Splits.splitOf(state, tabId) == nil,
-        let toolbar = NativeToolbarHostView.host(windowId: windowId, tabId: tabId)?.toolbar,
+        let toolbar = ToolbarLookup.fallback(windowId: windowId, tabId: tabId),
         toolbar.window === root.window, !toolbar.isHiddenOrHasHiddenAncestor, let button = toolbar.layoutAnchors["button:sidebar"] {
         result["sidebar"] = toolbar.convert(button, to: root)
       }

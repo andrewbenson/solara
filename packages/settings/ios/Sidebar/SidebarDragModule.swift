@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraShell
 import SolaraModel
 import SolaraStore
@@ -19,6 +21,7 @@ enum SidebarDragLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class SidebarDragModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSidebarDrag")
@@ -118,6 +121,7 @@ public class SidebarDragModule: Module {
     }.runOnQueue(.main)
   }
 }
+#endif
 
 @MainActor
 final class NativeSidebarDrag: SidebarDragBridge {

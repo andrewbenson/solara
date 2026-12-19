@@ -168,7 +168,7 @@ enum NativeExtensionActionPopup {
     }
     let active = NativeStoreHandle.store?.state.activeTabId(windowId)
     for pane in [tabId, active] {
-      if let anchor = NativeToolbarHostView.extensionAnchor(window: window, tabId: pane, extensionId: extensionId, fallback: true) { return anchor }
+      if let anchor = ToolbarLookup.extensionAnchor(window: window, tabId: pane, extensionId: extensionId, fallback: true) { return anchor }
     }
     return SidebarAddressBridge.extensionAnchor(windowId: windowId, extensionId: extensionId)
       ?? CGRect(x: 100_000, y: 13, width: 28, height: 28)
@@ -336,7 +336,7 @@ enum NativeExtensionActionPopup {
 
   private static func extensionButton(windowId: String, event: NSEvent) -> ExtensionPopupButton? {
     guard let window = ShellDrag.window(windowId), event.window === window else { return nil }
-    return NativeToolbarHostView.extensionButton(event) ?? SidebarAddressBridge.extensionButton(windowId: windowId, event: event)
+    return ToolbarLookup.extensionButton(event) ?? SidebarAddressBridge.extensionButton(windowId: windowId, event: event)
   }
 
   static func dismiss(_ event: NSEvent, focusPage: Bool) {
@@ -438,7 +438,7 @@ final class ExtensionActionPopupHost: NSObject, SolaraCoreWebViewDelegate {
     guard let root, let container else { return }
     if NativeStoreHandle.store?.state.windows[intent.windowId]?.isSmall == true {
       anchor = SmallBarMetrics.popupAnchor(width: root.bounds.width)
-    } else if let window, let live = NativeToolbarHostView.extensionAnchor(window: window, tabId: intent.tabId, extensionId: intent.extensionId)
+    } else if let window, let live = ToolbarLookup.extensionAnchor(window: window, tabId: intent.tabId, extensionId: intent.extensionId)
       ?? SidebarAddressBridge.extensionAnchor(windowId: intent.windowId, extensionId: intent.extensionId) {
       anchor = live
     }

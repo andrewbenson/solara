@@ -95,7 +95,7 @@ enum NativeCommandPanels {
     let placement: OmniboxPanelPlacement
     let sidebar = !floating && address?.sidebar == true
     if !floating, let address {
-      let insecure = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId)?.state?.url?.insecure != nil
+      let insecure = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)?.state?.url?.insecure != nil
       placement = sidebar ? sidebarPlacement(address.frame, width: view.bounds.width)
         : toolbarPlacement(address.frame, width: view.bounds.width, text: text, insecure: insecure, hasField: !projection.url.isEmpty)
     } else {
@@ -128,7 +128,7 @@ enum NativeCommandPanels {
       bar.fieldFrame.width > 0 {
       return AddressAnchor(frame: bar.fullScreenRect(bar.fieldFrame, to: view), sidebar: true)
     }
-    guard let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId), toolbar.window === view.window,
+    guard let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId), toolbar.window === view.window,
       let band = toolbar.layoutAnchors["url"], band.width > 0 else { return nil }
     return AddressAnchor(frame: toolbar.fullScreenRect(band, to: view), sidebar: false)
   }

@@ -10,8 +10,10 @@ import SolaraUI
 @MainActor
 enum NativeSidebarShell {
   nonisolated static let topic = "sidebar.shell"
+  #if !SOLARA_NATIVE_ONLY
   private static var observer: UUID?
   private static var shellAppeared: NSObjectProtocol?
+  #endif
   private static var columns: [String: SidebarShellColumn] = [:]
   private static var syncPresentationTask: Task<Void, Never>?
   private static var syncPresentation = (profiles: Set<String>(), deviceNames: [String]())
@@ -21,6 +23,7 @@ enum NativeSidebarShell {
   }
 
   static func register() {
+    #if !SOLARA_NATIVE_ONLY
     guard enabled, ReactNativeLaunch.startsThisLaunch, !NativeWindowShell.nativeLayout, observer == nil else { return }
     HostedViews.register(topic) { _ in nil }
     observer = SettingsJS.shared.observe(topic) { value in receive(value) }
@@ -29,6 +32,7 @@ enum NativeSidebarShell {
       MainActor.assumeIsolated { receive(SettingsJS.shared.latestValue(topic)) }
     }
     receive(SettingsJS.shared.latestValue(topic))
+    #endif
   }
 
   static func adopt(_ column: SidebarShellColumn) {
@@ -79,6 +83,7 @@ enum NativeSidebarShell {
     return String(data: data, encoding: .utf8) ?? "null"
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func receive(_ value: Any?) {
     guard !NativeWindowShell.nativeLayout else { return }
     let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
@@ -110,6 +115,7 @@ enum NativeSidebarShell {
     column.stop()
     if NativeSidebar.hosts[windowId] === column.host { NativeSidebar.hosts[windowId] = nil }
   }
+  #endif
 
   @discardableResult
   static func dropped(_ windowId: String, items: [[String: String]], placement: String?) -> Bool {
@@ -144,10 +150,12 @@ enum NativeSidebarShell {
   }
 
   static func send(_ windowId: String, _ event: String, _ extra: [String: Any] = [:]) {
+    #if !SOLARA_NATIVE_ONLY
     let payload = SidebarPayload(extra)
     Task { @MainActor in
       _ = await SettingsAdapters.js(topic, windowId, event, payload.value)
     }
+    #endif
   }
 }
 
@@ -348,7 +356,7 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
   }
 
   private func reactUnderList() -> [(String, CGRect)] {
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     guard let shell = superview as? WindowShellView, let react = shell.view(in: .react), let window else { return [] }
     let list = host.view.convert(host.view.bounds, to: nil)
     var found: [(String, CGRect)] = []
@@ -365,12 +373,14 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
     #endif
   }
 
+  #if DEBUG && !SOLARA_NATIVE_ONLY
   private static func draws(_ view: NSView) -> Bool {
     let name = NSStringFromClass(type(of: view))
     guard name.hasPrefix("RCT"), !name.contains("Text"), !name.contains("Image") else { return true }
     if view.responds(to: Selector(("backgroundColor"))), let color = view.value(forKey: "backgroundColor") as? NSColor, (color.usingColorSpace(.sRGB)?.alphaComponent ?? 1) > 0 { return true }
     return view.layer?.contents != nil || (view.layer?.backgroundColor?.alpha ?? 0) > 0
   }
+  #endif
 
   private func syncAddress(_ shown: Bool) {
     let bars = SidebarAddressBars.shared
@@ -566,7 +576,9 @@ public enum SidebarShellRead {
 @MainActor
 final class NativeLayoutChrome {
   private static var owners: [String: NativeLayoutChrome] = [:]
+  #if !SOLARA_NATIVE_ONLY
   private static var feeds: [UUID] = []
+  #endif
 
   static func transientHold(_ windowId: String, reason: String, held: Bool) {
     if let owner = owners[windowId] { owner.setHold(reason, held) }
@@ -743,7 +755,9 @@ final class NativeLayoutChrome {
         }
       })
     }
+    #if !SOLARA_NATIVE_ONLY
     Self.installFeeds()
+    #endif
     dock.start()
   }
 
@@ -954,11 +968,13 @@ final class NativeLayoutChrome {
   }
 
   private func sendFeature(_ topic: String, _ event: String, _ values: [String: Any] = [:]) {
+    #if !SOLARA_NATIVE_ONLY
     let payload = SidebarPayload(values)
     Task { @MainActor [weak self] in
       guard let self, !self.stopped, Self.owners[self.shell.windowId] === self else { return }
       _ = await SettingsAdapters.js(topic, self.shell.windowId, event, payload.value)
     }
+    #endif
   }
 
   private func layoutInput(_ state: BrowserState) -> WindowLayoutInput? {
@@ -973,6 +989,7 @@ final class NativeLayoutChrome {
     }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func installFeeds() {
     guard feeds.isEmpty else { return }
     for topic in ["sidebar.nativeFeed", "topStrip.nativeFeed"] {
@@ -995,6 +1012,7 @@ final class NativeLayoutChrome {
       owner.refresh()
     }
   }
+  #endif
 }
 
 @MainActor

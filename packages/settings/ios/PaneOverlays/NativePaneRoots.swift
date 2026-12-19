@@ -4,7 +4,9 @@ import SolaraModel
 import SolaraStore
 import SolaraUI
 import Synchronization
+#if !SOLARA_NATIVE_ONLY
 import React
+#endif
 
 @MainActor
 enum NativePaneRoots {
@@ -12,6 +14,7 @@ enum NativePaneRoots {
     NativeWindowShell.enabled && LaunchSwitches.shared.isOn(.shellPanes)
   }
 
+  #if !SOLARA_NATIVE_ONLY
   nonisolated static var available: Bool { enabled && WindowHost.makeReactNativeView != nil }
 
   nonisolated static func active(_ windowId: String) -> Bool { available && NativeWindowShell.active(windowId) }
@@ -139,8 +142,10 @@ enum NativePaneRoots {
   }
 
   nonisolated private static let storeRefresh = Mutex<Bool>(false)
+  #endif
 }
 
+#if !SOLARA_NATIVE_ONLY
 @MainActor
 final class PaneRootsHost {
   let windowId: String
@@ -384,3 +389,4 @@ final class PaneFallbackTarget {
     }
   }
 }
+#endif

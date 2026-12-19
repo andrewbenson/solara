@@ -1,3 +1,4 @@
+#if !SOLARA_NATIVE_ONLY
 import SolaraCore
 import SolaraShell
 import SolaraUI
@@ -74,3 +75,4 @@ private final class TabPoolSink: @unchecked Sendable {
   weak var module: TabPoolModule?
   init(_ module: TabPoolModule) { self.module = module }
 }
+#endif

@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraCore
 import SolaraModel
 import SolaraStore
@@ -8,16 +10,23 @@ import Synchronization
 
 @MainActor
 enum AutoHideLaunch {
+  #if !SOLARA_NATIVE_ONLY
   nonisolated static let autoHide = ModuleEvents()
+  #endif
 
   static func install() {
+    #if !SOLARA_NATIVE_ONLY
     let autoHide = autoHide
+    #endif
     AutoHideHost.start()
+    #if !SOLARA_NATIVE_ONLY
     AutoHideHost.scrolled = { autoHide.send("onToolbarScrollChanged", ["tabId": $0]) }
     AutoHideHost.layoutChanged = { autoHide.send("onToolbarLayoutChanged", [:]) }
+    #endif
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class AutoHideModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraAutoHide")
@@ -114,6 +123,7 @@ final class LegacyToolbarGeometryView: ExpoView {
     onToolbarFrame(["tabId": tabId, "top": top, "viewport": viewport, "onFrame": onFrame, "strip": strip, "bookmarksHeight": bookmarksHeight])
   }
 }
+#endif
 
 @MainActor
 enum AutoHideHost {
@@ -136,7 +146,9 @@ enum AutoHideHost {
     var strips: [String: Pane] = [:]
     var legacyTops: Set<String> = []
     var legacyViewportExtra: [String: CGFloat] = [:]
+    #if !SOLARA_NATIVE_ONLY
     var views: [String: WeakGeometryView] = [:]
+    #endif
     var urls: [String: String] = [:]
     var contributions: [String: Contribution] = [:]
 
@@ -145,9 +157,11 @@ enum AutoHideHost {
     }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private struct WeakGeometryView {
     weak var value: LegacyToolbarGeometryView?
   }
+  #endif
 
   private struct Contribution: Equatable {
     let palette: ToolbarPaletteState
@@ -161,7 +175,9 @@ enum AutoHideHost {
   private static var started = false
   private static weak var store: Store?
   private static var listener: Int?
+  #if !SOLARA_NATIVE_ONLY
   private static var pending: Set<String> = []
+  #endif
   static var scrolled: (String) -> Void = { _ in }
   static var layoutChanged: () -> Void = {}
   private nonisolated static let sidebarToggles = Mutex<[String: Bool]>([:])
@@ -267,6 +283,7 @@ enum AutoHideHost {
     sidebarToggles.withLock { $0[windowId] ?? true }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   static func mount(_ view: LegacyToolbarGeometryView, windowId: String, tabId: String) {
     let value = entry(windowId)
     value.views[tabId] = WeakGeometryView(value: view)
@@ -280,9 +297,11 @@ enum AutoHideHost {
     if value.views.isEmpty && !NativeWindowShell.active(windowId) { windowEnded(windowId) }
     else { refresh(windowId) }
   }
+  #endif
 
   private static func refresh(_ windowId: String) {
     if let host = NativeWindowShell.host(windowId) { host.scheduleLayoutProjection(); return }
+    #if !SOLARA_NATIVE_ONLY
     guard let window = windows[windowId], pending.insert(windowId).inserted else { return }
     DispatchQueue.main.async {
       pending.remove(windowId)
@@ -299,6 +318,7 @@ enum AutoHideHost {
         pageFacts: window.controller.facts, toolbarHolds: holds(windowId: windowId, tabIds: ids)) else { return }
       install(.of(input, generation: 1))
     }
+    #endif
   }
 
   static func scroll(windowId: String, registration: PageRegistration, direction: String) {
@@ -346,8 +366,10 @@ enum AutoHideHost {
     if !nativePaneLayout { window.legacyTops = present }
     for (id, mode) in snapshot.toolbarModes {
       guard let top = snapshot.shownTops[id] else { continue }
+      #if !SOLARA_NATIVE_ONLY
       window.views[id]?.value?.bookmarksHeight = Double(snapshot.input.bookmarksBarHeights[id] ?? 0)
-      let mountedToolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: id)
+      #endif
+      let mountedToolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: id)
       guard visible.contains(id), let toolbar = mountedToolbar,
         let toolbarState = toolbar.state, toolbarState.tabId == id, toolbar.window != nil,
         let identity = ToolbarPageIdentity.resolve(windowId: windowId, tabId: id, state: state) else {
@@ -355,7 +377,9 @@ enum AutoHideHost {
         if !nativePaneLayout {
           setLegacyTop(top, viewport: top, windowId: windowId, tabId: id)
         }
+        #if !SOLARA_NATIVE_ONLY
         window.views[id]?.value?.deliver(top: top, viewport: top, onFrame: mountedToolbar?.sitsOnWindowFrame == true, strip: false)
+        #endif
         continue
       }
       let target = window.controller.actionTarget(id)
@@ -392,7 +416,9 @@ enum AutoHideHost {
       toolbar.setAutoHideBackdrop(true)
       toolbar.placeBackdrop(pane.strip)
       pane.strip.set(style: style, mode: mode, shownTop: top)
+      #if !SOLARA_NATIVE_ONLY
       window.views[id]?.value?.deliver(top: pane.strip.presentationTop, viewport: pane.strip.viewportTop, onFrame: toolbar.sitsOnWindowFrame, strip: true)
+      #endif
     }
   }
 
@@ -403,7 +429,9 @@ enum AutoHideHost {
       NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
     } else {
       setLegacyTop(frame.liveTop, viewport: pane.strip.viewportTop, windowId: windowId, tabId: tabId)
+      #if !SOLARA_NATIVE_ONLY
       windows[windowId]?.views[tabId]?.value?.deliver(top: frame.liveTop, viewport: pane.strip.viewportTop, onFrame: toolbar.sitsOnWindowFrame, strip: true)
+      #endif
       NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
     }
   }
@@ -422,7 +450,7 @@ enum AutoHideHost {
   }
 
   static func toolbarReady(windowId: String, tabId: String, toolbar supplied: ToolbarView? = nil) {
-    guard let toolbar = supplied ?? NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId),
+    guard let toolbar = supplied ?? ToolbarLookup.toolbar(windowId: windowId, tabId: tabId),
       let state = toolbar.state, state.tabId == tabId, toolbar.window != nil else { return }
     let window = entry(windowId)
     let contribution = Contribution(palette: state.palette, card: state.autoHideCard, stripes: state.stripes, held: state.autoHideHeld == true)

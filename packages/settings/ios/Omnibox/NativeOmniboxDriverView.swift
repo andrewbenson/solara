@@ -1,3 +1,4 @@
+#if !SOLARA_NATIVE_ONLY
 import AppKit
 import ExpoModulesCore
 import SolaraShell
@@ -64,3 +65,4 @@ final class NativeOmniboxDriverView: ExpoView {
     return true
   }
 }
+#endif

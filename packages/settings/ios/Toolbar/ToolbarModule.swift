@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraCore
 import SolaraModel
@@ -9,10 +11,14 @@ import SolaraUI
 
 @MainActor
 enum ToolbarLaunch {
+  #if !SOLARA_NATIVE_ONLY
   nonisolated static let toolbar = ModuleEvents()
+  #endif
 
   static func install() {
+    #if !SOLARA_NATIVE_ONLY
     let toolbar = toolbar
+    #endif
     NativeExtensionCommands.install()
     NativeTranslation.shared.start()
     NativeExtensionCatalog.emit = { toolbar, menus in
@@ -23,11 +29,14 @@ enum ToolbarLaunch {
       }
     }
     NativeExtensionActionPopup.install()
+    #if !SOLARA_NATIVE_ONLY
     NativeExtensionActionPopup.emit = { name, body in toolbar.send(name, body) }
+    #endif
     NativeExtensionCatalog.publish(force: true)
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class ToolbarModule: Module {
   nonisolated static var available: Bool { NativeSettingsHandle.active }
 
@@ -151,15 +160,15 @@ public class ToolbarModule: Module {
     }.runOnQueue(.main)
 
     Function("devToolbarStates") { (windowId: String) -> String in
-      if Thread.isMainThread { return MainActor.assumeIsolated { NativeToolbarHostView.devStates(windowId) } }
-      return DispatchQueue.main.sync { MainActor.assumeIsolated { NativeToolbarHostView.devStates(windowId) } }
+      if Thread.isMainThread { return MainActor.assumeIsolated { ToolbarLookup.devStates(windowId) } }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated { ToolbarLookup.devStates(windowId) } }
     }
     #endif
 
     AsyncFunction("devToolbar") { (windowId: String, tabId: String) -> String in
       MainActor.assumeIsolated {
         #if DEBUG
-        let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId)
+        let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)
           ?? NativeSplitChrome.devLegacyToolbar(windowId: windowId, tabId: tabId)
         var out: [String: Any] = [
           "extensions": toolbar?.describeExtensions() ?? [],
@@ -218,43 +227,9 @@ final class NativeToolbarHostView: ExpoView {
   private weak var toolbarShell: WindowShellView?
   private static let live = NSHashTable<NativeToolbarHostView>.weakObjects()
 
-  static func toolbar(windowId: String, tabId: String) -> ToolbarView? { NativeSplitChrome.toolbar(windowId: windowId, tabId: tabId) ?? host(windowId: windowId, tabId: tabId)?.toolbar }
-
-  static func extensionButton(_ event: NSEvent) -> ExtensionPopupButton? {
-    guard let window = event.window, let root = window.contentView,
-      let hit = root.superview?.hitTest(event.locationInWindow) else { return nil }
-    let native = root.convert(event.locationInWindow, from: nil)
-    let point = root.isFlipped ? native : CGPoint(x: native.x, y: root.bounds.height - native.y)
-    for toolbar in toolbars(in: root) where hit.isDescendant(of: toolbar) {
-      for item in toolbar.describeExtensions() {
-        guard let id = item["id"] as? String, id.hasPrefix("ext:"), let frame = item["frame"] as? [CGFloat], frame.count == 4,
-          CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]).contains(point) else { continue }
-        return ExtensionPopupButton(owner: ObjectIdentifier(hit), id: id, tabId: toolbar.state?.tabId)
-      }
-    }
-    return nil
-  }
-
-  static func extensionAnchor(window: NSWindow, tabId: String?, extensionId: String, fallback: Bool = false) -> CGRect? {
-    guard let root = window.contentView else { return nil }
-    for toolbar in toolbars(in: root) where toolbar.state?.tabId == tabId {
-      if let anchor = toolbar.extensionAnchor(extensionId, fallback: fallback) { return anchor }
-    }
-    return nil
-  }
-
-  private static func toolbars(in view: NSView) -> [ToolbarView] {
-    guard !view.isHiddenOrHasHiddenAncestor, view.alphaValue > 0 else { return [] }
-    if let toolbar = view as? ToolbarView { return [toolbar] }
-    return view.subviews.flatMap { toolbars(in: $0) }
-  }
-
-  #if DEBUG
-  static func devStates(_ windowId: String) -> String {
-    guard SolaraCoreTestHooksAllowed(), let model = NativeStoreHandle.store?.state.windows[windowId] else { return "[]" }
-    let states = model.tabIds.compactMap { toolbar(windowId: windowId, tabId: $0)?.state }
-    guard let data = try? JSONEncoder().encode(states) else { return "[]" }
-    return String(decoding: data, as: UTF8.self)
+  #if DEBUG && SOLARA_PROBES
+  static func toolbar(windowId: String, tabId: String) -> ToolbarView? {
+    ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)
   }
   #endif
 
@@ -413,10 +388,69 @@ public class SidebarAddressBarModule: Module {
     }
   }
 }
+#endif
+
+#if DEBUG && SOLARA_PROBES && SOLARA_NATIVE_ONLY
+typealias NativeToolbarHostView = ToolbarLookup
+#endif
+
+@MainActor
+enum ToolbarLookup {
+  static func toolbar(windowId: String, tabId: String) -> ToolbarView? {
+    NativeSplitChrome.toolbar(windowId: windowId, tabId: tabId) ?? fallback(windowId: windowId, tabId: tabId)
+  }
+
+  static func fallback(windowId: String, tabId: String) -> ToolbarView? {
+    #if !SOLARA_NATIVE_ONLY
+    NativeToolbarHostView.host(windowId: windowId, tabId: tabId)?.toolbar
+    #else
+    nil
+    #endif
+  }
+
+  static func extensionButton(_ event: NSEvent) -> ExtensionPopupButton? {
+    guard let window = event.window, let root = window.contentView,
+      let hit = root.superview?.hitTest(event.locationInWindow) else { return nil }
+    let native = root.convert(event.locationInWindow, from: nil)
+    let point = root.isFlipped ? native : CGPoint(x: native.x, y: root.bounds.height - native.y)
+    for toolbar in toolbars(in: root) where hit.isDescendant(of: toolbar) {
+      for item in toolbar.describeExtensions() {
+        guard let id = item["id"] as? String, id.hasPrefix("ext:"), let frame = item["frame"] as? [CGFloat], frame.count == 4,
+          CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]).contains(point) else { continue }
+        return ExtensionPopupButton(owner: ObjectIdentifier(hit), id: id, tabId: toolbar.state?.tabId)
+      }
+    }
+    return nil
+  }
+
+  static func extensionAnchor(window: NSWindow, tabId: String?, extensionId: String, fallback: Bool = false) -> CGRect? {
+    guard let root = window.contentView else { return nil }
+    for toolbar in toolbars(in: root) where toolbar.state?.tabId == tabId {
+      if let anchor = toolbar.extensionAnchor(extensionId, fallback: fallback) { return anchor }
+    }
+    return nil
+  }
+
+  private static func toolbars(in view: NSView) -> [ToolbarView] {
+    guard !view.isHiddenOrHasHiddenAncestor, view.alphaValue > 0 else { return [] }
+    if let toolbar = view as? ToolbarView { return [toolbar] }
+    return view.subviews.flatMap { toolbars(in: $0) }
+  }
+
+  #if DEBUG
+  static func devStates(_ windowId: String) -> String {
+    guard SolaraCoreTestHooksAllowed(), let model = NativeStoreHandle.store?.state.windows[windowId] else { return "[]" }
+    let states = model.tabIds.compactMap { toolbar(windowId: windowId, tabId: $0)?.state }
+    guard let data = try? JSONEncoder().encode(states) else { return "[]" }
+    return String(decoding: data, as: UTF8.self)
+  }
+  #endif
+}
 
 @MainActor
 enum SidebarAddressBridge {
   private static var installed = false
+  #if !SOLARA_NATIVE_ONLY
   private static var presenters: [String: NativeToolbarPresenter] = [:]
 
   static func set(_ windowId: String, input: String?) {
@@ -429,6 +463,7 @@ enum SidebarAddressBridge {
     }
     presenters[windowId]?.update(input)
   }
+  #endif
 
   static func install() {
     guard !installed else { return }
@@ -451,10 +486,12 @@ enum SidebarAddressBridge {
       let bar = SidebarAddressBars.shared.existing(windowId)
       if let tabId = target, click.id == "urlEdit" || click.kind == .menu || bar?.state?.url?.developer == nil,
         NativeOmniboxActions.addressClick(click, windowId: windowId, tabId: tabId, view: bar) { return }
+      #if !SOLARA_NATIVE_ONLY
       guard NativeToolbarActions.allowsFallback(click), click.kind == .menu,
         click.id == "back" || click.id == "forward", let target else { return }
       let direction = click.id
       Task { @MainActor in _ = await SettingsAdapters.js("sidebar.historyMenu", windowId, target, direction) }
+      #endif
     }
     SidebarAddressBars.shared.onAnchors = { windowId, anchors in
       NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
@@ -462,19 +499,25 @@ enum SidebarAddressBridge {
       let tabId = state?.peeks[windowId]?.tabId ?? state?.activeTabId(windowId)
       NativeExtensionActionPopup.anchorsChanged(window: ShellDrag.window(windowId), tabId: tabId, anchors: anchors)
       NativeCommandPanels.layoutChanged(windowId)
+      #if !SOLARA_NATIVE_ONLY
       sendAnchors(windowId, anchors)
+      #endif
     }
+    #if !SOLARA_NATIVE_ONLY
     SettingsJS.shared.onConnect {
       for (windowId, anchors) in SidebarAddressBars.shared.anchors { sendAnchors(windowId, anchors) }
       SidebarAddressBars.shared.reannounceOnNextSet()
     }
+    #endif
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func sendAnchors(_ windowId: String, _ anchors: [String: CGRect]) {
     guard SettingsJS.shared.connected else { return }
     let payload = anchors.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
     Task { @MainActor in _ = await SettingsAdapters.js("sidebar.addressAnchors", windowId, payload) }
   }
+  #endif
 
   static func extensionAnchor(windowId: String, extensionId: String) -> CGRect? {
     let bars = SidebarAddressBars.shared
@@ -494,6 +537,7 @@ enum SidebarAddressBridge {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class NativeSidebarAddressHostView: ExpoView {
   var windowId = "" {
     didSet { if windowId != oldValue { adopt() } }
@@ -533,6 +577,7 @@ final class NativeSidebarAddressHostView: ExpoView {
     return hit === self ? nil : hit
   }
 }
+#endif
 
 #if SOLARA_PROBES
 @MainActor
@@ -551,7 +596,7 @@ public enum SidebarAddressBarRead {
 @MainActor
 public enum ToolbarStateRead {
   public static func snapshot(windowId: String, tabId: String) -> [String: Any]? {
-    guard let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId), let state = toolbar.state else { return nil }
+    guard let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId), let state = toolbar.state else { return nil }
     return ["tabId": state.tabId, "hidden": toolbar.isHiddenOrHasHiddenAncestor,
       "url": state.url.map { $0.host + $0.hoverTrail } ?? NSNull(),
       "identity": String(describing: ObjectIdentifier(toolbar)), "background": state.palette.background ?? NSNull(),
@@ -569,7 +614,7 @@ public enum ToolbarRead {
     guard let model = NativeStoreHandle.store?.state.windows[windowId] else { return [] }
     var rows: [[String: Any]] = []
     for tabId in model.tabIds {
-      guard let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId), let state = toolbar.state else { continue }
+      guard let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId), let state = toolbar.state else { continue }
       rows.append(["tabId": state.tabId, "bare": state.bare, "urlHost": state.url.map { $0.host as Any } ?? NSNull(),
         "identity": String(describing: ObjectIdentifier(toolbar)), "background": state.palette.background ?? NSNull(),
         "hairline": state.hairline, "stripes": state.stripes ?? NSNull(), "windowToolbar": state.windowToolbar ?? false])
@@ -579,9 +624,11 @@ public enum ToolbarRead {
 }
 #endif
 
+#if !SOLARA_NATIVE_ONLY
 #if DEBUG
 @MainActor
 private func containsDeveloperUrlField(_ view: NSView) -> Bool {
   String(describing: type(of: view)).contains("DeveloperUrlField") || view.subviews.contains { containsDeveloperUrlField($0) }
 }
+#endif
 #endif

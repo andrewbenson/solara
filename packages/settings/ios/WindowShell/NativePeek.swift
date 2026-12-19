@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraCore
 import SolaraEngine
 import SolaraShaders
@@ -14,10 +16,14 @@ import WebKit
 enum NativePeek {
   private static var started = false
   private static var hosts: [String: PeekHost] = [:]
+  #if !SOLARA_NATIVE_ONLY
   private static let inlineSlots = NSHashTable<InlinePeekSlotView>.weakObjects()
+  #endif
   private static weak var inlineStore: Store?
+  #if !SOLARA_NATIVE_ONLY
   private static var inlineSubscription: Int?
   private static var fullscreen: [String: PageIdentity] = [:]
+  #endif
 
   private struct Load {
     let tabId: String
@@ -32,7 +38,9 @@ enum NativePeek {
   static func progressChanged(tabId: String, store: Store) {
     guard let tab = store.state.tabs[tabId], store.state.peeks[tab.windowId]?.tabId == tabId else { return }
     NativeWindowShell.host(tab.windowId)?.scheduleLayoutProjection()
+    #if !SOLARA_NATIVE_ONLY
     refreshInline(windowId: tab.windowId)
+    #endif
   }
 
   static func start() {
@@ -49,6 +57,7 @@ enum NativePeek {
     }
     _ = NativeStoreHandle.subscribeLifecycle { bindInlineStore() }
     bindInlineStore()
+    #if !SOLARA_NATIVE_ONLY
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
       guard name == "onFullscreen" || name == "onPagePhysicalReplaced" || name == "onCrashed" || name == "onDiscarded",
         WorkspaceWrites.store === issuer.store, let id = issuer.store.state.tabs[binding.tabId]?.windowId else { return }
@@ -56,6 +65,7 @@ enum NativePeek {
       else if fullscreen[id] == binding.identity { fullscreen[id] = nil }
       issuer.afterIngress { refreshInline(windowId: id) }
     }
+    #endif
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
       guard ["onNavigationChange", "onSecurity", "onLoadError"].contains(name),
         NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === issuer.store,
@@ -77,7 +87,9 @@ enum NativePeek {
       loads[windowId] = load
       issuer.afterIngress {
         NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
+        #if !SOLARA_NATIVE_ONLY
         refreshInline(windowId: windowId)
+        #endif
       }
     }
     _ = PageRegistry.shared.observe { event in
@@ -110,11 +122,14 @@ enum NativePeek {
   private static func bindInlineStore() {
     let next = WorkspaceWrites.store
     guard inlineStore !== next else { return }
+    #if !SOLARA_NATIVE_ONLY
     if let inlineSubscription { inlineStore?.unsubscribe(inlineSubscription) }
+    #endif
     inlineStore = next
     for host in Array(hosts.values) where host.store !== next || host.ownership != NativeStoreHandle.ownershipGeneration {
       end(host)
     }
+    #if !SOLARA_NATIVE_ONLY
     inlineSubscription = next?.subscribe { commit in
       let changes = commit.changes
       guard !changes.tabs.isEmpty || !changes.windows.isEmpty || !changes.peeks.isEmpty
@@ -122,8 +137,10 @@ enum NativePeek {
       Task { @MainActor in refreshInlineSlots() }
     }
     refreshInlineSlots()
+    #endif
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func refreshInlineSlots() {
     for id in Set(inlineSlots.allObjects.compactMap(\.windowId)) { refreshInline(windowId: id) }
   }
@@ -166,6 +183,7 @@ enum NativePeek {
       host.dismiss(scope)
     }
   }
+  #endif
 
   static func install(_ state: BrowserState, shell: WindowShellView, fullscreenTabId: String?) {
     guard TabPoolHost.available, let store = WorkspaceWrites.store, shell.window != nil else { return }
@@ -174,7 +192,7 @@ enum NativePeek {
   }
 
   private static func present(_ state: BrowserState, store: Store, windowId: String, shell: WindowShellView?,
-    inline: InlinePeekSlotView?, card: CGRect, fullscreenTabId: String?) {
+    inline: (any InlinePeekSlot)?, card: CGRect, fullscreenTabId: String?) {
     let peek = state.peeks[windowId]
     guard store.state.peeks[windowId]?.tabId == peek?.tabId else { return }
     if loads[windowId]?.tabId != peek?.tabId { loads[windowId] = nil }
@@ -212,7 +230,9 @@ enum NativePeek {
       end(host)
     }
     loads[windowId] = nil
+    #if !SOLARA_NATIVE_ONLY
     fullscreen[windowId] = nil
+    #endif
   }
 
   static func backdropChanged(_ windowId: String) { hosts[windowId]?.refreshBackdrop() }
@@ -264,6 +284,7 @@ enum NativePeek {
     return TabSlots.shared.container(for: .peek(windowId)) === host.view.pageSlot
   }
 
+  #if !SOLARA_NATIVE_ONLY
   #if DEBUG
   static func devRemountDismissingInline(_ windowId: String) -> Bool {
     guard let host = hosts[windowId], let slot = host.inline, let parent = slot.superview,
@@ -272,6 +293,7 @@ enum NativePeek {
     parent.addSubview(slot)
     return true
   }
+  #endif
   #endif
 
   static func sample(_ windowId: String) -> [String: Any]? {
@@ -311,6 +333,13 @@ private struct PeekReceipt {
 }
 
 @MainActor
+private protocol InlinePeekSlot: NSView {
+  func placeGuests(in slot: NSView, peek: Peek, fullscreen: Bool)
+  func removeGuests()
+  func makeBackdrop() -> NSView?
+}
+
+@MainActor
 private final class PeekHost {
   let store: Store
   let windowId: String
@@ -318,7 +347,7 @@ private final class PeekHost {
   let ownership = NativeStoreHandle.ownershipGeneration
   let view = PeekOverlayView(frame: .zero)
   weak var shell: WindowShellView?
-  weak var inline: InlinePeekSlotView?
+  weak var inline: (any InlinePeekSlot)?
   private weak var window: NSWindow?
   private let epoch: Int?
   private let source: PageIdentity?
@@ -338,7 +367,7 @@ private final class PeekHost {
   var isClosing: Bool { closing != nil }
   fileprivate var promotion: UUID?
 
-  init(store: Store, windowId: String, peek: Peek, shell: WindowShellView?, inline: InlinePeekSlotView?) {
+  init(store: Store, windowId: String, peek: Peek, shell: WindowShellView?, inline: (any InlinePeekSlot)?) {
     self.store = store
     self.windowId = windowId
     self.peek = peek
@@ -634,8 +663,9 @@ private final class PeekHost {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 @MainActor
-final class InlinePeekSlotView: ExpoView {
+final class InlinePeekSlotView: ExpoView, InlinePeekSlot {
   let onPlacement = EventDispatcher()
   var windowId: String? {
     didSet {
@@ -724,3 +754,4 @@ final class InlinePeekSlotView: ExpoView {
     return EarlyBackdrop.make(props)
   }
 }
+#endif

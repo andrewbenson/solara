@@ -13,7 +13,11 @@ final class TabPoolHost {
   nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && hostsPanes && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch }
 
   nonisolated private static var hostsPanes: Bool {
+    #if !SOLARA_NATIVE_ONLY
     NativePaneRoots.available || NativePaneRoots.enabled && !ReactNativeLaunch.startsThisLaunch
+    #else
+    NativePaneRoots.enabled
+    #endif
   }
 
   var emit: (@MainActor (String, [String: Any]) -> UUID?)?
@@ -52,6 +56,7 @@ final class TabPoolHost {
   private let shellNSWindows = NSMapTable<NSString, NSWindow>.strongToWeakObjects()
 
   var started: Bool { pool != nil }
+  #if !SOLARA_NATIVE_ONLY
   private var startsWithRuntime = false
 
   func startAtLaunch() {
@@ -63,6 +68,9 @@ final class TabPoolHost {
     self.emit = emit
     if startsWithRuntime { start() }
   }
+  #else
+  func startAtLaunch() { start() }
+  #endif
 
   func start() {
     guard pool == nil else { return }

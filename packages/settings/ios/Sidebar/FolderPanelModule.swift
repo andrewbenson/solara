@@ -1,8 +1,11 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 public class FolderPanelModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraFolderPanel")
@@ -55,6 +58,7 @@ public class FolderPanelModule: Module {
     #endif
   }
 }
+#endif
 
 #if SOLARA_PROBES
 @MainActor

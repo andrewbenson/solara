@@ -1,7 +1,9 @@
 import AppKit
 import SolaraCore
 import SolaraShaders
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import QuartzCore
 import SolaraModel
@@ -443,6 +445,7 @@ final class ProfileTintView: NSView {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class ProfilePagerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraProfilePager")
@@ -488,6 +491,7 @@ public class ProfilePagerModule: Module {
     #endif
   }
 }
+#endif
 
 #if DEBUG
 @MainActor

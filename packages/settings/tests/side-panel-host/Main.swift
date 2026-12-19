@@ -1,6 +1,4 @@
 import AppKit
-import ExpoModulesCore
-import React
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -91,25 +89,28 @@ final class NativeSidePanelFixture {
   }
 }
 
-@MainActor
-func spacerSurvivesMissingUIManager() -> [String] {
-  let context = AppContext()
-  let bridge = context.reactBridge!
-  let manager = TestUIManager()
-  bridge.uiManager = manager
-  let spacer = NativeSidePanelSpacer(appContext: context)
-  spacer.windowId = "spacer"
-  guard manager.lastSize == CGSize(width: 0, height: NSView.noIntrinsicMetric) else { return ["missing initial room"] }
-  bridge.uiManager = nil
-  spacer.viewDidMoveToWindow()
-  bridge.uiManager = manager
-  manager.lastSize = nil
-  spacer.viewDidMoveToWindow()
-  return manager.lastSize == CGSize(width: 0, height: NSView.noIntrinsicMetric) ? [] : ["missing room after remount"]
-}
-
 @main
 struct SidePanelHostTests {
+  @MainActor
+  static func nativeRoomTracksPanelLifetime() -> [String] {
+    let fixture = NativeSidePanelFixture()
+    defer { fixture.stop() }
+    let base = fixture.base
+    let id = base.windowId
+    base.shell.devStepSidePanel(by: 0.3)
+    let room = base.host.view.width + ShellMetrics.cardInset - 1
+    base.expect(room > 0 && NativeExtensionSidePanel.room(id) == room, "open must reserve the panel width and inset")
+    base.expect(base.shell.input.sidePanel == room, "the shell must reserve the published room")
+    base.host.view.onClose?()
+    base.expect(NativeExtensionSidePanel.room(id) == 0, "close must release the published room")
+    base.shell.devStepSidePanel(by: 0.3)
+    base.expect(base.shell.input.sidePanel == 0 && base.host.view.superview == nil, "exit must restore the shell")
+    NativeExtensionSidePanel.open(id, "fixture")
+    base.shell.devStepSidePanel(by: 0.3)
+    base.expect(base.shell.input.sidePanel == room && base.host.view.superview === base.shell.sidePanelClip, "reopen must restore the panel and room")
+    return base.failures
+  }
+
   @MainActor
   static func nativeResizeAndCloseAvoidJavaScript() -> [String] {
     let fixture = NativeSidePanelFixture()
@@ -396,7 +397,7 @@ struct SidePanelHostTests {
     case "nativePageSurvivesWidthAndThemeChanges": run = nativePageSurvivesWidthAndThemeChanges
     case "replacementClosesTheOldPageAndRejectsItsEvents": run = replacementClosesTheOldPageAndRejectsItsEvents
     case "closingWaitsForNativeExitAndReleasesThePage": run = closingWaitsForNativeExitAndReleasesThePage
-    case "spacerSurvivesMissingUIManager": run = spacerSurvivesMissingUIManager
+    case "nativeRoomTracksPanelLifetime": run = nativeRoomTracksPanelLifetime
     case "emptyPageKeepsNativeControlsAndCurrentIdentity": run = emptyPageKeepsNativeControlsAndCurrentIdentity
     case "settleWithoutEchoFinishes": run = settleWithoutEchoFinishes
     case "staleEchoDoesNotCancelSettle": run = staleEchoDoesNotCancelSettle
@@ -410,7 +411,7 @@ struct SidePanelHostTests {
       print("FAIL \(test): unknown test")
       exit(1)
     }
-    if test != "spacerSurvivesMissingUIManager" && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if test != "nativeRoomTracksPanelLifetime" && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       print("SKIP \(test): Reduce Motion must be off")
       exit(0)
     }

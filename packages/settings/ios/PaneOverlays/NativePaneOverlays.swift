@@ -96,6 +96,7 @@ enum NativePaneOverlays {
     guard !started else { return }
     started = true
     guard NativeWindowShell.enabled else { return }
+    #if !SOLARA_NATIVE_ONLY
     _ = SettingsJS.shared.observe(topic) { value in apply(value) }
     _ = SettingsJS.shared.observe("pane.navigation") { value in
       navigation = (value as? [String: Any])?["windows"] as? [String: [String: Any]] ?? [:]
@@ -108,6 +109,7 @@ enum NativePaneOverlays {
         NativeWindowShell.nativeLayoutActive(windowId) else { return }
       hosts[windowId]?.openNavigationMenu(tabId, direction: (value["direction"] as? Int ?? -1) < 0 ? .back : .forward)
     }
+    #endif
     TabPoolHost.shared.stateObservers.append { for host in hosts.values { host.relayout() } }
     TabPoolHost.shared.pageEventObservers.append { _, _, _ in for host in hosts.values { host.relayout() } }
     NotificationCenter.default.addObserver(forName: TabSlots.changed, object: TabSlots.shared, queue: .main) { note in
@@ -118,11 +120,13 @@ enum NativePaneOverlays {
       guard let windowId = note.userInfo?["windowId"] as? String else { return }
       MainActor.assumeIsolated { hosts[windowId]?.relayout() }
     }
+    #if !SOLARA_NATIVE_ONLY
     NotificationCenter.default.addObserver(forName: Notification.Name("RCTContentDidAppearNotification"), object: nil, queue: .main) { note in
       guard let windowId = (note.object as? WindowShellView)?.windowId else { return }
       MainActor.assumeIsolated { refresh(windowId) }
     }
     apply(SettingsJS.shared.latestValue(topic))
+    #endif
   }
 
   static func navigationChanged() {
@@ -472,7 +476,9 @@ final class PaneOverlayHost {
           histories[tabId]?.wrap.removeFromSuperview()
           let history = makeHistory(tabId)
           historyInstances[tabId] = instance
+          #if !SOLARA_NATIVE_ONLY
           wireHistory(history, tabId: tabId, instance: instance, document: panel?["document"] as? String)
+          #endif
         }
         guard let history = histories[tabId] else { continue }
         if let mark = panel?["newTabMark"] as? String, mark != history.mark {
@@ -560,7 +566,9 @@ final class PaneOverlayHost {
     let windowId = windowId
     view.onAction = { action in
       if PanePrompts.owns(tabId) { return PanePrompts.sadTabAction(windowId, tabId, action) }
+      #if !SOLARA_NATIVE_ONLY
       Task { @MainActor in _ = await SettingsAdapters.js("pane.sadTab", windowId, tabId, action.rawValue) }
+      #endif
     }
     view.autoresizingMask = [.width, .height]
     sadTabs[tabId] = view
@@ -626,6 +634,7 @@ final class PaneOverlayHost {
     return history
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private func wireHistory(_ history: PanePopover<HistoryPanelView>, tabId: String, instance: Int, document: String?) {
     let windowId = windowId
     func send(_ event: [String: Any]) {
@@ -640,6 +649,7 @@ final class PaneOverlayHost {
       }
     }
   }
+  #endif
 
   private func makeCliPill(_ tabId: String) -> CliControlPillView {
     let pill = CliControlPillView(frame: .zero)

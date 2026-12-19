@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -11,6 +13,7 @@ enum OmniboxLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class OmniboxModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraOmniboxBar")
@@ -43,7 +46,7 @@ public class OmniboxModule: Module {
         let environment = ProcessInfo.processInfo.environment
         guard environment["SOLARA_BACKGROUND"] == "1", environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return false }
         let view: NSView? = NativeStoreHandle.store?.state.settings.string("addressBar") == "sidebar"
-          ? SidebarAddressBars.shared.existing(windowId) : NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId)
+          ? SidebarAddressBars.shared.existing(windowId) : ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)
         return NativeOmniboxActions.addressClick(ToolbarClick(id: "url", kind: .press), windowId: windowId, tabId: tabId, view: view)
       }
     }.runOnQueue(.main)
@@ -90,3 +93,4 @@ public class OmniboxModule: Module {
     }
   }
 }
+#endif

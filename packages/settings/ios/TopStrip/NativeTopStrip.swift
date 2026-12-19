@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraCore
 import SolaraModel
@@ -7,6 +9,7 @@ import SolaraShell
 import SolaraStore
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 public class TopStripModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraTopStrip")
@@ -142,6 +145,7 @@ public class TopStripModule: Module {
     #endif
   }
 }
+#endif
 
 @MainActor
 enum NativeTopStrip {
@@ -215,7 +219,11 @@ enum NativeTopStrip {
   static func controlAction(_ action: StripControlAction, windowId: String) {
     switch action {
     case .profileMenu:
+      #if !SOLARA_NATIVE_ONLY
       NativeSidebarShell.send(windowId, "profileMenu")
+      #else
+      NativeSidebarMenus.profiles(windowId: windowId)
+      #endif
     case .toggleDownloads:
       guard let store = WorkspaceWrites.store, store.state.windows[windowId] != nil else { return }
       _ = try? store.dispatch(Command("setDownloadsOpen", [.string(windowId), .bool(store.state.windowUi[windowId]?.downloadsOpen != true)]), origin: .native)

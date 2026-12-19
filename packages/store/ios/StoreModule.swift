@@ -1,4 +1,7 @@
+import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraCore
 internal import SolaraBridgeCore
@@ -21,6 +24,7 @@ public enum StoreLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class StoreModule: Module {
   @MainActor private var projectionObservation: OwnedStoreStartup?
   private var pageRuntimeID: UUID?
@@ -301,6 +305,7 @@ final class EventSink: @unchecked Sendable {
     self.module = module
   }
 }
+#endif
 
 #if DEBUG
 @MainActor
@@ -337,6 +342,7 @@ public enum QuitDriver {
 }
 #endif
 
+#if !SOLARA_NATIVE_ONLY
 @MainActor private func devTabSleep(_ action: String) async -> String {
   guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData() else {
     return JSONValue.object(["error": .string("test instances only")]).text()
@@ -353,6 +359,7 @@ public enum QuitDriver {
   }
   return JSONValue.object(["error": .string("unknown action \(action)")]).text()
 }
+#endif
 
 private func devTabSleepScratchData() -> Bool {
   #if DEBUG
@@ -365,6 +372,7 @@ private func devTabSleepScratchData() -> Bool {
   #endif
 }
 
+#if !SOLARA_NATIVE_ONLY
 private final class StoreModuleSink: @unchecked Sendable {
   weak var module: StoreModule?
   init(_ module: StoreModule) { self.module = module }
@@ -393,14 +401,17 @@ private func pageFactsJSON(_ tabId: String, _ facts: PageFacts) -> JSONValue {
   }
   return .object(value)
 }
+#endif
 
 #if DEBUG
+#if !SOLARA_NATIVE_ONLY
 private func benchFixtureTab(_ id: String, window: BrowserWindow, state: BrowserState) -> Tab? {
   guard let tab = state.tabs[id], tab.windowId == window.id, tab.profileId == window.profileId,
     let url = URL(string: tab.url), url.scheme == "http", url.host == "127.0.0.1",
     url.user == nil, url.password == nil else { return nil }
   return tab
 }
+#endif
 
 func debugSnapshotFailure() -> String? {
   let environment = ProcessInfo.processInfo.environment

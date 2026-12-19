@@ -1,6 +1,8 @@
 import AppKit
 import SolaraCore
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 
 public final class ImportService: @unchecked Sendable {
   public static let shared = ImportService()
@@ -45,7 +47,7 @@ public final class ImportService: @unchecked Sendable {
   static let work = DispatchQueue(label: "solara.import", qos: .userInitiated, attributes: .concurrent)
 
   public func browsersJSON() async -> String? {
-    try? await onWork { [importer] in try ImportModule.json(importer.discovery.list()) }
+    try? await onWork { [importer] in try ImportService.json(importer.discovery.list()) }
   }
 
   public func arcSpaces() async -> [SpaceSummary]? {
@@ -75,7 +77,7 @@ public final class ImportService: @unchecked Sendable {
     defer { session.jobs.finish(jobId, cancellation) }
     guard session.epoch.isCurrent(started) else { throw ImportError.cancelled }
     var data = try await onWork {
-      if let exportPath { return try SafariExport.load(ImportModule.fileURL(exportPath), cancellation: cancellation) }
+      if let exportPath { return try SafariExport.load(ImportService.fileURL(exportPath), cancellation: cancellation) }
       return try SafariDirect.load(home: Self.safariHome, cancellation: cancellation)
     }
     let token = session.keep(cookies: data.cookies, addresses: [], cards: data.cards, started: started)
@@ -160,7 +162,7 @@ public final class ImportService: @unchecked Sendable {
     #if DEBUG
     if Self.diaFixture != nil { return DiaAutomation.Status.granted.rawValue }
     #endif
-    guard let json = try? await onWork({ try ImportModule.json(DiaAutomation.status(Self.diaBundleId, ask: ask)) }) else { return nil }
+    guard let json = try? await onWork({ try ImportService.json(DiaAutomation.status(Self.diaBundleId, ask: ask)) }) else { return nil }
     return (try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])) as? String
   }
 
@@ -176,7 +178,7 @@ public final class ImportService: @unchecked Sendable {
   public static func readPasswordsCSV(_ path: String) async throws -> [Credential] {
     try await withCheckedThrowingContinuation { continuation in
       work.async {
-        continuation.resume(with: Result { try PasswordsCSV.load(ImportModule.fileURL(path)) })
+        continuation.resume(with: Result { try PasswordsCSV.load(ImportService.fileURL(path)) })
       }
     }
   }
@@ -203,8 +205,18 @@ public final class ImportService: @unchecked Sendable {
       panel.begin { response in continuation.resume(returning: response == .OK ? panel.url?.path : nil) }
     }
   }
+
+  public static func fileURL(_ path: String) -> URL {
+    if path.hasPrefix("file://"), let url = URL(string: path) { return url }
+    return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+  }
+
+  static func json<T: Encodable>(_ value: T) throws -> String {
+    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+  }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class ImportModule: Module {
   private var importer: Importer { ImportService.importer }
 
@@ -212,7 +224,7 @@ public class ImportModule: Module {
     Name("SolaraImportAdapter")
 
     AsyncFunction("listBrowsers") { (promise: Promise) in
-      self.run(promise) { try Self.json(self.importer.discovery.list()) }
+      self.run(promise) { try ImportService.json(self.importer.discovery.list()) }
     }
 
     #if DEBUG
@@ -221,7 +233,7 @@ public class ImportModule: Module {
     #endif
 
     AsyncFunction("importPasswordsCSV") { (path: String, promise: Promise) in
-      self.run(promise) { try Self.json(PasswordsCSV.load(Self.fileURL(path))) }
+      self.run(promise) { try ImportService.json(PasswordsCSV.load(ImportService.fileURL(path))) }
     }
 
     AsyncFunction("chooseImportFile") { (kind: String, promise: Promise) in
@@ -237,16 +249,8 @@ public class ImportModule: Module {
       catch { promise.reject("unreadable", error.localizedDescription) }
     }
   }
-
-  public static func fileURL(_ path: String) -> URL {
-    if path.hasPrefix("file://"), let url = URL(string: path) { return url }
-    return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-  }
-
-  static func json<T: Encodable>(_ value: T) throws -> String {
-    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
-  }
 }
+#endif
 
 #if DEBUG
 final class SecretRequestLog: @unchecked Sendable {

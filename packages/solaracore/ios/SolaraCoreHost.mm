@@ -650,6 +650,7 @@ static void StartEarlyWindow() {
   CFRunLoopObserverRef idle = CFRunLoopObserverCreateWithHandler(
       nullptr, kCFRunLoopBeforeWaiting, false, 0, ^(CFRunLoopObserverRef observer, CFRunLoopActivity) {
         CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+#if !defined(SOLARA_NATIVE_ONLY)
         __block id started = [NSNotificationCenter.defaultCenter
             addObserverForName:@"RCTJavaScriptWillStartExecutingNotification"
                         object:nil
@@ -659,6 +660,7 @@ static void StartEarlyWindow() {
                       started = nil;
                       dispatch_async(dispatch_get_main_queue(), ^{ StartLaunchTab(); });
                     }];
+#endif
         [self launchApp];
       });
   CFRunLoopAddObserver(CFRunLoopGetMain(), idle, kCFRunLoopCommonModes);

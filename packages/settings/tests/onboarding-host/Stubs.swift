@@ -70,7 +70,7 @@ enum DocumentStore {
 }
 
 @MainActor
-enum AppModule {
+enum AppEnvironment {
   static var systemInfo: [String: Any] { ["isolatedInstance": true, "appVersion": "1.0"] }
 }
 

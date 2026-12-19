@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import UniformTypeIdentifiers
 import ServiceManagement
 
@@ -70,11 +72,12 @@ public enum SystemServices {
   public static func stopIntroMusic(fade: Double) { IntroMusic.shared.stop(fade: fade) }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class SystemModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSystem")
 
-    Constant("backgroundInstance") { () -> Bool in FileDropView.background }
+    Constant("backgroundInstance") { () -> Bool in FileDragState.background }
 
     AsyncFunction("isDefaultBrowser") { () -> Bool in SystemServices.isDefaultBrowser() }.runOnQueue(.main)
 
@@ -90,7 +93,7 @@ public class SystemModule: Module {
 
     AsyncFunction("openFile") { (path: String) -> Bool in
       guard FileManager.default.fileExists(atPath: path) else { return false }
-      if FileDropView.background {
+      if FileDragState.background {
         NSLog("SolaraSystem: background instance, not opening %@", path)
         return true
       }
@@ -99,7 +102,7 @@ public class SystemModule: Module {
 
     AsyncFunction("revealFile") { (path: String) -> Bool in
       guard FileManager.default.fileExists(atPath: path) else { return false }
-      if FileDropView.background {
+      if FileDragState.background {
         NSLog("SolaraSystem: background instance, not revealing %@", path)
         return true
       }
@@ -166,6 +169,7 @@ public class SystemModule: Module {
     AsyncFunction("setThinScrollBars") { (thin: Bool) in SystemServices.setThinScrollBars(thin) }.runOnQueue(.main)
   }
 }
+#endif
 
 extension SystemServices {
   public static func setThinScrollBars(_ enabled: Bool) { ThinScrollBars.set(enabled) }
@@ -196,6 +200,7 @@ enum ThinScrollBars {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class ShortcutRecorder {
   static let shared = ShortcutRecorder()
   private var monitor: Any?
@@ -277,8 +282,8 @@ final class FileDragView: ExpoView, NSDraggingSource {
     guard hypot(p.x - start.x, p.y - start.y) > 4 else { return }
     downAt = nil
     let url = URL(fileURLWithPath: path)
-    if FileDropView.background {
-      FileDropView.lastFileDrag = [url]
+    if FileDragState.background {
+      FileDragState.lastFileDrag = [url]
       return
     }
     let item = NSDraggingItem(pasteboardWriter: url as NSURL)
@@ -297,6 +302,7 @@ final class FileDragView: ExpoView, NSDraggingSource {
     [.copy, .generic]
   }
 }
+#endif
 
 @MainActor
 public enum ShellHaptics {
@@ -355,6 +361,7 @@ enum HapticLog {
     }
   }
 }
+#if !SOLARA_NATIVE_ONLY
 public class FileDropModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraFileDrop")
@@ -377,19 +384,41 @@ public class FileDropModule: Module {
 
     AsyncFunction("devLastFileDrag") { () -> [String] in
       #if DEBUG
-      return FileDropView.lastFileDrag.map(\.path)
+      return FileDragState.lastFileDrag.map(\.path)
       #else
       return []
       #endif
     }.runOnQueue(.main)
   }
 }
+#endif
 
 @MainActor public protocol DevDropDestination: AnyObject {}
 
 public enum WindowTitlebar {
   @MainActor public static func doubleClick(_ window: NSWindow, _ modifiers: NSEvent.ModifierFlags) {
-    WindowDragRegion.doubleClick(window, modifiers)
+    let sel = NSSelectorFromString("_handlePossibleDoubleClickWithModifiers:")
+    if let frame = window.contentView?.superview, let method = class_getInstanceMethod(type(of: frame), sel),
+       method_getNumberOfArguments(method) == 3, returnType(method) == "v" {
+      typealias Handle = @convention(c) (AnyObject, Selector, UInt) -> Void
+      unsafeBitCast(method_getImplementation(method), to: Handle.self)(frame, sel, modifiers.rawValue)
+      return
+    }
+    let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]
+    let fill = NSSelectorFromString("_zoomFill:")
+    switch global["AppleActionOnDoubleClick"] as? String {
+    case "Minimize": window.performMiniaturize(nil)
+    case "None": break
+    case "Fill" where window.responds(to: fill): window.perform(fill, with: nil)
+    case nil where (global["AppleMiniaturizeOnDoubleClick"] as? Bool) == true: window.performMiniaturize(nil)
+    default: window.performZoom(nil)
+    }
+  }
+
+  static func returnType(_ method: Method) -> String {
+    let type = method_copyReturnType(method)
+    defer { free(type) }
+    return String(cString: type)
   }
 }
 
@@ -469,10 +498,13 @@ public enum SidebarFileDrop {
   public static var handle: ((String, String, CGPoint, Int, [[String: String]]) -> Bool)?
 }
 
-final class FileDropView: ExpoView {
+enum FileDragState {
   static let background = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
   static var lastFileDrag: [URL] = []
+}
 
+#if !SOLARA_NATIVE_ONLY
+final class FileDropView: ExpoView, DevDropDestination {
   var windowId = "" {
     willSet { if newValue != windowId { leave() } }
   }
@@ -541,6 +573,7 @@ final class FileDropView: ExpoView {
   }
 
 }
+#endif
 
 #if DEBUG
 final class DevDraggingInfo: NSObject, NSDraggingInfo {
@@ -582,7 +615,7 @@ enum DevDragSession {
       let board = NSPasteboard.withUniqueName()
       board.clearContents()
       var writers: [NSPasteboardWriting] = []
-      if payload["fileDrag"] as? Bool == true { writers += FileDropView.lastFileDrag.map { $0 as NSURL } }
+      if payload["fileDrag"] as? Bool == true { writers += FileDragState.lastFileDrag.map { $0 as NSURL } }
       writers += (payload["files"] as? [String] ?? []).map { URL(fileURLWithPath: $0) as NSURL }
       writers += (payload["urls"] as? [String] ?? []).compactMap { NSURL(string: $0) }
       if let text = payload["text"] as? String { writers.append(text as NSString) }
@@ -603,7 +636,7 @@ enum DevDragSession {
     let types = Set(board.types ?? [])
     var under = frameView.hitTest(location)
     while let view = under, Set(view.registeredDraggedTypes).isDisjoint(with: types) { under = view.superview }
-    let ours = under.flatMap { $0 is FileDropView || $0 is DevDropDestination ? $0 : nil }
+    let ours = under.flatMap { $0 is DevDropDestination ? $0 : nil }
     let name = { (view: NSView?) in view.map { NSStringFromClass(type(of: $0)) } ?? "none" }
     func finish() {
       pasteboard = nil
@@ -643,7 +676,7 @@ enum DevDragSession {
 @MainActor
 public enum FileDragRead {
   public static var results: [[String: Any]] { FileDragProbe.results }
-  public static var urls: [String] { FileDropView.lastFileDrag.prefix(16).map(\.absoluteString) }
+  public static var urls: [String] { FileDragState.lastFileDrag.prefix(16).map(\.absoluteString) }
 
   #if DEBUG
   public static func perform(windowId: String, action: String, x: Double, y: Double, payload: [String: Any]) -> String {

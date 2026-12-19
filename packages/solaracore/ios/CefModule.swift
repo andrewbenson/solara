@@ -1,6 +1,8 @@
 import SolaraEngine
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
 import React
+#endif
 import AppKit
 import IOKit.ps
 
@@ -20,14 +22,21 @@ public enum SolaraCoreEventTaps {
 
 public final class ModuleEvents: @unchecked Sendable {
   private let lock = NSLock()
-  private weak var module: Module?
+  private var callback: ((String, [String: Any]) -> Void)?
 
   public init() {}
 
-  public func attach(_ module: Module) { lock.withLock { self.module = module } }
+  #if !SOLARA_NATIVE_ONLY
+  public func attach(_ module: Module) {
+    lock.withLock {
+      callback = { [weak module] name, body in module?.sendEvent(name, body) }
+    }
+  }
+  #endif
 
   public func send(_ name: String, _ body: [String: Any]) {
-    lock.withLock { module }?.sendEvent(name, body)
+    let deliver = lock.withLock { callback }
+    deliver?(name, body)
   }
 }
 
@@ -80,6 +89,7 @@ public enum SolaraCoreLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class CefModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraCEF")
@@ -536,6 +546,7 @@ final class CefWebView: ExpoView, SolaraCoreWebViewDelegate, @preconcurrency RCT
     }
   }
 }
+#endif
 
 @MainActor
 public enum SolaraPowerState {

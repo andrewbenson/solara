@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const flags = ["DEBUG", "SOLARA_PROBES", "SOLARA_PERF_TRACE"];
+const flags = ["DEBUG", "SOLARA_PROBES", "SOLARA_PERF_TRACE", "SOLARA_NATIVE_ONLY"];
+const builds = Array.from({ length: 2 ** flags.length }, (_, mask) =>
+  new Set(flags.filter((_, bit) => mask & (1 << bit)))
+);
 const emitter = new Set(["addListener", "removeListeners", "removeAllListeners", "emit"]);
 
 function files(dir) {
@@ -115,7 +118,7 @@ function swiftExports(sources) {
       if (definition && depth === definition.depth && ["Name", "Function", "AsyncFunction", "Property", "Constant", "Events"].includes(value) && input[i + 1]?.value === "(") {
         const condition = stack.map((b) => `(${b.current})`).join(" && ") || "true";
         const release = evaluate(condition, new Set());
-        const possible = Array.from({ length: 8 }, (_, mask) => new Set(flags.filter((_, bit) => mask & (1 << bit)))).some((enabled) => evaluate(condition, enabled));
+        const possible = builds.some((enabled) => evaluate(condition, enabled));
         const names = [];
         let end = i + 2;
         if (value !== "Events") {
@@ -243,7 +246,42 @@ test("the guard catches a Debug-only store freeze export", () => {
   const errors = violations(swiftExports(mutated), accesses);
   assert.equal(errors.length, 1, errors.join("\n"));
   assert.match(errors[0], /packages\/store\/src\/index\.ts:\d+: SolaraStoreAdapter\.freeze is not Release-defined/);
-  assert.match(errors[0], /StoreModule\.swift:\d+ \[\(DEBUG\)\]/);
+  const line = source.slice(0, source.indexOf('Function("freeze")')).split("\n").length;
+  const outer = swiftExports(swiftSources).get("SolaraStoreAdapter").members.get("freeze")[0].condition;
+  assert.ok(["true", "(!SOLARA_NATIVE_ONLY)"].includes(outer), outer);
+  const condition = outer === "true" ? "(DEBUG)" : `${outer} && (DEBUG)`;
+  assert.ok(errors[0].endsWith(`${file}:${line} [${condition}]`), errors[0]);
+});
+
+test("native-only alternatives cannot satisfy shipping callers", () => {
+  const source = `#if !SOLARA_NATIVE_ONLY
+    func definition() -> ModuleDefinition {
+      Name("Fixture")
+      #if DEBUG
+      Function("hidden") {}
+      #elseif SOLARA_PROBES
+      Function("probe") {}
+      #else
+      Function("shipping") {}
+      #endif
+    }
+    #endif
+    #if SOLARA_NATIVE_ONLY
+    func definition() -> ModuleDefinition {
+      Name("Fixture")
+      Function("native") {}
+    }
+    #endif`;
+  const parse = (text) => swiftExports(new Map([["fixture.swift", text]]));
+  const callers = productionAccesses(new Map([["fixture.ts", `const api = nativeModule("Fixture");
+    api.hidden();
+    api.shipping();
+    api.native();`]]));
+  assert.deepEqual(violations(parse(source), callers), [
+    "fixture.ts:2: Fixture.hidden is not Release-defined; fixture.swift:5 [(!SOLARA_NATIVE_ONLY) && (DEBUG)]",
+    "fixture.ts:4: Fixture.native is not Release-defined; fixture.swift:16 [(SOLARA_NATIVE_ONLY)]",
+  ]);
+  assert.throws(() => parse(source.replace("SOLARA_NATIVE_ONLY", "UNKNOWN")), /Unsupported Swift condition/);
 });
 
 test("conditional alternatives and missing exports fail closed", () => {

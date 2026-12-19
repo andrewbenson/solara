@@ -1,14 +1,10 @@
+import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 
-public class AreaLightModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraAreaLight")
-
-    AsyncFunction("debugSnapshot") { (dir: String) -> [[String: Any]] in
-      AreaLightModule.captureSurfaces(dir)
-    }.runOnQueue(.main)
-  }
-  private static func captureSurfaces(_ dir: String) -> [[String: Any]] {
+public enum ShaderCapture {
+  fileprivate static func captureSurfaces(_ dir: String) -> [[String: Any]] {
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     return MetalSurface.instances.enumerated().compactMap { index, view in
       guard let window = view.window, let content = window.contentView else { return nil }
@@ -27,6 +23,23 @@ public class AreaLightModule: Module {
   #if DEBUG
   @MainActor public static func driverCapture(_ directory: String) -> [[String: Any]] {
     captureSurfaces(directory)
+  }
+  #endif
+}
+
+#if !SOLARA_NATIVE_ONLY
+public class AreaLightModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("SolaraAreaLight")
+
+    AsyncFunction("debugSnapshot") { (dir: String) -> [[String: Any]] in
+      ShaderCapture.captureSurfaces(dir)
+    }.runOnQueue(.main)
+  }
+
+  #if DEBUG
+  @MainActor public static func driverCapture(_ directory: String) -> [[String: Any]] {
+    ShaderCapture.driverCapture(directory)
   }
   #endif
 }
@@ -106,3 +119,4 @@ private class MetalSurfaceHost<Surface: MetalSurface>: ExpoView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
+#endif

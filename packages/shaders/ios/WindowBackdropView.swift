@@ -1,4 +1,7 @@
+import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import MetalKit
 
 final class WindowBackdropView: MetalSurface {
@@ -538,6 +541,7 @@ final class WindowTreatmentView: NSView {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class ThemeSwatchView: ExpoView {
   private let themeLayer = ArcGradientLayer()
   private let grain = GrainLayer()
@@ -624,6 +628,7 @@ final class ThemeSwatchView: ExpoView {
                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
   }
 }
+#endif
 
 @MainActor
 public enum ThemedWindows {

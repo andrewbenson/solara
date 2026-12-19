@@ -5,7 +5,7 @@ enum DocumentStore {
   static var safeMode = false
 }
 
-enum ShellModule {
+enum DocumentPaths {
   static var root = FileManager.default.temporaryDirectory.appendingPathComponent("scripts-fixture")
   static func documentURL(_ name: String) throws -> URL { root.appendingPathComponent(name) }
 }
@@ -22,9 +22,9 @@ defer { try? FileManager.default.removeItem(at: root) }
 var results: [[String: Any]] = []
 for safe in [true, false] {
   DocumentStore.safeMode = safe
-  ShellModule.root = root.appendingPathComponent(safe ? "safe" : "normal")
-  try FileManager.default.createDirectory(at: ShellModule.root, withIntermediateDirectories: true)
-  let folder = ShellModule.root.appendingPathComponent("Scripts")
+  DocumentPaths.root = root.appendingPathComponent(safe ? "safe" : "normal")
+  try FileManager.default.createDirectory(at: DocumentPaths.root, withIntermediateDirectories: true)
+  let folder = DocumentPaths.root.appendingPathComponent("Scripts")
   UserScripts.shared.start()
   UserScripts.work.sync {}
   let read = UserScripts.shared.read()

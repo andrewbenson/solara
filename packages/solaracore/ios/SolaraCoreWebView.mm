@@ -357,6 +357,7 @@ static BOOL LandsInWebContent(NSEvent *event) {
   return !hit || InWebContent(hit);
 }
 
+#if !defined(SOLARA_NATIVE_ONLY)
 static NSNumber *ControlTag(NSResponder *responder) {
   if (![responder isKindOfClass:NSView.class] || !((NSView *)responder).window || InWebContent((NSView *)responder)) return nil;
   if (![responder respondsToSelector:NSSelectorFromString(@"reactTag")]) return nil;
@@ -369,6 +370,7 @@ static NSNumber *ControlKeyTarget(NSEvent *event) {
   if (event.isARepeat || (event.keyCode != 49 && event.keyCode != 36 && event.keyCode != 76) || (event.modifierFlags & chord)) return nil;
   return ControlTag(event.window.firstResponder);
 }
+#endif
 
 static void RecordControlPress(NSTimeInterval at, NSInteger window, NSNumber *target) {
   NSMutableArray<NSDictionary *> *presses = ControlPresses();
@@ -378,6 +380,7 @@ static void RecordControlPress(NSTimeInterval at, NSInteger window, NSNumber *ta
   if (presses.count > kControlPressesKept) [presses removeObjectAtIndex:0];
 }
 
+#if !defined(SOLARA_NATIVE_ONLY)
 static BOOL (*gReactPerformPress)(id, SEL);
 
 static void InstallAccessibilityPressRecord() {
@@ -390,16 +393,21 @@ static void InstallAccessibilityPressRecord() {
   });
   gReactPerformPress = (BOOL (*)(id, SEL))method_setImplementation(method, recording);
 }
+#endif
 
 static void InstallControlPressMonitor() {
   static id monitor;
   if (monitor) return;
+#if !defined(SOLARA_NATIVE_ONLY)
   InstallAccessibilityPressRecord();
+#endif
   monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp | NSEventMaskKeyDown
                                                   handler:^NSEvent *(NSEvent *event) {
                                                     if (!event.window) return event;
                                                     if (event.type == NSEventTypeKeyDown) {
+#if !defined(SOLARA_NATIVE_ONLY)
                                                       if (NSNumber *target = ControlKeyTarget(event)) RecordControlPress(event.timestamp, event.windowNumber, target);
+#endif
                                                     } else if (!LandsInWebContent(event)) {
                                                       RecordControlPress(event.timestamp, event.windowNumber, nil);
                                                     }
@@ -1156,6 +1164,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                                                                                seconds:seconds > 0 ? seconds : kNeighbourPagesAwakeSeconds
                                                                              committed:![note.userInfo[@"speculative"] boolValue]];
                                               }];
+#if !defined(SOLARA_NATIVE_ONLY)
   [NSNotificationCenter.defaultCenter addObserverForName:@"RCTBridgeWillReloadNotification"
                                                   object:nil
                                                    queue:nil
@@ -1178,6 +1187,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                                                 if (NSThread.isMainThread) park();
                                                 else dispatch_async(dispatch_get_main_queue(), park);
                                               }];
+#endif
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect {

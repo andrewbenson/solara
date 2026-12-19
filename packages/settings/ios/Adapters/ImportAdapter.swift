@@ -336,7 +336,7 @@ final class ImportRunEngine: ImportEngine {
   func chooseImportFile(_ kind: SolaraUI.ImportFileKind) async -> String? { await ImportService.chooseFile(kind.rawValue) }
 
   func readBookmarksFile(path: String) async -> ImportBookmarkNode? {
-    await Task.detached { (try? NetscapeBookmarks.load(ImportModule.fileURL(path))).map(Self.bookmark) }.value
+    await Task.detached { (try? NetscapeBookmarks.load(ImportService.fileURL(path))).map(Self.bookmark) }.value
   }
 
   func importWorkspace(profile: String, windows: [JSONValue]) -> Int? {

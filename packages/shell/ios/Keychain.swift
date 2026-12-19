@@ -1,18 +1,24 @@
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import Security
 
+#if !SOLARA_NATIVE_ONLY
 public class KeychainModule: Module {
-  private static let service = ConnectedAccounts.keychainService(info: Bundle.main.infoDictionary)
-
   public func definition() -> ModuleDefinition {
     Name("SolaraKeychain")
 
-    AsyncFunction("get") { (account: String) -> String? in Self.readSecret(account) }
+    AsyncFunction("get") { (account: String) -> String? in ConnectedAccountSecrets.readSecret(account) }
 
-    AsyncFunction("set") { (account: String, secret: String) -> Bool in Self.writeSecret(account, secret) }
-    AsyncFunction("delete") { (account: String) -> Bool in Self.deleteSecret(account) }
+    AsyncFunction("set") { (account: String, secret: String) -> Bool in ConnectedAccountSecrets.writeSecret(account, secret) }
+    AsyncFunction("delete") { (account: String) -> Bool in ConnectedAccountSecrets.deleteSecret(account) }
   }
+}
+#endif
+
+public enum ConnectedAccountSecrets {
+  private static let service = ConnectedAccounts.keychainService(info: Bundle.main.infoDictionary)
 
   public static func readSecret(_ account: String) -> String? {
     if let store = IsolatedSecrets.shared { return store.get(account) }

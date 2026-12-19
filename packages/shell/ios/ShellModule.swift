@@ -1,8 +1,10 @@
 import Synchronization
 import AppKit
 import Carbon.HIToolbox
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
 import React
+#endif
 
 public struct OpenURLBatch: Sendable, Equatable {
   public var urls: [String]
@@ -161,6 +163,7 @@ enum OutsideURLs {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class BangListFetch: NSObject, URLSessionDataDelegate {
   static let maxBytes = 5_000_000
   private static let listURL = URL(string: "https://services.helium.imput.net/bangs.json")!
@@ -256,6 +259,21 @@ final class BangListFetch: NSObject, URLSessionDataDelegate {
     ]))
   }
 }
+#endif
+
+enum DocumentPaths {
+  static func documentURL(_ name: String) throws -> URL {
+    let dir: URL
+    if let custom = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"] {
+      dir = URL(fileURLWithPath: custom, isDirectory: true)
+    } else {
+      let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+      dir = base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "Solara", isDirectory: true)
+    }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent((name as NSString).lastPathComponent)
+  }
+}
 
 public enum DocumentStore {
   public typealias Done = (Error?) -> Void
@@ -293,22 +311,22 @@ public enum DocumentStore {
   }
 
   public static func directoryURL() throws -> URL {
-    try ShellModule.documentURL("bookmarks-pending-native-v1.json").deletingLastPathComponent()
+    try DocumentPaths.documentURL("bookmarks-pending-native-v1.json").deletingLastPathComponent()
   }
 
   public static func read(_ name: String) -> String? {
-    guard let url = try? ShellModule.documentURL(name) else { return nil }
+    guard let url = try? DocumentPaths.documentURL(name) else { return nil }
     let pending = writes.pendingContents(for: url)
     return pending ?? (try? String(contentsOf: url, encoding: .utf8))
   }
 
   public static func readDurable(_ name: String) -> String? {
-    guard let url = try? ShellModule.documentURL(name) else { return nil }
+    guard let url = try? DocumentPaths.documentURL(name) else { return nil }
     return try? String(contentsOf: url, encoding: .utf8)
   }
 
   public static func list(_ prefix: String) -> [String] {
-    guard let dir = try? ShellModule.documentURL(prefix).deletingLastPathComponent() else { return [] }
+    guard let dir = try? DocumentPaths.documentURL(prefix).deletingLastPathComponent() else { return [] }
     return DocumentListing.names(
       prefix: prefix,
       pending: { writes.pendingNames() },
@@ -316,7 +334,7 @@ public enum DocumentStore {
   }
 
   public static func readResult(_ name: String) -> [String: String] {
-    guard let url = try? ShellModule.documentURL(name) else { return [:] }
+    guard let url = try? DocumentPaths.documentURL(name) else { return [:] }
     let pending = writes.pendingContents(for: url)
     if let pending { return ["contents": pending] }
     do {
@@ -341,38 +359,38 @@ public enum DocumentStore {
       throw NSError(domain: "SolaraSafeMode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Automatic document writes are disabled in safe mode: \(name)"])
     }
     _ = flushOnQuit
-    let url = try ShellModule.documentURL(name)
+    let url = try DocumentPaths.documentURL(name)
     writes.write(url, contents: contents, done: done)
   }
 
   static func writeIfCurrent(_ name: String, expected: String?, contents: String, done: Done? = nil) throws -> Bool {
     guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode) else { return false }
     _ = flushOnQuit
-    return try writes.writeIfCurrent(ShellModule.documentURL(name), expected: expected, contents: contents, done: done)
+    return try writes.writeIfCurrent(DocumentPaths.documentURL(name), expected: expected, contents: contents, done: done)
   }
 
   public static func compareAndWrite(_ name: String, expected: Data?, contents: String, admitted: () -> Bool) throws -> Bool {
     guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode) else { return false }
-    return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: admitted)
+    return try writes.compareAndWrite(DocumentPaths.documentURL(name), expected: expected, contents: contents, admitted: admitted)
   }
 
   public static func compareAndReplaceHistory(expected: Data, contents: String?) throws -> Bool {
     let name = "history.json"
     guard SafeLaunchDocuments.mayWrite(name, safeMode: safeMode),
       SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else { return false }
-    return try writes.compareAndReplace(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })
+    return try writes.compareAndReplace(DocumentPaths.documentURL(name), expected: expected, contents: contents, admitted: { true })
   }
 
   public static func compareAndWriteHistoryImportReceipt(_ name: String, expected: Data?, contents: String) throws -> Bool {
     guard name.range(of: #"^history-import-[0-9a-f]{64}-[0-9a-f]{64}\.json$"#, options: .regularExpression) != nil else { return false }
-    return try writes.compareAndWrite(ShellModule.documentURL(name), expected: expected, contents: contents, admitted: { true })
+    return try writes.compareAndWrite(DocumentPaths.documentURL(name), expected: expected, contents: contents, admitted: { true })
   }
 
   public static func remove(_ name: String) throws {
     guard SafeLaunchDocuments.mayRemove(name, safeMode: safeMode) else {
       throw NSError(domain: "SolaraSafeMode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Automatic document removal is disabled in safe mode: \(name)"])
     }
-    writes.remove(try ShellModule.documentURL(name))
+    writes.remove(try DocumentPaths.documentURL(name))
   }
 
   @discardableResult
@@ -381,6 +399,7 @@ public enum DocumentStore {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class ShellEvents: @unchecked Sendable {
   private let lock = NSLock()
   private weak var module: Module?
@@ -391,10 +410,13 @@ final class ShellEvents: @unchecked Sendable {
     lock.withLock { module }?.sendEvent(name, body)
   }
 }
+#endif
 
 @MainActor
 public enum ShellLaunch {
+  #if !SOLARA_NATIVE_ONLY
   nonisolated static let shell = ShellEvents()
+  #endif
   private static let owner = NSObject()
   private static var installed = false
   private static var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -405,17 +427,20 @@ public enum ShellLaunch {
     installed = true
     _ = installTextFieldSelectAll
     _ = installInputSourceKeys
+    #if !SOLARA_NATIVE_ONLY
     _ = installScrollViewInsetFix
     _ = installOutsidePressMonitor
+    #endif
     _ = installWindowMoveFallback
-    let shell = shell
     MenuTarget.shared.handler = { command, arg, windowId in
       if command == "closeTab", WindowManager.shared.closeForeignKeyWindow() { return }
       if let generation = FocusHandoff.shared.takeBegun() {
         FocusHandoff.shared.cancel(generation, restoringSource: true)
       }
+      #if !SOLARA_NATIVE_ONLY
       #if DEBUG
-      shell.send("onCommand", ["command": command, "arg": arg as Any, "windowId": windowId as Any])
+      ShellLaunch.shell.send("onCommand", ["command": command, "arg": arg as Any, "windowId": windowId as Any])
+      #endif
       #endif
     }
     FocusHandoff.shared.install()
@@ -431,18 +456,29 @@ public enum ShellLaunch {
   }
 
   private static func observeForSidebar() {
+    #if !SOLARA_NATIVE_ONLY
     let shell = shell
     let emit: (String) -> Void = { type in shell.send("onAppEvent", ["type": type]) }
+    #endif
     let quiet = { NSApp.modalWindow == nil && !NSApp.windows.contains { $0.attachedSheet != nil || $0.isSheet && $0.isVisible } }
     let workspace = NotificationCenter.default
     observers.append((workspace, workspace.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
-      if quiet() { _ = NativeMenuCommands.switcherRelease?(); emit("resignActive") }
+      if quiet() {
+        _ = NativeMenuCommands.switcherRelease?()
+        #if !SOLARA_NATIVE_ONLY
+        emit("resignActive")
+        #endif
+      }
     }))
+    #if !SOLARA_NATIVE_ONLY
     let distributed = DistributedNotificationCenter.default()
     observers.append((distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
       if quiet() { emit("screenLocked") }
     }))
     SwitcherHold.onRelease = { if NativeMenuCommands.switcherRelease?() != true { emit("switcherReleased") } }
+    #else
+    SwitcherHold.onRelease = { _ = NativeMenuCommands.switcherRelease?() }
+    #endif
     flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
       if SwitcherHold.released(by: event.modifierFlags) { SwitcherHold.onRelease?() }
       return event
@@ -450,19 +486,8 @@ public enum ShellLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class ShellModule: Module {
-  static func documentURL(_ name: String) throws -> URL {
-    let dir: URL
-    if let custom = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"] {
-      dir = URL(fileURLWithPath: custom, isDirectory: true)
-    } else {
-      let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-      dir = base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "Solara", isDirectory: true)
-    }
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir.appendingPathComponent((name as NSString).lastPathComponent)
-  }
-
   private var appearanceObservation: NSKeyValueObservation?
   private var switcherMonitor: Any?
   private var dragEscapeMonitor: Any?
@@ -791,7 +816,7 @@ public class ShellModule: Module {
 
     AsyncFunction("showMenu") { (items: [[String: Any]], promise: Promise) in
       let target = MenuChoice()
-      let menu = ShellModule.contextMenu(items, target: target)
+      let menu = ShellMenuBuilder.contextMenu(items, target: target)
       #if DEBUG
       if MainActor.assumeIsolated({ ShellContextMenuTest.consume(menu) }) {
         promise.resolve(target.chosen)
@@ -833,7 +858,10 @@ public class ShellModule: Module {
       completion(alert.runModal())
     }
   }
+}
+#endif
 
+enum ShellMenuBuilder {
   static func contextMenu(_ items: [[String: Any]], target: MenuChoice) -> NSMenu {
     let menu = NSMenu()
     menu.autoenablesItems = false
@@ -1027,7 +1055,7 @@ public enum ShellMenus {
 
   public static func choose(_ items: [[String: Any]], then chosen: @escaping @MainActor (String?) -> Void) {
     let target = MenuChoice()
-    let menu = ShellModule.contextMenu(items, target: target)
+    let menu = ShellMenuBuilder.contextMenu(items, target: target)
     #if DEBUG
     let delay = ShellContextMenuTest.takeDelay()
     if delay > 0, ShellContextMenuTest.armed {
@@ -1094,6 +1122,7 @@ public enum ShellApp {
   public static func dockMenu() -> NSMenu { MainMenu.dockMenu() }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class FadeLabelModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraFadeLabel")
@@ -1319,6 +1348,7 @@ public class SymbolModule: Module {
     }
   }
 }
+#endif
 
 enum ServerWindowDrag {
   private static let regions = NSHashTable<NSView>.weakObjects()
@@ -1335,7 +1365,9 @@ enum ServerWindowDrag {
 
   static func track(_ region: NSView, bridge: AnyObject? = nil) {
     guard enabled, capable else { return }
+    #if !SOLARA_NATIVE_ONLY
     if let bridge { observeMounting(bridge) }
+    #endif
     if let old = lastWindow.object(forKey: region), old !== region.window { refresh(old) }
     if let window = region.window {
       regions.add(region)
@@ -1402,6 +1434,7 @@ enum ServerWindowDrag {
     }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static var mounting: MountWatcher?
   private static var eventMonitor: Any?
 
@@ -1420,6 +1453,7 @@ enum ServerWindowDrag {
       return event
     }
   }
+  #endif
 
   static func band(_ window: NSWindow) -> CGFloat {
     max(0, window.frame.height - window.contentLayoutRect.height)
@@ -1446,8 +1480,10 @@ enum ServerWindowDrag {
   }
 
   private static func zOrdered(_ view: NSView) -> [NSView] {
+    #if !SOLARA_NATIVE_ONLY
     let sorted = NSSelectorFromString("reactZIndexSortedSubviews")
     if view.responds(to: sorted), let subviews = view.perform(sorted)?.takeUnretainedValue() as? [NSView] { return subviews }
+    #endif
     return view.subviews
   }
 
@@ -1458,11 +1494,15 @@ enum ServerWindowDrag {
     if let cached = targets[key] { return cached }
     let open = openRects(window)
     var blocking: [ObjectIdentifier: Bool] = [:]
+    #if !SOLARA_NATIVE_ONLY
     let rn: AnyClass? = NSClassFromString("RCTView")
     func pointerEvents(_ view: NSView) -> Int {
       guard let rn, view.isKind(of: rn) else { return 0 }
       return (view.value(forKey: "pointerEvents") as? NSNumber)?.intValue ?? 0
     }
+    #else
+    func pointerEvents(_ view: NSView) -> Int { 0 }
+    #endif
     var moving = false
     func visit(_ view: NSView, _ layer: Layer) {
       let frame = windowRect(view)
@@ -1571,6 +1611,7 @@ enum ServerWindowDrag {
   }
   #endif
 
+  #if !SOLARA_NATIVE_ONLY
   private typealias OpaqueRect = @convention(c) (AnyObject, Selector) -> NSRect
 
   private typealias CanMove = @convention(c) (AnyObject, Selector) -> Bool
@@ -1626,13 +1667,18 @@ enum ServerWindowDrag {
     let imp = imp_implementationWithBlock(block)
     if !class_addMethod(cls, canMoveSelector, imp, method_getTypeEncoding(method)) { method_setImplementation(method, imp) }
   }
+  #else
+  private static let capable = false
+  #endif
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class MountWatcher: NSObject {
   @objc func uiManagerDidPerformMounting(_ manager: AnyObject) {
     DispatchQueue.main.async { ServerWindowDrag.scheduleRefreshAll() }
   }
 }
+#endif
 
 final class PointerWatcher: NSObject {
   private weak var view: NSView?
@@ -1659,6 +1705,7 @@ final class PointerWatcher: NSObject {
   @objc(mouseExited:) func mouseExited(with event: NSEvent) {}
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class WindowDragRegion: ExpoView {
   let onRegionDoubleClick = EventDispatcher()
   let onRegionClick = EventDispatcher()
@@ -1740,7 +1787,7 @@ final class WindowDragRegion: ExpoView {
     let band = ServerWindowDrag.band(window)
     guard band > 0, frame.bounds.contains(point), point.y > frame.bounds.height - band,
           let method = class_getInstanceMethod(type(of: window), resizeDirectionSelector),
-          method_getNumberOfArguments(method) == 3, returnType(method) == "q"
+          method_getNumberOfArguments(method) == 3, WindowTitlebar.returnType(method) == "q"
     else { return false }
     typealias Direction = @convention(c) (AnyObject, Selector, NSPoint) -> Int
     let direction = unsafeBitCast(method_getImplementation(method), to: Direction.self)
@@ -1773,32 +1820,7 @@ final class WindowDragRegion: ExpoView {
 
   private func doubleClick(_ event: NSEvent, _ place: PressPlace) {
     guard let window else { return }
-    if titleBarDoubleClick || place == .titlebarEdge { Self.doubleClick(window, event.modifierFlags) } else { onRegionDoubleClick([:]) }
-  }
-
-  static func doubleClick(_ window: NSWindow, _ modifiers: NSEvent.ModifierFlags) {
-    let sel = NSSelectorFromString("_handlePossibleDoubleClickWithModifiers:")
-    if let frame = window.contentView?.superview, let method = class_getInstanceMethod(type(of: frame), sel),
-       method_getNumberOfArguments(method) == 3, returnType(method) == "v" {
-      typealias Handle = @convention(c) (AnyObject, Selector, UInt) -> Void
-      unsafeBitCast(method_getImplementation(method), to: Handle.self)(frame, sel, modifiers.rawValue)
-      return
-    }
-    let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]
-    let fill = NSSelectorFromString("_zoomFill:")
-    switch global["AppleActionOnDoubleClick"] as? String {
-    case "Minimize": window.performMiniaturize(nil)
-    case "None": break
-    case "Fill" where window.responds(to: fill): window.perform(fill, with: nil)
-    case nil where (global["AppleMiniaturizeOnDoubleClick"] as? Bool) == true: window.performMiniaturize(nil)
-    default: window.performZoom(nil)
-    }
-  }
-
-  private static func returnType(_ method: Method) -> String {
-    let type = method_copyReturnType(method)
-    defer { free(type) }
-    return String(cString: type)
+    if titleBarDoubleClick || place == .titlebarEdge { WindowTitlebar.doubleClick(window, event.modifierFlags) } else { onRegionDoubleClick([:]) }
   }
 }
 
@@ -1811,21 +1833,25 @@ public class OutsidePressAreaModule: Module {
     }
   }
 }
+#endif
 
 @MainActor
 public enum OutsidePressPolicy {
   public static var deferPress: ((NSView, NSEvent, @escaping () -> Void) -> Bool)?
 
   public static func targetsWindowDrag(_ target: NSView) -> Bool {
+    #if !SOLARA_NATIVE_ONLY
     var view: NSView? = target
     while let current = view {
       if current is WindowDragRegion { return true }
       view = current.superview
     }
+    #endif
     return false
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class OutsidePressArea: ExpoView {
   let onOutsidePress = EventDispatcher()
   fileprivate static let areas = NSHashTable<OutsidePressArea>.weakObjects()
@@ -1918,6 +1944,7 @@ final class MagnifyArea: ExpoView {
     return ["claimed": claims, "hit": hit.map { String(describing: type(of: $0)) } ?? "nil"]
   }
 }
+#endif
 
 @MainActor
 public enum WindowMagnify {
@@ -1939,7 +1966,10 @@ public enum WindowMagnify {
       target = nil
       total = 0
       if let window, let hit = window.contentView?.superview?.hitTest(location) {
-        target = nativeTarget?(window, hit) ?? MagnifyArea.target(window: window, hit: hit)
+        target = nativeTarget?(window, hit)
+        #if !SOLARA_NATIVE_ONLY
+        if target == nil { target = MagnifyArea.target(window: window, hit: hit) }
+        #endif
       }
     }
     guard let target else { return false }
@@ -1956,6 +1986,7 @@ public enum WindowMagnify {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class SymbolView: ExpoView {
   private let imageView = NSImageView()
   var name = "questionmark" { didSet { update() } }
@@ -1986,6 +2017,7 @@ final class SymbolView: ExpoView {
     imageView.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
   }
 }
+#endif
 
 extension NSColor {
   convenience init?(hex: String) {
@@ -2103,6 +2135,7 @@ enum WindowMove {
   private static func near(_ a: NSPoint, _ b: NSPoint) -> Bool { abs(a.x - b.x) < 0.5 && abs(a.y - b.y) < 0.5 }
 }
 
+#if !SOLARA_NATIVE_ONLY
 let installScrollViewInsetFix: Void = {
   guard let cls = NSClassFromString("RCTCustomScrollView"),
         let method = class_getInstanceMethod(cls, #selector(NSView.init(frame:))) else { return }
@@ -2397,6 +2430,7 @@ final class Surface: ExpoView {
     CATransaction.commit()
   }
 }
+#endif
 
 final class SwitcherPointer {
   private let lock = NSLock()
@@ -2468,6 +2502,7 @@ final class SavedKeyResponders {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class PopoverBubbleModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraPopoverBubble")
@@ -2640,6 +2675,7 @@ final class PopoverBubble: ExpoView {
     CATransaction.commit()
   }
 }
+#endif
 
 @MainActor
 public enum ShellDragEscape {

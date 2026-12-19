@@ -220,12 +220,12 @@ final class NativeAppIntegration {
     let status = storeStatus ?? Self.storeStatus
     let state = status == .ready ? NativeStoreHandle.store?.state : nil
     return AppDiagnostics.report(
-      app: AppFacts(AppModule.systemInfo), engine: SolaraCoreHost.engineInfo,
+      app: AppFacts(AppEnvironment.systemInfo), engine: SolaraCoreHost.engineInfo,
       updates: UpdaterFacts(AppUpdater.shared.state), state: state, storeStatus: status)
   }
 
   func feedbackTarget(storeStatus: AppIntegrationStoreStatus? = nil) -> FeedbackTarget {
-    AppDiagnostics.feedback(report: diagnostics(storeStatus: storeStatus), app: AppFacts(AppModule.systemInfo))
+    AppDiagnostics.feedback(report: diagnostics(storeStatus: storeStatus), app: AppFacts(AppEnvironment.systemInfo))
   }
 
   func sendFeedback(_ windowId: String?, storeStatus: AppIntegrationStoreStatus? = nil) {
@@ -254,7 +254,7 @@ final class NativeAppIntegration {
 
   private func recordPerformanceIssue() {
     guard !SolaraCoreHost.isTracing else { return }
-    let name = AppFacts(AppModule.systemInfo).appName.jsTrim()
+    let name = AppFacts(AppEnvironment.systemInfo).appName.jsTrim()
     let product = name.isEmpty ? "Solara" : name
     guard Self.confirm(
       "Record a performance issue?",

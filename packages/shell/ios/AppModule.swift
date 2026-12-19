@@ -1,6 +1,8 @@
 import AppKit
 import MachO
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 
 extension Bundle {
   public var productName: String { object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Solara" }
@@ -19,6 +21,7 @@ public enum AppLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class AppModule: Module {
   private var pendingObserver: NSObjectProtocol?
 
@@ -143,7 +146,7 @@ public class AppModule: Module {
     }.runOnQueue(.main)
 
 
-    Function("systemInfo") { () -> [String: Any] in Self.systemInfo }
+    Function("systemInfo") { () -> [String: Any] in AppEnvironment.systemInfo }
 
     AsyncFunction("openExternalURL") { (url: String) -> Bool in
       guard let target = URL(string: url), target.scheme != nil else { return false }
@@ -381,7 +384,7 @@ public class AppModule: Module {
 
     AsyncFunction("devSnapshotWindow") { (windowId: String, path: String, transparent: Bool?) -> Bool in
       #if DEBUG
-      return Self.snapshot(windowId: windowId, path: path, transparent: transparent ?? false)
+      return WindowCapture.snapshot(windowId: windowId, path: path, transparent: transparent ?? false)
       #else
       return false
       #endif
@@ -411,7 +414,7 @@ public class AppModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("devSetPointer") { (windowId: String, x: Double, y: Double, on: Bool) -> Bool in
-      guard Self.testFacilities else { return false }
+      guard AppEnvironment.testFacilities else { return false }
       let pointer: NSValue?
       if on {
         guard x.isFinite, y.isFinite, let window = WindowManager.shared.windows[windowId], let content = window.contentView else { return false }
@@ -596,13 +599,6 @@ public class AppModule: Module {
     }
   }
 
-  private static var testFacilities: Bool { ProcessInfo.processInfo.environment["SOLARA_RELEASE_LAUNCH"] != "1" }
-
-  private static func infoString(_ key: String) -> String? {
-    let value = (Bundle.main.object(forInfoDictionaryKey: key) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return value?.isEmpty == false ? value : nil
-  }
-
   private static let killSwitchNames: Set<String> = [
     "SOLARA_SWITCHES", "SOLARA_EXTENSION_ACTION_POLL", "SOLARA_SLOW_TIMERS",
     "SOLARA_MEMORY_TRIM", "SOLARA_MEMORY_TRIM_HEAP", "SOLARA_MEMORY_TRIM_ENGINE",
@@ -610,6 +606,29 @@ public class AppModule: Module {
   ]
   private static let scriptQueue = DispatchQueue(label: "solara.dev-applescript")
 
+  private static func plain(_ d: NSAppleEventDescriptor) -> Any {
+    switch d.descriptorType {
+    case typeAEList:
+      return d.numberOfItems == 0 ? [] : (1...d.numberOfItems).compactMap { d.atIndex($0).map(plain) }
+    case typeAERecord:
+      var out: [String: Any] = [:]
+      if d.numberOfItems > 0 {
+        for i in 1...d.numberOfItems { if let item = d.atIndex(i) { out[String(format: "%08x", d.keywordForDescriptor(at: i))] = plain(item) } }
+      }
+      return out
+    case typeTrue: return true
+    case typeFalse: return false
+    case typeBoolean: return d.booleanValue
+    case typeSInt32, typeSInt16: return Int(d.int32Value)
+    case typeNull: return NSNull()
+    case typeObjectSpecifier: return "«specifier»"
+    default: return d.stringValue ?? "«\(d.descriptorType)»"
+    }
+  }
+}
+#endif
+
+enum WindowCapture {
   static func snapshot(windowId: String, path: String, transparent: Bool = false) -> Bool {
     guard let view = WindowManager.shared.windows[windowId]?.contentView, let layer = view.layer else { return false }
     let scale = view.window?.backingScaleFactor ?? 2
@@ -684,24 +703,14 @@ public class AppModule: Module {
   }
 
   #endif
-  private static func plain(_ d: NSAppleEventDescriptor) -> Any {
-    switch d.descriptorType {
-    case typeAEList:
-      return d.numberOfItems == 0 ? [] : (1...d.numberOfItems).compactMap { d.atIndex($0).map(plain) }
-    case typeAERecord:
-      var out: [String: Any] = [:]
-      if d.numberOfItems > 0 {
-        for i in 1...d.numberOfItems { if let item = d.atIndex(i) { out[String(format: "%08x", d.keywordForDescriptor(at: i))] = plain(item) } }
-      }
-      return out
-    case typeTrue: return true
-    case typeFalse: return false
-    case typeBoolean: return d.booleanValue
-    case typeSInt32, typeSInt16: return Int(d.int32Value)
-    case typeNull: return NSNull()
-    case typeObjectSpecifier: return "«specifier»"
-    default: return d.stringValue ?? "«\(d.descriptorType)»"
-    }
+}
+
+public enum AppEnvironment {
+  fileprivate static var testFacilities: Bool { ProcessInfo.processInfo.environment["SOLARA_RELEASE_LAUNCH"] != "1" }
+
+  private static func infoString(_ key: String) -> String? {
+    let value = (Bundle.main.object(forInfoDictionaryKey: key) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return value?.isEmpty == false ? value : nil
   }
 
   public static var systemInfo: [String: Any] {
@@ -768,7 +777,7 @@ public class AppModule: Module {
   }
 }
 
-extension AppModule {
+extension AppEnvironment {
   fileprivate static let bootTime: Double? = {
     var boot = timeval()
     var size = MemoryLayout<timeval>.stride
@@ -1104,11 +1113,11 @@ enum KeyEquivalents {
 @MainActor
 public enum WindowCaptureRead {
   public static func png(windowId: String) -> Data? {
-    AppModule.snapshotData(windowId: windowId)
+    WindowCapture.snapshotData(windowId: windowId)
   }
 
   public static func png(view: NSView) -> Data? {
-    AppModule.snapshotData(view: view)
+    WindowCapture.snapshotData(view: view)
   }
 }
 #endif
@@ -1124,10 +1133,14 @@ public enum HoverStatsRead {
   public static func snapshot() -> [String: Any] { values(HoverStatsProbeCapture.latest) }
 
   public static func current() -> [String: Any] {
+    #if !SOLARA_NATIVE_ONLY
     let select = NSSelectorFromString("solara_hoverStats:")
     guard let view = NSClassFromString("RCTView"), (view as AnyObject).responds(to: select) else { return values([:]) }
     let source = ((view as AnyObject).perform(select, with: NSNumber(value: false))?.takeUnretainedValue() as? [String: Any]) ?? [:]
     return values(source)
+    #else
+    return values([:])
+    #endif
   }
 
   private static func values(_ source: [String: Any]) -> [String: Any] {

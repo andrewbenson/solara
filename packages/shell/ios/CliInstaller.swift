@@ -1,6 +1,9 @@
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 
+#if !SOLARA_NATIVE_ONLY
 public class CliModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraCli")
@@ -16,6 +19,7 @@ public class CliModule: Module {
     }
   }
 }
+#endif
 
 public enum CliTool {
   public static var product: String { CliInstaller.product }

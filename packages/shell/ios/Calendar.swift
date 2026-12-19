@@ -1,5 +1,6 @@
 import AppKit
 import EventKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
 
 public class CalendarModule: Module {
@@ -20,7 +21,7 @@ public class CalendarModule: Module {
     }
 
     Function("authorizationStatus") { () -> String in
-      Self.status()
+      LiveCalendar.status()
     }
 
     AsyncFunction("requestAccess") { (promise: Promise) in
@@ -34,21 +35,21 @@ public class CalendarModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("calendars") { () -> [[String: Any]] in
-      guard Self.status() == "fullAccess" else { return [] }
+      guard LiveCalendar.status() == "fullAccess" else { return [] }
       return self.store.calendars(for: .event).map { cal in
         [
           "id": cal.calendarIdentifier,
           "title": cal.title,
-          "color": Self.hex(cal.color),
+          "color": LiveCalendar.hex(cal.color),
           "account": cal.source?.title ?? "",
-          "accountType": Self.sourceType(cal.source?.sourceType),
+          "accountType": LiveCalendar.sourceType(cal.source?.sourceType),
           "owned": cal.allowsContentModifications && cal.type != .subscription && cal.type != .birthday,
         ]
       }
     }.runOnQueue(.main)
 
     AsyncFunction("events") { (start: Double, end: Double, calendarIds: [String]) -> [[String: Any]] in
-      guard Self.status() == "fullAccess" else { return [] }
+      guard LiveCalendar.status() == "fullAccess" else { return [] }
       let all = self.store.calendars(for: .event)
       let calendars = calendarIds.isEmpty ? all : all.filter { calendarIds.contains($0.calendarIdentifier) }
       guard !calendars.isEmpty else { return [] }
@@ -57,10 +58,20 @@ public class CalendarModule: Module {
         end: Date(timeIntervalSince1970: end / 1000),
         calendars: calendars
       )
-      return self.store.events(matching: predicate).map(Self.serialize)
+      return self.store.events(matching: predicate).map(LiveCalendar.serialize)
     }.runOnQueue(.main)
   }
 
+  private func observe() {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
+      self?.sendEvent("onCalendarChanged", [:])
+    }
+  }
+}
+#endif
+
+public enum LiveCalendar {
   @MainActor private static var liveStore = EKEventStore()
 
   @MainActor public static func liveAuthorization() -> String { status() }
@@ -112,14 +123,7 @@ public class CalendarModule: Module {
     NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in changed() }
   }
 
-  private func observe() {
-    if let observer { NotificationCenter.default.removeObserver(observer) }
-    observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
-      self?.sendEvent("onCalendarChanged", [:])
-    }
-  }
-
-  private static func status() -> String {
+  fileprivate static func status() -> String {
     switch EKEventStore.authorizationStatus(for: .event) {
     case .fullAccess: return "fullAccess"
     case .writeOnly: return "writeOnly"
@@ -129,7 +133,7 @@ public class CalendarModule: Module {
     }
   }
 
-  private static func serialize(_ event: EKEvent) -> [String: Any] {
+  fileprivate static func serialize(_ event: EKEvent) -> [String: Any] {
     let me = event.attendees?.first(where: { $0.isCurrentUser })
     return [
       "id": event.calendarItemIdentifier,
@@ -162,7 +166,7 @@ public class CalendarModule: Module {
     return ["name": p.name ?? "", "email": email, "status": status, "me": p.isCurrentUser]
   }
 
-  private static func sourceType(_ type: EKSourceType?) -> String {
+  fileprivate static func sourceType(_ type: EKSourceType?) -> String {
     switch type {
     case .local: return "local"
     case .exchange: return "exchange"
@@ -173,7 +177,7 @@ public class CalendarModule: Module {
     }
   }
 
-  private static func hex(_ color: NSColor?) -> String {
+  fileprivate static func hex(_ color: NSColor?) -> String {
     guard let c = color?.usingColorSpace(.sRGB) else { return "#8E8E93" }
     return String(format: "#%02X%02X%02X", Int(round(c.redComponent * 255)), Int(round(c.greenComponent * 255)), Int(round(c.blueComponent * 255)))
   }

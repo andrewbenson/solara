@@ -98,10 +98,10 @@ final class NativeAppStartup {
     case "endToolTour":
       NativeToolTour.end()
     case "videoTour":
-      if let url = AppStartupPolicy.videoURL(page: AppModule.systemInfo["videoTourURL"] as? String) { open(url, windowId: windowId) }
+      if let url = AppStartupPolicy.videoURL(page: AppEnvironment.systemInfo["videoTourURL"] as? String) { open(url, windowId: windowId) }
     case "releaseNotes":
       if let url = AppStartupPolicy.releaseNotesURL(
-        page: AppModule.systemInfo["releaseNotesURL"] as? String, version: AppModule.systemInfo["appVersion"] as? String ?? "")
+        page: AppEnvironment.systemInfo["releaseNotesURL"] as? String, version: AppEnvironment.systemInfo["appVersion"] as? String ?? "")
       { open(url, windowId: windowId) }
     default: return false
     }
@@ -193,7 +193,7 @@ final class NativeAppStartup {
   }
 
   private static var now: Double { floor(Date().timeIntervalSince1970 * 1000) }
-  private static var isolated: Bool { AppModule.systemInfo["isolatedInstance"] as? Bool != false }
+  private static var isolated: Bool { AppEnvironment.systemInfo["isolatedInstance"] as? Bool != false }
 
   private static func debugEnvironment(_ name: String) -> Bool {
     #if DEBUG

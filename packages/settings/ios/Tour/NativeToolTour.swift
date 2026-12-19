@@ -49,7 +49,7 @@ enum NativeToolTour {
       overlay.autoresizingMask = [.width, .height]
       surface.addSubview(overlay)
       parent.addSubview(surface, positioned: .above, relativeTo: nil)
-      let video = AppStartupPolicy.videoURL(page: AppModule.systemInfo["videoTourURL"] as? String) != nil
+      let video = AppStartupPolicy.videoURL(page: AppEnvironment.systemInfo["videoTourURL"] as? String) != nil
       overlay.model.start(stops: stops, video: video, theme: theme(store.state, browser), anchors: anchors(windowId, state: store.state, root: surface))
       overlay.model.send = { [weak overlay, weak root, weak store, weak surface] action in
         guard let overlay, host === overlay, let root, let store, let surface, WorkspaceWrites.store === store,

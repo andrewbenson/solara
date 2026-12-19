@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 
 enum ChromeWindows {
   private static let host = NSClassFromString("ACChromeWindowHost") as? NSObject.Type
@@ -123,6 +125,7 @@ enum ChromeWindows {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class WindowProfileModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraWindowProfile")
@@ -170,3 +173,4 @@ final class WindowProfileView: ExpoView {
     applied = (profile, neighbours, selection)
   }
 }
+#endif

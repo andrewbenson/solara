@@ -27,7 +27,7 @@ final class NativeBugReport {
 
   func facts(windowId: String?) -> BugReportFacts? {
     guard let repo = AdvancedAdapter.releaseRepo else { return nil }
-    let info = AppModule.systemInfo
+    let info = AppEnvironment.systemInfo
     let state = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store?.state : nil
     let target = state.flatMap { state in
       CommandRoute.resolve("reportBug", windowId: windowId, state: state, closing: NativeStoreHandle.store?.memory.closingWindows ?? []).windowId

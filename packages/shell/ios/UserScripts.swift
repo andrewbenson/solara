@@ -27,7 +27,7 @@ public final class UserScripts: @unchecked Sendable {
     init(_ message: String) { self.message = message }
   }
 
-  private var dir: URL? { try? ShellModule.documentURL("Scripts") }
+  private var dir: URL? { try? DocumentPaths.documentURL("Scripts") }
 
   public func start() {
     UserScripts.work.async { self.arm() }

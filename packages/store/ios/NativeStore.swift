@@ -20,7 +20,11 @@ public final class NativeStore: Sendable {
     config.safeMode = safeMode
     config.nativePrivateSessionEffects = true
     config.reportsDocumentCommits = true
+    #if !SOLARA_NATIVE_ONLY
     config.retainsReplicaHistory = ReactNativeLaunch.startsThisLaunch
+    #else
+    config.retainsReplicaHistory = false
+    #endif
     config.handOffPinsImmediately = false
     config.earlyLaunchTab = earlyLaunchTabSwitch(folder)
     return config
@@ -125,7 +129,9 @@ public final class NativeStore: Sendable {
   @MainActor
   @discardableResult
   public static func launchAtStartup() -> Bool {
+    #if !SOLARA_NATIVE_ONLY
     RNPageReports.install(issuer: nil)
+    #endif
     _ = setAppScheme(productName())
     #if DEBUG
     let chosenFolder = storeOpenTestFailure == "noFolder" ? nil : dataFolder()
@@ -206,7 +212,9 @@ public final class NativeStore: Sendable {
       ownsWorkspace = true
       let issuer = PageIssuer(store: store, deliver: { work in host.deliverPageCallback(work) })
       PageIssuer.shared = issuer
+      #if !SOLARA_NATIVE_ONLY
       RNPageReports.install(issuer: issuer)
+      #endif
       shared = NativeStore(host: host, launch: launch, folder: folder)
       NativeSettingsHandle.active = true
       NativeStoreHandle.hadSessionAtLaunch = legacySessionBytes > 0 || launch.report.source == .database

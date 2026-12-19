@@ -3,10 +3,12 @@
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#if !defined(SOLARA_NATIVE_ONLY)
 #import <React/RCTBridge.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTUIManager.h>
 #import <React/RCTUIManagerUtils.h>
+#endif
 #import <os/lock.h>
 
 #include <atomic>
@@ -22,15 +24,20 @@ constexpr NSUInteger kMaxMarks = 512;
 constexpr unsigned int kPostCommit = 2;
 
 std::atomic<bool> gEnabled{false};
+#if !defined(SOLARA_NATIVE_ONLY)
 std::atomic<uintptr_t> gOwner{0};
 std::atomic<double> gLastInputAt{0};
 std::atomic<int> gLastInputKind{0};
+#endif
 os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
 NSMutableArray<NSArray *> *gMarks;
+#if !defined(SOLARA_NATIVE_ONLY)
 id gInputMonitor;
 id gPresentObserver;
+#endif
 __weak NSWindow *gLastInputWindow;
 
+#if !defined(SOLARA_NATIVE_ONLY)
 double EventTime(NSEvent *event) {
   return ACFieldNow() - (NSProcessInfo.processInfo.systemUptime - event.timestamp) * 1000;
 }
@@ -77,6 +84,7 @@ void SetEnabled(bool enabled) {
   [gMarks removeAllObjects];
   os_unfair_lock_unlock(&gLock);
 }
+#endif
 
 }
 
@@ -152,6 +160,7 @@ void ACFieldMarkAtPresent(NSString *key, NSString *kind) {
     ACFieldMark(k, what, ACFieldNow());
 }
 
+#if !defined(SOLARA_NATIVE_ONLY)
 @interface ACFieldTimingModule : NSObject <RCTBridgeModule, RCTInvalidating>
 @end
 
@@ -214,3 +223,4 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(drain) {
 }
 
 @end
+#endif

@@ -8,7 +8,7 @@ extension Bundle {
   var productName: String { "Fixture" }
 }
 
-enum ShellModule {
+enum DocumentPaths {
   static var directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!).appendingPathComponent("documents")
   static func documentURL(_ name: String) throws -> URL {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -82,7 +82,7 @@ Task {
   var rows: [[String: Any]] = []
   for safe in [true, false] {
     DocumentStore.safeMode = safe
-    ShellModule.directory = ShellModule.directory.deletingLastPathComponent().appendingPathComponent("documents-\(safe)")
+    DocumentPaths.directory = DocumentPaths.directory.deletingLastPathComponent().appendingPathComponent("documents-\(safe)")
     let fakes = LiveFakes()
     fakes.fileBacked = true
     let engine = fakes.engine(safe: safe)

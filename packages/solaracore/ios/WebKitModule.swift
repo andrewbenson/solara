@@ -1,6 +1,8 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
 import React
+#endif
 import WebKit
 
 public enum WebKitStartup {
@@ -11,6 +13,7 @@ public enum WebKitStartup {
   @MainActor public static func prepareContentBlocker() { WebKitHub.shared.contentBlocker.start() }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class WebKitModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraWebKit")
@@ -228,6 +231,7 @@ final class WebKitTabView: ExpoView, WebKitTabDelegate, @preconcurrency RCTInval
     }
   }
 }
+#endif
 
 @MainActor
 public enum NativeDownloadEngine {

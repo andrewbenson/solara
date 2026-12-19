@@ -1,7 +1,11 @@
+import AppKit
 import Darwin
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import QuartzCore
 
+#if !SOLARA_NATIVE_ONLY
 public class SwipeModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraSwipe")
@@ -70,6 +74,7 @@ public class SwipeModule: Module {
     }
   }
 }
+#endif
 
 public protocol ACPagerSurface: AnyObject {
   var pageWidth: Double { get }
@@ -78,6 +83,7 @@ public protocol ACPagerSurface: AnyObject {
   func pagerChanged(_ event: [String: Any])
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class SwipeArea: ExpoView, ACSwipeTarget, ACPagerSurface {
   let onSwipe = EventDispatcher()
   let onPagerPosition = EventDispatcher()
@@ -149,6 +155,7 @@ final class SwipeArea: ExpoView, ACSwipeTarget, ACPagerSurface {
     )
   }
 }
+#endif
 
 private let pagerActivity = Notification.Name("SolaraPagerActivity")
 private let pagerPosition = Notification.Name("SolaraPagerPosition")

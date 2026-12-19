@@ -8,7 +8,7 @@ extension Bundle {
   var productName: String { "Fixture" }
 }
 
-enum ShellModule {
+enum DocumentPaths {
   static let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!).appendingPathComponent("documents")
   static func documentURL(_ name: String) throws -> URL {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -24,7 +24,7 @@ for safe in [true, false] {
   for name in ["live.json", "session.json", "bookmarks-cache.json", "bangs.txt", "onboarding.json", "release-notes.json", "solara-cli.json", "sync-state-local.nns"] {
     let before = "existing \(name)"
     let after = "changed \(name)"
-    let url = try ShellModule.documentURL(name)
+    let url = try DocumentPaths.documentURL(name)
     try before.write(to: url, atomically: true, encoding: .utf8)
     var callbacks = 0
     var failure = ""

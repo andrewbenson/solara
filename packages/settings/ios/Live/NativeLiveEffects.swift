@@ -32,9 +32,9 @@ struct NativeLiveSecrets: LiveSecretStore {
   let delete: @Sendable (String) -> Bool
 
   init(
-    read: @escaping @Sendable (String) -> String? = { KeychainModule.readSecret($0) },
-    write: @escaping @Sendable (String, String) -> Bool = { KeychainModule.writeSecret($0, $1) },
-    delete: @escaping @Sendable (String) -> Bool = { KeychainModule.deleteSecret($0) }
+    read: @escaping @Sendable (String) -> String? = { ConnectedAccountSecrets.readSecret($0) },
+    write: @escaping @Sendable (String, String) -> Bool = { ConnectedAccountSecrets.writeSecret($0, $1) },
+    delete: @escaping @Sendable (String) -> Bool = { ConnectedAccountSecrets.deleteSecret($0) }
   ) {
     self.read = read
     self.write = write
@@ -59,18 +59,18 @@ struct NativeLiveCalendar: LiveCalendarProvider {
 
   func authorization() async -> CalendarAuthorization {
     if fixture { return .fixture }
-    let status = await CalendarModule.liveAuthorization()
+    let status = await LiveCalendar.liveAuthorization()
     return CalendarAuthorization(rawValue: status) ?? .notDetermined
   }
 
   func requestAccess() async -> Bool {
     if fixture { return true }
-    return await CalendarModule.liveRequestAccess()
+    return await LiveCalendar.liveRequestAccess()
   }
 
   func calendars() async throws -> [SystemCalendar] {
     if fixture { return try loadFixture().calendars }
-    return try decode(await MainActor.run { try JSONSerialization.data(withJSONObject: CalendarModule.liveCalendars()) })
+    return try decode(await MainActor.run { try JSONSerialization.data(withJSONObject: LiveCalendar.liveCalendars()) })
   }
 
   func events(start: Double, end: Double, calendarIds: [String]) async throws -> [CalendarEvent] {
@@ -78,11 +78,11 @@ struct NativeLiveCalendar: LiveCalendarProvider {
       return try loadFixture().events.filter { calendarIds.contains($0.calendarId) }
     }
     return try decode(
-      await MainActor.run { try JSONSerialization.data(withJSONObject: CalendarModule.liveEvents(start: start, end: end, calendarIds: calendarIds)) })
+      await MainActor.run { try JSONSerialization.data(withJSONObject: LiveCalendar.liveEvents(start: start, end: end, calendarIds: calendarIds)) })
   }
 
   @MainActor func observeChanges(_ changed: @escaping @Sendable () -> Void) -> NSObjectProtocol? {
-    fixture ? nil : CalendarModule.observeLiveChanges(changed)
+    fixture ? nil : LiveCalendar.observeLiveChanges(changed)
   }
 
   private func loadFixture() throws -> (calendars: [SystemCalendar], events: [CalendarEvent]) {

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, resolve, sep } from "node:path";
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
@@ -264,7 +265,10 @@ const exercise = async (leg, label, windowId, tabId) => {
   }
   await rep.check(`${leg}/${label}/escape-returns-page-focus`, async () => {
     const result = await press(windowId, "\u001b", 53);
-    await until("find closed", `return getBar(${JSON.stringify(tabId)}).then((bar) => S().find[${JSON.stringify(tabId)}]?.open === false && !bar ? true : null);`);
+    await until("find closed", evalWithArgs(async (id) => {
+      const bar = await getBar(id);
+      return S().find[id]?.open === false && !bar ? true : null;
+    }, tabId));
     const focused = await until("page focus after close", `return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 }).then((r) => /RenderWidgetHostViewCocoa/.test(r.firstResponder) ? r : null);`);
     return { result, focused };
   });

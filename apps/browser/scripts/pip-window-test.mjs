@@ -586,7 +586,7 @@ try {
     for (const [source, host] of Object.entries(captionHosts)) {
       await rep.check(`PiP captions follow CC, cue timing and markup (${source})`, async () => {
         const target = `https://${host}:${captionsServer.address().port}/${source}`;
-        await page.eval(`setTimeout(() => { location.href = ${JSON.stringify(target)}; }, 0); true`);
+        await page.call((url) => { setTimeout(() => { location.href = url; }, 0); }, [target]);
         page.close();
         page = await app.page(target);
         await deadline(`${source} fixture ready`, () => page.eval("typeof enableCaptions === 'function'"));

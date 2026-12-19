@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { credential, syncSuite, syncSuiteReady } from "./sync-suite.mjs";
+import { credential, fixtureFingerprint, syncSuite, syncSuiteReady } from "./sync-suite.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -117,7 +117,7 @@ function legacySuite(app) {
       return Promise.all(passwords.map(async ({ origin, username }) => {
         const result = await cef("getPassword", origin, username);
         if (result.error || typeof result.password !== "string") throw new Error("The legacy password fixture could not be read");
-        return { origin: origin.replace(/\/$/, ""), username, digest: crypto.createHash("sha256").update(result.password).digest("hex") };
+        return { origin: origin.replace(/\/$/, ""), username, digest: fixtureFingerprint(result.password) };
       }));
     },
     changePassword: async (origin, username, secret) => {

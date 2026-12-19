@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { identity } from "../../../scripts/lib/identity.mjs";
 import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { fixtureFingerprint } from "./sync-suite.mjs";
 import { syncProbe, syncReady } from "./sync-probe.mjs";
 
 const HELP = `sealed-e2e: password sync across the SOLARA_SYNC_REDESIGN switch, between hidden instances of one build.
@@ -80,11 +80,10 @@ async function until(what, test, names, timeout = 150_000) {
 
 const BANK = "https://nne2e-bank.example";
 const MAIL = "https://nne2e-mail.example";
-const checksum = (value) => createHash("sha256").update(value).digest("hex");
-const has = async (name, entry) => (await passwords(name)).some(({ digest }) => digest === checksum(entry));
+const has = async (name, entry) => (await passwords(name)).some(({ digest }) => digest === fixtureFingerprint(entry));
 const mass = async (name) => (await passwords(name)).filter(({ origin, username, digest }) => {
   const number = /^https:\/\/nne2e-mass([0-7])\.example$/.exec(origin)?.[1];
-  return number !== undefined && username === "m" && digest === checksum(`${origin} m=mass-${number}`);
+  return number !== undefined && username === "m" && digest === fixtureFingerprint(`${origin} m=mass-${number}`);
 }).length;
 const heldCount = async (name) => Math.max(0, ...((await status(name)).heldPasswords ?? []).map(({ count }) => count));
 
@@ -101,7 +100,7 @@ try {
   await save("B", MAIL, "bob", "from-new-B");
   await until("both logins on both Macs", async () => (await passwords("A")).length === 2 && (await passwords("B")).length === 2, ["A", "B"]);
   let [a, b] = [await passwords("A"), await passwords("B")];
-  check("an older and a newer Mac converge", text(a) === text(b) && a.some(({ digest }) => digest === checksum(`${BANK} alice=from-old-A`)) && a.some(({ digest }) => digest === checksum(`${MAIL} bob=from-new-B`)), text({ a, b }));
+  check("an older and a newer Mac converge", text(a) === text(b) && a.some(({ digest }) => digest === fixtureFingerprint(`${BANK} alice=from-old-A`)) && a.some(({ digest }) => digest === fixtureFingerprint(`${MAIL} bob=from-new-B`)), text({ a, b }));
   await save("B", BANK, "alice", "changed-on-new-B");
   await until("B's change reaches A", () => has("A", `${BANK} alice=changed-on-new-B`), ["B", "A"]);
   await save("A", MAIL, "bob", "changed-on-old-A");

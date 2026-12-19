@@ -39,8 +39,8 @@ missing = [
 if missing:
     sys.exit(f"error: profile does not grant the iCloud Documents entitlements for {bundle}: {', '.join(missing)}")
 
-certificates = profile.get("DeveloperCertificates", [])
-if not any(hashlib.sha1(certificate).hexdigest() == identity.lower() for certificate in certificates):
+public_der_blobs = profile.get("DeveloperCertificates", [])
+if not any(hashlib.sha1(der, usedforsecurity=False).hexdigest() == identity.lower() for der in public_der_blobs):
     sys.exit(f"error: the iCloud Documents profile for {bundle} does not include the Developer ID signing certificate")
 
 entitlements = plistlib.loads(entitlements_path.read_bytes())

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import { attach, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const { positionals, values } = parseArgs({
@@ -24,7 +25,7 @@ let requests = 0;
 const fixture = createServer((request, response) => {
   if (request.url.startsWith("/closing-")) requests++;
   response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-  response.end(`<!doctype html><meta charset="utf-8"><title>${request.url.slice(1)}</title><h1>${request.url}</h1>`);
+  response.end(`<!doctype html><meta charset="utf-8"><title>${escapeHtml(request.url.slice(1))}</title><h1>${escapeHtml(request.url)}</h1>`);
 });
 const pageCommand = (app, action, args = {}) => app.probe("page.driver", { action, windowId, ...args }, { timeout: 10000 });
 const alive = async (app) => (await app.probe("page.driver", { action: "closedPageViews" }, { timeout: 10000 })).alive;

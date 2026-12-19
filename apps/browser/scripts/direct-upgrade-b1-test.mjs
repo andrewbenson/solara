@@ -32,6 +32,13 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const bundleVersion = (app) => execFileSync("plutil", ["-extract", "CFBundleShortVersionString", "raw",
   join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
 
+function hasArchivedBookmark(node) {
+  if (!node || typeof node !== "object") return false;
+  const url = typeof node.url === "string" && URL.parse(node.url);
+  if (url && url.host === "archive-fixture.invalid" && url.href === bookmark) return true;
+  return Object.values(node).some(hasArchivedBookmark);
+}
+
 function write(dir, name, value) {
   writeFileSync(join(dir, name), typeof value === "string" ? value : JSON.stringify(value), { mode: 0o600 });
 }
@@ -270,7 +277,7 @@ async function verify(version) {
     try {
       app = await start({ SOLARA_SYNC_TEST_BOUNDARY: "journalPublished" });
       await until("the imported bookmark is durable before interrupting sync",
-        () => readFileSync(join(data, "Chromium", "Default", "Bookmarks"), "utf8"), (text) => text.includes(bookmark), 45000);
+        () => json(join(data, "Chromium", "Default"), "Bookmarks"), hasArchivedBookmark, 45000);
     } finally {
       writable(transport, true);
     }
@@ -299,7 +306,7 @@ async function verify(version) {
     const live = await until("the archived Live Folder", () => app.probe("live.snapshot"), (result) => result.folders.some(({ id }) => id === "b1"));
     assert.deepEqual(live.folders.map(({ id }) => id), ["b1"]);
     const library = await until("the archived library", () => app.probe("settings.library"), (result) =>
-      JSON.stringify(result.document).includes(bookmark) && result.history.some(({ url }) => url === history));
+      hasArchivedBookmark(JSON.parse(result.document)) && result.history.some(({ url }) => url === history));
     assert.ok(library.history.every(({ url }) => url !== retired));
     await until("the archived sync replica checkpoints in Swift", () => app.probe("sync.status"),
       (result) => result.engine === "swift" && result.status === "updated", 60000);

@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { sleep } from "../../../scripts/lib/instance.mjs";
 
-export function credential(origin, username, secret) {
-  return [origin.replace(/\/$/, ""), username, createHash("sha256").update(secret).digest("hex")].join(" ");
+export const fixtureFingerprint = (content) => hash("sha256", content, "hex");
+
+export function credential(origin, username, fixtureValue) {
+  return [origin.replace(/\/$/, ""), username, fixtureFingerprint(fixtureValue)].join(" ");
 }
 
 export function syncSuite(app) {

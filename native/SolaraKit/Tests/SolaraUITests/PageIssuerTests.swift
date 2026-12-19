@@ -120,6 +120,115 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
 
 @MainActor
 @Suite struct PageIssuerTests {
+  @Test(arguments: [PageEngine.chromium, .webKit])
+  func storedMuteFollowsReadyAndUnmutedMedia(engine: PageEngine) throws {
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(engine: engine, deliver: { held.work.append($0) })
+    let issuer = fixture.issuer
+    let store = fixture.store
+    let binding = fixture.binding
+    let startup = OwnedStoreStartup()
+    let previous = (PageIssuer.shared, NativeStoreHandle.resolve, NativeStoreHandle.ownsWorkspace, NativeStoreHandle.opened)
+    defer {
+      startup.stop()
+      PageIssuer.shared = previous.0
+      NativeStoreHandle.resolve = previous.1
+      NativeStoreHandle.ownsWorkspace = previous.2
+      NativeStoreHandle.opened = previous.3
+    }
+    PageIssuer.shared = issuer
+    NativeStoreHandle.resolve = { store }
+    NativeStoreHandle.ownsWorkspace = true
+    NativeStoreHandle.opened = true
+    func mute(_ on: Bool) throws {
+      _ = try store.dispatch(Command("setMuted", [JSONValue([fixture.id]), .bool(on)]), origin: .native)
+    }
+    func ready() {
+      _ = issuer.reserveEvent(binding, name: "onReady", payload: ["browserId": 42, "tabId": 0])
+    }
+    func unmuted() {
+      _ = issuer.reserveEvent(binding, name: "onMedia", payload: ["playing": true, "muted": false])
+    }
+    try mute(true)
+    held.runAll()
+    ready()
+    held.runAll()
+    #expect(fixture.producer.commands == [.setMuted(true)])
+    fixture.producer.commands.removeAll()
+    var subscribed = false
+    startup.install { source, _ in
+      let listener = source.subscribe { _ in }
+      subscribed = true
+      return { source.unsubscribe(listener) }
+    }
+    #expect(subscribed)
+    ready()
+    unmuted()
+    held.runAll()
+    #expect(fixture.producer.commands == [.setMuted(true)])
+    fixture.producer.commands.removeAll()
+    _ = issuer.reserveEvent(binding, name: "onMedia", payload: ["playing": true])
+    unmuted()
+    for _ in 0..<3 {
+      _ = issuer.reserveEvent(binding, name: "onMedia", payload: ["playing": true, "muted": true])
+      held.runAll()
+      #expect(fixture.producer.commands.isEmpty)
+    }
+    _ = issuer.reserveEvent(binding, name: "onMedia", payload: ["muted": false])
+    held.runAll()
+    #expect(fixture.producer.commands.isEmpty)
+    unmuted()
+    held.runAll()
+    #expect(fixture.producer.commands == [.setMuted(true)])
+    fixture.producer.commands.removeAll()
+    unmuted()
+    try mute(false)
+    held.runAll()
+    ready()
+    held.runAll()
+    #expect(fixture.producer.commands.isEmpty)
+    try mute(true)
+    let first = NSObject()
+    let second = NSObject()
+    issuer.associateNativePage(binding, page: first)
+    ready()
+    _ = issuer.reserveEvent(binding, name: "onCrashed", payload: [:])
+    issuer.associateNativePage(binding, page: second)
+    held.runAll()
+    #expect(fixture.producer.commands.isEmpty)
+    ready()
+    held.runAll()
+    #expect(fixture.producer.commands == [.setMuted(true)])
+    fixture.producer.commands.removeAll()
+    ready()
+    NativeStoreHandle.ownsWorkspace = false
+    held.runAll()
+    NativeStoreHandle.ownsWorkspace = true
+    unmuted()
+    issuer.retire(binding)
+    held.runAll()
+    #expect(fixture.producer.commands.isEmpty)
+    try store.dispatch(Command("updateTab", [.string(fixture.id), ["unloaded": true]]))
+    try store.dispatch(Command("updateTab", [.string(fixture.id), ["unloaded": false]]))
+    let awakeOwner = IssuerProducer()
+    let awakeTab = try #require(store.state.tabs[fixture.id])
+    let awake = try #require(issuer.attach(tabId: fixture.id, engine: engine, host: .pooled,
+      owner: awakeOwner, context: issuer.initialContext(for: awakeTab), perform: awakeOwner.perform))
+    _ = issuer.reserveEvent(awake, name: "onReady", payload: ["browserId": 43])
+    held.runAll()
+    #expect(awakeOwner.commands == [.setMuted(true)])
+    let destination = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    try store.dispatch(Command("moveTabsToWindow", [[.string(fixture.id)], .string(destination)]))
+    let movedOwner = IssuerProducer()
+    let movedTab = try #require(store.state.tabs[fixture.id])
+    let moved = try #require(issuer.attach(tabId: fixture.id, engine: engine, host: .pooled,
+      owner: movedOwner, context: issuer.initialContext(for: movedTab), perform: movedOwner.perform))
+    defer { issuer.retire(moved) }
+    _ = issuer.reserveEvent(moved, name: "onReady", payload: ["browserId": 44])
+    held.runAll()
+    #expect(movedOwner.commands == [.setMuted(true)])
+  }
+
   private func navigation(_ url: String, title: String = "", loading: Bool = false) -> JSONValue {
     ["url": .string(url), "title": .string(title), "isLoading": .bool(loading), "canGoBack": false, "canGoForward": true]
   }

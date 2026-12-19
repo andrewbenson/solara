@@ -168,7 +168,7 @@ final class NativeSidebarDrag: SidebarDragBridge {
     send("sidebar.drag.escape", [on])
   }
 
-  func haptic() { send("sidebar.drag.haptic", []) }
+  func haptic() { ShellHaptics.tick() }
 
   func closeFolderPanel(windowId: String) {
     if NativeTileFolders.owned {

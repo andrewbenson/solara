@@ -102,6 +102,7 @@ public final class PageHostBinding {
     let navigationRevision: Int
     let context: PageHostContext
   }
+  fileprivate var pendingMuteSequence: Int?
   fileprivate var reportedMedia: Set<NowPlayingStore.Field> = []
   fileprivate let onTransfer: (@MainActor () -> Void)?
   fileprivate let perform: PageRegistry.Perform
@@ -815,6 +816,37 @@ public final class PageIssuer {
     }
   }
 
+  private func reconcileMute(_ binding: PageHostBinding, sequence: Int, name: String, payload: JSONValue) {
+    guard !ReactNativeLaunch.startsThisLaunch, store.state.tabs[binding.tabId]?.muted == true,
+      store.pageFacts(binding.tabId)?.newestEventSeq == sequence else { return }
+    if name == "onMedia" {
+      guard let muted = payload["muted"]?.bool else { return }
+      if muted {
+        binding.pendingMuteSequence = nil
+        return
+      }
+    }
+    let identity = binding.identity
+    let physical = binding.physicalIdentity
+    let establishment = binding.establishmentSerial
+    let generation = NativeStoreHandle.ownershipGeneration
+    binding.pendingMuteSequence = sequence
+    afterIngress { [weak self, weak binding] in
+      guard let self, let binding, PageIssuer.shared === self, NativeStoreHandle.opened,
+        NativeStoreHandle.ownsWorkspace, !NativeStoreHandle.frozen, NativeStoreHandle.store === self.store,
+        NativeStoreHandle.ownershipGeneration == generation else { return }
+      self.store.sequence {
+        guard binding.pendingMuteSequence == sequence, binding.physicalIdentity == physical, binding.establishmentSerial == establishment,
+          self.exactBinding(identity) === binding, self.currentInScope(binding, requirePage: true),
+          self.store.state.tabs[binding.tabId]?.muted == true else { return }
+        binding.pendingMuteSequence = nil
+        self.issueInScope(tabId: binding.tabId, identity: identity, command: .setMuted(true)) { result in
+          if case .failure(let error) = result { NSLog("[tabs] mute on %@ failed: %@", identity.tabId, String(describing: error)) }
+        }
+      }
+    }
+  }
+
   private func reserveEventInScope(_ binding: PageHostBinding, name: String, payload: JSONValue) -> Int? {
     store.sequence {
       guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true),
@@ -832,6 +864,9 @@ public final class PageIssuer {
           for (key, value) in binding.context.json { report[key] = value }
         }
         guard self.report(binding, report: .object(report)) else { return nil }
+        if name == "onReady" || name == "onMedia" {
+          reconcileMute(binding, sequence: sequence, name: name, payload: payload)
+        }
       }
       if name == "onProgress", !receiveProgress(binding, payload: payload) { return nil }
       if name == "onPageLoadStarted", let id = progressID(payload) { resumeProgress(binding, id: id) }

@@ -44,6 +44,18 @@ enum ProbeHostB {
       "sidebarAppearance", "sidebarIcons", "sidebarProfileIcon", "sidebarOverflowProfiles", "sidebarDownload", "sidebarScrollGesture",
       "sidebarDragWindow", "sidebarDragToWindow", "sidebarLinkDrop":
       return try await sidebarChrome(action, args: args, windowId: windowId, window: window, store: store, checkAction: checkAction)
+    case "pageMute", "clearPageMute", "togglePageMute":
+      guard Set(args.keys) == ["action", "windowId", "tabId"], let id = args["tabId"] as? String,
+        let tab = store.state.tabs[id], tab.windowId == windowId else { throw ProbeFailure.invalidArgument }
+      try checkAction(window)
+      if action == "togglePageMute" {
+        return ["applied": NativeTabMenu.sidebarAction("toggleMute", tabId: id, windowId: windowId)]
+      }
+      var result = await PageMuteRead.snapshot(id, webKit: tab.engine == "webkit", clear: action == "clearPageMute")
+      result["stored"] = tab.muted
+      result["ready"] = store.pageFacts(id)?.ready != nil
+      result["reactNative"] = ReactNativeLaunch.startsThisLaunch
+      return result
     case "closeCommandPanel":
       guard Set(args.keys) == ["action", "windowId"] else { throw ProbeFailure.invalidArgument }
       try checkAction(window)

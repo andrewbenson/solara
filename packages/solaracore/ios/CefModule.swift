@@ -611,6 +611,25 @@ final class SystemState {
 }
 
 #if SOLARA_PROBES
+#if DEBUG
+@MainActor
+public enum PageMuteRead {
+  public static func snapshot(_ id: String, webKit: Bool, clear: Bool) async -> [String: Any] {
+    guard SolaraCoreTestHooksAllowed() else { return [:] }
+    if !webKit { return SolaraCoreWebView.devPageMute(id, clear: clear) }
+    guard let tab = WebKitHub.shared.liveTab(id), let view = tab.webView else { return [:] }
+    if clear {
+      tab.setMuted(false)
+      tab.delegate?.webKitTab(tab, event: "media", payload: ["playing": !view.playingFrames.isEmpty, "muted": false])
+    }
+    let element: String? = await withCheckedContinuation { reply in
+      tab.evaluate("post('result', String(document.querySelector('audio')?.muted))") { reply.resume(returning: $0) }
+    }
+    return ["engine": "webkit", "muted": view.pageMuted, "element": element ?? ""]
+  }
+}
+#endif
+
 @MainActor
 public enum SavedLoginRead {
   public static func exists(origin: String, username: String) async -> Bool {

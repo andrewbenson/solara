@@ -2589,6 +2589,17 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
 }
 
 #if DEBUG
++ (NSDictionary<NSString *, id> *)devPageMute:(NSString *)tabId clear:(BOOL)clear {
+  if (!solaracore_host::TestHooksAllowed()) return @{};
+  SolaraCoreWebView *view = [self liveViewForTransferKey:tabId];
+  if (!view || !view->_tab) return @{};
+  if (clear) {
+    view->_tab.muted = NO;
+    [view emitMedia];
+  }
+  return @{@"engine" : @"chromium", @"muted" : @(view->_tab.muted)};
+}
+
 + (NSDictionary<NSString *, id> *)devRevealProbe:(NSString *)action tabId:(NSString *)tabId value:(NSString *)value {
   if (!solaracore_host::TestHooksAllowed()) return @{};
   SolaraCoreWebView *view = ViewForKey(tabId);

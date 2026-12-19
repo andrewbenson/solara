@@ -15,6 +15,16 @@ test("native launch attaches Swift Sync after the store opens", () => {
   const sync = source("../../../../packages/sync/ios/SyncModule.swift");
   const launch = source("../../../../packages/settings/ios/WindowShell/NativeLaunchWork.swift");
   const delegate = source("../../macos/Solara-macOS/AppDelegate.swift");
+  assert.match(sync, /public final class SyncDriver \{/);
+  assert.match(sync, /#if SOLARA_NATIVE_ONLY\s+public typealias SyncModule = SyncDriver\s+#endif/);
+  const guest = sync.slice(sync.lastIndexOf("#if !SOLARA_NATIVE_ONLY"));
+  assert.match(guest, /public class SyncModule: Module/);
+  assert.match(guest, /SyncDriver\.events\.attach\(self\)/);
+  assert.doesNotMatch(sync.slice(sync.indexOf("public final class SyncDriver"), -guest.length), /\b(?:Promise|Exception|ModuleDefinition|sendEvent)\b/);
+  assert.doesNotMatch(sync, /AppContext\(/);
+  assert.equal(sync.match(/\bSyncDriver\(\)/g)?.length, 1);
+  assert.match(sync, /guard driverOwner == nil, !SolaraCoreHost\.safeMode else \{ return \}/);
+  assert.match(sync, /let owner = SyncDriver\(\)\s+driverOwner = owner[\s\S]*?presentationOwner = owner\s+prepareAtLaunch\(\)/);
   assert.match(sync, /guard syncStoreAvailable\(\) else \{[\s\S]*?attachNativeSync\(\)/);
   assert.doesNotMatch(sync, /repairWithJavaScript|declineNativeSync|recoverNativeLifecycleForLegacy/);
   assert.match(sync, /public static func installAtLaunch\(\) \{[\s\S]*?startNativeSync\(\)\n  \}/);

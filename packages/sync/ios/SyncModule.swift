@@ -3,28 +3,37 @@ import CryptoKit
 import os
 import SolaraCore
 import SolaraShell
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraImportAdapter
 import SolaraModel
 import SolaraStore
 import SolaraSync
 import SolaraSyncCore
 
-public class SyncModule: Module {
+private struct SyncAccessError: LocalizedError, CustomStringConvertible {
+  let name: String
+  let description: String
+  var errorDescription: String? { description }
+}
+
+public final class SyncDriver {
+  private init() {}
+
   public static var nativeInstallationEnabled: Bool { NativeSyncSelection.enabled }
 
-  @MainActor private static var driverOwner: SyncModule?
+  @MainActor fileprivate private(set) static var driverOwner: SyncDriver?
   @MainActor private static var driverStoreObserver: Int?
   @MainActor private static var driverClaimed: Bool?
   @MainActor private static var driverWaiters: [CheckedContinuation<Bool, Never>] = []
   @MainActor private var isDriver: Bool { Self.driverOwner === self }
-  @MainActor private var driver: SyncModule { Self.driverOwner ?? self }
   private let state = KeyState.shared
   private static let owner = DeviceOwnerCheck()
   private let creation = SyncCreationAdmission.shared
   static let work = DispatchQueue(label: "solara.sync", qos: .utility)
-  private static let stopWork = DispatchQueue(label: "solara.sync.stop", qos: .utility)
-  private static let sealed = SealedPasswords()
+  fileprivate static let stopWork = DispatchQueue(label: "solara.sync.stop", qos: .utility)
+  fileprivate static let sealed = SealedPasswords()
   @MainActor private static var pairingAdmission: UUID?
   static let events = ModuleEvents()
   @MainActor private static var prepared = false
@@ -71,9 +80,8 @@ public class SyncModule: Module {
     let pairing = PairingServices.shared
     if pairingAdmission == nil { pairingAdmission = LaunchAdmission.observe { pairing.setPeriodicAdmitted($0) } }
   }
-  private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
 
-  @MainActor private var syncSession: SyncSession?
+  @MainActor fileprivate private(set) var syncSession: SyncSession?
   @MainActor private var nativePreferencePermit: NativeSyncPermit?
   @MainActor private var nativeLifecyclePermit: NativeSyncPermit?
   @MainActor private var nativeLifecycleBusy: Bool { nativeLifecyclePermit != nil }
@@ -89,7 +97,7 @@ public class SyncModule: Module {
   @MainActor private static var syncStoreFence: () -> (@Sendable () -> Bool)? = { nil }
   @MainActor private static var nativeSyncStore: () -> Store? = { nil }
   @MainActor private static var nativeSyncServices: NativeSyncServices?
-  @MainActor private static weak var presentationOwner: SyncModule?
+  @MainActor private static weak var presentationOwner: SyncDriver?
   @MainActor private static var presentationStreams: [UUID: AsyncStream<String>.Continuation] = [:]
   @MainActor private static var presentationJSON = "{}"
   @MainActor public private(set) static var presentation: [String: Any]?
@@ -134,17 +142,17 @@ public class SyncModule: Module {
     for continuation in presentationStreams.values { continuation.yield(json) }
   }
 
-  @MainActor private func publishPresentation(_ json: String) {
-    guard Self.presentationOwner === self,
+  @MainActor fileprivate static func publishPresentation(_ json: String, from source: AnyObject) {
+    guard let owner = presentationOwner, owner === source,
           var fields = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
           let generation = fields.removeValue(forKey: "generation") as? Int else { return }
     let device = fields.removeValue(forKey: "deviceId") as? String
-    if device != presentedDevice || generation != presentedGeneration {
-      presentedInstallation = UUID().uuidString
-      presentedDevice = device
-      presentedGeneration = generation
+    if device != owner.presentedDevice || generation != owner.presentedGeneration {
+      owner.presentedInstallation = UUID().uuidString
+      owner.presentedDevice = device
+      owner.presentedGeneration = generation
     }
-    fields["installation"] = presentedInstallation
+    fields["installation"] = owner.presentedInstallation
     Self.publishPresentation(fields)
   }
 
@@ -185,537 +193,7 @@ public class SyncModule: Module {
       durableApply: durableApply, checkpointWorkspace: { Self.syncWorkspaceCheckpoint()?() == true })
   }
 
-  public func definition() -> ModuleDefinition {
-    Name("SolaraSyncAdapter")
-
-    Events("pairingInstallationReady", "nativeSyncProjection", "nativeSyncPresentation", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
-
-    Function("nativeSyncEnabled") { SyncSession.enabled }
-
-    Function("publishPresentation") { (json: String) in
-      DispatchQueue.main.async { self.publishPresentation(json) }
-    }
-
-    AsyncFunction("nativeSyncStarted") { () async -> Bool in
-      await Self.nativeSyncStarted()
-    }
-
-    Function("nativeSyncPresentation") { () -> [String: Any]? in
-      let read = { @MainActor in Self.driverOwner == nil ? nil : Self.presentation.map { ["status": $0["status"] ?? NSNull(), "error": $0["error"] ?? NSNull()] } }
-      if Thread.isMainThread { return MainActor.assumeIsolated { read() } }
-      return DispatchQueue.main.sync { MainActor.assumeIsolated { read() } }
-    }
-
-    AsyncFunction("addNativeRemoteProfile") { (id: String) async -> Bool in
-      await Self.addFromSettings(id)
-    }
-
-    AsyncFunction("runNativeSync") { () async in
-      await self.driver.syncSession?.syncNow()
-    }
-
-    AsyncFunction("pauseNativeSync") { (interrupt: Bool) async in
-      await self.driver.pauseSyncSession(interrupt: interrupt)
-    }
-
-    AsyncFunction("resumeNativeSync") { () async in
-      await self.driver.syncSession?.resume()
-    }
-
-    AsyncFunction("resolveNativeHeldPasswords") { (profile: String, restore: Bool) async -> Bool in
-      await self.driver.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
-    }
-
-    AsyncFunction("setNativeTypeSynced") { (type: String, enabled: Bool) async -> Bool in
-      await self.driver.setTypeFromOwner(type, enabled: enabled)
-    }
-
-    AsyncFunction("setNativeProfileSynced") { (profile: String, enabled: Bool) async -> Bool in
-      await self.driver.setProfileFromOwner(profile, enabled: enabled)
-    }
-
-    AsyncFunction("refreshNativeInstallation") { () async -> String in
-      await self.driver.refreshNativeInstallation()
-    }
-
-    AsyncFunction("createNativeInstallation") { (folder: String, inspectionID: String?) async -> [String: Any] in
-      let owner = await self.driver
-      let result = await owner.createNativeInstallation(folder: folder, inspectionID: inspectionID)
-      if result["ok"] as? Bool == true { await owner.installationChanged() }
-      return result
-    }
-
-    AsyncFunction("recoverNativeInstallation") { (folder: String, phrase: String) async -> [String: Any] in
-      let owner = await self.driver
-      let result = await owner.recoverNativeInstallation(folder: folder, phrase: phrase)
-      if result["ok"] as? Bool == true { await owner.installationChanged() }
-      return result
-    }
-
-    Function("removeNativeRemoteProfile") { (id: String, token: String?) -> Bool in
-      let remove = { @MainActor in
-        let owner = self.driver
-        guard owner.removeNativeRemoteProfile(id, token: token) else { return false }
-        owner.installationChanged()
-        return true
-      }
-      if Thread.isMainThread { return MainActor.assumeIsolated { remove() } }
-      return DispatchQueue.main.sync { MainActor.assumeIsolated { remove() } }
-    }
-
-    AsyncFunction("stopNativeInstallation") { (deleteData: Bool, _: Bool) async -> String in
-      let owner = await self.driver
-      let result = await owner.stopNativeInstallation(deleteData: deleteData)
-      if result != .refused { await owner.installationChanged() }
-      else { await owner.publishDriverPresentation() }
-      return result.rawValue
-    }
-
-    AsyncFunction("completeNativePairing") { (transaction: String) async -> Bool in
-      let owner = await self.driver
-      let complete = await owner.completeNativePairing(transaction)
-      if complete { await owner.installationChanged() }
-      return complete
-    }
-
-    AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
-      await self.driver.retireNativeSync(redesign: redesign)
-    }
-
-    Function("nativeSyncMetadataAdmitted") {
-      let read = DocumentStore.readResult("sync.json")
-      let admitted = read["contents"].map { LegacySyncMetadata(.contents($0)) != .refused } ?? (read["failure"] == nil)
-      if !admitted { NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error) }
-      return admitted
-    }
-
-    Function("nativeCheckpointPending") {
-      FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path)
-    }
-
-    AsyncFunction("writeNativeSyncPreferences") { (expected: String?, contents: String) async -> Bool in
-      let fence = await MainActor.run { () -> (@Sendable () -> Bool)? in
-        guard Self.nativeInstallationEnabled, ShellApp.quitGeneration <= 0, !self.driver.nativeLifecycleBusy else { return nil }
-        guard let fence = Self.syncStoreFence() else { return nil }
-        let permit = self.driver.nativePreferencePermit ?? NativeSyncPermit()
-        self.driver.nativePreferencePermit = permit
-        return { fence() && permit.admitted && ShellApp.quitGeneration <= 0 }
-      }
-      guard let fence else { return false }
-      return (try? await NativeSyncPairing.onWorker {
-        try NativeSyncCheckpointStorage.savePreferences(directory: DocumentStore.directoryURL(), expected: expected, contents: contents, admitted: fence)
-      }) == true
-    }
-
-    Function("recordedSyncDeleteTarget") { (account: String, folder: String) -> [String: String]? in
-      guard let doc = try? NativeSyncInstallationDocument(), doc.enabled,
-        doc.device == account, doc.folder == folder else { return nil }
-      let target = Self.recordedDeleteTarget(account: account)
-      var result: [String: String] = [:]
-      if target?.folder == folder {
-        result["tag"] = target?.tag
-        result["identity"] = target?.identity
-      }
-      result["container"] = Self.deleteContainer(doc)
-      return result
-    }
-
-    AsyncFunction("attemptSyncDeletion") { (id: String) async -> Bool in
-      await Self.attemptSyncDeletion(id: id)
-    }
-
-    AsyncFunction("clearStoppedNativeCheckpoint") { (expected: String) async -> Bool in
-      let fence = await MainActor.run { Self.syncStoreFence() }
-      guard let fence, !SolaraCoreHost.safeMode else { return false }
-      return await Self.clearInactiveCheckpoint(expected: expected, stopped: true, discardRetiredMarker: true, admitted: fence)
-    }
-
-    AsyncFunction("writeStoppedSyncMetadata") { (expected: String, contents: String) async -> Bool in
-      let fence = await MainActor.run { () -> (@Sendable () -> Bool)? in
-        guard !SolaraCoreHost.safeMode, ShellApp.quitGeneration <= 0 else { return nil }
-        self.driver.nativeLifecyclePermit?.revoke()
-        self.driver.nativePreferencePermit?.revoke()
-        return Self.syncStoreFence()
-      }
-      guard let fence,
-        case .admitted(let prior) = LegacySyncMetadata(.contents(expected)),
-        prior["v"] == 1, prior["enabled"] == true, prior["checkpointFormat"] != 1,
-        case .admitted(let next) = LegacySyncMetadata(.contents(contents)),
-        next["v"] == 1, next["enabled"] == false, next["deviceId"] == .null, next["checkpointFormat"] == nil
-      else { return false }
-      guard next["stoppedDevice"] == prior["deviceId"] || prior["deviceId"] == .null else { return false }
-      let result = await withCheckedContinuation { continuation in
-        Self.stopWork.async {
-          let saved = try? LocalDocuments.CheckpointFiles(directory: DocumentStore.directoryURL()).withExclusiveAccess(wait: true) {
-            try DocumentStore.compareAndWrite("sync.json", expected: Data(expected.utf8), contents: contents) {
-              fence() && ShellApp.quitGeneration <= 0
-            }
-          }
-          continuation.resume(returning: saved == true)
-        }
-      }
-      return result
-    }
-
-    AsyncFunction("recoverNativeCheckpoint") { () async -> Bool in
-      await self.recoverSyncCheckpoint()
-    }
-
-    #if DEBUG
-    Function("nativeSyncTestSealed") {
-      SyncSession.enabled && Self.dataDirectory != nil && Self.environment["SOLARA_SYNC_TEST_SEALED"] == "1"
-    }
-
-    AsyncFunction("simulateNativeSyncSleep") { (asleep: Bool) async in
-      await MainActor.run {
-        guard Self.dataDirectory != nil, self.driver.syncSession != nil else { return }
-        NSWorkspace.shared.notificationCenter.post(
-          name: asleep ? NSWorkspace.willSleepNotification : NSWorkspace.didWakeNotification, object: nil)
-      }
-    }
-
-    AsyncFunction("holdNativeSyncRetirement") { () async in
-      await self.driver.holdNativeSyncRetirement()
-    }
-
-    AsyncFunction("nativeSyncOwnership") { () async -> [String: Any] in
-      await self.driver.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
-    }
-    #endif
-
-    OnDestroy {
-      Task { @MainActor in
-        self.nativeLifecyclePermit?.revoke()
-        if Self.presentationOwner === self {
-          Self.owner.revoke()
-          Self.presentationOwner = nil
-          Self.publishPresentation(nil)
-        }
-        await self.syncSession?.close()
-      }
-    }
-
-    OnCreate {
-      Self.events.attach(self)
-      MainActor.assumeIsolated { Self.prepareAtLaunch() }
-      PairingServices.shared.moduleAttached()
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          Self.installAtLaunch()
-        }
-      }
-    }
-
-    Function("invalidatePairing") { (reason: String) in PairingServices.shared.invalidateForSyncSettings(reason) }
-
-    AsyncFunction("pairingInstallationRequest") { () -> [String: Any]? in
-      PairingServices.shared.installationHost?.installationRequest()
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("consumePairingInstallation") { (handle: String, priorState: String) throws -> [String: Any] in
-      try PairingBridgeFailure.perform { try Self.pairingHost().consumeInstallation(handle: handle, priorState: priorState) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("savePairingInstallation") { (dto: [String: Any]) throws in
-      try PairingBridgeFailure.perform { try Self.pairingHost().saveInstallation(dto) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("readPairingInstallation") { (dto: [String: Any]) throws -> [String: Any] in
-      try PairingBridgeFailure.perform { try Self.pairingHost().readInstallation(dto) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("recoverPairingInstallation") { () throws -> [String: Any]? in
-      try PairingBridgeFailure.perform { try Self.pairingHost().recoverInstallation() }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("stopPairingInstallation") { (dto: [String: Any]?, generation: Double, promise: Promise) in
-      PairingServices.shared.invalidateForNativeStop()
-      Self.pairingWork.async {
-        do {
-          guard generation.isFinite, generation >= 0, generation <= 9007199254740991, generation.rounded() == generation else { throw PairingInstallationHost.Failure.invalid }
-          try PairingServices.shared.stopInstallation(dto, stopGeneration: UInt64(generation))
-          promise.resolve(nil)
-        } catch { promise.reject("ERR_PAIRING", "unavailable") }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("acknowledgePairingInitialization") { (transaction: String, generation: Double) throws in
-      try PairingBridgeFailure.perform { try Self.pairingHost().acknowledgeInitialization(transaction: transaction, generation: Self.pairingGeneration(generation)) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("acknowledgePairingReady") { (transaction: String, generation: Double) throws in
-      try PairingBridgeFailure.perform { try Self.pairingHost().acknowledgeReady(transaction: transaction, generation: Self.pairingGeneration(generation)) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("reconcilePairingApplied") { (operation: [String: Any]) throws -> [String: Any]? in
-      try PairingBridgeFailure.perform { try Self.pairingHost().reconcileApplied(operation) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("checkpointPairingApplied") { (operation: [String: Any]) throws -> [String: Any] in
-      try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(operation) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("reconcilePairingAppliedJSON") { (operation: String) throws -> [String: Any]? in
-      try PairingBridgeFailure.perform { try Self.pairingHost().reconcileApplied(Self.decodePairingOperation(operation)) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("checkpointPairingAppliedJSON") { (operation: String) throws -> [String: Any] in
-      try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(Self.decodePairingOperation(operation)) }
-    }.runOnQueue(Self.pairingWork)
-
-    AsyncFunction("folderInfo") { (path: String?) -> [String: Any] in
-      Self.folderDetails(path)
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("chooseFolder") { (current: String?, promise: Promise) in
-      Self.pickFolder(current) { path in
-        if let path { PairingServices.shared.selectFolder(path) }
-        promise.resolve(path)
-      }
-    }.runOnQueue(.main)
-
-    Function("newDeviceId") { SyncKeys.newFileId() }
-
-    Function("deviceName") { Host.current().localizedName ?? "This Mac" }
-
-    AsyncFunction("inspectCreation") { (folder: String, promise: Promise) in
-      self.creation.discover(folder: URL(fileURLWithPath: folder, isDirectory: true)) { inspection in
-        promise.resolve(["id": inspection.id, "folder": inspection.folder, "candidates": inspection.candidates, "completeness": inspection.completeness])
-      }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("createSync") { (folder: String, inspectionID: String?, promise: Promise) in
-      guard !MainActor.assumeIsolated({ self.driver.settingsStopping || self.driver.nativeLifecycleBusy }) else { promise.resolve(nil); return }
-      Self.work.async {
-        PairingServices.shared.invalidate("rekey")
-        do { promise.resolve(try self.createSync(folder: folder, inspectionID: inspectionID)) }
-        catch { promise.reject("ERR_SYNC_CREATION", "folderUnavailable") }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("createPhrase") { (_: String) -> Bool in false }.runOnQueue(Self.work)
-
-    AsyncFunction("enterPhrase") { (account: String, text: String, folder: String, promise: Promise) in
-      guard !MainActor.assumeIsolated({ self.driver.settingsStopping || self.driver.nativeLifecycleBusy }) else { promise.resolve(["error": "unavailable"]); return }
-      Self.work.async {
-        PairingServices.shared.invalidate("rekey")
-        do { promise.resolve(try self.enterPhrase(account: account, text: text, folder: folder)) }
-        catch { promise.resolve(["error": "interrupted"]) }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("unlock") { (account: String, promise: Promise) in
-      PairingServices.shared.invalidate("key")
-      Self.work.async {
-        guard let doc = try? NativeSyncInstallationDocument(), doc.enabled, doc.device == account,
-          let entropy = Self.keyStore.load(account: account), entropy.count == 32, doc.current else { promise.resolve(false); return }
-        self.state.set(entropy, account: account)
-        guard let current = try? NativeSyncInstallationDocument(), current.enabled, current.device == account else {
-          self.forgetActiveKey(account: account)
-          promise.resolve(false)
-          return
-        }
-        PairingServices.shared.refresh()
-        promise.resolve(true)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("forget") { (account: String, promise: Promise) in
-      Self.stopWork.async {
-        guard !SolaraCoreHost.safeMode else { promise.resolve(nil); return }
-        _ = Self.deleteStopKey(account: account)
-        self.forgetActiveKey(account: account)
-        promise.resolve(nil)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("phraseUnavailable") { () -> String? in DeviceOwnerCheck.unavailable()?.rawValue }.runOnQueue(.main)
-
-    AsyncFunction("authorizeFolderMove") { (device: String, generation: Int) async -> String? in
-      await Self.authorizeFolderMove(device: device, generation: generation)
-    }
-
-    AsyncFunction("chainStatus") { (folder: String) throws -> String in
-      try self.cycleFolder(folder).status
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("resolveCycleFolder") { (folder: String) throws -> [String: String] in
-      let route = try self.cycleFolder(folder)
-      return ["status": route.status, "folder": route.folder]
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("createChain") { (_: String) throws -> Void in
-      throw SyncCreationAdmission.Failure.invalidPermit
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("write") { (folder: String, scope: String, payload: String) throws -> String in
-      let vault = try self.vault(folder, followMove: false)
-      guard let account = self.state.currentAccount, let key = self.state.admittedKey(for: account) else { throw CancellationError() }
-      let contents = Self.sealed.latched ? try Self.refusing { try SealedPasswords.folderPayload(payload, keys: vault.keys) } : payload
-      return try vault.writeToExistingChain(scope: scope, payload: Data(contents.utf8), admitted: { key.admitted() })
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("read") { (folder: String, scope: String, known: [String]) throws -> [String: Any] in
-      let vault = try self.vault(folder, followMove: false)
-      guard vault.chainExists() else { throw CocoaError(.fileReadNoSuchFile) }
-      let read = try vault.readFromExistingChain(scope: scope, skipping: known)
-      let listing = Self.sealed.latched ? SealedPasswords.folderListing(read, keys: vault.keys) : read
-      return [
-        "files": listing.files.map { ["id": $0.id, "payload": String(decoding: $0.payload, as: UTF8.self)] },
-        "pending": listing.pending,
-        "damaged": listing.damaged.map { ["id": $0.id, "age": $0.age * 1000] },
-        "present": listing.present,
-      ]
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("remove") { (folder: String, scope: String, ids: [String]) throws in
-      let vault = try self.vault(folder, followMove: false)
-      guard let account = self.state.currentAccount, let key = self.state.admittedKey(for: account) else { throw CancellationError() }
-      try vault.removeFromExistingChain(scope: scope, ids: ids, admitted: { key.admitted() })
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("sealLocal") { (text: String, kind: String?, part: String?) throws -> String in
-      guard let keys = self.state.keys else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
-      guard Self.sealed.latched else {
-        return try keys.seal(Data(text.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part)).base64EncodedString()
-      }
-      guard let kind = kind.flatMap(LocalDocuments.Kind.init(rawValue:)) else { throw Self.refusal("the local document's kind is needed once passwords are sealed") }
-      return try Self.refusing { try LocalDocuments.seal(text, kind, part: part, keys: keys) }.base64EncodedString()
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("openLocal") { (sealed: String, kind: String?, part: String?) -> String? in
-      guard let keys = self.state.keys, let data = Data(base64Encoded: sealed) else { return nil }
-      guard Self.sealed.latched else {
-        return (try? keys.open(data, scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part))).map { String(decoding: $0, as: UTF8.self) }
-      }
-      guard let kind = kind.flatMap(LocalDocuments.Kind.init(rawValue:)) else { return nil }
-      return LocalDocuments.open(data, kind, part: part, keys: keys)
-    }.runOnQueue(Self.work)
-
-    Function("useSealedPasswords") { Self.sealed.latch() }
-
-    AsyncFunction("checkSealed") { (values: [[String: Any]]) -> [Bool] in
-      guard let keys = self.state.keys else { return values.map { _ in false } }
-      return values.map { SealedPasswords.opens($0, keys: keys) }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("saveSealedPassword") { (engineProfile: String, origin: String, username: String, sealed: String, replacing: Bool, promise: Promise) in
-      guard Self.sealed.latched, let keys = self.state.keys, let password = try? keys.openPassword(sealed, origin: origin, username: username) else {
-        return promise.resolve(false)
-      }
-      let ok = { (result: [String: Any]?) in result != nil && result?["error"] == nil }
-      let save = {
-        SolaraCoreServices.savePassword(profile: engineProfile, origin: origin, username: username, password: password) { promise.resolve(ok($0)) }
-      }
-      DispatchQueue.main.async {
-        guard replacing else { return save() }
-        SolaraCoreServices.deletePassword(profile: engineProfile, origin: origin, username: username) { deleted in
-          guard ok(deleted) else { return promise.resolve(false) }
-          save()
-        }
-      }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("migrateLedger") { (ledger: String, scopes: [String: String], state: String, promise: Promise) in
-      guard LedgerMigration.needsMigration(ledger) else { return promise.resolve(nil) }
-      Self.withPasswordSyncDecryptor(promise) { decryptor -> String? in
-        guard Self.sealed.latched, let keys = self.state.keys else { return nil }
-        do {
-          return try LedgerMigration.migrate(ledger, keys: keys) { engineProfile in
-            let logins = Self.readLogins(engineProfile, decryptor: decryptor)?.logins.map { login in
-              let c = login.credential
-              return (realm: c.realm ?? c.url, username: c.username, password: c.password)
-            }
-            return LedgerMigration.Profile(
-              logins: logins.map(LedgerMigration.logins),
-              records: scopes[engineProfile].map { LedgerMigration.records(fromState: state, scope: $0, keys: keys) } ?? [:])
-          }
-        } catch {
-          NSLog("[sync] unable to migrate the password ledger")
-          return nil
-        }
-      }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("recoveryWords") { (promise: Promise) in
-      Self.disclose(on: Self.work, complete: { Self.resolve($0, promise: promise) }) { $0 }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("qrCode") { (promise: Promise) in
-      Self.disclose(on: Self.work, complete: { Self.resolve($0, promise: promise) }) { words -> String? in
-        Self.recoveryPNG(words).map { "data:image/png;base64," + $0.base64EncodedString() }
-      }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("recoveryKitPreview") { (width: Double) throws -> String? in
-      _ = try Self.words()
-      return Self.preview(width: CGFloat(width)).map { "data:image/png;base64," + $0.base64EncodedString() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("saveRecoveryKit") { (format: String, promise: Promise) in
-      Self.saveKit(format) { Self.resolve($0, promise: promise) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("copyRecoveryKit") { (promise: Promise) in
-      Self.copyKit { Self.resolve($0, promise: promise) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("shareRecoveryKit") { (promise: Promise) in
-      Self.shareKit { Self.resolve($0, promise: promise) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in
-      Self.copyPhrase { Self.resolve($0, promise: promise) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("revealFolder") { (path: String) in Self.revealSyncFolder(path) }.runOnQueue(.main)
-
-    AsyncFunction("readPasswordsWithMark") { (engineProfile: String, promise: Promise) in
-      Self.withPasswordSyncDecryptor(promise) { decryptor -> [String: Any]? in
-        let sealing = Self.sealed.latched
-        let keys = self.state.keys
-        if sealing && keys == nil { return nil }
-        guard let read = Self.readLogins(engineProfile, decryptor: decryptor) else { return nil }
-        do {
-          let logins: [[String: Any]] = try read.logins.compactMap { l in
-            let c = l.credential
-            var login: [String: Any]
-            if sealing, let keys {
-              guard let origin = SealedPasswords.origin(of: c.realm ?? c.url) else { return nil }
-              login = ["origin": origin, "username": c.username, "s": try keys.sealPassword(c.password, origin: origin, username: c.username), "created": c.created ?? 0]
-            } else {
-              login = ["origin": c.realm ?? c.url, "url": c.url, "username": c.username, "password": c.password, "created": c.created ?? 0]
-            }
-            if let modified = l.modified { login["modified"] = modified }
-            return login
-          }
-          return ["logins": logins, "mark": read.mark ?? NSNull()]
-        } catch {
-          NSLog("[sync] unable to seal saved passwords")
-          return nil
-        }
-      }
-    }.runOnQueue(Self.work)
-
-    AsyncFunction("readPasswords") { (engineProfile: String, promise: Promise) in
-      Self.withPasswordSyncDecryptor(promise) { decryptor -> [[String: Any]]? in
-        guard !Self.sealed.latched, let read = Self.readLogins(engineProfile, decryptor: decryptor) else { return nil }
-        return read.logins.map { login in
-          let c = login.credential
-          return ["origin": c.realm ?? c.url, "url": c.url, "username": c.username, "password": c.password, "created": c.created ?? 0]
-        }
-      }
-    }.runOnQueue(Self.work)
-  }
-
-  private static func resolve<T>(_ result: Result<T?, Error>, promise: Promise) {
-    switch result {
-    case .success(let value): promise.resolve(value)
-    case .failure(let error): promise.reject(error)
-    }
-  }
-
-  private static func disclose<T>(on queue: DispatchQueue, complete: @escaping (Result<T?, Error>) -> Void,
+  fileprivate static func disclose<T>(on queue: DispatchQueue, complete: @escaping (Result<T?, Error>) -> Void,
                                   _ reveal: @escaping ([String]) throws -> T?) {
     guard !SolaraCoreHost.safeMode, KeyState.shared.entropy != nil else { return complete(.success(nil)) }
     Self.owner.disclose(reason: "show your sync recovery phrase", current: { KeyState.shared.entropy }) { entropy in
@@ -753,7 +231,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func pickFolder(_ current: String?, complete: @escaping (String?) -> Void) {
+  fileprivate static func pickFolder(_ current: String?, complete: @escaping (String?) -> Void) {
     PairingServices.shared.invalidate("folder")
     let panel = NSOpenPanel()
     panel.canChooseFiles = false
@@ -815,7 +293,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func recoveryPNG(_ words: [String]) -> Data? {
+  fileprivate static func recoveryPNG(_ words: [String]) -> Data? {
     RecoveryKit.qrCode(words: words).flatMap(RecoveryKit.png)
   }
 
@@ -836,7 +314,7 @@ public class SyncModule: Module {
   @MainActor public static func shareRecoveryKitFromSettings() { shareKit { _ in } }
   @MainActor public static func copyRecoveryPhraseFromSettings() { copyPhrase { _ in } }
 
-  private static func saveKit(_ format: String, complete: @escaping (Result<String?, Error>) -> Void) {
+  fileprivate static func saveKit(_ format: String, complete: @escaping (Result<String?, Error>) -> Void) {
     guard !SolaraCoreHost.safeMode else { return complete(.success(nil)) }
     guard (try? Self.words()) != nil else { return complete(.success(nil)) }
     let panel = NSSavePanel()
@@ -853,7 +331,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func copyKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
+  fileprivate static func copyKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
     Self.disclose(on: .main, complete: complete) { words -> Bool in
       let url = try Self.temporaryKit(words)
       NSPasteboard.general.clearContents()
@@ -862,7 +340,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func shareKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
+  fileprivate static func shareKit(complete: @escaping (Result<Bool?, Error>) -> Void) {
     Self.disclose(on: .main, complete: complete) { words -> Bool in
       let presenting = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }?.attachedSheet
         ?? NSApp.windows.first { $0.isVisible && $0.title == "Settings" } ?? NSApp.windows.first(where: \.isVisible)
@@ -874,7 +352,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func copyPhrase(complete: @escaping (Result<Bool?, Error>) -> Void) {
+  fileprivate static func copyPhrase(complete: @escaping (Result<Bool?, Error>) -> Void) {
     Self.disclose(on: .main, complete: complete) { words -> Bool in
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
@@ -888,29 +366,6 @@ public class SyncModule: Module {
   public static func revealSyncFolder(_ path: String) {
     if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" { return NSLog("[sync] background instance, not revealing %@", path) }
     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
-  }
-
-  private static func refusal(_ reason: String) -> Exception {
-    Exception(name: "sealedPasswords", description: reason)
-  }
-
-  private static func refusing<T>(_ body: () throws -> T) throws -> T {
-    do {
-      return try body()
-    } catch let refused as PasswordValues.Refused {
-      throw refusal(refused.description)
-    }
-  }
-
-  private static func withPasswordSyncDecryptor<T>(_ promise: Promise, read: @escaping (SolaraCorePasswordSyncDecryptor) -> T?) {
-    DispatchQueue.main.async {
-      SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
-        Self.work.async {
-          guard let decryptor else { return promise.resolve(nil) }
-          promise.resolve(read(decryptor))
-        }
-      }
-    }
   }
 
   static func readLogins(_ engineProfile: String, decryptor: SolaraCorePasswordSyncDecryptor) -> ChromiumSecrets.SyncRead? {
@@ -929,7 +384,7 @@ public class SyncModule: Module {
     }
   }
 
-  private func cycleFolder(_ folder: String) throws -> (status: String, folder: String) {
+  fileprivate static func cycleFolder(_ folder: String) throws -> (status: String, folder: String) {
     let source = try vault(folder, followMove: false)
     let locations = Self.syncLocations()
     let doc = try? NativeSyncInstallationDocument()
@@ -938,7 +393,7 @@ public class SyncModule: Module {
     if locations.isLegacy(source.folder) {
       let canAdopt = SyncFolderMove.canAdopt(custom: doc?.fields["customSyncFolder"]?.bool,
         confirmed: false, adopted: doc?.fields["icloudMovedFolder"] != nil)
-      let permit = doc?.device.flatMap { state.admittedKey(for: $0) }
+      let permit = doc?.device.flatMap { KeyState.shared.admittedKey(for: $0) }
       let route = canAdopt && permit != nil
         ? try move.advance(authorized: false, admitted: { permit?.admitted() == true })
         : try move.route()
@@ -949,7 +404,7 @@ public class SyncModule: Module {
         else if !source.chainExists() { return ("unavailable", folder) }
       }
     } else if source.folder.standardizedFileURL.path == locations.container?.path {
-      let permit = doc?.device.flatMap { state.admittedKey(for: $0) }
+      let permit = doc?.device.flatMap { KeyState.shared.admittedKey(for: $0) }
       if try move.deleted(preferContainer: true) {
         if permit != nil { try? move.finishRequestedRetirement(in: source.folder, admitted: { permit?.admitted() == true }) }
         return ("missing", folder)
@@ -970,9 +425,9 @@ public class SyncModule: Module {
     return ("ok", selected.folder.path)
   }
 
-  private func vault(_ folder: String, followMove: Bool = true) throws -> SyncVault {
-    guard !SolaraCoreHost.safeMode else { throw Exception(name: "safe mode", description: "Sync is paused in safe mode.") }
-    guard let keys = state.keys else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
+  fileprivate static func vault(_ folder: String, followMove: Bool = true) throws -> SyncVault {
+    guard !SolaraCoreHost.safeMode else { throw SyncAccessError(name: "safe mode", description: "Sync is paused in safe mode.") }
+    guard let keys = KeyState.shared.keys else { throw SyncAccessError(name: "locked", description: "Sync isn't set up on this Mac.") }
     let url = URL(fileURLWithPath: folder, isDirectory: true)
     guard followMove, url.standardizedFileURL.path == Self.legacySyncFolder.standardizedFileURL.path else {
       return SyncVault(folder: url, keys: keys)
@@ -994,8 +449,8 @@ public class SyncModule: Module {
     }
   }
 
-  private static func words() throws -> [String] {
-    guard let entropy = KeyState.shared.entropy else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
+  fileprivate static func words() throws -> [String] {
+    guard let entropy = KeyState.shared.entropy else { throw SyncAccessError(name: "locked", description: "Sync isn't set up on this Mac.") }
     return RecoveryPhrase.words(for: entropy)
   }
 
@@ -1021,7 +476,7 @@ public class SyncModule: Module {
 
   private static let hiddenWords = Array(repeating: "••••••", count: 24)
 
-  private static func preview(width: CGFloat) -> Data? {
+  fileprivate static func preview(width: CGFloat) -> Data? {
     guard width.isFinite, width >= 1, width <= 2048 else { return nil }
     let pdf = kit(hiddenWords, text: false)
     guard let page = NSImage(data: pdf) else { return nil }
@@ -1040,10 +495,10 @@ public class SyncModule: Module {
     return rep.representation(using: .png, properties: [:])
   }
 
-  private func createSync(folder: String, inspectionID: String?, beforeSave: (String, Data, SyncCreationAdmission.Recovery) throws -> Void = { _, _, _ in }) throws -> String? {
+  fileprivate static func createSync(folder: String, inspectionID: String?, beforeSave: (String, Data, SyncCreationAdmission.Recovery) throws -> Void = { _, _, _ in }) throws -> String? {
       guard !SolaraCoreHost.safeMode else { return nil }
       let url = URL(fileURLWithPath: folder, isDirectory: true)
-      let finish = try self.creation.admit(folder: url, inspectionID: inspectionID)
+      let finish = try SyncCreationAdmission.shared.admit(folder: url, inspectionID: inspectionID)
       defer { finish() }
       let account = SyncKeys.newFileId()
       let entropy = RecoveryPhrase.generateEntropy()
@@ -1051,7 +506,7 @@ public class SyncModule: Module {
       guard Self.keyStore.save(entropy, account: account) else { return nil }
       if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       do {
-        try self.creation.commit(folder: url, reservation: finish) {
+        try SyncCreationAdmission.shared.commit(folder: url, reservation: finish) {
           let vault = SyncVault(folder: url, keys: SyncKeys(entropy: entropy))
           guard !vault.chainExists() else { throw SyncCreationAdmission.Failure.changed }
           try vault.createChain()
@@ -1067,12 +522,12 @@ public class SyncModule: Module {
         throw SyncCreationAdmission.Failure.changed
       }
       Self.owner.revoke()
-      self.state.set(entropy, account: account)
+      KeyState.shared.set(entropy, account: account)
       PairingServices.shared.keyActivated()
       return account
   }
 
-  private func enterPhrase(account: String, text: String, folder: String, beforeSave: (String, Data) throws -> Void = { _, _ in }) throws -> [String: Any] {
+  fileprivate static func enterPhrase(account: String, text: String, folder: String, beforeSave: (String, Data) throws -> Void = { _, _ in }) throws -> [String: Any] {
       guard !SolaraCoreHost.safeMode else { return ["error": "safe mode"] }
       let entropy: Data
       do {
@@ -1107,37 +562,25 @@ public class SyncModule: Module {
       guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
       if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
       Self.owner.revoke()
-      self.state.set(entropy, account: account)
+      KeyState.shared.set(entropy, account: account)
       PairingServices.shared.keyActivated()
       return ["ok": true]
   }
 
-  private static func decodePairingOperation(_ text: String) throws -> [String: Any] {
-    guard text.utf8.count <= 65536,
-      let operation = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-    else { throw PairingInstallationHost.Failure.invalid }
-    return operation
-  }
-
-  private static func pairingHost() throws -> PairingInstallationHost {
-    guard let host = PairingServices.shared.installationHost else { throw PairingInstallationHost.Failure.unavailable }
-    return host
-  }
-
-  @MainActor private static var settingsOwner: SyncModule? {
+  @MainActor private static var settingsOwner: SyncDriver? {
     guard let owner = presentationOwner, owner.nativeInstallationFence()?() == true else { return nil }
     return owner
   }
 
-  @MainActor private func installationChanged() {
-    guard isDriver else { return sendEvent("nativeSyncInstallationChanged", [:]) }
+  @MainActor fileprivate func installationChanged() {
+    guard isDriver else { return }
     publishDriverPresentation()
     Self.events.send("nativeSyncInstallationChanged", [:])
     Task { await resumeDriver() }
   }
 
   @MainActor private func notify(_ event: String, _ body: [String: Any]) {
-    guard isDriver else { return sendEvent(event, body) }
+    guard isDriver else { return }
     Self.events.send(event, body)
     if event == "nativeSyncThemeAcknowledged" { Task { await syncSession?.schedule(3_000) } }
   }
@@ -1172,14 +615,14 @@ public class SyncModule: Module {
     for waiter in waiters { waiter.resume(returning: claimed) }
   }
 
-  @MainActor private static func nativeSyncStarted() async -> Bool {
+  @MainActor fileprivate static func nativeSyncStarted() async -> Bool {
     if let driverClaimed { return driverClaimed }
     return await withCheckedContinuation { driverWaiters.append($0) }
   }
 
   @MainActor private static func attachNativeSync() {
     if LaunchSwitches.shared.isOn(.syncRedesign, defaultOn: false) { sealed.latch() }
-    let owner = SyncModule(appContext: AppContext())
+    let owner = SyncDriver()
     driverOwner = owner
     if presentationOwner !== owner { Self.owner.revoke() }
     presentationOwner = owner
@@ -1261,7 +704,7 @@ public class SyncModule: Module {
 
   private static let pairingRecoveryMessage = "Sync needs recovery in a version of Solara that supports this joining transaction. Nothing has been sent."
 
-  @MainActor private func publishDriverPresentation(status: String? = nil, error: String? = nil) {
+  @MainActor fileprivate func publishDriverPresentation(status: String? = nil, error: String? = nil) {
     guard isDriver else { return }
     let doc = try? NativeSyncInstallationDocument()
     let enabled = doc?.enabled == true
@@ -1280,7 +723,7 @@ public class SyncModule: Module {
     let wireError = fields["status"] == "updated" && projection?["wireRefused"] == true
       ? "Solara skipped synced items with identifiers this Mac can’t read. Other items are still syncing." : nil
     fields["error"] = (error ?? wireError).map(JSONValue.string)
-    publishPresentation(JSONValue.object(fields).text())
+    Self.publishPresentation(JSONValue.object(fields).text(), from: self)
     Self.events.send("nativeSyncPresentation", ["status": fields["status"]?.string ?? "unavailable", "error": fields["error"]?.string ?? NSNull()])
   }
 
@@ -1331,7 +774,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private static func startedSettingsOwner() async -> SyncModule? {
+  @MainActor private static func startedSettingsOwner() async -> SyncDriver? {
     if driverOwner != nil, driverClaimed == nil { _ = await nativeSyncStarted() }
     return settingsOwner
   }
@@ -1470,7 +913,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private static func profileThemeInstallationReady(_ doc: NativeSyncInstallationDocument, owner: SyncModule?) -> Bool {
+  @MainActor private static func profileThemeInstallationReady(_ doc: NativeSyncInstallationDocument, owner: SyncDriver?) -> Bool {
     guard doc.paired && doc.phase != "stopped" else { return true }
     if nativeInstallationEnabled {
       guard let transaction = doc.fields["joinTransaction"]?.string else { return false }
@@ -1512,7 +955,7 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
-  @MainActor private func setTypeFromOwner(_ rawType: String, enabled: Bool) async -> Bool {
+  @MainActor fileprivate func setTypeFromOwner(_ rawType: String, enabled: Bool) async -> Bool {
     guard let type = SyncDataType(rawValue: rawType) else { return false }
     return await changeSettingsMetadata { doc, admitted in
       var types = doc.fields["types"]?.object ?? [:]
@@ -1523,7 +966,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private func setProfileFromOwner(_ id: String, enabled: Bool) async -> Bool {
+  @MainActor fileprivate func setProfileFromOwner(_ id: String, enabled: Bool) async -> Bool {
     guard !Ids.isIncognitoProfile(id) else { return false }
     return await changeSettingsMetadata { doc, admitted in
       guard Self.nativeSyncStore()?.state.profiles[id] != nil,
@@ -1576,14 +1019,14 @@ public class SyncModule: Module {
     return { fence() && permit.admitted }
   }
 
-  @MainActor private func refreshNativeInstallation() async -> String {
+  @MainActor fileprivate func refreshNativeInstallation() async -> String {
     guard let admitted = beginNativeLifecycle() else { return "busy" }
     defer { nativeLifecyclePermit = nil }
     var doc: NativeSyncInstallationDocument
     do {
       if FileManager.default.fileExists(atPath: Self.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path),
         try NativeSyncInstallationDocument().enabled {
-        guard await recoverSyncCheckpoint() else { return "local-recovery-refused" }
+        guard await Self.recoverSyncCheckpoint() else { return "local-recovery-refused" }
       }
       try await recoverNativeLifecycle(admitted: admitted)
       doc = try NativeSyncInstallationDocument()
@@ -1664,7 +1107,7 @@ public class SyncModule: Module {
       boundary: Self.nativeSyncBoundary(directory: Self.pairingDataDirectory))
   }
 
-  @MainActor private func completeNativePairing(_ transaction: String) async -> Bool {
+  @MainActor fileprivate func completeNativePairing(_ transaction: String) async -> Bool {
     guard nativeReadyTransaction == transaction, let admitted = beginNativeLifecycle() else { return false }
     defer { nativeLifecyclePermit = nil }
     do {
@@ -1698,7 +1141,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private func createNativeInstallation(folder: String, inspectionID: String?) async -> [String: Any] {
+  @MainActor fileprivate func createNativeInstallation(folder: String, inspectionID: String?) async -> [String: Any] {
     guard !settingsStopping else { return ["error": "Finish stopping sync before starting again."] }
     guard let admitted = await beginNativeJoin() else { return ["error": "Sync storage is unavailable."] }
     defer { nativeLifecyclePermit = nil }
@@ -1711,7 +1154,7 @@ public class SyncModule: Module {
       guard !doc.enabled, !doc.paired || doc.phase == "stopped" else { return ["error": "Sync is already on or requires recovery."] }
       PairingServices.shared.invalidate("rekey")
       let account = try await NativeSyncPairing.onWorker {
-        try self.createSync(folder: folder, inspectionID: inspectionID) { account, entropy, recovery in
+        try Self.createSync(folder: folder, inspectionID: inspectionID) { account, entropy, recovery in
           let container = folder != Self.legacySyncFolder.path && Self.syncLocations().container?.path == folder
           try self.stageNativeInstall(doc: doc, account: account, folder: folder, joining: false, entropy: entropy,
                                       container: container, recovery: recovery, admitted: admitted)
@@ -1729,7 +1172,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private func recoverNativeInstallation(folder: String, phrase: String) async -> [String: Any] {
+  @MainActor fileprivate func recoverNativeInstallation(folder: String, phrase: String) async -> [String: Any] {
     guard let admitted = await beginNativeJoin() else { return ["error": "unavailable"] }
     defer { nativeLifecyclePermit = nil }
     do {
@@ -1750,7 +1193,7 @@ public class SyncModule: Module {
       PairingServices.shared.invalidate("rekey")
       let target = doc.enabled ? doc.fields["icloudMovedFolder"]?.string ?? doc.folder ?? folder : folder
       let result = try await NativeSyncPairing.onWorker {
-        try self.enterPhrase(account: account, text: phrase, folder: target) { _, entropy in
+        try Self.enterPhrase(account: account, text: phrase, folder: target) { _, entropy in
           try requireNativeSync(admitted)
           if !doc.enabled {
             let container = target != Self.legacySyncFolder.path && Self.syncLocations().container?.path == target
@@ -1801,7 +1244,7 @@ public class SyncModule: Module {
     Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationIntent")
   }
 
-  @MainActor private func removeNativeRemoteProfile(_ id: String, token: String?, expectedDevice: String? = nil) -> Bool {
+  @MainActor fileprivate func removeNativeRemoteProfile(_ id: String, token: String?, expectedDevice: String? = nil) -> Bool {
     guard !nativeLifecycleBusy, let admitted = nativeInstallationFence(), let session = syncSession, !session.hasReplicaOperation,
       let scope = session.replica.removalScope else { return false }
     do {
@@ -1825,7 +1268,7 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
-  @MainActor private func stopNativeInstallation(deleteData: Bool, expectedDevice: String? = nil) async -> StopResult {
+  @MainActor fileprivate func stopNativeInstallation(deleteData: Bool, expectedDevice: String? = nil) async -> StopResult {
     let fallback = expectedDevice == nil && !Self.nativeInstallationEnabled && !SolaraCoreHost.safeMode
       && Self.hasSegmentedInstallation() ? Self.syncStoreFence() : nil
     guard ShellApp.quitGeneration <= 0, let fence = nativeInstallationFence() ?? fallback else { return .refused }
@@ -1953,7 +1396,7 @@ public class SyncModule: Module {
         Self.stopWork.async {
           defer { continuation.resume() }
           guard admitted(), doc.current else { return }
-          self.forgetActiveKey(account: device)
+          Self.forgetActiveKey(account: device)
           _ = Self.deleteStopKey(account: device)
           boundary("installationKeyForgotten")
           if let generation = doc.fields["stopGeneration"]?.number,
@@ -2095,8 +1538,8 @@ public class SyncModule: Module {
     else { throw PairingInstallationHost.Failure.unavailable }
   }
 
-  private func forgetActiveKey(account: String) {
-    if state.clear(account: account, revoke: Self.owner.revoke) {
+  fileprivate static func forgetActiveKey(account: String) {
+    if KeyState.shared.clear(account: account, revoke: Self.owner.revoke) {
       Self.removeTemporaryKits()
       PairingServices.shared.refresh()
     }
@@ -2311,7 +1754,7 @@ public class SyncModule: Module {
     _ = await attemptSyncDeletion(id: id)
   }
 
-  @MainActor private static func attemptSyncDeletion(id: String) async -> Bool {
+  @MainActor fileprivate static func attemptSyncDeletion(id: String) async -> Bool {
     guard deletingNotices[id] == nil, let notice = currentDeleteNotices().first(where: { $0.id == id }),
       !SolaraCoreHost.safeMode, let fence = syncStoreFence() else { return false }
     let permit = NativeSyncPermit()
@@ -2360,7 +1803,7 @@ public class SyncModule: Module {
     return result == .deleted
   }
 
-  private static func deleteStopKey(account: String) -> Bool {
+  fileprivate static func deleteStopKey(account: String) -> Bool {
     guard validSyncAccount(account) else { return false }
     if let directory = dataDirectory { return FileKeyStore(directory: directory.resolvingSymlinksInPath()).deleteChecked(account: account) }
     return KeychainKeyStore(service: KeychainKeyStore.service(info: Bundle.main.infoDictionary)).deleteChecked(account: account)
@@ -2392,13 +1835,13 @@ public class SyncModule: Module {
   }
 
   #if DEBUG
-  @MainActor private func holdNativeSyncRetirement() {
+  @MainActor fileprivate func holdNativeSyncRetirement() {
     guard ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return }
     syncSession?.holdRetirement = true
   }
   #endif
 
-  @MainActor private func retireNativeSync(redesign: Bool) async -> Bool {
+  @MainActor fileprivate func retireNativeSync(redesign: Bool) async -> Bool {
     guard let session = syncSession else {
       NativeSyncDiagnostic.retirementRefused.log(type: .error)
       return false
@@ -2548,7 +1991,7 @@ public class SyncModule: Module {
     } catch { return nil }
   }
 
-  @MainActor private static func authorizeFolderMove(device: String, generation: Int) async -> String? {
+  @MainActor fileprivate static func authorizeFolderMove(device: String, generation: Int) async -> String? {
     guard !Self.nativeInstallationEnabled, !SolaraCoreHost.safeMode, let owner = Self.presentationOwner,
       owner.presentedDevice == device, owner.presentedGeneration == generation, let fence = Self.syncStoreFence(),
       let key = owner.state.admittedKey(for: device), let doc = try? NativeSyncInstallationDocument(),
@@ -2886,7 +2329,7 @@ public class SyncModule: Module {
     JSONValue.array([metadata["deviceId"] ?? .null, metadata["joinTransaction"] ?? .null, metadata["setupAt"] ?? .null]).text()
   }
 
-  @MainActor private func recoverSyncCheckpoint() async -> Bool {
+  @MainActor fileprivate static func recoverSyncCheckpoint() async -> Bool {
     var recovered = false
     defer {
       if recovered {
@@ -2924,7 +2367,7 @@ public class SyncModule: Module {
     }
   }
 
-  @MainActor private func pauseSyncSession(interrupt: Bool) async {
+  @MainActor fileprivate func pauseSyncSession(interrupt: Bool) async {
     if interrupt { nativeLifecyclePermit?.revoke() }
     if let session = syncSession {
       await session.pause(interrupt: interrupt)
@@ -2933,7 +2376,7 @@ public class SyncModule: Module {
     }
   }
 
-  private static func pairingGeneration(_ value: Double) throws -> UInt64 {
+  fileprivate static func pairingGeneration(_ value: Double) throws -> UInt64 {
     guard value.isFinite, value >= 0, value <= 9007199254740991, value.rounded() == value else { throw PairingInstallationHost.Failure.invalid }
     return UInt64(value)
   }
@@ -2943,12 +2386,12 @@ public class SyncModule: Module {
     return KeychainKeyStore(service: KeychainKeyStore.service(info: Bundle.main.infoDictionary))
   }
 
-  private static var pairingDataDirectory: URL {
+  fileprivate static var pairingDataDirectory: URL {
     dataDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(Bundle.main.bundleIdentifier ?? "Solara", isDirectory: true)
   }
 
-  private static let environment = ProcessInfo.processInfo.environment
-  private static let dataDirectory = environment["SOLARA_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+  fileprivate static let environment = ProcessInfo.processInfo.environment
+  fileprivate static let dataDirectory = environment["SOLARA_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
   private static let testFolder = environment["SOLARA_SYNC_DEFAULT_FOLDER"].map { URL(fileURLWithPath: $0, isDirectory: true) }
 
   private static let productName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Solara"
@@ -3127,7 +2570,7 @@ public class SyncModule: Module {
       var doc = before
       if doc.fields["customSyncFolder"] != false {
         if FileManager.default.fileExists(atPath: pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path) {
-          guard await owner.recoverSyncCheckpoint() else { throw CancellationError() }
+          guard await Self.recoverSyncCheckpoint() else { throw CancellationError() }
           doc = try NativeSyncInstallationDocument()
         }
         guard doc.enabled, doc.device == before.device, doc.folder == before.folder
@@ -3327,7 +2770,7 @@ private enum NativeSyncSettingsProjection {
 }
 
 #if DEBUG
-extension SyncModule {
+extension SyncDriver {
   @MainActor public static func runSyncDriver(_ action: String, _ arguments: [String: Any]) async throws -> [String: Any] {
     guard SolaraCoreTestHooksAllowed(),
       let folder = environment["SOLARA_SYNC_DEFAULT_FOLDER"], dataDirectory != nil else { return [:] }
@@ -3414,7 +2857,7 @@ extension SyncModule {
       }
       return ["readable": result != nil, "mark": result?.0 as Any? ?? NSNull(), "matches": result?.1 ?? false]
     case "folderEvidence":
-      guard let owner, let doc = try? NativeSyncInstallationDocument(),
+      guard owner != nil, let doc = try? NativeSyncInstallationDocument(),
         doc.fields["folder"]?.string == folder, let source = arguments["scope"] as? String else { return [:] }
       let scope: String
       switch source {
@@ -3424,7 +2867,7 @@ extension SyncModule {
         scope = "p:\(profile)"
       default: return [:]
       }
-      let vault = try owner.vault(folder)
+      let vault = try Self.vault(folder)
       let raw = vault.read(scope: scope, skipping: [])
       let listing = sealed.latched ? SealedPasswords.folderListing(raw, keys: vault.keys) : raw
       let files: [[String: Any]] = listing.files.compactMap { entry in
@@ -3444,7 +2887,7 @@ extension SyncModule {
   }
 
   @MainActor public static func driverFolderEvidence(_ scope: String) async throws -> [String: Any] {
-    guard SolaraCoreTestHooksAllowed(), let owner = await startedSettingsOwner(),
+    guard SolaraCoreTestHooksAllowed(), await startedSettingsOwner() != nil,
       let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"],
       let doc = try? NativeSyncInstallationDocument(), doc.fields["folder"]?.string == folder
     else { return ["batches": []] }
@@ -3456,7 +2899,7 @@ extension SyncModule {
       key = "p:\(profile)"
     default: return ["batches": []]
     }
-    let vault = try owner.vault(folder)
+    let vault = try Self.vault(folder)
     let raw = vault.read(scope: key, skipping: [])
     let read = sealed.latched ? SealedPasswords.folderListing(raw, keys: vault.keys) : raw
     let batches: [[String: Any]] = read.files.compactMap { entry in
@@ -3480,6 +2923,794 @@ extension SyncModule {
         "seq": batch["seq"]?.int as Any? ?? NSNull(), "digest": digest, "operations": operations]
     }
     return ["batches": batches]
+  }
+}
+#endif
+
+#if SOLARA_NATIVE_ONLY
+public typealias SyncModule = SyncDriver
+#endif
+
+#if !SOLARA_NATIVE_ONLY
+extension SyncDriver {
+  @MainActor fileprivate static var installationBusy: Bool {
+    driverOwner?.settingsStopping == true || driverOwner?.nativeLifecycleBusy == true
+  }
+
+  fileprivate static func writeNativeSyncPreferences(expected: String?, contents: String, module: SyncModule) async -> Bool {
+    let fence = await MainActor.run { () -> (@Sendable () -> Bool)? in
+      guard Self.nativeInstallationEnabled, ShellApp.quitGeneration <= 0, Self.driverOwner?.nativeLifecycleBusy != true else { return nil }
+      guard let fence = Self.syncStoreFence() else { return nil }
+      let permit: NativeSyncPermit
+      if let owner = Self.driverOwner {
+        permit = owner.nativePreferencePermit ?? NativeSyncPermit()
+        owner.nativePreferencePermit = permit
+      } else {
+        permit = module.pendingPreferencePermit ?? NativeSyncPermit()
+        module.pendingPreferencePermit = permit
+      }
+      return { fence() && permit.admitted && ShellApp.quitGeneration <= 0 }
+    }
+    guard let fence else { return false }
+    return (try? await NativeSyncPairing.onWorker {
+      try NativeSyncCheckpointStorage.savePreferences(directory: DocumentStore.directoryURL(), expected: expected, contents: contents, admitted: fence)
+    }) == true
+  }
+
+  fileprivate static func recordedSyncDeleteTarget(account: String, folder: String) -> [String: String]? {
+    guard let doc = try? NativeSyncInstallationDocument(), doc.enabled,
+      doc.device == account, doc.folder == folder else { return nil }
+    let target = Self.recordedDeleteTarget(account: account)
+    var result: [String: String] = [:]
+    if target?.folder == folder {
+      result["tag"] = target?.tag
+      result["identity"] = target?.identity
+    }
+    result["container"] = Self.deleteContainer(doc)
+    return result
+  }
+
+  fileprivate static func clearStoppedNativeCheckpoint(expected: String) async -> Bool {
+    let fence = await MainActor.run { Self.syncStoreFence() }
+    guard let fence, !SolaraCoreHost.safeMode else { return false }
+    return await Self.clearInactiveCheckpoint(expected: expected, stopped: true, discardRetiredMarker: true, admitted: fence)
+  }
+
+  fileprivate static func writeStoppedSyncMetadata(expected: String, contents: String, module: SyncModule) async -> Bool {
+    let fence = await MainActor.run { () -> (@Sendable () -> Bool)? in
+      guard !SolaraCoreHost.safeMode, ShellApp.quitGeneration <= 0 else { return nil }
+      Self.driverOwner?.nativeLifecyclePermit?.revoke()
+      if let owner = Self.driverOwner { owner.nativePreferencePermit?.revoke() }
+      else { module.pendingPreferencePermit?.revoke() }
+      return Self.syncStoreFence()
+    }
+    guard let fence,
+      case .admitted(let prior) = LegacySyncMetadata(.contents(expected)),
+      prior["v"] == 1, prior["enabled"] == true, prior["checkpointFormat"] != 1,
+      case .admitted(let next) = LegacySyncMetadata(.contents(contents)),
+      next["v"] == 1, next["enabled"] == false, next["deviceId"] == .null, next["checkpointFormat"] == nil
+    else { return false }
+    guard next["stoppedDevice"] == prior["deviceId"] || prior["deviceId"] == .null else { return false }
+    let result = await withCheckedContinuation { continuation in
+      Self.stopWork.async {
+        let saved = try? LocalDocuments.CheckpointFiles(directory: DocumentStore.directoryURL()).withExclusiveAccess(wait: true) {
+          try DocumentStore.compareAndWrite("sync.json", expected: Data(expected.utf8), contents: contents) {
+            fence() && ShellApp.quitGeneration <= 0
+          }
+        }
+        continuation.resume(returning: saved == true)
+      }
+    }
+    return result
+  }
+}
+
+public class SyncModule: Module {
+  private static let pairingWork = DispatchQueue(label: "solara.sync.pairing.bridge", qos: .utility)
+  @MainActor fileprivate var pendingPreferencePermit: NativeSyncPermit?
+
+  public typealias StopResult = SyncDriver.StopResult
+  public static var nativeInstallationEnabled: Bool { SyncDriver.nativeInstallationEnabled }
+  @MainActor public static var nativeDriverAttached: Bool { SyncDriver.nativeDriverAttached }
+  @MainActor public static var presentation: [String: Any]? { SyncDriver.presentation }
+  @MainActor public static var damagedStateRepair: NativeSyncDamagedStateRepair { SyncDriver.damagedStateRepair }
+
+  @MainActor public static func prepareAtLaunch() {
+    SyncDriver.prepareAtLaunch()
+  }
+
+  @MainActor public static func installAtLaunch() {
+    SyncDriver.installAtLaunch()
+  }
+
+  @MainActor public static func settingsInstallation(_ id: String) -> (generation: Int, device: String)? {
+    SyncDriver.settingsInstallation(id)
+  }
+
+  @MainActor public static func presentationUpdates() -> AsyncStream<String> {
+    SyncDriver.presentationUpdates()
+  }
+
+  @MainActor public static func bindSyncStore(
+    available: @escaping () -> Bool, storeFence: @escaping () -> (@Sendable () -> Bool)?,
+    checkpoint: @escaping () -> (@Sendable () -> Bool)?
+  ) {
+    SyncDriver.bindSyncStore(available: available, storeFence: storeFence, checkpoint: checkpoint)
+  }
+
+  @MainActor public static func bindNativeSyncAdapters(
+    store: @escaping () -> Store?, history: NativeSyncHistoryServices,
+    engineLoaded: @escaping @MainActor @Sendable (String) -> Bool,
+    refreshExtensions: @escaping @MainActor @Sendable (String) -> Void
+  ) {
+    SyncDriver.bindNativeSyncAdapters(store: store, history: history, engineLoaded: engineLoaded, refreshExtensions: refreshExtensions)
+  }
+
+  public static func folderDetails(_ path: String?, joining: Bool = false) -> [String: Any] {
+    SyncDriver.folderDetails(path, joining: joining)
+  }
+
+  public static func folderDetailsForSettings(_ path: String?, joining: Bool = false) async -> [String: Any] {
+    await SyncDriver.folderDetailsForSettings(path, joining: joining)
+  }
+
+  @MainActor public static func chooseSyncFolder() async -> String? {
+    await SyncDriver.chooseSyncFolder()
+  }
+
+  @MainActor public static func inspectSyncCreation(_ folder: String) async -> (id: String, folder: String, candidates: [String], completeness: String) {
+    await SyncDriver.inspectSyncCreation(folder)
+  }
+
+  @MainActor public static func recoveryWordsFromSettings() async -> [String]? {
+    await SyncDriver.recoveryWordsFromSettings()
+  }
+
+  @MainActor public static func recoveryQRFromSettings() async -> Data? {
+    await SyncDriver.recoveryQRFromSettings()
+  }
+
+  @MainActor public static func phraseUnavailableFromSettings() -> String? {
+    SyncDriver.phraseUnavailableFromSettings()
+  }
+
+  @MainActor public static func recoveryPreviewFromSettings(width: Double) -> Data? {
+    SyncDriver.recoveryPreviewFromSettings(width: width)
+  }
+
+  @MainActor public static func saveRecoveryKitFromSettings(_ format: String) async -> String? {
+    await SyncDriver.saveRecoveryKitFromSettings(format)
+  }
+
+  @MainActor public static func copyRecoveryKitFromSettings() {
+    SyncDriver.copyRecoveryKitFromSettings()
+  }
+
+  @MainActor public static func shareRecoveryKitFromSettings() {
+    SyncDriver.shareRecoveryKitFromSettings()
+  }
+
+  @MainActor public static func copyRecoveryPhraseFromSettings() {
+    SyncDriver.copyRecoveryPhraseFromSettings()
+  }
+
+  public static func revealSyncFolder(_ path: String) {
+    SyncDriver.revealSyncFolder(path)
+  }
+
+  @MainActor public static func prepareOnboardingPairing() async {
+    await SyncDriver.prepareOnboardingPairing()
+  }
+
+  @MainActor public static func startNativeSync() {
+    SyncDriver.startNativeSync()
+  }
+
+  @MainActor public static func createFromSettings(folder: String, inspectionID: String?) async -> String? {
+    await SyncDriver.createFromSettings(folder: folder, inspectionID: inspectionID)
+  }
+
+  @MainActor public static func recoverFromSettings(folder: String, phrase: String) async -> [String: Any] {
+    await SyncDriver.recoverFromSettings(folder: folder, phrase: phrase)
+  }
+
+  @MainActor public static func addFromSettings(_ id: String) async -> Bool {
+    await SyncDriver.addFromSettings(id)
+  }
+
+  @MainActor public static func removeFromSettings(_ id: String, token: String, installation: String) -> Bool {
+    SyncDriver.removeFromSettings(id, token: token, installation: installation)
+  }
+
+  @MainActor public static func stopFromSettings(deleteData: Bool, installation: String) async -> Bool {
+    await SyncDriver.stopFromSettings(deleteData: deleteData, installation: installation)
+  }
+
+  @MainActor public static func stopFromSettingsResult(deleteData: Bool, installation: String) async -> StopResult {
+    await SyncDriver.stopFromSettingsResult(deleteData: deleteData, installation: installation)
+  }
+
+  @MainActor public static func acknowledgeProfileTheme(_ profile: String) -> Bool {
+    SyncDriver.acknowledgeProfileTheme(profile)
+  }
+
+  @MainActor public static func prepareImportedProfileThemeAcknowledgement(_ profile: String) async -> (@MainActor @Sendable () -> Bool)? {
+    await SyncDriver.prepareImportedProfileThemeAcknowledgement(profile)
+  }
+
+  @MainActor public static func setTypeFromSettings(_ type: String, enabled: Bool) async -> Bool {
+    await SyncDriver.setTypeFromSettings(type, enabled: enabled)
+  }
+
+  @MainActor public static func setProfileFromSettings(_ id: String, enabled: Bool) async -> Bool {
+    await SyncDriver.setProfileFromSettings(id, enabled: enabled)
+  }
+
+  @MainActor public static func syncNowFromSettings() async {
+    await SyncDriver.syncNowFromSettings()
+  }
+
+  @MainActor public static func resolveHeldFromSettings(_ profile: String, restore: Bool) async {
+    await SyncDriver.resolveHeldFromSettings(profile, restore: restore)
+  }
+
+  @MainActor public static func dismissSyncDeletion(id: String) {
+    SyncDriver.dismissSyncDeletion(id: id)
+  }
+
+  @MainActor public static func revealSyncDeletion(id: String) async {
+    await SyncDriver.revealSyncDeletion(id: id)
+  }
+
+  @MainActor public static func retrySyncDeletion(id: String) async {
+    await SyncDriver.retrySyncDeletion(id: id)
+  }
+
+  @MainActor public static func pauseForApplicationQuit() async {
+    await SyncDriver.pauseForApplicationQuit()
+  }
+
+  @MainActor public static func resumeAfterApplicationQuit() {
+    SyncDriver.resumeAfterApplicationQuit()
+  }
+
+  @MainActor public static func canMoveSyncFolder() async -> Bool {
+    await SyncDriver.canMoveSyncFolder()
+  }
+
+  @MainActor public static func reviewSyncFolderMove() async throws -> (installation: String, devices: [SyncFolderMove.Device])? {
+    try await SyncDriver.reviewSyncFolderMove()
+  }
+
+  @MainActor public static func moveSyncFolder(installation: String) async -> String? {
+    await SyncDriver.moveSyncFolder(installation: installation)
+  }
+
+  #if DEBUG
+  @MainActor public static func runSyncDriver(_ action: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+    try await SyncDriver.runSyncDriver(action, arguments)
+  }
+
+  @MainActor public static func driverFolderEvidence(_ scope: String) async throws -> [String: Any] {
+    try await SyncDriver.driverFolderEvidence(scope)
+  }
+  #endif
+
+  public func definition() -> ModuleDefinition {
+    Name("SolaraSyncAdapter")
+
+    Events("pairingInstallationReady", "nativeSyncProjection", "nativeSyncPresentation", "nativeSyncStalled", "nativeSyncInstallationChanged", "nativeSyncThemeAcknowledged")
+
+    Function("nativeSyncEnabled") { SyncSession.enabled }
+
+    Function("publishPresentation") { (json: String) in
+      DispatchQueue.main.async { SyncDriver.publishPresentation(json, from: self) }
+    }
+
+    AsyncFunction("nativeSyncStarted") { () async -> Bool in
+      await SyncDriver.nativeSyncStarted()
+    }
+
+    Function("nativeSyncPresentation") { () -> [String: Any]? in
+      let read = { @MainActor in Self.nativeDriverAttached ? Self.presentation.map { ["status": $0["status"] ?? NSNull(), "error": $0["error"] ?? NSNull()] } : nil }
+      if Thread.isMainThread { return MainActor.assumeIsolated { read() } }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated { read() } }
+    }
+
+    AsyncFunction("addNativeRemoteProfile") { (id: String) async -> Bool in
+      await Self.addFromSettings(id)
+    }
+
+    AsyncFunction("runNativeSync") { () async in
+      await SyncDriver.driverOwner?.syncSession?.syncNow()
+    }
+
+    AsyncFunction("pauseNativeSync") { (interrupt: Bool) async in
+      await SyncDriver.driverOwner?.pauseSyncSession(interrupt: interrupt)
+    }
+
+    AsyncFunction("resumeNativeSync") { () async in
+      await SyncDriver.driverOwner?.syncSession?.resume()
+    }
+
+    AsyncFunction("resolveNativeHeldPasswords") { (profile: String, restore: Bool) async -> Bool in
+      await SyncDriver.driverOwner?.syncSession?.resolveHeldPasswords(profile, choice: restore ? .restore : .confirm) ?? false
+    }
+
+    AsyncFunction("setNativeTypeSynced") { (type: String, enabled: Bool) async -> Bool in
+      await SyncDriver.driverOwner?.setTypeFromOwner(type, enabled: enabled) ?? false
+    }
+
+    AsyncFunction("setNativeProfileSynced") { (profile: String, enabled: Bool) async -> Bool in
+      await SyncDriver.driverOwner?.setProfileFromOwner(profile, enabled: enabled) ?? false
+    }
+
+    AsyncFunction("refreshNativeInstallation") { () async -> String in
+      await SyncDriver.driverOwner?.refreshNativeInstallation() ?? "busy"
+    }
+
+    AsyncFunction("createNativeInstallation") { (folder: String, inspectionID: String?) async -> [String: Any] in
+      guard let owner = await SyncDriver.driverOwner else { return ["error": "Sync storage is unavailable."] }
+      let result = await owner.createNativeInstallation(folder: folder, inspectionID: inspectionID)
+      if result["ok"] as? Bool == true { await owner.installationChanged() }
+      return result
+    }
+
+    AsyncFunction("recoverNativeInstallation") { (folder: String, phrase: String) async -> [String: Any] in
+      guard let owner = await SyncDriver.driverOwner else { return ["error": "unavailable"] }
+      let result = await owner.recoverNativeInstallation(folder: folder, phrase: phrase)
+      if result["ok"] as? Bool == true { await owner.installationChanged() }
+      return result
+    }
+
+    Function("removeNativeRemoteProfile") { (id: String, token: String?) -> Bool in
+      let remove = { @MainActor in
+        guard let owner = SyncDriver.driverOwner, owner.removeNativeRemoteProfile(id, token: token) else { return false }
+        owner.installationChanged()
+        return true
+      }
+      if Thread.isMainThread { return MainActor.assumeIsolated { remove() } }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated { remove() } }
+    }
+
+    AsyncFunction("stopNativeInstallation") { (deleteData: Bool, _: Bool) async -> String in
+      guard let owner = await SyncDriver.driverOwner else { return StopResult.refused.rawValue }
+      let result = await owner.stopNativeInstallation(deleteData: deleteData)
+      if result != .refused { await owner.installationChanged() }
+      else { await owner.publishDriverPresentation() }
+      return result.rawValue
+    }
+
+    AsyncFunction("completeNativePairing") { (transaction: String) async -> Bool in
+      guard let owner = await SyncDriver.driverOwner else { return false }
+      let complete = await owner.completeNativePairing(transaction)
+      if complete { await owner.installationChanged() }
+      return complete
+    }
+
+    AsyncFunction("retireNativeSync") { (redesign: Bool) async -> Bool in
+      guard let owner = await SyncDriver.driverOwner else {
+        NativeSyncDiagnostic.retirementRefused.log(type: .error)
+        return false
+      }
+      return await owner.retireNativeSync(redesign: redesign)
+    }
+
+    Function("nativeSyncMetadataAdmitted") {
+      let read = DocumentStore.readResult("sync.json")
+      let admitted = read["contents"].map { LegacySyncMetadata(.contents($0)) != .refused } ?? (read["failure"] == nil)
+      if !admitted { NativeSyncDiagnostic.cycleAdmissionRefused.log(type: .error) }
+      return admitted
+    }
+
+    Function("nativeCheckpointPending") {
+      FileManager.default.fileExists(atPath: SyncDriver.pairingDataDirectory.appendingPathComponent("sync-checkpoint.nns").path)
+    }
+
+    AsyncFunction("writeNativeSyncPreferences") { (expected: String?, contents: String) async -> Bool in
+      await SyncDriver.writeNativeSyncPreferences(expected: expected, contents: contents, module: self)
+    }
+
+    Function("recordedSyncDeleteTarget") { (account: String, folder: String) -> [String: String]? in
+      SyncDriver.recordedSyncDeleteTarget(account: account, folder: folder)
+    }
+
+    AsyncFunction("attemptSyncDeletion") { (id: String) async -> Bool in
+      await SyncDriver.attemptSyncDeletion(id: id)
+    }
+
+    AsyncFunction("clearStoppedNativeCheckpoint") { (expected: String) async -> Bool in
+      await SyncDriver.clearStoppedNativeCheckpoint(expected: expected)
+    }
+
+    AsyncFunction("writeStoppedSyncMetadata") { (expected: String, contents: String) async -> Bool in
+      await SyncDriver.writeStoppedSyncMetadata(expected: expected, contents: contents, module: self)
+    }
+
+    AsyncFunction("recoverNativeCheckpoint") { () async -> Bool in
+      await SyncDriver.recoverSyncCheckpoint()
+    }
+
+    #if DEBUG
+    Function("nativeSyncTestSealed") {
+      SyncSession.enabled && SyncDriver.dataDirectory != nil && SyncDriver.environment["SOLARA_SYNC_TEST_SEALED"] == "1"
+    }
+
+    AsyncFunction("simulateNativeSyncSleep") { (asleep: Bool) async in
+      await MainActor.run {
+        guard SyncDriver.dataDirectory != nil, SyncDriver.driverOwner?.syncSession != nil else { return }
+        NSWorkspace.shared.notificationCenter.post(
+          name: asleep ? NSWorkspace.willSleepNotification : NSWorkspace.didWakeNotification, object: nil)
+      }
+    }
+
+    AsyncFunction("holdNativeSyncRetirement") { () async in
+      await SyncDriver.driverOwner?.holdNativeSyncRetirement()
+    }
+
+    AsyncFunction("nativeSyncOwnership") { () async -> [String: Any] in
+      await SyncDriver.driverOwner?.syncSession?.status() ?? ["claimed": 0, "cycles": 0, "completed": 0, "checkpoints": 0, "inFlight": false]
+    }
+    #endif
+
+    OnCreate {
+      SyncDriver.events.attach(self)
+      MainActor.assumeIsolated { Self.prepareAtLaunch() }
+      PairingServices.shared.moduleAttached()
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          Self.installAtLaunch()
+        }
+      }
+    }
+
+    Function("invalidatePairing") { (reason: String) in PairingServices.shared.invalidateForSyncSettings(reason) }
+
+    AsyncFunction("pairingInstallationRequest") { () -> [String: Any]? in
+      PairingServices.shared.installationHost?.installationRequest()
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("consumePairingInstallation") { (handle: String, priorState: String) throws -> [String: Any] in
+      try PairingBridgeFailure.perform { try Self.pairingHost().consumeInstallation(handle: handle, priorState: priorState) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("savePairingInstallation") { (dto: [String: Any]) throws in
+      try PairingBridgeFailure.perform { try Self.pairingHost().saveInstallation(dto) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("readPairingInstallation") { (dto: [String: Any]) throws -> [String: Any] in
+      try PairingBridgeFailure.perform { try Self.pairingHost().readInstallation(dto) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("recoverPairingInstallation") { () throws -> [String: Any]? in
+      try PairingBridgeFailure.perform { try Self.pairingHost().recoverInstallation() }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("stopPairingInstallation") { (dto: [String: Any]?, generation: Double, promise: Promise) in
+      PairingServices.shared.invalidateForNativeStop()
+      Self.pairingWork.async {
+        do {
+          guard generation.isFinite, generation >= 0, generation <= 9007199254740991, generation.rounded() == generation else { throw PairingInstallationHost.Failure.invalid }
+          try PairingServices.shared.stopInstallation(dto, stopGeneration: UInt64(generation))
+          promise.resolve(nil)
+        } catch { promise.reject("ERR_PAIRING", "unavailable") }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("acknowledgePairingInitialization") { (transaction: String, generation: Double) throws in
+      try PairingBridgeFailure.perform { try Self.pairingHost().acknowledgeInitialization(transaction: transaction, generation: SyncDriver.pairingGeneration(generation)) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("acknowledgePairingReady") { (transaction: String, generation: Double) throws in
+      try PairingBridgeFailure.perform { try Self.pairingHost().acknowledgeReady(transaction: transaction, generation: SyncDriver.pairingGeneration(generation)) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("reconcilePairingApplied") { (operation: [String: Any]) throws -> [String: Any]? in
+      try PairingBridgeFailure.perform { try Self.pairingHost().reconcileApplied(operation) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("checkpointPairingApplied") { (operation: [String: Any]) throws -> [String: Any] in
+      try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(operation) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("reconcilePairingAppliedJSON") { (operation: String) throws -> [String: Any]? in
+      try PairingBridgeFailure.perform { try Self.pairingHost().reconcileApplied(Self.decodePairingOperation(operation)) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("checkpointPairingAppliedJSON") { (operation: String) throws -> [String: Any] in
+      try PairingBridgeFailure.perform { try Self.pairingHost().checkpointApplied(Self.decodePairingOperation(operation)) }
+    }.runOnQueue(Self.pairingWork)
+
+    AsyncFunction("folderInfo") { (path: String?) -> [String: Any] in
+      Self.folderDetails(path)
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("chooseFolder") { (current: String?, promise: Promise) in
+      SyncDriver.pickFolder(current) { path in
+        if let path { PairingServices.shared.selectFolder(path) }
+        promise.resolve(path)
+      }
+    }.runOnQueue(.main)
+
+    Function("newDeviceId") { SyncKeys.newFileId() }
+
+    Function("deviceName") { Host.current().localizedName ?? "This Mac" }
+
+    AsyncFunction("inspectCreation") { (folder: String, promise: Promise) in
+      SyncCreationAdmission.shared.discover(folder: URL(fileURLWithPath: folder, isDirectory: true)) { inspection in
+        promise.resolve(["id": inspection.id, "folder": inspection.folder, "candidates": inspection.candidates, "completeness": inspection.completeness])
+      }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("createSync") { (folder: String, inspectionID: String?, promise: Promise) in
+      guard !MainActor.assumeIsolated({ SyncDriver.installationBusy }) else { promise.resolve(nil); return }
+      SyncDriver.work.async {
+        PairingServices.shared.invalidate("rekey")
+        do { promise.resolve(try SyncDriver.createSync(folder: folder, inspectionID: inspectionID)) }
+        catch { promise.reject("ERR_SYNC_CREATION", "folderUnavailable") }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("createPhrase") { (_: String) -> Bool in false }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("enterPhrase") { (account: String, text: String, folder: String, promise: Promise) in
+      guard !MainActor.assumeIsolated({ SyncDriver.installationBusy }) else { promise.resolve(["error": "unavailable"]); return }
+      SyncDriver.work.async {
+        PairingServices.shared.invalidate("rekey")
+        do { promise.resolve(try SyncDriver.enterPhrase(account: account, text: text, folder: folder)) }
+        catch { promise.resolve(["error": "interrupted"]) }
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("unlock") { (account: String, promise: Promise) in
+      PairingServices.shared.invalidate("key")
+      SyncDriver.work.async {
+        guard let doc = try? NativeSyncInstallationDocument(), doc.enabled, doc.device == account,
+          let entropy = SyncDriver.keyStore.load(account: account), entropy.count == 32, doc.current else { promise.resolve(false); return }
+        KeyState.shared.set(entropy, account: account)
+        guard let current = try? NativeSyncInstallationDocument(), current.enabled, current.device == account else {
+          SyncDriver.forgetActiveKey(account: account)
+          promise.resolve(false)
+          return
+        }
+        PairingServices.shared.refresh()
+        promise.resolve(true)
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("forget") { (account: String, promise: Promise) in
+      SyncDriver.stopWork.async {
+        guard !SolaraCoreHost.safeMode else { promise.resolve(nil); return }
+        _ = SyncDriver.deleteStopKey(account: account)
+        SyncDriver.forgetActiveKey(account: account)
+        promise.resolve(nil)
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("phraseUnavailable") { () -> String? in DeviceOwnerCheck.unavailable()?.rawValue }.runOnQueue(.main)
+
+    AsyncFunction("authorizeFolderMove") { (device: String, generation: Int) async -> String? in
+      await SyncDriver.authorizeFolderMove(device: device, generation: generation)
+    }
+
+    AsyncFunction("chainStatus") { (folder: String) throws -> String in
+      try Self.expoValue { try SyncDriver.cycleFolder(folder) }.status
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("resolveCycleFolder") { (folder: String) throws -> [String: String] in
+      let route = try Self.expoValue { try SyncDriver.cycleFolder(folder) }
+      return ["status": route.status, "folder": route.folder]
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("createChain") { (_: String) throws -> Void in
+      throw SyncCreationAdmission.Failure.invalidPermit
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("write") { (folder: String, scope: String, payload: String) throws -> String in
+      let vault = try Self.expoValue { try SyncDriver.vault(folder, followMove: false) }
+      guard let account = KeyState.shared.currentAccount, let key = KeyState.shared.admittedKey(for: account) else { throw CancellationError() }
+      let contents = SyncDriver.sealed.latched ? try Self.refusing { try SealedPasswords.folderPayload(payload, keys: vault.keys) } : payload
+      return try vault.writeToExistingChain(scope: scope, payload: Data(contents.utf8), admitted: { key.admitted() })
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("read") { (folder: String, scope: String, known: [String]) throws -> [String: Any] in
+      let vault = try Self.expoValue { try SyncDriver.vault(folder, followMove: false) }
+      guard vault.chainExists() else { throw CocoaError(.fileReadNoSuchFile) }
+      let read = try vault.readFromExistingChain(scope: scope, skipping: known)
+      let listing = SyncDriver.sealed.latched ? SealedPasswords.folderListing(read, keys: vault.keys) : read
+      return [
+        "files": listing.files.map { ["id": $0.id, "payload": String(decoding: $0.payload, as: UTF8.self)] },
+        "pending": listing.pending,
+        "damaged": listing.damaged.map { ["id": $0.id, "age": $0.age * 1000] },
+        "present": listing.present,
+      ]
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("remove") { (folder: String, scope: String, ids: [String]) throws in
+      let vault = try Self.expoValue { try SyncDriver.vault(folder, followMove: false) }
+      guard let account = KeyState.shared.currentAccount, let key = KeyState.shared.admittedKey(for: account) else { throw CancellationError() }
+      try vault.removeFromExistingChain(scope: scope, ids: ids, admitted: { key.admitted() })
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("sealLocal") { (text: String, kind: String?, part: String?) throws -> String in
+      guard let keys = KeyState.shared.keys else { throw Exception(name: "locked", description: "Sync isn't set up on this Mac.") }
+      guard SyncDriver.sealed.latched else {
+        return try keys.seal(Data(text.utf8), scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part)).base64EncodedString()
+      }
+      guard let kind = kind.flatMap(LocalDocuments.Kind.init(rawValue:)) else { throw Self.refusal("the local document's kind is needed once passwords are sealed") }
+      return try Self.refusing { try LocalDocuments.seal(text, kind, part: part, keys: keys) }.base64EncodedString()
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("openLocal") { (sealed: String, kind: String?, part: String?) -> String? in
+      guard let keys = KeyState.shared.keys, let data = Data(base64Encoded: sealed) else { return nil }
+      guard SyncDriver.sealed.latched else {
+        return (try? keys.open(data, scopeTag: "local", fileId: LocalDocuments.legacyFileId(part: part))).map { String(decoding: $0, as: UTF8.self) }
+      }
+      guard let kind = kind.flatMap(LocalDocuments.Kind.init(rawValue:)) else { return nil }
+      return LocalDocuments.open(data, kind, part: part, keys: keys)
+    }.runOnQueue(SyncDriver.work)
+
+    Function("useSealedPasswords") { SyncDriver.sealed.latch() }
+
+    AsyncFunction("checkSealed") { (values: [[String: Any]]) -> [Bool] in
+      guard let keys = KeyState.shared.keys else { return values.map { _ in false } }
+      return values.map { SealedPasswords.opens($0, keys: keys) }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("saveSealedPassword") { (engineProfile: String, origin: String, username: String, sealed: String, replacing: Bool, promise: Promise) in
+      guard SyncDriver.sealed.latched, let keys = KeyState.shared.keys, let password = try? keys.openPassword(sealed, origin: origin, username: username) else {
+        return promise.resolve(false)
+      }
+      let ok = { (result: [String: Any]?) in result != nil && result?["error"] == nil }
+      let save = {
+        SolaraCoreServices.savePassword(profile: engineProfile, origin: origin, username: username, password: password) { promise.resolve(ok($0)) }
+      }
+      DispatchQueue.main.async {
+        guard replacing else { return save() }
+        SolaraCoreServices.deletePassword(profile: engineProfile, origin: origin, username: username) { deleted in
+          guard ok(deleted) else { return promise.resolve(false) }
+          save()
+        }
+      }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("migrateLedger") { (ledger: String, scopes: [String: String], state: String, promise: Promise) in
+      guard LedgerMigration.needsMigration(ledger) else { return promise.resolve(nil) }
+      Self.withPasswordSyncDecryptor(promise) { decryptor -> String? in
+        guard SyncDriver.sealed.latched, let keys = KeyState.shared.keys else { return nil }
+        do {
+          return try LedgerMigration.migrate(ledger, keys: keys) { engineProfile in
+            let logins = SyncDriver.readLogins(engineProfile, decryptor: decryptor)?.logins.map { login in
+              let c = login.credential
+              return (realm: c.realm ?? c.url, username: c.username, password: c.password)
+            }
+            return LedgerMigration.Profile(
+              logins: logins.map(LedgerMigration.logins),
+              records: scopes[engineProfile].map { LedgerMigration.records(fromState: state, scope: $0, keys: keys) } ?? [:])
+          }
+        } catch {
+          NSLog("[sync] unable to migrate the password ledger")
+          return nil
+        }
+      }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("recoveryWords") { (promise: Promise) in
+      SyncDriver.disclose(on: SyncDriver.work, complete: { Self.resolve($0, promise: promise) }) { $0 }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("qrCode") { (promise: Promise) in
+      SyncDriver.disclose(on: SyncDriver.work, complete: { Self.resolve($0, promise: promise) }) { words -> String? in
+        SyncDriver.recoveryPNG(words).map { "data:image/png;base64," + $0.base64EncodedString() }
+      }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("recoveryKitPreview") { (width: Double) throws -> String? in
+      _ = try Self.expoValue { try SyncDriver.words() }
+      return SyncDriver.preview(width: CGFloat(width)).map { "data:image/png;base64," + $0.base64EncodedString() }
+    }.runOnQueue(.main)
+
+    AsyncFunction("saveRecoveryKit") { (format: String, promise: Promise) in
+      SyncDriver.saveKit(format) { Self.resolve($0, promise: promise) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("copyRecoveryKit") { (promise: Promise) in
+      SyncDriver.copyKit { Self.resolve($0, promise: promise) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("shareRecoveryKit") { (promise: Promise) in
+      SyncDriver.shareKit { Self.resolve($0, promise: promise) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in
+      SyncDriver.copyPhrase { Self.resolve($0, promise: promise) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("revealFolder") { (path: String) in Self.revealSyncFolder(path) }.runOnQueue(.main)
+
+    AsyncFunction("readPasswordsWithMark") { (engineProfile: String, promise: Promise) in
+      Self.withPasswordSyncDecryptor(promise) { decryptor -> [String: Any]? in
+        let sealing = SyncDriver.sealed.latched
+        let keys = KeyState.shared.keys
+        if sealing && keys == nil { return nil }
+        guard let read = SyncDriver.readLogins(engineProfile, decryptor: decryptor) else { return nil }
+        do {
+          let logins: [[String: Any]] = try read.logins.compactMap { l in
+            let c = l.credential
+            var login: [String: Any]
+            if sealing, let keys {
+              guard let origin = SealedPasswords.origin(of: c.realm ?? c.url) else { return nil }
+              login = ["origin": origin, "username": c.username, "s": try keys.sealPassword(c.password, origin: origin, username: c.username), "created": c.created ?? 0]
+            } else {
+              login = ["origin": c.realm ?? c.url, "url": c.url, "username": c.username, "password": c.password, "created": c.created ?? 0]
+            }
+            if let modified = l.modified { login["modified"] = modified }
+            return login
+          }
+          return ["logins": logins, "mark": read.mark ?? NSNull()]
+        } catch {
+          NSLog("[sync] unable to seal saved passwords")
+          return nil
+        }
+      }
+    }.runOnQueue(SyncDriver.work)
+
+    AsyncFunction("readPasswords") { (engineProfile: String, promise: Promise) in
+      Self.withPasswordSyncDecryptor(promise) { decryptor -> [[String: Any]]? in
+        guard !SyncDriver.sealed.latched, let read = SyncDriver.readLogins(engineProfile, decryptor: decryptor) else { return nil }
+        return read.logins.map { login in
+          let c = login.credential
+          return ["origin": c.realm ?? c.url, "url": c.url, "username": c.username, "password": c.password, "created": c.created ?? 0]
+        }
+      }
+    }.runOnQueue(SyncDriver.work)
+  }
+
+  private static func decodePairingOperation(_ text: String) throws -> [String: Any] {
+    guard text.utf8.count <= 65536,
+      let operation = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    else { throw PairingInstallationHost.Failure.invalid }
+    return operation
+  }
+
+  private static func pairingHost() throws -> PairingInstallationHost {
+    guard let host = PairingServices.shared.installationHost else { throw PairingInstallationHost.Failure.unavailable }
+    return host
+  }
+
+  private static func resolve<T>(_ result: Result<T?, Error>, promise: Promise) {
+    switch result {
+    case .success(let value): promise.resolve(value)
+    case .failure(let error): promise.reject(error)
+    }
+  }
+
+  private static func expoValue<T>(_ body: () throws -> T) throws -> T {
+    do { return try body() }
+    catch let error as SyncAccessError { throw Exception(name: error.name, description: error.description) }
+  }
+
+  private static func refusal(_ reason: String) -> Exception {
+    Exception(name: "sealedPasswords", description: reason)
+  }
+
+  private static func refusing<T>(_ body: () throws -> T) throws -> T {
+    do {
+      return try body()
+    } catch let refused as PasswordValues.Refused {
+      throw refusal(refused.description)
+    }
+  }
+
+  private static func withPasswordSyncDecryptor<T>(_ promise: Promise, read: @escaping (SolaraCorePasswordSyncDecryptor) -> T?) {
+    DispatchQueue.main.async {
+      SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
+        SyncDriver.work.async {
+          guard let decryptor else { return promise.resolve(nil) }
+          promise.resolve(read(decryptor))
+        }
+      }
+    }
   }
 }
 #endif

@@ -44,12 +44,14 @@ test("favicons_set bridge refuses with an error before engine lookup in safe mod
   assertRefusalAndDispatch(bridge("ac_favicons_set"), "ac_favicons_set");
 });
 
-test("SyncModule refuses vault access with a reason before reading keys or reaching disk in safe mode", () => {
-  const method = declaration(source("packages/sync/ios/SyncModule.swift"), "private func vault(");
-  const results = runNative("Sync.swift", method, [], true);
+test("SyncDriver refuses safe mode before key access and locked keys before disk access", () => {
+  const sync = source("packages/sync/ios/SyncModule.swift");
+  const production = ["private struct SyncAccessError:", "fileprivate static func vault("].map((signature) => declaration(sync, signature)).join("\n");
+  const results = runNative("Sync.swift", production, [], true);
   assert.deepEqual(results, [
-    { safe: true, error: "safe mode", keyReads: 0, vaultCalls: 0, marker: "preserved" },
-    { safe: false, error: "", keyReads: 1, vaultCalls: 1, marker: "vault opened" },
+    { safe: true, error: "safe mode", message: "Sync is paused in safe mode.", keyReads: 0, vaultCalls: 0, marker: "preserved" },
+    { safe: false, error: "locked", message: "Sync isn't set up on this Mac.", keyReads: 1, vaultCalls: 0, marker: "preserved" },
+    { safe: false, error: "", message: "", keyReads: 1, vaultCalls: 1, marker: "vault opened" },
   ]);
 });
 

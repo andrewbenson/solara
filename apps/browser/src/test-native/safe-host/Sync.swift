@@ -1,10 +1,11 @@
 import Foundation
 
 enum SolaraCoreHost { static var safeMode = false }
-struct Exception: Error { let name: String; let description: String }
 final class KeyState {
+  static let shared = KeyState()
+  var locked = false
   var reads = 0
-  var keys: Int? { reads += 1; return 7 }
+  var keys: Int? { reads += 1; return locked ? nil : 7 }
 }
 final class SyncVault {
   static var calls = 0
@@ -30,22 +31,27 @@ final class Probe {
   static let legacySyncFolder = URL(fileURLWithPath: "/legacy-fixture")
   static func syncLocations() -> Locations { fatalError("Unexpected location lookup") }
   static func makeFolderMove(_ locations: Locations, keys: Int) -> SyncFolderMove { fatalError("Unexpected move") }
-  private let state = KeyState()
   __PRODUCTION__
-  func run(_ folder: String) -> [String: Any] {
+  static func run(_ folder: String) -> [String: Any] {
     var problem = ""
-    do { _ = try vault(folder) } catch let error as Exception { problem = error.name } catch { problem = "unexpected" }
-    return ["error": problem, "keyReads": state.reads, "vaultCalls": SyncVault.calls]
+    var message = ""
+    do { _ = try vault(folder) } catch let error as SyncAccessError {
+      problem = error.name
+      message = error.description
+    } catch { problem = "unexpected" }
+    return ["error": problem, "message": message, "keyReads": KeyState.shared.reads, "vaultCalls": SyncVault.calls]
   }
 }
 var results: [[String: Any]] = []
 let folder = ProcessInfo.processInfo.environment["TMPDIR"]!
 let marker = URL(fileURLWithPath: folder).appendingPathComponent("marker")
-for safe in [true, false] {
+for (safe, locked) in [(true, true), (false, true), (false, false)] {
+  KeyState.shared.reads = 0
+  KeyState.shared.locked = locked
   SolaraCoreHost.safeMode = safe
   SyncVault.calls = 0
   try Data("preserved".utf8).write(to: marker)
-  var result = Probe().run(folder)
+  var result = Probe.run(folder)
   result["safe"] = safe
   result["marker"] = String(data: try Data(contentsOf: marker), encoding: .utf8)!
   results.append(result)

@@ -40,9 +40,9 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     let binding = self.binding
     let value: JSONValue? = try await nativeSyncReply { receive in
       SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
-        SyncModule.work.async {
+        SyncDriver.work.async {
           guard context.admitted(), binding.matches(context.store.state), let decryptor,
-            let read = SyncModule.readLogins(engine, decryptor: decryptor)
+            let read = SyncDriver.readLogins(engine, decryptor: decryptor)
           else { return receive(nil) }
           do {
             let logins: [JSONValue] = try read.logins.compactMap { row in
@@ -162,9 +162,9 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     let binding = self.binding
     let logins: [SolaraSyncCore.CodeUnits: SolaraSyncCore.LedgerMigration.Login]? = try await nativeSyncReply { receive in
       SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
-        SyncModule.work.async {
+        SyncDriver.work.async {
           guard context.admitted(), binding.matches(context.store.state), let decryptor,
-            let read = SyncModule.readLogins(engine, decryptor: decryptor) else { return receive(nil) }
+            let read = SyncDriver.readLogins(engine, decryptor: decryptor) else { return receive(nil) }
           receive(SolaraSyncCore.LedgerMigration.logins(read.logins.map { row in
             let c = row.credential
             return (realm: c.realm ?? c.url, username: c.username, password: c.password)

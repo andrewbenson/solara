@@ -219,7 +219,7 @@ struct NativeSyncPairing {
     guard try await transport.chainStatus() == "ok" else { return "offline" }
     try await Self.onWorker {
       let vault = SyncVault(folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: keys)
-      SyncModule.recordLiveIdentities(vault, account: device, folder: folder, admitted: admitted)
+      SyncDriver.recordLiveIdentities(vault, account: device, folder: folder, admitted: admitted)
     }
     let before = app.json
     try await PairingBindingPlan.read(app, transport: transport, clock: clock, now: now)
@@ -370,7 +370,7 @@ struct NativeSyncPairing {
 
   static func onWorker<T>(_ body: @escaping () throws -> T) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
-      SyncModule.work.async { continuation.resume(with: Result(catching: body)) }
+      SyncDriver.work.async { continuation.resume(with: Result(catching: body)) }
     }
   }
 }

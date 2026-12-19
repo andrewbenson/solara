@@ -90,7 +90,7 @@ enum NativeWorkspaceRename {
       NativeSidebar.renameChanged(windowId)
       NativeLayoutChrome.renameChanged(windowId)
     }
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     Task { @MainActor in
       _ = await SettingsAdapters.js("sidebar.action", "", "renameReset", "", ["windows": sequences])
     }
@@ -110,7 +110,7 @@ enum NativeWorkspaceRename {
     NativeLayoutChrome.transientHold(windowId, reason: "sidebarRename", held: key != nil)
     NativeSidebar.renameChanged(windowId)
     NativeLayoutChrome.renameChanged(windowId)
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     let kind = key.flatMap(WorkspaceActionRouter.renameKind)
     let id = key.map(WorkspaceActionRouter.renameId) ?? ""
     Task { @MainActor in

@@ -22,7 +22,9 @@ enum NativeOnboarding {
   static func presentationParent(_ windowId: String) -> NSView? {
     guard let window = WindowHost.window(id: windowId) else { return nil }
     if let overlay = NativeWindowShell.overlay(windowId) { return overlay }
+    #if !SOLARA_NATIVE_ONLY
     if ReactNativeLaunch.startsThisLaunch, let guest = WindowHost.embeddedContent(of: window) { return guest }
+    #endif
     return window.contentView
   }
 

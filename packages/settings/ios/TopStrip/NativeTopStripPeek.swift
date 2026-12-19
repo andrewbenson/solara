@@ -32,7 +32,9 @@ final class TopStripPeekHost {
       if live {
         if let onDemand = self.onDemand { onDemand() } else { self.strip.setNeedsRender() }
       }
+      #if !SOLARA_NATIVE_ONLY
       self.send("live", ["live": live, "pageWidth": Double(self.row.pageWidth)])
+      #endif
     }
     if subscribeToStore {
       let dragRegion = StripPeekDragRegion(frame: row.bounds)
@@ -89,6 +91,7 @@ final class TopStripPeekHost {
     if released { view.peek.recheck() }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private func send(_ name: String, _ extra: [String: Any] = [:]) {
     let windowId = windowId
     let payload = SidebarPayload(extra)
@@ -97,6 +100,7 @@ final class TopStripPeekHost {
       _ = await SettingsAdapters.js("topStrip.peek.action", windowId, name, payload.value)
     }
   }
+  #endif
 
   func describe() -> [String: Any] {
     let content = view.window?.contentView

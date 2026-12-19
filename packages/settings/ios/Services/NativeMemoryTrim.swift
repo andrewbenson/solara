@@ -1,12 +1,15 @@
 import AppKit
 import SolaraCore
 import CoreGraphics
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import os
 import SolaraStore
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 private final class WeakHeapRuntime: @unchecked Sendable {
   private weak var context: AppContext?
   private weak var runtime: ExpoRuntime?
@@ -21,12 +24,15 @@ private final class WeakHeapRuntime: @unchecked Sendable {
     return runtime
   }
 }
+#endif
 
 @MainActor
 final class NativeMemoryTrim {
   static let shared = NativeMemoryTrim()
 
+  #if !SOLARA_NATIVE_ONLY
   weak var appContext: AppContext?
+  #endif
   private var started = false
   private let quitState = OSAllocatedUnfairLock(initialState: (quitting: false, generation: 0))
   private var quitting: Bool { quitState.withLock { $0.quitting } }
@@ -88,6 +94,7 @@ final class NativeMemoryTrim {
       guard !["off", "0", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_MEMORY_TRIM_ENGINE"] ?? "") else { return completion(false) }
       SolaraCoreServices.call("ac_memory_trim", profile: "", args: nil) { @Sendable result in completion(result["ok"] as? Bool == true) }
     }
+    #if !SOLARA_NATIVE_ONLY
     guard !["off", "0", "false"].contains(ProcessInfo.processInfo.environment["SOLARA_MEMORY_TRIM_HEAP"] ?? ""),
           let runtime = appContext?._runtime else {
       engineTrim.perform()
@@ -98,8 +105,12 @@ final class NativeMemoryTrim {
       engineTrim.perform()
       engineTrim.cancel()
     }
+    #else
+    engineTrim.perform()
+    #endif
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private func compactHeap(
     _ runtime: ExpoRuntime, previous: Double?, steps: Int, postponed: Int, due: DispatchTime?,
     generation: Int, finished: @escaping @MainActor () -> Void
@@ -165,6 +176,7 @@ final class NativeMemoryTrim {
       return nil
     }
   }
+  #endif
 
   private func arm() {
     timer?.cancel()

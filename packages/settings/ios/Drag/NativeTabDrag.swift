@@ -10,8 +10,10 @@ final class NativeTabDrag {
   static let captureDeadline: TimeInterval = 1
   static let hapticGap: TimeInterval = 0.1
 
+  #if !SOLARA_NATIVE_ONLY
   private var chain: Task<Void, Never>?
   private var pendingMove: [Any]?
+  #endif
   private var picture: (chip: () -> NSRect, grab: CGPoint)?
   private var pointer = CGPoint.zero
   private var lifted: Bool?
@@ -34,6 +36,7 @@ final class NativeTabDrag {
   private(set) var lastDrop: [String: Any] = [:]
 
   func send(_ name: String, _ args: [Any]) {
+    #if !SOLARA_NATIVE_ONLY
     let previous = chain
     let payload = SidebarPayload(["args": args])
     chain = Task { @MainActor in
@@ -41,6 +44,7 @@ final class NativeTabDrag {
       let args = payload.value["args"] as? [Any] ?? []
       _ = try? await SettingsJS.shared.invoke(name, args, timeout: 2)
     }
+    #endif
   }
 
   func begin(windowId: String, tabId: String?, tabIds: [String], closing: @escaping () -> Bool) {
@@ -60,7 +64,9 @@ final class NativeTabDrag {
       guard let self else { return }
       self.move(windowId: windowId, at: self.pointer, lifted: self.lifted)
     }
+    #if !SOLARA_NATIVE_ONLY
     send("tabDrag.begin", [windowId, tabId ?? NSNull(), tabIds])
+    #endif
   }
 
   func picture(windowId: String, chip: @escaping () -> NSRect, grab: CGPoint) {
@@ -73,7 +79,9 @@ final class NativeTabDrag {
     pointer = point
     self.lifted = lifted
     var over: String?
+    #if !SOLARA_NATIVE_ONLY
     var overPoint = CGPoint.zero
+    #endif
     let wasOver = overWindow
     if let window = ShellDrag.window(windowId) {
       session.lifted = lifted
@@ -83,7 +91,9 @@ final class NativeTabDrag {
       if case .insert(let beforeId) = session.aim { zoneInsert = .some(beforeId) } else { zoneInsert = .none }
       if outside, let id = session.overWindow {
         over = id
+        #if !SOLARA_NATIVE_ONLY
         overPoint = session.point(in: id) ?? .zero
+        #endif
       }
     }
     overWindow = over
@@ -96,6 +106,7 @@ final class NativeTabDrag {
     }
     publish()
     syncPreview(windowId)
+    #if !SOLARA_NATIVE_ONLY
     let queued = pendingMove != nil
     let zoneBefore: Any = zoneInsert.map { $0.map { $0 as Any } ?? NSNull() } ?? false
     let zoneTarget: Any = TabDragSession.current.flatMap { if case .split(let tabId, let side) = $0.aim { [tabId, side.rawValue] } else { nil } } ?? NSNull()
@@ -108,6 +119,7 @@ final class NativeTabDrag {
       self.pendingMove = nil
       _ = try? await SettingsJS.shared.invoke("tabDrag.move", move, timeout: 2)
     }
+    #endif
   }
 
   func end(windowId: String, commit: Bool, done: @escaping @MainActor (Bool) -> Void) {
@@ -123,7 +135,9 @@ final class NativeTabDrag {
     let onPage = !outside && (zonePage || lifted == true)
     let screen = session.pointer
     clearDrag()
+    #if !SOLARA_NATIVE_ONLY
     send("tabDrag.end", [windowId])
+    #endif
     guard mayCommit else {
       endPreview(preview, cancel: true)
       return done(false)
@@ -157,7 +171,9 @@ final class NativeTabDrag {
     let preview: Int? = previewShown ? previewToken : nil
     clearDrag()
     endPreview(preview, cancel: true)
+    #if !SOLARA_NATIVE_ONLY
     send("tabDrag.end", [windowId])
+    #endif
   }
 
   private static func onPage(_ aim: TabDropAim) -> Bool {
@@ -173,7 +189,9 @@ final class NativeTabDrag {
 
   private func clearDrag() {
     picture = nil
+    #if !SOLARA_NATIVE_ONLY
     pendingMove = nil
+    #endif
     closing = nil
     dragGeneration = nil
     dragStore = nil

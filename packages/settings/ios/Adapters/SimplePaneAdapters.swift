@@ -322,7 +322,13 @@ final class AboutAdapter: AboutServices {
   func setUpdateChannel(_ channel: String) async { AppUpdater.shared.setChannel(channel) }
   func checkForUpdates() async { AppUpdater.shared.checkForUpdates(nil) }
 
-  var updateChecksNote: String? { SettingsJS.shared.latestValue("about.updateChecksNote") as? String }
+  var updateChecksNote: String? {
+    #if !SOLARA_NATIVE_ONLY
+    SettingsJS.shared.latestValue("about.updateChecksNote") as? String
+    #else
+    nil
+    #endif
+  }
 
   func copyText(_ text: String) { SettingsAdapters.copyText(text) }
 

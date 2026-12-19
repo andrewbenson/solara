@@ -1,3 +1,4 @@
+#if !SOLARA_NATIVE_ONLY
 import Foundation
 import SolaraModel
 
@@ -15,30 +16,6 @@ public final class SettingsJS {
   private var connectListeners: [() -> Void] = []
   private var pending: [Int: CheckedContinuation<Any?, Error>] = [:]
   private var nextId = 0
-  #if DEBUG
-  private var heldImportAdoption: (UUID, CheckedContinuation<Void, Never>)?
-  var devImportReplyHeld: Bool { heldImportAdoption != nil }
-
-  func devHoldImportAdoption() async {
-    let environment = ProcessInfo.processInfo.environment
-    guard environment["SOLARA_IMPORT_TEST_ACK"] == "holdAdoption", !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty else { return }
-    let id = UUID()
-    devReleaseImportReply()
-    await withCheckedContinuation { continuation in
-      heldImportAdoption = (id, continuation)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-        guard self?.heldImportAdoption?.0 == id else { return }
-        self?.devReleaseImportReply()
-      }
-    }
-  }
-
-  func devReleaseImportReply() {
-    let held = heldImportAdoption
-    heldImportAdoption = nil
-    held?.1.resume()
-  }
-  #endif
   private var topics: [String: [UUID: (Any?) -> Void]] = [:]
   private(set) var latest: [String: Any] = [:]
 
@@ -89,7 +66,7 @@ public final class SettingsJS {
     let waiting = pending
     pending = [:]
     #if DEBUG
-    devReleaseImportReply()
+    NativeImportWindow.devReleaseImportReply()
     #endif
     for continuation in waiting.values { continuation.resume(throwing: SettingsJSError(description: reason)) }
   }
@@ -123,3 +100,4 @@ public final class SettingsJS {
     }
   }
 }
+#endif

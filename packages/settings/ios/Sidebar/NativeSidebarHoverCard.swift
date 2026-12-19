@@ -467,7 +467,7 @@ final class SidebarHoverCardHost {
   private func pointer(_ inside: Bool) {
     guard onCard != inside, !inside || shown != nil else { return }
     onCard = inside
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     Task { @MainActor in
       _ = await SettingsAdapters.js("sidebar.hoverProbe", windowId, ["pointer": inside])
     }
@@ -513,7 +513,7 @@ final class SidebarHoverCardHost {
   }
 
   private func publishProbe(_ target: SidebarHoverTarget?, anchor: [String: Double]?) {
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     let payload = SidebarPayload(["kind": target?.kind ?? NSNull(), "id": target?.id ?? NSNull(), "anchor": anchor as Any? ?? NSNull()])
     Task { @MainActor in
       _ = await SettingsAdapters.js("sidebar.hoverProbe", windowId, payload.value)

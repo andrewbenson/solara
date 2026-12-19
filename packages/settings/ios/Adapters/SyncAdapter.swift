@@ -49,18 +49,26 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
 
   func chooseSyncFolder() async -> String? {
     PairingServices.shared.invalidate("folder")
-    if Self.nativeInstallationEnabled { return await SyncModule.chooseSyncFolder() }
-    return await SettingsAdapters.js("sync.chooseFolder") as? String
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      return await SettingsAdapters.js("sync.chooseFolder") as? String
+    }
+    #endif
+    return await SyncModule.chooseSyncFolder()
   }
 
   func turnOnSync(folder: String) async -> String? {
     PairingServices.shared.invalidate("rekey")
-    if Self.nativeInstallationEnabled { return await SyncModule.createFromSettings(folder: folder, inspectionID: nil) }
-    do {
-      return try await SettingsAdapters.jsThrowing("sync.turnOn", folder) as? String
-    } catch {
-      return "Sync isn’t available in this build."
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      do {
+        return try await SettingsAdapters.jsThrowing("sync.turnOn", folder) as? String
+      } catch {
+        return "Sync isn’t available in this build."
+      }
     }
+    #endif
+    return await SyncModule.createFromSettings(folder: folder, inspectionID: nil)
   }
 
   func inspectSyncCreation(folder: String) async -> SyncCreationInspection {
@@ -77,30 +85,44 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     guard SyncCreationAdmission.shared.consent(inspectionID: inspectionID) else {
       return "The sync folder changed or couldn't be checked. Check it again before starting a separate sync."
     }
-    if Self.nativeInstallationEnabled { return await SyncModule.createFromSettings(folder: folder, inspectionID: inspectionID) }
-    do {
-      return try await SettingsAdapters.jsThrowing("sync.turnOn", folder, inspectionID) as? String
-    } catch {
-      return "Couldn't finish checking iCloud Drive."
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      do {
+        return try await SettingsAdapters.jsThrowing("sync.turnOn", folder, inspectionID) as? String
+      } catch {
+        return "Couldn't finish checking iCloud Drive."
+      }
     }
+    #endif
+    return await SyncModule.createFromSettings(folder: folder, inspectionID: inspectionID)
   }
 
   func enterRecoveryPhrase(folder: String, text: String) async -> SyncPhraseResult {
     PairingServices.shared.invalidate("rekey")
-    if Self.nativeInstallationEnabled { return Self.phraseResult(await SyncModule.recoverFromSettings(folder: folder, phrase: text)) }
-    return Self.phraseResult(await SettingsAdapters.js("sync.enterRecoveryPhrase", folder, text) as? [String: Any])
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      return Self.phraseResult(await SettingsAdapters.js("sync.enterRecoveryPhrase", folder, text) as? [String: Any])
+    }
+    #endif
+    return Self.phraseResult(await SyncModule.recoverFromSettings(folder: folder, phrase: text))
   }
 
   func stopSync(deleteData: Bool, installation: String) async -> SyncStopResult {
+    #if !SOLARA_NATIVE_ONLY
     guard let confirmed = SyncModule.settingsInstallation(installation) else { return .refused }
+    #else
+    guard SyncModule.settingsInstallation(installation) != nil else { return .refused }
+    #endif
     PairingServices.shared.invalidateForSyncSettings("stop")
-    if Self.nativeInstallationEnabled {
-      let result = await SyncModule.stopFromSettingsResult(deleteData: deleteData, installation: installation)
-      return SyncStopResult(rawValue: result.rawValue) ?? .refused
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      let result = await SettingsAdapters.js("sync.stop", deleteData, confirmed.generation, confirmed.device) as? String
+      if result == "remoteDeletionFailed" { return .stopped }
+      return result.flatMap(SyncStopResult.init(rawValue:)) ?? .refused
     }
-    let result = await SettingsAdapters.js("sync.stop", deleteData, confirmed.generation, confirmed.device) as? String
-    if result == "remoteDeletionFailed" { return .stopped }
-    return result.flatMap(SyncStopResult.init(rawValue:)) ?? .refused
+    #endif
+    let result = await SyncModule.stopFromSettingsResult(deleteData: deleteData, installation: installation)
+    return SyncStopResult(rawValue: result.rawValue) ?? .refused
   }
 
   func revealSyncDeletion(_ notice: SyncDeleteNotice) async {
@@ -116,33 +138,64 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   }
 
   func syncNow() async {
-    if Self.nativeInstallationEnabled { await SyncModule.syncNowFromSettings() }
-    else { await SettingsAdapters.js("sync.syncNow") }
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      await SettingsAdapters.js("sync.syncNow")
+      return
+    }
+    #endif
+    await SyncModule.syncNowFromSettings()
   }
 
   func setTypeSynced(_ type: SyncDataType, _ on: Bool) {
-    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.setTypeFromSettings(type.rawValue, enabled: on) } }
-    else { SettingsJS.shared.fire("sync.setTypeSynced", type.rawValue, on) }
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      SettingsJS.shared.fire("sync.setTypeSynced", type.rawValue, on)
+      return
+    }
+    #endif
+    Task { _ = await SyncModule.setTypeFromSettings(type.rawValue, enabled: on) }
   }
 
   func setProfileSynced(_ profileId: String, _ on: Bool) {
-    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.setProfileFromSettings(profileId, enabled: on) } }
-    else { SettingsJS.shared.fire("sync.setProfileSynced", profileId, on) }
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      SettingsJS.shared.fire("sync.setProfileSynced", profileId, on)
+      return
+    }
+    #endif
+    Task { _ = await SyncModule.setProfileFromSettings(profileId, enabled: on) }
   }
 
   func addRemoteProfile(_ syncId: String) {
-    if Self.nativeInstallationEnabled { Task { _ = await SyncModule.addFromSettings(syncId) } }
-    else { SettingsJS.shared.fire("sync.addRemoteProfile", syncId) }
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      SettingsJS.shared.fire("sync.addRemoteProfile", syncId)
+      return
+    }
+    #endif
+    Task { _ = await SyncModule.addFromSettings(syncId) }
   }
   func removeRemoteProfile(_ syncId: String, token: String, installation: String?) async -> Bool {
+    #if !SOLARA_NATIVE_ONLY
     guard let installation, let confirmed = SyncModule.settingsInstallation(installation) else { return false }
-    if Self.nativeInstallationEnabled { return SyncModule.removeFromSettings(syncId, token: token, installation: installation) }
-    return await SettingsAdapters.js("sync.removeRemoteProfile", syncId, token, confirmed.generation, confirmed.device) as? Bool == true
+    if !Self.nativeInstallationEnabled {
+      return await SettingsAdapters.js("sync.removeRemoteProfile", syncId, token, confirmed.generation, confirmed.device) as? Bool == true
+    }
+    #else
+    guard let installation, SyncModule.settingsInstallation(installation) != nil else { return false }
+    #endif
+    return SyncModule.removeFromSettings(syncId, token: token, installation: installation)
   }
 
   func resolveHeldPasswords(_ profileId: String, restore: Bool) {
-    if Self.nativeInstallationEnabled { Task { await SyncModule.resolveHeldFromSettings(profileId, restore: restore) } }
-    else { SettingsJS.shared.fire("sync.resolveHeldPasswords", profileId, restore) }
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      SettingsJS.shared.fire("sync.resolveHeldPasswords", profileId, restore)
+      return
+    }
+    #endif
+    Task { await SyncModule.resolveHeldFromSettings(profileId, restore: restore) }
   }
 
   func folderInfo(path: String?) async -> SyncFolderInfo? {
@@ -179,9 +232,13 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
   }
 
   func moveSyncFolder(installation: String) async -> String? {
-    if Self.nativeInstallationEnabled { return await SyncModule.moveSyncFolder(installation: installation) }
-    guard let confirmed = SyncModule.settingsInstallation(installation) else { return "Sync changed. Open Settings and try again." }
-    return await SettingsAdapters.js("sync.moveFolder", confirmed.device, confirmed.generation) as? String
+    #if !SOLARA_NATIVE_ONLY
+    if !Self.nativeInstallationEnabled {
+      guard let confirmed = SyncModule.settingsInstallation(installation) else { return "Sync changed. Open Settings and try again." }
+      return await SettingsAdapters.js("sync.moveFolder", confirmed.device, confirmed.generation) as? String
+    }
+    #endif
+    return await SyncModule.moveSyncFolder(installation: installation)
   }
 
   func recoveryWords() async -> [String]? { await SyncModule.recoveryWordsFromSettings() }

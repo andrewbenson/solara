@@ -221,7 +221,7 @@ enum NativeTileFolders {
   }
 
   private static func mirror() {
-    #if DEBUG
+    #if DEBUG && !SOLARA_NATIVE_ONLY
     sequence += 1
     let seq = sequence
     let slot = panel.open

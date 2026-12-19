@@ -312,7 +312,7 @@ final class ImportRunEngine: ImportEngine {
     }
     NotificationCenter.default.post(name: FaviconLibrary.didInvalidate, object: nil)
     #if DEBUG
-    await SettingsJS.shared.devHoldImportAdoption()
+    await NativeImportWindow.devHoldImportAdoption()
     #endif
   }
 

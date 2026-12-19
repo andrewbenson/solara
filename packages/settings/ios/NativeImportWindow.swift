@@ -11,6 +11,31 @@ import SwiftUI
 enum NativeImportWindow {
   static let kind = "import"
 
+  #if DEBUG
+  private static var heldImportAdoption: (UUID, CheckedContinuation<Void, Never>)?
+  static var devImportReplyHeld: Bool { heldImportAdoption != nil }
+
+  static func devHoldImportAdoption() async {
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["SOLARA_IMPORT_TEST_ACK"] == "holdAdoption", !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty else { return }
+    let id = UUID()
+    devReleaseImportReply()
+    await withCheckedContinuation { continuation in
+      heldImportAdoption = (id, continuation)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+        guard heldImportAdoption?.0 == id else { return }
+        devReleaseImportReply()
+      }
+    }
+  }
+
+  static func devReleaseImportReply() {
+    let held = heldImportAdoption
+    heldImportAdoption = nil
+    held?.1.resume()
+  }
+  #endif
+
   nonisolated static var enabled: Bool {
     NativeSettingsWindow.enabled
   }
@@ -69,7 +94,7 @@ enum NativeImportWindow {
     case "cancelRun":
       model.services.cancel()
     case "ackRelease":
-      SettingsJS.shared.devReleaseImportReply()
+      devReleaseImportReply()
     case "themeDeadline":
       if let milliseconds = argument.flatMap(Int.init) { ImportRuns.shared.themeAdoptionDeadline = .milliseconds(milliseconds) }
     case "kinds":
@@ -134,7 +159,7 @@ enum NativeImportWindow {
     state["vault"] = ImportAdapter.devVaultCount
     state["route"] = ImportRoutingDebug.route as Any? ?? NSNull()
     state["outcome"] = ImportRoutingDebug.snapshot
-    state["ackHeld"] = SettingsJS.shared.devImportReplyHeld
+    state["ackHeld"] = devImportReplyHeld
     state["trace"] = ImportRuns.shared.devTrace
     state["pendingWrites"] = ImportRuns.shared.pendingWrites
     if let model {

@@ -8,15 +8,20 @@ import SolaraUI
 @MainActor
 enum NativeSidebarDock {
   static let topic = "sidebar.dock"
+  #if !SOLARA_NATIVE_ONLY
   private static var observer: UUID?
+  #endif
   private static var docks: [String: SidebarDock] = [:]
+  #if !SOLARA_NATIVE_ONLY
   private static var menuObservers: [NSObjectProtocol] = []
   private static var trackingMenus: Set<ObjectIdentifier> = []
   private static var reactPeekRight: [String: CGFloat] = [:]
+  #endif
 
   nonisolated static var enabled: Bool { NativeSidebarShell.enabled }
 
   static func register() {
+    #if !SOLARA_NATIVE_ONLY
     guard enabled, !NativeWindowShell.nativeLayout, observer == nil else { return }
     HostedViews.register(topic) { _ in nil }
     observer = SettingsJS.shared.observe(topic) { value in receive(value) }
@@ -35,6 +40,7 @@ enum NativeSidebarDock {
         }
       })
     }
+    #endif
   }
 
   static func adopt(_ dock: SidebarDock, windowId: String) { docks[windowId] = dock }
@@ -45,6 +51,7 @@ enum NativeSidebarDock {
 
   static func dock(_ windowId: String) -> SidebarDock? { docks[windowId] }
 
+  #if !SOLARA_NATIVE_ONLY
   static func setReactPeekRight(_ windowId: String, _ right: CGFloat) {
     let railRight = NativeWindowShell.host(windowId)?.shell.frames.sidebar?.maxX
     let rail = NativeWindowShell.host(windowId)?.shell.railFraction == 1
@@ -54,11 +61,18 @@ enum NativeSidebarDock {
       NativePageOverlays.shared.schedule()
     }
   }
+  #endif
 
-  static func legacyPeekEdge(_ windowId: String) -> CGFloat? { reactPeekRight[windowId] }
+  static func legacyPeekEdge(_ windowId: String) -> CGFloat? {
+    #if !SOLARA_NATIVE_ONLY
+    reactPeekRight[windowId]
+    #else
+    nil
+    #endif
+  }
 
   static func peekCovers(_ windowId: String, point: CGPoint) -> Bool {
-    if !NativeWindowShell.nativeLayoutActive(windowId), let right = reactPeekRight[windowId], point.x < right { return true }
+    if !NativeWindowShell.nativeLayoutActive(windowId), let right = legacyPeekEdge(windowId), point.x < right { return true }
     return docks[windowId]?.shell.sidebarPeekCoverage?.contains(point) == true
   }
 
@@ -73,6 +87,7 @@ enum NativeSidebarDock {
     ]
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func receive(_ value: Any?) {
     guard !NativeWindowShell.nativeLayout else { return }
     let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
@@ -89,21 +104,25 @@ enum NativeSidebarDock {
       }
     }
   }
+  #endif
 
   static func panePopoverHeld(_ windowId: String, addressInSidebar: Bool, state: BrowserState?) -> Bool {
     guard addressInSidebar, let tabId = state?.activeTabId(windowId) else { return false }
     return NativeSelectionTools.popoverSnapshot()[tabId] != nil
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func recheckPeeks() {
     for dock in docks.values { dock.peek.recheck() }
   }
+  #endif
 
   static func railShown(_ windowId: String) -> Bool {
     guard let state = NativeStoreHandle.store?.state, let window = state.windows[windowId] else { return false }
     return window.effectiveSidebarIconsOnly(state.settings)
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func make(_ windowId: String, _ state: SidebarDockState) {
     guard let shell = NativeWindowShell.host(windowId)?.shell else { return }
     let dock = SidebarDock(shell: shell, state: state)
@@ -141,4 +160,5 @@ enum NativeSidebarDock {
     let payload = SidebarPayload(extra)
     Task { @MainActor in _ = await SettingsAdapters.js(topic, windowId, event, payload.value) }
   }
+  #endif
 }

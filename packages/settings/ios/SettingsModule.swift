@@ -1,7 +1,9 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
-import Foundation
 import React
+#endif
+import Foundation
 import SolaraCore
 import SolaraEngine
 import SolaraModel
@@ -12,7 +14,9 @@ import SolaraSyncAdapter
 
 @MainActor
 enum SettingsLaunch {
+  #if !SOLARA_NATIVE_ONLY
   nonisolated static let settings = ModuleEvents()
+  #endif
 
   static func prepare() {
     NativeBookmarkLaunch.select()
@@ -20,7 +24,9 @@ enum SettingsLaunch {
   }
 
   static func install() {
+    #if !SOLARA_NATIVE_ONLY
     let settings = settings
+    #endif
     NativeBookmarkLaunch.start()
     PictureInPictureAdapter.install()
     NativeMediaPreferences.start()
@@ -28,18 +34,22 @@ enum SettingsLaunch {
     NativeExtensionCatalog.start()
     NativeExtensionTabs.install()
     NativeExtensionSheets.install()
+    #if !SOLARA_NATIVE_ONLY
     NativeSelectionTools.popoversChanged = { values in settings.send("onPanePopoversChanged", ["values": values]) }
     NativePaneOverlays.anchorDemandChanged = { values in settings.send("onPaneOverlayAnchorsChanged", ["values": values]) }
     PanePrompts.popupCountsChanged = { counts in
       DispatchQueue.main.async { settings.send("onPopupCountsChanged", ["values": counts]) }
     }
+    #endif
     NativeEngineCommands.backChanged = {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           NativeToolbarPresenter.refreshContributions()
           NativePaneOverlays.navigationChanged()
         }
+        #if !SOLARA_NATIVE_ONLY
         settings.send("onEngineBackChanged", [:])
+        #endif
       }
     }
     NativeEngineCommands.start()
@@ -52,6 +62,7 @@ enum SettingsLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class SettingsModule: Module {
   private let bookmarkProjectionFeed = NativeBookmarkProjectionFeed()
   private var bookmarkProjectionObserver: NSObjectProtocol?
@@ -626,3 +637,4 @@ private func onPageCommandMain<T: Sendable>(_ work: @MainActor () -> T) -> T {
   if Thread.isMainThread { return MainActor.assumeIsolated { work() } }
   return DispatchQueue.main.sync { MainActor.assumeIsolated { work() } }
 }
+#endif

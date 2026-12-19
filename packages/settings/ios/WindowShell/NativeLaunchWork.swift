@@ -33,8 +33,10 @@ struct NativeLaunchWorkOptions: Sendable {
 public enum NativeLaunchScheduler {
   private static let startup = OwnedStoreStartup()
   private static var installed = false
+  #if !SOLARA_NATIVE_ONLY
   private static var generation: UInt64 = 1 << 63
   private static var legacy: [String: NativeLaunchReadiness] = [:]
+  #endif
 
   public static func prepareApplicationURLs() {
     NativeWorkspaceCommands.installApplicationURLs()
@@ -136,6 +138,7 @@ public enum NativeLaunchScheduler {
         NativeAppStartup.shared.reset()
       }
     }
+    #if !SOLARA_NATIVE_ONLY
     WindowHost.prepareContent = { id, root, committed in
       generation += 1
       legacy[id]?.stop()
@@ -150,6 +153,7 @@ public enum NativeLaunchScheduler {
       readiness.attach(committed)
       return true
     }
+    #endif
     NativeWindowShell.install()
     NativeLaunchSetup.install()
   }
@@ -185,13 +189,16 @@ public enum NativeLaunchSetup {
   static func install() {
     guard !installed else { return }
     installed = true
+    #if !SOLARA_NATIVE_ONLY
     if ReactNativeLaunch.startsThisLaunch {
       DispatchQueue.main.asyncAfter(deadline: .now() + 5) { MainActor.assumeIsolated { installSteps() } }
-    } else {
-      DispatchQueue.main.async { MainActor.assumeIsolated { installSteps() } }
+      return
     }
+    #endif
+    DispatchQueue.main.async { MainActor.assumeIsolated { installSteps() } }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   public nonisolated static func runtimeCreatingModules() {
     DispatchQueue.main.async { MainActor.assumeIsolated { installRuntimeSteps() } }
   }
@@ -203,6 +210,7 @@ public enum NativeLaunchSetup {
   public nonisolated static func runSoon(_ name: String) {
     DispatchQueue.main.async { MainActor.assumeIsolated { runStep(name) } }
   }
+  #endif
 
   private static let table: [(String, @MainActor () -> Void)] = [
     ("settings.prepare", SettingsLaunch.prepare),
@@ -225,17 +233,21 @@ public enum NativeLaunchSetup {
     ("sync", SyncModule.installAtLaunch),
   ]
 
+  #if !SOLARA_NATIVE_ONLY
   private static let runtimeSteps = ["solaraCore", "tabPool", "shell", "app"]
+  #endif
 
   private static func installSteps() {
     guard installed else { return }
     for (name, _) in table { runStep(name) }
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private static func installRuntimeSteps() {
     guard installed else { return }
     for name in runtimeSteps { runStep(name) }
   }
+  #endif
 
   private static func runStep(_ name: String) {
     guard !steps.contains(name), let step = table.first(where: { $0.0 == name })?.1 else { return }
@@ -247,8 +259,13 @@ public enum NativeLaunchSetup {
   public static var probeSteps: [String] { steps }
 
   public static var probeFacts: [String: Any] {
-    ["engineCommands": NativeEngineCommands.backChanged != nil, "extensionCatalog": NativeExtensionCatalog.emit != nil,
-     "selectionTools": NativeSelectionTools.popoversChanged != nil, "sidebarDrag": SidebarDragHub.bridge != nil,
+    #if !SOLARA_NATIVE_ONLY
+    let selectionTools = NativeSelectionTools.popoversChanged != nil
+    #else
+    let selectionTools = PageIssuer.lifecycleEvent != nil
+    #endif
+    return ["engineCommands": NativeEngineCommands.backChanged != nil, "extensionCatalog": NativeExtensionCatalog.emit != nil,
+     "selectionTools": selectionTools, "sidebarDrag": SidebarDragHub.bridge != nil,
      "pairing": PairingServices.shared.probeState]
   }
   #endif
@@ -513,13 +530,19 @@ enum NativeLaunchWork {
 final class NativeLaunchReadiness {
   let token: LaunchWorkScheduler.Window
   private weak var shell: NSView?
+  #if !SOLARA_NATIVE_ONLY
   private weak var root: NSView?
+  #endif
   private weak var ownerWindow: NSWindow?
+  #if !SOLARA_NATIVE_ONLY
   private weak var mountCoordinator: AnyObject?
   private var mountWatcher: LaunchMountWatcher?
+  #endif
   private var ownerReady = false
+  #if !SOLARA_NATIVE_ONLY
   private let requiresGuest: Bool
   private var guestReady = false
+  #endif
   private var committing = false
   private var stopped = false
   private var committed = false
@@ -534,21 +557,32 @@ final class NativeLaunchReadiness {
     NativeLaunchWork.install()
     token = NativeLaunchWork.scheduler.begin(windowId: windowId, generation: generation)
     self.shell = shell
+    #if !SOLARA_NATIVE_ONLY
     self.root = root
     requiresGuest = root != nil
     if let root { observeMounting(root) }
+    #endif
     let center = NotificationCenter.default
-    for name in [Notification.Name("RCTContentDidAppearNotification"), PaneOverlays.changed] {
+    #if !SOLARA_NATIVE_ONLY
+    let changes = [Notification.Name("RCTContentDidAppearNotification"), PaneOverlays.changed]
+    #else
+    let changes = [PaneOverlays.changed]
+    #endif
+    for name in changes {
       observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+        #if !SOLARA_NATIVE_ONLY
         let view = note.object as? NSView
+        #endif
         MainActor.assumeIsolated {
           guard let self, !self.stopped else { return }
+          #if !SOLARA_NATIVE_ONLY
           if let view, view === self.root {
             self.guestReady = true
             #if DEBUG || SOLARA_PERF_TRACE
             LayoutTrace.event("windowRootAppeared", self.token.id)
             #endif
           }
+          #endif
           DispatchQueue.main.async { [weak self] in self?.refresh() }
         }
       })
@@ -623,7 +657,9 @@ final class NativeLaunchReadiness {
           if let at = NativeLaunchWork.scheduler.chromeCommittedAt { LaunchAdmission.recordChromeCommit(at) }
           self.committed = true
           self.committing = false
+          #if !SOLARA_NATIVE_ONLY
           self.stopMounting()
+          #endif
           self.reveal?()
           self.reveal = nil
           NotificationCenter.default.post(name: Notification.Name("SolaraWindowChromeCommitted"), object: shell)
@@ -642,7 +678,9 @@ final class NativeLaunchReadiness {
   func stop() {
     guard !stopped else { return }
     stopped = true
+    #if !SOLARA_NATIVE_ONLY
     stopMounting()
+    #endif
     reveal = nil
     coherent = nil
     guestsReady = nil
@@ -674,15 +712,24 @@ final class NativeLaunchReadiness {
   }
 
   private func guestAttached(to window: NSWindow) -> Bool {
+    #if !SOLARA_NATIVE_ONLY
     !requiresGuest || root?.window === window
+    #else
+    true
+    #endif
   }
 
   private func hasReadyGuest() -> Bool {
+    #if !SOLARA_NATIVE_ONLY
     guard requiresGuest else { return true }
     guard guestReady, let root else { return false }
     return LaunchGuestReadiness.contains(in: root, windowId: token.id)
+    #else
+    return true
+    #endif
   }
 
+  #if !SOLARA_NATIVE_ONLY
   private func observeMounting(_ root: NSView) {
     guard root.responds(to: NSSelectorFromString("bridge")), let bridge = root.value(forKey: "bridge") as AnyObject?,
       let manager = bridge.value(forKey: "uiManager") as AnyObject?,
@@ -701,8 +748,10 @@ final class NativeLaunchReadiness {
     mountCoordinator = nil
     mountWatcher = nil
   }
+  #endif
 }
 
+#if !SOLARA_NATIVE_ONLY
 @MainActor
 private final class LaunchMountWatcher: NSObject {
   private let mounted: () -> Void
@@ -713,3 +762,4 @@ private final class LaunchMountWatcher: NSObject {
     DispatchQueue.main.async { [weak self] in self?.mounted() }
   }
 }
+#endif

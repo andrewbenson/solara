@@ -284,7 +284,7 @@ export function sharedDataAdapter(links: () => Record<string, ShareLink>): Adapt
   };
 }
 
-export type DeviceRecord = { n: string };
+export type DeviceRecord = { n: string; version?: string };
 
 export function deviceAdapter(deviceId: string, name: () => string, retired = false): Adapter {
   return {

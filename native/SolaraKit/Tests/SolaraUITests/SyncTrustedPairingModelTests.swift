@@ -413,6 +413,106 @@ struct SyncTrustedPairingModelTests {
     }
   }
 
+  @Test func leavingClearsAnEndedRequestAndReopeningDoesNotReplayIt() throws {
+    let (service, model, window) = setup()
+    model.connect()
+    let arm = try #require(model.arm)
+    service.publish(phase: .ended(.cancelled), arm: arm)
+    #expect(model.phase == .ended(.cancelled))
+    #expect(model.arm == nil)
+    #expect(service.ends.count == 1)
+
+    model.teardown()
+    #expect(model.phase == .idle)
+    model.attach(to: window)
+    service.publish(phase: .ended(.cancelled), arm: arm)
+    #expect(model.phase == .idle)
+
+    model.connect()
+    let retry = try #require(model.arm)
+    service.publish(phase: .ended(.verificationFailed), arm: retry)
+    #expect(model.phase == .ended(.verificationFailed))
+  }
+
+  @Test func leavingAnIdlePaneDoesNotCreateAnEndedRequest() {
+    let (service, model, window) = setup()
+    model.end(.cancel)
+    model.teardown()
+    model.attach(to: window)
+    #expect(model.phase == .idle)
+    #expect(service.ends.isEmpty)
+  }
+
+  @Test func cancelledRequestClearsAtItsOwnDeadline() {
+    let (service, model, window) = setup()
+    defer { _ = window.windowNumber; model.teardown() }
+    let request = service.request()
+    service.clock += 250
+    service.publish(requests: [request])
+    model.connect(reviewing: request)
+    model.end(.cancel)
+
+    service.clock = request.deadline - 1
+    service.publish(phase: .idle)
+    #expect(model.phase == .ended(.cancelled))
+    service.clock = request.deadline
+    service.publish(phase: .idle)
+    #expect(model.phase == .idle)
+  }
+
+  @Test func liveExpiryShowsFeedbackBeforeClearing() throws {
+    let (service, model, window) = setup()
+    defer { _ = window.windowNumber; model.teardown() }
+    let request = service.request()
+    service.clock += 250
+    service.publish(requests: [request])
+    model.connect(reviewing: request)
+    let arm = try #require(model.arm)
+
+    service.clock = request.deadline
+    service.publish(arm: arm)
+    #expect(model.arm == nil)
+    #expect(model.phase == .ended(.expired))
+    service.clock += 5
+    service.publish(phase: .idle)
+    #expect(model.phase == .idle)
+  }
+
+  @Test func syncDeviceUpdateClearsAnEndedRequestForTheComparedMac() throws {
+    let (service, model, window) = setup()
+    defer { _ = window.windowNumber; model.teardown() }
+    model.connect()
+    let arm = try #require(model.arm)
+    _ = service.ready(model, name: "MacBook Air")
+    service.publish(phase: .ended(.cancelled), arm: arm)
+
+    let air = SyncDevice(id: "air", name: "MacBook Air", lastSeen: Date(), current: false)
+    model.updateSyncedDevices([air])
+    #expect(model.phase == .ended(.cancelled))
+    service.clock += 5
+    model.updateSyncedDevices([SyncDevice(id: "studio", name: air.name, lastSeen: Date(), current: true), air])
+    #expect(model.phase == .ended(.cancelled))
+    model.updateSyncedDevices([SyncDevice(id: "other", name: "Other Mac", lastSeen: Date(), current: false)])
+    #expect(model.phase == .ended(.cancelled))
+    model.updateSyncedDevices([SyncDevice(id: air.id, name: air.name, lastSeen: nil, current: false)])
+    #expect(model.phase == .ended(.cancelled))
+    model.updateSyncedDevices([air])
+    #expect(model.phase == .idle)
+  }
+
+  @Test func matchingDeviceDoesNotClearAVerificationFailure() throws {
+    let (service, model, window) = setup()
+    defer { _ = window.windowNumber; model.teardown() }
+    model.connect()
+    let arm = try #require(model.arm)
+    _ = service.ready(model, name: "MacBook Air")
+    service.publish(phase: .ended(.verificationFailed), arm: arm)
+
+    service.clock += 5
+    model.updateSyncedDevices([SyncDevice(id: "air", name: "MacBook Air", lastSeen: Date(), current: false)])
+    #expect(model.phase == .ended(.verificationFailed))
+  }
+
   @Test func T15_fixedTerminalReasonProjectsWithoutDisplayOrArm() {
     let (service, model, _) = setup()
     service.publish(phase: .ended(.invalidLocalName))

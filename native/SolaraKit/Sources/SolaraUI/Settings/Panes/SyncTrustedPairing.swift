@@ -48,6 +48,7 @@ public final class TrustedRequest: TrustedCapability, Identifiable {
   public let requestSuffix: String
   public let sessionSuffix: String
   public let firstObserved: TimeInterval
+  var deadline: TimeInterval { firstObserved + 300 }
   public init(chainSuffix: String, requestSuffix: String, sessionSuffix: String, firstObserved: TimeInterval) {
     self.chainSuffix = chainSuffix
     self.requestSuffix = requestSuffix

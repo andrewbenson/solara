@@ -268,7 +268,11 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
 
   static func device(_ dict: [String: Any]) -> SyncDevice? {
     guard let id = dict.string("id") else { return nil }
-    return SyncDevice(id: id, name: dict.string("name") ?? "", lastSeen: dict.date("lastSeen"), current: dict.bool("current") ?? false)
+    let current = dict.bool("current") ?? false
+    let version = current
+      ? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+      : dict.string("version")
+    return SyncDevice(id: id, name: dict.string("name") ?? "", lastSeen: dict.date("lastSeen"), current: current, version: version)
   }
 
   static func remoteProfile(_ dict: [String: Any]) -> SyncRemoteProfile? {

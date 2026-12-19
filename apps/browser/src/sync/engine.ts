@@ -152,7 +152,7 @@ const emptyDoc = (): SyncDoc => ({
 
 export type SyncStatus = "off" | "starting" | "updating" | "updated" | "stalled" | "offline" | "locked" | "reset" | "unavailable";
 
-type SyncedDevice = { id: string; name: string; lastSeen: number | null; current: boolean };
+type SyncedDevice = { id: string; name: string; lastSeen: number | null; current: boolean; version?: string };
 export type RemoteTabs = { deviceId: string; name: string; tabs: { url: string; title: string }[] };
 type RemoteProfile = { syncId: string; name: string; color: Profile["color"]; icon: string | null; sharesWith?: { name: string; added: boolean }; waiting?: true; removal?: { ids: string[]; names: string[]; token: string } };
 
@@ -1828,13 +1828,16 @@ function summarize(): Pick<SyncUi, "devices" | "remoteTabs" | "remoteProfiles"> 
   for (const scope of Object.values(doc.scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
   }
-  const names = new Map([...visible(app, "dev:")].map(([k, v]) => [k.slice(4), (v as DeviceRecord).n]));
-  const devices: SyncedDevice[] = [...names].map(([id, name]) => ({ id, name, lastSeen: lastSeen.get(id) ?? null, current: id === doc.deviceId }));
+  const records = new Map([...visible(app, "dev:")].map(([k, v]) => [k.slice(4), v as DeviceRecord]));
+  const devices: SyncedDevice[] = [...records].map(([id, { n, version }]) => ({
+    id, name: n, lastSeen: lastSeen.get(id) ?? null, current: id === doc.deviceId,
+    ...(typeof version === "string" ? { version } : {}),
+  }));
   devices.sort((a, b) => Number(b.current) - Number(a.current) || (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
   const remoteTabs = __DEV__ ? Object.fromEntries(
     Object.entries(remoteTabRecords()).map(([profileId, entries]) => [profileId, entries
-      .filter(({ deviceId, tabs }) => deviceId !== doc.deviceId && names.has(deviceId) && tabs.length > 0)
-      .map(({ deviceId, name, tabs }) => ({ deviceId, name: names.get(deviceId) || name || "Unknown Device", tabs: tabs.map((t) => ({ url: t.u, title: t.t })) }))]),
+      .filter(({ deviceId, tabs }) => deviceId !== doc.deviceId && records.has(deviceId) && tabs.length > 0)
+      .map(({ deviceId, name, tabs }) => ({ deviceId, name: records.get(deviceId)?.n || name || "Unknown Device", tabs: tabs.map((t) => ({ url: t.u, title: t.t })) }))]),
   ) : {};
   const linked = new Set(Object.values(doc.profiles).map((l) => l.syncId));
   const removing = new Set(doc.removing?.flatMap((r) => r.ids));

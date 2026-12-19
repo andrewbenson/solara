@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Observation
 
 @MainActor
@@ -40,6 +41,14 @@ public final class SyncTrustedPairingModel {
   @ObservationIgnored private var pendingSnapshot: TrustedSnapshot?
   @ObservationIgnored private var arming = false
   @ObservationIgnored private var expiry: Task<Void, Never>?
+  @ObservationIgnored private var endedExpiry: Task<Void, Never>?
+  @ObservationIgnored private var requestDeadline: TimeInterval?
+  @ObservationIgnored private var endedDeadline: TimeInterval?
+  @ObservationIgnored private var endedFeedbackUntil: TimeInterval?
+  @ObservationIgnored private var peerNameDigest: SHA256.Digest?
+  @ObservationIgnored private var devices: [SyncDevice] = []
+  @ObservationIgnored private var dismissedUnboundEnd = false
+  private static let endFeedbackDuration: TimeInterval = 5
   #if DEBUG
   @ObservationIgnored var pendingAction: Task<Void, Never>?
   #endif
@@ -81,6 +90,9 @@ public final class SyncTrustedPairingModel {
     if let reviewing, !requests.contains(where: { $0 === reviewing }) { return }
     clearComparison()
     delivery = nil
+    clearEndedRequest()
+    dismissedUnboundEnd = false
+    requestDeadline = reviewing?.deadline
     arming = true
     defer {
       arming = false
@@ -94,10 +106,10 @@ public final class SyncTrustedPairingModel {
       startExpiry()
     } catch TrustedPairingFailure.refused(let reason) {
       arm = nil
-      phase = .ended(reason)
+      showEnd(reason)
     } catch {
       arm = nil
-      phase = .ended(.verificationFailed)
+      showEnd(.verificationFailed)
     }
   }
 
@@ -153,11 +165,12 @@ public final class SyncTrustedPairingModel {
   public func select(_ request: TrustedRequest) async {
     guard eligible, markerVerified, isPresented, presentationAdmitted, !selected,
           phase == .choosing, requests.contains(where: { $0 === request }),
-          let arm, now() < arm.deadline, now() < request.firstObserved + 300 else { return }
+          let arm, now() < arm.deadline, now() < request.deadline else { return }
     selected = true
+    requestDeadline = request.deadline
     phase = .preparing
     do { try await service.select(request, in: arm) }
-    catch { if self.arm === arm { end(.cancel); phase = .ended(.verificationFailed) } }
+    catch { if self.arm === arm { end(.cancel, reason: .verificationFailed) } }
   }
 
   public func present() {
@@ -207,8 +220,7 @@ public final class SyncTrustedPairingModel {
         do { try await self.service.allow(authorization, on: surface) }
         catch {
           guard self.arm === comparison.arm, self.renderGeneration == render else { return }
-          self.end(.cancel)
-          self.phase = .ended(.authorizationFailed)
+          self.end(.cancel, reason: .authorizationFailed)
         }
       }
       #if DEBUG
@@ -229,24 +241,30 @@ public final class SyncTrustedPairingModel {
     clearComparison()
     foreground = false
     presentationAdmitted = false
-    if interruptionEndsArm, delivery == nil { phase = .ended(.interrupted) }
+    if interruptionEndsArm, delivery == nil { showEnd(.interrupted) }
     service.surfaceChanged(surface, event: event)
-    if authenticationInterrupted && event != .removed { end(.cancel) }
+    if authenticationInterrupted && event != .removed { end(.cancel, reason: .interrupted) }
     if event == .removed {
       if let arm { consumed.insert(arm.id) }
       arm = nil
       selected = false
       isPresented = false
-      if case .ended = phase {}
-      else { phase = delivery ?? .ended(.removed) }
+      if let delivery { phase = delivery }
       expiry?.cancel()
+      clearStaleEnd()
+      self.surface = nil
+      window = nil
     }
-    if event == .removed { self.surface = nil; window = nil }
   }
 
   public func end(_ disposition: TrustedEnd) {
+    end(disposition, reason: phase == .ended(.interrupted) ? .interrupted : disposition == .deny ? .denied : disposition == .unexpectedRequest ? .unexpectedRequest : .cancelled)
+  }
+
+  private func end(_ disposition: TrustedEnd, reason: TrustedEndReason) {
     guard let surface else { return }
     if disposition == .unexpectedRequest, !markerVerified { return }
+    guard arm != nil || disposition == .unexpectedRequest else { return }
     let endedArm = arm
     if let endedArm { consumed.insert(endedArm.id) }
     clearComparison()
@@ -255,8 +273,8 @@ public final class SyncTrustedPairingModel {
     foreground = false
     presentationAdmitted = false
     selected = false
-    let reason: TrustedEndReason = phase == .ended(.interrupted) ? .interrupted : disposition == .deny ? .denied : disposition == .unexpectedRequest ? .unexpectedRequest : .cancelled
-    phase = delivery ?? .ended(reason)
+    if let delivery { phase = delivery }
+    else { showEnd(reason) }
     if disposition == .unexpectedRequest { indicator = .suppressed; markerVerified = false }
     expiry?.cancel()
     service.end(endedArm, on: surface, disposition: disposition)
@@ -274,6 +292,72 @@ public final class SyncTrustedPairingModel {
     pendingSnapshot = nil
     expiry?.cancel()
     expiry = nil
+    clearEndedRequest()
+  }
+
+  func updateSyncedDevices(_ devices: [SyncDevice]) {
+    self.devices = devices
+    clearStaleEnd()
+  }
+
+  private func showEnd(_ reason: TrustedEndReason) {
+    if phase == .ended(reason) {
+      clearStaleEnd()
+      return
+    }
+    phase = .ended(reason)
+    endedExpiry?.cancel()
+    endedDeadline = nil
+    endedFeedbackUntil = nil
+    guard reason != .invalidLocalName, reason != .rateLimited else { return }
+    let time = now()
+    let feedbackUntil = time + Self.endFeedbackDuration
+    let deadline = requestDeadline ?? (reason == .expired ? time : time + 300)
+    let visibleDeadline = reason == .expired && deadline >= time - 1 ? max(deadline, feedbackUntil) : deadline
+    endedFeedbackUntil = feedbackUntil
+    endedDeadline = visibleDeadline
+    clearStaleEnd()
+    guard endedDeadline != nil else { return }
+    endedExpiry = Task { [weak self] in
+      for check in [min(feedbackUntil, visibleDeadline), visibleDeadline] {
+        guard let remaining = self.map({ check - $0.now() }) else { return }
+        try? await Task.sleep(for: .seconds(max(0, remaining)))
+        guard !Task.isCancelled else { return }
+        self?.clearStaleEnd()
+      }
+    }
+  }
+
+  private func clearStaleEnd() {
+    guard arm == nil, case .ended(let reason) = phase, let endedFeedbackUntil, let endedDeadline else { return }
+    let time = now()
+    if time >= endedDeadline {
+      clearEndedRequest()
+      return
+    }
+    guard time >= endedFeedbackUntil, reason == .cancelled || reason == .expired || reason == .removed || reason == .denied,
+          let peerNameDigest else { return }
+    let matches = devices.filter { Self.nameDigest($0.name) == peerNameDigest }
+    if matches.count == 1, let device = matches.first, !device.current, device.lastSeen != nil {
+      clearEndedRequest()
+    }
+  }
+
+  private func clearEndedRequest() {
+    if case .ended = phase {
+      phase = .idle
+      dismissedUnboundEnd = true
+    }
+    endedExpiry?.cancel()
+    endedExpiry = nil
+    endedDeadline = nil
+    endedFeedbackUntil = nil
+    requestDeadline = nil
+    peerNameDigest = nil
+  }
+
+  private static func nameDigest(_ name: String) -> SHA256.Digest {
+    SHA256.hash(data: Data(name.precomposedStringWithCanonicalMapping.utf8))
   }
 
   private func clearComparison() {
@@ -290,32 +374,41 @@ public final class SyncTrustedPairingModel {
   private func apply(_ snapshot: TrustedSnapshot) {
     guard snapshot.revision > revision else { return }
     revision = snapshot.revision
-    if let arm = snapshot.arm, consumed.contains(arm.id) { return }
     eligible = snapshot.eligible
     markerVerified = snapshot.openMarkerVerified
     indicator = markerVerified ? snapshot.indicator : snapshot.indicator == .persistenceFailure ? .persistenceFailure : .suppressed
     requests = Array(snapshot.requests.prefix(8))
+    if let arm = snapshot.arm, consumed.contains(arm.id) { return }
     guard let arm else {
-      if case .ended = snapshot.phase, delivery == nil, phase != .ended(.interrupted) { phase = snapshot.phase }
+      clearStaleEnd()
+      switch snapshot.phase {
+      case .ended(let reason) where snapshot.arm == nil && !dismissedUnboundEnd && delivery == nil && phase != .ended(.interrupted):
+        showEnd(reason)
+      case .idle:
+        dismissedUnboundEnd = false
+      default:
+        break
+      }
       return
     }
+    let expired = now() >= deadline(for: arm)
     if phase == .authenticating {
       let continuing = snapshot.phase == .comparing || snapshot.phase == .authenticating
       let completing = snapshot.phase == .sentUnconfirmed || snapshot.phase == .confirmed
       let ended: Bool
       if case .ended = snapshot.phase { ended = true } else { ended = false }
-      guard snapshot.arm === arm, eligible, markerVerified, now() < arm.deadline,
+      guard snapshot.arm === arm, eligible, markerVerified, !expired,
             ended || completing || continuing && snapshot.comparison === comparison && comparison != nil else {
-        end(.cancel)
-        phase = .ended(now() >= arm.deadline ? .expired : .verificationFailed)
+        let reason: TrustedEndReason = expired ? .expired : .verificationFailed
+        end(.cancel, reason: reason)
         return
       }
     }
-    guard snapshot.arm === arm, !consumed.contains(arm.id), now() < arm.deadline,
+    guard snapshot.arm === arm, !consumed.contains(arm.id), !expired,
           eligible, markerVerified else {
       clearComparison()
       isPresented = false
-      if !eligible || now() >= arm.deadline { expire(arm) }
+      if !eligible || expired { expire(arm) }
       return
     }
     if snapshot.phase == .sentUnconfirmed || snapshot.phase == .confirmed {
@@ -326,13 +419,8 @@ public final class SyncTrustedPairingModel {
       isPresented = true
       return
     }
-    if case .ended = snapshot.phase {
-      clearComparison()
-      consumed.insert(arm.id)
-      self.arm = nil
-      phase = delivery ?? (phase == .ended(.interrupted) ? phase : snapshot.phase)
-      isPresented = false
-      expiry?.cancel()
+    if case .ended(let reason) = snapshot.phase {
+      end(.cancel, reason: phase == .ended(.interrupted) ? .interrupted : reason)
       return
     }
     guard presentationAdmitted, snapshot.foreground || phase == .authenticating else {
@@ -360,11 +448,17 @@ public final class SyncTrustedPairingModel {
       presentationAdmitted = false
       return
     }
+    if comparison == nil { peerNameDigest = Self.nameDigest(incoming.claimedName) }
     comparison = incoming
   }
 
   private static func validCode(_ code: String) -> Bool {
     code.utf8.count == 6 && code.utf8.allSatisfy { Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8).contains($0) }
+  }
+
+  private func deadline(for arm: TrustedArm) -> TimeInterval {
+    guard delivery == nil, let requestDeadline else { return arm.deadline }
+    return min(arm.deadline, requestDeadline)
   }
 
   private func startExpiry() {
@@ -373,7 +467,7 @@ public final class SyncTrustedPairingModel {
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(250))
         guard !Task.isCancelled, let self, let arm = self.arm else { return }
-        if self.now() >= arm.deadline { self.expire(arm); return }
+        if self.now() >= self.deadline(for: arm) { self.expire(arm); return }
       }
     }
   }
@@ -391,7 +485,6 @@ public final class SyncTrustedPairingModel {
       expiry?.cancel()
       return
     }
-    end(.cancel)
-    phase = .ended(.expired)
+    end(.cancel, reason: .expired)
   }
 }

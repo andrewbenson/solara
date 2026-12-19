@@ -137,6 +137,101 @@ final class SyncFolderMoveTests: XCTestCase {
     }
   }
 
+  func testMoveAdoptsOlderChainWithAStalePeerAndAnEmptyContainer() throws {
+    let staleDevice = Data(#"{"kind":"snapshot","seen":{"peer":1},"records":{"dev:peer":{"h":"1","v":{"n":"MacBook Air","version":"0.5.0-nightly.7"}}}}"#.utf8)
+    try fixture(payload: staleDevice) { move, firstID in
+      let fm = FileManager.default
+      let legacy = SyncVault(folder: move.locations.legacy, keys: keys)
+      let container = try XCTUnwrap(move.locations.container)
+      let target = SyncVault(folder: container, keys: keys)
+      XCTAssertTrue(try legacy.chainIdentityFiles().isEmpty)
+      try Data("Finder".utf8).write(to: legacy.chainURL.appendingPathComponent(".DS_Store"))
+      try fm.createDirectory(at: container, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+      try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: -1)], ofItemAtPath: container.path)
+
+      let app = keys.scopeTag("app")
+      var expected = ["\(app)/\(firstID).nns": try Data(contentsOf: legacy.chainURL.appendingPathComponent("\(app)/\(firstID).nns"))]
+      for (index, count) in [16, 25, 32, 48, 63, 75].enumerated() {
+        let scope = index == 0 ? app : keys.scopeTag("p:fixture-\(index)")
+        let directory = legacy.chainURL.appendingPathComponent(scope, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: index == 0 ? 0o700 : 0o755], ofItemAtPath: directory.path)
+        for _ in (index == 0 ? 1 : 0)..<count {
+          let id = SyncKeys.newFileId()
+          let bytes = try keys.seal(Data(#"{"kind":"log","ops":[]}"#.utf8), scopeTag: scope, fileId: id)
+          try bytes.write(to: directory.appendingPathComponent("\(id).nns"))
+          expected["\(scope)/\(id).nns"] = bytes
+        }
+      }
+      XCTAssertEqual(try move.devices(), [.init(id: "peer", name: "MacBook Air", version: "0.5.0-nightly.7")])
+      let uploader = SyncFolderMove(locations: move.locations, keys: keys, requireUpload: true, uploaded: { _ in true })
+      var route: SyncFolderMove.Route?
+      for _ in 0..<30 {
+        do {
+          route = try uploader.advance(authorized: true)
+          break
+        } catch SyncFolderMove.Failure.waitingForUpload {
+          XCTAssertEqual(try uploader.route(), .legacy)
+        }
+      }
+
+      XCTAssertEqual(route, .container)
+      let identities = try legacy.chainIdentityFiles()
+      let adopted = try XCTUnwrap(identities.first)
+      XCTAssertEqual(identities.count, 1)
+      XCTAssertTrue(adopted.lastPathComponent.hasPrefix(".chain-id-"))
+      XCTAssertEqual(try target.chainIdentityFiles().map(\.lastPathComponent), [adopted.lastPathComponent])
+      XCTAssertFalse(fm.fileExists(atPath: target.chainURL.appendingPathComponent(".DS_Store").path))
+      XCTAssertTrue(try uploader.targetReady(in: container))
+      for (path, bytes) in expected {
+        XCTAssertEqual(try Data(contentsOf: target.chainURL.appendingPathComponent(path)), bytes)
+      }
+    }
+  }
+
+  func testMoveWaitsForAnAdoptedIdentityAndRetriesAfterDownload() throws {
+    try fixture { move, _ in
+      let fm = FileManager.default
+      let legacy = SyncVault(folder: move.locations.legacy, keys: keys)
+      let container = try XCTUnwrap(move.locations.container)
+      try fm.createDirectory(at: container, withIntermediateDirectories: false)
+      XCTAssertTrue(try legacy.chainIdentityFiles().isEmpty)
+      let identity = SyncKeys.newFileId()
+      let marker = legacy.chainURL.appendingPathComponent(".chain-id-" + identity)
+      let placeholder = legacy.chainURL.appendingPathComponent("." + marker.lastPathComponent + ".icloud")
+      try Data(identity.utf8).write(to: placeholder)
+
+      XCTAssertThrowsError(try move.advance(authorized: true)) {
+        XCTAssertEqual($0 as? SyncFolderMove.Failure, .waitingForDownload)
+      }
+      XCTAssertTrue(try fm.contentsOfDirectory(atPath: container.path).isEmpty)
+      XCTAssertEqual(try move.route(), .legacy)
+      try fm.moveItem(at: placeholder, to: marker)
+      XCTAssertEqual(try move.advance(authorized: true), .container)
+    }
+  }
+
+  func testDeviceReviewDistinguishesDamagedAndUndownloadedFiles() throws {
+    try fixture { move, id in
+      let fm = FileManager.default
+      let legacy = SyncVault(folder: move.locations.legacy, keys: keys)
+      let directory = legacy.scopeURL("app")
+      let file = directory.appendingPathComponent(id + ".nns")
+      let placeholder = directory.appendingPathComponent("." + file.lastPathComponent + ".icloud")
+      XCTAssertThrowsError(try move.devices()) {
+        XCTAssertEqual($0 as? SyncFolderMove.Failure, .unexpectedContents)
+      }
+      try Data("damaged".utf8).write(to: file)
+      XCTAssertThrowsError(try move.devices()) {
+        XCTAssertEqual($0 as? SyncFolderMove.Failure, .unexpectedContents)
+      }
+      try fm.moveItem(at: file, to: placeholder)
+      XCTAssertThrowsError(try move.devices()) {
+        XCTAssertEqual($0 as? SyncFolderMove.Failure, .waitingForDownload)
+      }
+    }
+  }
+
   func testLegacyWritesContinueUntilConsentAndResumeInTheContainer() throws {
     try fixture { move, _ in
       XCTAssertEqual(try move.advance(authorized: false), .legacy)

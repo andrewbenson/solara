@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 
 public final class SyncVault {
+  enum ChainIdentityFailure: Error { case waitingForDownload }
+
   public static let fileExtension = "nns"
   private static let stagingPrefix = ".pending-"
   private static let stagingLifetime: TimeInterval = 7 * 86_400
@@ -37,9 +39,7 @@ public final class SyncVault {
   private func installChainIdentity(_ value: String, at chain: URL, name: String = SyncVault.chainIdentityName) throws {
     guard try Self.chainIdentity(at: chain, name: name) == nil else { return }
     let identity = chain.resolvingSymlinksInPath().appendingPathComponent(name)
-    let staging = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: chain, create: true)
-    defer { try? fileManager.removeItem(at: staging) }
-    try PairingPOSIXDurableIO().createExclusive(Data(value.utf8), at: identity, staging: try PairingDurableStore.canonical(staging), existing: {
+    try PairingPOSIXDurableIO().createExclusive(Data(value.utf8), at: identity, existing: {
       guard try Self.chainIdentity(at: chain, name: name) != nil else { throw CocoaError(.fileWriteUnknown) }
     })
   }
@@ -78,8 +78,7 @@ public final class SyncVault {
       }
       if authenticated, admitted() {
         let identity = SyncKeys.newFileId()
-        let file = chain.resolvingSymlinksInPath().appendingPathComponent(Self.legacyIdentityPrefix + identity)
-        try Self.writeIdentity(identity, to: file)
+        try installChainIdentity(identity, at: chain, name: Self.legacyIdentityPrefix + identity)
       }
     }
   }
@@ -573,7 +572,7 @@ public final class SyncVault {
         let item = directory.appendingPathComponent(String(name.dropFirst().dropLast(".icloud".count)))
         try? FileManager.default.startDownloadingUbiquitousItem(at: item)
       }
-      throw CocoaError(.fileReadUnknown)
+      throw ChainIdentityFailure.waitingForDownload
     }
     return identities
   }
@@ -590,11 +589,11 @@ public final class SyncVault {
         return nil
       }
       try? FileManager.default.startDownloadingUbiquitousItem(at: item)
-      throw CocoaError(.fileReadUnknown)
+      throw ChainIdentityFailure.waitingForDownload
     }
     guard info.st_flags & UInt32(SF_DATALESS) == 0, isDownloaded(item) else {
       try? FileManager.default.startDownloadingUbiquitousItem(at: item)
-      throw CocoaError(.fileReadUnknown)
+      throw ChainIdentityFailure.waitingForDownload
     }
     guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadCorruptFile) }
     let descriptor = open(item.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -603,7 +602,7 @@ public final class SyncVault {
     guard fstat(descriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
     guard info.st_flags & UInt32(SF_DATALESS) == 0 else {
       try? FileManager.default.startDownloadingUbiquitousItem(at: item)
-      throw CocoaError(.fileReadUnknown)
+      throw ChainIdentityFailure.waitingForDownload
     }
     guard info.st_mode & S_IFMT == S_IFREG, info.st_size == 26 else {
       throw CocoaError(.fileReadCorruptFile)

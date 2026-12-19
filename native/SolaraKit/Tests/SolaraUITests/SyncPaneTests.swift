@@ -443,6 +443,17 @@ struct SyncTextTests {
     #expect(SyncText.deviceDescription(SyncDevice(id: "b", name: "Studio", lastSeen: now.addingTimeInterval(-7200), current: false), state: state, now: now) == "last synced 2 hours ago")
   }
 
+  @Test func deviceVersionsInStatusLines() {
+    let state = SyncState(status: .updated, enabled: true, folder: nil, lastSyncedAt: now)
+    let current = SyncDevice(id: "a", name: "MacBook", lastSeen: nil, current: true, version: "0.5.0-nightly.8")
+    let lastSeen = now.addingTimeInterval(-14 * 3600)
+    let remote = SyncDevice(id: "b", name: "Studio", lastSeen: lastSeen, current: false, version: "0.5.0-nightly.7")
+    let older = SyncDevice(id: "c", name: "Mac mini", lastSeen: lastSeen, current: false)
+    #expect(SyncText.deviceDescription(current, state: state, now: now) == "0.5.0-nightly.8 · updated just now")
+    #expect(SyncText.deviceDescription(remote, state: state, now: now) == "0.5.0-nightly.7 · last synced 14 hours ago")
+    #expect(SyncText.deviceDescription(older, state: state, now: now) == "last synced 14 hours ago")
+  }
+
   @Test func phraseWordCounting() {
     #expect(SyncPhrase.countWords("") == 0)
     #expect(SyncPhrase.countWords("  Abandon, ability\nable 1 about-above ") == 5)

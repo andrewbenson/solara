@@ -2499,13 +2499,91 @@ public class SyncModule: Module {
           .advance(authorized: true, admitted: { fence() && key.admitted() && doc.current })
         return route == .container ? nil : "Waiting for iCloud Drive. Solara will retry the move automatically."
       }
-    } catch SyncFolderMove.Failure.waitingForUpload {
-      return "Waiting for iCloud Drive to upload the copied files. Solara will resume automatically."
-    } catch SyncFolderMove.Failure.waitingForDownload {
-      return "Waiting for iCloud Drive to download sync files. Try again once the files are available."
     } catch {
-      return "Solara couldn’t move the folder. Check iCloud Drive and try again."
+      return folderMoveErrorMessage(error)
     }
+  }
+
+  private struct FolderMoveReviewError: LocalizedError {
+    let errorDescription: String?
+  }
+
+  private static let folderMoveLog = Logger(subsystem: "network.benson.solara", category: "native-sync")
+
+  private static func folderMoveErrorMessage(_ error: Error, reviewing: Bool = false) -> String {
+    let reason: String
+    let message: String
+    switch error {
+    case let failure as SyncFolderMove.Failure:
+      reason = "SyncFolderMove.Failure.\(failure.rawValue)"
+      switch failure {
+      case .waitingForUpload:
+        message = "Waiting for iCloud Drive to upload the copied files. Solara will resume automatically."
+      case .waitingForDownload:
+        message = "Waiting for iCloud Drive to download sync files. Try again once the files are available."
+      case .unexpectedContents:
+        message = "Solara couldn’t read a sync file. Its contents may be damaged."
+      case .collision:
+        message = "A conflicting sync file is already in the folder. Let iCloud Drive finish syncing, then try again."
+      case .unavailable:
+        message = "A sync file or folder became unavailable. Let iCloud Drive finish syncing, then try again."
+      }
+    case SyncVault.ChainIdentityFailure.waitingForDownload:
+      reason = "SyncVault.ChainIdentityFailure.waitingForDownload"
+      message = "Waiting for iCloud Drive to download the sync folder’s identity. Try again once the files are available."
+    case is CancellationError:
+      reason = "CancellationError"
+      message = "Sync changed while Solara was working. Open Sync Settings and try again."
+    case let failure as PairingDurableStore.Failure:
+      reason = "PairingDurableStore.Failure.\(failure)"
+      message = "Solara couldn’t safely save a file for the move. Check iCloud Drive and try again."
+    case let failure as PairingInstallationHost.Failure:
+      reason = "PairingInstallationHost.Failure.\(failure)"
+      message = "Solara couldn’t save its sync settings. Open Sync Settings and try again."
+    case let failure as NativeSyncCheckpointStorage.Failure:
+      reason = "NativeSyncCheckpointStorage.Failure.\(failure)"
+      message = "Solara couldn’t recover its local sync state. Try syncing again before moving the folder."
+    case let failure as LocalDocuments.CheckpointFiles.Failure:
+      reason = "LocalDocuments.CheckpointFiles.Failure.\(failure)"
+      message = "Solara couldn’t access its local sync files. Try syncing again before moving the folder."
+    case let failure as SyncKeys.Failure:
+      reason = "SyncKeys.Failure.\(failure)"
+      message = "Solara couldn’t decrypt its local sync state. Try syncing again before moving the folder."
+    case let failure as CocoaError:
+      reason = "CocoaError.\(failure.code.rawValue)"
+      switch failure.code {
+      case .userCancelled:
+        message = "The file operation was cancelled. Try the move again."
+      case .fileWriteOutOfSpace:
+        message = "There isn’t enough space to save the sync files."
+      case .fileReadNoPermission, .fileWriteNoPermission, .fileWriteVolumeReadOnly:
+        message = "Solara doesn’t have permission to access a sync file or folder."
+      case .fileWriteFileExists:
+        message = "A conflicting file or folder already exists. Let iCloud Drive finish syncing, then try again."
+      case .fileReadNoSuchFile, .fileNoSuchFile:
+        message = "A sync file or folder is missing. Let iCloud Drive finish syncing, then try again."
+      case .fileReadUnknown, .fileReadCorruptFile, .fileReadInvalidFileName, .fileReadTooLarge:
+        message = "Solara couldn’t read a sync file or folder. Check iCloud Drive and try again."
+      case .fileWriteUnknown, .fileWriteInvalidFileName:
+        message = "Solara couldn’t save a file for the move. Check iCloud Drive and try again."
+      default:
+        message = "A file operation failed. Check iCloud Drive and try again."
+      }
+    case let failure as POSIXError:
+      reason = "POSIXError.\(failure.code.rawValue)"
+      message = "A file operation failed. Check iCloud Drive and try again."
+    default:
+      reason = String(reflecting: type(of: error))
+      message = reviewing
+        ? "Solara couldn’t read the list of devices. Check iCloud Drive and try again."
+        : "Solara couldn’t move the folder. Check iCloud Drive and try again."
+    }
+    if let failure = error as? SyncFolderMove.Failure, failure == .waitingForUpload || failure == .waitingForDownload {
+      folderMoveLog.notice("Sync folder move: \(reason, privacy: .public)")
+    } else {
+      folderMoveLog.error("Sync folder move: \(reason, privacy: .public)")
+    }
+    return message
   }
 
   @MainActor private func runNativeReplica(
@@ -2985,8 +3063,13 @@ public class SyncModule: Module {
 
   @MainActor public static func reviewSyncFolderMove() async throws -> (installation: String, devices: [SyncFolderMove.Device])? {
     guard let context = await moveFolderContext() else { return nil }
-    let devices = try await NativeSyncPairing.onWorker {
-      try Self.makeFolderMove(Self.syncLocations(), entropy: context.entropy).devices()
+    let devices: [SyncFolderMove.Device]
+    do {
+      devices = try await NativeSyncPairing.onWorker {
+        try Self.makeFolderMove(Self.syncLocations(), entropy: context.entropy).devices()
+      }
+    } catch {
+      throw FolderMoveReviewError(errorDescription: folderMoveErrorMessage(error, reviewing: true))
     }
     return (context.installation, devices.map {
       .init(id: $0.id, name: NativeWireKeys.decode($0.name) ?? $0.name, version: $0.version.flatMap(NativeWireKeys.decode))
@@ -3019,12 +3102,8 @@ public class SyncModule: Module {
       if try await owner.resolveFolderMove(doc, authorized: true, admitted: admitted) != .container {
         message = "Waiting for iCloud Drive. Solara will retry the move automatically."
       }
-    } catch SyncFolderMove.Failure.waitingForUpload {
-      message = "Waiting for iCloud Drive to upload the copied files. Solara will resume automatically."
-    } catch SyncFolderMove.Failure.waitingForDownload {
-      message = "Waiting for iCloud Drive to download sync files. Try again once the files are available."
     } catch {
-      message = "Solara couldn’t move the folder. Check iCloud Drive and try again."
+      message = folderMoveErrorMessage(error)
     }
     owner.nativeLifecyclePermit?.revoke()
     owner.nativeLifecyclePermit = nil
@@ -3169,14 +3248,20 @@ private enum NativeSyncSettingsProjection {
         if let time = value.number { seen[id] = max(seen[id] ?? 0, time) }
       }
     }
-    let devices: [(id: String, name: String, current: Bool, seen: Double?)] = scope.records.compactMap { key, record in
+    let devices: [(id: String, name: String, current: Bool, seen: Double?, version: String?)] = scope.records.compactMap { key, record in
       guard key.jsStartsWith("dev:"), let id = NativeWireKeys.decode(key.jsSlice(4)),
             let name = record.v["n"]?.string.flatMap(NativeWireKeys.decode) else { return nil }
-      return (id, name, doc.device?.jsEquals(id) == true, seen[id])
+      let version = record.v["version"]?.string.flatMap(NativeWireKeys.decode)
+      return (id, name, doc.device?.jsEquals(id) == true, seen[id], version)
     }
     fields["devices"] = .array(devices.sorted {
       $0.current == $1.current ? ($0.seen ?? 0) > ($1.seen ?? 0) : $0.current
-    }.map { ["id": .string($0.id), "name": .string($0.name), "current": .bool($0.current), "lastSeen": $0.seen.map(JSONValue.number) ?? .null] })
+    }.map { device in
+      var row: JSONObject = ["id": .string(device.id), "name": .string(device.name), "current": .bool(device.current),
+                            "lastSeen": device.seen.map(JSONValue.number) ?? .null]
+      row["version"] = device.version.map(JSONValue.string)
+      return .object(row)
+    })
 
     let linked = Set(links.values.compactMap { $0["syncId"]?.string }.map(JSKey.init))
     let removing = Set((doc.fields["removing"]?.array ?? []).flatMap { $0["ids"]?.array ?? [] }.compactMap(\.string).map(JSKey.init))

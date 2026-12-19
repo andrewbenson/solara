@@ -147,12 +147,14 @@ public struct SyncDevice: Sendable, Equatable, Identifiable {
   public var name: String
   public var lastSeen: Date?
   public var current: Bool
+  public var version: String?
 
-  public init(id: String, name: String, lastSeen: Date?, current: Bool) {
+  public init(id: String, name: String, lastSeen: Date?, current: Bool, version: String? = nil) {
     self.id = id
     self.name = name
     self.lastSeen = lastSeen
     self.current = current
+    self.version = version
   }
 }
 
@@ -459,7 +461,7 @@ public final class SyncPaneModel: SettingsPaneProvider {
   public func isLoaded(_ place: SettingsPlace) -> Bool { prepared }
 
   public func prepare(_ place: SettingsPlace) async {
-    if state == nil { state = await services.currentSyncState() }
+    if state == nil { apply(await services.currentSyncState()) }
     listen()
     await reloadInfo()
     prepared = true
@@ -494,6 +496,7 @@ public final class SyncPaneModel: SettingsPaneProvider {
       if !(previous.enabled == false && next.enabled) { creation?.cancel() }
     }
     state = next
+    pairing?.updateSyncedDevices(next.devices)
     guard let previous else { return }
     if previous.enabled != next.enabled || previous.status != next.status || previous.folder != next.folder {
       Task { await reloadInfo() }
@@ -524,7 +527,8 @@ public final class SyncPaneModel: SettingsPaneProvider {
       if review == nil { folderMoveMessage = "The sync folder is unavailable." }
     } catch {
       guard current == presentation else { return }
-      folderMoveMessage = "Solara couldn’t read the list of devices. Let iCloud Drive finish downloading the sync folder, then try again."
+      folderMoveMessage = (error as? LocalizedError)?.errorDescription ??
+        "Solara couldn’t read the list of devices. Check iCloud Drive and try again."
     }
   }
 
@@ -778,8 +782,14 @@ enum SyncText {
   }
 
   static func deviceDescription(_ device: SyncDevice, state: SyncState, now: Date) -> String {
-    if device.current { return statusLine(state.status, lastSyncedAt: state.lastSyncedAt, pending: 0, now: now) }
-    return device.lastSeen.map { "last synced \(ago($0, now: now))" } ?? "hasn’t synced yet"
+    let line: String
+    if device.current {
+      line = statusLine(state.status, lastSyncedAt: state.lastSyncedAt, pending: 0, now: now)
+    } else {
+      line = device.lastSeen.map { "last synced \(ago($0, now: now))" } ?? "hasn’t synced yet"
+    }
+    guard let version = device.version, !version.isEmpty else { return line }
+    return "\(version) · \(line)"
   }
 }
 

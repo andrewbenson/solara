@@ -93,7 +93,7 @@ public struct SyncFolderMove: Sendable {
     case authorized, copiedFile, copied, verified, activated, fenced
   }
   public enum Route: Equatable, Sendable { case legacy, waiting, container, deleted }
-  public enum Failure: Error { case waitingForDownload, waitingForUpload, unexpectedContents, collision, unavailable }
+  public enum Failure: String, Error { case waitingForDownload, waitingForUpload, unexpectedContents, collision, unavailable }
   public let locations: SyncFolderLocations
   private let keys: SyncKeys
   private let requireUpload: Bool
@@ -228,10 +228,16 @@ public struct SyncFolderMove: Sendable {
     }
 
     for entry in try vault.entriesFromExistingChain("app") {
-      guard case .payload(let bytes) = vault.readEntry(entry, scope: "app", requestDownload: true) else {
-        throw Failure.waitingForDownload
+      let bytes: Data
+      switch vault.readEntry(entry, scope: "app", requestDownload: true) {
+      case .payload(let payload): bytes = payload
+      case .notDownloaded: throw Failure.waitingForDownload
+      case .pending: throw Failure.unavailable
+      case .damaged: throw Failure.unexpectedContents
       }
-      guard let file = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.unexpectedContents }
+      guard let file = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else {
+        throw Failure.unexpectedContents
+      }
       for op in file["ops"] as? [[String: Any]] ?? [] {
         if let key = op["k"] as? String { record(key, op) }
       }
@@ -322,6 +328,9 @@ public struct SyncFolderMove: Sendable {
       try boundary(.activated)
       if try publishFence(admitted: admitted) { try boundary(.fenced) }
       return try deleted(preferContainer: true) ? .deleted : .container
+    } catch SyncVault.ChainIdentityFailure.waitingForDownload {
+      if !authorized && route == .legacy && kind(legacyChain) == .directory { return .legacy }
+      throw Failure.waitingForDownload
     } catch is Failure where !authorized && route == .legacy && kind(legacyChain) == .directory {
       return .legacy
     } catch let error as CocoaError where !authorized && error.code != .userCancelled && route == .legacy && kind(legacyChain) == .directory {
@@ -488,22 +497,14 @@ public struct SyncFolderMove: Sendable {
     }
     return try coordinate(destination, options: .forReplacing) { url in
       if kind(url) == nil && !SyncFolderLocations.isPlaceholder(url) {
-        try withStaging(in: url.deletingLastPathComponent()) { staging in
-          try io.createExclusive(bytes, at: url, staging: staging, existing: {
-            guard try read(url) == bytes else { throw Failure.collision }
-          })
-        }
+        try io.createExclusive(bytes, at: url, existing: {
+          guard try read(url) == bytes else { throw Failure.collision }
+        })
       }
       let existing = try readVersioned(url)
       guard existing.bytes == bytes else { throw Failure.collision }
       return existing.fingerprint
     }
-  }
-
-  private func withStaging(in folder: URL, _ work: (URL) throws -> Void) throws {
-    let staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
-    defer { try? fm.removeItem(at: staging) }
-    try work(try PairingDurableStore.canonical(staging))
   }
 
   private func sweep(into container: URL, activated: Bool, admitted: () -> Bool,
@@ -585,7 +586,7 @@ public struct SyncFolderMove: Sendable {
           guard decoded == payload else { throw Failure.collision }
           return existing.fingerprint
         }
-        try withStaging(in: url.deletingLastPathComponent()) { try io.replace(bytes, at: url, staging: $0) }
+        try io.replace(bytes, at: url)
         let replaced = try readVersioned(url)
         guard replaced.bytes == bytes else { throw Failure.collision }
         return replaced.fingerprint

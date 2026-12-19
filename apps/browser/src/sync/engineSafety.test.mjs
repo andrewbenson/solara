@@ -128,6 +128,28 @@ async function onAndSynced() {
   return engine;
 }
 
+test("the device list includes reported versions and keeps devices without one", async () => {
+  reset();
+  const engine = await onAndSynced();
+  const at = Date.now();
+  folder.set("remote-devices", {
+    scope: "app",
+    payload: JSON.stringify({
+      v: 1, kind: "snapshot", device: "studio", at, vv: { studio: 1, mini: 1 }, seen: { studio: at, mini: at - 60_000 },
+      records: {
+        "dev:studio": { v: { n: "Studio", version: "0.5.0-nightly.7" }, h: `${at.toString(36).padStart(9, "0")}.0000.studio`, o: ["studio", 1] },
+        "dev:mini": { v: { n: "Mac mini" }, h: `${at.toString(36).padStart(9, "0")}.0000.mini`, o: ["mini", 1] },
+      },
+    }),
+  });
+  await engine.syncNow();
+  await settle();
+  assert.deepEqual(engine.useSync.getState().devices.filter((d) => !d.current), [
+    { id: "studio", name: "Studio", version: "0.5.0-nightly.7", lastSeen: at, current: false },
+    { id: "mini", name: "Mac mini", lastSeen: at - 60_000, current: false },
+  ]);
+});
+
 test("B1: a locked Mac doesn't run cycles, stays locked, and the phrase unlocks the same device", async () => {
   reset();
   const first = await onAndSynced();

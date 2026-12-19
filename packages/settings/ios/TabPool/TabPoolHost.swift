@@ -10,8 +10,7 @@ import SolaraUI
 final class TabPoolHost {
   static let shared = TabPoolHost()
 
-  nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && hostsPanes && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch
-    && ProcessInfo.processInfo.environment["SOLARA_TAB_POOL"] != "0" }
+  nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && hostsPanes && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch }
 
   nonisolated private static var hostsPanes: Bool {
     NativePaneRoots.available || NativePaneRoots.enabled && !ReactNativeLaunch.startsThisLaunch
@@ -108,7 +107,7 @@ final class TabPoolHost {
   }
 
   private func startWhenSlotsChange() {
-    guard slotObserver == nil, NativeSplitChrome.panesEnabled, ProcessInfo.processInfo.environment["SOLARA_TAB_POOL"] != "0" else { return }
+    guard slotObserver == nil, NativeSplitChrome.panesEnabled else { return }
     slotObserver = NotificationCenter.default.addObserver(forName: TabSlots.changed, object: TabSlots.shared, queue: nil) { [weak self] _ in
       MainActor.assumeIsolated { self?.start() }
     }

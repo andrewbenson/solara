@@ -658,7 +658,7 @@ public enum SyncFixtureProbe {
 @MainActor
 public enum SettingsDriverProbe {
   public static let uiActions: Set<String> = ["open", "navigate", "switch", "state", "close", "type", "search",
-    "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture"]
+    "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture", "bundledSiteIcons"]
   public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
     "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "installCli", "cliStatus", "manageExtensions"]
   public static let importActions: Set<String> = ["state", "select", "next", "unlock", "target", "restoreArc",
@@ -729,6 +729,27 @@ public enum SettingsDriverProbe {
       NativeSettingsWindow.navigate(pane: pane, profileId: data["profileId"] as? String, detail: nil)
       if action == "open" { WindowHost.openAuxiliary(id: "settings", kind: "settings", title: "Settings") }
       return ["at": at]
+    case "bundledSiteIcons":
+      let icons = [("github", "https://github.com", false), ("github-dark", "https://github.com", true),
+                   ("notion", "https://notion.so", false), ("drive", "https://drive.google.com", false)]
+      var output: [String: [String: String]] = [:]
+      for (name, page, dark) in icons {
+        let settings = NativeSettingsWindow.bundledSiteIcon(name)
+        let bytes = await NativeHistoryCatalog.client.bundledFavicon(page: page, dark: dark)
+        let history = bytes.flatMap(NSImage.init(data:))
+        func rendered(_ source: NSImage?) -> String? {
+          guard let source, source.isValid else { return nil }
+          let size = NSSize(width: 24, height: 24)
+          let image = NSImage(size: size, flipped: false) { bounds in
+            source.draw(in: bounds)
+            return true
+          }
+          return image.tiffRepresentation.map { SHA256.hash(data: $0).description }
+        }
+        guard let settings = rendered(settings), let history = rendered(history) else { continue }
+        output[name] = ["settings": settings, "history": history]
+      }
+      return output
     case "focusSearch":
       NativeSettingsWindow.focusSearch()
       return true

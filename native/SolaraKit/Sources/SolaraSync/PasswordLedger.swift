@@ -88,7 +88,10 @@ public func readLedgerDocument(_ text: String?) -> LedgerDocumentState {
 func classifyLedgerDocument(_ value: JSONValue?) -> LedgerDocumentState {
   guard let object = value?.object else { return .unreadable }
   guard object["v"] == .number(2) else {
-    if object["v"] == .number(1) { return .older }
+    if object["v"] == .number(1) {
+      guard let profiles = object["profiles"]?.object, profiles.values.allSatisfy(isStoredLedger) else { return .unreadable }
+      return .older
+    }
     return object.contains("v") ? .newer : .unreadable
   }
   guard let profiles = object["profiles"]?.object, profiles.values.allSatisfy(isStoredLedger) else { return .unreadable }

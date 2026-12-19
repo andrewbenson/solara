@@ -6,59 +6,8 @@ import Testing
 @testable import SolaraSync
 
 struct NativeSyncSelectionTests {
-  @Test func everyBuildSelectsSwiftSyncUnlessTheFallbackIsSet() {
-    #expect(NativeSyncSelection.resolve(override: nil))
-    #expect(NativeSyncSelection.resolve(override: "1"))
-    #expect(NativeSyncSelection.resolve(override: ""))
-    #expect(NativeSyncSelection.resolve(override: "true"))
-    #expect(NativeSyncSelection.resolve(override: "off"))
-    #expect(!NativeSyncSelection.resolve(override: "0"))
-  }
-
-  @Test func pairingCanReadTheEnginePreferenceWithoutFixingTheLaunchChoice() {
-    let candidate = NativeSyncLatch(override: nil)
-    #expect(!candidate.usesJavaScript)
-    #expect(candidate.decided == nil)
-    #expect(candidate.repairWithJavaScript())
-    #expect(candidate.usesJavaScript)
-
-    let fallback = NativeSyncLatch(override: "0")
-    #expect(fallback.usesJavaScript)
-    #expect(fallback.decided == nil)
-    #expect(fallback.engine == .fallback)
-  }
-
-  @Test func theFirstReadFixesTheEngineForTheLaunch() {
-    let latch = NativeSyncLatch(override: nil)
-    #expect(latch.decided == nil)
-    #expect(latch.undecidedSwift)
-    #expect(latch.engine == .swift)
-    #expect(!latch.repairWithJavaScript())
-    #expect(latch.engine == .swift)
-    #expect(!latch.undecidedSwift)
-  }
-
-  @Test func aRepairDecidedFirstHoldsForTheLaunch() {
-    let latch = NativeSyncLatch(override: nil)
-    #expect(latch.repairWithJavaScript())
-    #expect(latch.engine == .repair)
-    #expect(!latch.repairWithJavaScript())
-    #expect(latch.decided == .repair)
-  }
-
-  @Test func migratedInstallationsKeepSwiftWithTheFallbackOverride() {
-    let latch = NativeSyncLatch(override: "0")
-    latch.requireSwift()
-    #expect(latch.engine == .swift)
-    #expect(!latch.usesJavaScript)
-    #expect(!latch.repairWithJavaScript())
-  }
-
-  @Test func theFallbackNeverBecomesARepair() {
-    let latch = NativeSyncLatch(override: "0")
-    #expect(!latch.undecidedSwift)
-    #expect(!latch.repairWithJavaScript())
-    #expect(latch.engine == .fallback)
+  @Test func syncUsesTheNativeDriver() {
+    #expect(NativeSyncSelection.enabled)
   }
 }
 
@@ -227,20 +176,32 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(try names(directory).contains(batchName(1)))
   }
 
-  @Test(arguments: ["garbage", ""])
-  func aDamagedBatchIsRemovedAndTheReadableJournalIsKept(_ contents: String) async throws {
+  @Test(arguments: ["garbage", "", "other-key"])
+  func unreadableBatchesAreRefusedWithoutRemovingEvidence(_ contents: String) async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     try writeBatch(directory, 1)
-    try write(directory, batchName(2), Data(contents.utf8))
-    let admission = try await repairAndSave(directory)
-    #expect(admission.recovery.removals == [batchName(2)])
-    #expect(admission.recovery.recordsKnown)
-    #expect(admission.recovery.journal["app"]?.array == [batch(1)])
-    let left = try names(directory)
-    #expect(!left.contains(batchName(2)))
-    #expect(left.contains(batchName(1)))
-    #expect(admission.recovery.document["scopes"]?["app"]?["rebuild"] == nil)
+    let id = LegacySyncBatchName(scope: "app", sequence: 2)
+    let raw = try contents == "other-key"
+      ? SyncKeys(entropy: Data(repeating: 27, count: 32)).seal(
+          Data(JSONValue.object(["journal": ["app": [batch(2)]]]).text().utf8), scopeTag: "local",
+          fileId: LocalDocuments.legacyFileId(part: id.part)).base64EncodedString()
+      : contents
+    try write(directory, id.name, Data(raw.utf8))
+    try await assertRefused(directory)
+  }
+
+  private func assertRefused(_ directory: URL, sealedPasswords: Bool = false) async throws {
+    let before = try Dictionary(uniqueKeysWithValues: names(directory).map { ($0, try Data(contentsOf: directory.appending(path: $0))) })
+    let store = try storage(directory)
+    #expect(!(await store.repairable(sealedPasswords: sealedPasswords, now: now)))
+    for time in [now, now + 1] {
+      await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+        try await storage(directory).admitLive(sealedPasswords: sealedPasswords, now: time, repairing: true)
+      }
+    }
+    #expect(try names(directory) == Set(before.keys))
+    for (name, bytes) in before { #expect(try Data(contentsOf: directory.appending(path: name)) == bytes) }
   }
 
   @Test func aReadableBatchUnderAnotherSeqOrDeviceIsRemovedLikeJavaScriptDoes() async throws {
@@ -257,7 +218,7 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(try names(directory) == ["sync.json", LegacySyncRecovery.stateName])
   }
 
-  @Test func aBatchOrStateThatDecryptsToJSONSwiftCannotParseIsLeftForJavaScript() async throws {
+  @Test func aBatchOrStateWithInvalidAuthenticatedJSONIsRefused() async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     let id = LegacySyncBatchName(scope: "app", sequence: 1)
@@ -269,6 +230,7 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(await store.takeoverVerdict(now: now) == .damaged)
     #expect(!(await store.repairable(sealedPasswords: false, now: now)))
     #expect(try names(directory) == before)
+    try await assertRefused(directory)
 
     let state = try installation()
     defer { try? FileManager.default.removeItem(at: state) }
@@ -279,48 +241,39 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(await stateStore.takeoverVerdict(now: now) == .damaged)
     #expect(!(await stateStore.repairable(sealedPasswords: false, now: now)))
     #expect(try names(state).contains(deltaName(1)))
+    try await assertRefused(state)
   }
 
   @Test(arguments: ["garbage", ""])
-  func anUnreadableDeltaRebuildsAndTheRepairSettles(_ contents: String) async throws {
+  func unreadableCurrentDeltasAreRefused(_ contents: String) async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     try writeDelta(directory, 1)
     try write(directory, deltaName(2), Data(contents.utf8))
     try writeDelta(directory, 3)
-    let admission = try await repairAndSave(directory)
-    #expect(!admission.recovery.recordsKnown)
-    #expect(admission.recovery.removals.isEmpty)
-    #expect(admission.recovery.document["scopes"]?["app"]?["rebuild"]?["since"] == .number(now))
-    #expect(admission.recovery.document["scopes"]?["app"]?["lastSyncedFixture"] == 1)
-    let reopened = try await storage(directory).admitLive(sealedPasswords: false, now: now + 2)
-    #expect(reopened.recovery.document["scopes"]?["app"]?["rebuild"]?["since"] == .number(now))
-    #expect(reopened.recovery.deltaGeneration?.generation == 4)
+    try await assertRefused(directory)
   }
 
-  @Test func aDeltaGapALaterGenerationAndAnUnparsableNameRebuildAndAreClearedAfterTheSave() async throws {
+  @Test func aDeltaGapAndALaterGenerationRebuildAndSettleAfterTheSave() async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     try writeDelta(directory, 2)
     try writeDelta(directory, 1, generation: 9)
-    let unparsable = "\(LegacySyncRecovery.deltaPrefix)fixture-newer.nns"
-    try write(directory, unparsable, Data("from a newer build".utf8))
     let admission = try await repairAndSave(directory)
     #expect(!admission.recovery.recordsKnown)
     #expect(admission.recovery.highestGeneration == 9)
     let left = try names(directory)
-    #expect(!left.contains(unparsable))
     #expect(!left.contains(deltaName(2)))
     #expect(left.contains(deltaName(1, generation: 9)))
   }
 
-  @Test func anUnreadableStateRebuildsEveryScopeKeepsTheJournalAndDropsItsDeltas() async throws {
+  @Test func absentStateRebuildsEveryScopeKeepsTheJournalAndDropsItsDeltas() async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     try writeDelta(directory, 1)
     try writeDelta(directory, 2)
     try writeBatch(directory, 1)
-    try write(directory, LegacySyncRecovery.stateName, Data("not sealed".utf8))
+    try FileManager.default.removeItem(at: directory.appending(path: LegacySyncRecovery.stateName))
     let admission = try await repairAndSave(directory)
     #expect(Set(admission.recovery.removals) == [deltaName(1), deltaName(2)])
     #expect(admission.recovery.journal["app"]?.array == [batch(1)])
@@ -333,40 +286,144 @@ struct NativeSyncDamagedStateRepairTests {
     #expect(left.contains(batchName(1)))
   }
 
-  @Test func aStateOrBatchThatOpensInTheOtherFormatIsLeftForJavaScript() async throws {
-    let state = try installation()
-    defer { try? FileManager.default.removeItem(at: state) }
-    let other = try LocalDocuments.seal(JSONValue.object(["app": ScopeState().json]).bookmarkText(), .state, keys: keys)
-    try write(state, LegacySyncRecovery.stateName, Data(other.base64EncodedString().utf8))
-    try write(state, batchName(2), Data("garbage".utf8))
-    let before = try names(state)
-    let store = try storage(state)
-    #expect(await store.takeoverVerdict(now: now) == .damaged)
-    #expect(!(await store.repairable(sealedPasswords: false, now: now)))
-    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
-      try await store.admitLive(sealedPasswords: false, now: now, repairing: true)
+  @Test(arguments: ["blank", "missing", "missingProfile", "damagedProfile", "wrongDevice"])
+  func interruptedLinkedCheckpoint(_ mode: String) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let metadata: JSONValue = ["v": 1, "enabled": true, "deviceId": "fixture", "folder": "/fixture",
+      "profiles": ["default": ["syncId": "linked", "enabled": true]], "seqs": ["app": 1, "p:linked": 1]]
+    try write(directory, "sync.json", Data(metadata.text().utf8))
+    if mode == "missing" {
+      try FileManager.default.removeItem(at: directory.appending(path: LegacySyncRecovery.stateName))
+    } else {
+      try write(directory, LegacySyncRecovery.stateName, Data())
     }
-    #expect(try names(state) == before)
+    try writeBatch(directory, 1)
+    let id = LegacySyncBatchName(scope: "p:linked", sequence: 1)
+    var entry = batch(1).object!
+    if mode == "wrongDevice" { entry["device"] = "other" }
+    if mode != "missingProfile" {
+      let bytes = try sealed(["journal": ["p:linked": [.object(entry)]]], part: id.part)
+      try write(directory, id.name, mode == "damagedProfile" ? Data(bytes.dropLast(4)) : bytes)
+    }
+    if mode == "blank" || mode == "missing" {
+      let store = try storage(directory)
+      let admission = try await store.admitLive(sealedPasswords: false, now: now, repairing: true)
+      for scope in ["app", "p:linked"] { #expect(admission.recovery.journal[scope]?.array == [batch(1)]) }
+    } else {
+      try await assertRefused(directory)
+    }
+  }
 
-    let batch = try installation()
-    defer { try? FileManager.default.removeItem(at: batch) }
+  @Test(arguments: ["gap", "orphan", "conflict", "empty"])
+  func blankCheckpointRequiresCompleteJournal(_ mode: String) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(directory, LegacySyncRecovery.stateName, Data())
+    if mode == "gap" {
+      try writeBatch(directory, 3)
+    } else if mode == "orphan" {
+      try writeBatch(directory, 1)
+      try write(directory, LegacySyncRecovery.journalName, sealed(["journal": ["p:other": [batch(1)]]]))
+    } else {
+      var entry = batch(1, value: "different").object!
+      if mode == "empty" { entry["ops"] = [] }
+      else { try writeBatch(directory, 1) }
+      try write(directory, LegacySyncRecovery.journalName, sealed(["journal": ["app": [.object(entry)]]]))
+    }
+    try await assertRefused(directory)
+  }
+
+  @Test func theFirstJournalSurvivesAnInterruptedCheckpointAfterAnExplicitClear() async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(directory, LegacySyncRecovery.stateName, Data())
+    try writeBatch(directory, 1)
+    let store = try storage(directory)
+    let admission = try await store.admitLive(sealedPasswords: false, now: now, repairing: true)
+    #expect(!admission.recovery.recordsKnown)
+    #expect(admission.recovery.journal["app"]?.array == [batch(1)])
+    #expect(admission.recovery.document["scopes"]?["app"]?["rebuild"] != nil)
+    #expect(try Data(contentsOf: directory.appending(path: LegacySyncRecovery.stateName)).isEmpty)
+  }
+
+  @Test(arguments: ["sync-state-d-unknown-layout.nns", "sync-journal-b-1-7.nns"])
+  func evidenceWithAnUnrecognizedNameIsRefused(_ name: String) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(directory, name, Data("unknown layout".utf8))
+    try await assertRefused(directory)
+  }
+
+  @Test func anAuthenticatedJournalWithAnUndecodableBatchIsRefused() async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(directory, LegacySyncRecovery.journalName, sealed(["journal": ["app": [batch(1), "unreadable"]]]))
+    try await assertRefused(directory)
+  }
+
+  @Test(arguments: [LegacySyncRecovery.stateName, LegacySyncRecovery.journalName, "sync-checkpoint.nns"])
+  func unauthenticatedDocumentsStayByteIdentical(_ name: String) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(directory, name, Data("not sealed".utf8))
+    if name == "sync-checkpoint.nns" {
+      let store = try storage(directory)
+      await #expect(throws: (any Error).self) { try await store.recover() }
+      #expect(try Data(contentsOf: directory.appending(path: name)) == Data("not sealed".utf8))
+    } else {
+      try await assertRefused(directory)
+    }
+  }
+
+  @Test func automaticRepairPreservesAnUnauthenticatedSegmentedManifest() async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try storage(directory)
+    let first = try await store.admitLive(sealedPasswords: true, now: now)
+    _ = try await first.checkpoint.save(document: first.recovery.document)
+    let metadata = try String(contentsOf: directory.appending(path: "sync.json"), encoding: .utf8)
+    let name = LegacySyncRecovery.stateName
+    let invalid = Data("not sealed".utf8)
+    try write(directory, name, invalid)
+    await #expect(throws: NativeSyncCheckpointStorage.Failure.refused) {
+      try await store.admitReplica(sealedPasswords: true, now: now, repairing: true,
+        expectedMetadata: metadata, requireAuthenticatedManifest: true)
+    }
+    #expect(try Data(contentsOf: directory.appending(path: name)) == invalid)
+    #expect(try String(contentsOf: directory.appending(path: "sync.json"), encoding: .utf8) == metadata)
+  }
+
+  @Test(arguments: [true, false])
+  func mixedEnvelopesSelectSealedAdmissionAndKeepTheJournal(_ stateIsSealed: Bool) async throws {
+    let directory = try installation()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let id = LegacySyncBatchName(scope: "app", sequence: 1)
-    let sealedBatch = try LocalDocuments.seal(JSONValue.object(["journal": ["app": [self.batch(1)]]]).bookmarkText(), .journal, part: id.part, keys: keys)
-    try write(batch, id.name, Data(sealedBatch.base64EncodedString().utf8))
-    try write(batch, batchName(2), Data("garbage".utf8))
-    let batchStore = try storage(batch)
-    #expect(!(await batchStore.repairable(sealedPasswords: false, now: now)))
-    #expect(try names(batch).contains(id.name))
+    if stateIsSealed {
+      let other = try LocalDocuments.seal(JSONValue.object(["app": ScopeState().json]).bookmarkText(), .state, keys: keys)
+      try write(directory, LegacySyncRecovery.stateName, Data(other.base64EncodedString().utf8))
+      try writeBatch(directory, 1)
+    } else {
+      let other = try LocalDocuments.seal(JSONValue.object(["journal": ["app": [batch(1)]]]).bookmarkText(), .journal, part: id.part, keys: keys)
+      try write(directory, id.name, Data(other.base64EncodedString().utf8))
+    }
+    let store = try storage(directory)
+    #expect(try await store.hasSealedLocalEvidence())
+    let admission = try await store.admitLive(sealedPasswords: true, now: now, repairing: true)
+    #expect(admission.recovery.recordsKnown)
+    #expect(admission.recovery.journal["app"]?.array == [batch(1)])
+    #expect(try names(directory).contains(id.name))
   }
 
   @Test func aRepairCutShortResumesToTheSameResult() async throws {
     let directory = try installation()
     defer { try? FileManager.default.removeItem(at: directory) }
     try writeBatch(directory, 1)
-    try write(directory, batchName(2), Data("garbage".utf8))
-    try write(directory, batchName(3), Data("".utf8))
-    try write(directory, LegacySyncRecovery.stateName, Data("not sealed".utf8))
-    try writeDelta(directory, 1)
+    for seq in [2.0, 3.0] {
+      let id = LegacySyncBatchName(scope: "app", sequence: seq)
+      try write(directory, id.name, sealed(["journal": ["app": [batch(9)]]], part: id.part))
+    }
+    try writeDelta(directory, 1, generation: 2)
     let killed = OSAllocatedUnfairLock(initialState: false)
     let interrupted = try storage(directory, admitted: { !killed.withLock { $0 } }, boundary: { step in
       if step == "repairRemoved" { killed.withLock { $0 = true } }

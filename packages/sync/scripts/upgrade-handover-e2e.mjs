@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { misnamedFixtureBatch } from "./local-sync-fixture.mjs";
 import { credential, syncSuiteReady } from "./sync-suite.mjs";
 import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 
@@ -17,7 +18,7 @@ if (!sourceApp || !upgradedApp || !scratch || options.some((option) => !["--no-p
 
 Two hidden Swift peers share a scratch folder. A quits with unpublished edits while the folder is read-only.
 The upgraded app takes ownership of A's durable journal, publishes each pending edit once and merges B's edits.
-The test also exercises the other peer's upgrade, bidirectional edits, and recovery from unreadable local state and batch files.
+The test also exercises the other peer's upgrade, bidirectional edits, and recovery from absent local state and authenticated misnamed batches.
 Use --expect-downgrade-refused with the segmented build first and the older build second.`);
   process.exit(args.includes("--help") ? 0 : 2);
 }
@@ -263,24 +264,43 @@ async function verifySealedPartRepair() {
     setWritable(folder, true);
   }
   removePart();
+  const healthyLedger = readFileSync(ledger);
+  const pending = () => pendingBatches("A").sort().map((file) => [file, readFileSync(resolve(directory, file))]);
+  const held = pending();
+  assert.ok(held.length);
+  const ownBatches = async () => (await folderBatches("B")).filter((batch) => batch.device === device);
+  const before = await ownBatches();
   const unreadableLedger = Buffer.from("synthetic unreadable ledger");
   writeFileSync(ledger, unreadableLedger);
   await start("A", upgradedApp, { SOLARA_NATIVE_SYNC: "0" });
   await until("the damaged installation selects its engine", async () => await engine("A") !== "undecided", false);
   assert.equal(await engine("A"), "swift", "the fallback override keeps the migrated installation on Swift");
+  await until("unreadable ledger pauses repair", async () => {
+    const status = await peer.A.probe("sync.status");
+    return status.swiftRepair === "refused" && status.status === "unavailable";
+  }, false);
+  await quit("A");
+  assert.deepEqual(readFileSync(ledger), unreadableLedger);
+  assert.deepEqual(pending(), held);
+  assert.deepEqual(await ownBatches(), before);
+  assert.equal(metadata().deviceId, device);
+  assert.equal(metadata().enabled, true);
+  console.log("PASS unreadable ledger paused repair without losing or publishing pending edits");
+  writeFileSync(ledger, healthyLedger);
+  await start("A", upgradedApp);
   await until("sealed missing part rebuilds", async () => (await peer.A.probe("sync.status")).swiftRepair === "repaired");
   await until("sealed repair publishes the pending edit", async () => Object.values(JSON.parse((await client("B").view()).bookmarks).nodes)
     .some(({ url }) => url === bookmarkURL("sealed-pending")));
   assert.equal(metadata().deviceId, device);
   assert.equal(metadata().v, 3);
-  assert.deepEqual(readFileSync(ledger), unreadableLedger);
   assert.equal(await loginMatches("A"), true);
   const operations = (await folderBatches("B")).filter((batch) => batch.device === device).flatMap((batch) => batch.operations);
   assert.equal(operations.filter((op) => op.value?.u === bookmarkURL("sealed-pending")).length, 1);
-  console.log("PASS sealed part repair preserved the installation and unreadable ledger and published the held edit once");
+  console.log("PASS sealed part repair preserved the installation after ledger restoration and published the held edit once");
 
   await quit("A");
   removePart();
+  const ledgerBeforeStop = readFileSync(ledger);
   const offlineFolder = resolve(scratch, "offline-for-stop");
   renameSync(folder, offlineFolder);
   try {
@@ -289,8 +309,9 @@ async function verifySealedPartRepair() {
       (await peer.A.probe("sync.status")).swiftRepair === "pending", false);
     assert.equal((await client("A").stop()).ok, true);
     assert.equal(metadata().enabled, false);
-    assert.equal(readdirSync(directory).some((name) => name.startsWith("sync-checkpoint-part-")), false);
-    assert.deepEqual(readFileSync(ledger), unreadableLedger);
+    await until("Stop removes checkpoint parts", () =>
+      !readdirSync(directory).some((name) => name.startsWith("sync-checkpoint-part-")), false);
+    assert.deepEqual(readFileSync(ledger), ledgerBeforeStop);
   } finally {
     renameSync(offlineFolder, folder);
   }
@@ -391,12 +412,11 @@ async function testHandover() {
 
   const repaired = (label) => until(label, async () => (await peer.A.probe("sync.status")).swiftRepair === "repaired");
   await quit("A");
-  const damaged = "sync-journal-b-0061-99.nns";
-  writeFileSync(resolve(scratch, "A", damaged), "garbage");
+  const damaged = misnamedFixtureBatch(resolve(scratch, "A"), 99);
   await start("A", upgradedApp);
   await repaired("Swift repairs the damaged batch in the launch that finds it");
   assert.equal(await engine("A"), "swift", "the repair launch keeps Swift sync");
-  assert.ok(!readdirSync(resolve(scratch, "A")).includes(damaged), "Swift removed the damaged batch file, as JS does");
+  assert.ok(!readdirSync(resolve(scratch, "A")).includes(damaged.split("/").at(-1)), "Swift removed the damaged batch file, as JS does");
   await addBookmark("A", "after-damage");
   await verify("A repairs a damaged batch in Swift and publishes its edit");
   console.log("PASS a launch that finds a damaged batch repairs it in Swift and publishes");
@@ -414,13 +434,13 @@ async function testHandover() {
   } finally {
     setWritable(folder, true);
   }
-  writeFileSync(resolve(scratch, "A", "sync-state.nns"), "damaged state");
+  rmSync(resolve(scratch, "A", "sync-state.nns"));
   await start("A", upgradedApp);
-  await repaired("Swift rebuilds from an unreadable state in the launch that finds it");
+  await repaired("Swift rebuilds from a missing state in the launch that finds it");
   assert.equal(await engine("A"), "swift");
-  await verify("A rebuilt from an unreadable state publishes its pending batch and converges");
+  await verify("A rebuilt from a missing state publishes its pending batch and converges");
   await until("Swift prunes the pending batch once the rebuild settles", () => pendingBatches("A").length === 0);
-  console.log("PASS an unreadable state is rebuilt in Swift with its pending batch kept and published");
+  console.log("PASS a missing state is rebuilt in Swift with its pending batch kept and published");
 
   await quit("A");
   await start("A", upgradedApp);

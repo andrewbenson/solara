@@ -627,38 +627,25 @@ for (const entry of ["turnOnSync", "enterRecoveryPhrase"]) {
   });
 }
 
-test("legacy pending deletion becomes a notice at launch and does not block pairing", async () => {
+test("a legacy deletion notice migrated by native startup does not block pairing", async () => {
   reset({ ...base(), pendingStop: { device: "old-device", folder: "/old-sync", deleteData: true } });
   const engine = await launch();
   const { host, state } = hostFor();
-  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
   const { priorStateOf } = await import("./pairingBootstrap.ts");
   const digest = priorStateOf(shell.docs.get("sync.json"));
   state.priorOverride = digest;
-  let recovered = 0;
-  native.nativeLifecyclePending = () => !!saved().pendingStop;
-  native.recoverNativeLifecycleForLegacy = async () => {
-    recovered++;
-    const doc = saved();
-    doc.syncDeleteNotices = [{ id: "old-notice", folder: doc.pendingStop.folder }];
-    doc.stopCleanupPrior = digest;
-    delete doc.pendingStop;
-    shell.docs.set("sync.json", JSON.stringify(doc));
-    return true;
-  };
-  try {
-    engine.startSync(host);
-    await settle();
-    assert.equal(recovered, 1);
-    assert.equal(calls.remove, 0);
-    assert.ok("ok" in await engine.joinFromPairing(request(), host));
-    assert.equal(saved().deviceId, "joining-device");
-    assert.equal(saved().syncDeleteNotices.at(-1).folder, "/old-sync");
-    assert.equal(calls.remove, 0);
-  } finally {
-    delete native.recoverNativeLifecycleForLegacy;
-    delete native.nativeLifecyclePending;
-  }
+  const doc = saved();
+  doc.syncDeleteNotices = [{ id: "old-notice", folder: doc.pendingStop.folder }];
+  doc.stopCleanupPrior = digest;
+  delete doc.pendingStop;
+  shell.docs.set("sync.json", JSON.stringify(doc));
+  engine.startSync(host);
+  await settle();
+  assert.equal(calls.remove, 0);
+  assert.ok("ok" in await engine.joinFromPairing(request(), host));
+  assert.equal(saved().deviceId, "joining-device");
+  assert.equal(saved().syncDeleteNotices.at(-1).folder, "/old-sync");
+  assert.equal(calls.remove, 0);
 });
 
 test("after ready ordinary state and publishing counters survive relaunch", async () => {
@@ -1090,38 +1077,29 @@ test("Stop invalidates immediately and leaves the host fence untouched when the 
   assert.equal(calls.write, 0);
 });
 
-for (const nativeOwnsFirst of [false, true]) {
-  test(`JS Stop, relaunch and Start with native workspace ownership first=${nativeOwnsFirst}`, async () => {
-    reset();
-    const initial = await launch();
-    initial.startSync();
-    assert.deepEqual(await initial.turnOnSync("/sync"), { ok: true });
-    await initial.stopSync();
-    assert.equal(saved().enabled, false);
-    const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
-    let nativeOwns = nativeOwnsFirst;
-    const observed = [];
-    const recovery = Promise.withResolvers();
-    native.recoverNativeLifecycleForLegacy = async () => {
-      observed.push(nativeOwns);
-      return nativeOwns ? await recovery.promise : false;
-    };
-    try {
-      const relaunched = await launch();
-      relaunched.startSync();
-      await settle();
-      nativeOwns = true;
-      assert.deepEqual(await relaunched.turnOnSync("/sync"), { ok: true });
-      assert.equal(saved().enabled, true);
-      assert.deepEqual(observed, [nativeOwnsFirst]);
-      if (nativeOwnsFirst) recovery.reject(new Error("failed to flush native state"));
-      await settle();
-      assert.equal(relaunched.useSync.getState().enabled, true);
-    } finally {
-      delete native.recoverNativeLifecycleForLegacy;
-    }
-  });
-}
+test("JS Stop, relaunch and Start never dispatch legacy lifecycle recovery", async () => {
+  reset();
+  const initial = await launch();
+  initial.startSync();
+  assert.deepEqual(await initial.turnOnSync("/sync"), { ok: true });
+  await initial.stopSync();
+  assert.equal(saved().enabled, false);
+  const native = globalThis.acTestNativeModules.SolaraSyncAdapter;
+  let recoveries = 0;
+  native.recoverNativeLifecycleForLegacy = async () => { recoveries++; return false; };
+  try {
+    const relaunched = await launch();
+    relaunched.startSync();
+    await settle();
+    assert.deepEqual(await relaunched.turnOnSync("/sync"), { ok: true });
+    assert.equal(saved().enabled, true);
+    await settle();
+    assert.equal(relaunched.useSync.getState().enabled, true);
+    assert.equal(recoveries, 0);
+  } finally {
+    delete native.recoverNativeLifecycleForLegacy;
+  }
+});
 
 test("Stop and Delete during JS pairing bootstrap stops locally and refuses remote deletion", async () => {
   reset();

@@ -299,7 +299,6 @@ let forceRequests = 0;
 const passwordAdapters = new Map<string, Adapter>();
 const extensionAdapters = new Map<string, ExtensionsAdapter>();
 
-let recoveringNativeState = false;
 let nativeCheckpointOnly = false;
 let nativePreferenceWrites = Promise.resolve(true);
 type NativePreferenceEdit =
@@ -328,7 +327,6 @@ function diskSyncMetadata(fields: Omit<SyncDoc, "scopes">): string {
 }
 
 function load() {
-  if (recoveringNativeState) return;
   try {
     const json = readDocument(DOC);
     if (json) {
@@ -3097,43 +3095,10 @@ export function startSync(host?: PairingNative) {
     nativeClaim = Promise.resolve(startAdmittedSync(host)).then(() => undefined, nativeHandoverRefused);
     return;
   }
-  startPreparedSync(host);
-}
-
-function startPreparedSync(host?: PairingNative) {
-  const native = SyncNative;
-  if (!native) return;
-  const checkpoint = native.nativeCheckpointPending?.();
-  const legacy = !nativeReplicaSelected();
-  const lifecycle = legacy && native.nativeLifecyclePending?.();
-  const recoverLifecycle = async () => {
-    try { await native.recoverNativeLifecycleForLegacy?.(); } catch {}
-  };
-  if (!checkpoint && !lifecycle) {
-    const started = startAdmittedSync(host);
-    if (legacy && !doc.enabled && doc.stoppedDevice) void recoverLifecycle();
-    return started;
-  }
-
-  return (async () => {
-    if (lifecycle) await recoverLifecycle();
-    if (checkpoint) {
-      const before = readDocument(DOC);
-      const stopped = before && logicalSyncDocument(JSON.parse(before)).enabled === false;
-      if (!stopped) {
-        recoveringNativeState = true;
-        newerFormat = true;
-        if (!await native.recoverNativeCheckpoint?.()) return refuseSyncRecovery();
-        recoveringNativeState = false;
-        newerFormat = false;
-      }
-    }
-    return startAdmittedSync(host);
-  })().catch(() => refuseSyncRecovery());
+  startAdmittedSync(host);
 }
 
 function refuseSyncRecovery(error = "Solara couldn't recover the saved sync checkpoint.") {
-  recoveringNativeState = false;
   newerFormat = true;
   metadataLoaded = true;
   publishUi({ status: "unavailable", error });

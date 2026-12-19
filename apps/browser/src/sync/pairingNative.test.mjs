@@ -46,7 +46,7 @@ const native = {
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 const shell = await import("../test-native/index.ts");
 const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const adapter = await import("./pairingNative.ts");
+const adapter = await import("../../test-fixtures/sync/pairingNative.ts");
 const engine = await import("./engine.ts");
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
@@ -104,7 +104,6 @@ test("a Swift theme receipt between a paired metadata read and staging stays con
   }
 });
 
-const requiredMethods = ["addListener", "invalidatePairing", "consumePairingInstallation", "savePairingInstallation", "readPairingInstallation", "recoverPairingInstallation", "stopPairingInstallation", "reconcilePairingApplied", "checkpointPairingApplied", "acknowledgePairingInitialization", "acknowledgePairingReady", "pairingInstallationRequest"];
 const startupProbe = `
 import assert from "node:assert/strict";
 globalThis.__DEV__ = false;
@@ -133,7 +132,11 @@ const native = {
   sealLocal: async (text) => text,
   read: async () => ({ files: [], pending: [], damaged: [], present: [] }),
 };
-delete native[process.env.PAIRING_MISSING];
+native.nativeSyncEnabled = () => process.env.NATIVE_AVAILABLE === "1";
+native.nativeSyncStarted = async () => { calls.claim = (calls.claim ?? 0) + 1; return true; };
+native.runNativeSync = async () => {};
+native.pauseNativeSync = async () => {};
+native.resumeNativeSync = async () => {};
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 const shell = await import(${JSON.stringify(new URL("../test-native/index.ts", import.meta.url).href)});
 const { useBrowser } = await import(${JSON.stringify(new URL("../../test-fixtures/workspace/legacyWorkspace.ts", import.meta.url).href)});
@@ -143,14 +146,17 @@ const { startPairingSync } = await import(${JSON.stringify(new URL("./pairingNat
 startPairingSync();
 startPairingSync();
 for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
-assert.equal(calls.listen, 0, "partial pairing capability cannot subscribe");
-assert.equal(calls.query + calls.consume + calls.recover, 0, "partial pairing capability cannot query or admit");
-assert.equal(calls.unlock, 1, "ordinary sync still starts");
+assert.equal(calls.listen, process.env.NATIVE_AVAILABLE === "1" ? 1 : 0, "only the Swift presentation path subscribes");
+assert.equal(calls.query + calls.consume + calls.recover, 0, "app startup never uses the JavaScript pairing lifecycle");
+assert.equal(calls.unlock, 0, "app startup never unlocks through the JavaScript engine");
+assert.equal(calls.claim ?? 0, process.env.NATIVE_AVAILABLE === "1" ? 1 : 0, "only the Swift driver is claimed");
 assert.equal(JSON.parse(shell.docs.get("sync.json")).v, 1);
 `;
-for (const missing of requiredMethods) {
-  test(`startup without ${missing} uses ordinary sync without pairing subscription or admission`, () => {
-    const result = spawnSync(process.execPath, ["--no-warnings", "--import", fileURLToPath(new URL("../test-loader.mjs", import.meta.url)), "--input-type=module", "--eval", startupProbe], { env: { ...process.env, PAIRING_MISSING: missing }, encoding: "utf8", timeout: 20000 });
+for (const available of ["0", "1"]) {
+  test(`app startup is Swift-only when the native driver is ${available === "1" ? "present" : "unavailable"}`, () => {
+    const result = spawnSync(process.execPath, ["--no-warnings", "--import", fileURLToPath(new URL("../test-loader.mjs", import.meta.url)), "--input-type=module", "--eval", startupProbe], {
+      env: { ...process.env, NATIVE_AVAILABLE: available }, encoding: "utf8", timeout: 20000,
+    });
     assert.equal(result.status, 0, result.stderr || result.stdout);
   });
 }

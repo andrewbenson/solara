@@ -389,7 +389,7 @@ public class SidebarAddressBarModule: Module {
 
     OnCreate { NativeLaunchSetup.runSoon("sidebarAddress") }
 
-    Function("available") { () -> Bool in ToolbarModule.available && ProcessInfo.processInfo.environment["SOLARA_NATIVE_SIDEBAR_ADDRESS"] != "0" }
+    Function("available") { () -> Bool in ToolbarModule.available }
 
     AsyncFunction("set") { (windowId: String, json: String?) in
       MainActor.assumeIsolated {

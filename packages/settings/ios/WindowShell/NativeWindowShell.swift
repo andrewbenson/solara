@@ -53,7 +53,6 @@ enum NativeWindowShell {
   nonisolated static var legacyLayoutReason: String? {
     if !enabled { return "native shell disabled" }
     if !NativeStoreHandle.opened { return "native workspace not opened" }
-    if !LaunchSwitches.shared.isOn(.nativeWindowLayout) { return "native layout switch or prerequisite disabled" }
     if WindowHost.makeReactNativeView != nil, !NativePaneRoots.available { return "pane guest factory unavailable" }
     if !mainOnTop { return "native page pool unavailable" }
     return nil

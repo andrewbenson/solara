@@ -13,7 +13,23 @@ final class SyncVault {
     try! Data("vault opened".utf8).write(to: folder.appendingPathComponent("marker"))
   }
 }
+struct NativeSyncInstallationDocument {
+  struct Field { var bool: Bool? }
+  let fields: [String: Field] = [:]
+  init() throws { fatalError("Unexpected installation read") }
+}
+struct SyncFolderMove {
+  enum Route { case legacy, container, waiting, deleted }
+  enum Failure: Error { case unavailable }
+  func route() throws -> Route { fatalError("Unexpected folder lookup") }
+  func readyUploaded(in folder: URL) throws -> Bool { fatalError("Unexpected upload check") }
+  static func canAdopt(custom: Bool?, confirmed: Bool, adopted: Bool) -> Bool { fatalError("Unexpected adoption") }
+}
 final class Probe {
+  struct Locations { var container: URL? }
+  static let legacySyncFolder = URL(fileURLWithPath: "/legacy-fixture")
+  static func syncLocations() -> Locations { fatalError("Unexpected location lookup") }
+  static func makeFolderMove(_ locations: Locations, keys: Int) -> SyncFolderMove { fatalError("Unexpected move") }
   private let state = KeyState()
   __PRODUCTION__
   func run(_ folder: String) -> [String: Any] {

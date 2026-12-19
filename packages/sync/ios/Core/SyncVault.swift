@@ -62,21 +62,24 @@ public final class SyncVault {
     try Self.chainIdentities(at: chainURL).keys.sorted().map { chainURL.appendingPathComponent($0) }
   }
 
+  private func authenticatedApp(at chain: URL, admitted: () -> Bool) throws -> Bool {
+    let scope = keys.scopeTag("app")
+    let directory = chain.appendingPathComponent(scope, isDirectory: true)
+    let names = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+    return names.lazy.filter { $0.pathExtension == Self.fileExtension }.contains { file in
+      let id = file.deletingPathExtension().lastPathComponent
+      guard admitted(), Base32.isTag(id), Self.isDownloaded(file), Self.version(at: file) != nil,
+        let bytes = try? Data(contentsOf: file) else { return false }
+      return (try? keys.open(bytes, scopeTag: scope, fileId: id)) != nil
+    }
+  }
+
   func adoptLegacyChainIdentity(admitted: () -> Bool) throws {
     guard admitted(), chainExists() else { return }
     try coordinate(writing: chainURL, options: []) { chain in
       guard admitted(), try Self.availableChainIdentity(at: chain) == nil,
         try Self.chainIdentity(at: chain, name: Self.deletedMarkerName) == nil else { return }
-      let scope = keys.scopeTag("app")
-      let directory = chain.appendingPathComponent(scope, isDirectory: true)
-      let names = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
-      let authenticated = names.lazy.filter { $0.pathExtension == Self.fileExtension }.contains { file in
-        let id = file.deletingPathExtension().lastPathComponent
-        guard admitted(), Base32.isTag(id), Self.isDownloaded(file), Self.version(at: file) != nil,
-          let bytes = try? Data(contentsOf: file) else { return false }
-        return (try? keys.open(bytes, scopeTag: scope, fileId: id)) != nil
-      }
-      if authenticated, admitted() {
+      if try authenticatedApp(at: chain, admitted: admitted), admitted() {
         let identity = SyncKeys.newFileId()
         try installChainIdentity(identity, at: chain, name: Self.legacyIdentityPrefix + identity)
       }
@@ -211,11 +214,17 @@ public final class SyncVault {
     public let folder: String
     public let tag: String?
     public let identity: String?
+    public let aliases: [String]?
 
-    public init(folder: String, tag: String?, identity: String?) {
+    var identities: Set<String> {
+      Set((aliases ?? []) + [identity].compactMap { $0 })
+    }
+
+    public init(folder: String, tag: String?, identity: String?, aliases: [String]? = nil) {
       self.folder = folder
       self.tag = tag
       self.identity = identity
+      self.aliases = aliases
     }
 
     public enum Outcome: String, Equatable, Sendable {
@@ -255,7 +264,7 @@ public final class SyncVault {
       return try ownedAside(in: directory, names: names)?.path
     }
 
-    private func ownedAside(in directory: URL, names: [String]) throws -> URL? {
+    fileprivate func ownedAside(in directory: URL, names: [String]) throws -> URL? {
       guard let tag, let identity, Base32.isTag(identity) else { return nil }
       let legacy = ".deleted-" + tag
       let current = legacy + "-" + identity
@@ -288,15 +297,13 @@ public final class SyncVault {
     }
 
     fileprivate func liveRefusal(at chain: URL, identity: String) throws -> Outcome? {
-      if try SyncVault.chainIdentity(at: chain, name: SyncVault.legacyIdentityPrefix + identity) == identity { return nil }
-      guard let current = try SyncVault.chainIdentity(at: chain, name: SyncVault.chainIdentityName) else {
-        let names = try FileManager.default.contentsOfDirectory(atPath: chain.path)
-        guard !names.contains("." + SyncVault.chainIdentityName + ".icloud"),
-          !names.contains(where: { $0.hasPrefix("." + SyncVault.legacyIdentityPrefix) && $0.hasSuffix(".icloud") })
-        else { return .unverified }
-        return .replaced
+      if let current = try SyncVault.chainIdentity(at: chain, name: SyncVault.chainIdentityName) {
+        return current == identity ? nil : .replaced
       }
-      return current == identity ? nil : .replaced
+      if try SyncVault.chainIdentity(at: chain, name: SyncVault.legacyIdentityPrefix + identity) == identity { return nil }
+      let names = try FileManager.default.contentsOfDirectory(atPath: chain.path)
+      return names.contains(where: { $0.hasPrefix("." + SyncVault.legacyIdentityPrefix) && $0.hasSuffix(".icloud") })
+        ? .unverified : .replaced
     }
 
     fileprivate func matchesIdentity(at chain: URL, identity: String) throws -> Bool {
@@ -467,12 +474,12 @@ public final class SyncVault {
     return identity
   }
 
-  func deletionRequest() throws -> DeleteTarget? {
+  func deletionRequest() throws -> DeletionEvidence? {
     guard fileManager.fileExists(atPath: folder.path) else { return nil }
-    for name in try fileManager.contentsOfDirectory(atPath: folder.path) where name.hasSuffix(".marker") {
+    for name in try fileManager.contentsOfDirectory(atPath: folder.path) where name.hasSuffix(".request.marker") {
       guard let identity = try Self.deletionIdentity(name, tag: keys.chainTag, folder: folder), fileManager.fileExists(atPath: chainURL.path) else { continue }
       let target = DeleteTarget(folder: folder.path, tag: keys.chainTag, identity: identity)
-      if try target.matchesIdentity(at: chainURL, identity: identity) { return target }
+      if try target.matchesIdentity(at: chainURL, identity: identity) { return .live(target, name) }
     }
     return nil
   }
@@ -490,6 +497,39 @@ public final class SyncVault {
       if try target.liveRefusal(at: chain, identity: identity) != .replaced { return true }
     }
     return false
+  }
+
+  enum DeletionEvidence: Sendable {
+    case removed
+    case live(DeleteTarget, String)
+
+    func retire(in container: URL, admitted: () -> Bool) throws -> URL? {
+      guard case let .live(target, marker) = self, target.folder == container.path,
+        let tag = target.tag, let identity = target.identity else { return nil }
+      guard try target.deleteCopy(admitted: admitted, mayRetireLiveChain: {
+        admitted() && (try? SyncVault.deletionIdentity(marker, tag: tag, folder: container)) == identity
+      }, boundary: { _ in }) == .deleted else { return nil }
+      return target.evidence("complete.marker")
+    }
+  }
+
+  func deletionEvidence(for target: DeleteTarget, active: URL? = nil) throws -> DeletionEvidence? {
+    guard target.tag == keys.chainTag, let primary = target.identity, Base32.isTag(primary),
+      fileManager.fileExists(atPath: folder.path) else { return nil }
+    let names = try fileManager.contentsOfDirectory(atPath: folder.path)
+    let activeFolder = active ?? folder
+    let chain = activeFolder.appendingPathComponent(keys.chainTag)
+    let live = try SyncVault(folder: activeFolder, keys: keys).chainIsPresent()
+    for identity in target.identities where Base32.isTag(identity) {
+      let local = DeleteTarget(folder: folder.path, tag: keys.chainTag, identity: identity)
+      if live, try !local.matchesIdentity(at: chain, identity: identity) { continue }
+      if !live, try local.ownedAside(in: folder, names: names) != nil { return .removed }
+      for name in names where !live || identity == primary || name.hasSuffix(".request.marker") {
+        guard try Self.deletionIdentity(name, tag: keys.chainTag, folder: folder) == identity else { continue }
+        return live ? .live(local, name) : .removed
+      }
+    }
+    return nil
   }
 
   func deletionInProgress() throws -> Bool {
@@ -522,6 +562,38 @@ public final class SyncVault {
       }
     }
     return false
+  }
+
+  func recordIdentities(previous: DeleteTarget?, folder: String, admitted: () -> Bool,
+    save: (DeleteTarget) throws -> Void, failed: () -> Void) {
+    guard let target = try? authenticatedDeleteTarget(previous: previous, folder: folder, admitted: admitted), admitted() else { return }
+    do { try save(target) } catch { failed() }
+  }
+
+  func authenticatedDeleteTarget(previous: DeleteTarget?, folder: String, admitted: () -> Bool) throws -> DeleteTarget? {
+    guard admitted(), chainExists() else { return nil }
+    return try coordinate(reading: chainURL) { chain in
+      guard try Self.chainIdentity(at: chain, name: Self.deletedMarkerName) == nil else { return nil }
+      if let previous, previous.tag != keys.chainTag || previous.folder != folder { return nil }
+      let primary: String
+      let aliases: [String]
+      if let canonical = try Self.chainIdentity(at: chain, name: Self.chainIdentityName) {
+        guard previous == nil || previous?.identities.contains(canonical) == true else { return nil }
+        primary = canonical
+        aliases = []
+      } else {
+        let live = Set(try Self.chainIdentities(at: chain).values)
+        guard let first = live.min(), previous?.identities.isDisjoint(with: live) != true else { return nil }
+        primary = previous?.identity ?? first
+        let known = previous?.identities ?? [primary]
+        let candidates = known.subtracting([primary]).sorted() + live.subtracting(known).sorted()
+        if candidates.count > 7 { NativeSyncDiagnostic.identityLimit.log(count: candidates.count - 7, type: .error) }
+        aliases = candidates.prefix(7).sorted()
+      }
+      guard previous?.identity != primary || (previous?.aliases ?? []) != aliases,
+        try authenticatedApp(at: chain, admitted: admitted), admitted(), try !deletionInProgress() else { return nil }
+      return DeleteTarget(folder: folder, tag: keys.chainTag, identity: primary, aliases: aliases.isEmpty ? nil : aliases)
+    }
   }
 
   public func deleteTarget() throws -> DeleteTarget? {

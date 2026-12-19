@@ -32,7 +32,6 @@ export type SealedValue = { o: string; u: string; s: string };
 
 type SyncNative = {
   nativeSyncEnabled?(): boolean;
-  decideSyncEngine?(): Promise<"swift" | "fallback" | "repair">;
   setNativeTypeSynced?(type: string, enabled: boolean): Promise<boolean>;
   setNativeProfileSynced?(profile: string, enabled: boolean): Promise<boolean>;
   publishPresentation?(json: string): void;
@@ -43,8 +42,6 @@ type SyncNative = {
   stopNativeInstallation?(deleteData: boolean, redesign: boolean): Promise<"stopped" | "deletionRefusedDuringPairing" | "refused">;
   completeNativePairing?(transaction: string): Promise<boolean>;
   nativeSyncMetadataAdmitted?(): boolean;
-  nativeLifecyclePending?(): boolean;
-  recoverNativeLifecycleForLegacy?(): Promise<boolean>;
   nativeCheckpointPending?(): boolean;
   writeNativeSyncPreferences?(expected: string | null, contents: string): Promise<boolean>;
   recordedSyncDeleteTarget?(account: string, folder: string): { tag?: string; identity?: string; container?: string } | null;

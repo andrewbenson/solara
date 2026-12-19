@@ -194,7 +194,7 @@ enum NativeSettingsWindow {
   }
 
   static func bundledSiteIcon(_ name: String) -> NSImage? {
-    guard let url = Bundle.main.resourceURL?.appendingPathComponent("assets/assets/site-icons/\(name).png") else { return nil }
+    guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "site-icons") else { return nil }
     return NSImage(contentsOf: url)
   }
 

@@ -262,11 +262,11 @@ public struct SyncFolderMove: Sendable {
   }
 
   public func advance(authorized: Bool, admitted: () -> Bool = { true },
-    alreadyAdopted: Bool = false, boundary: (Boundary) throws -> Void = { _ in }) throws -> Route {
+    alreadyAdopted: Bool = false, retireDeleted: Bool = true, boundary: (Boundary) throws -> Void = { _ in }) throws -> Route {
     try admit(admitted)
     let route = alreadyAdopted ? (try deleted(preferContainer: true) ? .deleted : .container) : try route()
     if route == .deleted {
-      if let container = locations.container { try? finishRequestedRetirement(in: container, admitted: admitted) }
+      if retireDeleted, let container = locations.container { try? finishRequestedRetirement(in: container, admitted: admitted) }
       return .deleted
     }
     guard let container = locations.container else { return route }
@@ -274,6 +274,7 @@ public struct SyncFolderMove: Sendable {
       if !alreadyAdopted, kind(chain(in: locations.legacy)) == .directory,
         (try? fenced()) != true, (try? readyUploaded(in: container)) != true { return .legacy }
       try hydrateChain(in: container)
+      guard try directory(chain(in: container)) else { return .waiting }
       try? copyChainIdentity(into: container, admitted: admitted)
       _ = try? sweep(into: container, activated: true, admitted: admitted, boundary: boundary)
       if (try? publishFence(admitted: admitted)) == true { try boundary(.fenced) }
@@ -286,7 +287,7 @@ public struct SyncFolderMove: Sendable {
       guard authorized || started else { return route }
       let source = try directory(legacyChain) ? locations.legacy : frozen
       guard try directory(chain(in: source)) else {
-        if started, route == .legacy, try directory(locations.legacy) { return .deleted }
+        if started { return .waiting }
         return route
       }
       let sourceVault = SyncVault(folder: source, keys: keys)
@@ -318,7 +319,8 @@ public struct SyncFolderMove: Sendable {
       try boundary(.copied)
       try admit(admitted)
       try boundary(.verified)
-      guard try !deleted(), try directory(legacyChain) || directory(chain(in: frozen)) else { return .deleted }
+      guard try !deleted() else { return .deleted }
+      guard try directory(legacyChain) || directory(chain(in: frozen)) else { return .waiting }
       let bytes = Data(inventory.sorted().joined(separator: "\n").utf8)
       let proof = chain(in: container).appendingPathComponent(".move-inventories")
         .appendingPathComponent(keys.tag("icloud-inventory/" + String(decoding: bytes, as: UTF8.self)))
@@ -340,9 +342,12 @@ public struct SyncFolderMove: Sendable {
 
   func finishRequestedRetirement(in container: URL, admitted: () -> Bool) throws {
     let vault = SyncVault(folder: container, keys: keys)
-    guard let request = try vault.deletionRequest() else { return }
-    guard try request.deleteCopy(admitted: admitted, mayRetireLiveChain: admitted, boundary: { _ in }) == .deleted else { return }
-    try checkUploaded(request.evidence("complete.marker"))
+    guard let evidence = try vault.deletionRequest() else { return }
+    try finishRetirement(evidence, in: container, admitted: admitted)
+  }
+
+  func finishRetirement(_ evidence: SyncVault.DeletionEvidence, in container: URL, admitted: () -> Bool) throws {
+    if let marker = try evidence.retire(in: container, admitted: admitted) { try checkUploaded(marker) }
   }
 
   func publishStandalone(in folder: URL) throws {

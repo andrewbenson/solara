@@ -140,6 +140,98 @@ final class SyncVaultTests: XCTestCase {
     XCTAssertEqual(try target.delete(), .deleted)
   }
 
+  func testCanonicalIdentityExcludesRestoredLegacy() throws {
+    try vault.createChain()
+    try vault.write(scope: "app", payload: Data("current".utf8))
+    let current = try XCTUnwrap(vault.deleteTarget())
+    let old = SyncKeys.newFileId()
+    try Data(old.utf8).write(to: vault.chainURL.appendingPathComponent(".chain-id-" + old))
+    let observed = try vault.authenticatedDeleteTarget(previous: current, folder: current.folder, admitted: { true }) ?? current
+    XCTAssertEqual(observed, current)
+    for suffix in ["complete.marker", "request.marker"] {
+      let stale = SyncVault.DeleteTarget(folder: current.folder, tag: current.tag, identity: old)
+      try Data(old.utf8).write(to: stale.evidence(suffix))
+      XCTAssertNil(try vault.deletionEvidence(for: observed))
+      XCTAssertTrue(vault.chainExists())
+      XCTAssertEqual(try stale.delete(), .replaced)
+    }
+  }
+
+  func testLegacyRecordLimit() throws {
+    try vault.write(scope: "app", payload: Data("current".utf8))
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    let first = try XCTUnwrap(vault.deleteTarget())
+    for _ in 0..<10 {
+      let id = SyncKeys.newFileId()
+      try Data(id.utf8).write(to: vault.chainURL.appendingPathComponent(".chain-id-" + id))
+    }
+    let saved = try XCTUnwrap(vault.authenticatedDeleteTarget(previous: first, folder: first.folder, admitted: { true }))
+    XCTAssertEqual(saved.identities.count, 8)
+    XCTAssertEqual(saved.identity, first.identity)
+    XCTAssertNil(try vault.authenticatedDeleteTarget(previous: saved, folder: first.folder, admitted: { true }))
+  }
+
+  func testRecordSaveFailureRetriesNextCycle() throws {
+    try vault.createChain()
+    try vault.write(scope: "app", payload: Data("current".utf8))
+    var saved: SyncVault.DeleteTarget?
+    var failures = 0
+    for cycle in 0...1 {
+      vault.recordIdentities(previous: saved, folder: folder.path, admitted: { true }, save: { target in
+        if cycle == 0 { throw CocoaError(.fileWriteUnknown) }
+        saved = target
+      }, failed: { failures += 1 })
+      XCTAssertEqual(failures, 1)
+      XCTAssertEqual(saved != nil, cycle == 1)
+    }
+  }
+
+  func testOnlyAuthenticatedLiveAliasesProveDeletion() throws {
+    try vault.write(scope: "app", payload: Data("older writer".utf8))
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    let a = try XCTUnwrap(vault.deleteTarget())
+    let identity = try XCTUnwrap(a.identity)
+    let path = vault.chainURL.appendingPathComponent(".chain-id-" + identity)
+    try FileManager.default.removeItem(at: path)
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    let b = try XCTUnwrap(vault.deleteTarget())
+    XCTAssertNotEqual(a.identity, b.identity)
+    try Data(identity.utf8).write(to: path)
+    let shared = try XCTUnwrap(vault.authenticatedDeleteTarget(previous: b, folder: b.folder, admitted: { true }))
+    XCTAssertEqual(shared.identity, b.identity)
+    let completion = a.evidence("complete.marker")
+    try Data(identity.utf8).write(to: completion)
+    XCTAssertNil(try vault.deletionEvidence(for: shared))
+    XCTAssertNotNil(try vault.deletionEvidence(for: a))
+    try FileManager.default.removeItem(at: completion)
+    let other = a
+    let marker = folder.appendingPathComponent(".deleted-" + (try XCTUnwrap(other.tag)) + "-" + (try XCTUnwrap(other.identity)) + ".request.marker")
+    try Data(try XCTUnwrap(other.identity).utf8).write(to: marker)
+    XCTAssertNotNil(try vault.deletionEvidence(for: shared))
+    XCTAssertNil(try vault.deletionEvidence(for: b))
+    try FileManager.default.removeItem(at: marker)
+    XCTAssertEqual(try other.delete(), .deleted)
+    XCTAssertNotNil(try vault.deletionEvidence(for: shared))
+    try vault.createChain()
+    XCTAssertNil(try vault.deletionEvidence(for: shared))
+  }
+
+  func testRetirementCannotSwitchToAnotherMarker() throws {
+    try vault.write(scope: "app", payload: Data("current".utf8))
+    try vault.adoptLegacyChainIdentity(admitted: { true })
+    let first = try XCTUnwrap(vault.deleteTarget())
+    let id = SyncKeys.newFileId()
+    try Data(id.utf8).write(to: vault.chainURL.appendingPathComponent(".chain-id-" + id))
+    let shared = try XCTUnwrap(vault.authenticatedDeleteTarget(previous: first, folder: first.folder, admitted: { true }))
+    let other = SyncVault.DeleteTarget(folder: first.folder, tag: first.tag, identity: id)
+    try Data(id.utf8).write(to: other.evidence("request.marker"))
+    let confirmed = try XCTUnwrap(vault.deletionEvidence(for: shared))
+    try FileManager.default.removeItem(at: other.evidence("request.marker"))
+    try Data(try XCTUnwrap(first.identity).utf8).write(to: first.evidence("request.marker"))
+    XCTAssertNil(try confirmed.retire(in: folder, admitted: { true }))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: vault.chainURL.path))
+  }
+
   func testConcurrentLegacyIdentitiesRemainValid() throws {
     for useSecond in [false, true] {
       try vault.write(scope: "app", payload: Data("older writer".utf8))

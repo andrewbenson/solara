@@ -152,7 +152,8 @@ public actor NativeSyncCheckpointStorage {
   }
 
   public func admitReplica(
-    sealedPasswords: Bool, now: Double, repairing: Bool, expectedMetadata: String?
+    sealedPasswords: Bool, now: Double, repairing: Bool, expectedMetadata: String?,
+    requireAuthenticatedManifest: Bool = false
   ) throws -> NativeSyncRecoveryAdmission {
     try recover()
     return try files.withExclusiveAccess(wait: true) {
@@ -168,7 +169,8 @@ public actor NativeSyncCheckpointStorage {
           guard let expectedMetadata, case .admitted(let metadata) = LegacySyncMetadata(.contents(expectedMetadata)),
             metadata["checkpointFormat"] == 1 else { throw Failure.refused }
         }
-        return try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: true, repair: .perform)
+        return try admission(sealedPasswords: sealedPasswords, now: now, allowMissingState: true,
+          repair: .perform, requireAuthenticatedManifest: requireAuthenticatedManifest)
       }
     }
   }
@@ -180,6 +182,34 @@ public actor NativeSyncCheckpointStorage {
       return true
     }
     return planned == true && admitted()
+  }
+
+  public func hasSealedLocalEvidence() throws -> Bool {
+    try files.withExclusiveAccess {
+      try checkAdmission()
+      let metadata = try documentRead(files.read(Self.metadataName))
+      guard let text = metadata.contentsForCheckpoint, let state = Self.stateName(for: text) else { throw Failure.refused }
+      let namespace = state.jsSlice(0, -LegacySyncRecovery.stateName.jsLength)
+      if authenticatesSealed(try files.read(state), kind: .state) { return true }
+      if authenticatesSealed(try files.readEvidence(namespace + LegacySyncRecovery.journalName), kind: .journal) { return true }
+      for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+        try checkAdmission()
+        guard name.jsStartsWith(namespace) else { continue }
+        let local = name.jsSlice(namespace.jsLength)
+        if let batch = LegacySyncBatchName.parse(local),
+          authenticatesSealed(try files.readEvidence(name), kind: .journal, part: batch.part) { return true }
+        if let delta = LegacySyncDeltaName.parse(local),
+          authenticatesSealed(try files.readEvidence(name), kind: .state, part: delta.part) { return true }
+      }
+      return false
+    }
+  }
+
+  private func authenticatesSealed(_ bytes: Data?, kind: LocalDocuments.Kind, part: String? = nil) -> Bool {
+    guard let bytes, let text = String(data: bytes, encoding: .utf8), let envelope = Data(base64Encoded: text),
+      part == nil || part.flatMap(NativeWireKeys.decode) != nil
+    else { return false }
+    return (try? keys.open(envelope, scopeTag: "local", fileId: kind.fileId(part: part.flatMap(NativeWireKeys.decode)))) != nil
   }
 
   public func removeSupersededDeltas(sealedPasswords: Bool, generation: Double) throws {
@@ -317,7 +347,8 @@ public actor NativeSyncCheckpointStorage {
   private typealias OpenedCheckpoint = (read: LegacySyncLocalRead, manifest: NativeSyncCheckpointParts.Manifest?)
 
   private func admission(
-    sealedPasswords: Bool, now: Double, allowMissingState: Bool, repair: Repair? = nil, opened: OpenedCheckpoint? = nil
+    sealedPasswords: Bool, now: Double, allowMissingState: Bool, repair: Repair? = nil,
+    requireAuthenticatedManifest: Bool = false, opened: OpenedCheckpoint? = nil
   ) throws -> NativeSyncRecoveryAdmission {
     let metadata = try documentRead(files.read(Self.metadataName))
     guard case .admitted(let before) = LegacySyncMetadata(metadata),
@@ -329,6 +360,7 @@ public actor NativeSyncCheckpointStorage {
     let unreadableManifest = segmented && repair != nil && (try? documentRead(rawState)) == nil ? rawState : nil
     let savedState = try unreadableManifest == nil ? documentRead(rawState) : .failure("Invalid manifest encoding")
     let openedState = try opened ?? openState(rawState, name: stateName, segmented: segmented, sealedPasswords: sealedPasswords)
+    if requireAuthenticatedManifest, segmented, rawState != nil, openedState.manifest == nil { throw Failure.refused }
     guard !segmented || sealedPasswords || openedState.manifest?.sealedPasswords == false else { throw Failure.refused }
     let listing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     let deltas = listing.filter { $0.jsStartsWith(namespace + LegacySyncRecovery.deltaPrefix) }
@@ -337,15 +369,16 @@ public actor NativeSyncCheckpointStorage {
     for name in deltas + batches + [namespace + LegacySyncRecovery.journalName] {
       try checkAdmission()
       let journal = name.jsEquals(namespace + LegacySyncRecovery.journalName)
+      let local = name.jsSlice(namespace.jsLength)
+      if !journal, LegacySyncBatchName.parse(local) == nil, LegacySyncDeltaName.parse(local) == nil { throw Failure.refused }
       let bytes = try files.readEvidence(name)
       let read = try journal ? documentRead(bytes) : evidenceRead(bytes)
-      if allowMissingState, repair == nil, name.jsStartsWith(namespace + LegacySyncRecovery.batchPrefix) {
-        if read == .missing || read == .contents("") { throw Failure.refused }
-      }
-      reads[name.jsSlice(namespace.jsLength)] = read
+      reads[local] = read
     }
     let header = openedState.manifest?.header
     let generationFloor = header?["~device"] == before["deviceId"] ? header?["~n"]?.number ?? 0 : 0
+    let baseGeneration = openedState.read.value?["~n"]?.number ?? header?["~n"]?.number
+    var firstBatches: [JSKey: [Double: JSONValue]] = [:]
     let recovery = try LegacySyncRecovery.load(
       document: before, deltas: deltas.map { $0.jsSlice(namespace.jsLength) },
       batches: batches.map { $0.jsSlice(namespace.jsLength) }, sealedPasswords: sealedPasswords, now: now,
@@ -355,23 +388,42 @@ public actor NativeSyncCheckpointStorage {
       if name == LegacySyncRecovery.stateName { return openedState.read }
       let read = reads[name] ?? .missing
       let opened = LegacySyncLocalRead(read, kind: kind, part: part, sealedPasswords: sealedPasswords, keys: keys)
-      if allowMissingState, repair == nil, kind == .journal, part != nil, opened.value == nil { throw Failure.refused }
+      if kind == .journal {
+        guard !opened.holdsJournal else { throw Failure.refused }
+        if let value = opened.value {
+          guard let lists = value["journal"]?.object,
+            lists.values.allSatisfy({ $0.array?.allSatisfy { readableBatch($0) } == true })
+          else { throw Failure.refused }
+          if savedState == .contents("") && !segmented {
+            if let id = LegacySyncBatchName.parse(name), lists.count != 1 || lists[id.scope] == nil { throw Failure.refused }
+            for (scope, list) in lists {
+              for batch in list.array ?? [] {
+                guard let sequence = batch["seq"]?.number, batch["device"] == before["deviceId"],
+                  batch["ops"]?.array?.isEmpty == false else { throw Failure.refused }
+                if let previous = firstBatches[JSKey(scope), default: [:]].updateValue(batch, forKey: sequence),
+                  previous != batch { throw Failure.refused }
+              }
+            }
+          }
+        } else if part != nil {
+          throw Failure.refused
+        }
+      }
+      if let delta = LegacySyncDeltaName.parse(name), delta.generation >= (baseGeneration ?? 0), opened.value == nil {
+        throw Failure.refused
+      }
       return opened
     }
-    let clearedInstallation = savedState == .contents("") && batches.isEmpty && before["profiles"]?.object?.isEmpty == true
-      && (before["seqs"] == nil || before["seqs"]?.object?.isEmpty == true)
-    var rebuildingMissing = allowMissingState && !segmented
-      && (savedState == .missing || clearedInstallation) && deltas.isEmpty
+    let explicitClear = batches.isEmpty && reads[LegacySyncRecovery.journalName] == .contents("")
+      && before["profiles"]?.object?.isEmpty == true
+      && (before["seqs"] == nil || before["seqs"]?.object?.values.allSatisfy { $0 == .number(0) } == true)
+    let blankAllowed = savedState == .contents("") && !segmented && deltas.isEmpty
+      && recovery.removals.isEmpty && (explicitClear || Self.firstJournalCovers(before, journal: recovery.journal))
+    var rebuildingMissing = allowMissingState && !segmented && (savedState == .missing || blankAllowed) && deltas.isEmpty
     if repair != nil {
-      guard recovery.repairing, !recovery.journalRefused, !recovery.legacyJournalRead.holdsJournal,
+      guard recovery.repairing, (segmented || !openedState.read.holdsJournal),
         recovery.recordsKnown || recovery.rebuildsUnknownState,
-        try (recovery.stateRead.value != nil || opensInNeitherFormat(savedState, kind: .state, part: nil, sealedPasswords: sealedPasswords)),
-        try recovery.removals.allSatisfy({ name in
-          guard let id = LegacySyncBatchName.parse(name) else { return true }
-          let read = reads[name] ?? .missing
-          if LegacySyncLocalRead(read, kind: .journal, part: id.part, sealedPasswords: sealedPasswords, keys: keys).value != nil { return true }
-          return try opensInNeitherFormat(read, kind: .journal, part: id.part, sealedPasswords: sealedPasswords)
-        })
+        segmented || savedState != .contents("") || blankAllowed
       else { throw Failure.refused }
       rebuildingMissing = !recovery.recordsKnown
     } else if allowMissingState {
@@ -399,6 +451,26 @@ public actor NativeSyncCheckpointStorage {
       }
     }
     return NativeSyncRecoveryAdmission(recovery: recovery, checkpoint: checkpoint, journal: journal)
+  }
+
+  private static func firstJournalCovers(_ document: JSONObject, journal: JSONObject) -> Bool {
+    guard document["v"] == 1, let sequences = (document["seqs"] ?? [:]).object,
+      let profiles = document["profiles"]?.object, !journal.isEmpty else { return false }
+    var scopes: Set<JSKey> = [JSKey("app")]
+    for link in profiles.values {
+      guard let id = link["syncId"]?.string, !id.isEmpty else { return false }
+      scopes.insert(JSKey("p:" + id))
+    }
+    guard sequences.keys.allSatisfy({ scopes.contains(JSKey($0)) }), journal.keys.allSatisfy({ scopes.contains(JSKey($0)) }) else { return false }
+    for scope in scopes.map(\.text) {
+      guard let written = (sequences[scope] ?? 0).number, written >= 0,
+        let batches = journal[scope]?.array, !batches.isEmpty, written <= Double(batches.count),
+        written.rounded() == written else { return false }
+      for (index, batch) in batches.enumerated() {
+        guard batch["seq"] == .number(Double(index + 1)), batch["device"] == document["deviceId"] else { return false }
+      }
+    }
+    return true
   }
 
   private func openState(

@@ -100,9 +100,7 @@ import Testing
     let release = Self.passed(Self.arguments(environment, development: false))
     #expect(release == Self.tokenArguments + [Self.bundle])
     let development = Self.passed(Self.arguments(environment, development: true))
-    #expect(development == [
-      "--env", "SOLARA_JS_LOCATION=localhost:1", "--env", "\(LaunchSwitch.nativeWindowLayout.rawValue)=1",
-    ] + Self.tokenArguments + [Self.bundle])
+    #expect(development == ["--env", "SOLARA_JS_LOCATION=localhost:1"] + Self.tokenArguments + [Self.bundle])
     #expect(!development.contains { $0.contains("SOLARA_TEST_") || $0.contains("DYLD_") })
     #expect(!(SafeModeRelaunch.passedVariables + SafeModeRelaunch.developmentVariables).contains { $0.hasPrefix("SOLARA_TEST_") })
   }

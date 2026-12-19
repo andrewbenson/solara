@@ -228,7 +228,7 @@ final class SolaraHistoryClient: EngineClient {
 
   func bundledFavicon(page: String, dark: Bool) async -> Data? {
     guard let name = BundledSiteIcons.name(for: page, dark: dark),
-      let url = Bundle.main.resourceURL?.appendingPathComponent("assets/assets/site-icons/\(name).png") else { return nil }
+      let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "site-icons") else { return nil }
     return try? Data(contentsOf: url)
   }
 

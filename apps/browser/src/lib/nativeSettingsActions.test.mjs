@@ -11,12 +11,12 @@ for (const pane of ["Privacy", "Autofill", "Passwords"]) {
   });
 }
 
-test("native launch admits Swift Sync only after engine selection, with React Native on or off", () => {
+test("native launch attaches Swift Sync after the store opens", () => {
   const sync = source("../../../../packages/sync/ios/SyncModule.swift");
   const launch = source("../../../../packages/settings/ios/WindowShell/NativeLaunchWork.swift");
   const delegate = source("../../macos/Solara-macOS/AppDelegate.swift");
-  assert.match(sync, /return NativeSyncSelection\.latch\.decided == \.swift/);
-  assert.match(sync, /await decideSyncEngine\(\)[\s\S]*?guard engine == NativeSyncEngine\.swift\.rawValue[\s\S]*?attachNativeSync\(\)/);
+  assert.match(sync, /guard syncStoreAvailable\(\) else \{[\s\S]*?attachNativeSync\(\)/);
+  assert.doesNotMatch(sync, /repairWithJavaScript|declineNativeSync|recoverNativeLifecycleForLegacy/);
   assert.match(sync, /public static func installAtLaunch\(\) \{[\s\S]*?startNativeSync\(\)\n  \}/);
   assert.doesNotMatch(sync, /ReactNativeLaunch\.startsThisLaunch, (headless|driver)Owner == nil/);
   assert.match(launch, /\("sync", SyncModule\.installAtLaunch\)/);
@@ -26,4 +26,17 @@ test("native launch admits Swift Sync only after engine selection, with React Na
 
 test("memory trimming can run without the Settings JS bridge", () => {
   assert.equal(/SettingsJS/.test(source("../../../../packages/settings/ios/Services/NativeMemoryTrim.swift")), false);
+});
+
+test("Settings and history load site icons copied by the native resource phase", () => {
+  const project = source("../../macos/Solara.xcodeproj/project.pbxproj");
+  const phase = project.split("/* Begin PBXResourcesBuildPhase section */")[1].split("/* End PBXResourcesBuildPhase section */")[0];
+  const folder = project.match(/(\w+)(?: \/\*[^\n]*?\*\/)? = \{isa = PBXFileReference;[^\n]*path = (?:")?\.\.\/assets\/site-icons(?:")?;/)?.[1];
+  assert.ok(folder, "site icons have a native folder reference");
+  const copy = project.match(new RegExp(`(\\w+)(?: /\\*[^\\n]*?\\*/)? = \\{isa = PBXBuildFile; fileRef = ${folder}(?: /\\*[^\\n]*?\\*/)?;`))?.[1];
+  assert.ok(copy && phase.includes(copy), "the native Resources phase copies the folder");
+  for (const file of ["NativeHistoryCatalog", "NativeSettingsWindow"]) {
+    const swift = source(`../../../../packages/settings/ios/${file}.swift`);
+    assert.match(swift, /subdirectory: "site-icons"/);
+  }
 });

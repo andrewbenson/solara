@@ -138,7 +138,7 @@ for (const [version, concurrent] of [[3, false], [3, true], [3, "during"], [4, f
   test(`a settings toggle preserves v${version} after a Swift projection (concurrent=${concurrent})`, async () => {
     const heldWrite = ["opposite", "opposite-success", "presentation", "projection-between-toggles"].includes(concurrent);
     const failingWrite = concurrent === "refused" || concurrent === "rejected";
-    const translated = source.slice(source.indexOf("let recoveringNativeState"), source.indexOf("type Journal"));
+    const translated = source.slice(source.indexOf("let nativeCheckpointOnly"), source.indexOf("type Journal"));
     const save = source.slice(source.indexOf("function saveNativePreferences"), source.indexOf("function receiptMetadata"));
     const projection = source.slice(source.indexOf("let nativeOwner:"), source.indexOf("const jsReplica"));
     const toggle = source.slice(source.indexOf("export function setTypeSynced"), source.indexOf("export function setProfileSynced")).replace(/^export /, "");
@@ -352,7 +352,7 @@ for (const scenario of ["success", "before-marker", "after-marker", "mid-delete"
 
 for (const v of [3, 4]) {
   test(`JS presents native-only metadata and forwards Stop for disk v${v}`, async () => {
-    const loader = source.slice(source.indexOf("let recoveringNativeState"), source.indexOf("type Journal"));
+    const loader = source.slice(source.indexOf("let nativeCheckpointOnly"), source.indexOf("type Journal"));
     const start = source.slice(source.indexOf("function startAdmittedSync("), source.indexOf("  if (__DEV__) {\n    (globalThis as { acSync?: object })")) + "\n}";
     const settings = source.slice(source.indexOf("export async function stopSyncForSettings("), source.indexOf("export async function stopSync(")).replace(/^export /, "");
     const stop = source.slice(source.indexOf("async function stopSyncInstallation("), source.indexOf("async function turnOff("));

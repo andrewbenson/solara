@@ -17,39 +17,12 @@ public enum LaunchSwitch: String, CaseIterable, Sendable {
   case nativeBookmarksBar = "SOLARA_NATIVE_BOOKMARKS_BAR"
   case nativeBookmarks = "SOLARA_NATIVE_BOOKMARKS"
   case syncRedesign = "SOLARA_SYNC_REDESIGN"
-  case nativeServices = "SOLARA_NATIVE_SERVICES"
 
-  public static let experiments: [LaunchSwitch] = [
-    .nativeShell, .shellPanes, .nativeTopStrip,
-  ]
-  static let storedInDevelopment: Set<LaunchSwitch> = [
-    .nativeShell, .shellPanes, .nativePagesPool, .shellMainTop, .nativeTopStrip,
-    .nativeBookmarksBar,
-  ]
-  static let developmentOnly: Set<LaunchSwitch> = [.syncRedesign, .nativeBookmarks]
-  public static let onByDefault: Set<LaunchSwitch> = [
-    .nativeWindowLayout, .nativeShell, .nativeTopStrip, .nativeBookmarksBar, .nativeBookmarks,
-    .shellPanes, .nativePagesPool, .shellMainTop,
-  ]
-
-  public var needs: [LaunchSwitch] {
-    switch self {
-    case .shellPanes, .nativePagesPool, .nativeBookmarksBar: [.nativeShell]
-    case .nativeWindowLayout: [.nativeShell, .shellMainTop, .nativeTopStrip]
-    case .shellMainTop: [.shellPanes, .nativePagesPool]
-    default: []
-    }
-  }
-
-  public func storable(distribution: Bool) -> Bool {
-    distribution ? Self.experiments.contains(self) && !Self.onByDefault.contains(self) : Self.storedInDevelopment.contains(self)
-  }
 }
 
 public struct LaunchSwitches: Sendable {
   public static let defaultsVariable = "SOLARA_LAUNCH_SWITCHES_DEFAULTS"
   public static let optionVariable = "SOLARA_LAUNCH_SWITCHES_OPTION"
-  static let storedPrefixes = ["SOLARA_NATIVE_", "SOLARA_SHELL_"]
 
   public let isolated: Bool
   public let defaultsSuite: String?
@@ -58,30 +31,16 @@ public struct LaunchSwitches: Sendable {
   public var safeModeAfterFailedLaunches = false
   public var safeModeRequestedAfterFailedOpen = false
   public var countedLaunch = false
-  let environment: [LaunchSwitch: Bool]
-  let stored: [LaunchSwitch: Bool]
+  private let redesign: Bool?
 
-  public init(environment env: [String: String], defaults: UserDefaults?, distribution: Bool, skipStored: Bool) {
+  public init(environment env: [String: String], distribution: Bool) {
     let isolated = env["SOLARA_BACKGROUND"] == "1" || env["SOLARA_DATA_DIR"] != nil
     self.isolated = isolated
     let suite = distribution ? nil : env[Self.defaultsVariable].flatMap { $0.isEmpty ? nil : $0 }
     self.defaultsSuite = suite
     self.distribution = distribution
-    var environment: [LaunchSwitch: Bool] = [:]
-    let ownDataFolder = env["SOLARA_DATA_DIR"].map { !$0.isEmpty } ?? false
-    for name in LaunchSwitch.allCases where (!LaunchSwitch.developmentOnly.contains(name) || (ownDataFolder && !distribution))
-      && (!distribution || name == .nativeWindowLayout || !LaunchSwitch.onByDefault.contains(name)) {
-      if let value = env[name.rawValue].flatMap(Self.parse) { environment[name] = value }
-    }
-    self.environment = environment
-    let readsDefaults = (!isolated || suite != nil) && defaults != nil
-    var stored: [LaunchSwitch: Bool] = [:]
-    if readsDefaults, !skipStored, let defaults {
-      for name in LaunchSwitch.allCases where name.storable(distribution: distribution) {
-        if let value = Self.storedValue(name, in: defaults) { stored[name] = value }
-      }
-    }
-    self.stored = stored
+    let ownDataFolder = env["SOLARA_DATA_DIR"]?.isEmpty == false
+    redesign = ownDataFolder && !distribution ? env[LaunchSwitch.syncRedesign.rawValue].flatMap(Self.parse) : nil
   }
 
   public var usesDefaults: Bool { !isolated || defaultsSuite != nil }
@@ -112,45 +71,17 @@ public struct LaunchSwitches: Sendable {
     }
   }
 
-  public func isOn(_ name: LaunchSwitch, defaultOn: Bool) -> Bool {
-    requested(name, defaultOn: defaultOn) && unmetNeeds(name).isEmpty
-  }
-
-  public func isOn(_ name: LaunchSwitch) -> Bool {
-    isOn(name, defaultOn: LaunchSwitch.onByDefault.contains(name))
-  }
-
-  public func requested(_ name: LaunchSwitch, defaultOn: Bool) -> Bool {
-    if name == .nativeBookmarks { return distribution || environment[name] == true }
-    return environment[name] ?? stored[name] ?? defaultOn
-  }
-
-  public func unmetNeeds(_ name: LaunchSwitch) -> [LaunchSwitch] {
-    name.needs.filter { !isOn($0) }
-  }
-
-  public var refusals: [String] {
-    LaunchSwitch.allCases.compactMap { name in
-      let unmet = unmetNeeds(name)
-      guard !unmet.isEmpty, requested(name, defaultOn: LaunchSwitch.onByDefault.contains(name)) else { return nil }
-      return "\(name.rawValue) is on but stays off: it needs \(unmet.map { "\($0.rawValue)=1" }.joined(separator: " and "))"
+  public func isOn(_ name: LaunchSwitch, defaultOn: Bool = false) -> Bool {
+    switch name {
+    case .syncRedesign: redesign ?? defaultOn
+    default: true
     }
   }
-
-  public func fromEnvironment(_ name: LaunchSwitch) -> Bool { environment[name] != nil }
 
   static func parse(_ text: String) -> Bool? {
     switch text {
     case "1": true
     case "0": false
-    default: nil
-    }
-  }
-
-  static func storedValue(_ name: LaunchSwitch, in defaults: UserDefaults?) -> Bool? {
-    switch defaults?.object(forKey: name.rawValue) {
-    case let text as String: parse(text)
-    case let number as NSNumber: number.intValue == 1 ? true : number.intValue == 0 ? false : nil
     default: nil
     }
   }
@@ -181,7 +112,7 @@ public struct LaunchSwitches: Sendable {
     environment env: [String: String], defaults: UserDefaults, distribution: Bool, optionHeld: () -> Bool, counting: Bool = true,
     confirmSafeMode: () -> Bool = { true }
   ) -> LaunchSwitches {
-    let probe = LaunchSwitches(environment: env, defaults: nil, distribution: distribution, skipStored: false)
+    let probe = LaunchSwitches(environment: env, distribution: distribution)
     #if DEBUG
     if !distribution, counting, env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false,
       env["SOLARA_TEST_FAILED_LAUNCHES"] == "1" {
@@ -192,7 +123,7 @@ public struct LaunchSwitches: Sendable {
     }
     #endif
     if !probe.usesDefaults { return probe }
-    var switches = LaunchSwitches(environment: env, defaults: defaults, distribution: distribution, skipStored: false)
+    var switches = LaunchSwitches(environment: env, distribution: distribution)
     if counting, takeSafeModeRequest(environment: env, defaults: defaults) {
       defaults.set(max(defaults.integer(forKey: failedLaunchesKey), failedLaunchLimit), forKey: failedLaunchesKey)
       switches.countedLaunch = true
@@ -239,7 +170,7 @@ public struct LaunchSwitches: Sendable {
   struct Launch {
     let env = ProcessInfo.processInfo.environment
     let distribution = signedForDistribution() || ProcessInfo.processInfo.environment["SOLARA_RELEASE_LAUNCH"] == "1"
-    var probe: LaunchSwitches { LaunchSwitches(environment: env, defaults: nil, distribution: distribution, skipStored: false) }
+    var probe: LaunchSwitches { LaunchSwitches(environment: env, distribution: distribution) }
     var defaults: UserDefaults { probe.defaultsSuite.flatMap { UserDefaults(suiteName: $0) } ?? .standard }
   }
 
@@ -253,7 +184,7 @@ public struct LaunchSwitches: Sendable {
   static func safeModeAnswer(
     environment env: [String: String], defaults: UserDefaults, distribution: Bool, optionHeld: () -> Bool, confirm: () -> Bool
   ) -> Bool? {
-    let probe = LaunchSwitches(environment: env, defaults: nil, distribution: distribution, skipStored: false)
+    let probe = LaunchSwitches(environment: env, distribution: distribution)
     guard probe.usesDefaults, !safeModeRequestMatches(environment: env, defaults: defaults) else { return nil }
     guard (probe.defaultsSuite != nil && env[optionVariable] == "1") || optionHeld() else { return nil }
     return probe.isolated || confirm()
@@ -265,7 +196,6 @@ public struct LaunchSwitches: Sendable {
       environment: launch.env, defaults: launch.defaults, distribution: launch.distribution, optionHeld: { safeModeAnswer != nil },
       counting: counting, confirmSafeMode: { safeModeAnswer ?? false })
     if let report = switches.safeModeReport { NSLog("[launch switches] %@", report) }
-    for refusal in switches.refusals { NSLog("[launch switches] %@", refusal) }
     return switches
   }
 
@@ -309,48 +239,5 @@ public struct LaunchSwitches: Sendable {
     #else
     false
     #endif
-  }
-}
-
-public struct StoredLaunchSwitches {
-  let defaults: UserDefaults?
-  public let distribution: Bool
-
-  public init(defaults: UserDefaults?, distribution: Bool) {
-    self.defaults = defaults
-    self.distribution = distribution
-  }
-
-  public init(_ running: LaunchSwitches, defaults: UserDefaults = LaunchSwitches.defaults) {
-    self.init(defaults: running.usesDefaults ? defaults : nil, distribution: running.distribution)
-  }
-
-  public var writable: Bool { defaults != nil }
-
-  public func value(_ name: LaunchSwitch) -> Bool? {
-    name.storable(distribution: distribution) ? LaunchSwitches.storedValue(name, in: defaults) : nil
-  }
-
-  public var any: Bool { LaunchSwitch.allCases.contains { value($0) != nil } }
-
-  public func set(_ name: LaunchSwitch, _ on: Bool?) {
-    guard let defaults, name.storable(distribution: distribution) else { return }
-    if let on { defaults.set(on ? "1" : "0", forKey: name.rawValue) } else { defaults.removeObject(forKey: name.rawValue) }
-    removeUnknown()
-  }
-
-  public func clear() {
-    guard let defaults else { return }
-    for name in LaunchSwitch.allCases where name.storable(distribution: distribution) { defaults.removeObject(forKey: name.rawValue) }
-    removeUnknown()
-  }
-
-  func removeUnknown() {
-    guard let defaults else { return }
-    let known = Set(LaunchSwitch.allCases.map(\.rawValue))
-    for key in defaults.dictionaryRepresentation().keys
-    where LaunchSwitches.storedPrefixes.contains(where: key.hasPrefix) && !known.contains(key) {
-      defaults.removeObject(forKey: key)
-    }
   }
 }

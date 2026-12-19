@@ -60,15 +60,13 @@ public protocol AdvancedServices: AnyObject {
 public final class AdvancedPaneModel: SettingsPaneProvider {
   @ObservationIgnored let services: AdvancedServices
   @ObservationIgnored let store: SettingsStoreSource
-  @ObservationIgnored let experiments: ExperimentsModel?
   @ObservationIgnored let hooks: HooksSectionModel?
   var chromium: String??
   var widevine: String???
 
-  public init(services: AdvancedServices, store: SettingsStoreSource, experiments: ExperimentsModel? = nil, hooks: HooksSectionModel? = nil) {
+  public init(services: AdvancedServices, store: SettingsStoreSource, hooks: HooksSectionModel? = nil) {
     self.services = services
     self.store = store
-    self.experiments = experiments
     self.hooks = hooks
   }
 
@@ -195,10 +193,12 @@ struct AdvancedPane: View {
         }
       }
 
-      if let experiments = model.experiments, experiments.revealed {
-        ExperimentsSection(model: experiments)
+      if LaunchSwitches.shared.safeMode {
+        SettingsSection("Safe Mode") {
+          Text("The saved session will return on the next normal launch. Extensions are off for this launch.")
+            .foregroundStyle(.secondary)
+        }
       }
     }
-    .onAppear { model.experiments?.reveal(optionHeld: NSEvent.modifierFlags.contains(.option)) }
   }
 }

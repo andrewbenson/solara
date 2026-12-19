@@ -651,7 +651,22 @@ final class SyncFolderMoveTests: XCTestCase {
     }
   }
 
-  func testOlderDeleteDuringCopyDoesNotLeaveLegacyWaiting() throws {
+  func testAdoptedContainerWaitsForItsChainUntilDeliveryOrDeletion() throws {
+    try withCloud { cloud in
+      let move = cloud.move("mover")
+      let container = try XCTUnwrap(move.locations.container)
+      try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+      XCTAssertEqual(try move.advance(authorized: false, alreadyAdopted: true), .waiting)
+      let vault = SyncVault(folder: container, keys: keys)
+      try vault.createChain()
+      XCTAssertEqual(try move.advance(authorized: false, alreadyAdopted: true), .container)
+      let target = try XCTUnwrap(vault.deleteTarget())
+      XCTAssertEqual(try target.delete(), .deleted)
+      XCTAssertEqual(try move.advance(authorized: false, alreadyAdopted: true), .deleted)
+    }
+  }
+
+  func testMissingLegacyChainDuringCopyWaitsForDeletionEvidence() throws {
     try withCloud { cloud in
       let mover = cloud.move("mover")
       _ = try SyncVault(folder: mover.locations.legacy, keys: keys).write(scope: "app", payload: Data("initial".utf8))
@@ -664,7 +679,7 @@ final class SyncFolderMoveTests: XCTestCase {
       try FileManager.default.removeItem(at: old.chainURL)
       try cloud.capture("old")
       try cloud.deliver(to: "mover")
-      XCTAssertEqual(try mover.advance(authorized: false), .deleted)
+      XCTAssertEqual(try mover.advance(authorized: false), .waiting)
     }
   }
 

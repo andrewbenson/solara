@@ -101,8 +101,11 @@ const group = async (tabIds, name) => {
 const env = { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_DRAW_WINDOWS: "1" };
 try {
   app = await launch(appPath, { data, fresh: true, onboarded: true, env, probe: true,
-    session: session({ settings: { warnBeforeClosingTabGroup: true, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) });
+    session: session({ tabs: [{ id: "before-safe-mode", url: "data:text/html,<title>Before Safe Mode</title>" }],
+      settings: { warnBeforeClosingTabGroup: true, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) });
   await app.waitForSnapshot({}, ({ windows }) => windows.length > 0);
+  const original = await nativeState();
+  assert.ok(original.tabs["before-safe-mode"]);
   assert.equal((await app.probe("settings.workspace", { action: "flush" })).result, "saved");
   await app.quit();
   app = await launch(appPath, {
@@ -115,6 +118,7 @@ try {
   await rep.check("the instance is in safe mode and the native store owns the workspace", async () => {
     const state = await nativeState();
     assert.equal(state.safeMode, true);
+    assert.ok(!state.tabs["before-safe-mode"], "safe mode skips the original workspace");
     assert.equal(state.settings.warnBeforeClosingTabGroup, true, "safe mode read the saved settings");
     assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
     assert.equal((await sheet("enableSheets")).enabled, true);
@@ -178,6 +182,9 @@ try {
     await app.waitForSnapshot({}, ({ windows }) => windows.length > 0);
     const state = await nativeState();
     assert.equal(state.safeMode, false);
+    assert.equal(state.tabs["before-safe-mode"]?.url, original.tabs["before-safe-mode"].url, "the original tab returns");
+    assert.deepEqual(Object.keys(state.tabs), Object.keys(original.tabs), "safe-mode tabs did not replace the original workspace");
+    assert.deepEqual(Object.keys(state.groups), Object.keys(original.groups));
     assert.equal(Object.values(state.groups).some(({ name }) => name === "Menu"), false, "no group from safe mode");
     assert.equal(Object.values(state.tabs).some(({ url }) => url === DROPPED), false, "no tab from safe mode's drop");
   });

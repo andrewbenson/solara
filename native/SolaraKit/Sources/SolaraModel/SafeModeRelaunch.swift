@@ -9,7 +9,7 @@ public enum SafeModeRelaunch {
   public static let waitThenOpenScript =
     #"pid=$1; limit=$2; executable=$3; shift 3; n=0; while kill -0 "$pid" 2>/dev/null; do n=$((n+1)); if [ "$n" -gt "$limit" ]; then /usr/bin/logger -t Solara "safe mode relaunch gave up: the failed instance was still running"; exit 0; fi; sleep 0.1; done; if /bin/ps -axo comm= | /usr/bin/grep -Fxq -- "$executable"; then /usr/bin/logger -t Solara "safe mode relaunch skipped: Solara is already running from this bundle"; exit 0; fi; exec /usr/bin/open -n "$@""#
   public static let passedVariables = ["SOLARA_DATA_DIR", "SOLARA_BACKGROUND", LaunchSwitches.defaultsVariable]
-  public static let developmentVariables = ["SOLARA_REMOTE_DEBUGGING_PORT", "SOLARA_JS_LOCATION", LaunchSwitch.nativeWindowLayout.rawValue]
+  public static let developmentVariables = ["SOLARA_REMOTE_DEBUGGING_PORT", "SOLARA_JS_LOCATION"]
   public static let helperEnvironment = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
   public static let fixedArgumentCount = 7
 

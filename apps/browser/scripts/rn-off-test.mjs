@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { futureFixtureDelta, misnamedFixtureBatch } from "../../../packages/sync/scripts/local-sync-fixture.mjs";
+import { listSyncFiles } from "../../../packages/sync/scripts/e2e-files.mjs";
 import { seedCommitted } from "../../../packages/sync/scripts/committed-join-fixture.mjs";
 import { join, resolve } from "node:path";
 import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
@@ -55,8 +57,7 @@ listener this script owns, so any request React Native makes for its bundle or t
 --omnibox-only runs the command panel check alone in audit or calibrate.
 
 A check that fails today for a known reason is an expected failure (XFAIL, with its reason in EXPECTED) and keeps the
-run green; one that then passes fails the run with "drop the xfail", so the list only ever shrinks. Run it with
-SOLARA_NATIVE_WINDOW_LAYOUT=0 and =1 to check both layout paths.`;
+run green; one that then passes fails the run with "drop the xfail", so the list only ever shrinks. The layout leg checks that retired interface overrides leave the native layout in place.`;
 
 const args = process.argv.slice(2);
 if (args.includes("--list")) {
@@ -80,7 +81,7 @@ assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vis
 for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--list)`);
 const legs = picked.length ? picked : DEFAULT_LEGS;
 const omniboxOnly = args.includes("--omnibox-only");
-const layout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "0" ? "legacy" : "native";
+const layout = "native";
 const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
 const downloadsDir = join(scratch, "downloads");
 mkdirSync(downloadsDir);
@@ -845,32 +846,20 @@ async function runNativeSync() {
       after?.(files, left);
       return result;
     });
-    await damagedLeg("damaged-batch", (files) => {
-      writeFileSync(files.path("sync-journal-b-0061-99.nns"), "damaged fixture");
-    }, (files) => assert.equal(existsSync(files.path("sync-journal-b-0061-99.nns")), false, "the damaged batch was removed"));
-    await damagedLeg("missing-delta", (files) => {
-      writeFileSync(files.path(`sync-state-d-${files.device}-999999-0-1.nns`), "");
-    });
-    await damagedLeg("delta-gap", (files) => {
-      writeFileSync(files.path(`sync-state-d-${files.device}-from-a-newer-build.nns`), "newer fixture");
-    }, (files) => assert.equal(existsSync(files.path(`sync-state-d-${files.device}-from-a-newer-build.nns`)), false,
-      "the unreadable delta was removed with the repaired state's compaction"));
-    await damagedLeg("unreadable-state", (files) => {
+    await damagedLeg("misnamed-batch", () => misnamedFixtureBatch(b.data, 99),
+      (_, path) => assert.equal(existsSync(path), false, "the authenticated misnamed batch was removed"));
+    await damagedLeg("delta-gap", () => futureFixtureDelta(b.data));
+    await damagedLeg("missing-state", (files) => {
       const before = readFileSync(files.path("sync-state.nns"));
-      writeFileSync(files.path("sync-state.nns"), "damaged state fixture");
+      rmSync(files.path("sync-state.nns"));
       return before;
     }, (files, before) => {
-      const after = readFileSync(files.path("sync-state.nns"), "utf8");
-      assert.notEqual(after, "damaged state fixture", "the repaired state replaced the damaged one");
-      assert.ok(!before.equals(Buffer.from(after)), "the state was rewritten");
+      assert.ok(!before.equals(readFileSync(files.path("sync-state.nns"))), "a new checkpoint was written");
     });
     await check("sync-off-repair-killed-midway-resumes", async () => {
       assert.ok(words, "B joined A in the off/off check");
       await stop(b);
-      const files = bFiles();
-      const damaged = [files.path("sync-journal-b-0061-98.nns"), files.path("sync-journal-b-0061-99.nns")];
-      for (const path of damaged) writeFileSync(path, "damaged fixture");
-      writeFileSync(files.path("sync-state.nns"), "damaged state fixture");
+      const damaged = [98, 99].map((seq) => misnamedFixtureBatch(b.data, seq));
       writeFileSync(join(b.data, "sync-test-arm"), "");
       const reached = join(b.data, "sync-test-reached");
       rmSync(reached, { force: true });
@@ -975,24 +964,20 @@ async function runSettingsActions() {
     await run(control, "on");
     const fakeMetro = await listenMetro();
     try {
-      await check("settings-off-sync-js-fallback", async () => {
-        const fallback = await start("settings-sync-fallback", {
+      await check("settings-off-retired-sync-switch", async () => {
+        const folder = join(scratch, "retired-switch-sync");
+        mkdirSync(folder);
+        const app = await start("settings-retired-switch", {
           off: true, metro: fakeMetro, pages,
-          env: { ...flags, SOLARA_NATIVE_SYNC: "0", SOLARA_SYNC_DEFAULT_FOLDER: join(scratch, "fallback-sync") },
+          env: { ...flags, SOLARA_NATIVE_SYNC: "0", SOLARA_SYNC_DEFAULT_FOLDER: folder },
         });
         try {
-          assert.equal((await storeOpened(fallback)).reactNativeStarted, false);
-          await until("the launch selects the fallback", () => fallback.probe("sync.status"),
-            (status) => status.engine === "fallback");
-          mkdirSync(join(scratch, "fallback-sync"));
-          const result = await fallback.probe("sync.enable", {}, { timeout: 20000 });
-          assert.equal(result.enabled, false, "the fallback cannot create an installation without React Native");
-          assert.equal((await storeOpened(fallback)).nativeSetup?.pairing?.bootstrapped, false);
-          assert.equal(existsSync(join(fallback.data, "sync.json")), false, "headless sync never wrote metadata");
-          assert.equal(fallback.output().split("sync needs React Native this launch").length - 1, 1);
+          assert.equal((await storeOpened(app)).reactNativeStarted, false);
+          await until("the native driver starts", () => app.probe("sync.status"), (status) => status.engine === "swift");
+          assert.equal((await enableSwiftFixture(app)).enabled, true);
           assert.equal(fakeMetro.connections(), 0);
         } finally {
-          await stop(fallback);
+          await stop(app);
         }
       });
       await check("settings-off-sync-swift-repair", async () => {
@@ -1012,8 +997,7 @@ async function runSettingsActions() {
           await stop(seed);
         }
         const before = JSON.parse(readFileSync(metadata, "utf8"));
-        const damaged = join(seed.data, "sync-journal-b-0061-99.nns");
-        writeFileSync(damaged, "damaged fixture");
+        const damaged = misnamedFixtureBatch(seed.data, 99);
         const repair = await start(name, { off: true, metro: fakeMetro, pages, fresh: false, env });
         try {
           assert.equal((await storeOpened(repair)).reactNativeStarted, false);
@@ -1026,12 +1010,48 @@ async function runSettingsActions() {
         const after = JSON.parse(readFileSync(metadata, "utf8"));
         assert.deepEqual([after.deviceId, after.folder, after.installation], [before.deviceId, before.folder, before.installation],
           "the repair keeps the installation");
-        assert.equal(existsSync(damaged), false, "Swift removed the damaged batch, as JS does");
+        assert.equal(existsSync(damaged), false, "Swift discarded the authenticated misnamed batch");
+        const folderBytes = () => listSyncFiles(folder).sort().map((path) => [path, readFileSync(path).toString("base64")]);
+        const original = folderBytes();
+        for (const [file, malformed] of [
+          ["sync-state.nns", "bad authentication"],
+          ["sync-journal.nns", "bad authentication"],
+          ["sync-journal-b-006100700070-99.nns", "bad authentication"],
+          ["sync-checkpoint.nns", "bad authentication"],
+          ["sync-lifecycle.json", '{"kind":'],
+          ["sync-pw-ledger.json", '{"v":1,"profiles":[]}'],
+        ]) {
+          const path = join(seed.data, file);
+          const old = existsSync(path) ? readFileSync(path) : null;
+          writeFileSync(path, malformed);
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const refused = await start(name, { off: true, metro: fakeMetro, pages, fresh: false, env });
+            try {
+              await storeOpened(refused);
+              await until(`native refusal for ${file}`, () => refused.probe("sync.status"),
+                (status) => status.engine === "swift" && status.swiftRepair === "refused" && status.status === "unavailable", 60000);
+            } finally {
+              await stop(refused);
+            }
+            assert.equal(readFileSync(path, "utf8"), malformed);
+            assert.equal(JSON.parse(readFileSync(metadata, "utf8")).deviceId, before.deviceId);
+            assert.deepEqual(folderBytes(), original);
+          }
+          if (old) writeFileSync(path, old);
+          else rmSync(path);
+        }
         assert.equal(fakeMetro.connections(), 0);
       });
       native = await start("settings-native", { off: true, metro: fakeMetro, pages, env: flags });
       const state = await storeOpened(native);
       assert.equal(state.reactNativeStarted, false);
+      await check("native-settings-and-history-render-bundled-site-icons", async () => {
+        const icons = await native.probe("settings.ui", { action: "bundledSiteIcons" });
+        assert.deepEqual(Object.keys(icons).sort(), ["drive", "github", "github-dark", "notion"]);
+        for (const { settings, history } of Object.values(icons)) assert.equal(settings, history);
+        assert.equal(new Set(Object.values(icons).map(({ settings }) => settings)).size, 4);
+        assert.equal(fakeMetro.connections(), 0);
+      });
       if (inputReady) copyFileSync(jsExport, join(native.data, "passwords-input.csv"));
       await run(native, "off");
       await check("passwords-csv-round-trip", async () => {
@@ -1378,7 +1398,10 @@ async function auditOmnibox(app, pages) {
 async function runLayout() {
   const metro = await listenMetro();
   const pages = await listenPages();
-  const open = (name, fixture) => start(name, { off: true, metro, pages, fixture });
+  const open = (name, fixture) => start(name, { off: true, metro, pages, fixture, env: {
+    SOLARA_NATIVE_WINDOW_LAYOUT: "0", SOLARA_NATIVE_SHELL: "0", SOLARA_SHELL_PANES: "0", SOLARA_NATIVE_PAGES_POOL: "0",
+    SOLARA_SHELL_MAIN_TOP: "0", SOLARA_NATIVE_TOP_STRIP: "0", SOLARA_NATIVE_BOOKMARKS_BAR: "0", SOLARA_TAB_POOL: "0",
+  } });
   const read = async (app, options = {}) => browserWindow(await snapshot(app, options));
   const row = (app, id, windowId = "w1") => until(`visible sidebar row ${id}`, async () =>
     (await app.probe("sidebar.row", { windowId, id })).frame, (frame) => frame?.width > 0 && frame.height > 0, 8000);

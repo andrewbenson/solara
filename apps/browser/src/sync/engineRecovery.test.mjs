@@ -377,6 +377,42 @@ test("B30: a Mac's first cycle after turning sync on publishes its profiles, so 
   assert.ok(ops.some((op) => op.k.startsWith("prof:") && op.v?.d), "the default profile's record is out after one cycle");
 });
 
+test("interrupted first checkpoint after Stop keeps both written journals", async () => {
+  reset();
+  const engine = await onAndSynced();
+  await engine.stopSync();
+  await settle();
+  assert.equal(shell.docs.get("sync-state.nns"), "");
+  folder.clear();
+  shell.heldSaves.on = true;
+  shell.heldSaves.only = "sync-state";
+  void engine.turnOnSync("/sync");
+  await settle(100);
+  void engine.syncNow();
+  await settle(100);
+  const metadata = JSON.parse(shell.docs.get("sync.json"));
+  const scope = "p:" + metadata.profiles.default.syncId;
+  assert.deepEqual(metadata.seqs, { app: 1, [scope]: 1 });
+  assert.equal(shell.heldSaves.queue.length, 1);
+  assert.equal(shell.docs.get("sync-state.nns"), "");
+  const batches = [...shell.docs].filter(([name, text]) => name.startsWith("sync-journal-b-") && text)
+    .map(([name, text]) => [name, JSON.parse(text.slice(7))]);
+  assert.equal(batches.length, 2);
+  if (process.env.SOLARA_CHECKPOINT_CAPTURE) {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(process.env.SOLARA_CHECKPOINT_CAPTURE, JSON.stringify({ metadata, batches, remote: files() }), { flag: "wx", mode: 0o600 });
+  }
+  shell.heldSaves.queue.length = 0;
+  shell.heldSaves.on = false;
+  const restarted = await launch();
+  restarted.startSync();
+  await settle(100);
+  await restarted.syncNow();
+  await settle();
+  assert.equal(restarted.useSync.getState().status, "updated");
+  assert.ok(shell.docs.get("sync-state.nns").length > 0);
+});
+
 test("B31: a sync state rolled back to an older copy (a restored backup) doesn't reuse the seqs it had already published", async () => {
   reset();
   const engine = await onAndSynced();

@@ -4,6 +4,7 @@ import XCTest
 final class NativeSyncDiagnosticTests: XCTestCase {
   func testEveryDiagnosticContainsOnlyItsCategoryAndCount() {
     let categories = [
+      "legacy identity limit reached", "chain identity save failed",
       "cycle admission refused", "cycle timed out", "cycle host refused", "cycle chain refused",
       "cycle failed at chain admission", "cycle failed at local recovery",
       "cycle failed at password ledger", "cycle failed at replica",
@@ -11,8 +12,6 @@ final class NativeSyncDiagnosticTests: XCTestCase {
       "handover to Swift completed", "handover to Swift refused",
       "handover checkpoint recovered", "handover checkpoint recovery refused",
       "Swift retirement refused",
-      "damaged local state: this launch runs JS sync to repair it",
-      "damaged local state: JS repair refused, the engine was already chosen",
       "damaged local state: Swift repairs it this launch",
       "damaged local state: Swift repaired it",
       "damaged local state: Swift repaired it but left superseded deltas",

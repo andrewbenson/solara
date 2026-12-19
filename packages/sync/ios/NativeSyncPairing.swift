@@ -84,7 +84,7 @@ struct NativeSyncPairing {
     try JSONValue.parse(JSONSerialization.data(withJSONObject: dto), strictSyntax: true)
   }
 
-  private func load(_ doc: NativeSyncInstallationDocument, transaction: String, generation: Double) throws -> (ScopeState, JSONObject) {
+  private static func load(_ doc: NativeSyncInstallationDocument, transaction: String, generation: Double, keys: SyncKeys) throws -> (ScopeState, JSONObject) {
     guard let checkpoint = doc.fields["bootstrap"]?["checkpoint"] else {
       let scope = ScopeState()
       scope.awaitRemote = true
@@ -100,6 +100,25 @@ struct NativeSyncPairing {
       let wire = try JSONValue.parseBookmark(plain, strictSyntax: true)["app"], readableScope(wire)
     else { throw PairingInstallationHost.Failure.invalid }
     return (ScopeState(json: wire), replica)
+  }
+
+  static func validateBootstrapForStop(_ doc: NativeSyncInstallationDocument, directory: URL, entropy: Data) throws {
+    let keys = SyncKeys(entropy: entropy)
+    guard let transaction = doc.fields["joinTransaction"]?.string,
+      let generation = doc.fields["bootstrap"]?["generation"]?.number, doc.fields["checkpointFormat"] == nil
+    else { throw PairingInstallationHost.Failure.invalid }
+    _ = try Self.load(doc, transaction: transaction, generation: generation, keys: keys)
+    let prefix = "sync-pairing-" + transaction + "-"
+    let state = prefix + LegacySyncRecovery.stateName
+    for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+      guard name != "sync-checkpoint.nns" else { throw PairingInstallationHost.Failure.invalid }
+      if !name.hasPrefix(prefix) { continue }
+      guard name == state, doc.phase == "applying", let text = DocumentStore.readDurable(name),
+        let bytes = Data(base64Encoded: text), let plain = LocalDocuments.open(bytes, .state, keys: keys),
+        let snapshot = try JSONValue.parseBookmark(plain, strictSyntax: true).object,
+        snapshot["~device"] == doc.fields["deviceId"], readableScope(snapshot["app"])
+      else { throw PairingInstallationHost.Failure.invalid }
+    }
   }
 
   private func seal(_ text: String) throws -> String {
@@ -180,7 +199,7 @@ struct NativeSyncPairing {
       boundary("pairingInitializationAcknowledged")
     }
     try requireNativeSync(admitted)
-    var (app, replica) = try load(doc, transaction: transaction, generation: generation)
+    var (app, replica) = try Self.load(doc, transaction: transaction, generation: generation, keys: keys)
     if doc.phase == "ready" || doc.phase == "onboarding-completed" {
       guard app.joined, let plan = replica["plan"], let operations = plan["operations"]?.array, !operations.isEmpty,
         let outcomes = plan["outcomes"]?.object, outcomes.count == operations.count,
@@ -198,6 +217,10 @@ struct NativeSyncPairing {
     let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: transportFolder, isDirectory: true),
       keys: SolaraSyncCore.SyncKeys(entropy: entropy), sealedPasswords: sealed, admitted: admitted)
     guard try await transport.chainStatus() == "ok" else { return "offline" }
+    try await Self.onWorker {
+      let vault = SyncVault(folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: keys)
+      SyncModule.recordLiveIdentities(vault, account: device, folder: folder, admitted: admitted)
+    }
     let before = app.json
     try await PairingBindingPlan.read(app, transport: transport, clock: clock, now: now)
     try requireNativeSync(admitted)
@@ -318,7 +341,7 @@ struct NativeSyncPairing {
   func complete(_ original: NativeSyncInstallationDocument, transaction: String, generation: Double) throws {
     var doc = original
     if doc.phase == "onboarding-completed" { return }
-    let (app, loaded) = try load(doc, transaction: transaction, generation: generation)
+    let (app, loaded) = try Self.load(doc, transaction: transaction, generation: generation, keys: keys)
     var replica = loaded
     try checkpoint("onboarding-completed", doc: &doc, replica: &replica, app: app)
   }

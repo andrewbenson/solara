@@ -224,6 +224,7 @@ final class SyncSession {
   var ownsSync: Bool { claims == 1 && !closed }
   var admitsSettings: Bool { ownsSync && !held && !sleeping && eligible() }
   var hasReplicaOperation: Bool { activeOperations > 0 }
+  var hasPendingSyncWork: Bool { request != nil || retirement != nil || hasReplicaOperation }
 
   func checkpointSaved() { checkpoints += 1 }
 

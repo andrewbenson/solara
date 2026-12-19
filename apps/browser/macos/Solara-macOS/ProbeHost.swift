@@ -634,7 +634,7 @@ final class ProbeHost {
       "state": [], "ownership": [], "sealed": [], "sleep": ["sleeping"], "create": [], "stop": ["deleteData"],
       "retryDelete": ["id"], "dismissDelete": ["id"],
       "removeProfile": ["id", "token"], "profileRecord": ["id"], "setProfile": ["id", "enabled"], "setType": ["type", "enabled"],
-      "holdRetirement": [], "retire": [], "resolveHeld": ["restore"], "passwords": ["username", "secret"], "folderEvidence": ["scope"],
+      "holdFolderStatus": [], "holdRetirement": [], "retire": [], "resolveHeld": ["restore"], "passwords": ["username", "secret"], "folderEvidence": ["scope"],
       "bookmark": ["url", "title"], "bookmarkCount": ["title"], "passwordCount": [], "savePassword": ["origin", "username", "secret"],
       "passwordEvidence": [], "deletePassword": ["origin", "username"], "matchPassword": ["origin", "username", "secret"],
       "deleteProfile": ["id"], "createProfiles": [], "createProfile": ["name"], "completePairing": [], "profileNames": [], "openSettings": [],

@@ -20,7 +20,7 @@ const pairingSteps = [
 const createSteps = ["installationIntent", "installationKey", "installationChain", "installationDocument"];
 const stopSteps = ["stopIntent", "installationStopGeneration", "stopDocument", "installationKeyForgotten"];
 const deleteSteps = ["beforeMarker", "afterMarker", "markerWritten", "removedChild", "beforeRmdir", "afterRmdir"];
-const reviewSteps = ["restoredLegacy", "ignoredEdits", "deletedPairing", "aliasDelete", "aliasRequest", "movedUpgrade", "segmentedUpgrade", "stopMarkerMissing", "stopMarkerStale", "deletedState", "deletedLedger", "deletedHealthy", "lateContainer", "pairedRefusal", "pairedUpgrade", "deleteTargetNew", "deleteTargetExisting"];
+const reviewSteps = ["restoredLegacy", "ignoredEdits", "repeatedRejoin", "deletedPairing", "aliasDelete", "aliasRequest", "movedUpgrade", "segmentedUpgrade", "stopMarkerMissing", "stopMarkerStale", "deletedState", "deletedLedger", "deletedHealthy", "lateContainer", "pairedRefusal", "pairedUpgrade", "deleteTargetNew", "deleteTargetExisting"];
 const all = [...reviewSteps, ...pairingSteps, ...createSteps, ...stopSteps, ...deleteSteps, "replacedDelete", "legacyPendingDelete", "legacyDeleteMarker", "installationRemoval", "stopDuringBootstrap"];
 assert.ok(selected.every((step) => all.includes(step)), "known recovery boundaries");
 const fixtureName = "Native recovery profile";
@@ -417,6 +417,32 @@ async function reviewCase(step, root, data, folder, trustedData) {
   const peer = await start(data, folder);
   assert.equal((await syncProbe(peer).recover(phrase)).ok, true);
   await until("peer synced", async () => (await syncProbe(peer).state()).status === "updated", peer);
+  if (step === "repeatedRejoin") {
+    const driver = syncProbe(peer);
+    for (let round = 1; round <= 3; round++) {
+      if (round === 2) {
+        assert.equal((await driver.run("holdFolderStatus")).ok, true);
+        void driver.sync().catch(() => {});
+        await until("cycle waiting on folder status", async () => (await driver.ownership()).folderStatusHeld, peer);
+      }
+      if (round === 3) assert.equal((await driver.run("holdRetirement")).ok, true);
+      const before = doc(data);
+      assert.equal((await stop(peer)).ok, true);
+      const result = await driver.recover(phrase);
+      assert.equal(result.ok, true, `rejoin ${round} failed with ${result.error}`);
+      const ownership = await driver.ownership();
+      assert.equal(ownership.folderStatusHeld, false);
+      assert.equal(ownership.retirementHeld, false);
+      await until(`rejoined ${round}`, async () => doc(data).enabled && (await driver.state()).status === "updated", peer);
+      const after = doc(data);
+      assert.equal(after.stopGeneration, (before.stopGeneration ?? 0) + 1);
+      assert.ok(after.deviceId && after.deviceId !== before.deviceId);
+      assert.ok(!existsSync(file(data, "sync-key-" + before.deviceId)));
+    }
+    await quit(peer);
+    await quit(owner);
+    return;
+  }
   await quit(peer);
   const installed = doc(data);
   if (step === "aliasDelete" || step === "aliasRequest") {
@@ -486,7 +512,8 @@ async function reviewCase(step, root, data, folder, trustedData) {
       assert.deepEqual(bytes(), before);
       assert.equal((await stop(client)).ok, true);
       assert.deepEqual(bytes(), before);
-      assert.equal((await driver.recover(phrase)).ok, true);
+      const result = await driver.recover(phrase);
+      assert.equal(result.ok, true, result.error ?? "rejoin");
       await until("rejoined", async () => doc(data).enabled && (await driver.state()).status === "updated", client);
       assert.deepEqual(bytes(), before);
       assert.equal((await syncSuite(client).folderEvidence("app")).batches.some((batch) =>

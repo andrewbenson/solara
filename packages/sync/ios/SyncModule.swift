@@ -78,6 +78,7 @@ public class SyncModule: Module {
   @MainActor private var nativeLifecyclePermit: NativeSyncPermit?
   @MainActor private var nativeLifecycleBusy: Bool { nativeLifecyclePermit != nil }
   @MainActor private var settingsStopping = false
+  private let stopTeardown = DispatchGroup()
   @MainActor private var nativeReadyTransaction: String?
   @MainActor private static var activeSyncSession: SyncSession?
   private static let deletionQueue = DispatchQueue(label: "solara.sync.delete", qos: .utility, attributes: .concurrent)
@@ -1679,9 +1680,27 @@ public class SyncModule: Module {
     } catch { return false }
   }
 
+  @MainActor private func beginNativeJoin() async -> (@Sendable () -> Bool)? {
+    guard !settingsStopping, let session = syncSession, let fence = nativeInstallationFence() else { return nil }
+    func busy() -> Bool {
+      nativeLifecycleBusy || session.hasPendingSyncWork || stopTeardown.wait(timeout: .now()) == .timedOut
+    }
+    guard busy() else { return beginNativeLifecycle() }
+    guard let stopped = try? NativeSyncInstallationDocument() else { return nil }
+    guard !stopped.enabled else { return beginNativeLifecycle() }
+    let epoch = session.pauseEpoch
+    return await NativeRejoin.acquire(busy: busy, valid: {
+      !self.settingsStopping && self.syncSession === session && session.pauseEpoch == epoch
+        && session.admitsSettings && ShellApp.quitGeneration <= 0 && fence()
+    }) {
+      guard stopped.current else { return nil }
+      return self.beginNativeLifecycle()
+    }
+  }
+
   @MainActor private func createNativeInstallation(folder: String, inspectionID: String?) async -> [String: Any] {
     guard !settingsStopping else { return ["error": "Finish stopping sync before starting again."] }
-    guard let admitted = beginNativeLifecycle() else { return ["error": "Sync storage is unavailable."] }
+    guard let admitted = await beginNativeJoin() else { return ["error": "Sync storage is unavailable."] }
     defer { nativeLifecyclePermit = nil }
     do {
       try await recoverNativeLifecycle(admitted: admitted)
@@ -1711,7 +1730,7 @@ public class SyncModule: Module {
   }
 
   @MainActor private func recoverNativeInstallation(folder: String, phrase: String) async -> [String: Any] {
-    guard !settingsStopping, let admitted = beginNativeLifecycle() else { return ["error": "unavailable"] }
+    guard let admitted = await beginNativeJoin() else { return ["error": "unavailable"] }
     defer { nativeLifecyclePermit = nil }
     do {
       try await recoverNativeLifecycle(admitted: admitted)
@@ -1833,12 +1852,17 @@ public class SyncModule: Module {
       let entropy = prior.device.flatMap { state.admittedKey(for: $0)?.entropy }
       nativeReadyTransaction = nil
       _ = try? Self.nativeSyncStore()?.dispatch(Command("primaryTabSyncStopped", []), origin: .sync, fromSync: true)
+      let teardown = stopTeardown
+      teardown.enter()
       Task { @MainActor in
         await self.finishLocalStop(stopped, admitted: admitted)
+        teardown.leave()
         if committed, let notice { _ = await Self.attemptSyncDeletion(id: notice.id) }
       }
       if !deleteData, let entropy {
+        teardown.enter()
         Task { @MainActor in
+          defer { teardown.leave() }
           #if DEBUG
           if let session, session.holdRetirement {
             session.holdRetirement = false
@@ -1847,7 +1871,7 @@ public class SyncModule: Module {
             session.retirementHeld = false
           }
           #endif
-          Self.retireStoppedDevice(prior, stopped: stopped, entropy: entropy, admitted: admitted)
+          Self.retireStoppedDevice(prior, stopped: stopped, entropy: entropy, teardown: teardown, admitted: admitted)
         }
       }
       return deletionRefused ? .deletionRefusedDuringPairing : .stopped
@@ -1855,9 +1879,9 @@ public class SyncModule: Module {
   }
 
   private static func retireStoppedDevice(_ prior: NativeSyncInstallationDocument, stopped: NativeSyncInstallationDocument,
-    entropy: Data, admitted: @escaping @Sendable () -> Bool) {
+    entropy: Data, teardown: DispatchGroup, admitted: @escaping @Sendable () -> Bool) {
     guard let device = prior.device, let folder = prior.fields["icloudMovedFolder"]?.string ?? prior.folder else { return }
-    work.async {
+    work.async(group: teardown) {
       let current: @Sendable () -> Bool = { admitted() && stopped.current }
       guard current() else { return }
       let keys = SyncKeys(entropy: entropy)

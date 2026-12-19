@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
@@ -27,18 +27,17 @@ const until = async (name, body, milliseconds = 12000) => {
   let last;
   while (Date.now() < deadline) {
     assert.ok(app.alive, "the owned app is alive");
-    try {
-      last = await app.eval(body, { timeout: Math.min(1500, Math.max(1, deadline - Date.now())) });
-      if (last) return last;
-    } catch (error) {
-      if (!/eval timed out/.test(error.message)) throw error;
-      last = error.message;
-    }
+    last = await body();
+    if (last) return last;
     await sleep(100);
   }
   throw new Error(`${name}: never matched (${JSON.stringify(last)})`);
 };
-const overlays = 'globalThis.expo.modules.SolaraMedia.describePaneOverlays("w1").then(JSON.parse)';
+const state = () => app.probe("workspace.commands", { action: "state" });
+const overlays = async () => (await app.snapshot({ windowId: "w1", fields: ["windows.paneOverlays"] })).windows[0].paneOverlays;
+const sidebar = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args });
+const handoff = (action, args = {}) => app.probe("window.handoff", { action, ...args });
+const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
 try {
   for (const appearance of ["light", "dark"]) {
     await rep.check(`${appearance}-handoff`, async () => {
@@ -53,41 +52,53 @@ try {
       });
       page = await app.page((target) => target.url === url && target.title === "PIN");
       assert.equal(await page.eval("document.title"), "PIN", "the fixture document committed");
-      const handlers = await app.eval("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
+      await nativeOnly();
       await page.eval('globalThis.pinHandoffMarker = "same-document"; true');
       const originalTarget = await app.pageTarget("/pin");
-      const number = await app.eval('return globalThis.expo.modules.SolaraCEF.chromeWindows().then(windows => windows.find(window => window.visible)?.window);');
+      const number = (await app.snapshot()).windows.find((w) => w.id === "w1").chromeWindowNumber;
       assert.ok(number, "the source window has a native number");
-      await app.eval('ac.store.getState().pinTabs(["a"], true); return true;');
-      const target = await app.eval('return ac.store.getState().createWindow({ url: "about:blank" });');
-      const copy = await until("mirrored copy", `return Object.values(ac.store.getState().tabs).find(tab => tab.windowId === ${JSON.stringify(target)} && tab.pinned && (tab.pinKey ?? tab.id) === "a")?.id;`);
-      await app.eval(`ac.store.getState().activate(${JSON.stringify(copy)}); return true;`);
-      const frozen = await until("page handed to the target window", 'const state = ac.store.getState(); return state.tabs.a?.windowId !== "w1" && Object.values(state.tabs).find(tab => tab.windowId === "w1" && tab.pageIn === "a")?.id;');
-      const cover = await until("native frozen cover", `return ${overlays}.then(value => { const cover = value?.tabs?.[${JSON.stringify(frozen)}]?.frozenPage; return cover?.hasImage ? cover : null; });`);
+      await sidebar("pinRows", { tabIds: ["a"], pinned: true });
+      const { id: target } = await handoff("open");
+      const copy = await until("mirrored copy", async () => Object.values((await state()).tabs)
+        .find((tab) => tab.windowId === target && tab.pinned && (tab.pinKey ?? tab.id) === "a")?.id);
+      await app.probe("window.fixture", { action: "activate", windowId: target, tabId: copy });
+      const frozen = await until("page handed to the target window", async () => {
+        const { tabs } = await state();
+        return tabs.a?.windowId !== "w1" && Object.values(tabs).find((t) => t.windowId === "w1" && t.pageIn === "a")?.id;
+      });
+      const cover = await until("native frozen cover", async () => {
+        const view = (await overlays())?.tabs?.[frozen]?.frozenPage;
+        return view?.hasImage && view;
+      });
       assert.equal(cover.dark, appearance === "dark", "the native wash uses the window appearance");
       assert.ok(cover.frame[2] > 0 && cover.frame[3] > 0, "the native cover fills a real page area");
-      const rnDrawing = await app.eval('const fibers = acPerf.findFibers("FrozenPage", 20); return fibers.some(fiber => { const pending = [fiber.child]; while (pending.length) { const node = pending.pop(); if (!node) continue; const name = node.elementType?.displayName ?? node.elementType?.name ?? node.elementType; if (["Image", "ImageBackground", "Pressable"].includes(name)) return true; pending.push(node.child, node.sibling); } return false; });');
-      assert.equal(rnDrawing, false, "the frozen adapter mounts no React drawing");
+      await nativeOnly();
       assert.equal((await app.pageTarget("/pin"))?.id, originalTarget.id, "handoff retains the Chrome target");
       assert.deepEqual(await page.eval('[globalThis.pinHandoffMarker, document.querySelector("input").value]'), ["same-document", "kept"], "the shared page retains its document");
       await sleep(250);
       const image = join(scratch, `${appearance}.png`);
-      assert.ok(await app.eval(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(image)});`, { timeout: 5000 }), "in-process frozen snapshot succeeds");
+      const { artifact } = await app.probe("view.capture", { windowId: "w1" }, { timeout: 5000 });
+      copyFileSync(join(app.data, artifact), image);
       const snapshot = await app.snapshot();
       assert.ok(snapshot.consistent && snapshot.tabs.some((tab) => tab.id === "a" && tab.windowId === target), "the native snapshot confirms the live page moved");
       const point = [cover.frame[0] + cover.frame[2] / 2, cover.frame[1] + cover.frame[3] / 2];
-      const hit = await app.eval(`globalThis.pinHandoffEvents = []; globalThis.expo.modules.SolaraHosted.addListener("onHostedEvent", event => { if (event.kind === "frozenPage") globalThis.pinHandoffEvents.push(event); }); return globalThis.expo.modules.SolaraCEF.devWindow(${number}, ${JSON.stringify(`hit:${point.join(",")}`)});`);
+      const [x, y] = point;
+      const { hit } = await sidebar("hit", { x, y });
       writeFileSync(join(scratch, `${appearance}-before-click.json`), JSON.stringify({ frozen, copy, cover, number, point, hit }, null, 2));
       assert.match(hit, /FrozenPageView/, "the real window hit must reach the native frozen cover");
-      await app.eval(`const C = globalThis.expo.modules.SolaraCEF; const point = ${JSON.stringify(point)}; const settle = () => new Promise(done => setTimeout(done, 30)); return ac.shell.devSetPointer("w1", { x: point[0], y: point[1] }).then(() => C.devWindow(${number}, "mouse:moved:" + point.join(","))).then(settle).then(() => C.devWindow(${number}, "mouse:down:" + point.join(","))).then(settle).then(() => C.devWindow(${number}, "mouse:up:" + point.join(","))).then(() => true);`);
+      await sidebar("pointer", { x, y });
+      for (const event of ["moved", "down", "up"]) {
+        await sidebar("mouse", { x, y, event, count: 1 });
+        await sleep(30);
+      }
       await sleep(250);
-      const clicked = await app.eval('return { events: globalThis.pinHandoffEvents, tabs: Object.values(ac.store.getState().tabs).map(tab => ({ id: tab.id, windowId: tab.windowId, pageIn: tab.pageIn })), adapters: acPerf.findFibers("FrozenPage", 20).map(fiber => { const states = []; for (let hook = fiber.memoizedState; hook; hook = hook.next) { const current = hook.memoizedState?.current; if (current?.copyId) states.push({ token: current.token, windowId: current.windowId, tabId: current.tabId, copyId: current.copyId, frozen: current.frozen, uriLength: current.uri?.length }); } return { props: fiber.memoizedProps, states }; }) };');
+      const clicked = { tabs: (await state()).tabs, overlays: await overlays() };
       writeFileSync(join(scratch, `${appearance}-after-click.json`), JSON.stringify(clicked, null, 2));
-      await until("click returns the shared page to the source window", 'return ac.store.getState().tabs.a?.windowId === "w1";');
-      await until("native cover goes away", `return ${overlays}.then(value => !Object.values(value?.tabs ?? {}).some(tab => tab.frozenPage) || null);`);
+      await until("click returns the shared page to the source window", async () => (await state()).tabs.a?.windowId === "w1");
+      await until("native cover goes away", async () => !Object.values((await overlays())?.tabs ?? {}).some((tab) => tab.frozenPage));
       assert.equal((await app.pageTarget("/pin"))?.id, originalTarget.id, "pullback retains the Chrome target");
       assert.deepEqual(await page.eval('[globalThis.pinHandoffMarker, document.querySelector("input").value]'), ["same-document", "kept"], "pullback retains the same document");
-      assert.deepEqual(await app.eval("return ac.commandHandlers.stats();"), handlers, "native handoffs never enter JS command handlers");
+      await nativeOnly();
       writeFileSync(join(scratch, `${appearance}.json`), JSON.stringify({ target, copy, frozen, cover, snapshot, returned: await app.snapshot() }, null, 2));
       page.close();
       page = null;
@@ -116,33 +127,19 @@ try {
     assert.equal(await page.eval('document.querySelector("input")?.value'), "kept", "the source document committed");
     await page.eval('globalThis.splitHandoffMarker = "same-document"; true');
     const original = await app.pageTarget(sourceURL);
-    const { windowId, second } = await app.eval(`
-      const state = () => ac.store.getState();
-      state().activate("previous");
-      state().activate("source");
-      const windowId = state().createWindow({ url: ${JSON.stringify(`${url}/anchor`)} });
-      const first = state().windows[windowId].activeTabIds.default;
-      const second = state().newTab(windowId, { url: ${JSON.stringify(`${url}/first`)}, background: true });
-      state().groupTabs([first, second], { pinned: true, name: "Pin" });
-      return { windowId, second };
-    `);
-    const third = await app.eval(`
-      const state = () => ac.store.getState();
-      const id = state().newTab(${JSON.stringify(windowId)}, { url: ${JSON.stringify(`${url}/second`)}, background: true });
-      state().createSplit([${JSON.stringify(second)}, id]);
-      return id;
-    `);
-    const copy = await until("unvisited mirror and shared live page", `
-      const tabs = Object.values(ac.store.getState().tabs);
-      const mirror = tabs.find(tab => tab.windowId === "w1" && tab.pinKey === ${JSON.stringify(third)} && tab.unloaded);
-      return mirror && tabs.find(tab => tab.windowId === ${JSON.stringify(windowId)} && tab.pageIn === "source")?.id;
-    `);
-    await app.eval(`ac.store.getState().replaceSplitPane(${JSON.stringify(third)}, ${JSON.stringify(copy)}); return true;`);
-    await until("source page moved into the split", `
-      const s = ac.store.getState();
-      return s.tabs.source.windowId === ${JSON.stringify(windowId)} && Object.values(s.splits).some(split => split.tabIds.includes("source"));
-    `);
-    assert.equal(await app.eval('return ac.store.getState().windows.w1.activeTabIds.default;'), "previous");
+    const { windowId, second } = await handoff("group", { url });
+    const { third } = await handoff("split", { url, windowId, second });
+    const copy = await until("unvisited mirror and shared live page", async () => {
+      const tabs = Object.values((await state()).tabs);
+      const mirror = tabs.find((tab) => tab.windowId === "w1" && tab.pinKey === third && tab.unloaded);
+      return mirror && tabs.find((tab) => tab.windowId === windowId && tab.pageIn === "source")?.id;
+    });
+    await handoff("replace", { windowId, third, copy });
+    await until("source page moved into the split", async () => {
+      const s = await state();
+      return s.tabs.source.windowId === windowId && Object.values(s.splits).some((split) => split.tabIds.includes("source"));
+    });
+    assert.equal((await state()).windows.w1.activeTabIds.default, "previous");
     const matching = (await app.targets()).filter(target => target.type === "page" && target.url === sourceURL);
     assert.deepEqual(matching.map(target => target.id), [original.id], "Chrome retained exactly one page for the handed-off document");
     assert.equal(await page.eval("globalThis.splitHandoffMarker"), "same-document");

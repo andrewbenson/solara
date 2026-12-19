@@ -1,15 +1,16 @@
 #!/usr/bin/env node
+import { syncSuiteReady } from "../../../packages/sync/scripts/sync-suite.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { command, workspace, profileFixture, profileStats as readStats, closeDriver, registrations } from "../../../scripts/lib/workspace-probe.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const help = `usage: METRO_PORT=<port> node lazy-profiles-test.mjs <Debug Solara.app> [--runs 2] [--settle-ms 8000] [--usage-bin <acperf>] [--out <file>]
+const help = `usage: node lazy-profiles-test.mjs <Debug Solara.app> [--runs 2] [--settle-ms 8000] [--usage-bin <acperf>] [--out <file>]
                                     [--only measure,sync,checks,webkit,warmup,deletion]
 
 Profiles load when opened, end to end, in hidden scratch instances. Eight profiles (Default and seven more), each
@@ -28,7 +29,7 @@ with every profile loaded. Each run then starts from a copy of that fixture.
            unloaded profile and a link opened into one load just that profile; a profile's history, bookmarks and
            favicon arrive once it opens; a bookmark added to an unloaded profile is accepted (whether it loads the
            profile is recorded); a private window of an unloaded profile works and closes; deleting an unused,
-           never-loaded profile removes its data without loading it; turning the setting on loads the rest; quit
+           never-loaded profile respects the Touch ID cleanup gate without loading it; turning the setting on loads the rest; quit
            is graceful; a relaunch on the same data loads only Default and the window's profile, with no crash.
   webkit   a WebKit-only launch on Default loads only Default in Chromium; a WebKit tab of an unloaded profile has
            no page until its window shows it; after the switch, the WebKit blocker (its state read from Default,
@@ -43,7 +44,7 @@ with every profile loaded. Each run then starts from a copy of that fixture.
            (SOLARA_PROFILE_WARMUP=0), sample the process tree after the idle delay and --settle-ms. The other parts
            run with the warm-up off, so they keep measuring lazy loading alone.
 
-  deletion creates and opens a lazy profile, deletes it, then checks that its Chromium directory is gone on relaunch.
+  deletion checks removal without a selector and the cleanup of a used profile across relaunch.
 
 Writes JSON evidence to --out (default <scratch>/lazy-profiles.json). Scratch data is kept; the last line names it.
 `;
@@ -91,7 +92,8 @@ const server = createServer((req, res) => {
     return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#3a7"/></svg>`);
   }
   res.writeHead(200, { "content-type": "text/html" });
-  res.end(`<!doctype html><title>${escapeHtml(path)}</title><link rel="icon" href="/favicon.ico"><a id="child" target="_blank" href="/child${escapeHtml(path.replace(/\//g, "-"))}">child</a><p>lazy profile fixture</p>`);
+  const scripts = path === "/webkit-unloaded" ? '<script src="/allowed.js?tag=webkit-unloaded"></script><script src="/xpopup/xpopup.js?tag=webkit-unloaded"></script>' : "";
+  res.end(`<!doctype html><title>${escapeHtml(path)}</title><link rel="icon" href="/favicon.ico"><a id="child" target="_blank" href="/child${escapeHtml(path.replace(/\//g, "-"))}">child</a><p>lazy profile fixture</p>${scripts}`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -131,13 +133,18 @@ async function start(data, eager, { fresh = true, folder = null, warmup = false,
   const base = warmup ? warmupEnv : env;
   if (fresh) resetNativeSession(data);
   app = await launch(appPath, { data, ...(fresh ? { session: initialSession } : {}), onboarded: true, probe: true, keepData: true, startTimeout: 60000, log,
-    env: folder ? { ...base, SOLARA_SYNC_DEFAULT_FOLDER: folder } : base,
-    ready: { timeout: 180000, test: "return !!ac.store && !!ac.store.getState().windows.w1;" } });
+    env: folder ? { ...base, SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_TEST_REAUTH: "granted" } : base,
+  });
   return { pid: app.pid, readyMs: Date.now() - startedAt };
 }
 
-const evaluate = (body, timeout = 10000) => app.eval(body, { timeout });
-const loadedNow = async () => sorted(await evaluate(`return globalThis.expo.modules.SolaraCEF.loadedProfiles();`));
+const readWorkspace = () => workspace(app);
+const drive = (method, ...args) => command(app, method, ...args);
+const profileProbe = (action, id, args) => profileFixture(app, action, id, args);
+const addMark = async (profile, url) => JSON.parse((await profileProbe("mark", profile, { url })).results)[0];
+const chrome = async () => (await closeDriver(app, "chrome")).windows;
+const pointer = ({ x, y }) => app.probe("sidebar.driver", { action: "pointer", windowId: "w1", x, y });
+const loadedNow = async () => sorted((await profileProbe("loaded")).names);
 async function until(what, accept, timeout = 20000, interval = 50) {
   const deadline = Date.now() + timeout;
   let last;
@@ -198,23 +205,24 @@ async function fixture() {
   const started = await start(data, true);
   await until("every profile loads", async () => same(await loadedNow(), profileIds.map(engineOf)), 60000, 250);
   const installed = {};
+  cpSync(extension, join(app.probeData ?? app.data, "lazy-extension"), { recursive: true });
   for (const id of profileIds) {
-    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.install(${jsLiteral(extension)}, ${jsLiteral(engineOf(id))});`, 30000);
+    const result = await profileProbe("install", id);
     assert.ok(result && typeof result.id === "string", `extension install into ${id}: ${JSON.stringify(result)}`);
     installed[id] = result.id;
   }
   for (const id of profileIds) {
-    await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${jsLiteral(id)}, title: ${jsLiteral(`Mark ${id}`)}, url: ${jsLiteral(`${origin}/mark-${id}`)} });`, 20000);
+    await addMark(id, origin + "/mark-" + id);
   }
   for (const [index, id] of profileIds.entries()) {
-    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(id)}); return true;`);
-    await until(`${id} page title`, () => evaluate(`return ac.store.getState().tabs[${jsLiteral(`tab-${index}`)}]?.title === ${jsLiteral(`/tab-${index}`)};`), 30000, 200);
+    await drive("switchProfile", "w1", id);
+    await until(id + " page title", async () => (await readWorkspace()).tabs["tab-" + index]?.title === "/tab-" + index, 30000, 200);
   }
-  await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
+  await drive("switchProfile", "w1", "default");
   await sleep(3000);
   const listed = {};
   for (const id of profileIds) {
-    const result = await evaluate(`return globalThis.expo.modules.SolaraExtensions.list(${jsLiteral(engineOf(id))});`, 20000);
+    const result = await profileProbe("extensions", id);
     listed[id] = (result?.extensions ?? []).some((e) => e.id === installed[id]);
   }
   assert.ok(Object.values(listed).every(Boolean), `extension listed in every profile: ${JSON.stringify(listed)}`);
@@ -253,7 +261,7 @@ async function measure(from) {
   }
 }
 
-const syncState = () => evaluate(`const u = acSync.useSync.getState(); return { status: u.status, error: u.error ?? null, lastSyncedAt: u.lastSyncedAt ?? null };`);
+const syncState = () => profileProbe("syncState");
 const folderListing = (folder) => execFileSync("find", [folder, "-type", "f", "-exec", "stat", "-f", "%N %z %m", "{}", "+"], { encoding: "utf8", timeout: 10000 }).trim().split("\n").filter(Boolean).map((line) => line.slice(folder.length + 1)).sort();
 const syncFolder = join(root, "sync-folder");
 
@@ -263,9 +271,10 @@ async function syncFixture(from) {
   mkdirSync(syncFolder);
   await start(data, true, { folder: syncFolder });
   await until("every profile loads", async () => same(await loadedNow(), profileIds.map(engineOf)), 60000, 250);
-  const on = await evaluate(`return acSync.turnOnSync(${jsLiteral(syncFolder)});`, 90000);
-  assert.deepEqual(on, { ok: true }, `turnOnSync ${JSON.stringify(on)}`);
-  for (let i = 0; i < 3; i++) { await evaluate("return acSync.syncNow();", 90000); await sleep(1000); }
+  const suite = await syncSuiteReady(app);
+  const on = await suite.create();
+  assert.deepEqual(on, { ok: true, error: null }, `turnOnSync ${JSON.stringify(on)}`);
+  for (let i = 0; i < 3; i++) { await profileProbe("syncNow"); await sleep(1000); }
   const state = await until("sync settles", async () => { const s = await syncState(); return s.lastSyncedAt && s.status !== "updating" ? s : null; }, 60000, 500);
   const files = folderListing(syncFolder);
   await app.quit({ timeout: 30000, graceful: true });
@@ -287,7 +296,7 @@ async function measureSync(from) {
       const expected = eager ? profileIds.map(engineOf) : [""];
       await until(`${mode} launch loads`, async () => same(await loadedNow(), expected), 60000, 250);
       await sleep(settle);
-      await evaluate("return acSync.syncNow();", 90000);
+      await profileProbe("syncNow");
       const synced = await until(`${mode} sync cycle`, async () => { const s = await syncState(); return s.lastSyncedAt && s.status !== "updating" ? s : null; }, 60000, 500);
       await sleep(2000);
       const loaded = await loadedNow();
@@ -303,7 +312,7 @@ async function measureSync(from) {
           const target = profileIds[3];
           const before = folderListing(syncFolder);
           const t0 = Date.now();
-          await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(target)}); return true;`);
+          await drive("switchProfile", "w1", target);
           await until(`${target} loads`, async () => (await loadedNow()).includes(engineOf(target)), 30000, 100);
           const after = await until("a sync cycle after the load", async () => { const s = await syncState(); return s.lastSyncedAt > synced.lastSyncedAt && s.status !== "updating" ? s : null; }, 30000, 250);
           const files = folderListing(syncFolder);
@@ -315,6 +324,63 @@ async function measureSync(from) {
       app = null;
     }
   }
+}
+
+function selector(dir) {
+  const prefs = join(dir, "Preferences");
+  return existsSync(prefs) && JSON.parse(readFileSync(prefs, "utf8")).webauthn?.touchid?.metadata_secret;
+}
+
+async function cleanupExpectation(dir) {
+  const { mockKeychain } = await profileProbe("cleanup");
+  assert.equal(typeof mockKeychain, "boolean");
+  const persisted = await until("Touch ID selector persisted", () => selector(dir));
+  if (!mockKeychain) return null;
+  const reason = "scratch Chromium uses the mock keychain and cannot remove Touch ID passkeys";
+  process.stdout.write(`SKIP successful removal with a persisted selector (${dir}): ${reason}\n`);
+  return persisted;
+}
+
+async function verifyCleanup(data, engine, preserved) {
+  const dir = chromiumDir(data, engine);
+  if (preserved) {
+    const prefix = `[store] couldn't delete profile data (${engine}): `;
+    const failure = await until("profile cleanup refusal", () => app.output().split("\n").find(line => line.includes(prefix)));
+    assert.deepEqual(failure.split(prefix)[1].trim().split(", "), ["Chromium Touch ID passkeys"]);
+    assert.ok(selector(dir) === preserved, "refusal preserved the Touch ID selector");
+  } else {
+    await until("Chromium data removed", () => !existsSync(dir), 20000, 250);
+    await until("profile cleanup queue drained", async () => (await profileProbe("cleanup")).pending.length === 0);
+  }
+  assert.deepEqual((await profileProbe("cleanup")).pending, preserved ? [engine] : []);
+  const ledger = JSON.parse(readFileSync(join(data, "profile-data-tombstones.json"), "utf8"));
+  assert.ok(ledger.deleted.includes(engine), "profile removal recorded");
+}
+
+async function deleteWithoutSelector() {
+  const data = join(root, "delete-unloaded");
+  const id = "p-no-selector";
+  const dir = chromiumDir(data, id);
+  await start(data, false, { initialSession: session({
+    profiles: ["Personal", { id }], windows: [{ id: "w1" }], settings: { loadAllProfilesAtLaunch: false },
+  }) });
+  await until("only Default loaded", async () => same(await loadedNow(), [""]));
+  assert.ok((await readWorkspace()).profiles[id]);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "Preferences"), "{}", { flag: "wx" });
+  assert.ok(!selector(dir));
+  await drive("deleteProfile", id);
+  await until("profile removed from workspace", async () => !(await readWorkspace()).profiles[id]);
+  await verifyCleanup(data, id, null);
+  assert.deepEqual(await loadedNow(), [""]);
+  assert.equal((await app.quit()).how, "quit");
+  app = null;
+  await start(data, false, { fresh: false });
+  assert.ok(!(await readWorkspace()).profiles[id]);
+  assert.ok(!existsSync(dir), "deleted profile's data stays gone");
+  await verifyCleanup(data, id, null);
+  assert.equal((await app.quit()).how, "quit");
+  app = null;
 }
 
 async function checks(from) {
@@ -335,21 +401,23 @@ async function checks(from) {
     return { loaded: await expectOnly("after settle"), processes: processTree(app.pid) };
   });
 
-  const libraryOf = (profileId) => evaluate(`const s = ac.store.getState(); const id = ${jsLiteral(profileId)};
-    const nodes = Object.values(s.bookmarks?.nodes ?? {}); const mark = ${jsLiteral(`${origin}/mark-`)} + id;
-    const history = (s.history?.[id] ?? []).map((e) => e.url);
-    return { bookmarkRoot: !!s.bookmarks?.roots?.[id], bookmark: nodes.some((n) => n.url === mark), historyReady: !!s.historyReady?.[id], history: history.length,
-      visited: history.some((u) => u.endsWith("/tab-" + ${jsLiteral(String(profileIds.indexOf(profileId)))})) };`);
+  const libraryOf = async (profileId) => {
+    const book = await profileProbe("library", profileId);
+    const document = JSON.parse(book.document ?? "{}");
+    const nodes = Object.values(document.nodes ?? {});
+    return { bookmarkRoot: !!document.roots?.[profileId], bookmark: nodes.some(n => n.url === origin + "/mark-" + profileId),
+      historyReady: book.historyReady, history: book.history.length, visited: book.history.some(u => u.endsWith("/tab-" + profileIds.indexOf(profileId))) };
+  };
 
   await step("passive reads of an unloaded profile start nothing", async () => {
     const target = profileIds[5];
     const library = await libraryOf(target);
-    const favicons = await evaluate(`return Object.keys(ac.favicons.useFavicons?.getState?.() ?? {}).length;`);
-    await evaluate(`ac.pages.openInternalPage("history", "w1"); return true;`);
-    await evaluate(`ac.pages.openInternalPage("bookmarks", "w1"); return true;`);
+    const favicons = (await profileProbe("library", target)).favicons;
+    await app.probe("settings.write", { action: "openInternalPage", arguments: { page: "history" } });
+    await app.probe("settings.write", { action: "openInternalPage", arguments: { page: "bookmarks" } });
     await sleep(settle);
     assert.equal(library.bookmark, true, "the unloaded profile's bookmark is in the native projection");
-    const profileStats = await evaluate(`return globalThis.expo.modules.SolaraSettings.devSettings("profileStats", ${jsLiteral(target)}).then(JSON.parse);`);
+    const profileStats = await readStats(app, target);
     assert.deepEqual(profileStats, { historyPages: 0, bookmarks: 1 });
     return { library, favicons, profileStats, loaded: await expectOnly("after passive reads") };
   });
@@ -357,23 +425,21 @@ async function checks(from) {
   const switchTimed = async (profileId, tabId, title) => {
     const t0 = Date.now();
     const engine = engineOf(profileId);
-    const committed = await evaluate(`const before = Date.now(); ac.store.getState().switchProfile("w1", ${jsLiteral(profileId)});
-      const s = ac.store.getState(); const rows = s.windows.w1.tabIds.filter((id) => s.tabs[id]?.profileId === ${jsLiteral(profileId)}).length;
-      const commitMs = Date.now() - before;
-      return globalThis.expo.modules.SolaraCEF.loadedProfiles().then((loaded) => ({ selected: s.windows.w1.profileId, rows, commitMs, engineLoadedAtCommit: loaded.includes(${jsLiteral(engine)}) }));`);
+    const committed = await profileProbe("switch", profileId);
+
     const marks = { evalMs: Date.now() - t0, committed };
     await until(`${profileId} loads`, async () => (await loadedNow()).includes(engine), 30000, 25);
     marks.engineLoadedMs = Date.now() - t0;
-    await until(`${profileId} shown in Chrome's window`, async () => (await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows();`)).some((w) => w.profile === engine), 30000, 25);
+    await until(`${profileId} shown in Chrome's window`, async () => (await chrome()).some((w) => w.profile === engine), 30000, 25);
     marks.chromeShownMs = Date.now() - t0;
-    await until(`${tabId} page arrives`, () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === ${jsLiteral(title)};`), 30000, 25);
+    await until(`${tabId} page arrives`, () => readWorkspace().then(s => s.tabs[tabId]?.title === title), 30000, 25);
     marks.pageMs = Date.now() - t0;
     return marks;
   };
 
   await step("first switch to an unloaded profile", async () => {
     const target = profileIds[1];
-    const before = await evaluate(`return ac.store.getState().tabs["tab-1"]?.title;`);
+    const before = await readWorkspace().then(s => s.tabs["tab-1"]?.title);
     const marks = await switchTimed(target, "tab-1", "/tab-1");
     expected.add(engineOf(target));
     assert.equal(marks.committed.selected, target);
@@ -383,8 +449,8 @@ async function checks(from) {
   });
 
   await step("return switch starts nothing", async () => {
-    await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
-    await until("Default shown", async () => (await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows();`)).some((w) => w.profile === ""), 10000);
+    await drive("switchProfile", "w1", "default");
+    await until("Default shown", async () => (await chrome()).some((w) => w.profile === ""), 10000);
     await sleep(settle);
     return { loaded: await expectOnly("after return switch") };
   });
@@ -392,13 +458,13 @@ async function checks(from) {
   await step("pinned tab of an unloaded profile", async () => {
     const target = profileIds[2];
     const t0 = Date.now();
-    await evaluate(`ac.store.getState().activate("pin-2"); return true;`);
+    await drive("activate", "pin-2");
     expected.add(engineOf(target));
     await until("pin-2's profile loads", async () => (await loadedNow()).includes(engineOf(target)), 30000, 25);
     const engineLoadedMs = Date.now() - t0;
-    await until("pin-2 page arrives", () => evaluate(`return ac.store.getState().tabs["pin-2"]?.title === "/pin-2";`), 30000, 25);
+    await until("pin-2 page arrives", () => readWorkspace().then(s => s.tabs["pin-2"]?.title === "/pin-2"), 30000, 25);
     const pageMs = Date.now() - t0;
-    const shown = await evaluate(`return ac.store.getState().windows.w1.profileId;`);
+    const shown = await readWorkspace().then(s => s.windows.w1.profileId);
     await sleep(settle);
     return { engineLoadedMs, pageMs, shownProfile: shown, loaded: await expectOnly("after pinned tab") };
   });
@@ -406,13 +472,14 @@ async function checks(from) {
   await step("link opened into an unloaded profile", async () => {
     const target = profileIds[3];
     const t0 = Date.now();
-    const tabId = await evaluate(`return ac.store.getState().newTab("w1", { url: ${jsLiteral(`${origin}/link-3`)}, profileId: ${jsLiteral(target)}, background: true });`);
+    const tabId = await drive("newTab", "w1", { url: origin + "/link-3", profileId: target, background: true });
     expected.add(engineOf(target));
     await until("link's profile loads", async () => (await loadedNow()).includes(engineOf(target)), 30000, 25);
     const engineLoadedMs = Date.now() - t0;
-    await until("link page arrives", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "/link-3";`), 30000, 50);
+    await until("link page arrives", () => readWorkspace().then(s => s.tabs[tabId]?.title === "/link-3"), 30000, 50);
     const pageMs = Date.now() - t0;
-    const tab = await evaluate(`const t = ac.store.getState().tabs[${jsLiteral(tabId)}]; return { profileId: t.profileId, url: t.url };`);
+    const { profileId, url } = (await readWorkspace()).tabs[tabId];
+    const tab = { profileId, url };
     assert.equal(tab.profileId, target);
     await sleep(settle);
     return { tabId, engineLoadedMs, pageMs, tab, loaded: await expectOnly("after link") };
@@ -422,7 +489,7 @@ async function checks(from) {
     const page = await app.page("/pin-2");
     try { await page.eval(`document.getElementById("child").click(); true`, { timeout: 5000, userGesture: true }); }
     finally { page.close(); }
-    const child = await until("child tab", () => evaluate(`const t = Object.values(ac.store.getState().tabs).find((t) => t.url === ${jsLiteral(`${origin}/child-pin-2`)}); return t ? { profileId: t.profileId, title: t.title } : null;`), 15000, 100);
+    const child = await until("child tab", async () => Object.values((await readWorkspace()).tabs).find(t => t.url === origin + "/child-pin-2"), 15000, 100);
     assert.equal(child.profileId, profileIds[2]);
     return { child, loaded: await expectOnly("after page link") };
   });
@@ -433,16 +500,16 @@ async function checks(from) {
     const marks = await switchTimed(target, "tab-5", "/tab-5");
     expected.add(engineOf(target));
     const after = await until("history view of the opened profile", async () => { const l = await libraryOf(target); return l.historyReady && l.visited ? l : null; }, 20000, 200);
-    const favicon = await until("favicon of the opened profile", () => evaluate(`return ac.store.getState().tabs["tab-5"]?.favicon ?? null;`), 20000, 200).catch(() => null);
-    await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
+    const favicon = await until("favicon of the opened profile", () => readWorkspace().then(s => s.tabs["tab-5"]?.favicon ?? null), 20000, 200).catch(() => null);
+    await drive("switchProfile", "w1", "default");
     await sleep(settle);
     return { before, after, favicon, ...marks, loaded: await expectOnly("after opening a profile's library") };
   });
 
   await step("a bookmark added to an unloaded profile", async () => {
     const target = profileIds[4];
-    const id = await evaluate(`return ac.bookmarks.addBookmark({ profileId: ${jsLiteral(target)}, title: "Cold mark", url: ${jsLiteral(`${origin}/cold-mark`)} });`, 20000);
-    const shown = await until("bookmark in the projection", () => evaluate(`return Object.values(ac.store.getState().bookmarks?.nodes ?? {}).some((n) => n.url === ${jsLiteral(`${origin}/cold-mark`)});`), 20000, 200);
+    const id = await addMark(target, origin + "/cold-mark");
+    const shown = await until("bookmark in the projection", async () => Object.values(JSON.parse((await profileProbe("library", target)).document).nodes).some(n => n.url === origin + "/cold-mark"), 20000, 200);
     await sleep(settle);
     const loaded = await loadedNow();
     const loadedForWrite = loaded.includes(engineOf(target));
@@ -452,35 +519,35 @@ async function checks(from) {
 
   await step("private window of an unloaded profile", async () => {
     const original = profileIds[6];
-    const windowId = await evaluate(`return ac.store.getState().createWindow({ incognito: true, profileId: ${jsLiteral(original)} });`);
+    const windowId = await drive("createWindow", { incognito: true, profileId: original });
     expected.add(engineOf(original));
-    const tabId = await evaluate(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${origin}/private-6`)} });`);
-    await until("private page arrives", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "/private-6";`), 30000, 100);
+    const tabId = await drive("newTab", windowId, { url: origin + "/private-6" });
+    await until("private page arrives", () => readWorkspace().then(s => s.tabs[tabId]?.title === "/private-6"), 30000, 100);
     const loadedWhileOpen = await expectOnly("private window open");
-    await evaluate(`ac.store.getState().closeWindow(${jsLiteral(windowId)}); return true;`);
-    await until("private window closed", () => evaluate(`return !ac.store.getState().windows[${jsLiteral(windowId)}];`), 10000);
+    await drive("closeWindow", windowId);
+    await until("private window closed", () => readWorkspace().then(s => !s.windows[windowId]), 10000);
     await sleep(2000);
     return { windowId, tabId, loadedWhileOpen, loaded: await expectOnly("after private window") };
   });
 
-  await step("deleting an unused, never-loaded profile", async () => {
+  let preserved;
+  await step("cleanup of an unused, never-loaded profile", async () => {
     const target = profileIds[7];
     const dir = chromiumDir(data, target);
-    const existedBefore = existsSync(dir);
-    await evaluate(`ac.store.getState().deleteProfile(${jsLiteral(target)}); return true;`);
-    await until("profile gone from the store", () => evaluate(`return !ac.store.getState().profiles[${jsLiteral(target)}];`), 10000);
-    const removed = await until("Chromium data removed", async () => !existsSync(dir), 20000, 250).catch(() => false);
+    assert.ok(existsSync(dir), `fixture had ${dir}`);
+    preserved = await cleanupExpectation(dir);
+    await drive("deleteProfile", target);
+    await until("profile gone from the store", () => readWorkspace().then(s => !s.profiles[target]), 10000);
+    await verifyCleanup(data, target, preserved);
     await sleep(2000);
-    assert.ok(existedBefore, `fixture had ${dir}`);
-    assert.ok(removed, `${dir} removed`);
-    return { dir, existedBefore, removed, loaded: await expectOnly("after deletion") };
+    return { dir, removed: !existsSync(dir), loaded: await expectOnly("after deletion") };
   });
 
   await step("setting on loads every remaining profile", async () => {
-    await evaluate(`ac.store.getState().updateSettings({ loadAllProfilesAtLaunch: true }); return true;`);
+    await drive("updateSettings", { loadAllProfilesAtLaunch: true });
     for (const id of profileIds.slice(0, 7)) expected.add(engineOf(id));
     await until("all remaining profiles load", async () => same(await loadedNow(), [...expected]), 30000, 100);
-    await evaluate(`ac.store.getState().updateSettings({ loadAllProfilesAtLaunch: false }); return true;`);
+    await drive("updateSettings", { loadAllProfilesAtLaunch: false });
     return { loaded: await expectOnly("after setting") };
   });
 
@@ -496,15 +563,15 @@ async function checks(from) {
 
   await step("relaunch loads only the window's profile", async () => {
     const relaunched = await start(data, false, { fresh: false });
-    const windowProfile = await evaluate(`return ac.store.getState().windows.w1?.profileId ?? null;`);
+    const windowProfile = await readWorkspace().then(s => s.windows.w1?.profileId ?? null);
     const want = sorted(["", engineOf(windowProfile ?? "default")]);
     await until("relaunch loads", async () => (await loadedNow()).includes(want.at(-1)), 60000, 250);
     await sleep(settle);
     const loaded = await loadedNow();
     assert.deepEqual(loaded, want);
-    const profiles = await evaluate(`return ac.store.getState().profileOrder;`);
+    const profiles = await readWorkspace().then(s => s.profileOrder);
     assert.ok(!profiles.includes(profileIds[7]), "deleted profile stays deleted");
-    assert.ok(!existsSync(chromiumDir(data, profileIds[7])), "deleted profile's data stays gone");
+    await verifyCleanup(data, profileIds[7], preserved);
     const { pid, launchedAt } = app;
     const result = await app.quit({ timeout: 30000, graceful: true });
     assert.equal(result?.how, "quit", `relaunch quit ended by ${result?.how}`);
@@ -513,6 +580,10 @@ async function checks(from) {
     assert.deepEqual(crashes, []);
     return { readyMs: relaunched.readyMs, windowProfile, loaded, profiles, how: result.how, crashes };
   });
+  if (app) {
+    await app.quit({ timeout: 30000, graceful: true });
+    app = null;
+  }
 }
 
 async function webkitInUnloadedProfile(from) {
@@ -521,7 +592,7 @@ async function webkitInUnloadedProfile(from) {
   const target = profileIds[3];
   const tabId = "wk-unloaded";
   resetNativeSession(data);
-  app = await launch(appPath, { data, onboarded: true, probe: true, keepData: true, startTimeout: 60000, log, env,
+  app = await launch(appPath, { data, onboarded: true, probe: true, keepData: true, startTimeout: 60000, env,
     session: session({
       profiles: profileIds.map((id, index) => ({ id, name: `Profile ${index + 1}` })),
       windows: [{ id: "w1", profileId: "default", activeTabIds: { default: "wk-default", [target]: tabId } }],
@@ -531,18 +602,17 @@ async function webkitInUnloadedProfile(from) {
       ],
       settings: { pageEngine: "webkit", loadAllProfilesAtLaunch: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, cliControl: false },
     }),
-    ready: { timeout: 180000, test: "return !!ac.store && !!ac.store.getState().windows.w1;" } });
+     });
   await step("a WebKit-only profile gets WebKit blocking, with the blocker's state read from Default", async () => {
-    const status = () => evaluate(`return globalThis.expo.modules.SolaraCEF.devWebKitBlockerStatus("127.0.0.1");`);
+    const status = () => profileProbe("blocker");
     const ready = await until("the WebKit blocker is ready", async () => { const s = await status(); return s.ready && !s.preparing ? s : null; }, 150000, 500);
     const atLaunch = await loadedNow();
-    const hiddenPage = await evaluate(`return !!ac.webviews.get(${jsLiteral(tabId)});`);
-    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(target)}); return true;`);
-    await until("the WebKit page of the switched-to profile is up", () => evaluate(`return !!ac.webviews.get(${jsLiteral(tabId)});`), 30000, 250);
+    const registered = async () => (await registrations(app)).some(page => page.tabId === tabId);
+    const hiddenPage = await registered();
+    await drive("switchProfile", "w1", target);
+    await until("the WebKit page of the switched-to profile is up", registered, 30000, 250);
     const loadedWhenShown = await loadedNow();
-    const inject = (src) => evaluate(`return ac.webviews.get(${jsLiteral(tabId)}).evaluate(${jsLiteral(`(() => { const s = document.createElement('script'); s.src = ${jsLiteral(src)}; document.head.appendChild(s); return true; })()`)});`, 20000);
-    await inject("/allowed.js?tag=webkit-unloaded");
-    await inject("/xpopup/xpopup.js?tag=webkit-unloaded");
+
     await sleep(2500);
     assert.deepEqual(atLaunch, [""], "a WebKit-only launch loads only Default in Chromium");
     assert.equal(hiddenPage, false, "a WebKit tab of a profile no window shows has no page yet");
@@ -555,7 +625,7 @@ async function webkitInUnloadedProfile(from) {
   app = null;
 }
 
-const warmupState = async () => JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraProfilePager.devProfileWarmup("describe");`));
+const warmupState = async () => (await profileProbe("warmup")).state;
 
 async function warmups(from) {
   const data = join(root, "warmup");
@@ -581,12 +651,12 @@ async function warmups(from) {
 
   await step("warm-up: a swipe that begins toward a profile and is cancelled loads nothing", async () => {
     const target = profileIds[1];
-    const window = await until("Chrome window", async () => (await evaluate(`return globalThis.expo.modules.SolaraCEF.chromeWindows();`)).find((w) => w.hasRoot && w.profile === ""), 10000, 100);
+    await until("Chrome window", async () => (await chrome()).find((w) => w.hasRoot && w.profile === ""), 10000, 100);
     const steps = [{ phase: "began", dx: 0, dy: 0 }, { phase: "changed", dx: -8, dy: 0 }, { phase: "changed", dx: -6, dy: 0 }, { phase: "cancelled", dx: 0, dy: 0 }]
       .map((s, i) => ({ ...s, atMs: i * 16, timestampMs: i * 16 }));
-    const simulated = await evaluate(`return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${jsLiteral(window.window)}, ${jsLiteral(steps)}, true);`, 15000);
+    const simulated = (await app.probe("input.swipe", { windowId: "w1", x: 120, y: 400, steps, ignorePreference: true }, { timeout: 15000 })).where;
     await sleep(2000);
-    const shown = await evaluate(`return ac.store.getState().windows.w1.profileId;`);
+    const shown = await readWorkspace().then(s => s.windows.w1.profileId);
     assert.equal(shown, "default", "a cancelled swipe switches nothing");
     const state = await warmupState();
     assert.deepEqual(state.warmed, []);
@@ -598,7 +668,7 @@ async function warmups(from) {
     const rested = profileIds[3];
     const passedAfter = profileIds[4];
     const column = await until("sidebar footer dots", async () => {
-      const c = JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraHosted.sidebarShell("w1");`));
+      const c = (await profileProbe("dots")).sidebar;
       return c?.chrome?.dots?.length ? c : null;
     }, 10000, 200);
     const center = (id) => {
@@ -607,18 +677,18 @@ async function warmups(from) {
       return { x: column.frame[0] + dot.rect[0] + dot.rect[2] / 2, y: column.frame[1] + dot.rect[1] + dot.rect[3] / 2 };
     };
     const before = await warmupState();
-    const entered = await evaluate(`const point = (p) => ac.shell.devSetPointer("w1", p);
-      const pass = (p) => new Promise((done) => setTimeout(done, 60)).then(() => point(p));
-      return point(${jsLiteral(center(passed))}).then((first) =>
-        pass(${jsLiteral(center(passedAfter))})
-          .then(() => pass(${jsLiteral(center(rested))}))
-          .then(() => first));`);
+    const entered = !!await pointer(center(passed));
+    await sleep(60);
+    await pointer(center(passedAfter));
+    await sleep(60);
+    await pointer(center(rested));
+
     assert.equal(entered, true, "devSetPointer");
     const t0 = Date.now();
     expected.add(engineOf(rested));
     await loads(engineOf(rested), "the rested-on profile loads");
     const loadedMs = Date.now() - t0;
-    await evaluate(`return ac.shell.devSetPointer("w1", null);`);
+    await pointer({ x: 900, y: 600 });
     await sleep(1500);
     const state = await warmupState();
     assert.deepEqual(state.warmed.slice(before.warmed.length).map((w) => [w.engine, w.source]), [[engineOf(rested), "footer"]]);
@@ -627,9 +697,9 @@ async function warmups(from) {
 
   const recent = profileIds[6];
   await step("warm-up: a switch is remembered, and a relaunch warms exactly that profile once idle", async () => {
-    await evaluate(`ac.store.getState().switchProfile("w1", ${jsLiteral(recent)}); return true;`);
+    await drive("switchProfile", "w1", recent);
     await loads(engineOf(recent), "the switched-to profile loads", 30000);
-    await evaluate(`ac.store.getState().switchProfile("w1", "default"); return true;`);
+    await drive("switchProfile", "w1", "default");
     await sleep(1000);
     const remembered = (await warmupState()).recent;
     assert.deepEqual(remembered.slice(0, 2), ["default", recent]);
@@ -659,8 +729,8 @@ async function warmups(from) {
       const copy = join(root, `warmup-memory-${on ? "on" : "off"}-${run + 1}`);
       copyFixture(data, copy);
       const started = Date.now();
-      app = await launch(appPath, { data: copy, onboarded: true, probe: true, keepData: true, startTimeout: 60000, log,
-        env: on ? warmupEnv : env, ready: { timeout: 180000, test: "return !!ac.store && !!ac.store.getState().windows.w1;" } });
+      app = await launch(appPath, { data: copy, onboarded: true, probe: true, keepData: true, startTimeout: 60000,
+        env: on ? warmupEnv : env,  });
       await until("memory launch loads Default", async () => (await loadedNow()).includes(""), 60000, 250);
       if (on) await until("idle warm-up", async () => (await loadedNow()).includes(engineOf(recent)), 40000, 250);
       else await sleep(Math.max(0, 12000 - (Date.now() - started)));
@@ -683,23 +753,26 @@ async function deleteUsedLazyProfile() {
     tabs: [{ id: "default-tab", url: `${origin}/default` }],
     settings: { loadAllProfilesAtLaunch: false, warnBeforeQuitting: false },
   }) });
-  const id = await evaluate('return ac.store.getState().createProfile({ name: "Opened lazy profile" });');
-  const engine = await evaluate(`const profile = ac.store.getState().profiles[${jsLiteral(id)}]; return profile.dataId ?? profile.id;`);
+  const id = await drive("createProfile", { name: "Opened lazy profile" });
+  const engine = (await readWorkspace()).profiles[id].dataId ?? id;
   assert.ok(!(await loadedNow()).includes(engine), "new lazy profile is unloaded");
   const dir = chromiumDir(data, engine);
-  const tab = await evaluate(`const s = ac.store.getState(); s.switchProfile("w1", ${jsLiteral(id)}); return s.newTab("w1", { profileId: ${jsLiteral(id)}, url: ${jsLiteral(`${origin}/delete-lazy`)} });`);
-  await until("lazy profile page loads", () => evaluate(`return ac.store.getState().tabs[${jsLiteral(tab)}]?.title === "/delete-lazy";`));
+  await drive("switchProfile", "w1", id);
+  const tab = await drive("newTab", "w1", { profileId: id, url: origin + "/delete-lazy" });
+  await until("lazy profile page loads", () => readWorkspace().then(s => s.tabs[tab]?.title === "/delete-lazy"));
   assert.ok((await loadedNow()).includes(engine), "opening the page loads the lazy profile");
   assert.ok(existsSync(dir), `used lazy profile has a Chromium directory: ${dir}`);
-  await evaluate(`ac.store.getState().deleteProfile(${jsLiteral(id)}); return true;`);
-  await until("profile gone from the store", () => evaluate(`return !ac.store.getState().profiles[${jsLiteral(id)}];`));
-  await until("profile cleanup admits the deletion", async () =>
+  const preserved = await cleanupExpectation(dir);
+  await drive("deleteProfile", id);
+  await until("profile gone from the store", () => readWorkspace().then(s => !s.profiles[id]));
+  if (preserved) await verifyCleanup(data, engine, preserved);
+  else await until("profile cleanup admits the deletion", async () =>
     !existsSync(dir) || app.output().includes(`[store] couldn't delete profile data (${engine}): Chromium deletion pending restart`), 20000, 250).catch(() => {});
   assert.equal((await app.quit()).how, "quit");
   app = null;
   await start(data, false, { fresh: false, log: join(data, "relaunch.out.log") });
-  await until(`deleted lazy profile directory removed on relaunch: ${dir}`, async () => !existsSync(dir), 20000, 250);
-  assert.ok(await evaluate(`return !ac.store.getState().profiles[${jsLiteral(id)}];`), "deleted lazy profile stays deleted");
+  await verifyCleanup(data, engine, preserved);
+  assert.ok(await readWorkspace().then(s => !s.profiles[id]), "deleted lazy profile stays deleted");
   assert.equal((await app.quit()).how, "quit");
   app = null;
   return { id, dir };
@@ -712,7 +785,14 @@ try {
   if (parts.has("checks")) await checks(from);
   if (parts.has("webkit")) await webkitInUnloadedProfile(from);
   if (parts.has("warmup")) await warmups(from);
-  if (parts.has("deletion")) await step("delete a used lazy profile across relaunch", deleteUsedLazyProfile);
+  if (parts.has("deletion")) {
+    await step("remove an unloaded profile without a selector and drain the queue", deleteWithoutSelector);
+    if (app) {
+      await app.quit({ timeout: 30000, graceful: true });
+      app = null;
+    }
+    await step("check used lazy profile cleanup across relaunch", deleteUsedLazyProfile);
+  }
   const all = () => [...report.measure, ...(report.syncMeasure ?? [])];
   const pick = (mode, key) => all().filter((m) => m.mode === mode).map((m) => m[key]);
   const median = (list) => { const s = [...list].filter((v) => v !== null).sort((a, b) => a - b); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };

@@ -19,6 +19,12 @@ enum NativeTabFocusCommands {
   private static var pointer = NSEvent.mouseLocation
   private static var hovered: Int?
   private static var openId = 0
+  #if DEBUG && SOLARA_PROBES
+  static func switcherProbe(_ id: String) -> [String: Any]? {
+    guard id == windowId, shown, let hold else { return nil }
+    return ["ids": hold.ids, "index": hold.index]
+  }
+  #endif
   static func perform(_ command: String, arg: String?, windowId requested: String?) -> Bool {
     guard NativeStoreHandle.ownsWorkspace, let current = NativeStoreHandle.store else { return true }
     if lifecycle == nil {

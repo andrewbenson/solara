@@ -1067,3 +1067,39 @@ enum PanePrompts {
   }
 
 }
+
+#if DEBUG && SOLARA_PROBES
+@MainActor
+public enum RecoveryDriver {
+  public static func state(_ tabId: String) -> [String: Any] { PanePrompts.recoveryState(tabId) }
+
+  public static func perform(_ tabId: String, action: String) -> Bool {
+    PanePrompts.recoveryAction(tabId, action: action)
+  }
+}
+
+extension PanePrompts {
+  fileprivate static func recoveryState(_ tabId: String) -> [String: Any] {
+    ["crashed": pages[tabId]?.crashed == true, "unresponsive": pages[tabId]?.unresponsive == true]
+  }
+
+  fileprivate static func recoveryAction(_ tabId: String, action: String) -> Bool {
+    guard let binding = active(tabId), let issuer = PageIssuer.shared else { return false }
+    switch action {
+    case "zoom", "dismiss":
+      _ = NativeSelectionTools.setPopover(tabId, value: action == "zoom" ? "zoom" : nil)
+    case "crashed", "unresponsive":
+      pageEvent(binding, action == "crashed" ? "onCrashed" : "onUnresponsive", [:])
+    case "crash", "reload":
+      let command: PageCommand = action == "crash" ? .loadUrl("chrome://crash", false) : .reload
+      return issuer.store.sequence {
+        guard issuer.isCurrent(binding) else { return false }
+        issuer.issueInScope(tabId: tabId, identity: binding.identity, command: command) { _ in }
+        return true
+      }
+    default: return false
+    }
+    return true
+  }
+}
+#endif

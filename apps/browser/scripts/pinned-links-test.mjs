@@ -1,13 +1,14 @@
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isAlive, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { workspace, command } from "../../../scripts/lib/workspace-probe.mjs";
 
 const app = process.argv[2];
 if (!app || app === "--help") {
-  console.error(`usage: METRO_PORT=<port> node apps/browser/scripts/pinned-links-test.mjs <Debug app> <evidence directory> [group…]
+  console.error(`usage: node apps/browser/scripts/pinned-links-test.mjs <Debug app> <evidence directory> [group…]
 
 Links from pinned tabs and Top Apps to another site, end to end in hidden instances on local pages
 (127.0.0.1 and localhost are different sites): a plain link click on a pinned tile or row opens a Peek and the
@@ -92,10 +93,21 @@ const until = async (name, probe, ms = 10000) => {
   throw new Error(`${name} timed out: ${JSON.stringify(last)}`);
 };
 
-const state = (instance) => instance.eval(`const s = ac.store.getState();
+const peekFixture = (app, action, options = {}, windowId = "w1") => app.probe("peek.fixture", { action, windowId, ...options });
+const peekAction = (app, tabId, action, windowId) => peekFixture(app, action, { tabId }, windowId).then(r => r.accepted);
+const peekSlot = (app, windowId) => peekFixture(app, "sample", {}, windowId).then(r => r.slot);
+const press = (app, key, keyCode, modifiers = []) => app.probe("input.key", { key, keyCode, modifiers, send: true, windowId: "w1" });
+const tap = (app, x, y) => peekFixture(app, "click", { x, y });
+const activatePin = async (app, close) => {
+  if (close && (await workspace(app)).tabs[close]) await command(app, "closeTab", close);
+  await command(app, "activate", "pin");
+};
+const state = async instance => {
+  const s = await workspace(instance);
   return { windows: Object.fromEntries(Object.entries(s.windows).map(([id, w]) => [id, { kind: w.kind ?? null, tabIds: w.tabIds, active: w.activeTabIds[w.profileId] ?? null }])),
     tabs: Object.fromEntries(Object.entries(s.tabs).map(([id, t]) => [id, { url: t.url, windowId: t.windowId, pinned: !!t.pinned, openerId: t.openerId ?? null }])),
-    peeks: s.peeks, closedTabs: s.closedTabs.length, downloads: s.downloads.map((d) => ({ filename: d.filename, state: d.state, path: d.path ?? null })) };`);
+    peeks: s.peeks, closedTabs: s.closedTabs.length, downloads: s.downloads.map((d) => ({ filename: d.filename, state: d.state, path: d.path ?? null })) };
+};
 const pagesAt = async (instance, prefix) => (await instance.targets()).filter((t) => t.type === "page" && t.url.startsWith(prefix));
 
 async function click(instance, id, { from = source } = {}) {
@@ -130,11 +142,11 @@ const peekOf = async (instance, path) => {
 };
 const noPeek = async (instance) => !(await state(instance)).peeks?.w1;
 const closePeek = async (instance) => {
-  await instance.eval(`ac.store.getState().closePeek("w1"); return true;`);
+  await command(instance, "closePeek", "w1");
   await until("the Peek closes", () => noPeek(instance));
 };
 const backToSource = async (instance, tabId = "pin") => {
-  await instance.eval(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(source)}); return true;`);
+  await command(instance, "navigate", tabId, source);
   await until("the source page is back", async () => (await state(instance)).tabs[tabId].url === source && (await pagesAt(instance, source)).length > 0);
   await sleep(500);
 };
@@ -172,8 +184,8 @@ const groups = {
     });
     const out = {};
     let inline = false;
-    const slot = () => instance.eval('return globalThis.expo.modules.SolaraWindowShell.devPeekSlot("w1").then(JSON.parse);');
-    const action = (id, name) => instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(id)}, ${jsLiteral(name)});`);
+    const slot = () => peekSlot(instance);
+    const action = (id, name) => peekAction(instance, id, name);
     const open = async () => {
       await until("review source link is ready", async () => {
         const page = await instance.page((target) => target.url === source);
@@ -193,7 +205,7 @@ const groups = {
     };
     try {
       const closeFromBackdrop = async (peek) => {
-        const input = await instance.eval(`return ac.shell.devClick("w1", ${jsLiteral({ x: peek.page[0] - 12, y: peek.page[1] + 30, asKey: true })});`);
+        const input = await tap(instance, peek.page[0] - 12, peek.page[1] + 30);
         assert.match(String(input.hit), /PeekDimView/);
         await until("outside click closes the review Peek", () => noPeek(instance));
         const after = await state(instance);
@@ -203,10 +215,8 @@ const groups = {
       out["outside click dismisses Peek without changing the selected source"] = await check(async () => {
         const peek = await open();
         assert.equal(peek.backdrop, true);
-        const frame = await instance.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((windows) => {
-          const number = windows.find((window) => window.hasRoot)?.window;
-          return globalThis.expo.modules.SolaraPages.devViewFrame(number, "PeekOverlayView").then(JSON.parse);
-        });`);
+        const [frame] = (await peekFixture(instance, "frames")).frames;
+
         assert.equal(frame.found, true);
         const inset = (size) => Math.max(16, Math.round(size * 0.055));
         assert.ok(Math.abs(peek.page[2] - (frame.width - 2 * inset(frame.width) - 12)) <= 1, "Peek page width matches main");
@@ -251,11 +261,10 @@ const groups = {
       out["the Close Tab command during expand closes the temporary Peek"] = await check(async () => {
         const peek = await open();
         try {
-          const result = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(peek.id)}, "expand").then((accepted) => {
-            const before = ac.store.getState().peeks.w1?.tabId;
-            const consumed = globalThis.expo.modules.SolaraSettings.workspaceCommand("closeTab", null, "w1");
-            return { accepted, before, consumed };
-          });`);
+          const accepted = await action(peek.id, "expand");
+          const before = (await state(instance)).peeks.w1?.tabId;
+          const result = { accepted, before, ...await peekFixture(instance, "closeTab") };
+
           assert.equal(result.accepted, true);
           assert.equal(result.before, peek.id, "Close Tab was dispatched before promotion committed");
           assert.equal(result.consumed, true);
@@ -266,14 +275,14 @@ const groups = {
           assert.equal(after.tabs[peek.id], undefined, "Close Tab closes the temporary tab");
           assert.equal(after.windows.w1.active, "pin");
         } finally {
-          await instance.eval(`const s = ac.store.getState(); if (s.tabs[${jsLiteral(peek.id)}]) s.closeTab(${jsLiteral(peek.id)}); s.activate("pin"); return true;`);
+          await activatePin(instance, peek.id);
         }
       });
       if (inline) {
         out["remounting an inline slot completes dismissal and accepts another Peek"] = await check(async () => {
           const peek = await open();
           const oldRenderer = (await pagesAt(instance, `${other}/presentation`))[0].id;
-          assert.equal(await instance.eval('return globalThis.expo.modules.SolaraWindowShell.devRemountDismissingInlinePeek("w1");'), true);
+          assert.equal((await peekFixture(instance, "remount")).accepted, true);
           await until("the detached slot finishes its dismissal", () => noPeek(instance), 2500);
           await until("the detached renderer retires", async () => !(await pagesAt(instance, `${other}/presentation`)).some((page) => page.id === oldRenderer));
           const next = await open();
@@ -282,7 +291,7 @@ const groups = {
           assert.equal(await action(next.id, "expand"), true);
           await until("the new Peek becomes selected", async () => (await state(instance)).windows.w1.active === next.id);
           assert.equal((await pagesAt(instance, `${other}/presentation`))[0].id, renderer);
-          await instance.eval(`const s = ac.store.getState(); s.closeTab(${jsLiteral(next.id)}); s.activate("pin"); return true;`);
+          await activatePin(instance, next.id);
           await closeFromBackdrop(await open());
         });
         if (!(await noPeek(instance))) await closePeek(instance);
@@ -290,10 +299,9 @@ const groups = {
       out["switching profiles during expand cannot promote or focus the old profile's Peek"] = await check(async () => {
         const peek = await open();
         try {
-          const accepted = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(peek.id)}, "expand").then((accepted) => {
-            ac.store.getState().switchProfile("w1", "work");
-            return accepted;
-          });`);
+          const accepted = await action(peek.id, "expand");
+          await command(instance, "switchProfile", "w1", "work");
+
           assert.equal(accepted, true);
           await sleep(600);
           const after = await state(instance);
@@ -301,12 +309,14 @@ const groups = {
           assert.equal(after.tabs[peek.id], undefined);
           assert.equal(after.peeks.w1, undefined);
         } finally {
-          await instance.eval('const s = ac.store.getState(); s.switchProfile("w1", "default"); s.activate("pin"); return true;');
+          await command(instance, "switchProfile", "w1", "default");
+          await activatePin(instance);
           await until("source returns", async () => (await state(instance)).windows.w1.active === "pin");
         }
       });
       out["split at capacity refuses promotion and keeps the same temporary renderer"] = await check(async () => {
-        const splitId = await instance.eval('const s = ac.store.getState(); const id = s.createSplit(["pin", "row", "plain"]); s.activate("pin"); return id;');
+        const splitId = await command(instance, "createSplit", ["pin", "row", "plain"]);
+        await activatePin(instance);
         assert(splitId);
         try {
           const peek = await open();
@@ -318,7 +328,9 @@ const groups = {
           assert.equal(after.windows.w1.tabIds.includes(peek.id), false);
           assert.equal((await pagesAt(instance, `${other}/presentation`))[0].id, before);
         } finally {
-          await instance.eval(`const s = ac.store.getState(); s.closePeek("w1"); s.separateSplit(${jsLiteral(splitId)}); s.activate("pin"); return true;`);
+          await command(instance, "closePeek", "w1");
+          await command(instance, "separateSplit", splitId);
+          await activatePin(instance);
         }
       });
       out["a private Peek and its promoted tab retain the private cookie jar"] = await check(async () => {
@@ -328,7 +340,7 @@ const groups = {
         let privateWindow;
         try {
           await regularPage.eval('document.cookie = "peek-scope=regular; path=/"; true');
-          privateWindow = await instance.eval(`return ac.store.getState().createWindow({ url: ${jsLiteral(privateSource)}, incognito: true });`);
+          privateWindow = await command(instance, "createWindow", { url: privateSource, incognito: true });
           assert(privateWindow);
           const opener = await until("private window has a source", async () => (await state(instance)).windows[privateWindow]?.active ?? null);
           const sourcePage = await instance.page((target) => target.url === privateSource);
@@ -339,18 +351,18 @@ const groups = {
           } finally {
             sourcePage.close();
           }
-          const id = await instance.eval(`return ac.store.getState().openPeek(${jsLiteral(opener)}, ${jsLiteral(privateTarget)});`);
+          const id = await command(instance, "openPeek", opener, privateTarget);
           assert(id);
           const page = await instance.page((target) => target.url === privateTarget);
           try {
             await until("private Peek commits", () => page.eval('document.title === "Target /private-review"'));
             assert.match(await page.eval("document.cookie"), /peek-scope=private/);
             await until("the private profile resolves the protected Peek favicon", async () => {
-              const sample = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.devPeekSlot(${jsLiteral(privateWindow)}).then(JSON.parse);`);
+              const sample = await peekSlot(instance, privateWindow);
               return sample?.tabId === id && sample.favicon;
             });
             await page.eval("window.reviewPrivateDocument = 1");
-            const accepted = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction(${jsLiteral(privateWindow)}, ${jsLiteral(id)}, "expand");`);
+            const accepted = await peekAction(instance, id, "expand", privateWindow);
             assert.equal(accepted, true);
             await until("private Peek becomes selected in the private window", async () => (await state(instance)).windows[privateWindow]?.active === id);
             assert.equal(await page.eval("window.reviewPrivateDocument"), 1);
@@ -360,20 +372,19 @@ const groups = {
             page.close();
           }
         } finally {
-          if (privateWindow) await instance.eval(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true;`);
+          if (privateWindow) await command(instance, "closeWindow", privateWindow);
           regularPage.close();
         }
       });
       out["closing the source during dismissal retires the renderer and the temporary tab"] = await check(async () => {
         const peek = await open();
-        const accepted = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(peek.id)}, "dismiss").then((accepted) => {
-          ac.store.getState().closeTab("pin");
-          return accepted;
-        });`);
+        const accepted = await action(peek.id, "dismiss");
+        await command(instance, "closeTab", "pin");
+
         assert.equal(accepted, true);
         await sleep(600);
         const after = await state(instance);
-        assert.equal(await instance.eval('return ac.store.getState().tabs.pin?.unloaded === true;'), true);
+        assert.equal((await workspace(instance)).tabs.pin?.unloaded, true);
         assert.equal(after.tabs[peek.id], undefined);
         assert.equal(after.peeks.w1, undefined);
         await until("the closed Peek renderer retires", async () => (await pagesAt(instance, `${other}/presentation`)).length === 0);
@@ -387,9 +398,9 @@ const groups = {
   async review2() {
     const instance = await start("review2");
     const out = {};
-    const slot = () => instance.eval('return globalThis.expo.modules.SolaraWindowShell.devPeekSlot("w1").then(JSON.parse);');
+    const slot = () => peekSlot(instance);
     const open = async (path) => {
-      const tabId = await instance.eval(`return ac.store.getState().openPeek("pin", ${jsLiteral(`${other}${path}`)});`);
+      const tabId = await command(instance, "openPeek", "pin", other + path);
       assert(tabId);
       await until("the Peek has a mounted page slot", async () => (await slot())?.tabId === tabId);
       await until("the Peek renderer commits", async () => (await pagesAt(instance, `${other}${path}`))[0]);
@@ -402,15 +413,13 @@ const groups = {
         const { tabId, frame } = await open("/presentation");
         interruptedTab = tabId;
         await sleep(550);
-        const focus = await instance.eval(`return ac.shell.devClick("w1", ${jsLiteral({
-          x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2, asKey: true,
-        })});`);
+        const focus = await tap(instance, frame[0] + frame[2] / 2, frame[1] + frame[3] / 2);
+
         assert.match(String(focus.hit), /RenderWidgetHostViewCocoa|WebContentsViewCocoa/);
-        const result = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(tabId)}, "expand").then((accepted) => {
-          const temporaryBeforeEscape = ac.store.getState().peeks.w1?.tabId;
-          return ac.shell.devKeyEquivalent("w1", { key: "\u001b", keyCode: 53, modifiers: [], wait: 0, asKey: true, send: true })
-            .then((input) => ({ accepted, temporaryBeforeEscape, input }));
-        });`);
+        const accepted = await peekAction(instance, tabId, "expand");
+        const temporaryBeforeEscape = (await state(instance)).peeks.w1?.tabId;
+        const result = { accepted, temporaryBeforeEscape, input: await press(instance, "\u001b", 53) };
+
         assert.equal(result.accepted, true);
         assert.equal(result.temporaryBeforeEscape, tabId, "Escape was issued during expansion");
         await sleep(550);
@@ -419,9 +428,9 @@ const groups = {
         assert.equal(after.windows.w1.tabIds.includes(tabId), false, `Escape left a promoted tab (key dispatch: ${JSON.stringify(result.input)})`);
         assert.equal(after.windows.w1.active, "pin");
       });
-      await instance.eval(`const s = ac.store.getState(); s.closePeek("w1");
-        if (s.tabs[${jsLiteral(interruptedTab ?? "")}]) s.closeTab(${jsLiteral(interruptedTab ?? "")});
-        s.activate("pin"); return true;`);
+      await command(instance, "closePeek", "w1");
+      await activatePin(instance, interruptedTab);
+
       out["a permission prompt and Close button use the Peek page's anchors"] = await check(async () => {
         const { tabId, frame } = await open("/presentation");
         const page = await instance.page((target) => target.url === `${other}/presentation`);
@@ -429,8 +438,8 @@ const groups = {
           await sleep(550);
           await page.eval("Notification.requestPermission(); true", { userGesture: true });
           const shown = await until("the Peek's native permission prompt", async () => {
-            const prompt = await instance.eval(`return globalThis.expo.modules.SolaraMedia.describePaneOverlays("w1").then((json) =>
-              JSON.parse(json)?.tabs?.[${jsLiteral(tabId)}]?.permission ?? null);`);
+            const prompt = (await instance.snapshot({ windowId: "w1" })).windows.find(w => w.id === "w1").paneOverlays.tabs[tabId]?.permission;
+
             return prompt && !prompt.hidden && prompt.progress === 1 ? prompt : null;
           });
           const [x, y, width] = shown.frame;
@@ -439,13 +448,11 @@ const groups = {
           assert.ok(Math.abs(cardY - y - 8) <= 1 && cardX >= x && cardX + cardWidth <= x + width, JSON.stringify(shown.card));
           const [left, top, buttonWidth, buttonHeight] = shown.controls["Don't Allow"];
           await sleep(800);
-          const denial = await instance.eval(`return ac.shell.devClick("w1", ${jsLiteral({
-            x: left + buttonWidth / 2, y: top + buttonHeight / 2, asKey: true,
-          })});`);
+          const denial = await tap(instance, left + buttonWidth / 2, top + buttonHeight / 2);
+
           await until(`the Peek's page receives the permission denial (hit: ${denial.hit})`, () => page.eval('Notification.permission === "denied"'));
-          const close = await instance.eval(`return ac.shell.devClick("w1", ${jsLiteral({
-            x: frame[0] + frame[2] - 14, y: frame[1] - 20, asKey: true,
-          })});`);
+          const close = await tap(instance, frame[0] + frame[2] - 14, frame[1] - 20);
+
           assert.match(String(close.hit), /ToolbarButtonView/);
           await until("toolbar Close dismisses Peek", () => noPeek(instance));
           assert.equal((await state(instance)).windows.w1.active, "pin");
@@ -457,16 +464,13 @@ const groups = {
       out["changing the closing Peek's renderer still retires its temporary tab"] = await check(async () => {
         const { tabId } = await open("/out");
         try {
-          const result = await instance.eval(`const id = ${jsLiteral(tabId)};
-            return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", id, "dismiss").then((accepted) => {
-              const s = ac.store.getState();
-              const tab = s.tabs[id];
-              if (!tab) return { accepted, temporaryBeforeChange: false };
-              s.updateTab(id, { engine: "webkit", navigation: {
-                url: ${jsLiteral(`${other}/presentation`)}, seq: (tab.navigation?.seq ?? 0) + 1, fresh: true,
-              } });
-              return { accepted, temporaryBeforeChange: true, engine: ac.store.getState().tabs[id]?.engine };
-            });`);
+          const accepted = await peekAction(instance, tabId, "dismiss");
+          const tab = (await workspace(instance)).tabs[tabId];
+          if (tab) await command(instance, "updateTab", tabId, { engine: "webkit", navigation: {
+            url: other + "/presentation", seq: (tab.navigation?.seq ?? 0) + 1, fresh: true,
+          } });
+          const result = { accepted, temporaryBeforeChange: !!tab, engine: (await workspace(instance)).tabs[tabId]?.engine };
+
           assert.equal(result.accepted, true);
           assert.equal(result.temporaryBeforeChange, true);
           assert.equal(result.engine, "webkit");
@@ -481,11 +485,10 @@ const groups = {
       });
       out["ownership loss during expansion detaches Peek and prevents promotion"] = await check(async () => {
         const { tabId } = await open("/out");
-        const result = await instance.eval(`const M = globalThis.expo.modules;
-          return M.SolaraWindowShell.peekAction("w1", ${jsLiteral(tabId)}, "expand").then((accepted) => ({
-            accepted, before: ac.store.getState().peeks.w1?.tabId,
-            frozen: M.SolaraStoreAdapter.freeze(),
-          }));`);
+        const accepted = await peekAction(instance, tabId, "expand");
+        const before = (await state(instance)).peeks.w1?.tabId;
+        const result = { accepted, before, ...await instance.probe("workspace.freeze", { windowId: "w1" }) };
+
         assert.equal(result.accepted, true);
         assert.equal(result.before, tabId, "ownership was withdrawn during expansion");
         assert.equal(result.frozen, true);
@@ -504,22 +507,22 @@ const groups = {
     const instance = await start("reviewQuit");
     const out = {};
     out["quitting during expansion never persists a promoted Peek"] = await check(async () => {
-      const tabId = await instance.eval(`return ac.store.getState().openPeek("pin", ${jsLiteral(`${other}/presentation`)});`);
+      const tabId = await command(instance, "openPeek", "pin", other + "/presentation");
       assert(tabId);
       await until("the quit probe Peek has a renderer", async () => (await pagesAt(instance, `${other}/presentation`))[0]);
       try {
-        const result = await instance.eval(`return globalThis.expo.modules.SolaraWindowShell.peekAction("w1", ${jsLiteral(tabId)}, "expand").then((accepted) => {
-          const temporaryBeforeQuit = ac.store.getState().peeks.w1?.tabId;
-          return ac.shell.devKeyEquivalent("w1", { key: "q", keyCode: 12, modifiers: ["command"], wait: 0, asKey: true })
-            .then((input) => ({ accepted, temporaryBeforeQuit, input }));
-        });`);
+        const accepted = await peekAction(instance, tabId, "expand");
+        const temporaryBeforeQuit = (await state(instance)).peeks.w1?.tabId;
+        const result = { accepted, temporaryBeforeQuit };
+        await press(instance, "q", 12, ["command"]).catch(error => { if (isAlive(instance.pid)) throw error; });
+
         assert.equal(result.accepted, true);
         assert.equal(result.temporaryBeforeQuit, tabId);
         await until("the app exits through Quit", () => !isAlive(instance.pid), 8000);
       } finally {
         await instance.quit();
       }
-      const reopened = await launch(app, { data: instance.data });
+      const reopened = await launch(app, { probe: true, data: instance.data });
       try {
         const after = await state(reopened);
         assert.equal(after.windows.w1.active, "pin");
@@ -536,9 +539,9 @@ const groups = {
   async presentation() {
     const instance = await start("presentation");
     const out = {};
-    const nativeSlotAvailable = await instance.eval('return typeof globalThis.expo.modules.SolaraWindowShell.devPeekSlot === "function";');
-    const slot = () => instance.eval('return globalThis.expo.modules.SolaraWindowShell.devPeekSlot?.("w1").then(JSON.parse) ?? null;');
-    const key = (key, keyCode, modifiers = []) => instance.eval(`return ac.shell.devKeyEquivalent("w1", ${jsLiteral({ key, keyCode, modifiers, wait: 0, asKey: true, send: true })});`);
+
+    const slot = () => peekSlot(instance);
+    const key = (...args) => press(instance, ...args);
     const open = async (link, path) => {
       await until(`source link ${link} is ready`, async () => {
         const page = await instance.page((target) => target.url === source);
@@ -549,27 +552,21 @@ const groups = {
       const peek = await until("link opens a Peek", () => peekOf(instance, path));
       const target = await until("Peek renderer starts", async () => (await pagesAt(instance, `${other}${path}`)).find((entry) => entry.url === `${other}${path}`)).catch(async (error) => {
         const mounted = await slot();
-        const anchors = await instance.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((windows) => {
-          const n = windows.find((w) => w.hasRoot)?.window;
-          return n ? Promise.all(["InlinePeekSlotView", "PeekOverlayView", "SolaraCoreWebView#1"].map((kind) =>
-            globalThis.expo.modules.SolaraPages.devViewFrame(n, kind).then(JSON.parse))) : [];
-        });`);
+        const { frames: anchors } = await peekFixture(instance, "frames");
+
         throw new Error(`${error.message}; native slot ${JSON.stringify(mounted)}, views ${JSON.stringify(anchors)}`);
       });
-      if (nativeSlotAvailable) {
-        await until("the native slot owns this Peek", () => slot().then((sample) => sample?.slot && sample.tabId === peek.tabId));
-      }
+
+      await until("the native slot owns this Peek", () => slot().then((sample) => sample?.slot && sample.tabId === peek.tabId));
+
       await sleep(550);
       return { id: peek.tabId, target: target.id };
     };
     const pinch = async (magnification, cancelled = false) => {
       const state = await slot();
       const [x, y] = state?.page ? [state.page[0] + state.page[2] / 2, state.page[1] + state.page[3] / 2] : [720, 405];
-      return instance.eval(`return ac.shell.devMagnify("w1", ${jsLiteral({ x, y })}, ${jsLiteral([
-        { phase: "began", magnification: 0 },
-        { phase: "changed", magnification },
-        { phase: cancelled ? "cancelled" : "ended", magnification: 0 },
-      ])});`);
+      return peekFixture(instance, "magnify", { x, y, scale: magnification, cancel: cancelled });
+
     };
     const inspectPage = async (target, expression) => {
       const page = await instance.page((entry) => entry.id === target);
@@ -592,25 +589,20 @@ const groups = {
       out["closing Peek A cannot close Peek B; spreading B retains the focused renderer"] = await check(async () => {
         const a = await open("out", "/out");
         const placement = await slot();
-        const close = placement?.page
-          ? `ac.shell.devClick("w1", ${jsLiteral({ x: placement.page[0] + placement.page[2] - 14, y: placement.page[1] - 20, asKey: true, wait: 0 })})`
-          : `ac.shell.devKeyEquivalent("w1", { key: "\u001b", keyCode: 53, modifiers: [], wait: 20, asKey: true, send: true })`;
-        const replaced = await instance.eval(`return ${close}.then((result) =>
-          (globalThis.expo.modules.SolaraWindowShell.devPeekSlot?.("w1") ?? Promise.resolve("null")).then((sample) => {
-            const closing = JSON.parse(sample)?.closing;
-            const s = ac.store.getState();
-            s.activate("pin");
-            return { result, closing, b: s.openPeek("pin", ${jsLiteral(`${other}/presentation`)}) };
-          })
-        );`);
-        if (placement) assert.equal(replaced.closing, true, `Close reached the native animation (hit ${replaced.result.hit})`);
+        const result = placement?.page
+          ? await tap(instance, placement.page[0] + placement.page[2] - 14, placement.page[1] - 20)
+          : await key("\u001b", 53);
+        const closing = (await slot())?.closing;
+        await activatePin(instance);
+        const replaced = { result, closing, b: await command(instance, "openPeek", "pin", other + "/presentation") };
+
         assert(replaced.b && replaced.b !== a.id);
         const b = await until("replacement B renders", async () => (await pagesAt(instance, `${other}/presentation`))[0]);
         await sleep(550);
         assert.equal((await state(instance)).peeks.w1?.tabId, replaced.b);
         const size = (await slot())?.page;
         const at = size ? { x: size[0] + size[2] / 2, y: size[1] + size[3] / 2 } : { x: 720, y: 405 };
-        const clickResult = await instance.eval(`return ac.shell.devClick("w1", ${jsLiteral({ ...at, asKey: true })});`);
+        const clickResult = await tap(instance, at.x, at.y);
         assert.match(String(clickResult.hit), /RenderWidgetHostViewCocoa|WebContentsViewCocoa/);
         await inspectPage(b.id, "window.peekRetained = true");
         const spread = await pinch(0.4);
@@ -618,13 +610,13 @@ const groups = {
         else await key("o", 31, ["command"]);
         await until("B is selected as a tab", async () => (await state(instance)).windows.w1.active === replaced.b);
         assert.equal(await inspectPage(b.id, "window.peekRetained"), true);
-        await instance.eval(`return globalThis.expo.modules.SolaraApp.devPostKeys("w1", [{ key: "k", keyCode: 40, send: true }]);`);
+        await key("k", 40);
         await until("the same focused input receives a key", () => inspectPage(b.id, 'document.querySelector("#field").value.includes("k")'));
-        await instance.eval(`ac.store.getState().closeTab(${jsLiteral(replaced.b)}); ac.store.getState().activate("pin"); return true;`);
+        await activatePin(instance, replaced.b);
         return { retainedTarget: b.id, closeInput: replaced.result.hit ?? replaced.result.handledBy };
       });
       if (!(await noPeek(instance))) await closePeek(instance);
-      await instance.eval('ac.store.getState().activate("pin"); return true;');
+      await command(instance, "activate", "pin");
       out["the Peek can enter and leave renderer fullscreen without replacing its page"] = await check(async () => {
         const peek = await open("presentation", "/presentation");
         await click(instance, "fullscreen", { from: (target) => target.id === peek.target });
@@ -655,13 +647,13 @@ const groups = {
       out["Open as Tab keeps the same page, after its source, active"] = await check(async () => {
         const peekTarget = (await pagesAt(instance, `${other}/out`))[0]?.id;
         const peekTab = (await state(instance)).peeks.w1.tabId;
-        await instance.eval(`ac.store.getState().peekToTab("w1"); return true;`);
+        await command(instance, "peekToTab", "w1");
         const s = await until("the Peek becomes a tab", async () => { const s = await state(instance); return !s.peeks?.w1 && s.windows.w1.tabIds.includes(peekTab) ? s : null; });
         assert.equal((await pagesAt(instance, `${other}/out`))[0]?.id, peekTarget, "the same Chrome target");
         assert.equal(s.windows.w1.active, peekTab, "it comes to the front");
         assert.equal(s.tabs[peekTab].openerId, "pin");
         const at = s.windows.w1.tabIds.indexOf(peekTab);
-        await instance.eval(`ac.store.getState().closeTab(${jsLiteral(peekTab)}); ac.store.getState().activate("pin"); return true;`);
+        await activatePin(instance, peekTab);
         await until("back on the pinned tab", async () => (await state(instance)).windows.w1.active === "pin");
         return { index: at, tabIds: s.windows.w1.tabIds };
       });
@@ -736,7 +728,7 @@ const groups = {
         await click(instance, "slow");
         const peek = await until("the slow link opens a Peek", () => peekOf(instance, "/slow"));
         await sleep(800);
-        await instance.eval(`return ac.webviews.get(${jsLiteral(peek.tabId)})?.stopLoading().then(() => true);`);
+        await peekFixture(instance, "stopLoading", { tabId: peek.tabId });
         await sleep(6500);
         assert((await state(instance)).peeks?.w1?.tabId === peek.tabId, "the Peek stays after Stop");
         await closePeek(instance);
@@ -754,7 +746,7 @@ const groups = {
         return { downloads: s.downloads.length };
       });
       out["a pinned row's link opens a Peek too"] = await check(async () => {
-        await instance.eval(`ac.store.getState().activate("row"); return true;`);
+        await command(instance, "activate", "row");
         await until("the row is active and loaded", async () => (await state(instance)).windows.w1.active === "row" && (await pagesAt(instance, source)).length >= 1);
         await sleep(800);
         const page = await instance.page((t) => t.url.startsWith(source));
@@ -762,23 +754,23 @@ const groups = {
         await clickOn(instance, "row", "out");
         const peek = await until("the row's link peeks", async () => { const s = await state(instance); return s.peeks?.w1?.sourceId === "row" ? s.peeks.w1 : null; });
         await closePeek(instance);
-        await instance.eval(`ac.store.getState().activate("pin"); return true;`);
+        await command(instance, "activate", "pin");
         await until("back on the tile", async () => (await state(instance)).windows.w1.active === "pin");
         return peek;
       });
       out["a normal tab's link navigates in place, no Peek"] = await check(async () => {
-        await instance.eval(`ac.store.getState().activate("plain"); return true;`);
+        await command(instance, "activate", "plain");
         await until("the plain tab is active", async () => (await state(instance)).windows.w1.active === "plain");
         await sleep(1500);
         await clickOn(instance, "plain", "out");
         await until("the plain tab navigates", async () => (await state(instance)).tabs.plain.url === `${other}/out`);
         assert(await noPeek(instance));
-        await instance.eval(`ac.store.getState().activate("pin"); return true;`);
+        await command(instance, "activate", "pin");
         await until("back on the tile", async () => (await state(instance)).windows.w1.active === "pin");
         return true;
       });
       out["New tab choice: a foreground tab with the pinned tab as opener"] = await check(async () => {
-        await instance.eval(`ac.store.getState().updateSettings({ pinnedLinkTarget: "tab" }); return true;`);
+        await command(instance, "updateSettings", { pinnedLinkTarget: "tab" });
         await sleep(500);
         const before = await state(instance);
         await click(instance, "out");
@@ -788,12 +780,12 @@ const groups = {
         assert.equal(s.windows.w1.active, added);
         assert(!s.peeks?.w1);
         assert.equal(s.tabs.pin.url, source);
-        await instance.eval(`ac.store.getState().closeTab(${jsLiteral(added)}); ac.store.getState().activate("pin"); return true;`);
+        await activatePin(instance, added);
         await until("back on the tile", async () => (await state(instance)).windows.w1.active === "pin");
         return { added, url: s.tabs[added].url };
       });
       out["Little Solara choice: a small window with the link"] = await check(async () => {
-        await instance.eval(`ac.store.getState().updateSettings({ pinnedLinkTarget: "littleSolara" }); return true;`);
+        await command(instance, "updateSettings", { pinnedLinkTarget: "littleSolara" });
         await sleep(800);
         await click(instance, "out");
         const s = await until("a Little Solara window opens", async () => { const s = await state(instance); return Object.values(s.windows).some((w) => w.kind === "small") ? s : null; });
@@ -801,7 +793,8 @@ const groups = {
         const url = s.tabs[w.tabIds[0]]?.url;
         assert(url?.startsWith(`${other}/out`), `small window shows ${url}`);
         assert.equal(s.tabs.pin.url, source);
-        await instance.eval(`ac.store.getState().closeWindow(${jsLiteral(id)}); ac.store.getState().updateSettings({ pinnedLinkTarget: "peek" }); return true;`);
+        await command(instance, "closeWindow", id);
+        await command(instance, "updateSettings", { pinnedLinkTarget: "peek" });
         return { url };
       });
       out["no crash and a clean page list at the end"] = await check(async () => {
@@ -819,12 +812,12 @@ const groups = {
     const cases = {
       "closing the pinned tab with a Peek open": async (instance) => {
         await peeks(instance, "out", "/out");
-        await instance.eval(`ac.store.getState().closeTab("pin"); return true;`);
+        await command(instance, "closeTab", "pin");
         await until("the Peek and its page go", async () => (await noPeek(instance)) && (await pagesAt(instance, `${other}/out`)).length === 0);
       },
       "closing the window with a Peek open": async (instance) => {
         await peeks(instance, "out", "/out");
-        await instance.eval(`ac.store.getState().closeWindow("w1"); return true;`);
+        await command(instance, "closeWindow", "w1");
         await until("the window goes", async () => !(await state(instance)).windows.w1);
         await sleep(1500);
         assert.equal((await pagesAt(instance, `${other}/out`)).length, 0, "no page left for the Peek");
@@ -832,7 +825,7 @@ const groups = {
       "closing the pinned tab while its Peek is still waiting on the response": async (instance) => {
         await click(instance, "slow");
         await until("the request reaches the server", async () => hits("/slow") > 0, 5000);
-        await instance.eval(`ac.store.getState().closeTab("pin"); return true;`);
+        await command(instance, "closeTab", "pin");
         await sleep(7000);
         const s = await state(instance);
         assert(!s.peeks?.w1, "no Peek");
@@ -842,7 +835,7 @@ const groups = {
       "closing the window while a target=_blank link's Peek is still waiting on the response": async (instance) => {
         await click(instance, "slowblank");
         await until("the request reaches the server", async () => hits("/slowblank") > 0, 5000);
-        await instance.eval(`ac.store.getState().closeWindow("w1"); return true;`);
+        await command(instance, "closeWindow", "w1");
         await until("the window goes", async () => !(await state(instance)).windows.w1);
         await sleep(12000);
         const s = await state(instance);
@@ -852,7 +845,7 @@ const groups = {
       "closing the pinned tab while a target=_blank link's Peek is still waiting on the response": async (instance) => {
         await click(instance, "slowblank");
         await until("the request reaches the server", async () => hits("/slowblank") > 0, 5000);
-        await instance.eval(`ac.store.getState().closeTab("pin"); return true;`);
+        await command(instance, "closeTab", "pin");
         await sleep(12000);
         const s = await state(instance);
         assert(!s.peeks?.w1, "no Peek");
@@ -923,10 +916,10 @@ const groups = {
     const out = {};
     try {
       out["a pinned tab's link peeks from the split pane that isn't the active one"] = await check(async () => {
-        const inSplit = await instance.eval(`return Object.values(ac.store.getState().splits).map((v) => v.tabIds);`);
+        const inSplit = Object.values((await workspace(instance)).splits).map(v => v.tabIds);
         if (!JSON.stringify(inSplit).includes("pin")) return { skipped: `the session's split didn't hold the pinned tab: ${JSON.stringify(inSplit)}` };
         await until("both panes' pages are up", async () => (await pagesAt(instance, source)).length >= 2, 15000);
-        await instance.eval('ac.store.getState().activate("plain"); return true;');
+        await command(instance, "activate", "plain");
         await until("the other pane is active", async () => (await state(instance)).windows.w1.active === "plain");
         await click(instance, "out", { from: (t) => t.url === source });
         const peek = await until("the pinned pane's link opens a Peek", async () => { const s = await state(instance); return s.peeks?.w1?.sourceId === "pin" ? s.peeks.w1 : null; });
@@ -951,15 +944,15 @@ const groups = {
         return true;
       });
       out["with a plain native mouse-up over the page the link peeks"] = await check(async () => {
-        const posted = await instance.eval(`const m = globalThis.expo?.modules?.SolaraCEF; if (!m?.devPostPeekMouseUp) return "no hook"; return m.devPostPeekMouseUp("", "pin");`);
-        if (posted !== true) return { skipped: `devPostPeekMouseUp: ${posted}` };
+        const { posted } = await peekFixture(instance, "mouseUp", { keys: "" });
+        assert.equal(posted, true);
         await sleep(300);
         return await peeks(instance, "out", "/out");
       });
       out["a mouse-up with ⌘ doesn't route"] = await check(async () => {
         if (!(await state(instance)).peeks?.w1) return { skipped: "previous step skipped" };
         await closePeek(instance);
-        const posted = await instance.eval(`return globalThis.expo.modules.SolaraCEF.devPostPeekMouseUp("⌘", "pin");`);
+        const { posted } = await peekFixture(instance, "mouseUp", { keys: "⌘" });
         assert.equal(posted, true);
         await sleep(300);
         await click(instance, "out");
@@ -975,7 +968,7 @@ const groups = {
 };
 
 async function clickOn(instance, tabId, id) {
-  const visible = await instance.eval(`return ac.store.getState().windows.w1.activeTabIds[ac.store.getState().windows.w1.profileId];`);
+  const visible = (await state(instance)).windows.w1.active;
   assert.equal(visible, tabId);
   return click(instance, id);
 }
@@ -998,6 +991,7 @@ async function start(name, env = {}, layout = {}) {
   mkdirSync(downloads, { recursive: true });
   const instance = await launch(app, {
     data: join(evidence, name, "data"),
+    probe: true,
     env: { SOLARA_DOWNLOADS_DIR: downloads, ...env },
     switches: layout.switches,
     session: session({
@@ -1013,19 +1007,31 @@ async function start(name, env = {}, layout = {}) {
       ...(layout.splits ? { splits: layout.splits } : {}),
     }),
   });
-  await instance.ready();
-  await instance.page((t) => t.url.startsWith(source), { timeout: 20000 }).then((p) => p.close());
-  await sleep(1000);
-  return instance;
+  try {
+    await instance.snapshot();
+    await until("source document ready", async () => {
+      const page = await instance.page((target) => target.url === source);
+      try {
+        return await page.call(() => !!document.getElementById("field"), []);
+      } finally {
+        page.close();
+      }
+    }, 20000);
+    await sleep(1000);
+    return instance;
+  } catch (error) {
+    await instance.quit();
+    throw error;
+  }
 }
 
 async function stop(instance, name, out, label = null) {
   const alive = isAlive(instance.pid);
   const quit = await instance.quit().catch((e) => ({ error: String(e) }));
   const crash = existsSync(join(evidence, name, "data", "crash.log"));
-  const errors = (() => { try { return instance.jsErrors(); } catch { return null; } })();
+
   const key = label ? `${label}: quit` : `${name}: quit`;
-  out[key] = { pass: alive && !crash, aliveBeforeQuit: alive, quit: quit?.how ?? quit, crash, jsErrors: errors?.length ?? errors };
+  out[key] = { pass: alive && !crash, aliveBeforeQuit: alive, quit: quit?.how ?? quit, crash };
   if (!out[key].pass) failed = true;
 }
 

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -17,7 +17,7 @@ its delay, shows the store's rows, and commits row presses with both delayed and
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
-const baseline = args.includes("--baseline");
+
 const scratch = mkdtempSync(join(tmpdir(), "ac-tab-pickers-"));
 const rep = reporter(join(scratch, "tab-pickers-test.log"), { name: "tab-pickers-test" });
 
@@ -30,30 +30,35 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = (id) => `http://127.0.0.1:${server.address().port}/${id}`;
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
-  tabs: Object.entries(PAGES).map(([id, title]) => ({ id, url: url(id), title })),
+  tabs: Object.entries(PAGES).map(([id]) => ({ id, url: url(id) })),
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const H = globalThis.expo.modules.SolaraHosted;
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const active = () => ac.store.getState().windows.w1.activeTabIds.default;
-const native = () => H.tabPickers("w1").then(JSON.parse);
-const act = (n, a) => C.devWindow(n, a);
-const key = (n, chars, code) => act(n, "keys:0:" + chars + (code === undefined ? "" : ":" + code));
-const type = (n, text) => [...text].reduce((p, ch) => p.then(() => key(n, ch)).then(() => settle(40)), Promise.resolve());
-const click = (n, p, gap) => act(n, "mouse:moved:" + p[0] + "," + p[1]).then(() => settle(60))
-  .then(() => act(n, "mouse:down:" + p[0] + "," + p[1])).then(() => settle(gap)).then(() => act(n, "mouse:up:" + p[0] + "," + p[1]));
-`;
 const KEYS = { down: ["", 125], enter: ["\r", 36], escape: ["\u001b", 53] };
 let app = null;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
+const fixtureAction = (action, args = {}) => app.probe("tabs.picker", { action, windowId: "w1", ...args });
+const native = () => fixtureAction("state");
+const key = (key, keyCode = 0) => fixtureAction("key", { key, keyCode });
+const press = (name) => key(...KEYS[name]);
+const type = async (text) => {
+  for (const ch of text) {
+    await key(ch);
+    await sleep(40);
+  }
+};
+const click = async (x, y, gap) => {
+  await app.probe("sidebar.driver", { action: "mouse", windowId: "w1", event: "moved", x, y, count: 1 });
+  await sleep(60);
+  await fixtureAction("click", { x, y, gap });
+};
+const workspace = () => app.probe("workspace.commands", { action: "state" });
+const active = async () => (await workspace()).windows.w1.activeTabIds.default;
+const activate = (tabId) => app.probe("window.fixture", { action: "activate", windowId: "w1", tabId });
 const until = async (what, body, ms = 8000) => {
   const end = Date.now() + ms;
   let last;
   while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
+    last = await body().catch((e) => ({ error: String(e.message ?? e) }));
     if (last && !last.error) return last;
     await sleep(100);
   }
@@ -74,24 +79,29 @@ try {
   app = await launch(resolve(appArg), {
     data: join(scratch, "data"), fresh: true, session: fixture, onboarded: true, probe: true,
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_WINDOW_LAYOUT: process.env.SOLARA_NATIVE_WINDOW_LAYOUT ?? "1" },
-    ready: "return !!ac.store.getState().windows.w1 && !!ac.sidebarRows",
   });
-  const handlers = await run(`ac.commandHandlers.setEnabled(${baseline}); return ac.commandHandlers.stats();`);
-  const number = await until("the window", `return C.chromeWindows().then((ws) => ws.find((w) => w.visible)?.window ?? null);`, 15000);
-  const press = (name) => run(`return key(${number}, ${JSON.stringify(KEYS[name][0])}, ${KEYS[name][1]});`);
+  await app.waitForSnapshot({ windowId: "w1" }, (s) => s.windows.some((w) => w.visible && w.chromeWindowNumber));
   for (const id of ["b", "c", "d", "e", "a"]) {
-    await run(`ac.store.getState().activate(${JSON.stringify(id)}); return true;`);
-    await sleep(250);
+    await activate(id);
+    await until(`${id} loaded`, async () => {
+      const tab = (await workspace()).tabs[id];
+      return tab.title === PAGES[id] && !tab.loading;
+    }, 10000);
   }
   const openSearch = async () => {
-    await run(`ac.runCommand({ command: "searchTabs", windowId: "w1" }); return true;`);
-    return until("the native search panel", `return native().then((d) => d.search && d.search.typing ? d.search : null);`, 4000);
+    await fixtureAction("searchTabs");
+    return until("the native search panel", async () => {
+      const { search } = await native();
+      return search?.typing && search;
+    }, 4000);
   };
-  const searchClosed = () =>
-    until("search closes", `return native().then((d) => !d.search || null);`, 3000);
-  const selected = () => run(`return native().then((d) => d.search.rows[d.search.selected]);`);
+  const searchClosed = () => until("search closes", async () => !(await native()).search, 3000);
+  const selected = async () => {
+    const { search } = await native();
+    return search.rows[search.selected];
+  };
   const verifySelection = async (expected, what) => {
-    const id = await run(`return active();`);
+    const id = await active();
     if (expected !== `tab:${id}`) throw new Error(`selected ${id}, expected ${expected}`);
     await untilSnapshot(what, (state) => state.windows[0]?.selectedTabId === id);
     return id;
@@ -108,9 +118,9 @@ try {
 
   await rep.check("native-search-type-enter", async () => {
     await openSearch();
-    await run(`return type(${number}, "no").then(() => true);`);
+    await type("no");
     await sleep(300);
-    const panel = (await run(`return native();`)).search;
+    const panel = (await native()).search;
     if (panel.query !== "no" || !panel.rows.length) throw new Error(JSON.stringify(panel));
     const expected = await selected();
     await press("enter");
@@ -119,15 +129,15 @@ try {
   });
 
   await rep.check("native-search-down-enter", async () => {
-    await run(`ac.store.getState().activate("a"); return true;`);
+    await activate("a");
     await sleep(200);
     await openSearch();
-    await run(`return type(${number}, "no").then(() => true);`);
+    await type("no");
     await sleep(200);
     const first = await selected();
     await press("down");
     await sleep(100);
-    const panel = (await run(`return native();`)).search;
+    const panel = (await native()).search;
     const expected = await selected();
     if (panel.selected !== 1 || expected === first) throw new Error(JSON.stringify(panel));
     await press("enter");
@@ -139,71 +149,81 @@ try {
     const panel = await openSearch();
     const [x, y, w] = panel.frame;
     const expected = panel.rows[1];
-    await run(`return click(${number}, [${Math.round(x + w / 2)}, ${Math.round(y + 50 + 1 + 6 + 21.5 + 36 + 18)}], 60).then(() => true);`);
+    await click(Math.round(x + w / 2), Math.round(y + 50 + 1 + 6 + 21.5 + 36 + 18), 60);
     await searchClosed();
     return verifySelection(expected, "clicked search selection");
   });
 
   await rep.check("native-search-escape", async () => {
-    const before = await run(`return active();`);
-    const focused = (await run(`return native();`)).responder;
+    const before = await active();
+    await app.probe("layout.fixture", { action: "focusPage", windowId: "w1", tabId: before });
+    const focused = await until("page focus", async () => {
+      const { responder } = await native();
+      return responder !== "window" && responder !== "none" && responder;
+    });
     await openSearch();
-    await run(`return type(${number}, "re").then(() => true);`);
+    await type("re");
     await press("escape");
     await searchClosed();
-    if ((await run(`return active();`)) !== before) throw new Error("Escape switched tabs");
-    const after = (await run(`return native();`)).responder;
+    if ((await active()) !== before) throw new Error("Escape switched tabs");
+    const after = (await native()).responder;
     if (after !== focused || after === "window") throw new Error(`focus went to ${after}, was on ${focused}`);
     return after;
   });
 
   await rep.check("native-search-click-away", async () => {
-    const before = await run(`return active();`);
+    const before = await active();
     const panel = await openSearch();
     const [x, y, w, h] = panel.frame;
-    await run(`return click(${number}, [${Math.round(x + w / 2)}, ${Math.round(y + h + 120)}], 60).then(() => true);`);
+    await click(Math.round(x + w / 2), Math.round(y + h + 120), 60);
     await searchClosed();
-    if ((await run(`return active();`)) !== before) throw new Error("the click switched tabs");
+    if ((await active()) !== before) throw new Error("the click switched tabs");
     return true;
   });
 
   await rep.check("native-search-restores-closed", async () => {
-    await run(`ac.store.getState().closeTab("e"); return true;`);
-    await until("e closes", `return !ac.store.getState().tabs.e || null;`, 3000);
+    await app.probe("page.driver", { action: "closeTab", windowId: "w1", tabId: "e" });
+    await until("e closes", async () => !(await workspace()).tabs.e, 3000);
     const panel = await openSearch();
     if (!panel.rows.some((r) => r.startsWith("closed:"))) throw new Error(`no closed row in ${panel.rows}`);
-    await run(`return type(${number}, "recipe").then(() => true);`);
+    await type("recipe");
     await sleep(200);
-    const match = (await run(`return native();`)).search;
+    const match = (await native()).search;
     if (!match.rows[0]?.startsWith("closed:")) throw new Error(`rows ${match.rows}`);
     await press("enter");
     await searchClosed();
-    return until("Recipe Box comes back", `const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.endsWith("/e")); return t && s.windows.w1.activeTabIds.default === t.id ? t.id : null;`, 5000);
+    return until("Recipe Box comes back", async () => {
+      const s = await workspace();
+      const t = Object.values(s.tabs).find((t) => t.url.endsWith("/e"));
+      return t && s.windows.w1.activeTabIds.default === t.id && t.id;
+    }, 5000);
   });
 
   for (const [round, gap] of [80, 0, 0, 0, 0, 0, 0, 0, 0, 0].entries()) {
     await rep.check(`native-switcher-click-${round}-${gap}ms`, async () => {
-      const early = await run(`ac.runCommand({ command: "tabSwitcher", windowId: "w1" }); return settle(60).then(() => native().then((d) => !!d.switcher));`);
-      if (early) throw new Error("visible before its delay");
-      const s = await until("the switcher shows", `return native().then((d) => d.switcher ?? null);`, 2000);
-      const panel = await until("the native switcher", `return native().then((d) => d.switcher && d.switcher.ids.length ? d.switcher : null);`, 2000);
+      const early = await fixtureAction("tabSwitcher");
+      if (early.switcher || early.command) throw new Error("visible before its delay");
+      const s = await until("the switcher shows", async () => (await native()).command, 2000);
+      const panel = await until("the native switcher", async () => {
+        const { switcher } = await native();
+        return switcher?.ids.length && switcher;
+      }, 2000);
       const frame = panel.frame;
       if (JSON.stringify(panel.ids) !== JSON.stringify(s.ids) || panel.index !== s.index) throw new Error(`native ${JSON.stringify(panel)}, store ${JSON.stringify(s)}`);
       if (frame[2] !== 400 || frame[1] < 40 || frame[3] < s.ids.length * 40) throw new Error(`frame ${frame}`);
       const target = 2;
       const rowY = Math.round(frame[1] + frame[3] - 8 - s.ids.length * 40 + target * 40 + 20);
-      await run(`return click(${number}, [${Math.round(frame[0] + frame[2] / 2)}, ${rowY}], ${gap}).then(() => true);`);
-      await until("the switcher closes", `return native().then((d) => !d.switcher || null);`, 2000);
+      await click(Math.round(frame[0] + frame[2] / 2), rowY, gap);
+      await until("the switcher closes", async () => !(await native()).switcher, 2000);
       await sleep(200);
-      const now = await run(`return active();`);
+      const now = await active();
       if (now !== s.ids[target]) throw new Error(`active ${now}, clicked ${s.ids[target]} in ${s.ids}`);
       await untilSnapshot("switcher selection", (state) => state.windows[0]?.selectedTabId === now);
       return { frame, ids: s.ids, picked: now };
     });
   }
-  if (!baseline) await rep.check("native-command-ownership", async () => {
-    const stats = await run("return ac.commandHandlers.stats();");
-    if (stats.enabled || stats.calls !== handlers.calls || stats.blocked !== handlers.blocked) throw new Error(JSON.stringify({ handlers, stats }));
+  await rep.check("native-command-ownership", async () => {
+    if ((await app.probe("storeUnavailable.state")).reactNativeStarted !== false) throw new Error("React Native started");
     return true;
   });
 } catch (e) {

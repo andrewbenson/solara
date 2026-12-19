@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compare, canonical, facts } from "./sidebar-oracle.mjs";
-import { launchWithReactNative as launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep, wipeRefusal } from "../../../scripts/lib/instance.mjs";
+import { profileFixture, profileStats, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 
 const [appArg, scratchArg] = process.argv.slice(2);
 if (!appArg || !scratchArg) throw new Error("usage: sidebar-parity.mjs <Debug.app> <fresh scratch>");
@@ -48,57 +49,26 @@ async function bounded(inst, work, predicate, label, milliseconds = 45000) {
 }
 
 async function snapshot(inst) {
-  const raw = await inst.eval(`
-    const s = ac.store.getState();
-    const settings = expo.modules.SolaraSettings;
-    const core = expo.modules.SolaraCEF;
-    const wanted = ${JSON.stringify(manifest.iconPages)};
-    const bookmarks = {}, history = {}, nativeIcons = {}, cache = {};
-    function bookmarkSnapshot(id, attempt) {
-      const book = settings.bookmarkWriterSnapshot(id);
-      if (book.ready && book.hasView) return Promise.resolve(book);
-      return new Promise(function(done) { setTimeout(done, 20); }).then(function() {
-        return attempt < 99 ? bookmarkSnapshot(id, attempt + 1) : book;
-      });
-    }
-    return s.profileOrder.reduce(function(pending, id) {
-      return pending.then(function() {
-        const dataId = s.profiles[id].dataId ?? id;
-        const engine = dataId === "default" ? "" : dataId;
-        return Promise.resolve(core.ensureProfile(engine)).then(function(loaded) {
-          if (!loaded) throw new Error("profile did not load");
-          return core.engineCall("ac_favicons_get", engine, JSON.stringify({ pages: wanted, icons: [], size: 32 }));
-        }).then(function(rawIcons) {
-          const icons = JSON.parse(rawIcons);
-          if (icons.error) throw new Error(icons.error);
-          nativeIcons[id] = icons.pages;
-          return core.engineCall("ac_history_query", engine, JSON.stringify({ maxUrls: 100, maxVisits: 100 }));
-        }).then(function(rawHistory) {
-          const nativeHistory = JSON.parse(rawHistory);
-          if (nativeHistory.error) throw new Error(nativeHistory.error);
-          history[id] = nativeHistory.entries.filter(function(r) { return /^https?:/.test(r.u); }).map(function(r) { return r.u; }).sort();
-          return bookmarkSnapshot(id, 0);
-        }).then(function(book) {
-          if (!book?.ready || !book.hasView) throw new Error("bookmark owner did not become ready");
-          const document = JSON.parse(book.document);
-          bookmarks[id] = Object.values(document.nodes).filter(function(n) { return n.kind === "url"; }).map(function(n) { return { title: n.title, url: n.url }; }).sort(function(a, b) { return a.url.localeCompare(b.url); });
-          return Promise.all(wanted.map(function(page) {
-            return settings.faviconURI(page, null, id, false).then(function(uri) { return [page, uri]; });
-          })).then(function(entries) {
-            cache[id] = Object.fromEntries(entries.filter(function(entry) { return entry[1]; }));
-          });
-        });
-      });
-    }, Promise.resolve()).then(function() {
-      const adoption = JSON.parse(ac.shell.readDocument("sync.json") ?? "null")?.profiles?.default?.themeAdopting ?? false;
-      return { profileOrder: s.profileOrder, profiles: s.profiles, windowOrder: s.windowOrder, windows: s.windows, tabs: s.tabs, groups: s.groups, splits: s.splits, parkedPins: s.parkedPins, bookmarks, history, nativeIcons, cache, adoption };
-    });
-  `);
+  const { profileOrder, profiles, windowOrder, windows, tabs, groups, splits, parkedPins } = await workspace(inst);
+  const bookmarks = {}, history = {}, nativeIcons = {}, cache = {};
+  for (const id of profileOrder) {
+    const evidence = await profileFixture(inst, "importEvidence", id);
+    assert.ok(evidence.icons && !evidence.icons.error && evidence.history && !evidence.history.error);
+    nativeIcons[id] = evidence.icons.pages;
+    history[id] = evidence.history.entries.filter(r => /^https?:/.test(r.u)).map(r => r.u).sort();
+    const book = await bounded(inst, () => profileFixture(inst, "library", id), b => b.ready && b.hasView, "bookmark owner", 2000);
+    bookmarks[id] = Object.values(JSON.parse(book.document).nodes).filter(n => n.kind === "url")
+      .map(({ title, url }) => ({ title, url })).sort((a, b) => a.url.localeCompare(b.url));
+    cache[id] = evidence.cache;
+  }
+  const adoption = (await profileFixture(inst, "adoption")).adopting;
+  const raw = { profileOrder, profiles, windowOrder, windows, tabs, groups, splits, parkedPins, bookmarks, history, nativeIcons, cache, adoption };
+
   for (const id of raw.profileOrder) {
     const expected = { historyPages: raw.history[id].length, bookmarks: raw.bookmarks[id].length };
     await bounded(
       inst,
-      () => inst.eval(`return expo.modules.SolaraSettings.devSettings("profileStats", ${JSON.stringify(id)}).then(JSON.parse)`),
+      () => profileStats(inst, id),
       (stats) => stats.historyPages === expected.historyPages && stats.bookmarks === expected.bookmarks,
       `Profile Details counts for ${id} (${JSON.stringify(expected)})`,
       10000,
@@ -123,10 +93,10 @@ async function acceptance(testCase) {
   let inst = await launch(app, { data, probe: true, onboarded: true, env, session: session({ profiles: testCase.initial.profiles, tabs: [{ id: "seed", url: "about:blank", title: "", unloaded: false }, ...(testCase.initial.tabs ?? [])], ...(testCase.initial.session ?? {}), settings: { newTabPosition: "bottom", searchSuggestions: false } }), files: testCase.initial.files });
   let before, outcome, after, repeatOutcome;
   try {
-    const drive = (action, argument = null) => inst.eval(`return expo.modules.SolaraSettings.devImport(${JSON.stringify(action)}, ${JSON.stringify(argument)})`);
+    const drive = (action, argument) => inst.probe("settings.import", { action, ...(argument == null ? {} : { argument }) });
     const capability = await drive("state");
     assert.equal(typeof capability.pendingWrites, "number", "Debug app required before source discovery");
-    await inst.eval('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true;');
+    await inst.probe("settings.write", { action: "openImport", arguments: {} });
     let state = await bounded(inst, () => drive("state"), (s) => s.step === "choose", "import window");
     assert.equal(typeof state.pendingWrites, "number", "Debug app required");
     assert.ok(state.browsers.includes(testCase.source.browser));
@@ -137,47 +107,20 @@ async function acceptance(testCase) {
     await drive("profiles", testCase.request.profiles.join(","));
     await drive("spaces", testCase.request.spaces.join(","));
     await drive("target", testCase.request.target);
-    const seededIcons = testCase.initial.cache ? await inst.eval(`
-      const settings = expo.modules.SolaraSettings;
-      const core = expo.modules.SolaraCEF;
-      const icons = ${JSON.stringify(testCase.initial.cache)};
-      return core.ensureProfile("").then(async function(loaded) {
-        if (!loaded) throw new Error("default profile did not load");
-        const entries = [];
-        for (const icon of icons) {
-          const result = JSON.parse(await core.engineCall("ac_favicons_set", "", JSON.stringify(icon)));
-          if (result.stored !== true) throw new Error("could not seed favicon: " + JSON.stringify(result));
-          const uri = await settings.faviconURI(icon.page, null, "default", false);
-          if (!uri) throw new Error("seeded favicon did not resolve");
-          entries.push([icon.page, uri]);
-        }
-        return Object.fromEntries(entries);
-      });
-    `) : {};
-    const run = () => inst.eval(`
-      globalThis.__sidebarParityRun = { settled: false };
-      Promise.resolve().then(function() {
-        return expo.modules.SolaraSettings.devImport("next", null);
-      }).then(function(state) {
-        if (state.step === "profiles") return expo.modules.SolaraSettings.devImport("next", null);
-        return state;
-      }).then(function(state) {
-        globalThis.__sidebarParityRun = { settled: true, state };
-      }).catch(function(error) {
-        globalThis.__sidebarParityRun = { settled: true, error: String(error) };
-      });
-      return true;
-    `);
-    const finishRun = async () => {
-      const result = await bounded(inst, () => inst.eval("return globalThis.__sidebarParityRun"), (s) => s?.settled, "import run");
-      if (result.error) throw new Error(result.error);
-      return result.state;
-    };
+    const seededIcons = {};
+    for (const icon of testCase.initial.cache ?? []) {
+      const { uri } = await profileFixture(inst, "seedIcon", "default", { icon });
+      assert.ok(uri, "seeded favicon did not resolve");
+      seededIcons[icon.page] = uri;
+    }
+    const run = async () => assert.equal((await profileFixture(inst, "importStart")).started, true);
+    const finishRun = () => bounded(inst, () => profileFixture(inst, "importPending"), result => !result.pending, "import run");
+
     if (testCase.initial.session?.parkedPins) {
-      assert.equal(await inst.eval('return ac.store.getState().parkedPins.default?.tabs.length'), 1, "parked duplicate exists before import");
+      assert.equal((await workspace(inst)).parkedPins.default?.tabs.length, 1, "parked duplicate exists before import");
     }
     if (testCase.initial.files?.["sync.json"]?.profiles?.default?.themeAdopting) {
-      assert.equal(await inst.eval('return JSON.parse(ac.shell.readDocument("sync.json")).profiles.default.themeAdopting'), true, "adoption metadata is actually persisted before import");
+      assert.equal((await profileFixture(inst, "adoption")).adopting, true, "adoption metadata is actually persisted before import");
     }
     await run();
     if (testCase.event.SOLARA_IMPORT_TEST_ACK === "holdAdoption") {
@@ -196,7 +139,7 @@ async function acceptance(testCase) {
     compare(outcome, testCase.expected[route].outcome, `${testCase.name}.${route}.outcome`);
     compare(facts(before), testCase.expected[route].state, `${testCase.name}.${route}.state`);
     if (testCase.repeat) {
-      await inst.eval('return expo.modules.SolaraSettings.devImport("select", ' + JSON.stringify(testCase.source.browser) + ')');
+      await drive("select", testCase.source.browser);
       await drive("kinds", testCase.request.kinds.join(","));
       await drive("profiles", testCase.request.profiles.join(","));
       await drive("spaces", testCase.request.spaces.join(","));

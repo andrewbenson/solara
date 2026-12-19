@@ -1415,23 +1415,7 @@ public class WindowShellModule: Module {
 
     AsyncFunction("devCover") { (windowId: String, rect: [Double]?, hidden: Bool?) -> Bool in
       #if DEBUG
-      return FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId) else { return false }
-        let id = NSUserInterfaceItemIdentifier("devCover")
-        if let hidden, let cover = host.shell.overlay.subviews.first(where: { $0.identifier == id }) {
-          cover.isHidden = hidden
-          return true
-        }
-        host.shell.overlay.subviews.filter { $0.identifier == id }.forEach { $0.removeFromSuperview() }
-        if let rect, rect.count == 4 {
-          let cover = NSView(frame: CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]))
-          cover.identifier = id
-          cover.wantsLayer = true
-          cover.layer?.backgroundColor = NSColor.systemPink.cgColor
-          host.shell.overlay.addSubview(cover)
-        }
-        return true
-      }
+      return FrameUpdates.readOnMain { ShellHoverDriver.devCover(windowId, rect: rect, hidden: hidden) }
       #else
       return false
       #endif
@@ -1461,19 +1445,7 @@ public class WindowShellModule: Module {
 
     AsyncFunction("devHitCost") { (windowId: String, x: Double, y: Double) -> [String: String] in
       #if DEBUG
-      return FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), host.shell.window != nil else { return [:] }
-        let point = host.shell.convert(NSPoint(x: x, y: y), to: nil)
-        let start = DispatchTime.now().uptimeNanoseconds
-        var slot: WindowShellView.Slot?
-        for _ in 0..<1000 { slot = host.shell.slotUnderPointer(at: point) }
-        let micros = Double(DispatchTime.now().uptimeNanoseconds - start) / 1000 / 1000
-        let result = ["micros": String(micros), "slot": slot?.rawValue ?? ""]
-        #if SOLARA_PROBES
-        WindowShellProbeSamples.hitCosts[windowId] = result
-        #endif
-        return result
-      }
+      return FrameUpdates.readOnMain { ShellHoverDriver.devHitCost(windowId, x: x, y: y) }
       #else
       return [:]
       #endif
@@ -1510,30 +1482,7 @@ public class WindowShellModule: Module {
     AsyncFunction("devPointerStream") { (windowId: String, points: [[Double]], hz: Double, promise: Promise) in
       #if DEBUG
       nonisolated(unsafe) let reply = promise
-      FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), let window = host.shell.window else { return reply.resolve([String: Double]()) }
-        let shell = host.shell
-        let inWindow = points.map { shell.convert(NSPoint(x: $0[0], y: $0[1]), to: nil) }
-        shell.devResetPointerStats()
-        let start = DispatchTime.now().uptimeNanoseconds
-        Task { @MainActor in
-          for point in inWindow {
-            shell.devNotePointer(point)
-            try? await Task.sleep(nanoseconds: UInt64(1e9 / hz))
-          }
-          try? await Task.sleep(nanoseconds: 50_000_000)
-          let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-          let result = [
-            "moves": Double(inWindow.count), "lookups": Double(shell.devPointerLookups), "seconds": seconds,
-            "frame": 1 / Double(window.screen?.maximumFramesPerSecond ?? 60),
-            "lookupMicros": Double(shell.devPointerLookupNanos) / 1000, "coreShare": Double(shell.devPointerLookupNanos) / 1e9 / seconds,
-          ]
-          #if SOLARA_PROBES
-          WindowShellProbeSamples.pointerStreams[windowId] = result
-          #endif
-          reply.resolve(result)
-        }
-      }
+      FrameUpdates.readOnMain { ShellHoverDriver.devPointerStream(windowId, points: points, hz: hz) { reply.resolve($0) } }
       #else
       promise.resolve([String: Double]())
       #endif
@@ -1542,31 +1491,7 @@ public class WindowShellModule: Module {
     AsyncFunction("devPointerLatency") { (windowId: String, x: Double, y: Double, promise: Promise) in
       #if DEBUG
       nonisolated(unsafe) let reply = promise
-      FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), let window = host.shell.window else { return reply.resolve([String: Any]()) }
-        let shell = host.shell
-        let start = DispatchTime.now().uptimeNanoseconds
-        var answered = false
-        let finish: (Bool) -> Void = { changed in
-          guard !answered else { return }
-          answered = true
-          shell.devPointerResolved = nil
-          let result: [String: Any] = [
-            "changed": changed, "slot": x < 0 ? "" : shell.slotUnderPointer(at: shell.convert(NSPoint(x: x, y: y), to: nil))?.rawValue ?? "",
-            "ms": Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6, "frameMs": 1000 / Double(window.screen?.maximumFramesPerSecond ?? 60),
-          ]
-          #if SOLARA_PROBES
-          WindowShellProbeSamples.pointerLatencies[windowId] = result
-          #endif
-          reply.resolve(result)
-        }
-        shell.devPointerResolved = { changed in finish(changed) }
-        Task { @MainActor in
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
-          finish(false)
-        }
-        shell.devNotePointer(x < 0 ? nil : shell.convert(NSPoint(x: x, y: y), to: nil))
-      }
+      FrameUpdates.readOnMain { ShellHoverDriver.devPointerLatency(windowId, x: x, y: y) { reply.resolve($0) } }
       #else
       promise.resolve([String: Any]())
       #endif
@@ -1645,3 +1570,91 @@ public class WindowShellModule: Module {
     }.runOnQueue(.main)
   }
 }
+
+#if DEBUG
+@MainActor
+public enum ShellHoverDriver {
+  public static func devCover(_ windowId: String, rect: [Double]?, hidden: Bool?) -> Bool {
+    guard let host = NativeWindowShell.host(windowId) else { return false }
+    let id = NSUserInterfaceItemIdentifier("devCover")
+    if let hidden, let cover = host.shell.overlay.subviews.first(where: { $0.identifier == id }) {
+      cover.isHidden = hidden
+      return true
+    }
+    host.shell.overlay.subviews.filter { $0.identifier == id }.forEach { $0.removeFromSuperview() }
+    if let rect, rect.count == 4 {
+      let cover = NSView(frame: CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]))
+      cover.identifier = id
+      cover.wantsLayer = true
+      cover.layer?.backgroundColor = NSColor.systemPink.cgColor
+      host.shell.overlay.addSubview(cover)
+    }
+    return true
+  }
+
+  public static func devHitCost(_ windowId: String, x: Double, y: Double) -> [String: String] {
+    guard let host = NativeWindowShell.host(windowId), host.shell.window != nil else { return [:] }
+    let point = host.shell.convert(NSPoint(x: x, y: y), to: nil)
+    let start = DispatchTime.now().uptimeNanoseconds
+    var slot: WindowShellView.Slot?
+    for _ in 0..<1000 { slot = host.shell.slotUnderPointer(at: point) }
+    let micros = Double(DispatchTime.now().uptimeNanoseconds - start) / 1000 / 1000
+    let result = ["micros": String(micros), "slot": slot?.rawValue ?? ""]
+    #if SOLARA_PROBES
+    WindowShellProbeSamples.hitCosts[windowId] = result
+    #endif
+    return result
+  }
+
+  public static func devPointerStream(_ windowId: String, points: [[Double]], hz: Double, complete: @escaping ([String: Double]) -> Void) {
+    guard let host = NativeWindowShell.host(windowId), let window = host.shell.window else { return complete([String: Double]()) }
+    let shell = host.shell
+    let inWindow = points.map { shell.convert(NSPoint(x: $0[0], y: $0[1]), to: nil) }
+    shell.devResetPointerStats()
+    let start = DispatchTime.now().uptimeNanoseconds
+    Task { @MainActor in
+      for point in inWindow {
+        shell.devNotePointer(point)
+        try? await Task.sleep(nanoseconds: UInt64(1e9 / hz))
+      }
+      try? await Task.sleep(nanoseconds: 50_000_000)
+      let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+      let result = [
+        "moves": Double(inWindow.count), "lookups": Double(shell.devPointerLookups), "seconds": seconds,
+        "frame": 1 / Double(window.screen?.maximumFramesPerSecond ?? 60),
+        "lookupMicros": Double(shell.devPointerLookupNanos) / 1000, "coreShare": Double(shell.devPointerLookupNanos) / 1e9 / seconds,
+      ]
+      #if SOLARA_PROBES
+      WindowShellProbeSamples.pointerStreams[windowId] = result
+      #endif
+      complete(result)
+    }
+  }
+
+  public static func devPointerLatency(_ windowId: String, x: Double, y: Double, complete: @escaping ([String: Any]) -> Void) {
+    guard let host = NativeWindowShell.host(windowId), let window = host.shell.window else { return complete([String: Any]()) }
+    let shell = host.shell
+    let start = DispatchTime.now().uptimeNanoseconds
+    var answered = false
+    let finish: (Bool) -> Void = { changed in
+      guard !answered else { return }
+      answered = true
+      shell.devPointerResolved = nil
+      let result: [String: Any] = [
+        "changed": changed, "slot": x < 0 ? "" : shell.slotUnderPointer(at: shell.convert(NSPoint(x: x, y: y), to: nil))?.rawValue ?? "",
+        "ms": Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6, "frameMs": 1000 / Double(window.screen?.maximumFramesPerSecond ?? 60),
+      ]
+      #if SOLARA_PROBES
+      WindowShellProbeSamples.pointerLatencies[windowId] = result
+      #endif
+      complete(result)
+    }
+    shell.devPointerResolved = { changed in finish(changed) }
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+      finish(false)
+    }
+    shell.devNotePointer(x < 0 ? nil : shell.convert(NSPoint(x: x, y: y), to: nil))
+  }
+}
+#endif

@@ -241,7 +241,13 @@ public final class SplitChromeView: NSView {
       "panes": panes.mapValues(rect),
       "dividers": dividers.map { ["key": $0.key, "frame": rect($0.value.frame), "hovered": $0.value.hovered, "dragging": $0.value.dragging] },
       "zones": zones.sample(),
-      "toast": toast.spec.map { ["id": $0.id, "title": $0.title, "appear": toast.appearValue, "frame": rect(toast.cardFrame)] as [String: Any] } ?? NSNull(),
+      "toast": toast.spec.map { spec in
+        var result: [String: Any] = ["id": spec.id, "title": spec.title, "appear": toast.appearValue, "frame": rect(toast.cardFrame)]
+        #if DEBUG && SOLARA_PROBES
+        result["action"] = spec.action as Any? ?? NSNull()
+        #endif
+        return result
+      } ?? NSNull(),
       "notice": notice.spec.map { ["id": $0.id, "title": $0.title, "frame": rect(notice.convert(notice.cardFrame, to: self))] as [String: Any] } ?? NSNull(),
       "dispatches": dispatches,
     ]

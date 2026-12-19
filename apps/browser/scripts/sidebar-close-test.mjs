@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, workspace, closeDriver } from "../../../scripts/lib/workspace-probe.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -58,16 +59,15 @@ const fixture = session(sidebarSession({
 
 let app = null;
 let data = null;
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const st = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = () => C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window);
-const act = (a) => win().then((n) => C.devWindow(n, a));
-const shown = () => st().windows.w1.activeTabIds[st().windows.w1.profileId];
-const frame = (id) => ac.sidebarRows.measureRow("w1", id);
-const point = (x, y) => ac.shell.devSetPointer("w1", { x, y });
-const press = (kind, x, y) => act("mouse:" + kind + "down:" + x + "," + y).then(() => settle(70)).then(() => act("mouse:" + kind + "up:" + x + "," + y));
+const inspect = (action, args = {}) => app.probe("sidebar.groupFixture", { windowId: "w1", action, ...args });
+const st = () => workspace(app);
+const settle = sleep;
+const frame = (id) => app.probe("sidebar.row", { windowId: "w1", id }).then(reply => reply.frame);
+const point = (x, y) => inspect("point", { x, y });
+const mouse = (event, x, y) => inspect("mouse", { event, x, y, sheetWindow: null });
+const shown = (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId];
+
+const press = async (kind, x, y) => { await mouse(kind + "down", x, y); await sleep(70); await mouse(kind + "up", x, y); };
 const closeButton = (id) => frame(id).then((f) => {
   if (!f) return null;
   const x = Math.round(f.x + 30), y = Math.round(f.y + f.height / 2), cx = Math.round(f.x + f.width - 17);
@@ -76,18 +76,16 @@ const closeButton = (id) => frame(id).then((f) => {
 const open = (id) => frame(id).then((f) => {
   if (!f) return null;
   const x = Math.round(f.x + Math.min(f.width / 2, 60)), y = Math.round(f.y + f.height / 2);
-  return point(x, y).then(() => press("", x, y)).then(() => settle(700)).then(() => shown());
+  return point(x, y).then(() => press("", x, y)).then(() => settle(700)).then(st).then(shown);
 });
 const middle = (id) => frame(id).then((f) => {
   if (!f) return null;
   const x = Math.round(f.x + Math.min(f.width / 2, 40)), y = Math.round(f.y + f.height / 2);
   return point(x, y).then(() => settle(250)).then(() => press("other", x, y)).then(() => settle(600)).then(() => true);
 });
-const restoredPin = () => Object.values(st().tabs).filter((t) => t.windowId === "w1" && t.pinnedAsRow && (t.pinnedUrl || t.url).endsWith("/pr")).map((t) => t.id);
-const view = () => { const s = st(); const w = s.windows.w1; return { shown: shown(), tabs: w.tabIds.filter((id) => s.tabs[id]), live: w.tabIds.filter((id) => s.tabs[id] && !s.tabs[id].unloaded) }; };
-const toast = () => { const t = ac.toasts.getState().toasts.w1; return t ? { title: t.title, action: t.action?.title ?? null } : null; };
-`;
-const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 20000 });
+const restoredPin = async () => Object.values((await st()).tabs).filter((t) => t.windowId === "w1" && t.pinnedAsRow && (t.pinnedUrl || t.url).endsWith("/pr")).map((t) => t.id);
+const view = async () => { const s = await st(); const w = s.windows.w1; return { shown: shown(s), tabs: w.tabIds.filter((id) => s.tabs[id]), live: w.tabIds.filter((id) => s.tabs[id] && !s.tabs[id].unloaded) }; };
+const toast = async () => (await inspect("toast")).toast;
 
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const deadline = Date.now() + ms;
@@ -103,7 +101,7 @@ const untilView = async (what, accept, ms = 4000) => {
   const deadline = Date.now() + ms;
   let last;
   while (Date.now() < deadline) {
-    last = await run("return view();");
+    last = await view();
     if (accept(last)) return last;
     await sleep(100);
   }
@@ -123,18 +121,16 @@ const untilRun = async (what, probe, ms = 4000) => {
 
 const ENV = { SOLARA_NATIVE_TOP_STRIP: "1" };
 const sheets = !args.includes("--no-sheets");
-const alerts = (from) => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8") : "").split("\n").slice(from).filter((l) => l.includes("alert (not shown):"));
-const logLines = () => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8") : "").split("\n").length;
-const sheet = async () => JSON.parse(await run(`return act("winfo");`));
-const sheetKey = (info, chars, code) => run(`return C.devWindow(${info.sheetWindow}, "keys:0:${chars}:${code}");`);
+const sheet = () => inspect("sheet");
+const sheetKey = (info, chars, code) => inspect(code === 53 ? "escape" : "confirm", { sheetWindow: info.sheetWindow });
 const untilSheet = (what, want) => untilRun(what, async () => { const info = await sheet(); return want(info) ? info : null; }, 6000);
 async function start(name, fixtureSession) {
   data = join(scratch, name);
-  app = await launch(appPath, { data, port, session: fixtureSession, onboarded: true, env: ENV });
+  app = await launch(appPath, { data, port, probe: true, session: fixtureSession, onboarded: true, env: ENV });
   rep.log(`${name}: pid ${app.pid}, data ${data}`);
   await sleep(1500);
-  await run(`return act("fakeActiveClicks");`);
-  if (sheets) assert.equal(await run(`return act("alertSheets:1");`), "1", "real sheets in this test instance");
+  await inspect("prepare");
+  if (sheets) assert.equal((await inspect("enableSheets")).enabled, true, "real sheets in this test instance");
 }
 async function stop() {
   await app.quit();
@@ -160,67 +156,70 @@ async function rows() {
   await start("rows", fixture);
   await assertSidebarPosition(app);
   await rep.check("the close button on a background row closes it and keeps the active tab", async () => {
-    assert.equal(await run(`return closeButton("c");`), true);
+    assert.equal(await closeButton("c"), true);
     const v = await untilView("c closed", (v) => !v.tabs.includes("c"));
     assert.equal(v.shown, "a");
     await untilSnapshot("native c closed", (s) => !s.windows[0]?.tabIds.includes("c") && s.windows[0]?.selectedTabId === "a");
   });
   await rep.check("the close button on the active row hands over to the store's successor", async () => {
-    const before = await run("return view();");
-    assert.equal(await run(`return closeButton("a");`), true);
+    const before = await view();
+    assert.equal(await closeButton("a"), true);
     const v = await untilView("a closed", (v) => !v.tabs.includes("a"));
     assert.ok(v.shown && v.shown !== "a" && before.tabs.includes(v.shown), `successor ${v.shown}`);
     await untilSnapshot("native successor", (s) => s.windows[0]?.selectedTabId === v.shown && !s.windows[0]?.tabIds.includes("a"));
     return `successor ${v.shown}`;
   });
   await rep.check("a middle click on a list row closes it", async () => {
-    assert.equal(await run(`return middle("e");`), true);
+    assert.equal(await middle("e"), true);
     await untilView("e closed", (v) => !v.tabs.includes("e"));
     await untilSnapshot("native e closed", (s) => !s.windows[0]?.tabIds.includes("e"));
   });
   await rep.check("a middle click on an open pinned row unloads it and keeps it", async () => {
-    assert.equal(await run(`return open("pr");`), "pr");
+    assert.equal(await open("pr"), "pr");
     await untilView("pr live", (v) => v.live.includes("pr"));
-    assert.equal(await run(`return middle("pr");`), true);
+    assert.equal(await middle("pr"), true);
     await untilView("pr unloaded by the middle click", (v) => v.tabs.includes("pr") && !v.live.includes("pr"));
     await sleep(300);
-    assert.ok((await run("return view();")).tabs.includes("pr"), "pr stays");
-    assert.equal(await run("return toast();"), null, "no toast for an unload");
+    assert.ok((await view()).tabs.includes("pr"), "pr stays");
+    assert.equal(await toast(), null, "no toast for an unload");
   });
   await rep.check("a pinned row's close button unloads it, then removes it with an Undo toast that restores it", async () => {
-    assert.equal(await run(`return open("pr");`), "pr");
+    assert.equal(await open("pr"), "pr");
     await untilView("pr live", (v) => v.live.includes("pr"));
-    assert.equal(await run(`return closeButton("pr");`), true);
+    assert.equal(await closeButton("pr"), true);
     await untilView("pr unloaded", (v) => v.tabs.includes("pr") && !v.live.includes("pr"));
-    assert.equal(await run(`return closeButton("pr");`), true);
+    assert.equal(await closeButton("pr"), true);
     await untilView("pr removed", (v) => !v.tabs.includes("pr"));
-    assert.deepEqual(await run("return toast();"), { title: "Removed Pinned Tab", action: "Undo" });
-    await run(`const t = ac.toasts.getState().toasts.w1; t.action.run(); return settle(600);`);
-    const back = await run("return settle(400).then(() => restoredPin());");
-    assert.equal(back.length, 1, `one restored pinned row: ${JSON.stringify(back)}`);
+    assert.deepEqual(await toast(), { title: "Removed Pinned Tab", action: "Undo" });
+    await inspect("undoToast");
+    await sleep(1000);
+    const back = await restoredPin();
+    assert.equal(back.length, 1, `one restored pinned row: back`);
     await untilSnapshot("native pr back", (s) => s.windows[0]?.tabIds.includes(back[0]));
   });
   await rep.check("a middle click on a pinned tile unloads it and keeps it", async () => {
-    assert.equal(await run(`return middle("p1");`), true);
+    assert.equal(await middle("p1"), true);
     await untilView("p1 unloaded", (v) => v.tabs.includes("p1") && !v.live.includes("p1"));
     await untilSnapshot("native p1 kept", (s) => s.windows[0]?.tabIds.includes("p1"));
   });
   await rep.check("closing the last list tab beside pinned tabs keeps the window and asks nothing", async () => {
-    await run(`st().updateSettings({ warnBeforeClosingLastTab: true, warnBeforeClosingWindow: true }); return settle(200);`);
+    await command(app, "updateSettings", { warnBeforeClosingLastTab: true, warnBeforeClosingWindow: true });
+    await sleep(200);
     for (const id of ["d"]) {
-      assert.equal(await run(`return closeButton("${id}");`), true);
+      assert.equal(await closeButton(id), true);
       await untilView(`${id} closed`, (v) => !v.tabs.includes(id));
     }
-    const left = await run("return view();");
+    const left = await view();
     rep.log(`before the last list tab: ${JSON.stringify(left)}`);
-    const last = await run(`const s = st(); return s.windows.w1.tabIds.filter((id) => s.tabs[id] && !s.tabs[id].pinned);`);
+    const s = await st();
+    const last = s.windows.w1.tabIds.filter(id => s.tabs[id] && !s.tabs[id].pinned);
     for (const id of last) {
-      assert.equal(await run(`return closeButton("${id}");`), true);
+      assert.equal(await closeButton(id), true);
       await sleep(400);
       assert.equal((await sheet()).sheet, "", `no sheet while closing ${id}`);
     }
     const v = await untilView("a fresh tab beside the pinned ones", (v) => v.tabs.length >= 1 && !last.some((id) => v.tabs.includes(id)));
-    assert.ok(await run(`return !!st().windows.w1;`), "the window stays");
+    assert.ok((!!(await st()).windows.w1), "the window stays");
     return JSON.stringify(v);
   });
   await stop();
@@ -232,9 +231,18 @@ async function strip() {
     const { item, strip } = await stripTab("d");
     assert.ok(item && strip, "d is a strip tab");
     const left = item.windowX ?? item.x ?? item.frame?.[0], width = item.width ?? item.w ?? item.frame?.[2];
-    const y = Math.round(strip[1] + strip[3] / 2), cx = Math.round(left + width - 6 - 10), hx = Math.round(left + width / 2);
+    const y = Math.round(item.windowY + item.height / 2), hx = Math.round(left + width / 2);
+    await point(hx, y);
+    const xs = Array.from({ length: Math.floor(width) }, (_, i) => Math.round(left) + i);
+    const { hits } = await inspect("hits", { xs, ys: [y], sheetWindow: null });
+    const buttons = hits.filter(([, , hit]) => hit.startsWith("SolaraUI.StripIconButton")).map(([x]) => x);
+    assert.ok(buttons.length, `strip close button for d: ${JSON.stringify([...new Set(hits.map(([, , hit]) => hit.split(" < ")[0]))])}`);
+    const cx = buttons[Math.floor(buttons.length / 2)];
     rep.log(`strip press at ${cx},${y} (hover ${hx})`);
-    await run(`return point(${hx}, ${y}).then(() => act("mouse:moved:${hx},${y}")).then(() => settle(350)).then(() => point(${cx}, ${y})).then(() => act("mouse:moved:${cx},${y}")).then(() => settle(200)).then(() => press("", ${cx}, ${y})).then(() => settle(700));`);
+    await point(cx, y);
+    const result = await app.probe("input.click", { windowId: "w1", x: cx, y, asKey: true });
+    assert.match(result.hit, /StripIconButton/);
+    await sleep(700);
     await untilView("d closed from the strip", (v) => !v.tabs.includes("d"));
     await untilSnapshot("native d closed", (s) => !s.windows[0]?.tabIds.includes("d"));
   });
@@ -243,8 +251,11 @@ async function strip() {
     assert.ok(item && strip, "b is a strip tab");
     const left = item.windowX ?? item.x ?? item.frame?.[0], width = item.width ?? item.w ?? item.frame?.[2];
     const x = Math.round(left + width / 2), y = Math.round(strip[1] + strip[3] / 2);
-    await run(`return point(${x}, ${y}).then(() => settle(250)).then(() => press("other", ${x}, ${y})).then(() => settle(900));`);
-    const v = await run("return view();");
+    await point(x, y);
+    await sleep(250);
+    await press("other", x, y);
+    await sleep(900);
+    const v = await view();
     rep.log(`after the strip middle click: ${JSON.stringify(v)}`);
     assert.ok(v.tabs.includes("b"), "b stays open");
     await untilSnapshot("native b kept", (s) => s.windows[0]?.tabIds.includes("b"));
@@ -255,49 +266,51 @@ async function strip() {
 async function solo() {
   await start("solo", soloFixture);
   await rep.check("the last tab's close button asks first in a sheet on its window, a second press adds nothing, and Cancel keeps the tab", async () => {
-    await run(`st().updateSettings({ warnBeforeClosingLastTab: true }); return settle(300);`);
-    const profile = await run(`const s = st(); return s.profiles[s.windows.w1.profileId]?.name ?? null;`);
-    assert.equal(await run(`return closeButton("solo");`), true);
+    await command(app, "updateSettings", { warnBeforeClosingLastTab: true });
+    await sleep(300);
+    const s = await st();
+    const profile = s.profiles[s.windows.w1.profileId]?.name ?? null;
+    assert.equal(await closeButton("solo"), true);
     const info = await untilSheet("the close sheet", (i) => i.sheet);
-    rep.log(`sheet ${JSON.stringify({ sheet: info.sheet, text: info.sheetText })}`);
+    rep.log(`sheet { sheet: info.sheet, text: info.sheetText }`);
     const text = info.sheetText.join(" | ");
     assert.ok(info.sheetText.includes("Close 1 tab?"), text);
     assert.ok(info.sheetText.includes(`This window has 1 tab open in your ${profile} profile.`), `profile ${profile}: ${text}`);
     for (const b of ["Close Tab", "Cancel", "Don’t ask me again"]) assert.ok(info.sheetText.includes(b), `${b}: ${text}`);
-    await run(`return closeButton("solo");`);
+    await closeButton("solo");
     await sleep(500);
     assert.equal((await sheet()).sheetWindow, info.sheetWindow, "the same sheet after a second press");
     await sheetKey(info, "\\u001b", 53);
     await untilSheet("the sheet gone", (i) => !i.sheet);
     await sleep(800);
     assert.equal((await sheet()).sheet, "", "no second sheet after Cancel");
-    assert.ok((await run("return view();")).tabs.includes("solo"), "Cancel keeps the tab");
+    assert.ok((await view()).tabs.includes("solo"), "Cancel keeps the tab");
     await untilSnapshot("native solo kept", (s) => s.windows[0]?.tabIds.includes("solo"));
     return `${info.sheetText.find((t) => t.startsWith("This window"))}`;
   });
   await rep.check("a tab opened while the sheet is up keeps the window: Close Tab then closes only the tab, and the next close asks again", async () => {
-    assert.equal(await run(`return closeButton("solo");`), true);
+    assert.equal(await closeButton("solo"), true);
     const info = await untilSheet("the close sheet", (i) => i.sheet);
-    const added = await run(`return st().newTab("w1") ?? null;`);
-    await untilRun("a second tab under the sheet", () => run(`return st().windows.w1.tabIds.length === 2 || null;`), 4000);
+    const added = (await inspect("sibling")).id;
+    await untilRun("a second tab under the sheet", async () => ((await st()).windows.w1.tabIds.length === 2 || null), 4000);
     await sheetKey(info, "\\r", 36);
-    await untilRun("solo closed", () => run(`return !st().windows.w1?.tabIds.includes("solo") || null;`), 6000);
+    await untilRun("solo closed", async () => (!(await st()).windows.w1?.tabIds.includes("solo") || null), 6000);
     await sleep(600);
-    const left = await run(`return st().windows.w1?.tabIds ?? null;`);
-    assert.equal(left?.length, 1, `one tab left: ${JSON.stringify(left)} (added ${added})`);
+    const left = ((await st()).windows.w1?.tabIds ?? null);
+    assert.equal(left?.length, 1, `one tab left: left (added ${added})`);
     assert.equal((await sheet()).sheet, "", "the window stayed without a sheet");
-    assert.equal(await run(`return closeButton(${JSON.stringify(left[0])});`), true);
+    assert.equal(await closeButton(left[0]), true);
     const again = await untilSheet("the sheet asks again", (i) => i.sheet);
     await sheetKey(again, "\\u001b", 53);
     await untilSheet("the sheet gone again", (i) => !i.sheet);
     await untilSnapshot("native window kept", (s) => s.windows[0]?.tabIds.length === 1 && !s.windows[0].tabIds.includes("solo"));
   });
   await rep.check("Close Tab in the sheet closes the last tab and its window", async () => {
-    const only = await run(`return st().windows.w1.tabIds[0];`);
-    assert.equal(await run(`return closeButton(${JSON.stringify(only)});`), true);
+    const only = ((await st()).windows.w1.tabIds[0]);
+    assert.equal(await closeButton(only), true);
     const info = await untilSheet("the close sheet again", (i) => i.sheet);
     await sheetKey(info, "\\r", 36);
-    await untilRun("the window closed", () => run(`return !st().windows.w1;`), 10000);
+    await untilRun("the window closed", async () => (!(await st()).windows.w1), 10000);
   });
   await stop();
 }
@@ -305,9 +318,10 @@ async function solo() {
 async function profiles() {
   await start("profiles", profilesFixture);
   await rep.check("closing a window's last tab of one profile asks with every profile's count, and Cancel keeps them", async () => {
-    await run(`st().updateSettings({ warnBeforeClosingWindow: true, warnBeforeClosingLastTab: false }); return settle(300);`);
-    const before = await run(`return st().windows.w1.tabIds;`);
-    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "closeTab", null);`);
+    await command(app, "updateSettings", { warnBeforeClosingWindow: true, warnBeforeClosingLastTab: false });
+    await sleep(300);
+    const before = ((await st()).windows.w1.tabIds);
+    await closeDriver(app, "closeTab", { windowId: "w1" });
     const info = await untilSheet("the window sheet", (i) => i.sheet);
     const text = info.sheetText.join(" | ");
     rep.log(`window sheet ${text}`);
@@ -316,12 +330,14 @@ async function profiles() {
     assert.ok(info.sheetText.includes("Close All Tabs"), text);
     await sheetKey(info, "\\u001b", 53);
     await untilSheet("the window sheet gone", (i) => !i.sheet);
-    assert.deepEqual(await run(`return st().windows.w1?.tabIds ?? null;`), before);
+    assert.deepEqual(((await st()).windows.w1?.tabIds ?? null), before);
     return info.sheetText.find((t) => t.startsWith("Close "));
   });
   await rep.check("Move Tab to Profile asks in a sheet and Escape leaves the tab where it was", async () => {
-    await run(`st().updateSettings({ warnBeforeMovingTabsToProfile: true }); st().activate("x"); return settle(400);`);
-    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "moveTabToProfile", "work");`);
+    await command(app, "updateSettings", { warnBeforeMovingTabsToProfile: true });
+    await command(app, "activate", "x");
+    await sleep(400);
+    await inspect("moveWork");
     const info = await untilSheet("the move sheet", (i) => i.sheet);
     const text = info.sheetText.join(" | ");
     rep.log(`move sheet ${text}`);
@@ -329,7 +345,8 @@ async function profiles() {
     await sheetKey(info, "\\u001b", 53);
     await untilSheet("the move sheet gone", (i) => !i.sheet);
     await sleep(500);
-    assert.deepEqual(await run(`const t = st().tabs.x; return [t.windowId, t.profileId];`), ["w1", "default"]);
+    const t = (await st()).tabs.x;
+    assert.deepEqual([t.windowId, t.profileId], ["w1", "default"]);
     await untilSnapshot("native x unmoved", (s) => s.tabs.find((t) => t.id === "x")?.profileId === "default");
   });
   await stop();
@@ -338,12 +355,14 @@ async function profiles() {
 async function profilesWithSibling() {
   await start("profiles-sibling", profilesWithSiblingFixture);
   await rep.check("closing a profile's tab while that profile has another in the window asks nothing and keeps the window", async () => {
-    await run(`st().updateSettings({ warnBeforeClosingWindow: true, warnBeforeClosingLastTab: true }); st().activate("x"); return settle(400);`);
-    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "closeTab", null);`);
-    await untilRun("x closed", () => run(`return !st().windows.w1?.tabIds.includes("x") || null;`), 6000);
+    await command(app, "updateSettings", { warnBeforeClosingWindow: true, warnBeforeClosingLastTab: true });
+    await command(app, "activate", "x");
+    await sleep(400);
+    await closeDriver(app, "closeTab", { windowId: "w1" });
+    await untilRun("x closed", async () => (!(await st()).windows.w1?.tabIds.includes("x") || null), 6000);
     await sleep(600);
     assert.equal((await sheet()).sheet, "", "no sheet");
-    assert.deepEqual(await run(`return st().windows.w1?.tabIds.filter((id) => id !== "x") ?? null;`), ["o", "m"]);
+    assert.deepEqual(((await st()).windows.w1?.tabIds.filter((id) => id !== "x") ?? null), ["o", "m"]);
     await untilSnapshot("native x closed, window kept", (s) => s.windows[0]?.tabIds.includes("m") && !s.windows[0].tabIds.includes("x"));
   });
   await stop();

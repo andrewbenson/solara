@@ -1,11 +1,11 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { readNativeWork, readSidebarRealization, validateWindowContract } from "./perf/native-work.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
@@ -38,21 +38,19 @@ const fixture = session(sidebarSession({
 }));
 
 let app = null;
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const st = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = () => C.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window);
-const act = (a) => win().then((n) => C.devWindow(n, a));
-const drag = () => globalThis.sidebarDrag;
-const frame = (view) => new Promise((r) => (view ? view.measureInWindow((x, y, w, h) => r({ x, y, w, h })) : r(null)));
-const itemOf = (id) => [...drag().items.values()].find((i) => i.view && i.kind !== "tail" && i.tabIds.includes(id));
-const frameOf = (id) => frame(itemOf(id) && itemOf(id).view);
-const scrollTo = (y) => { drag().scroll.scrollTo({ y, animated: false }); return settle(400).then(() => drag().scrollY); };
-const tiles = () => st().windows.w1.tabIds.filter((id) => st().tabs[id].pinned && !st().tabs[id].pinnedAsRow);
-const viewport = () => frame(drag().scroll);
-`;
-const run = (body) => app.eval(`${HELPERS}\n${body}`, { timeout: 30000 });
+const probe = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args });
+const drag = async () => (await app.snapshot({ windowId: "w1", tabDrag: true, fields: ["windows.sidebarDrag"] })).windows[0].sidebarDrag;
+const frameOf = async (id) => (await drag()).items.find((item) => item.kind !== "tail" && item.tabIds.includes(id));
+const scrollTo = async (y) => {
+  await probe("scroll", { y });
+  await sleep(400);
+  return (await drag()).scrollY;
+};
+const pin = async (tabIds, pinned) => {
+  if (tabIds.length) await probe("pinRows", { tabIds, pinned });
+  await sleep(900);
+  await scrollTo(0);
+};
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -64,7 +62,8 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
 const readTiles = async () => {
-  const ids = await run(`return tiles();`);
+  const { tabs, windows } = await app.probe("workspace.commands", { action: "state" });
+  const ids = windows.w1.tabIds.filter((id) => tabs[id].pinned && !tabs[id].pinnedAsRow);
   await untilSnapshot("pinned tile ids and order", (snapshot) => {
     const window = snapshot.windows.find((w) => w.id === "w1");
     const tabs = new Map(snapshot.tabs.map((tab) => [tab.id, tab]));
@@ -75,50 +74,61 @@ const readTiles = async () => {
 };
 
 async function layoutWith(addressBar) {
-  await run(`st().updateSettings({ addressBar: ${jsLiteral(addressBar)}, tabLayout: "sidebar" }); return settle(900).then(() => scrollTo(0));`);
+  await app.probe("driver.b", { windowId: "w1", action: "sidebarAddress", position: addressBar });
+  await windowFixture(app, "w1").settings({ tabLayout: "sidebar" });
+  await sleep(900);
+  await scrollTo(0);
 }
 
-async function rowInView(min = 0) {
-  return run(`return viewport().then((v) => Promise.all(${jsLiteral(LOOSE)}.map((id) => frameOf(id).then((f) => f && { id, ...f }))).then((fs) =>
-    fs.filter((f) => f && !st().tabs[f.id].pinned && f.y >= v.y + 20 && f.y + f.h <= v.y + v.h - 20 && f.y >= ${jsLiteral(min)})[2]));`);
+async function rowInView() {
+  const { viewport: v, items } = await drag();
+  const tiles = await readTiles();
+  return LOOSE.flatMap((id) => {
+    const f = items.find((i) => i.kind === "row" && i.tabIds.includes(id));
+    return f && !tiles.includes(id) && f.y >= v.y + 20 && f.y + f.h <= v.y + v.h - 20 ? [{ ...f, id }] : [];
+  })[2];
 }
 
 async function dragRowOntoTile(addressBar) {
   await layoutWith(addressBar);
-  await run(`st().pinTabs(tiles().filter((id) => !${jsLiteral(PINS)}.includes(id)), false); return settle(600);`);
-  const at0 = await run(`return frameOf("p2");`);
-  const scrolled = await run(`return scrollTo(260);`);
+  await pin((await readTiles()).filter((id) => !PINS.includes(id)), false);
+  const at0 = await frameOf("p2");
+  const scrolled = await scrollTo(260);
   assert.ok(scrolled > 200, `the list scrolled (${scrolled})`);
-  const tile = await run(`return frameOf("p2");`);
+  const tile = await frameOf("p2");
   assert.deepEqual([tile.x, tile.y], [at0.x, at0.y], "the tiles hold still while the tabs scroll");
   const row = await rowInView();
   assert.ok(row, "a row in view after the scroll");
   const sx = Math.round(row.x + 40), sy = Math.round(row.y + row.h / 2);
   const tx = Math.round(tile.x + 6), ty = Math.round(tile.y + tile.h / 2);
   const steps = [[sx, sy], [sx + 6, sy - 10], [sx + 10, sy - 40], [tx, Math.round((sy + ty) / 2)], [tx, ty + 6], [tx, ty + 2], [tx, ty]];
-  await run(`return act(${jsLiteral(`drag:${steps.map((p) => p.join(",")).join(";")}`)}).then(() => settle(1500));`);
+  await probe("dragPath", { steps });
+  await sleep(1500);
   const after = await readTiles();
   assert.ok(after.includes(row.id), `${row.id} dragged from the scrolled list onto p2 is pinned (tiles ${after.join(",")})`);
   assert.equal(after.indexOf(row.id), after.indexOf("p2") - 1, `it lands before p2, where it was let go (tiles ${after.join(",")})`);
-  await run(`st().placeTabs([${jsLiteral(row.id)}], { pinned: false, beforeId: null }); return settle(600);`);
+  await probe("unpinRow", { tabId: row.id });
+  await sleep(600);
   return `${row.id} pinned before p2 after a ${scrolled} pt scroll`;
 }
 
 try {
-  app = await launch(appPath, { data, port, session: fixture, onboarded: true });
+  app = await launch(appPath, { data, port, session: fixture, onboarded: true, probe: true });
   rep.log(`instance: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
   await assertSidebarPosition(app);
   await sleep(1500);
-  const chromeWindowNumber = await run(`return win();`);
+  const chromeWindowNumber = (await app.probe("layout.fixture", { action: "inventory" })).windows.find((w) => w.id === "w1").number;
   await untilSnapshot("Chrome window number", (snapshot) => snapshot.windows[0]?.chromeWindowNumber === chromeWindowNumber);
-  await run(`return act("fakeActiveClicks");`);
+  await probe("simulateActiveClicks");
+  await probe("startDragProbe");
   await rep.check("native layout owner, counters and page identity survive scrolling", async () => {
     const before = await app.snapshot({ windowId: "w1", fields: ["windows.shell"] });
     const contract = validateWindowContract(before.windows[0].shell.contract);
     assert.equal(contract.hostCounts.sidebar, 1, "one native sidebar host");
     assert.ok((await readNativeWork(app)).rows.live > 0, "native row census is present");
     await readNativeWork(app, true);
-    await run(`return scrollTo(260).then(() => scrollTo(0));`);
+    await scrollTo(260);
+    await scrollTo(0);
     const after = await app.snapshot({ windowId: "w1", fields: ["windows.shell"] });
     const afterContract = validateWindowContract(after.windows[0].shell.contract);
     const { pageIdentities, ...geometry } = contract;
@@ -129,7 +139,8 @@ try {
     assert.deepEqual(afterPages.find((value) => value.tabId === "t0"), page);
     await readSidebarRealization(app, "w1");
     const firstScroll = await readNativeWork(app, true);
-    await run(`return scrollTo(260).then(() => scrollTo(0));`);
+    await scrollTo(260);
+    await scrollTo(0);
     await readSidebarRealization(app, "w1");
     const secondScroll = await readNativeWork(app);
     rep.log(`scroll row work: ${JSON.stringify({ firstScroll, secondScroll })}`);
@@ -144,56 +155,72 @@ try {
 
   await rep.check("selecting a pinned tile while the list is scrolled leaves the list where it is", async () => {
     await layoutWith("sidebar");
-    const scrolled = await run(`return scrollTo(260);`);
-    const after = await run(`st().activate("p3"); return settle(900).then(() => drag().scrollY);`);
-    const shown = await run(`return st().windows.w1.activeTabIds[st().windows.w1.profileId];`);
-    if (shown !== "p3") {
-      const tile = await run(`return frameOf("p3");`);
+    const scrolled = await scrollTo(260);
+    const fixtureWindow = windowFixture(app, "w1");
+    await fixtureWindow.activate("p3");
+    await sleep(900);
+    const after = (await drag()).scrollY;
+    if ((await fixtureWindow.view()).active !== "p3") {
+      const tile = await frameOf("p3");
       const x = Math.round(tile.x + tile.w / 2), y = Math.round(tile.y + tile.h / 2);
-      await run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} }).then(() => act(${jsLiteral(`mouse:down:${x},${y}`)})).then(() => settle(70)).then(() => act(${jsLiteral(`mouse:up:${x},${y}`)})).then(() => settle(900));`);
+      await probe("pointer", { x, y });
+      for (const event of ["down", "up"]) {
+        await probe("mouse", { event, x, y, count: 1 });
+        await sleep(event === "down" ? 70 : 900);
+      }
     }
-    const selected = await run(`return st().windows.w1.activeTabIds[st().windows.w1.profileId];`);
+    const selected = (await fixtureWindow.view()).active;
     assert.equal(selected, "p3", "p3 selected");
     await untilSnapshot("selected pinned tile", (snapshot) => snapshot.windows[0]?.selectedTabId === selected);
-    assert.equal(await run(`return drag().scrollY;`), scrolled, `the list stays at ${scrolled} (was ${after})`);
-    await run(`return ac.shell.devSetPointer("w1", null);`);
+    assert.equal((await drag()).scrollY, scrolled, `the list stays at ${scrolled} (was ${after})`);
+    await probe("pointer", { x: 700, y: 300 });
   });
 
   await rep.check("twenty rows dragged onto three tiles: the dock's preview stops at its share of the sidebar, the list keeps its room, and all twenty pin", async () => {
     await layoutWith("sidebar");
     const many = LOOSE.slice(1, 21);
-    await run(`st().setSelection("w1", ${jsLiteral(many)}); return settle(300);`);
-    const row = await run(`return frameOf("t3");`);
-    const tile = await run(`return frameOf("p2");`);
-    const room = (await run(`return viewport();`)).h;
+    await windowFixture(app, "w1").select(many);
+    await sleep(300);
+    const row = await frameOf("t3");
+    const tile = await frameOf("p2");
+    const room = (await drag()).viewport.h;
     const sx = Math.round(row.x + 40), sy = Math.round(row.y + row.h / 2);
     const tx = Math.round(tile.x + 6), ty = Math.round(tile.y + tile.h / 2);
     const steps = [[sx, sy], [sx + 6, sy - 10], [sx + 10, sy - 40], [tx, Math.round((sy + ty) / 2)], [tx, ty + 6], [tx, ty + 2], [tx, ty], [tx, ty]];
-    const during = await run(`const seen = []; const iv = setInterval(() => viewport().then((v) => seen.push(v && v.h)), 80);
-      return act(${jsLiteral(`drag:${steps.map((p) => p.join(",")).join(";")}`)}).then(() => settle(3000)).then(() => { clearInterval(iv); return seen; });`);
+    const during = [];
+    await probe("dragPath", { steps });
+    const end = Date.now() + 3000;
+    while (Date.now() < end) {
+      during.push((await drag()).viewport.h);
+      await sleep(60);
+    }
+    assert.ok(during.length > 1);
     const after = await readTiles();
     assert.equal(after.length, 23, `all twenty pinned (tiles ${after.join(",")})`);
     for (const id of many) assert.ok(after.includes(id), `${id} pinned`);
     assert.ok(Math.min(...during.filter(Boolean)) > room * 0.6, `the list kept its room through the drag (${Math.min(...during.filter(Boolean))} of ${room} pt)`);
-    const top = await run(`return scrollTo(0).then(() => frameOf("p1"));`);
-    const moved = await run(`return scrollTo(120).then(() => frameOf("p1"));`);
+    await scrollTo(0);
+    const top = await frameOf("p1");
+    await scrollTo(120);
+    const moved = await frameOf("p1");
     assert.ok(moved.y < top.y - 100, `23 tiles scroll with the tabs (${top.y} -> ${moved.y})`);
-    await run(`st().setSelection("w1", []); st().pinTabs(${jsLiteral(many)}, false); return settle(900).then(() => scrollTo(0));`);
+    await windowFixture(app, "w1").select([]);
+    await pin(many, false);
   });
 
   await rep.check("a dock too tall for the window scrolls with the tabs, so every tile and tab stays reachable", async () => {
     await layoutWith("sidebar");
-    await run(`st().pinTabs(${jsLiteral(LOOSE.slice(1, 22))}, true); return settle(900).then(() => scrollTo(0));`);
+    await pin(LOOSE.slice(1, 22), true);
     const count = (await readTiles()).length;
     assert.equal(count, 24, "24 tiles");
-    const top = await run(`return frameOf("p1");`);
-    await run(`return scrollTo(120);`);
-    const moved = await run(`return frameOf("p1");`);
+    const top = await frameOf("p1");
+    await scrollTo(120);
+    const moved = await frameOf("p1");
     assert.ok(moved.y < top.y - 100, `the tiles scroll with the tabs (${top.y} -> ${moved.y})`);
-    await run(`st().pinTabs(${jsLiteral(LOOSE.slice(1, 22))}, false); return settle(900).then(() => scrollTo(0));`);
-    const back = await run(`return frameOf("p1");`);
-    await run(`return scrollTo(120);`);
-    const fixed = await run(`return frameOf("p1");`);
+    await pin(LOOSE.slice(1, 22), false);
+    const back = await frameOf("p1");
+    await scrollTo(120);
+    const fixed = await frameOf("p1");
     assert.equal(fixed.y, back.y, "three tiles stay put again");
   });
 } finally {

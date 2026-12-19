@@ -890,8 +890,30 @@ final class PaneOverlayHost {
 }
 
 #if DEBUG && SOLARA_PROBES
+private extension PaneOverlayHost {
+  func navigationSwipe(_ id: String) -> NativeNavigationSwipe? { navigationSwipes[id] }
+}
+
+private extension NativeNavigationSwipe {
+  func backTitles(_ completion: @escaping ([String]) -> Void) {
+    history(.back) { completion($0.map(\.title)) }
+  }
+}
+
 @MainActor
 public enum PaneOverlayRead {
+  public static func swipeHosts(windowId: String, tabId: String) -> [[String: Any]] {
+    let pane = NativePaneOverlays.host(windowId)?.navigationSwipe(tabId)?.describeCapsule(PanePopoverWrap.inWindow)
+    let page = NativePageSwipes.shared.snapshot(windowId)[tabId]?["swipe"] as? [String: Any]
+    return [pane, page].compactMap { $0 }
+  }
+
+  public static func backTitles(windowId: String, tabId: String, completion: @escaping ([String]) -> Void) -> Bool {
+    guard let swipe = NativePaneOverlays.host(windowId)?.navigationSwipe(tabId) else { return false }
+    swipe.backTitles(completion)
+    return true
+  }
+
   public static func openControls(tabId: String, kind: String) -> Bool {
     NativeSelectionTools.setPopover(tabId, value: kind)[tabId] == kind
   }
@@ -1166,6 +1188,7 @@ final class NativeNavigationSwipe {
       let c = capsule
       let s = c.sample()
       return ["shown": c.shown, "active": c.active, "direction": c.direction.rawValue, "confirmed": c.confirmed,
+        "newTabMark": c.items?.contains(where: { $0.newTab }) == true && (c.favicons ?? SidebarFavicons()).newTabMark != nil,
         "items": c.items?.map(\.title) ?? NSNull(), "selected": c.selected, "frame": inWindow(c, s.frame), "area": inWindow(c, c.bounds),
         "radius": s.radius, "opacity": s.opacity, "scale": s.scale, "iconScale": s.iconScale, "list": s.list, "pill": s.pill,
         "current": current, "canSwipeBack": target.canSwipeBack, "canSwipeForward": target.canSwipeForward,

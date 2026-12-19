@@ -20,14 +20,11 @@ const app = await launch(resolve(appPath), {
   env: { SOLARA_TRACE_VISIBILITY: "1", SOLARA_FAKE_FULLSCREEN_MS: "350" },
 });
 
-const run = (body) => app.eval(`
-  const C = globalThis.expo.modules.SolaraCEF;
-  const state = () => ac.store.getState();
-  ${body}
-`);
-const act = (number, action) => run(`return C.devWindow(${number}, ${JSON.stringify(action)});`);
-const chrome = () => run("return C.chromeWindows();");
-const lifecycle = (action = "inventory") => run(`return expo.modules.SolaraApp.devWindowLifecycle(${JSON.stringify(action)}, false);`);
+const probe = (action, args = {}) => app.probe("window.closeDriver", { action, ...args });
+const act = (number, event) => probe("event", { number, event }).then((reply) => reply.value);
+const chrome = () => probe("chrome").then((reply) => reply.windows);
+const lifecycle = (action = "inventory") => probe(action);
+const workspace = () => app.probe("workspace.commands", { action: "state" });
 const cgWindows = () => JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", `
   ObjC.import("CoreGraphics");
   JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0)))
@@ -35,8 +32,7 @@ const cgWindows = () => JSON.parse(execFileSync("osascript", ["-l", "JavaScript"
     .map(({ kCGWindowNumber, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowAlpha, kCGWindowBounds }) =>
       ({ kCGWindowNumber, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowAlpha, kCGWindowBounds })));
 `], { timeout: 20000, encoding: "utf8" }));
-const pressClose = (id) => run(`return expo.modules.SolaraApp.devPostKey(${JSON.stringify(id)}, "w", 13, ["command"])
-  .then((posted) => posted ? { posted } : { error: "could not post Command-W" });`);
+const pressClose = (windowId) => probe("postClose", { windowId });
 const until = async (label, read, ms = 8000) => {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -48,12 +44,11 @@ const until = async (label, read, ms = 8000) => {
 };
 
 async function open(incognito) {
-  const ids = await run("return Object.keys(state().windows);");
-  await run(`ac.runCommand({ command: "${incognito ? "newIncognitoWindow" : "newWindow"}", arg: null, windowId: "w1" }); return true;`);
-  const model = await until("new single-tab window", () => run(`
-    return Object.values(state().windows).find(w => !${JSON.stringify(ids)}.includes(w.id) &&
-      !!w.incognito === ${incognito} && w.tabIds.length === 1) ?? null;
-  `));
+  const ids = Object.keys((await workspace()).windows);
+  await probe(incognito ? "newIncognitoWindow" : "newWindow", { windowId: "w1" });
+  const model = await until("new single-tab window", async () =>
+    Object.values((await workspace()).windows).find((w) => !ids.includes(w.id) &&
+      !!w.incognito === incognito && w.tabIds.length === 1));
   const number = await until("revealed AppKit and Chrome window", async () => {
     const window = (await lifecycle()).windows.find((w) => w.id === model.id);
     if (!window?.visible || window.number <= 0) return null;
@@ -64,12 +59,12 @@ async function open(incognito) {
 }
 
 async function closeButton({ id, tab, number }) {
-  const row = await until("sidebar row", () => run(`return ac.sidebarRows.measureRow(${JSON.stringify(id)}, ${JSON.stringify(tab)});`));
+  const row = await until("sidebar row", async () => (await app.probe("window.closeDriver", { action: "privateCloseRow", windowId: id, tabId: tab })).frame);
   const y = Math.round(row.y + row.height / 2);
   const x = Math.round(row.x + row.width - 17);
-  assert.equal(await run(`return ac.shell.devSetPointer(${JSON.stringify(id)}, { x: ${x}, y: ${y} });`), true);
+  await app.probe("sidebar.driver", { action: "pointer", windowId: id, x, y });
   await until("sidebar close button hit target", async () => (await act(number, `hit:${x},${y}`)).includes("SidebarIconButton"));
-  return run(`return expo.modules.SolaraApp.devClick(${JSON.stringify(id)}, { x: ${x}, y: ${y}, asKey: true, queued: true });`);
+  return app.probe("input.click", { windowId: id, x, y, asKey: true });
 }
 
 async function checkClose(incognito, fullScreen, button) {
@@ -95,7 +90,7 @@ async function checkClose(incognito, fullScreen, button) {
   rep.log({ id, number, before, input });
   assert.ok(!input.error, JSON.stringify(input));
   await until("close removed the workspace and Chrome window", async () => {
-    const removed = await run(`return !state().windows[${JSON.stringify(id)}];`);
+    const removed = !(await workspace()).windows[id];
     return removed && !(await chrome()).some((w) => w.window === number);
   });
   const remaining = (await chrome()).filter((w) => w.hasRoot);
@@ -119,7 +114,7 @@ async function checkClose(incognito, fullScreen, button) {
     await until("AppKit released the window", async () => {
       recorded = (await lifecycle("closeObservation")).closeObservation;
       if (recorded?.number === number && recorded.allocated === false) return performance.now() <= releaseDeadline;
-      assert.equal(await run('return expo.modules.SolaraApp.devPostModifiers("w1");'), true, "advance the AppKit event loop after close");
+      assert.equal((await probe("postModifiers", { windowId: "w1" })).posted, true, "advance the AppKit event loop after close");
       return false;
     }, Math.max(0, releaseDeadline - performance.now()));
   } finally {
@@ -131,6 +126,7 @@ async function checkClose(incognito, fullScreen, button) {
 }
 
 try {
+  await app.waitForSnapshot({ windowId: "w1" }, (value) => value.windows.length > 0);
   await rep.check("windowed-private-cmd-w", () => checkClose(true, false, false));
   await rep.check("fullscreen-private-cmd-w", () => checkClose(true, true, false));
   await rep.check("fullscreen-private-close-button", () => checkClose(true, true, true));

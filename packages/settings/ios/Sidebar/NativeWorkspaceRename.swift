@@ -119,9 +119,20 @@ enum NativeWorkspaceRename {
     #endif
   }
 
+  #if DEBUG && SOLARA_PROBES
+  static var folderPromptWindow: String?
+  #endif
+
   static func prompt(
     _ title: String, value: String, placeholder: String, windowId: String, store: Store, confirmTitle: String = "Update", apply: @escaping @MainActor (String) -> Void
   ) {
+    #if DEBUG && SOLARA_PROBES
+    if folderPromptWindow == windowId, title == "New Folder", confirmTitle == "Create" {
+      folderPromptWindow = nil
+      apply("Multi selection folder")
+      return
+    }
+    #endif
     let alert = NSAlert()
     alert.messageText = title
     alert.addButton(withTitle: confirmTitle)

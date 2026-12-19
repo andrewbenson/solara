@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 import { placementPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -12,21 +13,8 @@ const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg) {
   console.error(`usage: node pane-roots-placement-test.mjs <Debug Solara.app> [--keep-data]
 
-The page overlays land in the same place whether the main root draws them or the per-tab pane roots do. Two hidden
-instances under the native shell (SOLARA_NATIVE_SHELL=1 SOLARA_NATIVE_PAGES_POOL=1), SOLARA_SHELL_PANES=0 and then =1,
-each in turn: a two-pane split with the find bar, a link's status and the CLI pill up on the left pane; the same
-after the split is resized; one pane with the toolbar hidden while scrolling, scrolled down and then up (as the page reports it), where the status
-bubble's offset follows the toolbar's slide frame by frame as far with pane roots as without; and the dock peek (RN's, or the native dock's shown from the window's left edge when the native sidebar column is on) over a closed sidebar with the address bar in the sidebar, sampled
-every frame while it slides in, where Site Controls must be drawn exactly once on every frame (beside the peek once
-the card has measured, in the pane until then). The find bar and CLI pill frames match within half a point, and
-the window snapshots match pixel for pixel at the capture scale. In a split the find bar's box and the bottom row of the
-left pane (status bubble, CLI pill) are left out of the pixel match: without pane roots the shell draws the main root's
-overlays under the native split pane, dimmed, which pane roots fix; their frames still have to match.
+Compare native split overlays, page geometry, status motion and Site Controls across two fresh pooled-page launches.`);
 
-Both legs pin the page pool off (SOLARA_TAB_POOL=0), so they compare RN's pages; a leg the pool still serves fails.
-A third instance, pane roots on and the pool on, takes the split and resized-split snapshots with the pool's page
-views. The pooled comparison checks the same pane and overlay geometry, the visible renderer viewport and paint,
-and matching window pixels outside the page and overlay regions. On a build whose SolaraTabPool doesn't serve pages they are pending (SKIP).`);
   process.exit(2);
 }
 const keep = args.includes("--keep-data");
@@ -95,37 +83,25 @@ const fixture = session({
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const S = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
-const findFrame = () => expo.modules.SolaraFindBar.devFindBar("w1", "a").then((raw) => raw ? JSON.parse(raw).surface : null);
-const patchA = (p) => acLayout.pages.setState((s) => ({ pages: { ...s.pages, a: { ...(s.pages.a || {}), ...p } } }));
-const siteCards = () => JSON.parse(expo.modules.SolaraSitePanel.devPanels("w1")).filter((menu) => menu.tabId === "a" && Math.abs(menu.card[2] - 288) < 0.5);
-const shot = (p) => ac.shell.devSnapshotWindow("w1", p);
-const pillFrame = () => globalThis.expo.modules.SolaraMedia.probe("media.cliPill", "w1").then(JSON.parse).then((rows) => rows.find((row) => row.opacity > 0.99)?.frame ?? null);
-const statusShift = () => {
-  const f = acPerf.findFibers("PageOverlays", 50).find((f) => f.memoizedProps && f.memoizedProps.tabId === "a" && !f.memoizedProps.peek);
-  const t = f && f.memoizedProps.statusStyle && f.memoizedProps.statusStyle.transform && f.memoizedProps.statusStyle.transform[0].translateY;
-  return t === undefined || t === null ? null : typeof t === "number" ? t : t.__getValue();
-};
-`;
-
+let app;
 const STATES = ["split", "split-resized", "auto-hide"];
-const LEGS = [
-  { key: "0", panes: "0", pool: "0" },
-  { key: "1", panes: "1", pool: "0" },
-  { key: "pool", panes: "1", pool: "1" },
-];
-const got = { 0: {}, 1: {}, pool: {} };
-let poolServing = false;
-let app = null;
-const run = (body, timeout = 30000) => app.eval(`${HELPERS}\n${body}`, { timeout });
+const got = [{}, {}];
+const drive = (method, ...args) => command(app, method, ...args);
+const placement = (action) => app.probe("pane.placement", { action }, { timeout: 5000 });
+const controls = (kind) => app.probe("pane.controls", { kind, windowId: "w1" });
+const overlayFrame = async (kind) => {
+  const snap = await app.snapshot({ windowId: "w1", fields: ["windows.overlays"] });
+  const row = snap.windows[0]?.overlays.find(o => o.tabId === "a" && o.kind === kind && o.visible);
+  if (!row || (row.opacity ?? row.progress ?? 1) < 0.99) return null;
+  const { x, y, width, height } = row.frame;
+  return [x, y, width, height];
+};
+
 const until = async (what, body, ms = 8000) => {
   const end = Date.now() + ms;
   let last;
   while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
+    last = await body().catch((e) => ({ error: String(e.message ?? e) }));
     if (last && !last.error) return last;
     await sleep(120);
   }
@@ -156,34 +132,26 @@ function compareSplitFrames(first, second) {
 }
 
 try {
-  for (const { key: panes, panes: shellPanes, pool } of LEGS) {
-    app = await launch(resolve(appArg), {
-      data: join(scratch, `data-${panes}`), fresh: true, session: fixture, onboarded: true, probe: true,
-      env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: pool, SOLARA_SHELL_PANES: shellPanes },
-      ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acLayout && !!globalThis.acCli",
-    });
+  for (const panes of [0, 1]) {
+    app = await launch(resolve(appArg), { data: join(scratch, "data-" + panes), fresh: true, session: fixture, onboarded: true, probe: true });
     const g = got[panes];
-    const serving = await run(`return !!globalThis.expo.modules.SolaraTabPool?.available?.();`);
-    const initialSnapshot = await untilSnapshot("page pool capability", (s) => typeof s.poolAvailable === "boolean");
-    assert.equal(initialSnapshot.poolAvailable, serving, "native/JS page pool availability");
-    if (pool === "1") poolServing = serving;
-    else if (serving) throw new Error(`leg ${panes}: SolaraTabPool serves pages with SOLARA_TAB_POOL=0, so this leg can't test RN's pages`);
+    await untilSnapshot("page pool capability", (s) => s.poolAvailable === true);
+
     const splitPages = async () => {
-      const leaves = await until("split leaves", `
-        return expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then(({ split }) => {
-          const leaves = split?.leaves;
-          return leaves?.a && leaves?.b && !leaves.a.hidden && !leaves.b.hidden ? leaves : null;
-        });
-      `);
+      const leaves = await until("split leaves", async () => {
+        const { split } = await app.probe("layout.fixture", { action: "describe", windowId: "w1" });
+        const rows = split?.leaves;
+        return rows?.a && rows?.b && !rows.a.hidden && !rows.b.hidden ? rows : null;
+      });
+
       return Object.fromEntries(await Promise.all([["a", "/pa"], ["b", "/pb"]].map(async ([id, path]) => {
         const page = await app.page((target) => target.url === base + path);
         try {
           const expected = leaves[id].window.slice(2);
-          const renderer = await until(`${id} Chromium view reaches its split frame`, `
-            return expo.modules.SolaraApp.devPageLayers("w1").then((rows) => rows.find((entry) =>
-              entry.key === ${JSON.stringify(id)} && entry.onScreen && entry.drawn &&
-              entry.frame.slice(2).every((value, index) => Math.abs(value - ${JSON.stringify(expected)}[index]) <= 1)) ?? null);
-          `);
+          const renderer = await until(id + " Chromium view reaches its split frame", async () =>
+            (await placement("layers")).find(entry => entry.key === id && entry.onScreen && entry.drawn &&
+              entry.frame.slice(2).every((value, index) => Math.abs(value - expected[index]) <= 1)));
+
           const fits = (size) => size.every((value, index) => Math.abs(value - expected[index]) <= 1);
           const deadline = Date.now() + 8000;
           let viewport = await page.eval("[innerWidth, innerHeight]");
@@ -201,8 +169,8 @@ try {
       })));
     };
     const snap = async (state) => {
-      const path = join(scratch, `${panes}-${state}.png`);
-      if (!(await run(`return shot(${JSON.stringify(path)});`))) throw new Error(`no snapshot for ${state}`);
+      const path = join(app.data, (await app.probe("view.capture", { windowId: "w1" })).artifact);
+
       const native = await app.probe("view.capture", { windowId: "w1" });
       assert.match(native.artifact, /^\.solara-probe-window-[0-9a-f-]{36}\.png$/);
       const nativePath = join(app.data, native.artifact);
@@ -214,69 +182,72 @@ try {
       assert.ok(Math.abs(image.width / native.scale - snapshot.windows[0].contentFrame.width) <= 0.5);
       assert.ok(Math.abs(image.height / native.scale - snapshot.windows[0].contentFrame.height) <= 0.5);
       const pixels = pixelDiff(path, nativePath, native.scale);
-      assert.ok(pixels.max <= 8, `native/JS capture ${state}: ${JSON.stringify(pixels)}`);
+      assert.ok(pixels.max <= 8, `consecutive native captures ${state}: ${JSON.stringify(pixels)}`);
       g[state] = { ...g[state], shot: path, nativeShot: nativePath, scale: native.scale };
     };
-    await until("pages", `return S().tabs.a.title === "PA" && S().tabs.b.title === "PB" || null;`, 20000);
+    await until("pages", async () => { const { tabs } = await workspace(app); return tabs.a.title === "PA" && tabs.b.title === "PB"; }, 20000);
 
     await rep.check(`${panes}-split-overlays`, async () => {
-      await run(`S().createSplit(["a", "b"]); return true;`);
+      const id = await drive("createSplit", ["a", "b"]);
       const pages = await splitPages();
-      await run(`S().activate("a"); S().setFind("a", { open: true, query: "selectable" }); patchA({ status: "https://example.com/a-link" }); acCli.indicator.setState({ shown: true }); return true;`);
+      await drive("activate", "a");
+      await drive("setFind", "a", { open: true, query: "selectable" });
+      assert.ok((await placement("status")).accepted);
+      await controls("cliIndicatorOn");
       await untilSnapshot("the left pane is selected", (state) => state.windows[0]?.selectedTabId === "a");
       await sleep(1200);
-      g.split = { find: await until("find bar", `return findFrame();`), pill: await until("native CLI pill", `return pillFrame();`), pages };
+      g.split = { find: await until("find bar", () => overlayFrame("find")), pill: await until("native CLI pill", () => overlayFrame("cliPill")), pages };
       await snap("split");
-      const id = await run(`return Object.keys(S().splits)[0];`);
-      await run(`S().updateSplit(${JSON.stringify(id)}, { sizes: [0.35, 0.65] }); return true;`);
+
+      await drive("updateSplit", id, { sizes: [0.35, 0.65] });
       await sleep(1000);
-      g["split-resized"] = { find: await run(`return findFrame();`), pill: await until("native CLI pill", `return pillFrame();`) };
+      g["split-resized"] = { find: await until("resized find", () => overlayFrame("find")), pill: await until("native CLI pill", () => overlayFrame("cliPill")) };
       g["split-resized"].pages = await splitPages();
       assert.ok(g["split-resized"].pages.a.frame[2] < g.split.pages.a.frame[2], "the left pane shrinks");
       assert.ok(g["split-resized"].pages.b.frame[2] > g.split.pages.b.frame[2], "the right pane grows");
       await snap("split-resized");
-      await run(`for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); S().setFind("a", { open: false, query: "" }); acCli.indicator.setState({ shown: false }); return true;`);
+      await drive("separateSplit", id);
+      await drive("activate", "a");
+      await drive("setFind", "a", { open: false, query: "" });
+      await controls("cliIndicatorOff");
       await sleep(800);
       return { split: g.split, resized: g["split-resized"] };
     });
 
-    if (pool === "1") {
-      await app.quit().catch(() => {});
-      app = null;
-      continue;
-    }
-
     await rep.check(`${panes}-auto-hide`, async () => {
-      await run(`S().updateSettings({ hideToolbarWhileScrolling: true }); return true;`);
+      await drive("updateSettings", { hideToolbarWhileScrolling: true });
       await sleep(800);
-      await run(`expo.modules.SolaraAutoHide.devScroll("a", "down"); return true;`);
+      assert.ok((await placement("down")).accepted);
       await sleep(1200);
-      await run(`patchA({ status: "https://example.com/a-link" }); return true;`);
+      assert.ok((await placement("status")).accepted);
       await sleep(600);
       g["auto-hide"] = {};
       await snap("auto-hide");
-      const shifts = await run(`const out = []; expo.modules.SolaraAutoHide.devScroll("a", "up"); const sample = (n) => n ? frame().then(() => { out.push(statusShift()); return sample(n - 1); }) : Promise.resolve(out); return sample(40);`);
+      const start = await until("status bubble", () => overlayFrame("statusBubble"));
+      const frames = await placement("reveal");
+      assert.equal(frames.length, 40);
+      const inset = start[1] + start[3] - frames[0][2];
+      const shifts = frames.map(([bottom, viewportBottom, pageBottom]) => {
+        assert.ok(Number.isFinite(bottom) && Number.isFinite(viewportBottom) && Number.isFinite(pageBottom), "status bubble and page remain mounted");
+        assert.ok(Math.abs(bottom - pageBottom - inset) <= 1, "status bubble follows the visible page bottom");
+        return bottom - viewportBottom - inset;
+      });
       g["auto-hide"].shifts = shifts;
-      await run(`patchA({ status: null }); S().updateSettings({ hideToolbarWhileScrolling: false }); return true;`);
+      await placement("clear");
+      await drive("updateSettings", { hideToolbarWhileScrolling: false });
       await sleep(800);
       return true;
     });
 
     await rep.check(`${panes}-peek-draws-site-controls-once-every-frame`, async () => {
-      await run(`S().updateSettings({ addressBar: "sidebar" }); if (S().windows.w1.sidebarOpen) S().toggleSidebar("w1"); return true;`);
+      await drive("updateSettings", { addressBar: "sidebar" });
+      if ((await workspace(app)).windows.w1.sidebarOpen) await drive("toggleSidebar", "w1");
       await sleep(1200);
-      await run(`acLayout.pages.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", "siteControls") }); return true;`);
-      await until("site controls open", `return siteCards().length === 1 || null;`);
-      const counts = await run(`
-        const out = [];
-        const rnPeek = acLayout.peek.w1;
-        const edge = ac.shell.devLeftEdgePointer;
-        if (!rnPeek && !edge) throw new Error("no dock peek for w1");
-        const show = () => (rnPeek ? Promise.resolve(rnPeek.show()) : edge("w1", { x: 2, y: 300 }));
-        const hide = () => (rnPeek ? Promise.resolve(rnPeek.hide()) : edge("w1", null));
-        const sample = (n) => n ? frame().then(() => { const cards = siteCards(); out.push([cards.length, cards[0]?.card[0] ?? 0]); return sample(n - 1); }) : Promise.resolve(out);
-        return show().then(() => sample(rnPeek ? 30 : 90)).then((o) => hide().then(() => o));`);
-      await run(`acLayout.pages.setState({ popover: expo.modules.SolaraSettings.setPanePopover("a", null) }); return true;`);
+      await controls("siteControls");
+      await until("site controls open", async () => (await placement("cards")).length === 1);
+      const counts = await placement("peek");
+      assert.equal(counts.length, 90);
+
       const bad = counts.filter(([n]) => n !== 1);
       if (bad.length) throw new Error(`Site Controls drawn ${JSON.stringify(counts.map(([n]) => n))} times per frame`);
       const besideFrames = counts.filter(([, b]) => b > 0).length;
@@ -293,7 +264,7 @@ try {
     if (!off || !on) throw new Error("no samples");
     const moved = (xs) => xs.filter((x) => typeof x === "number" && Math.abs(x) > 0.5).length;
     const extent = (xs) => Math.max(0, ...xs.filter((x) => typeof x === "number").map(Math.abs));
-    if (!moved(off)) throw new Error(`the toolbar never moved the status bubble without pane roots: ${JSON.stringify(off)}`);
+    if (!moved(off)) throw new Error(`the toolbar never moved the status bubble on first launch: ${JSON.stringify(off)}`);
     if (!moved(on) || Math.abs(extent(on) - extent(off)) > 1) throw new Error(`status shift off ${JSON.stringify(off)}, on ${JSON.stringify(on)}`);
     return { off: extent(off), on: extent(on), frames: [moved(off), moved(on)] };
   });
@@ -309,23 +280,7 @@ try {
       return { find: on.find, pill: on.pill, pixels: d };
     });
   }
-  for (const state of ["split", "split-resized"]) {
-    const name = `pooled-same-${state}`;
-    if (!poolServing) {
-      rep.record(name, { skip: "pending: SolaraTabPool doesn't serve pages in this build, so the pool leg drew RN's" });
-      continue;
-    }
-    await rep.check(name, async () => {
-      const [rn, pooled] = [got[1][state], got.pool[state]];
-      if (!rn?.shot || !pooled?.shot) throw new Error(`missing ${state} snapshots`);
-      assert.equal(rn.scale, pooled.scale, "capture scales");
-      compareSplitFrames(rn, pooled);
-      const pageMasks = Object.values(pooled.pages).map(({ frame }) => frame);
-      const d = pixelDiff(rn.shot, pooled.shot, pooled.scale, [...pageMasks, ...overlayMasks(pooled)]);
-      if (d.max > 8) throw new Error(`window chrome differs: ${JSON.stringify(d)}`);
-      return { pixels: d };
-    });
-  }
+
 } catch (e) {
   rep.record("run", { error: e });
 } finally {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { attach, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg, ...options] = process.argv.slice(2);
 if (!appArg || !scratchArg) {
@@ -30,9 +30,14 @@ if (options.includes("--fixture-only")) {
 const rep = reporter(join(scratch, "tab-number-hints-test.log"), { name: "tab-number-hints-test" });
 let app;
 let launched = false;
-const ac = (body, timeout = 15000) => app.eval(body, { timeout });
-const seam = (action, modifiers = 0, id = "w1") => ac(`return globalThis.expo.modules.SolaraShell.devTabNumberHints(${JSON.stringify(id)}, ${JSON.stringify(action)}, ${modifiers});`);
-const views = (id = "w1") => ac(`return globalThis.expo.modules.SolaraHosted.devTabNumberHintViews(${JSON.stringify(id)}).then(JSON.parse);`);
+const hints = (action, args = {}, windowId = "w1") => app.probe("tabs.hints", { action, windowId, ...args });
+const seam = (action, modifiers = 0, id = "w1") => hints(action, { modifiers }, id);
+const views = async (id = "w1") => (await hints("views", {}, id)).rows;
+const save = async (windowId, path) => {
+  const { artifact } = await app.probe("view.capture", { windowId }, { timeout: 19000 });
+  copyFileSync(join(app.data, artifact), path);
+  return true;
+};
 const shown = async (id = "w1") => (await views(id)).filter((v) => v.visible);
 const begin = async (id = "w1") => {
   await seam("begin", 0, id);
@@ -46,7 +51,7 @@ const show = async (id = "w1") => {
 };
 const capture = async (name, id = "w1") => {
   const path = join(output, `${name}.png`);
-  assert.equal(await ac(`return ac.shell.devSnapshotWindow(${JSON.stringify(id)}, ${JSON.stringify(path)});`, 19000), true);
+  await save(id, path);
   const rows = await views(id);
   writeFileSync(join(output, `${name}.json`), JSON.stringify(rows, null, 2));
   return rows;
@@ -58,7 +63,7 @@ const hidden = async (id = "w1") => {
 };
 const settings = async (value) => {
   await seam("end");
-  await ac(`ac.store.getState().updateSettings(${JSON.stringify(value)}); return true;`);
+  await hints("settings", { settings: value });
   await sleep(800);
 };
 const labelsMatch = (rows, unbound = [], remapped = {}, concealed = []) => {
@@ -80,32 +85,25 @@ const labelsMatch = (rows, unbound = [], remapped = {}, concealed = []) => {
 };
 try {
   if (!options.includes("--attach")) {
-    const args = ["120", "scripts/agent/ac", "launch", resolve(appArg), "--data", data, "--session", fixturePath, "--onboarded", "--as", process.env.AC_LOCKED_AS ?? "th33"];
-    if (process.env.METRO_PORT) args.push("--js", `127.0.0.1:${process.env.METRO_PORT}`);
-    for (const value of ["SOLARA_REACT_NATIVE=1", "SOLARA_NATIVE_SHELL=1", "SOLARA_NATIVE_TOP_STRIP=1", "SOLARA_NATIVE_SIDEBAR=1"]) args.push("--env", value);
+    app = await launch(resolve(appArg), { data, session: fixture, onboarded: true, probe: true,
+      env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_NATIVE_SIDEBAR: "1" } });
     launched = true;
-    const launch = spawnSync("timeout", args, { encoding: "utf8", timeout: 125000 });
-    assert.equal(launch.status, 0, launch.stdout + launch.stderr);
-  }
-  app = attach(data);
+  } else app = attach(data);
+  const fixtureWindow = windowFixture(app, "w1");
   await sleep(3500);
   await rep.check("before 250 ms: no hints; after 250 ms: tiles, rows, group, split, list and final ⌘9", async () => {
     await seam("end");
     await hidden();
     await capture("before-hold-rest");
     const earlyPath = join(output, "before-quarter-second.png");
-    const early = await ac(`const S = globalThis.expo.modules.SolaraShell, H = globalThis.expo.modules.SolaraHosted;
-      let start = 0;
-      return S.devTabNumberHints("w1", "begin", 0)
-        .then(() => S.devTabNumberHints("w1", "flags", 1048576))
-        .then(() => { start = performance.now(); return new Promise(resolve => setTimeout(resolve, 80)); })
-        .then(() => Promise.all([S.devTabNumberHints("w1", "state", 0), H.devTabNumberHintViews("w1")]))
-        .then(values => {
-          const sampled = { state: values[0], rows: JSON.parse(values[1]), elapsed: performance.now() - start };
-          const captureStart = performance.now() - start;
-          return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(earlyPath)})
-            .then(saved => ({ ...sampled, saved, captureStart }));
-        });`, 19000);
+    await seam("begin");
+    const start = performance.now();
+    await seam("flags", 1048576);
+    await sleep(80);
+    const early = await hints("sample");
+    early.elapsed = performance.now() - start;
+    early.captureStart = performance.now() - start;
+    early.saved = await save("w1", earlyPath);
     assert.equal(early.saved, true, JSON.stringify(early));
     assert.equal(early.state.visible, false, JSON.stringify(early));
     assert.deepEqual(early.rows.filter((r) => r.visible), []);
@@ -135,25 +133,25 @@ try {
     const codes = [18, 19, 20, 21, 23, 22, 26, 28, 25];
     const expected = ["tile", "row", "group-a", "group-b", "split-b", "list1", "list2", "list3", "last"];
     const selected = async (number, tabId) => {
-      const press = await ac(`return ac.shell.devKeyEquivalent("w1", { key: "${number}", keyCode: ${codes[number - 1]}, modifiers: ["command"], focus: "window", wait: 0 });`);
+      const press = await app.probe("input.key", { windowId: "w1", key: String(number), keyCode: codes[number - 1], modifiers: ["command"], focus: "window" });
       const deadline = Date.now() + 4000;
-      let js;
+      let selectedId;
       let native;
       do {
-        js = await ac(`const s = ac.store.getState(), w = s.windows.w1; return w.activeTabIds[w.profileId];`);
+        selectedId = (await fixtureWindow.view()).active;
         native = await app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] });
-        if (native.consistent && js === tabId && native.windows.find((w) => w.id === "w1")?.selectedTabId === tabId) break;
+        if (native.consistent && selectedId === tabId && native.windows.find((w) => w.id === "w1")?.selectedTabId === tabId) break;
         await sleep(40);
       } while (Date.now() < deadline);
-      assert.equal(js, tabId, `Command ${number} JS selection`);
+      assert.equal(selectedId, tabId, `Command ${number} workspace selection`);
       assert.equal(native.consistent, true);
       assert.equal(native.windows.find((w) => w.id === "w1")?.selectedTabId, tabId, `Command ${number} native selection`);
       selections.push({ number, tabId, press });
     };
     for (const [index, id] of expected.entries()) await selected(index + 1, id);
-    await ac(`ac.store.getState().activate("split-a"); return true;`);
+    await fixtureWindow.activate("split-a");
     await selected(5, "split-a");
-    await ac(`ac.store.getState().activate("list1"); return true;`);
+    await fixtureWindow.activate("list1");
     writeFileSync(join(scratch, "numbered-selection.json"), JSON.stringify(selections, null, 2));
     return selections;
   });
@@ -168,13 +166,13 @@ try {
     try {
     const before = (await shown()).length;
     await seam("tabKey", 1048576);
-    await ac(`ac.store.getState().activate("row"); return true;`);
+    await fixtureWindow.activate("row");
     await sleep(300);
     const state = await seam("state", 1048576);
     assert.equal(state.visible, true, "hold stays visible after a tab shortcut");
     assert.ok((await shown()).length >= Math.min(before, 1), "hints still drawn after switching tabs");
     await seam("tabKey", 1048576);
-    await ac(`ac.store.getState().activate("tile"); return true;`);
+    await fixtureWindow.activate("tile");
     await sleep(300);
     assert.ok((await shown()).length > 0, "hints still drawn after a second switch");
     await capture("held-through-tab-shortcut");
@@ -262,7 +260,8 @@ try {
   });
   await rep.check("Little Solara has no hints", async () => {
     await settings({ showTabNumberHints: true });
-    const id = await ac(`const s = ac.store.getState(); s.createWindow({ small: true, url: "about:blank" }); return Object.values(ac.store.getState().windows).find(w => w.kind === "small")?.id;`);
+    const { id } = await app.probe("page.driver", { action: "openLittle", url: "about:blank" });
+    assert.equal((await app.probe("workspace.commands", { action: "state" })).windows[id].kind, "small");
     assert.ok(id);
     await sleep(700);
     const out = await begin(id);
@@ -272,14 +271,11 @@ try {
     await hidden(id);
     await capture("little-solara-no-hints", id);
     await seam("end", 0, id);
-    await ac(`ac.store.getState().closeWindow(${JSON.stringify(id)}); return true;`);
+    await windowFixture(app, id).command("closeWindow");
   });
   writeFileSync(join(scratch, "tab-number-hints-results.json"), JSON.stringify(rep.results, null, 2));
 } finally {
   if (app?.alive) await seam("end").catch(() => {});
-  if (launched) {
-    const quit = spawnSync("timeout", ["30", "scripts/agent/ac", "quit", data], { encoding: "utf8", timeout: 35000 });
-    if (quit.status !== 0) rep.record("quit hidden instance", { error: new Error(quit.stdout + quit.stderr) });
-  }
+  if (launched) await app.quit();
 }
 process.exitCode = rep.summary() ? 0 : 1;

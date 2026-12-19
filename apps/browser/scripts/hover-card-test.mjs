@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -53,7 +54,6 @@ const media = createServer((request, response) => {
 await new Promise((done) => media.listen(0, "127.0.0.1", done));
 const mediaURL = `http://127.0.0.1:${media.address().port}/player`;
 
-
 const midnight = new Date();
 midnight.setHours(24, 0, 0, 0);
 const minutesLeftToday = Math.floor((midnight.getTime() - Date.now()) / 60_000);
@@ -72,16 +72,22 @@ const app = await launch(resolve(appArg), {
   env: { SOLARA_NATIVE_SHELL: "1", SOLARA_CALENDAR_FIXTURE: "1" },
   probe: true,
   session: session(sidebarSession({ profiles: ["Personal", "Work"], windows: [{ id: "w1", tabIds: ids, activeTabIds: { default: "t1" }, frame: [60, 60, 1200, 800] }], tabs })),
-  ready: "return !!ac.store",
+
 }).catch((error) => { media.close(); throw error; });
-let nativePollDeadline = 0;
-const run = (body, timeout = 30000) => {
-  if (nativePollDeadline) {
-    if (nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms remaining");
-    timeout = Math.min(timeout, 1000);
-  }
-  return app.eval(body, { timeout });
+const fixture = (action, args = {}) => app.probe("sidebar.card", { action, ...args }, { timeout: 5000 });
+const drive = (method, ...args) => command(app, method, ...args);
+const state = () => workspace(app);
+const active = async () => { const w = (await state()).windows.w1; return w.activeTabIds[w.profileId]; };
+const sidebar = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args });
+const sampleAfter = async (delay) => {
+  const start = Date.now();
+  await sleep(delay);
+  const { id, card } = await fixture("state");
+  return { ms: Date.now() - start, hover: id, phase: card?.phase ?? "hidden" };
 };
+const rawCard = async () => (await fixture("state")).card;
+const click = (x, y) => app.probe("input.click", { windowId: "w1", x, y, asKey: true });
+
 const untilSnapshot = async (what, accept, ms = 3000, args = {}) => {
   const end = Date.now() + ms;
   let last;
@@ -90,12 +96,9 @@ const untilSnapshot = async (what, accept, ms = 3000, args = {}) => {
     if (end - Date.now() < 1000) break;
     last = await app.snapshot({ windowId: "w1", fields: ["windows.hoverCard"], ...args }, { timeout: 1000 });
     assert.equal(last.schema, 1);
-    nativePollDeadline = end;
-    try {
+
       if (last.consistent && Date.now() < end && await accept(last) && Date.now() < end) return last;
-    } finally {
-      nativePollDeadline = 0;
-    }
+
     await sleep(40);
   } while (Date.now() < end);
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
@@ -104,7 +107,7 @@ const near = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.le
 const crossCard = async (js) => {
   if (js && !["shown", "hidden"].includes(js.phase)) return js;
   const snapshot = await untilSnapshot("hover card", async (s) => {
-    js = JSON.parse(await run(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard("w1")`));
+    js = await rawCard();
 
     const n = s.windows[0]?.hoverCard;
     const same = js === null ? n === null : n && ["shown", "hidden"].includes(js.phase) && n.phase === js.phase && n.kind === js.kind && (!js.frame || near(n.frame, js.frame)) &&
@@ -124,17 +127,18 @@ const crossCard = async (js) => {
   }
   return js;
 };
-const card = async () => crossCard(JSON.parse(await run(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard("w1")`)));
-const hover = () => run(`const h = ac.sidebarRows.useSidebarUi.getState().hover; return h ? h.id : null`);
-const point = (x, y) => run(`return ac.shell.devSetPointer("w1", { x: ${x}, y: ${y} })`);
-const rnCards = () => run(`return acPerf.findFibers("DiaTabCard", 5).length`);
-const row = async (id) => run(`return ac.sidebarRows.measureRow("w1", ${JSON.stringify(id)})`);
+const card = async () => crossCard(await rawCard());
+const hover = async () => (await fixture("state")).id;
+const point = (x, y) => sidebar("pointer", { x, y });
+const rnCards = async () => Number((await app.probe("storeUnavailable.state")).reactNativeStarted);
+const row = async (id) => (await app.probe("sidebar.row", { windowId: "w1", id })).frame;
+
 const until = async (what, test, ms = 3000) => {
   const end = Date.now() + ms;
   for (;;) {
     const got = await test();
     if (got) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what} (hover ${await hover()}, card ${JSON.stringify(await card())}, ${await run(`const h = ac.sidebarHover; return JSON.stringify({ rows: ["t3","t4","t5"].filter(h.pointerOnRow), onCard: h.pointerOnCard(), ui: ac.sidebarRows.useSidebarUi.getState() })`)})`);
+    if (Date.now() > end) throw new Error("timed out waiting for " + what + " " + JSON.stringify(await fixture("state")));
     await sleep(40);
   }
 };
@@ -152,12 +156,13 @@ try {
 
   await rep.check("a card waits for the 500 ms hover intent, then shows natively with no RN card", async () => {
     const r = await row("t3");
-    const early = await run(`const H = globalThis.expo.modules.SolaraHosted; return ac.shell.devSetPointer("w1", { x: ${r.x + 60}, y: ${Math.round(r.y + r.height / 2)} }).then(() => { const t0 = Date.now(); return new Promise((done) => setTimeout(done, 300)).then(() => H.sidebarHoverCard("w1")).then((c) => ({ ms: Date.now() - t0, hover: ac.sidebarRows.useSidebarUi.getState().hover, phase: JSON.parse(c)?.phase ?? "hidden" })); })`);
+    await point(r.x + 60, Math.round(r.y + r.height / 2));
+    const early = await sampleAfter(300);
     assert.ok(early.ms < 450, `sampled in time (${early.ms} ms)`);
     assert.equal(early.hover, null, "nothing at 300 ms");
     assert.equal(early.phase, "hidden", "no native card at 300 ms");
     await untilSnapshot("native hover phase after the early sample", async (snapshot) => {
-      const live = JSON.parse(await run(`return globalThis.expo.modules.SolaraHosted.sidebarHoverCard("w1")`));
+      const live = await rawCard();
       return (snapshot.windows[0]?.hoverCard?.phase ?? "hidden") === (live?.phase ?? "hidden");
     });
     const c = await shown("t3");
@@ -183,11 +188,11 @@ try {
 
   await rep.check("the card's Pin button pins the tab and the card stays", async () => {
     const [x, y, w, h] = (await card()).buttons.Pin;
-    await run(`return ac.shell.devClick("w1", { x: ${x + w / 2}, y: ${y + h / 2} })`);
-    await until("t3 pinned", () => run(`return !!ac.store.getState().tabs.t3.pinned`));
+    await click(x + w / 2, y + h / 2);
+    await until("t3 pinned", async () => !!(await state()).tabs.t3.pinned);
     await until("the card to show Unpin", async () => !!(await card())?.buttons?.Unpin);
     assert.equal((await card()).phase, "shown");
-    await run(`ac.store.getState().togglePin("t3"); return true`);
+    await drive("togglePin", "t3");
   });
 
   await rep.check("tab memory is absent without a query and follows the Debug readings", async () => {
@@ -198,36 +203,37 @@ try {
       return shown("t1");
     };
     try {
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("disabled")');
+      await fixture("memory", { spec: "disabled" });
       const before = await reopen();
       const absentHeight = before.frame[3];
       const absent = await card();
       assert.equal(absent.memory, null, "no memory row without a query");
       assert.equal(absent.frame[3], absentHeight, "an absent row adds no height");
       await untilSnapshot("no native memory row without a query", (s) => s.windows[0]?.hoverCard?.kind === "tab" && s.windows[0]?.hoverCard?.phase === "shown" && s.windows[0]?.hoverCard?.memory === null);
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("327155712")');
+      await fixture("memory", { spec: "327155712" });
       const regular = await reopen();
       assert.equal(regular.memory, "Memory usage: 312 MB");
       assert.ok(regular.frame[3] > absentHeight, "a reading reserves a line");
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("2147483648")');
+      await fixture("memory", { spec: "2147483648" });
       const high = await reopen();
       assert.equal(high.memory, "High memory usage · 2 GB");
       assert.equal(high.frame[3], regular.frame[3], "high memory uses the same line");
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("none")');
+      await fixture("memory", { spec: "none" });
       const unknown = await reopen();
       assert.equal(unknown.memory, "Memory usage: —");
       assert.equal(unknown.frame[3], regular.frame[3], "unknown memory reserves the same line");
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("disabled")');
+      await fixture("memory", { spec: "disabled" });
       const cleared = await reopen();
       assert.equal(cleared.memory, null, "disabling the query removes the row");
       assert.equal(cleared.frame[3], absentHeight, "the card returns to its original height");
     } finally {
-      await run('return globalThis.expo.modules.SolaraHosted.devTabMemory("off")');
+      await fixture("memory", { spec: "off" });
     }
   });
 
   await rep.check("hovering away hides it after the 160 ms delay and the 100 ms fade", async () => {
-    const early = await run(`const H = globalThis.expo.modules.SolaraHosted; return ac.shell.devSetPointer("w1", { x: 900, y: 600 }).then(() => { const t0 = Date.now(); return new Promise((done) => setTimeout(done, 80)).then(() => H.sidebarHoverCard("w1")).then((c) => ({ ms: Date.now() - t0, phase: JSON.parse(c)?.phase })); })`);
+    await point(900, 600);
+    const early = await sampleAfter(80);
     if (early.ms < 150) assert.equal(early.phase, "shown", `still shown inside the delay (${early.ms} ms)`);
     await untilSnapshot("hover away reaches the native fade", (s) => ["leaving", "hidden"].includes(s.windows[0]?.hoverCard?.phase));
     await gone("hover away");
@@ -236,12 +242,12 @@ try {
   await rep.check("a tab switch keeps it, as RN's does, and a space switch dismisses it", async () => {
     await onRow("t4");
     await shown("t4");
-    await run(`ac.actions.switchToTab("t5"); return true`);
+    await drive("activate", "t5");
     await sleep(400);
     assert.equal((await card()).phase, "shown", "kept through the tab switch");
-    await run(`ac.store.getState().switchProfile("w1", "work"); return true`);
+    await drive("switchProfile", "w1", "work");
     await gone("a space switch");
-    await run(`ac.store.getState().switchProfile("w1", "default"); return true`);
+    await drive("switchProfile", "w1", "default");
     await sleep(600);
   });
 
@@ -250,14 +256,15 @@ try {
     await gone("hover away");
     const r = await onRow("t6");
     await shown("t6");
-    await run(`return ac.shell.devClick("w1", { x: ${r.x + 60}, y: ${Math.round(r.y + r.height / 2)} })`);
+    await click(r.x + 60, Math.round(r.y + r.height / 2));
     await gone("a click");
   });
 
   await rep.check("a group's card lists its tabs natively, filters as you type and Return switches to the match", async () => {
     await point(900, 600);
     await gone("hover away");
-    const g = await run(`const s = ac.store.getState(); const g = s.createGroup(["t2", "t3", "t4"], { name: "Group" }); ac.store.getState().updateGroup(g, { collapsed: true }); return g`);
+    const g = await drive("createGroup", ["t2", "t3", "t4"], { name: "Group" });
+    await drive("updateGroup", g, { collapsed: true });
     await sleep(600);
     const r = await row(g);
     assert.ok(r, "the group's row is measured");
@@ -265,25 +272,25 @@ try {
     const c = await shown(g);
     assert.equal(c.kind, "group");
     assert.deepEqual([...c.rows].sort(), ["t2", "t3", "t4"]);
-    assert.equal(await run(`return acPerf.findFibers("GroupPanel", 5).length`), 0, "RN draws no group panel");
+    assert.equal(await rnCards(), 0, "RN draws no group panel");
     const [x, y, w] = c.frame;
     await point(x + w / 2, y + 20);
     await until("the search field to take the keys", async () => (await card())?.typingInCard);
-    await run(`return ac.shell.devTypeKeys("w1", "Anker", 10)`);
+    await fixture("search");
     await until("one match", async () => Object.keys((await card())?.buttons ?? {}).length === 1);
-    await run(`return ac.shell.devTypeKeys("w1", "\\r", 10)`);
-    await until("t3 active", () => run(`const s = ac.store.getState(); return s.windows.w1.activeTabIds[s.windows.w1.profileId] === "t3"`));
+    await fixture("enter");
+    await until("t3 active", async () => await active() === "t3");
     await gone("choosing a row");
   });
 
   await rep.check("a live pull request's card shows natively, and its comments line opens the pull request", async () => {
     await point(900, 600);
     await gone("hover away");
-    const items = await run(`
+
       const pr = { number: 7, repo: "solara/app", author: "octocat", authorAvatar: null, draft: false, headRef: "h7", baseRef: "main", review: "approved",
         mergeable: "mergeable", checks: [{ name: "lint", state: "failure", url: "https://ci.example/lint" }], comments: 2, unresolvedThreads: 0, additions: 4, deletions: 1, changedFiles: 1 };
-      return [{ id: "pr7", source: "github", url: "https://example.com/pr/7", title: "Pull request 7", subtitle: "", icon: null, updatedAt: Date.now(), section: "authored", pr }];
-    `);
+      const items = [{ id: "pr7", source: "github", url: "https://example.com/pr/7", title: "Pull request 7", subtitle: "", icon: null, updatedAt: Date.now(), section: "authored", pr }];
+
     const { folderId: folder } = await app.probe("live.fixture", {
       seed: { profileId: "default", kind: "pullRequests", sources: ["github"], items, collapsed: false },
     });
@@ -294,21 +301,24 @@ try {
     await point(r.x + 60, Math.round(r.y + r.height / 2));
     const c = await shown(key);
     assert.equal(c.kind, "live");
-    assert.equal(await run(`return acPerf.findFibers("LiveItemCard", 5).length`), 0, "RN draws no live card");
-    const before = await run(`return ac.store.getState().windows.w1.tabIds.length`);
+    assert.equal(await rnCards(), 0, "RN draws no live card");
+    const before = await state().then(s => s.windows.w1.tabIds.length);
     const [x, y, w, h] = c.frame;
     await point(x + 40, y + h - 20);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${x + 40}, y: ${y + h - 20} })`);
-    await until("the pull request to open", async () => (await run(`const s = ac.store.getState(); return s.windows.w1.tabIds.map((id) => s.tabs[id].url)`)).some((url) => url === "https://example.com/pr/7"));
+    await click(x + 40, y + h - 20);
+    await until("the pull request to open", async () => { const s = await state(); return s.windows.w1.tabIds.some(id => s.tabs[id].url === "https://example.com/pr/7"); });
     await gone("opening the item");
-    assert.ok((await run(`return ac.store.getState().windows.w1.tabIds.length`)) >= before);
+    assert.ok((await state().then(s => s.windows.w1.tabIds.length)) >= before);
   });
 
   await rep.check("a playing pinned tab's player card shows natively, and its artwork goes back to the tab", async () => {
     await point(900, 600);
     await gone("hover away");
-    await run(`const state = ac.store.getState(); state.updateSettings({ sidebarMediaControls: true }); state.togglePin("t0"); state.activate("t0"); state.navigate("t0", ${JSON.stringify(mediaURL)}, { userInitiated: true }); return true`);
+    await drive("updateSettings", { sidebarMediaControls: true });
+    await drive("togglePin", "t0");
+    await drive("activate", "t0");
+    await drive("navigate", "t0", mediaURL, { userInitiated: true });
     const page = await app.page(mediaURL);
     try {
       await until("the media fixture's audio element", () => page.eval('!!document.getElementById("tone")', { timeout: 1000 }).catch(() => false), 5000);
@@ -316,19 +326,19 @@ try {
     } finally {
       page.close();
     }
-    await until("the native playing session", () => run(`return expo.modules.SolaraMedia.probe("media.nowPlaying", "w1").then(JSON.parse).then((entries) => entries.some((entry) => entry.tabId === "t0" && entry.title === "A Song" && entry.playbackState === "playing" && entry.controllable));`));
-    await run(`ac.store.getState().activate("t1"); return true`);
+    await until("the native playing session", async () => (await fixture("playing")).some(entry => entry.tabId === "t0" && entry.title === "A Song" && entry.playbackState === "playing" && entry.controllable));
+    await drive("activate", "t1");
     await untilSnapshot("the player tab is in the background", (state) => state.windows[0]?.selectedTabId === "t1", 3000, { fields: ["windows.selectedTabId"] });
     await onRow("t0");
     const c = await shown("t0");
     assert.equal(c.kind, "player");
     assert.deepEqual([c.frame[2], c.frame[3]], [320, 76]);
-    assert.equal(await run(`return acPerf.findFibers("HoverPlayer", 5).length`), 0, "RN draws no player card");
+    assert.equal(await rnCards(), 0, "RN draws no player card");
     const [x, y, w, h] = c.buttons["Back to Tab"];
     await point(x + w / 2, y + h / 2);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${x + w / 2}, y: ${y + h / 2} })`);
-    await until("t0 active", () => run(`const s = ac.store.getState(); return s.windows.w1.activeTabIds[s.windows.w1.profileId] === "t0"`));
+    await click(x + w / 2, y + h / 2);
+    await until("t0 active", async () => await active() === "t0");
     await untilSnapshot("artwork activates the player tab", (state) => state.windows[0]?.selectedTabId === "t0", 3000, { fields: ["windows.selectedTabId"] });
     await gone("going back to the tab");
   });
@@ -336,7 +346,7 @@ try {
   await rep.check("a pinned calendar tab's card lists today's events natively, and a click on one shows the tab", async () => {
     await point(900, 600);
     await gone("hover away");
-    const tab = await run(`return ac.store.getState().newTab("w1", { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true })`);
+    const tab = await drive("newTab", "w1", { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true });
     await untilSnapshot("the native calendar fixture's events", (state) => state.calendar?.count >= 2, 5000,
       { pages: true, fields: ["root.calendar"] });
     await sleep(800);
@@ -344,14 +354,14 @@ try {
     const c = await shown(tab);
     assert.equal(c.kind, "calendar");
     assert.equal(c.frame[2], 300);
-    assert.equal(await run(`return acPerf.findFibers("CalendarPreview", 5).length`), 0, "RN draws no calendar preview");
+    assert.equal(await rnCards(), 0, "RN draws no calendar preview");
     const review = await until("the review row", async () => Object.entries((await card())?.events ?? {}).find(([k]) => k.startsWith("event:review"))?.[1]);
     assert.ok(Object.keys((await card()).events).some((k) => k.startsWith("event:standup")), "the standup row");
     const [x, y, w, h] = review;
     await point(x + w / 2, y + h / 2);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${x + w / 2}, y: ${y + h / 2} })`);
-    await until("the calendar tab active", async () => (await run(`const s = ac.store.getState(); return s.windows.w1.activeTabIds[s.windows.w1.profileId]`)) === tab);
+    await click(x + w / 2, y + h / 2);
+    await until("the calendar tab active", async () => await active() === tab);
   });
 
   await rep.check("the card fades in and out over 100 ms on RN's curve and scales on RN's springs, frame by frame", async () => {
@@ -362,22 +372,8 @@ try {
     const probe = { x: x + 4, y: Math.round(y + h / 2) };
     await point(900, 600);
     await gone("hover away");
-    const sample = (phase, to) => run(`
-      const want = ${JSON.stringify(phase)};
-      let t0 = null;
-      const unsub = ac.sidebarRows.useSidebarUi.subscribe((s) => { if (t0 === null && (want === "in" ? !!s.hover : !s.hover)) t0 = performance.now(); });
-      const out = [];
-      const start = performance.now();
-      const loop = () => {
-        const at = performance.now();
-        return globalThis.expo.modules.SolaraHosted.presentedAt("w1", ${probe.x}, ${probe.y}, [${w * 0.75}, ${w + 1}], [${h * 0.75}, ${h + 1}]).then((j) => {
-          out.push([at, JSON.parse(j)]);
-          if ((t0 !== null && at - t0 > 400) || at - start > 3000) return;
-          return loop();
-        });
-      };
-      return ac.shell.devSetPointer("w1", ${JSON.stringify(to)}).then(loop).then(() => { unsub(); return JSON.stringify(out.map(([at, p]) => [at - t0, p.opacity, p.scale, p.probeSequence, p.rect])); });
-    `).then(JSON.parse);
+    const sample = (phase, to) => fixture("trace", { phase, ...to, sample: [probe.x, probe.y, w * 0.75, w + 1, h * 0.75, h + 1] });
+
     const bezier = (x1, y1, x2, y2) => (x) => {
       let lo = 0, hi = 1, t = 0.5;
       for (let i = 0; i < 40; i++) {
@@ -410,7 +406,7 @@ try {
       const records = nativeSnapshot.windows[0].hoverPresentationTrace;
       const bySequence = new Map(records.map((p) => [p.sequence, p]));
       const mirrored = samples.filter((sample) => bySequence.has(sample[3]));
-      assert.equal(mirrored.length, Math.min(128, samples.length), "the native ring mirrors the bounded JS tail");
+      assert.equal(mirrored.length, Math.min(128, samples.length), "the native ring mirrors the bounded sample tail");
       for (const [, opacity, scale, sequence, rect] of mirrored) {
         const native = bySequence.get(sequence);
         assert.equal(native.opacity, opacity, `presentation ${sequence} opacity`);
@@ -436,13 +432,15 @@ try {
   await rep.check("a pinned folder's peek shows natively with its first eight tabs, and a click on one shows the tab", async () => {
     await point(900, 600);
     await gone("hover away");
-    const setup = JSON.parse(await run(`const s = ac.store.getState();
-      const ids = Array.from({ length: 10 }, (_, i) => s.newTab("w1", { url: "data:text/html,<title>Peek" + i + "</title>", background: true }));
-      s.pinTabs(ids, true);
-      return new Promise((r) => setTimeout(r, 800)).then(() => JSON.stringify({ ids, folder: ac.pages.tileFolders.make(ids) }))`));
+    const ids = [];
+    for (let i = 0; i < 10; i++) ids.push(await drive("newTab", "w1", { url: "data:text/html,<title>Peek" + i + "</title>", background: true }));
+    await drive("pinTabs", ids, true);
+    await sleep(800);
+    const setup = { ids, folder: await drive("newTileFolder", ids) };
+
     assert.ok(setup.folder, "a folder made");
     await sleep(1200);
-    const tile = JSON.parse(await run(`return ac.pages.tileFolders.measure("w1", ${JSON.stringify(setup.folder)}).then((a) => JSON.stringify(a))`));
+    const tile = await row(setup.folder);
     await point(tile.x + tile.width / 2, tile.y + tile.height / 2);
     const c = await shown(setup.folder);
     assert.equal(c.kind, "folder");
@@ -450,36 +448,37 @@ try {
     assert.equal(c.title, "Folder · 10 tabs");
     assert.equal(c.more, "and 2 more");
     assert.equal(await rnCards(), 0, "RN draws no Dia card of its own");
-    assert.equal(await run(`return acPerf.findFibers("FolderPeek", 5).length`), 0, "RN draws no folder peek");
+    assert.equal(await rnCards(), 0, "RN draws no folder peek");
     const titles = Object.keys(c.buttons);
     assert.equal(titles.length, 8, `eight rows (${titles})`);
-    const row = titles.find((t) => t.includes("Peek2"));
-    assert.ok(row, `a row for the third tab (${titles})`);
-    const [x, y, w, h] = c.buttons[row];
+    const titleRow = titles.find((t) => t.includes("Peek2"));
+    assert.ok(titleRow, `a row for the third tab (${titles})`);
+    const [x, y, w, h] = c.buttons[titleRow];
     await point(x + w / 2, y + h / 2);
     await sleep(200);
-    await run(`return ac.shell.devClick("w1", { x: ${x + w / 2}, y: ${y + h / 2} })`);
-    await until("Peek 2 active", async () => (await run(`const s = ac.store.getState(); return s.windows.w1.activeTabIds[s.windows.w1.profileId]`)) === setup.ids[2]);
+    await click(x + w / 2, y + h / 2);
+    await until("Peek 2 active", async () => await active() === setup.ids[2]);
     await gone("a click on a row");
   });
 
   await rep.check("scrolling the sidebar dismisses it, as RN's does", async () => {
     await point(900, 600);
     await gone("hover away");
-    const extra = JSON.parse(await run(`const ids = []; for (let i = 0; i < 30; i++) ids.push(ac.store.getState().newTab("w1", { url: "data:text/html,<title>More " + i + "</title>", background: true, index: ac.store.getState().windows.w1.tabIds.length })); return JSON.stringify(ids);`));
+    const extra = [];
+    for (let i = 0; i < 30; i++) extra.push(await drive("newTab", "w1", { url: "data:text/html,<title>More " + i + "</title>", background: true, index: (await state()).windows.w1.tabIds.length }));
     try {
-      await run(`return globalThis.expo.modules.SolaraSidebarDrag.scrollTo("w1", 0)`);
+      await sidebar("scroll", { y: 0 });
       await sleep(600);
       await onRow("t6");
       await shown("t6");
-      const after = await run(`const H = globalThis.expo.modules.SolaraHosted; return globalThis.expo.modules.SolaraSidebarDrag.scrollTo("w1", 120).then(() => { const t0 = Date.now(); return new Promise((done) => setTimeout(done, 250)).then(() => H.sidebarHoverCard("w1")).then((c) => ({ ms: Date.now() - t0, hover: ac.sidebarRows.useSidebarUi.getState().hover, phase: JSON.parse(c)?.phase ?? "hidden" })); })`);
+      const after = await fixture("scrollSample");
       assert.ok(after.ms < 450, `sampled before a new hover intent could show (${after.ms} ms)`);
       assert.equal(after.hover, null, "the hover is dismissed");
-      assert.notEqual(after.phase, "shown", "the native card is leaving or gone");
+      assert.notEqual(after.card?.phase, "shown", "the native card is leaving or gone");
       const afterSnapshot = await untilSnapshot("scroll dismisses native card", (s) => ["leaving", "hidden"].includes(s.windows[0]?.hoverCard?.phase));
       assert.notEqual(afterSnapshot.windows[0].hoverCard.phase, "shown");
     } finally {
-      await run(`ac.store.getState().closeTabs(${JSON.stringify(extra)}); return true`);
+      await drive("closeTabs", extra);
     }
   });
 } finally {

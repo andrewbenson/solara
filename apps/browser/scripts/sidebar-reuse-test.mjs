@@ -1,13 +1,13 @@
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { assertSidebarPosition, sidebarPosition, sidebarSession } from "./sidebar-position-test.mjs";
-import { readNativeWork, readSidebarRealization, sidebarWorkCounts, validateWindowContract } from "./perf/native-work.mjs";
+import { readNativeWork, readSidebarRealization, readSidebarSample, sidebarWorkCounts, validateWindowContract } from "./perf/native-work.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
@@ -52,10 +52,24 @@ try {
   for (const count of [200, 2000]) {
     const data = join(scratch, `${count}-tabs`, "data");
     assert.ok(!existsSync(data), `fixture data already exists; choose a fresh --out: ${data}`);
-    app = await launch(resolve(appArg), { data, session: fixture(count), onboarded: true, probe: true, files: { ".new-tabs-top-0.4.1": "1" }, port: args.find((arg) => arg.startsWith("--port="))?.slice(7), ready: { timeout: 45000, test: "return !!ac.store" } });
+    app = await launch(resolve(appArg), { data, session: fixture(count), onboarded: true, probe: true, files: { ".new-tabs-top-0.4.1": "1" }, port: args.find((arg) => arg.startsWith("--port="))?.slice(7) });
+    const deadline = Date.now() + 45000;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      assert.ok(remaining > 0, "the fixture window appeared within 45 seconds");
+      const snapshot = await app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: remaining }).catch(error => {
+        if (!["notReady", "windowGone"].includes(error.code)) throw error;
+      });
+      if (snapshot?.consistent && snapshot.windows.length) break;
+      await sleep(75);
+    }
     const result = { tabs: count, samples: [] };
     report.fixtures.push(result);
-    const run = (body, timeout = 5000) => app.eval(body, { timeout });
+    const probe = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args });
+    const fixtureWindow = windowFixture(app, "w1");
+    const rows = () => readSidebarSample(app, "w1", "rowState");
+    const switchProfile = (profileId) => app.probe("settings.workspace", { action: "switchProfile", windowId: "w1", profileId });
+    const rail = () => app.probe("driver.b", { windowId: "w1", action: "sidebarIcons" });
     const until = async (what, read, accept, ms = 8000) => {
       const deadline = Date.now() + ms;
       let last;
@@ -76,7 +90,7 @@ try {
         assert.equal(page.realization.reuse.reduce((sum, bin) => sum + bin.count, 0), 0, `${name}: unshown ${page.profileId} releases its reuse bins`);
       }
       const counters = await readNativeWork(app);
-      const native = await app.snapshot({ windowId: "w1", fields: ["windows.shell", "windows.tabIds", "windows.selectedTabId"] }, { timeout: 5000 });
+      const native = await app.snapshot({ windowId: "w1", fields: ["windows.shell", "windows.selectedTabId"] }, { timeout: 15000 });
       const window = native.windows.find((candidate) => candidate.id === "w1");
       const contract = validateWindowContract(window?.shell?.contract);
       assert.equal(contract.nativeLayout, nativeLayout, "fixture uses the requested layout owner");
@@ -88,12 +102,14 @@ try {
       return { ...sample, current };
     };
     const scroll = async (y) => {
-      await run(`return globalThis.expo.modules.SolaraSidebarDrag.scrollTo("w1", ${jsLiteral(y)});`);
+      await probe("scroll", { y });
       await sleep(350);
     };
     const bindings = (sample) => sample.current.bound.filter((row) => row.key.startsWith("t:"));
     const assertLabels = async (sample) => {
-      const expected = await run(`const s = ac.store.getState(); const w = s.windows.w1; const active = w.activeTabIds[w.profileId]; return Object.fromEntries(Object.values(s.tabs).map((tab) => ["t:" + tab.id, { label: tab.customTitle || tab.title, active: tab.id === active, selected: tab.id === active || (s.selection.w1 || []).includes(tab.id) }]));`);
+      const { tabs, active, selection } = await rows();
+      const expected = Object.fromEntries(tabs.map(({ id, label }) => ["t:" + id,
+        { label, active: id === active, selected: id === active || selection.includes(id) }]));
       for (const row of bindings(sample)) {
         assert.equal(row.label, expected[row.key]?.label, `rebound ${row.key} exposes its own title`);
         assert.equal(row.active, expected[row.key]?.active, `rebound ${row.key} exposes its own active state`);
@@ -103,7 +119,7 @@ try {
     try {
       await sleep(1500);
       await assertSidebarPosition(app, "w1");
-      assert.equal(await run('return globalThis.expo.modules.SolaraApp.sidebarPosition;'), nativeLayout, "sidebar side choices require native layout");
+      assert.equal((await app.probe("sidebar.placement", { windowId: "w1" })).sidebarPositionCapability, nativeLayout, "sidebar side choices require native layout");
       await rep.check(`${count}: fixed viewport realizes only exact native visible intersections`, async () => {
         await scroll(0);
         const before = await capture("initial");
@@ -144,15 +160,18 @@ try {
       });
       if (count === 2000) {
         await rep.check("a dragged source leaves no offscreen cell after scroll, then cancels or drops by identity", async () => {
-          const nativeDrag = () => run('return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse);');
-          const post = async (phase, x, y) => {
-            await run(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((windows) => { const window = windows.find((candidate) => candidate.hasRoot); if (!window) throw new Error("fixture Chrome window unavailable"); return C.devWindow(window.window, ${jsLiteral(`mouse:${phase}:${Math.round(x)},${Math.round(y)}`)}); });`);
+          const nativeDrag = async () => {
+            await probe("startDragProbe");
+            return (await app.snapshot({ windowId: "w1", tabDrag: true, fields: ["windows.sidebarDrag"] })).windows[0].sidebarDrag;
+          };
+          const post = async (event, x, y) => {
+            await probe("mouse", { event, x: Math.round(x), y: Math.round(y), count: 1 });
             await sleep(80);
           };
           for (const commit of [false, true]) {
             await scroll(0);
-            const before = await run('return ac.store.getState().windows.w1.tabIds;');
-            const row = await run('return ac.sidebarRows.measureRow("w1", "t2");');
+            const before = (await rows()).tabs.map((t) => t.id);
+            const row = (await app.probe("sidebar.row", { windowId: "w1", id: "t2" })).frame;
             assert.ok(row && row.height > 0, "source has a native visible cell");
             const x = row.x + Math.min(50, row.width / 2), y = row.y + row.height / 2;
             await post("down", x, y);
@@ -164,14 +183,14 @@ try {
               await scroll(1480);
               const after = await capture(`source-drag-${commit ? "drop" : "cancel"}`);
               assert.ok(!after.current.bound.some((binding) => binding.key === "t:t2"), "live drag source cell is recycled offscreen");
-              const probe = await nativeDrag();
-              assert.equal(probe.active, true, "scroll preserves the native drag session");
+              const drag = await nativeDrag();
+              assert.equal(drag.active, true, "scroll preserves the native drag session");
               if (commit) {
-                const target = probe.items.find((item) => item.kind === "row" && item.tabIds.length === 1 && item.tabIds[0] !== "t2" && item.y > probe.viewport.y + 40 && item.y + item.h < probe.viewport.y + probe.viewport.h - 40);
+                const target = drag.items.find((item) => item.kind === "row" && item.tabIds.length === 1 && item.tabIds[0] !== "t2" && item.y > drag.viewport.y + 40 && item.y + item.h < drag.viewport.y + drag.viewport.h - 40);
                 assert.ok(target, "a visible logical target exists after scrolling");
                 await post("dragged", target.x + Math.min(50, target.w / 2), target.y + target.h - 3);
                 await post("up", target.x + Math.min(50, target.w / 2), target.y + target.h - 3);
-                const moved = await until("native source reorder", () => app.snapshot({ windowId: "w1", fields: ["windows.tabIds"] }, { timeout: 1000 }), (state) => {
+                const moved = await until("native source reorder", () => app.snapshot({ windowId: "w1", fields: ["windows.tabIds"] }, { timeout: 5000 }), (state) => {
                   const order = state.windows.find((window) => window.id === "w1")?.tabIds;
                   return order && order.indexOf("t2") !== before.indexOf("t2");
                 });
@@ -179,13 +198,13 @@ try {
                 assert.deepEqual(new Set(order), new Set(before), "drop retains every tab identity");
                 assert.equal(Math.abs(order.indexOf("t2") - order.indexOf(target.tabIds[0])), 1, "recycled source drops beside the actual visible target");
               } else {
-                await run('return globalThis.expo.modules.SolaraSidebarDrag.escape();');
+                await probe("escapeDrag");
                 await post("up", x, y);
                 await until("native drag cancellation", nativeDrag, (probe) => probe?.active === false);
-                assert.deepEqual(await run('return ac.store.getState().windows.w1.tabIds;'), before, "cancel retains logical tab order");
+                assert.deepEqual((await rows()).tabs.map((t) => t.id), before, "cancel retains logical tab order");
               }
             } finally {
-              await run('return globalThis.expo.modules.SolaraSidebarDrag.escape();');
+              await probe("escapeDrag");
               await post("up", x, y);
             }
             await sleep(400);
@@ -194,13 +213,18 @@ try {
         });
         await rep.check("an edited row commits before scroll recycles its field", async () => {
           await scroll(0);
-          assert.equal(await run('return expo.modules.SolaraHosted.beginRename("w1", "tab", "t1");'), true, "native rename accepted");
-          const editor = () => run('const editing = ac.sidebarRows.useSidebarUi.getState().renaming; return editing?.windowId === "w1" ? editing.id : null;');
+          assert.equal((await probe("rename", { tabId: "t1" })).accepted, true, "native rename accepted");
+          const editor = async () => (await probe("renameState")).editing;
           await until("rename editor opens", editor, (id) => id === "t1");
           await sleep(250);
-          await run('return ac.shell.devTypeKeys("w1", "Recycled rename", 10);');
+          await probe("typeRename");
           await scroll(1480);
-          const nativeTitle = () => run('const module = globalThis.expo.modules.SolaraStoreAdapter; if (!module || typeof module.snapshot !== "function" || !(module.status().active && module.status().frozen === false)) throw new Error("native workspace snapshot unavailable"); const snapshot = JSON.parse(module.snapshot()); const tab = snapshot.data.tabs.t1; if (!tab || !Number.isSafeInteger(snapshot.rev)) throw new Error("native renamed tab unavailable"); return { rev: snapshot.rev, id: tab.id, customTitle: tab.customTitle ?? null };', 1000);
+          const nativeTitle = async () => {
+            const value = await probe("renameState");
+            assert.ok(Number.isSafeInteger(value.rev));
+            assert.ok(value.active && !value.frozen);
+            return value;
+          };
           const state = await until("rename commit", nativeTitle, (value) => value.id === "t1" && value.customTitle === "Recycled rename");
           assert.equal(state.customTitle, "Recycled rename");
           result.rename = state;
@@ -214,45 +238,49 @@ try {
           const id = "t1500";
           await scroll(0);
           assert.ok(!(await capture("before-selection")).current.bound.some((row) => row.key === `t:${id}`));
-          await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
-          await until("offscreen active selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === id);
+          await fixtureWindow.activate(id);
+          await until("offscreen active selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 5000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === id);
           await sleep(400);
           const selected = await capture("selected-offscreen");
           assert.ok(selected.current.bound.some((row) => row.key === `t:${id}`), "selection reveals and binds the offscreen row");
           await assertLabels(selected);
           const edge = bindings(selected).sort((a, b) => a.frame[1] - b.frame[1]).at(-1);
           assert.ok(edge, "the selected viewport exposes a last logical tab");
-          const next = await run(`const s = ac.store.getState(); const ids = s.windows.w1.tabIds.filter((id) => s.tabs[id].profileId === "default"); return ids[ids.indexOf(${jsLiteral(edge.key.slice(2))}) + 1];`);
+          const ids = (await rows()).tabs.filter((t) => t.profileId === "default").map((t) => t.id);
+          const next = ids[ids.indexOf(edge.key.slice(2)) + 1];
           assert.ok(next && !selected.current.bound.some((row) => row.key === `t:${next}`), "keyboard target begins outside the realized viewport");
-          await run(`ac.store.getState().activate(${jsLiteral(edge.key.slice(2))}); return true;`);
-          await until("keyboard traversal start", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === edge.key.slice(2));
-          const key = await run('return ac.shell.devKeyEquivalent("w1", { key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "window", wait: 50 });');
+          await fixtureWindow.activate(edge.key.slice(2));
+          await until("keyboard traversal start", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 5000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === edge.key.slice(2));
+          const key = await app.probe("input.key", { windowId: "w1", key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "window" });
           assert.ok(!key?.error, `native Next Tab shortcut routed: ${JSON.stringify(key)}`);
-          await until("keyboard traversal crosses viewport edge", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === next);
+          await until("keyboard traversal crosses viewport edge", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 5000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === next);
           await sleep(350);
           const keyboard = await capture("keyboard-offscreen");
           assert.ok(keyboard.current.bound.some((row) => row.key === `t:${next}`), "real keyboard traversal reveals and binds the next logical tab");
           await assertLabels(keyboard);
           const target = "t1700";
-          const ax = await run(`const module = globalThis.expo.modules.SolaraHosted; if (typeof module.devSidebarAccessibility !== "function") throw new Error("virtual sidebar accessibility action unavailable"); return module.devSidebarAccessibility("w1", ${jsLiteral(`t:${target}`)}, "press").then(JSON.parse);`);
+          const ax = await probe("pressRow", { tabId: target });
           assert.equal(ax.performed, true, "actual virtual AX element accepts press");
-          await until("virtual AX selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 1000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === target);
+          await until("virtual AX selection", () => app.snapshot({ windowId: "w1", fields: ["windows.selectedTabId"] }, { timeout: 5000 }), (state) => state.windows.find((window) => window.id === "w1")?.selectedTabId === target);
           await sleep(350);
           assert.ok((await capture("accessibility-offscreen")).current.bound.some((row) => row.key === `t:${target}`), "virtual AX action reveals its offscreen row");
         });
         await rep.check("rail, collapsed group and profile-away states keep exact visible row bounds", async () => {
-          await run('ac.store.getState().activate("t0"); ac.store.getState().updateGroup("g1", { collapsed: true }); return true;');
+          await fixtureWindow.activate("t0");
+          await probe("collapseFixture", { collapsed: true });
           await scroll(0);
           const collapsed = await capture("group-collapsed");
           for (const id of ["t3", "t4", "t5"]) assert.ok(!collapsed.current.logical.some((item) => item.key === `t:${id}`), "collapsed members have no logical visible row");
-          await run('ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: "w1" }); return true;');
+          await rail();
           await sleep(500);
-          const rail = await capture("rail");
-          assert.ok(rail.current.bound.length > 0 && rail.current.bound.length < 100, "rail realizes a viewport-sized set");
-          await run('ac.store.getState().switchProfile("w1", "work"); return true;');
+          const railState = await capture("rail");
+          assert.ok(railState.current.bound.length > 0 && railState.current.bound.length < 100, "rail realizes a viewport-sized set");
+          await switchProfile("work");
           await sleep(600);
           await capture("work-profile", "work");
-          await run('ac.store.getState().switchProfile("w1", "default"); ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: "w1" }); ac.store.getState().updateGroup("g1", { collapsed: false }); return true;');
+          await switchProfile("default");
+          await rail();
+          await probe("collapseFixture", { collapsed: false });
           await sleep(600);
           await capture("profile-return");
         });

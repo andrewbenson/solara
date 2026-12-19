@@ -220,6 +220,23 @@ public final class PageIssuer {
   private var registrations: [PageRegistration: PageHostBinding] = [:]
   private var rendererActivations: [@MainActor () -> Bool] = []
   #if DEBUG
+  #if SOLARA_PROBES
+  private var heldNavigation: (tab: String, url: String, payload: JSONValue?)?
+
+  public func holdNavigation(tab: String, url: String) {
+    heldNavigation = (tab, url, nil)
+  }
+
+  public func navigationHeld(release: Bool) -> Bool {
+    guard let held = heldNavigation else { return false }
+    if release {
+      heldNavigation = nil
+      if let payload = held.payload { store.sequence { store.enqueuePageReport(id: held.tab, report: payload) } }
+    }
+    return held.payload != nil
+  }
+  #endif
+
   private var progressTrace: (tabId: String, samples: [Double])?
 
   public func startProgressTrace(tabId: String) {
@@ -646,6 +663,13 @@ public final class PageIssuer {
       guard ensurePageEstablished(binding), var payload = report.object else { return false }
       payload["generation"] = .string(binding.sessionGeneration)
       for (key, value) in binding.context.json where payload[key] == nil { payload[key] = value }
+      #if DEBUG && SOLARA_PROBES
+      if let held = heldNavigation, held.payload == nil, held.tab == binding.tabId,
+        payload["type"]?.string == "navigation", payload["url"]?.string == held.url {
+        heldNavigation?.payload = .object(payload)
+        return true
+      }
+      #endif
       store.enqueuePageReport(id: binding.tabId, report: .object(payload))
       store.sequence {}
       guard currentInScope(binding, requirePage: true) else { return false }

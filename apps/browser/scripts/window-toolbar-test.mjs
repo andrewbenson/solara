@@ -1,31 +1,20 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { sidebarSession, assertSidebarPosition, assertSidebarTrafficLights } from "./sidebar-position-test.mjs";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
-import { evaluate } from "./perf/js-bench.mjs";
-import { launchWithReactNative as launch, sleep } from "../../../scripts/lib/instance.mjs";
 
-const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { bundle: { type: "string" }, out: { type: "string" }, port: { type: "string" } } });
+import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { workspace, command } from "../../../scripts/lib/workspace-probe.mjs";
+import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+
+const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: "string" }, port: { type: "string" } } });
 if (!positionals[0]) {
-  console.error("usage: node window-toolbar-test.mjs <Solara.app> [--bundle <main.jsbundle>] [--out <dir>] [--port 9796]");
+  console.error("usage: node window-toolbar-test.mjs <Solara.app> [--out <dir>] [--port 9796]");
   process.exit(2);
 }
 const out = resolve(flags.out ?? join(tmpdir(), "ac-window-toolbar"));
 mkdirSync(out, { recursive: true });
-let app = resolve(positionals[0]);
-if (flags.bundle) {
-  const clone = join(out, "app", "Solara.app");
-  rmSync(dirname(clone), { recursive: true, force: true });
-  mkdirSync(dirname(clone), { recursive: true });
-  execFileSync("cp", ["-cR", app, clone]);
-  cpSync(resolve(flags.bundle), join(clone, "Contents/Resources/main.jsbundle"));
-  const identity = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" }).stderr.match(/^Authority=(.+)$/m)?.[1] ?? "-";
-  writeFileSync(`${clone}.entitlements.plist`, execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", app], { encoding: "utf8" }));
-  execFileSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", `${clone}.entitlements.plist`, clone], { stdio: "inherit" });
-  app = clone;
-}
+const app = resolve(positionals[0]);
 
 const data = join(out, "data");
 rmSync(data, { recursive: true, force: true });
@@ -58,10 +47,11 @@ if (process.env.SOLARA_SWITCHES) {
   files["switches-cache.json"] = { version: 1, switches };
 }
 const instance = await launch(app, { data, port: Number(flags.port ?? 9796), session: fixture,
-  onboarded: true, files, js: "live", ready: false,
+  onboarded: true, files, probe: true,
   env: { SOLARA_DRAW_WINDOWS: "1", ...(process.env.SOLARA_SWITCHES ? { SOLARA_SWITCHES: process.env.SOLARA_SWITCHES } : {}) } });
-const { pid } = instance;
-const ac = (body, ms) => evaluate(data, pid, body, ms);
+const fixtureAction = (action, args = {}) => instance.probe("layout.fixture", { action, windowId: "w1", ...args });
+const dispatch = (method, ...args) => command(instance, method, ...args);
+
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -72,39 +62,14 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
   }
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
-const snapshotURL = (url) => url === "" ? null : url?.startsWith("data:") ? "data:" : url;
-const sortedBars = (bars) => bars.map((bar) => [bar.tabId, bar.bare, bar.urlHost]).sort((a, b) => a[0].localeCompare(b[0]));
-const nativeState = async (state) => {
-  let matched;
-  let latest;
-  let native;
-  try {
-    await untilSnapshot("toolbar tab ids, addresses and native host state", async (snapshot) => {
-      native = snapshot;
-      latest = await ac("return wt.state();");
-      const window = snapshot.windows[0];
-      if (!window || latest.active !== state.active || window.selectedTabId !== latest.active ||
-        JSON.stringify(latest.tabIds) !== JSON.stringify(state.tabIds) || JSON.stringify(window.tabIds) !== JSON.stringify(latest.tabIds)) return false;
-      if (latest.tabIds.some((id) => snapshot.tabs.find((tab) => tab.id === id)?.url !==
-        snapshotURL(latest.tabUrls[id]))) return false;
-      if (JSON.stringify(sortedBars(window.toolbarHosts)) !== JSON.stringify(sortedBars(latest.nativeToolbars))) return false;
-      matched = latest;
-      return true;
-    });
-  } catch (error) {
-    try { writeFileSync(join(out, "toolbar-state-failure.json"), JSON.stringify({ captured: state, latest, native }, null, 2)); }
-    catch (evidenceError) { console.error(`toolbar state evidence write failed: ${evidenceError.message}`); }
-    throw error;
-  }
-  return { ...state, ...matched };
-};
+
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push(ok);
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? `  (${detail})` : ""}`);
 };
 async function nativeChecks() {
-  const readShell = () => ac('return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse);');
+  const readShell = () => fixtureAction("describe");
   const waitShell = async (name, accept = () => true) => {
     const end = Date.now() + 15000;
     let last;
@@ -122,7 +87,8 @@ async function nativeChecks() {
       const window = value.windows[0];
       return window?.selectedTabId === selected && shownIds.every((id) => window.toolbarStates?.[id]?.hidden === false && window.toolbarHosts?.some((bar) => bar.tabId === id));
     }, 15000);
-    const state = await ac('const s=ac.store.getState();return {urls:Object.fromEntries(s.windows.w1.tabIds.map(id=>[id,s.tabs[id]?.url])),autoHide:s.settings.hideToolbarWhileScrolling};');
+    const s = await workspace(instance);
+    const state = { urls: Object.fromEntries(s.windows.w1.tabIds.map(id => [id, s.tabs[id]?.url])), autoHide: s.settings.hideToolbarWhileScrolling };
     const window = snap.windows[0];
     for (const id of shownIds) {
       const bar = window.toolbarHosts.find((bar) => bar.tabId === id);
@@ -134,14 +100,14 @@ async function nativeChecks() {
     return { shell, snap, window, state };
   };
   const activate = async (id) => {
-    await ac(`ac.store.getState().activate(${JSON.stringify(id)});return true;`);
+    await dispatch("activate", id);
     await waitShell(`activate ${id}`, (layout) => layout.selectedTabId === id);
     if (id === "a" || id === "b") {
-      await ac(`const id=${JSON.stringify(id)},s=ac.store.getState(),tab=s.tabs[id],facts=ac.nativePages.facts(id);if(!facts)return false;ac.nativePages.report(id,{type:"navigation",generation:facts.generation,url:tab.url,title:tab.title,isLoading:false,canGoBack:false,canGoForward:false,themeColor:id==="a"?"#C0392B":"#2471A3",eventSeq:facts.newestEventSeq+1});return true;`);
+      await fixtureAction("toolbarNavigation", { tabId: id });
     }
   };
   for (const enabled of [true, false]) {
-    await ac(`ac.store.getState().updateSettings({hideToolbarWhileScrolling:${enabled}});return true;`);
+    await dispatch("updateSettings", { hideToolbarWhileScrolling: enabled });
     for (const id of ["a", "b", "c", "d", "a"]) {
       await activate(id);
       const current = await snapshot(`${enabled ? "auto-hide" : "always shown"}: switch ${id}`, [id], id);
@@ -156,7 +122,7 @@ async function nativeChecks() {
   const identity = initial.window.toolbarHosts.find((bar) => bar.tabId === "a").identity;
   for (const appearance of ["light", "dark"]) {
     for (const rail of [true, false]) {
-      await ac(`ac.store.getState().updateSettings({appearance:${JSON.stringify(appearance)},hideToolbarWhileScrolling:false,sidebarIconsOnly:${rail}});return true;`);
+      await dispatch("updateSettings", { appearance, hideToolbarWhileScrolling: false, sidebarIconsOnly: rail });
       await waitShell(`${appearance} sidebar motion`);
       await sleep(500);
       const current = await snapshot(`${appearance}: ${rail ? "rail" : "full sidebar"}`, ["a"], "a");
@@ -164,152 +130,61 @@ async function nativeChecks() {
       check(`${appearance}: native ${rail ? "rail" : "full sidebar"} surface colors`, !bar.bare && bar.windowToolbar === true && bar.hairline === !rail && (rail ? bar.background === null && bar.stripes === null : bar.background === "#C0392B"), JSON.stringify(bar));
       check(`${appearance}: native style changes keep the toolbar view`, typeof identity === "string" && bar.identity === identity, String(bar.identity));
       const path = join(out, `native-${appearance}-${rail ? "rail" : "full"}.png`);
-      check(`${appearance}: native sidebar toolbar snapshot`, await ac(`return ac.shell.devSnapshotWindow("w1",${JSON.stringify(path)});`), path);
+      const { artifact } = await instance.probe("view.capture", { windowId: "w1" });
+      copyFileSync(join(instance.probeData ?? data, artifact), path);
+      check(appearance + " native sidebar toolbar snapshot", !!artifact, path);
     }
   }
-  await ac('ac.store.getState().updateSettings({hideToolbarWhileScrolling:true});return true;');
+  await dispatch("updateSettings", { hideToolbarWhileScrolling: true });
   await activate("c");
   await snapshot("native c ready for scroll", ["c"], "c");
-  const reported = await ac('return globalThis.expo.modules.SolaraTabPool.devPageEvent("c","onPageMessage",{kind:"scroll",data:{state:"down"}});');
+  const reported = (await fixtureAction("toolbarScroll", { tabId: "c" })).accepted;
   check("native current page registration accepts scrolling", reported === true);
   const collapsed = await waitShell("native scrolling collapses", (layout) => layout.toolbarModes.c === "collapsed" && Math.abs(layout.presentationFacts.c.top - 20) <= 0.5);
   check("native scrolling collapses the shown toolbar", collapsed.layout.toolbarModes.c === "collapsed");
-  const stripHost = () => ac('return expo.modules.SolaraAutoHide.devStripHost("w1","c");');
+  const stripHost = async () => (await fixtureAction("stripHost", { tabId: "c" })).host;
   check("collapsed strip shows the original host", await stripHost() === "example.com");
-  check("native strip has no JavaScript style input", await ac('return typeof expo.modules.SolaraAutoHide.setStyle === "undefined";'));
+  check("native strip has no JavaScript style input", !(await instance.probe("storeUnavailable.state")).reactNativeStarted);
   {
     const url = "https://example.net/c";
-    const report = await ac(`
-      const state = ac.store.getState();
-      const facts = ac.nativePages.facts("c");
-      if (!facts) throw new Error("missing native page facts");
-      return ac.nativePages.report("c", { type:"navigation", generation:facts.generation, eventSeq:facts.newestEventSeq+1,
-        url:${JSON.stringify(url)}, title:state.tabs.c.title, themeColor:state.live.c?.themeColor,
-        isLoading:false, canGoBack:false, canGoForward:false });
-    `);
+    const report = (await fixtureAction("toolbarNavigation", { tabId: "c" })).accepted;
+
     if (!report || report.error) throw new Error(`native navigation report failed: ${JSON.stringify(report)}`);
     await untilSnapshot("navigation committed with the new collapsed strip host", async (value) =>
       value.tabs.some((tab) => tab.id === "c" && tab.url === url) && await stripHost() === "example.net");
     await waitShell("strip stayed collapsed after the navigation report", (layout) => layout.toolbarModes.c === "collapsed");
-    check("collapsed strip updates after native navigation", true);
+    check("collapsed strip updates after native navigation", await stripHost() === "example.net");
   }
   await activate("d");
   check("native next tab has a shown toolbar", (await snapshot("native next tab", ["d"], "d")).shell.layout.toolbarModes.d === "shown");
   await activate("c");
   check("native returning to a scrolled tab reveals its toolbar", (await snapshot("native returned tab", ["c"], "c")).shell.layout.toolbarModes.c === "shown");
-  const opened = await ac('return ac.store.getState().newTab("w1");');
+  const opened = await dispatch("newTab", "w1");
   await snapshot("native new tab", [opened], opened);
-  await ac(`ac.store.getState().closeTab(${JSON.stringify(opened)});return true;`);
+  await dispatch("closeTab", opened);
   await waitShell("native closed new tab", (layout) => layout.selectedTabId !== opened);
-  const afterClose = await ac('const s=ac.store.getState();return s.windows.w1.activeTabIds.default;');
+  const afterClose = (await workspace(instance)).windows.w1.activeTabIds.default;
   await snapshot("native toolbar after close", [afterClose], afterClose);
-  const split = await ac('const s=ac.store.getState();const id=s.createSplit(["a","b"]);s.activate("a");return id;');
+  const split = await dispatch("createSplit", ["a", "b"]);
+  await dispatch("activate", "a");
   const paired = await snapshot("native split toolbars", ["a", "b"], "a");
   check("native split has exactly one toolbar for each pane", paired.window.toolbarHosts.map((bar) => bar.tabId).sort().join() === "a,b");
-  await ac('return globalThis.expo.modules.SolaraTabPool.devPageEvent("b","onPageMessage",{kind:"scroll",data:{state:"down"}});');
+  await fixtureAction("toolbarScroll", { tabId: "b" });
   const splitModes = await waitShell("native split independent scroll", (layout) => layout.toolbarModes.a === "shown" && layout.toolbarModes.b === "collapsed");
   check("native split toolbars have independent modes", splitModes.layout.toolbarModes.a === "shown" && splitModes.layout.toolbarModes.b === "collapsed");
-  await ac(`ac.store.getState().separateSplit(${JSON.stringify(split)});ac.store.getState().activate("d");return true;`);
+  await dispatch("separateSplit", split);
+  await dispatch("activate", "d");
   const unpaired = await snapshot("native split ended", ["d"], "d");
   check("native leaving split restores one selected toolbar", unpaired.window.toolbarHosts.length === 1);
-  const mounts = await ac('return Object.fromEntries(["Toolbar","AutoHideToolbar","LegacyContentCard","TabPane","WindowToolbar"].map(name=>[name,acPerf.findFibers(name,50).length]));');
-  check("native toolbar checks use no React toolbar layout hosts", Object.values(mounts).every((count) => count === 0), JSON.stringify(mounts));
+  const mounts = await instance.probe("storeUnavailable.state");
+  check("native toolbar checks use no React toolbar layout hosts", mounts.reactNativeStarted === false);
 }
 
 try {
-  let ready = false;
-  for (let i = 0; i < 60 && !ready; i++) ready = await ac("return !!ac.store.getState().windows.w1;", 2000).then((v) => v, () => false);
-  if (!ready) throw new Error("the dev harness never answered");
+
   await assertSidebarPosition(instance);
-  const nativeLayout = await ac('return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(value=>JSON.parse(value)?.nativeLayout===true);');
-  if (nativeLayout) await nativeChecks();
-  else {
-  await ac(`
-    globalThis.wt = {
-      frames: (n) => new Promise((r) => { let k = n || 3; const step = () => (k-- > 0 ? requestAnimationFrame(step) : r()); step(); }),
-      fibers: (name) => acPerf.findFibers(name, 500).filter((f) => f.memoizedProps),
-      inPane: (f) => { for (let p = f.return; p; p = p.return) if (p.type?.type?.name === "TabPane" || p.type?.name === "TabPane" || p.elementType?.type?.name === "TabPane") return p.memoizedProps.tabId; return null; },
-      state: () => expo.modules.SolaraWindowShell.describe("w1").then((payload) => {
-        const toolbars = wt.fibers("Toolbar").map((f) => ({ tabId: f.memoizedProps.tabId, bare: !!f.memoizedProps.bare, windowToolbar: !!f.memoizedProps.windowToolbar, pane: wt.inPane(f) }));
-        const shell = JSON.parse(payload);
-        const auto = Object.entries(shell.layout?.toolbarModes || {}).map(([tabId, mode]) => ({ tabId, mode, pane: !!ac.store.getState().tabs[tabId] && Object.values(ac.store.getState().splits).some(s => s.tabIds.includes(tabId)) }));
-        const strips = auto.map(({ tabId }) => expo.modules.SolaraAutoHide.devStripHost("w1", tabId).then(host => ({ tabId, host })));
-        const native = JSON.parse(expo.modules.SolaraToolbar.devToolbarStates("w1"));
-        const hosts = [...wt.fibers("UrlField").map((f) => f.memoizedProps.tab?.url), ...native.filter((n) => n.url?.host).map((n) => ac.store.getState().tabs[n.tabId]?.url)];
-        const w = ac.store.getState().windows.w1;
-        return Promise.all(strips).then(backdrops => ({ active: w.activeTabIds[w.profileId], hideToolbarWhileScrolling: ac.store.getState().settings.hideToolbarWhileScrolling, toolbars, auto, backdrops, hosts,
-          tabIds: [...w.tabIds], tabUrls: Object.fromEntries(w.tabIds.map((id) => [id, ac.store.getState().tabs[id]?.url])),
-          nativeToolbars: native.map((n) => ({ tabId: n.tabId, bare: !!n.bare, windowToolbar: !!n.windowToolbar, background: n.palette.background ?? null, hairline: n.hairline, stripes: n.stripes ?? null, urlHost: n.url?.host ?? null })) }));
-      }),
-      until: (test, ms) => new Promise((r) => { const end = Date.now() + (ms || 15000); const poll = () => (test() ? r(true) : Date.now() > end ? r(false) : setTimeout(poll, 50)); poll(); }),
-    };
-    return true;`);
-  const S = "const S = () => ac.store.getState();";
-  const switchTo = async (id) => {
-    const state = await ac(`${S} acPerf.reset(); S().activate(${JSON.stringify(id)}); return wt.frames(4).then(wt.state).then(st => ({ ...st, mounted: acPerf.read().mounts.Toolbar ?? 0 }));`);
-    const current = await nativeState(state);
-    if (id === "a" || id === "b") {
-      return ac(`${S} const id = ${JSON.stringify(id)}, tab = S().tabs[id], facts = ac.nativePages.facts(id); ac.nativePages.report(id, { type: "navigation", generation: facts.generation, url: tab.url, title: tab.title, isLoading: false, canGoBack: false, canGoForward: false, themeColor: id === "a" ? "#C0392B" : "#2471A3", eventSeq: facts.newestEventSeq + 1 }); return wt.frames(4).then(wt.state).then(st => ({ ...st, mounted: ${state.mounted} }));`);
-    }
-    return current;
-  };
+  await nativeChecks();
 
-  for (const mode of ["auto-hide", "always shown"]) {
-    const autoHide = mode === "auto-hide";
-    await ac(`${S} S().updateSettings({ hideToolbarWhileScrolling: ${autoHide} }); return wt.frames(4).then(() => true);`);
-    await switchTo("a");
-    for (const id of ["b", "c", "d", "a"]) {
-      const st = await switchTo(id);
-      const windowBars = st.toolbars.filter((t) => !t.pane);
-      const surface = st.nativeToolbars.some((n) => n.tabId === id && n.windowToolbar && !n.bare && n.hairline === true && (id !== "a" && id !== "b" || n.background === (id === "a" ? "#C0392B" : "#2471A3")));
-      const selectedMode = st.hideToolbarWhileScrolling === autoHide && st.auto.length === 1 && st.auto[0].tabId === id && !st.auto[0].pane && st.auto[0].mode === "shown";
-      check(`${mode}: switching to ${id}, the window's one toolbar shows ${id}`, selectedMode && windowBars.length === 1 && windowBars[0].tabId === id && st.toolbars.length === 1 && surface, JSON.stringify({ hideToolbarWhileScrolling: st.hideToolbarWhileScrolling, auto: st.auto, toolbars: st.toolbars }));
-      check(`${mode}: switching to ${id}, the toolbar is kept, not mounted again`, st.mounted === 0, `Toolbar mounts ${st.mounted}`);
-      const url = st.tabUrls[id];
-      check(`${mode}: switching to ${id}, the address field shows ${id}'s address`, st.hosts.length === 1 && st.hosts[0] === url, JSON.stringify({ hosts: st.hosts, expected: url }));
-      const backdrop = st.backdrops.length === 1 && st.backdrops[0].tabId === id && (st.backdrops[0].host !== null) === autoHide;
-      check(`${mode}: switching to ${id}, the band belongs to ${id}'s toolbar`, backdrop, JSON.stringify(st.backdrops));
-    }
-  }
-  for (const appearance of ["light", "dark"]) {
-    await ac(`${S} S().updateSettings({ appearance: ${JSON.stringify(appearance)}, hideToolbarWhileScrolling: false }); return wt.frames(4).then(() => true);`);
-    await switchTo("a");
-    for (const rail of [true, false]) {
-      await ac(`ac.runCommand({ command: "toggleSidebarIconsOnly", windowId: "w1" }); return wt.frames(8).then(() => new Promise((r) => setTimeout(r, 250))).then(() => true);`);
-      const st = await switchTo("a");
-      await assertSidebarTrafficLights(instance);
-      const bar = st.nativeToolbars.find((n) => n.tabId === "a");
-      check(`${appearance}: ${rail ? "rail" : "full sidebar"} switches the live native surface`, !!bar && !bar.bare && bar.windowToolbar && bar.hairline === !rail && (rail ? bar.background === null && bar.stripes === null : bar.background === "#C0392B"), JSON.stringify(bar));
-      const path = join(out, `${appearance}-${rail ? "rail" : "full"}.png`);
-      check(`${appearance}: ${rail ? "rail" : "full sidebar"} in-process snapshot`, await ac(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(path)});`), path);
-    }
-  }
-  await ac(`${S} S().updateSettings({ hideToolbarWhileScrolling: true }); return wt.frames(4).then(() => true);`);
-
-  await switchTo("c");
-  const collapsed = await ac(`${S} return expo.modules.SolaraAutoHide.devScroll("c", "down").then(() => wt.frames(4)).then(wt.state);`);
-  await nativeState(collapsed);
-  check("auto-hide: scrolling down collapses the window's bar for the shown tab", collapsed.auto.length === 1 && collapsed.auto[0].tabId === "c" && collapsed.auto[0].mode === "collapsed", JSON.stringify(collapsed.auto));
-  const other = await switchTo("d");
-  check("auto-hide: the next tab's bar is shown", other.auto[0]?.tabId === "d" && other.auto[0]?.mode === "shown", JSON.stringify(other.auto));
-  const back = await switchTo("c");
-  check("auto-hide: back on the scrolled tab, its bar is revealed", back.auto[0]?.tabId === "c" && back.auto[0]?.mode === "shown", JSON.stringify(back.auto));
-
-  const opened = await ac(`${S} const id = S().newTab("w1"); return wt.frames(6).then(wt.state).then(st => ({ id, ...st }));`);
-  await nativeState(opened);
-  check("a new tab: the window's toolbar follows it", opened.toolbars.length === 1 && opened.toolbars[0].tabId === opened.id && opened.active === opened.id, JSON.stringify(opened.toolbars));
-  const closed = await ac(`${S} S().closeTab(${JSON.stringify(opened.id)}); return wt.frames(6).then(() => wt.state());`);
-  await nativeState(closed);
-  check("closing it: the toolbar shows the tab shown after it", closed.toolbars.length === 1 && closed.toolbars[0].tabId === closed.active && closed.active !== opened.id, JSON.stringify(closed));
-
-  const split = await ac(`${S} S().createSplit(["a", "b"]); S().activate("a"); return wt.frames(6).then(() => wt.state());`);
-  await nativeState(split);
-  const paneBars = split.auto.filter((t) => t.pane).map((t) => t.tabId).sort();
-  check("a split: each pane has its own toolbar, the window has none", split.auto.every((t) => t.pane) && paneBars.join() === "a,b", JSON.stringify(split.auto));
-  const unsplit = await ac(`${S} for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("d"); return wt.frames(6).then(() => wt.state());`);
-  await nativeState(unsplit);
-  check("out of the split: back to one window toolbar", unsplit.auto.length === 1 && !unsplit.auto[0].pane && unsplit.auto[0].tabId === "d", JSON.stringify(unsplit.auto));
-  }
 } catch (e) {
   check("run", false, e.message);
 } finally {

@@ -58,6 +58,10 @@ enum NativeSidebarHoverCard {
     return host
   }
 
+  #if DEBUG && SOLARA_PROBES
+  static var probeId: String? { hosts["w1"]?.probeId }
+  #endif
+
   static func describe(_ windowId: String) -> String {
     guard let info = hosts[windowId]?.describe(), let data = try? JSONSerialization.data(withJSONObject: info) else { return "null" }
     return String(data: data, encoding: .utf8) ?? "null"
@@ -138,6 +142,9 @@ final class SidebarHoverCardHost {
   private let motion = HoverCardView()
   private var target: SidebarHoverTarget?
   private var shown: SidebarHoverTarget?
+  #if DEBUG && SOLARA_PROBES
+  var probeId: String? { shown?.id }
+  #endif
   private var timer: Timer?
   private var held = false
   private(set) var onCard = false

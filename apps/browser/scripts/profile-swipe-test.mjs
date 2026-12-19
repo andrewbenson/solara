@@ -1,14 +1,14 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { workspace, command, closeDriver, pager, gesture as sendGesture, registrations } from "../../../scripts/lib/workspace-probe.mjs";
 import assert from "node:assert/strict";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { launchWithReactNative as launch, listenerPids, parsePort, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, listenerPids, parsePort, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { historyPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -18,12 +18,11 @@ if (args.includes("--self-test")) {
 }
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node profile-swipe-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data] [--stale-window] [--only=<case name substring>] [--bundle-port=<Metro port>] | --self-test");
+  console.error("usage: node profile-swipe-test.mjs <Debug Solara.app> [--port=<DevTools port>] [--keep-data] [--stale-window] [--only=<case name substring>] | --self-test");
   process.exit(2);
 }
 const app = resolve(appArg);
-const bundlePort = args.find((a) => a.startsWith("--bundle-port="))?.split("=")[1];
-if (bundlePort) assert.match(bundlePort, /^\d{2,5}$/);
+
 const portArg = args.find((a) => a.startsWith("--port="))?.slice("--port=".length);
 let port;
 try { port = portArg && parsePort(portArg); } catch (error) {
@@ -58,28 +57,16 @@ const server = createServer((req, res) => {
 const tab = (id, profileId) => ({ id, profileId, url: "solara://newtab", title: "New Tab" });
 const fixture = session(sidebarSession({ profiles: ["Personal", "Work"], tabs: [tab("t1", "default"), tab("t2", "work")] }));
 
-const ac = async (body, timeout = 15000) => {
-  const result = await owned.eval(`return Promise.resolve((function(ac) {${body}\n})(ac)).then(value => {
-    const negativeZeroPaths = [];
-    const visit = (current, path) => {
-      if (Object.is(current, -0)) negativeZeroPaths.push(path);
-      else if (current && typeof current === "object") {
-        for (const key of Object.keys(current)) visit(current[key], [...path, key]);
-      }
-    };
-    visit(value, []);
-    return { value: value ?? null, negativeZeroPaths };
-  });`, { timeout });
-  let value = result.value;
-  for (const path of result.negativeZeroPaths) {
-    if (!path.length) value = -0;
-    else {
-      const parent = path.slice(0, -1).reduce((current, key) => current[key], value);
-      parent[path.at(-1)] = -0;
-    }
-  }
-  return value;
+const model = () => workspace(owned);
+const drive = (method, ...args) => command(owned, method, ...args);
+const inspect = (action = "read") => pager(owned, "w1", action);
+const pagerState = async () => (await inspect()).state;
+const surfaceSwipe = (steps, x = 120, y = 400, interrupt) => sendGesture(owned, "w1", x, y, steps, interrupt);
+const fixtureSelection = async () => {
+  const window = (await model()).windows.w1;
+  return { profileId: window.profileId, activeTabId: window.activeTabIds.default };
 };
+
 const snapshotFields = ["windows.profileId", "windows.pager", "windows.profilePager", "windows.selectedTabId",
   "root.chromeWindows", "root.profileOrder", "tabs.url", "root.haptics"];
 const untilSnapshot = async (what, accept, ms = 2500, options = {}) => {
@@ -117,17 +104,17 @@ const crossRead = async (what, read, current, options = {}, ms = 2500) => {
   }, ms, options);
   return js;
 };
-const profile = () => ac('return ac.store.getState().windows.w1.profileId;');
+const profile = async () => (await model()).windows.w1.profileId;
 const crossProfile = () => crossRead("selected profile", (snapshot) => snapshot.windows.find((window) => window.id === "w1")?.profileId,
-  (timeout) => ac('return ac.store.getState().windows.w1.profileId;', timeout));
+  profile);
 const crossAck = () => crossRead("native selection acknowledgment", (snapshot) => snapshot.windows.find((window) => window.id === "w1")?.profilePager?.ack,
-  (timeout) => ac('return globalThis.expo.modules.SolaraProfilePager.describe("w1").then(value => JSON.parse(value).ack);', timeout));
+  async () => (await inspect()).description.ack);
 const crossOrder = () => crossRead("native profile order", (snapshot) => snapshot.profileOrder,
-  (timeout) => ac('return ac.store.getState().profileOrder;', timeout));
+  async () => (await model()).profileOrder);
 const crossFixture = () => crossRead("native scroll fixture selection", (snapshot) => {
   const window = snapshot.windows.find((window) => window.id === "w1");
   return { profileId: window?.profileId, activeTabId: window?.selectedTabId };
-}, (timeout) => ac('const window=ac.store.getState().windows.w1; return {profileId:window.profileId,activeTabId:window.activeTabIds.default};', timeout));
+}, fixtureSelection);
 let pendingSimulations = [];
 let parityChecked = false;
 const saveSimulation = (result) => {
@@ -140,8 +127,8 @@ const pagerValues = (value) => Object.fromEntries(pagerFields.filter((key) => va
 const crossPager = async () => {
   let js;
   const snapshot = await untilSnapshot("native pager state", async (snapshot, remaining) => {
-    js = await ac('return globalThis.expo.modules.SolaraSwipe.devPagerState("w1");', remaining());
-    assert.ok(js, "retained JS pager state");
+    js = await pagerState();
+    assert.ok(js, "second native pager state");
     const native = snapshot.windows.find((window) => window.id === "w1")?.pager;
     return !!native && pagerFields.every((key) => js[key] === undefined || (key === "position" ? Math.abs(native[key] - js[key]) <= 0.003 : native[key] === js[key]));
   });
@@ -210,15 +197,15 @@ async function waitProfile(expected) {
   assert.equal(await profile(), expected, "profile should switch within 1.8s");
 }
 async function reset() {
-  await ac('ac.store.getState().switchProfile("w1", "default"); return true;');
+  await drive("switchProfile", "w1", "default");
   await waitProfile("default");
   await sleep(250);
 }
-const windows = () => ac('return globalThis.expo.modules.SolaraCEF.chromeWindows();');
+const windows = async () => (await closeDriver(owned, "chrome")).windows;
 const crossWindows = async () => {
   let js;
   await crossRead("native Chrome windows", (snapshot) => snapshot.chromeWindows, async (timeout) => {
-    js = await ac('return globalThis.expo.modules.SolaraCEF.chromeWindows();', timeout);
+    js = await windows();
     const fields = ["window", "hasRoot", "profile", "group", "visible"];
     return js.map((window) => Object.fromEntries(fields.filter((key) => window[key] !== undefined).map((key) => [key, window[key]])));
   });
@@ -228,7 +215,7 @@ async function nativeWindow() {
   const all = await windows();
   return all.find((w) => w.hasRoot && w.profile === "" && w.group) ?? all.find((w) => w.hasRoot);
 }
-const action = (window, act) => ac(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(window)}, ${jsLiteral(act)});`);
+const action = async (number, event) => (await closeDriver(owned, "event", { number, event })).value;
 const gesture = (sign, wobble = false, drift = false) => [
   { phase: "began", dx: wobble ? sign : 0, dy: wobble ? 5 : 0 },
   { phase: "changed", dx: 18 * sign, dy: 1 },
@@ -260,29 +247,25 @@ function fixtureFidelity(steps, result) {
   return { intendedMs, decodedMs, endedVelocity: ended?.velocity ?? null,
     maxLateMs: Math.max(0, ...events.map((e) => e.lateMs ?? 0)), errors };
 }
-const simulate = async (steps, source) => saveSimulation(await ac(source
-  ? `return globalThis.expo.modules.SolaraSwipe.devSimulate(120, 400, ${jsLiteral(source)}, ${jsLiteral(steps)}, true);`
-  : `return globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});`));
+const simulate = async (steps, source) => {
+  if (source) assert.equal((await owned.snapshot()).windows.find(w => w.id === "w1").chromeWindowNumber, source);
+  return saveSimulation(await surfaceSwipe(steps));
+};
+
 function alternatingGestures(count, gapMs = 112) {
   return Array.from({ length: count }, (_, n) => gesture(n % 2 ? 1 : -1).map((step) => ({
     ...step, atMs: step.atMs + n * gapMs, timestampMs: step.timestampMs + n * gapMs,
   }))).flat();
 }
-const PAGER_DEBUG = 'globalThis.expo.modules.SolaraProfilePager.describe("w1").then(JSON.parse)';
-async function nativeBatch(steps, blockedMs = 0) {
-  const js = await ac(`
-    const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});
-    if (${blockedMs}) setTimeout(()=>{
-      const until=performance.now()+${blockedMs}; while(performance.now()<until){}
-    },20);
-    return simulation.then(result=>new Promise(resolve=>setTimeout(()=>{
-      globalThis.expo.modules.SolaraSwipe.devPagerState("w1").then(state=>${PAGER_DEBUG}.then(pager=>resolve({result,state,
-        profile:ac.store.getState().windows.w1.profileId,pager})));
-    },650)));
-  `, 15000);
-  saveSimulation(js.result);
-  return js;
+async function nativeBatch(steps, deferredMs = 0, interrupt) {
+  const start = Date.now();
+  const result = await surfaceSwipe(steps, 120, 400, interrupt);
+  await sleep(Math.max(650, deferredMs - (Date.now() - start)));
+  const { state, description } = await inspect();
+  saveSimulation(result);
+  return { result, state, profile: await profile(), pager: description };
 }
+
 async function crossCase() {
   for (const simulation of pendingSimulations.splice(0)) await crossSimulation(simulation);
   await crossPager();
@@ -376,31 +359,14 @@ try {
   owned = await launch(app, {
     data, port, session: fixture,
     switches: "--disable-backgrounding-occluded-windows",
-    ...(bundlePort ? { js: `127.0.0.1:${bundlePort}` } : {}),
-    ready: 'return !!globalThis.acPager?.("w1") && !!globalThis.acSwipe;',
+    probe: true,
+
   });
-  await ac(`
-    const at = (x, y) => () => ({ devSimulate: (steps) => Promise.resolve(globalThis.expo.modules.SolaraCEF.chromeWindows())
-      .then((all) => (all.find((w) => w.hasRoot && w.profile === "" && w.group) ?? all.find((w) => w.hasRoot)).window)
-      .then((n) => globalThis.expo.modules.SolaraSwipe.devSimulate(x, y, n, steps, true)) });
-    const strip = at(700, 22);
-    const pane = globalThis.acSwipe.pane;
-    globalThis.acSwipe.pane = (id) => (globalThis.expo.modules.SolaraWindowShell.nativeLayout?.("w1") || !pane(id)) && id === "t1" ? at(700, 400)() : pane(id);
-    globalThis.acSwipe.sidebar = at(120, 400);
-    globalThis.acSwipe.strip = () => ac.store.getState().settings.tabLayout === "top" ? strip() : null;
-    return true;
-  `);
+
   evidence.owner = { pid: owned.pid, port: owned.port, binary: owned.binary, started: owned.started, js: owned.js };
   appendFileSync(rep.logFile, `instance pid ${owned.pid}, DevTools port ${owned.port}, data ${data}\n`);
   await assertSidebarPosition(owned);
-  if (bundlePort) {
-    evidence.liveUpdatesDisabled = await ac(`
-      const entry=[...globalThis.__r.getModules()].find(([,m])=>m.verboseName?.endsWith("/Libraries/Utilities/HMRClient.js"));
-      if (!entry) throw new Error("HMR client missing");
-      globalThis.__r(entry[0]).default.disable();
-      return true;
-    `);
-  }
+
   stage = "the cases";
 
   await sleep(1000);
@@ -421,7 +387,7 @@ try {
       } catch (error) {
         error.evidence = { iteration: i, expected, results, fidelity,
           profile: await profile().catch(() => null),
-          pager: await ac('return globalThis.acPager("w1").debug();').catch(() => null) };
+          pager: await pagerState().catch(() => null) };
         throw error;
       }
     }
@@ -477,7 +443,7 @@ try {
     assert.equal(result.state.phase, "idle");
     return result;
   });
-  await test("queued selection events cannot rewind a native reversal while JS is blocked", async () => {
+  await test("queued selection events cannot rewind a native reversal before the driver reads the result", async () => {
     await reset();
     const result = await nativeBatch(alternatingGestures(3), 700);
     assert.equal(result.profile, "work");
@@ -488,10 +454,10 @@ try {
   });
   await test("rapid profile shortcuts count every queued press", async () => {
     await reset();
-    await ac('ac.runCommand({command:"nextProfile",windowId:"w1"}); ac.runCommand({command:"nextProfile",windowId:"w1"}); ac.runCommand({command:"nextProfile",windowId:"w1"}); return true;');
+    await inspect("threeShortcuts");
     await waitProfile("work");
     await sleep(450);
-    const result = await ac('return globalThis.expo.modules.SolaraSwipe.devPagerState("w1");');
+    const result = await pagerState();
     assert.equal(result.profileId, "work");
     assert.equal(result.selected, 1);
     assert.equal(result.phase, "idle");
@@ -500,16 +466,8 @@ try {
   await test("external profile selection interrupts a native drag without a late rewind", async () => {
     await reset();
     const steps=gesture(-1).map((s)=>({...s, atMs:s.atMs*3, timestampMs:s.timestampMs*3}));
-    const result = await ac(`
-      const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(steps)},{ignorePreference:true});
-      setTimeout(()=>ac.store.getState().switchProfile("w1","work"),40);
-      setTimeout(()=>ac.store.getState().switchProfile("w1","default"),56);
-      return simulation.then(native=>new Promise(resolve=>setTimeout(()=>{
-        globalThis.expo.modules.SolaraSwipe.devPagerState("w1").then(state=>resolve({native,state,
-          profile:ac.store.getState().windows.w1.profileId}));
-      },650)));
-    `);
-    saveSimulation(result.native);
+    const result = await nativeBatch(steps, 0, "switch");
+
     assert.equal(result.profile,"default");
     assert.equal(result.state.profileId,"default");
     assert.equal(result.state.phase,"idle");
@@ -518,10 +476,11 @@ try {
   await test("latest profile dot cancels an in-flight native selection", async () => {
     await reset();
     await simulate(gesture(-1));
-    await ac('const p=globalThis.acPager("w1"); p.switchTo("default"); p.switchTo("work"); return true;');
+    await inspect("default");
+    await inspect("work");
     await waitProfile("work");
     await sleep(650);
-    const result = await ac('return globalThis.expo.modules.SolaraSwipe.devPagerState("w1");');
+    const result = await pagerState();
     assert.equal(result.selected, 1);
     assert.equal(result.phase, "idle");
     assert.ok(Math.abs(result.position - 1) < 0.003);
@@ -537,13 +496,13 @@ try {
   for (const surface of ["sidebar", "strip"]) {
     await test(`a ${surface} swipe's momentum stays with it, so a third swipe at the same point switches`, async () => {
       await reset();
-      if (surface === "strip") await ac('ac.store.getState().updateSettings({ tabLayout: "top" }); return true;');
+      if (surface === "strip") await drive("updateSettings", { tabLayout: "top" });
       try {
-        for (let start = Date.now(); Date.now() - start < 3000 && !(await ac(`return !!globalThis.acSwipe[${jsLiteral(surface)}]("w1");`));) await sleep(50);
+        await untilSnapshot("native swipe target", s => s.windows.some(w => w.id === "w1" && w.pager?.areas > 0));
         await sleep(250);
         const results = [];
         for (const [sign, expected] of [[-1, "work"], [1, "default"], [-1, "work"]]) {
-          const result = await ac(`return globalThis.acSwipe[${jsLiteral(surface)}]("w1").devSimulate(${jsLiteral(flick(sign))}, {ignorePreference:true});`, 15000);
+          const result = await surfaceSwipe(flick(sign), ...(surface === "strip" ? [700, 22] : [120, 400]));
           saveSimulation(result);
           results.push(result);
           const leaked = (result.events ?? []).filter((e) => e.phase.startsWith("momentum") && e.monitorSwallowed !== true);
@@ -559,8 +518,8 @@ try {
         await crossCase();
         return results.map((r) => r.events.map((e) => [e.phase, e.monitorSwallowed]));
       } finally {
-        if (surface === "strip") await ac('ac.store.getState().updateSettings({ tabLayout: "sidebar" }); return true;');
-        for (let start = Date.now(); Date.now() - start < 3000 && !(await ac('return !!globalThis.acSwipe.sidebar("w1");'));) await sleep(50);
+        if (surface === "strip") await drive("updateSettings", { tabLayout: "sidebar" });
+        for (let start = Date.now(); Date.now() - start < 3000 && !(await inspect()).sidebar;) await sleep(50);
       }
     });
   }
@@ -571,7 +530,7 @@ try {
       const source = (await nativeWindow()).window;
       const first = await simulate(gesture(-1), source);
       await waitProfile("work");
-      const otherId = await ac('return ac.store.getState().createWindow({profileId:"default", frame:[80,80,1280,800]});');
+      const otherId = await drive("createWindow", { profileId: "default", frame: [80, 80, 1280, 800] });
       try {
         await sleep(500);
         const all = await windows();
@@ -583,13 +542,13 @@ try {
         const reverse = await simulate(gesture(1), source);
         assert.equal(reverse.acks.find((a) => a.diag === "begin")?.window, source, "recognition should run in the source window");
         await waitProfile("default");
-        assert.equal(await ac(`return ac.store.getState().windows[${jsLiteral(otherId)}].profileId;`), "default");
+        assert.equal((await model()).windows[otherId].profileId, "default");
         await crossRead("other logical window profile", (snapshot) => snapshot.windows.find((window) => window.id === otherId)?.profileId,
-          (timeout) => ac(`return ac.store.getState().windows[${jsLiteral(otherId)}].profileId;`, timeout));
+          async () => (await model()).windows[otherId].profileId);
         await crossCase();
         return { source, first, reverse, other: other.window };
       } finally {
-        await ac(`ac.store.getState().closeWindow(${jsLiteral(otherId)}); return true;`);
+        await drive("closeWindow", otherId);
       }
     });
     await test("visible full-screen host accepts an immediate reverse through its moved root", async () => {
@@ -613,12 +572,10 @@ try {
   await test("web page horizontal and vertical scrolling retain renderer ownership", async () => {
     await reset();
     const url = `http://127.0.0.1:${server.address().port}/scroll-fixture`;
-    const fixtureState = await ac(`
-      ac.store.getState().activate("t1");
-      ac.store.getState().navigate("t1", ${jsLiteral(url)});
-      const w = ac.store.getState().windows.w1;
-      return { profileId: w.profileId, activeTabId: w.activeTabIds.default };
-    `);
+    await drive("activate", "t1");
+    await drive("navigate", "t1", url);
+    const fixtureState = await fixtureSelection();
+
     try {
       assert.equal(fixtureState.profileId, "default", "the fixture's profile must be active");
       assert.equal(fixtureState.activeTabId, "t1", "the fixture tab must own the visible pane");
@@ -632,22 +589,19 @@ try {
     await pageEval("window.scrollTo(400,400); true");
     await sleep(100);
     const before = await pageEval("({x:scrollX,y:scrollY,url:location.href})");
-    const webState = await ac(`return Promise.resolve(globalThis.acPager("w1").debug()).then((pager) => ({
-      window: ac.store.getState().windows.w1,
-      pager,
-      pane: !!globalThis.acSwipe.pane("t1")
-    }));`);
+    const webState = { window: (await model()).windows.w1, pager: await pagerState(), pane: (await registrations(owned)).some(p => p.tabId === "t1" && p.ready) };
+
     if (!webState.pane) {
       const error = new Error("loaded web fixture has no visible t1 swipe pane");
       error.evidence = { fixtureState, webState, windows: await windows(), before };
       throw error;
     }
-    const horizontal = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${jsLiteral(gesture(-1))}, {ignorePreference:true});`);
+    const horizontal = await surfaceSwipe(gesture(-1), 700, 400);
     await sleep(250);
     const afterHorizontal = await pageEval("({x:scrollX,y:scrollY,url:location.href})");
     assert.ok(afterHorizontal.x > before.x, "horizontal page scroll must still move web content");
     assert.equal(afterHorizontal.url, before.url, "horizontal scrolling must not navigate history");
-    const vertical = await ac('return globalThis.acSwipe.pane("t1").devSimulate([{phase:"began"},{phase:"changed",dy:-18},{phase:"changed",dy:-24},{phase:"ended"}], {ignorePreference:true});');
+    const vertical = await surfaceSwipe([{phase:"began"},{phase:"changed",dy:-18},{phase:"changed",dy:-24},{phase:"ended"}], 700, 400);
     await sleep(250);
     const afterVertical = await pageEval("({x:scrollX,y:scrollY,url:location.href})");
     assert.ok(afterVertical.y > afterHorizontal.y, "vertical page scroll must still move web content");
@@ -680,7 +634,7 @@ try {
   await test("a real web hit inside the renderer keeps page ownership", async () => {
     await reset();
     const source = (await nativeWindow()).window;
-    const result = await ac(`return globalThis.expo.modules.SolaraSwipe.devSimulate(700, 400, ${jsLiteral(source)}, ${jsLiteral(gesture(-1))}, true);`);
+    const result = await surfaceSwipe(gesture(-1), 700, 400);
     await sleep(600);
     saveSimulation(result);
     assert.equal(routing(result)?.raw?.[0]?.class, "RenderWidgetHostViewCocoa", "the point should hit the page renderer");
@@ -699,16 +653,16 @@ try {
   await test("a tracked swipe right after a discrete swipe goes back too", async () => {
     await reset();
     const base = `http://127.0.0.1:${server.address().port}/history`;
-    const url = () => ac('return ac.store.getState().tabs.t1.url;');
+    const url = async () => (await model()).tabs.t1.url;
     const crossUrl = () => crossRead("native fixture navigation", (snapshot) => snapshot.tabs.find((tab) => tab.id === "t1")?.url,
-      (timeout) => ac('return ac.store.getState().tabs.t1.url;', timeout));
+      url);
     async function waitUrl(expected, ms) {
       for (let start = Date.now(); Date.now() - start < ms && (await url()) !== expected;) await sleep(50);
       return url();
     }
-    await ac('ac.store.getState().activate("t1"); return true;');
+    await drive("activate", "t1");
     for (const n of [1, 2, 3]) {
-      await ac(`ac.store.getState().navigate("t1", ${jsLiteral(base + n)}); return true;`);
+      await drive("navigate", "t1", base + n);
       assert.equal(await waitUrl(base + n, 5000), base + n);
       await crossValue("native fixture navigation", (snapshot) => snapshot.tabs.find((tab) => tab.id === "t1")?.url, base + n);
       await crossUrl();
@@ -717,28 +671,19 @@ try {
     const steps = [{ phase: "swipe", dx: 3, atMs: 0 }, { phase: "began", dx: 0, dy: 0, atMs: 50, timestampMs: 50 }];
     for (let at = 66; at <= 258; at += 16) steps.push({ phase: "changed", dx: 10, dy: 0, atMs: at, timestampMs: at });
     steps.push({ phase: "ended", dx: 0, dy: 0, atMs: 274, timestampMs: 274 });
-    const result = await ac(`return globalThis.acSwipe.pane("t1").devSimulate(${jsLiteral(steps)}, {ignorePreference:true});`);
+    const result = await surfaceSwipe(steps, 700, 400);
     assert.equal(await waitUrl(base + 1, 3000), base + 1, "both swipes should go back");
     saveSimulation(result);
     await crossValue("native back-navigation URL", (snapshot) => snapshot.tabs.find((tab) => tab.id === "t1")?.url, base + 1);
     await crossUrl();
     return { events: result.events?.map((e) => [e.phase, e.swallowed ?? e.state]) };
   });
-  await test("reordering profiles preserves a native selection queued behind blocked JS", async () => {
+  await test("reordering profiles preserves a native selection before the driver reads the result", async () => {
     await reset();
     try {
-      const result = await ac(`
-        const simulation=globalThis.acSwipe.sidebar("w1").devSimulate(${jsLiteral(gesture(-1))}, {ignorePreference:true});
-        setTimeout(()=>{
-          const until=performance.now()+180; while(performance.now()<until){}
-          ac.store.getState().reorderProfiles(["work","default"]);
-        },20);
-        return simulation.then(native=>new Promise(resolve=>setTimeout(()=>{
-          globalThis.expo.modules.SolaraSwipe.devPagerState("w1").then(state=>resolve({native,state,
-            profile:ac.store.getState().windows.w1.profileId,order:ac.store.getState().profileOrder}));
-        },650)));
-      `);
-      saveSimulation(result.native);
+      const result = await nativeBatch(gesture(-1), 200, "reorder");
+      result.order = (await model()).profileOrder;
+
       assert.equal(result.profile, "work");
       assert.equal(result.state.profileId, "work");
       assert.equal(result.state.selected, 0);
@@ -746,16 +691,16 @@ try {
       await crossCase();
       return result;
     } finally {
-      await ac('ac.store.getState().reorderProfiles(["default","work"]); return true;');
+      await drive("reorderProfiles", ["default", "work"]);
     }
   });
   await test("removing the other profile keeps the remaining sidebar at its origin", async () => {
-    await ac('ac.store.getState().switchProfile("w1","work"); return true;');
+    await drive("switchProfile", "w1", "work");
     await waitProfile("work");
     await sleep(350);
-    await ac('ac.store.getState().deleteProfile("default"); return true;');
+    await drive("deleteProfile", "default");
     await sleep(350);
-    const result = await ac('return globalThis.expo.modules.SolaraSwipe.devPagerState("w1");');
+    const result = await pagerState();
     assert.equal(await profile(), "work");
     assert.equal(result.count, 1);
     assert.equal(result.selected, 0);
@@ -794,9 +739,10 @@ try {
     assert.match(nativeCapture.artifact, /^\.solara-probe-window-[0-9a-f-]{36}\.png$/);
     const path = join(data, "profile-swipe.png");
     rmSync(path, { force: true });
-    evidence.snapshot = { path,
-      saved: await ac(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(join(data, "profile-swipe.png"))});`, captureBudget()) };
-    assert.equal(evidence.snapshot.saved, true, "retained JS window capture saved");
+    const second = await owned.probe("view.capture", { windowId: "w1" }, { timeout: captureBudget() });
+      copyFileSync(join(data, second.artifact), path);
+    evidence.snapshot = { path, saved: !!second.artifact };
+    assert.equal(evidence.snapshot.saved, true, "second native window capture saved");
     nativeImage = readPng(join(data, nativeCapture.artifact));
     jsImage = readPng(evidence.snapshot.path);
     assert.equal(nativeImage.width, nativeCapture.width);
@@ -805,7 +751,7 @@ try {
     await sleep(Math.min(25, captureRemaining()));
   } while (Date.now() < captureEnd);
   assert.ok(Date.now() < captureEnd, "window capture cross-check deadline");
-  assert.deepEqual(nativeImage, jsImage, "native and retained JS window capture dimensions and RGBA pixels");
+  assert.deepEqual(nativeImage, jsImage, "native and second native window capture dimensions and RGBA pixels");
 } catch (error) {
   evidence.error = String(error);
   if (!error.reported) rep.record(`stopped at ${stage}`, { error });

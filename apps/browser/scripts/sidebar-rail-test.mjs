@@ -1,9 +1,9 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { driverProbe } from "../../../scripts/lib/driver-b-probe.mjs";
+import { copyFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { sidebarSession, assertSidebarPosition, assertSidebarTrafficLights } from "./sidebar-position-test.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -14,7 +14,7 @@ The icons-only sidebar rail under the native shell. View › Icons-Only Sidebar 
 narrows the native column to 42 pt and back to the saved full width, which the rail never overwrites; in the rail the
 footer's downloads button and current-profile button sit in separate bands inside the column, and a pending update shows as a
 round 34 pt button inside it; dragging a tab out of a group's popover closes the popover and drops the tab below
-a loose tab, out of the group; Settings › Tabs' switch is the same setting. With --shots, snapshots the window in-process (devSnapshotWindow) in the
+a loose tab, out of the group; Settings › Tabs' switch is the same setting. With --shots, snapshots the window in-process in the
 rail and at full width, dark and light, with a pending update, for the owner's visual check.`);
   process.exit(2);
 }
@@ -29,20 +29,17 @@ const fixture = session(sidebarSession({
   tabs: [{ id: "a", url: "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }, { id: "c", url: "about:blank", title: "C" }],
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, sidebarWidth: 240 },
 }));
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const H = globalThis.expo.modules.SolaraHosted;
-const A = globalThis.expo.modules.SolaraApp;
-const st = () => ac.store.getState();
-const col = () => H.sidebarShell("w1").then((d) => JSON.parse(d));
-const S = globalThis.expo.modules.SolaraSettings;
-const D = globalThis.expo.modules.SolaraSidebarDrag;
-const win = (id) => C.chromeWindows().then((ws) => { const f = st().windows[id].frame; const w = ws.filter((w) => w.hasRoot).find((w) => { const r = w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0] - f[0]) < 2 && Math.abs(r[2] - f[2]) < 2; }); return w && w.window; });
-const popovers = () => S.devSettings("windows", null).then((t) => JSON.parse(t).windows.filter((w) => /Popover/.test(w) && /visible=true/.test(w)).map((w) => Number(w.match(/#(\\d+)/)[1])));
-const items = () => D.startProbe("w1").then((t) => JSON.parse(t).items);
-`;
-let inst = null;
-const run = (body, timeout = 15000) => inst.eval(`${HELPERS}\n${body}`, { timeout });
+let inst;
+let driver;
+const state = () => inst.probe("workspace.commands", { action: "state" });
+const sidebar = (action, args = {}) => inst.probe("sidebar.driver", { action, windowId: "w1", ...args });
+const items = async () => {
+  await sidebar("startDragProbe");
+  return (await inst.snapshot({ windowId: "w1", tabDrag: true })).windows[0].sidebarDrag.items;
+};
+const popovers = async () => (await sidebar("railState")).popovers;
+const update = (mode) => inst.probe("update.fixture", { action: "simulate", mode });
+const settings = (settings) => inst.probe("layout.fixture", { action: "settings", windowId: "w1", settings });
 const until = async (what, probe, ms = 6000) => {
   const end = Date.now() + ms;
   let last;
@@ -53,7 +50,7 @@ const until = async (what, probe, ms = 6000) => {
   }
   throw new Error(`${what}: ${JSON.stringify(last)}`);
 };
-const column = () => run(`return col();`);
+const column = async () => (await driver.call("sidebarColumn")).value;
 const widthIs = (w) => until(`the native column at ${w} pt`, async () => {
   const c = await column();
   if (c) {
@@ -62,23 +59,25 @@ const widthIs = (w) => until(`the native column at ${w} pt`, async () => {
   }
   return { ok: !!c && Math.round(c.frame[2]) === w, width: c?.frame?.[2] };
 });
-const toggle = () => run(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: "w1" }); return true;`);
+const toggle = () => driver.call("sidebarIcons");
 const overlap = (a, b) => !!a && !!b && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 const inside = (r, width) => r[0] >= 0 && r[0] + r[2] <= width;
 const capture = async (name) => {
   if (!shots) return null;
   const file = join(shots, `${name}.png`);
-  const saved = await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(file)});`);
-  if (saved === false) throw new Error(`the window snapshot ${name} failed`);
+  const { artifact } = await inst.probe("view.capture", { windowId: "w1" });
+  copyFileSync(join(inst.data, artifact), file);
   return `${Math.round(statSync(file).size / 1024)} KB`;
 };
 
 try {
-  inst = await launch(appArg, { data: join(scratch, "data"), session: fixture, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1" }, ready: "return !!ac.store" });
+  inst = await launch(appArg, { data: join(scratch, "data"), session: fixture, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1" }, probe: true });
+  driver = driverProbe(inst);
+  await inst.waitForSnapshot({ windowId: "w1" }, (s) => s.windows.some((w) => w.id === "w1"));
   rep.log(`instance: pid ${inst.pid}, DevTools port ${inst.port}`);
 
   await rep.check("the native build offers the rail", async () => {
-    if ((await run(`return A.sidebarRail === true;`)) !== true) throw new Error("SolaraApp.sidebarRail isn't true");
+    if (!(await column())?.chrome) throw new Error("native rail controls unavailable");
     return { supported: true };
   });
 
@@ -90,25 +89,27 @@ try {
   await rep.check("View › Icons-Only Sidebar narrows the column to 42 pt and keeps the saved width", async () => {
     await toggle();
     const c = await widthIs(42);
-    const s = await run(`return { iconsOnly: st().settings.sidebarIconsOnly, width: st().settings.sidebarWidth };`);
+    const s = await sidebar("railState");
     if (!s.iconsOnly || s.width !== 240) throw new Error(`settings after entering the rail: ${JSON.stringify(s)}`);
     return { width: c.width, settings: s };
   });
 
   await rep.check("Cmd-T in the rail selects + without adding a tab icon and discards it on leaving", async () => {
-    const before = await run(`return { ids: st().windows.w1.tabIds, closed: st().closedTabs.map((tab) => tab.id) };`);
-    await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
+    const before = await sidebar("railState");
+    await inst.probe("input.key", { windowId: "w1", key: "t", keyCode: 17, modifiers: ["command"] });
     const opened = await until("the rail placeholder selected", async () => {
-      const tab = await run(`return st().tabs[st().windows.w1.activeTabIds.default];`);
+      const s = await state();
+      const tab = s.tabs[s.windows.w1.activeTabIds.default];
       return { ok: tab?.newTabPlaceholder === true, tab };
     });
     const rows = await until("the rail keeps only existing tab icons", async () => {
-      const list = await run(`return items();`);
+      const list = await items();
       return { ok: list.some((item) => item.tabIds.includes("a")) && !list.some((item) => item.tabIds.includes(opened.tab.id)), list };
     });
-    await run(`st().activate("a"); return true;`);
+    await driver.window.activate("a");
     const after = await until("the rail placeholder discarded", async () => {
-      const state = await run(`return { ids: st().windows.w1.tabIds, closed: st().closedTabs.map((tab) => tab.id), gone: !st().tabs[${jsLiteral(opened.tab.id)}] };`);
+      const state = await sidebar("railState");
+      state.gone = !state.ids.includes(opened.tab.id);
       return { ok: state.gone, ...state };
     });
     if (JSON.stringify(after.ids) !== JSON.stringify(before.ids) || JSON.stringify(after.closed) !== JSON.stringify(before.closed)) throw new Error(`placeholder changed retained tabs or reopen entries: ${JSON.stringify({ before, after })}`);
@@ -116,7 +117,8 @@ try {
   });
 
   await rep.check("in the rail one current-profile button stays clear of downloads and inside the column", async () => {
-    await run(`st().upsertDownload({ id: "d1", url: "https://example.com/a.pdf", filename: "a.pdf", path: "/tmp/a.pdf", state: "finished", paused: false, received: 1, total: 1, speed: 0, mimeType: "application/pdf" }); st().setDownloadsOpen("w1", false); return true;`);
+    await driver.call("sidebarDownload", { operation: "add" });
+    await driver.call("sidebarDownload", { operation: "close" });
     const got = await until("the footer's downloads button and current profile", async () => {
       const c = await column();
       const chrome = c?.chrome;
@@ -132,7 +134,7 @@ try {
 
   await rep.check("the single rail button follows the current profile's symbol emoji and cleared icon", async () => {
     for (const icon of ["symbol:briefcase.fill", "🍌", null]) {
-      await run(`st().updateProfile("default", { icon: ${jsLiteral(icon)} }); return true;`);
+      await driver.call("sidebarProfileIcon", { profileId: "default", icon });
       await until("the rail profile icon", async () => {
         const c = await column();
         const button = c?.chrome?.profileSwitcher;
@@ -143,7 +145,7 @@ try {
   });
 
   await rep.check("a pending update shows as a round 34 pt button inside the rail", async () => {
-    await run(`return A.devSimulatePendingUpdate("9.9.9", "count");`);
+    await update("count");
     try {
       const got = await until("the rail update button", async () => {
         const c = await column();
@@ -152,7 +154,7 @@ try {
       });
       if (!inside(got.update.rect, got.width)) throw new Error(`the update button leaves the column: ${JSON.stringify(got)}`);
       const dark = await capture("rail-update-dark");
-      await run(`st().updateSettings({ appearance: "light" }); return true;`);
+      await driver.window.settings({ appearance: "light" });
       await sleep(800);
       const light = await capture("rail-update-light");
       await toggle();
@@ -161,43 +163,44 @@ try {
       const fullLight = await capture("full-update-light");
       await toggle();
       await widthIs(42);
-      await run(`st().updateSettings({ appearance: "dark" }); return true;`);
+      await driver.window.settings({ appearance: "dark" });
       return { update: got.update, shots: { dark, light, fullLight } };
     } finally {
-      await run(`return A.devSimulatePendingUpdate(null, "count");`).catch(() => {});
+      await update("clear").catch(() => {});
     }
   });
 
   await rep.check("dragging a tab out of a group's popover drops it below a loose tab, out of the group", async () => {
-    const groupId = await run(`return st().createGroup(["a", "b"], { name: "Work" });`);
+    const { id: groupId } = await sidebar("createGroup", { tabIds: ["a", "b"], name: "Work" });
     const found = await until("the rail group icon and the loose tab", async () => {
-      const list = await run(`return items();`);
+      const list = await items();
       const group = list.find((i) => i.key === `g:${groupId}`);
       const loose = list.find((i) => i.key === "t:c");
       return { ok: !!group && !!loose && group.y < loose.y, group, loose };
     });
     const { group, loose } = found;
-    await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`click:${Math.round(group.x + group.w / 2)},${Math.round(group.y + group.h / 2)}`)}));`);
+    await driver.click(Math.round(group.x + group.w / 2), Math.round(group.y + group.h / 2));
     const pop = await until("the group popover", async () => {
-      const ns = await run(`return popovers();`);
+      const ns = await popovers();
       return { ok: ns.length === 1, number: ns[0], all: ns };
     });
-    const row = await run(`const ys = []; for (let y = 0; y < 300; y += 2) ys.push(y);
-      return Promise.all(ys.map((y) => C.devWindow(${jsLiteral(pop.number)}, "hit:80," + y))).then((hits) => {
-        const at = ys.filter((y, i) => /SidebarRailPopoverRowView|FadeLabel|TabIconView/.test(hits[i]));
-        return at.length ? at[Math.floor(at.length / 2)] : null; });`);
+    const { hits } = await sidebar("railHits", { number: pop.number });
+    const at = hits.flatMap((hit, i) => /SidebarRailPopoverRowView|FadeLabel|TabIconView/.test(hit) ? [i * 2] : []);
+    const row = at[Math.floor(at.length / 2)];
     if (row == null) throw new Error("no row in the group popover");
     const tx = Math.round(loose.x + loose.w / 2);
     const ty = Math.round(loose.y + loose.h + 6);
-    await run(`const n = ${jsLiteral(pop.number)};
-      return C.devWindow(n, ${jsLiteral(`mouse:down:80,${row}`)}).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:72,${row}`)})).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:60,${row}`)}));`);
+    await sidebar("railDrag", { number: pop.number, y: row });
     const closed = await until("the popover closing as the drag starts", async () => {
-      const ns = await run(`return popovers();`);
+      const ns = await popovers();
       return { ok: ns.length === 0, all: ns };
     });
-    await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`mouse:dragged:${tx},${Math.round(group.y + group.h)}`)}).then(() => C.devWindow(n, ${jsLiteral(`mouse:dragged:${tx},${ty}`)})).then(() => C.devWindow(n, ${jsLiteral(`mouse:up:${tx},${ty}`)})));`);
+    await driver.mouse("dragged", tx, Math.round(group.y + group.h));
+    await driver.mouse("dragged", tx, ty);
+    await driver.mouse("up", tx, ty);
     const after = await until("the tab out of the group", async () => {
-      const s = await run(`return { members: st().groups[${jsLiteral(groupId)}]?.tabIds ?? null, order: st().windows.w1.tabIds };`);
+      const { groups, windows } = await state();
+      const s = { members: groups[groupId]?.tabIds ?? null, order: windows.w1.tabIds };
       return { ok: !!s.members && !s.members.includes("b") && s.order.includes("b"), ...s };
     });
     return { popoverClosed: closed.ok, members: after.members, order: after.order };
@@ -206,15 +209,15 @@ try {
   await rep.check("toggling again restores the saved full width", async () => {
     await toggle();
     const c = await widthIs(240);
-    const s = await run(`return { iconsOnly: st().settings.sidebarIconsOnly, width: st().settings.sidebarWidth };`);
+    const s = await sidebar("railState");
     if (s.iconsOnly || s.width !== 240) throw new Error(`settings after leaving the rail: ${JSON.stringify(s)}`);
     return { width: c.width };
   });
 
   await rep.check("the Settings switch is the same setting", async () => {
-    await run(`st().updateSettings({ sidebarIconsOnly: true }); return true;`);
+    await settings({ sidebarIconsOnly: true });
     await widthIs(42);
-    await run(`st().updateSettings({ sidebarIconsOnly: false }); return true;`);
+    await settings({ sidebarIconsOnly: false });
     const c = await widthIs(240);
     return { width: c.width };
   });

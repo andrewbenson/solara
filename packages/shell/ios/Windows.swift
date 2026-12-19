@@ -15,6 +15,16 @@ public enum WorkspaceWindowEvent: Sendable {
 #if DEBUG
 @MainActor
 public enum WindowDriver {
+  #if SOLARA_PROBES
+  public static func immediateClick(_ id: String, x: Double, y: Double, done: @escaping ([String: Any]) -> Void) {
+    KeyEquivalents.click(windowId: id, ["x": x, "y": y, "asKey": true, "wait": 0], done)
+  }
+
+  public static func tracePages(_ window: NSWindow, closing: NSWindow?, seconds: Double, done: @escaping @MainActor ([[String: Any]]) -> Void) {
+    PageFrameProbe.trace(window, closing: closing, seconds: seconds, done: done)
+  }
+  #endif
+
   public static var restartToUpdateShown: Bool? { MainMenu.restartToUpdateShown }
 
   public static func dispatchMenu(_ command: String, argument: String?, windowId: String) -> [String: Any] {
@@ -24,6 +34,15 @@ public enum WindowDriver {
       MenuTarget.shared.dispatchCommand(command, arg: argument, windowId: windowId)
     }
     return ["appearance": NSApp.appearance?.name.rawValue ?? "auto"]
+  }
+
+  public static func pageLayers(_ window: NSWindow) -> [[String: Any]] {
+    window.contentView.map { PageFrameProbe.describe($0) } ?? []
+  }
+
+  public static func retentionRequests(reset: Bool) -> [String] {
+    if reset { WindowManager.shared.devRetentionRequests = [] }
+    return WindowManager.shared.devRetentionRequests ?? []
   }
 
   public static func lifecycle(_ action: String, foregroundPolicy: Bool = false) -> [String: Any] {
@@ -238,6 +257,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   #if DEBUG
   private var devForegroundLifecycle = false
+  var devRetentionRequests: [String]?
   private var devCloseObservation: DevCloseObservation?
 
   private final class DevCloseObservation {
@@ -1059,6 +1079,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     if let id = id(of: sender), retainLastWindow(id: id) { return false }
     guard let id = id(of: sender), auxKinds[id] == nil else { return true }
+    #if DEBUG
+    devRetentionRequests?.append(id)
+    #endif
     if MainActor.assumeIsolated({ WindowHost.closeRequest?(id) == true }) { return false }
     #if !SOLARA_NATIVE_ONLY
     guard appEventsObserved, let emit else { return true }

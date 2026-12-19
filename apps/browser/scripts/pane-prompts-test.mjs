@@ -6,7 +6,8 @@ import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { devtools, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, workspace, registrations, closeDriver } from "../../../scripts/lib/workspace-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -89,27 +90,40 @@ const fixture = session({
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const M = globalThis.expo.modules.SolaraMedia;
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const act = (n, a) => C.devWindow(n, a);
+const model = () => workspace(app);
+const drive = (method, ...args) => command(app, method, ...args);
+const probe = (action, args = [], tabId = "a", payload = {}) =>
+  app.probe("prompt.fixture", { action, tabId, args: args.map(String), payload }, { timeout: 15000 }).then(r => r.value);
+const prompts = (tab = "a") => probe("state", [], tab).then(JSON.parse);
+const native = (windowId = "w1") => probe("overlays", [windowId]);
+const answer = (tab, ...args) => probe("answer", args, tab);
+const matches = (tab, ...args) => probe("matches", args, tab);
+const pageEvent = (name, payload, tab = "a") => probe("fixture", [name], tab, payload);
+const addressSavedIn = (town, profile = "") => probe("addresses", [profile, town]).then(r => r.found);
+const browserId = async tab => (await registrations(app)).find(page => page.tabId === tab)?.ready?.browserId;
+const pageNumber = async (tab = "a") => {
+  const id = await browserId(tab);
+  return id == null ? null : (await closeDriver(app, "popupEvents", { browserId: id })).number;
+};
+const newWindow = async (url, options = {}) => {
+  const windowId = await drive("createWindow", { url, ...options });
+  const w = (await model()).windows[windowId];
+  return { windowId, tabId: w.activeTabIds[w.profileId] };
+};
+const settle = sleep;
+const act = (number, event) => closeDriver(app, "event", { number, event }).then(r => r.value);
+
 const click = (n, p) => act(n, "mouse:moved:" + Math.round(p[0]) + "," + Math.round(p[1])).then(() => settle(60))
   .then(() => act(n, "mouse:down:" + Math.round(p[0]) + "," + Math.round(p[1]))).then(() => settle(60)).then(() => act(n, "mouse:up:" + Math.round(p[0]) + "," + Math.round(p[1])));
-const prompts = () => M.devPromptState("a").then(JSON.parse);
-const native = (w = "w1") => M.describePaneOverlays(w).then(JSON.parse);
+
 const promptIn = (w, kind) => native(w).then((d) => { const p = d && d.tabs && d.tabs.a && d.tabs.a[kind]; return p && !p.hidden ? p : null; });
-const rnDrawn = (name) => acPerf.findFibers(name, 5).filter((f) => !!f.child).length;
-const rnPrompt = () => rnDrawn("PasswordPrompt");
-const pageEvent = (name, payload) => name === "onAutofillPrompt" ? globalThis.expo.modules.SolaraTabPool.devPageEvent("a", name, payload) : M.devPromptFixture("a", name, payload);
-`;
 let app = null;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
+
 const until = async (what, test, ms = 8000) => {
   const end = Date.now() + ms;
   let last;
   while (Date.now() < end) {
-    last = await (typeof test === "string" ? run(test) : test()).catch((e) => ({ error: String(e.message ?? e) }));
+    last = await test().catch((e) => ({ error: String(e.message ?? e) }));
     if (last && !last.error) return last;
     await sleep(150);
   }
@@ -132,7 +146,7 @@ const untilSnapshot = async (what, accept, windowId = "w1", ms = 5000, args = {}
 const crossPrompt = (windowId, kind, shown) => {
   let current;
   return untilSnapshot(`${kind} snapshot`, async (window) => {
-    current = await run(`return promptIn(${jsLiteral(windowId)}, ${jsLiteral(kind)});`);
+    current = await promptIn(windowId, kind);
     if (!current || current.progress !== 1 || current.opacity < 0.99 ||
       (shown.key !== undefined && current.key !== shown.key) || (shown.id !== undefined && current.id !== shown.id)) return false;
     const read = window?.paneOverlays?.tabs?.a?.[kind];
@@ -162,7 +176,7 @@ const LEGS = [{
 }];
 
 async function submit(user, pass) {
-  await until("the login page", `return ac.store.getState().tabs.a?.title === "Login" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+  await until("the login page", async () => (await model()).tabs.a?.title === "Login" && !(await model()).live.a?.isLoading || null, 10000);
   const target = await until("its DevTools target", async () => (await app.pageTarget(`${base}/login`)) ?? null, 5000);
   const cdp = await devtools(target);
   try {
@@ -185,17 +199,15 @@ try {
   for (const { tag, env } of LEGS) {
     app = await launch(resolve(appArg), {
       data: join(scratch, `data-${tag}`), fresh: true, session: fixture, onboarded: true, probe: true, env,
-      ready: safe ? "return !!ac.store.getState()" : "return !!ac.store.getState().windows.w1",
+
     });
     if (safe) {
       await rep.check("safe-permission-lifetime", async () => {
-        const status = await run('return globalThis.expo.modules.SolaraStoreAdapter.status();');
+        const status = await model();
         if (!status?.safeMode) throw new Error("the app did not enter Safe Mode");
         const url = `${base}/other?safe`;
-        const { windowId, tabId } = await run(`const initial = ac.store.getState();
-          const windowId = initial.createWindow({ url: ${jsLiteral(url)} });
-          const window = ac.store.getState().windows[windowId];
-          return { windowId, tabId: window.activeTabIds[window.profileId] };`);
+        const { windowId, tabId } = await newWindow(url);
+
         const target = await until("the Safe Mode page", () => app.pageTarget(url), 15000);
         const cdp = await devtools(target);
         try {
@@ -203,31 +215,25 @@ try {
         } finally {
           cdp.close();
         }
-        const tab = jsLiteral(tabId);
-        const state = `M.devPromptState(${tab}).then((s) => JSON.parse(s).permission ?? null)`;
-        const request = await until("the Safe Mode permission receipt", `return ${state};`, 8000);
+
+        const state = async () => (await prompts(tabId)).permission;
+        const request = await until("the Safe Mode permission receipt", state, 8000);
         await untilSnapshot("the Safe Mode permission view", (window) =>
           window?.paneOverlays?.tabs?.[tabId]?.permission?.hidden === false, windowId, 8000);
-        await run(`return ac.webviews.get(${tab}).reload().then(() => true);`);
-        await until("the Safe Mode reload retires the receipt", `return ${state}.then((p) => !p || null);`, 8000);
-        if (await run(`return M.devPromptAnswer(${tab}, "permission", ${jsLiteral(request.id)}, "accept", "");`))
+        await probe("reload", [], tabId);
+        await until("the Safe Mode reload retires the receipt", async () => !(await state()), 8000);
+        if (await answer(tabId, "permission", request.id, "accept", ""))
+
           throw new Error("Safe Mode accepted the old permission receipt");
         return { permission: request.permissions };
       });
       if (args.includes("--presenter")) await rep.check("safe-presenter-password", async () => {
-        await run(`if (!ac.webviews.__answersOff) {
-            const real = ac.webviews.get.bind(ac.webviews);
-            ac.webviews.get = (id) => { const view = real(id);
-              return view && new Proxy(view, { get: (t, k) => k === "answerPasswordOffer" || k === "answerAutofillOffer" ? undefined : Reflect.get(t, k) }); };
-            ac.webviews.__answersOff = true;
-          }
-          return true;`);
+
         const url = `${base}/login?safe-presenter`;
         const username = "solara-safe-presenter-user";
-        const { windowId, tabId } = await run(`const windowId = ac.store.getState().createWindow({ url: ${jsLiteral(url)} });
-          const window = ac.store.getState().windows[windowId];
-          return { windowId, tabId: window.activeTabIds[window.profileId] };`);
-        await until("the Safe Mode login page", `return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "Login" && !ac.store.getState().live[${jsLiteral(tabId)}]?.isLoading || null;`, 15000);
+        const { windowId, tabId } = await newWindow(url);
+
+        await until("the Safe Mode login page", async () => (await model()).tabs[tabId]?.title === "Login" && !(await model()).live[tabId]?.isLoading || null, 15000);
         const cdp = await devtools(await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 8000));
         try {
           for (const [field, text] of [["u", username], ["p", `${username}-pass`]]) {
@@ -242,13 +248,14 @@ try {
           await cdp.send("Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
           cdp.close();
         }
-        const shown = await until("the Safe Mode native password card", `return native(${jsLiteral(windowId)}).then((d) => {
-          const p = d?.tabs?.[${jsLiteral(tabId)}]?.password; return p && !p.hidden && p.progress === 1 && p.controls.save ? p : null; });`, 10000);
-        const js = await run(`return acPerf.findFibers("PasswordPrompt", 5).filter((f) => !!f.child).length;`);
-        if (js !== 0) throw new Error("an RN password card drew in Safe Mode");
-        const number = await until("the Safe Mode window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
+        const shown = await until("the Safe Mode native password card", async () => {
+          const p = (await native(windowId))?.tabs?.[tabId]?.password;
+          return p && !p.hidden && p.progress === 1 && p.controls.save ? p : null;
+        }, 10000);
+        const number = await until("the Safe Mode window", () => pageNumber(tabId));
+
         await sleep(800);
-        await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.save))}).then(() => true);`);
+        await click(number, centre(shown.controls.save)).then(() => true);
         await until("Save on the Safe Mode card saves", async () =>
           (await app.snapshot({ windowId, savedLogin: { origin: base, username } })).savedLogin?.exists === true || null, 8000);
         if (shown.host !== "native") throw new Error(`the Safe Mode card mounted in the ${shown.host} host, not the pane overlay`);
@@ -259,81 +266,59 @@ try {
       continue;
     }
     if (forwardNewTab) {
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?forward-first`)}); return true;`);
+      await drive("navigate", "a", `${base}/other?forward-first`);
     }
-    await until("page A", `return ac.store.getState().tabs.a?.title === ${jsLiteral(forwardNewTab ? "Other" : "Login")} || null;`, 15000);
-    const number = await until("window w1", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 15000);
+    await until("page A", async () => (await model()).tabs.a?.title === (forwardNewTab ? "Other" : "Login"), 15000);
+    const number = await until("window w1", () => pageNumber(), 8000);
     await untilSnapshot("page pool and hosted prompts", async (window, state) => {
-      const served = await run(`return !!globalThis.expo.modules.SolaraTabPool?.available?.() && !!ac.webviews.get("a") && !acPerf.findFibers("TabWebView", 5).length;`);
-      const kinds = await run(`return globalThis.expo.modules.SolaraHosted.kinds();`);
-      return served === !inline && kinds.includes("panePrompts") && state.poolAvailable === served && window?.chromeWindowNumber === number &&
-        window.mediaKinds.includes("panePrompts") === kinds.includes("panePrompts");
+      const served = (await registrations(app)).some(page => page.tabId === "a" && page.ready);
+      return served && state.poolAvailable && window?.chromeWindowNumber === number && window.mediaKinds.includes("panePrompts");
+
     });
 
     if (args.includes("--presenter")) {
       const saved = async (username) => {
-        const windowId = await run(`return ac.store.getState().tabs.a?.windowId ?? "w1";`);
+        const windowId = (await model()).tabs.a?.windowId ?? "w1";
         return (await app.snapshot({ windowId, savedLogin: { origin: base, username } })).savedLogin?.exists === true;
       };
-      const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
+      const windowNumber = () => until("the page's window", () => pageNumber(), 8000);
       const login = async (tag) => {
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login?${tag}`)}, { userInitiated: true }); return true;`);
-        await until("the login page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/login?${tag}`)} || null;`, 10000);
+        await drive("navigate", "a", `${base}/login?${tag}`, { userInitiated: true });
+        await until("the login page", async () => (await model()).tabs.a?.url === `${base}/login?${tag}` || null, 10000);
       };
-      const shownCards = () => run(`const S = ac.store.getState();
+      const shownCards = async () => { const S = await model();
         return Promise.all(Object.keys(S.windows).map((w) => native(w).then((d) => {
           const tab = d?.tabs?.a ?? {};
           return ["password", "autofill"].filter((k) => tab[k] && !tab[k].hidden).map((k) => ({ window: w, kind: k, host: tab[k].host ?? null }));
-        }))).then((all) => all.flat());`);
-      const card = (kind, action) => until(`the native ${kind} card`, `const w = ac.store.getState().tabs.a?.windowId;
-        return promptIn(w, ${jsLiteral(kind)}).then((p) => p?.controls[${jsLiteral(action)}] && p.progress === 1 ? p : null);`, 10000);
+        }))).then((all) => all.flat());
+      };
+      const card = (kind, action) => until(`the native ${kind} card`, async () => {
+        const p = await promptIn((await model()).tabs.a.windowId, kind);
+        return p?.controls[action] && p.progress === 1 ? p : null;
+      }, 10000);
+
       const exactlyOne = async (kind) => {
         await card(kind, kind === "password" ? "save" : "accept");
         const cards = await shownCards();
-        const js = await run(`return acPerf.findFibers(${jsLiteral(kind === "password" ? "PasswordPrompt" : "AutofillPrompt")}, 5).filter((f) => !!f.child).length;`);
-        if (cards.length !== 1 || cards[0].kind !== kind || js !== 0)
-          throw new Error(`expected one native ${kind} card and no RN card, saw ${JSON.stringify({ cards, js })}`);
+        if (cards.length !== 1 || cards[0].kind !== kind)
+          throw new Error(`expected one native ${kind} card, saw ${JSON.stringify(cards)}`);
+
         return cards[0];
       };
       const clickCard = async (kind, action) => {
         const shown = await card(kind, action);
         await sleep(800);
-        await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(shown.controls[action]))}).then(() => true);`);
+        await click(await windowNumber(), centre(shown.controls[action])).then(() => true);
       };
-      const nativeSeams = () => run(`return typeof M.devCredentialHold === "function";`);
-      const withoutJsAnswers = async (body) => {
-        await run(`if (!ac.webviews.__realGet) {
-            ac.webviews.__realGet = ac.webviews.get;
-            ac.webviews.get = (id) => { const view = ac.webviews.__realGet.call(ac.webviews, id);
-              return view && new Proxy(view, { get: (t, k) => k === "answerPasswordOffer" || k === "answerAutofillOffer" ? undefined : Reflect.get(t, k) }); };
-          }
-          return true;`);
-        try {
-          return await body();
-        } finally {
-          await run(`if (ac.webviews.__realGet) { ac.webviews.get = ac.webviews.__realGet; delete ac.webviews.__realGet; } return true;`).catch(() => {});
-        }
-      };
+
       const hold = async (kind, action) => {
-        if (await nativeSeams()) {
-          await run(`return M.devCredentialHold("a", ${jsLiteral(kind)}).then(() => true);`);
-          await clickCard(kind, action);
-          await until("the card's answer is held natively", `return M.devCredentialHeld().then((held) => held || null);`);
-          return "native";
-        }
-        const method = kind === "password" ? "answerPasswordOffer" : "answerAutofillOffer";
-        await run(`const view = ac.webviews.get("a"); const original = view.${method};
-          view.${method} = (...args) => new Promise((done) => {
-            globalThis.releaseFixtureAnswer = () => { delete globalThis.releaseFixtureAnswer;
-              return Promise.resolve(original.apply(view, args)).then((o) => { done(o); return o ?? null; }, () => "failed"); };
-            view.${method} = original;
-          });
-          return true;`);
+        await probe("hold", [kind]);
         await clickCard(kind, action);
-        await until("the card's answer is held in JS", "return typeof globalThis.releaseFixtureAnswer === 'function' || null;");
-        return "js";
+        await until("the card's answer is held natively", () => probe("held"));
+        return "native";
       };
-      const release = (how) => how === "native" ? run(`return M.devCredentialRelease();`) : run(`return globalThis.releaseFixtureAnswer();`);
+      const release = () => probe("release");
+
       const sendLogin = async (tag) => {
         const username = `solara-presenter-${tag}-user`;
         await login(`presenter-${tag}`);
@@ -341,29 +326,29 @@ try {
         return username;
       };
       const fresh = async (username, what) => {
-        const before = (await run("return M.devCredentialOutcomes();")).count;
+        const before = (await probe("outcomes")).count;
         await clickCard("password", "save");
         await until(what, () => saved(username), 8000).catch(async (error) => {
-          const facts = await run(`return Promise.all([M.devCredentialOutcomes(), prompts()]).then(([o, p]) => ({ answered: o.count - ${before}, last: o.last, password: p.password ?? null }));`).catch(() => null);
+          const facts = await Promise.all([probe("outcomes"), prompts()]).then(([o, p]) => ({ answered: o.count - before, last: o.last, password: p.password ?? null })).catch(() => null);
           throw new Error(`${error.message} ${JSON.stringify(facts)}`);
         });
       };
 
-      await rep.check(`${tag}-presenter-password`, () => withoutJsAnswers(async () => {
+      await rep.check(`${tag}-presenter-password`, async () => {
         const username = await sendLogin("plain");
         const shown = await exactlyOne("password");
         await clickCard("password", "save");
         await until("the native card's Save saves with no JS answer path", () => saved(username), 8000);
         if (shown.host !== "native") throw new Error(`the card mounted in the ${shown.host} host, not the pane overlay`);
         return { host: shown.host };
-      }));
+      });
 
-      await rep.check(`${tag}-presenter-autofill`, () => withoutJsAnswers(async () => {
+      await rep.check(`${tag}-presenter-autofill`, async () => {
         const n = process.pid % 1000;
         const town = `Presenterville ${n}`;
         const url = `https://p${n}x1.test:${tlsServer.address().port}/address?n=1`;
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
-        await until("the address form", `return ac.store.getState().tabs.a?.title === "Address" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
+        await drive("navigate", "a", url, { userInitiated: true });
+        await until("the address form", async () => (await model()).tabs.a?.title === "Address" && !(await model()).live.a?.isLoading || null, 15000);
         const cdp = await devtools(await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 5000));
         try {
           for (const [id, text] of [["name", `Presenter Person ${n}`], ["street", `${n} Presenter Lane`], ["city", town], ["state", "IL"], ["zip", "62701"], ["country", "United States"]]) {
@@ -380,24 +365,24 @@ try {
         const shown = await exactlyOne("autofill");
         await clickCard("autofill", "accept");
         await until("the native card's accept saves the address with no JS answer path",
-          `return C.listAddresses("").then((r) => (r?.addresses ?? []).some((x) => x.city === ${jsLiteral(town)}) || null);`, 8000);
+          () => addressSavedIn(town), 8000);
         if (shown.host !== "native") throw new Error(`the card mounted in the ${shown.host} host, not the pane overlay`);
         return { host: shown.host };
-      }));
+      });
 
       await rep.check(`${tag}-presenter-same-document`, async () => {
         const username = await sendLogin("fragment");
         await exactlyOne("password");
-        const how = await hold("password", "save");
+        await hold("password", "save");
         const done = await devtools(await until("the result page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
         try {
           await done.send("Runtime.evaluate", { expression: 'location.hash = "presenter"; true' });
         } finally {
           done.close();
         }
-        await until("the fragment change", `return ac.store.getState().tabs.a?.url?.endsWith("#presenter") || null;`, 8000);
+        await until("the fragment change", async () => (await model()).tabs.a?.url?.endsWith("#presenter") || null, 8000);
         await sleep(500);
-        const outcome = await release(how);
+        const outcome = await release();
         await sleep(900);
         if (await saved(username)) throw new Error(`input held across a same-document change saved (${outcome})`);
         const shown = await exactlyOne("password");
@@ -405,46 +390,17 @@ try {
         return { held: outcome, host: shown.host };
       });
 
-      await rep.check(`${tag}-presenter-rn-reload`, async () => {
-        const username = await sendLogin("reload");
-        await exactlyOne("password");
-        const browser = () => run(`return JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts("a") ?? "null")?.ready?.browserId ?? null;`);
-        const before = await browser();
-        const native = await nativeSeams();
-        const how = native ? await hold("password", "save") : null;
-        const old = native ? null : await run(`const p = ac.pageState.getState().pages.a?.passwordPrompt; return p ? { receipt: p.receipt, presentation: p.presentation } : null;`);
-        await run(`setTimeout(() => { try { globalThis.nativeModuleProxy.DevSettings.reload(); } catch {} }, 50); return true;`);
-        await sleep(1500);
-        await app.ready({ timeout: 60000, test: "return !!ac.store.getState().windows.w1" });
-        const outcome = native ? await release(how)
-          : await run(`return ac.webviews.get("a")?.answerPasswordOffer(${jsLiteral(old)}, "save", { username: ${jsLiteral(username)} }) ?? null;`);
-        await sleep(900);
-        if (await saved(username)) throw new Error(`input from before an RN reload saved (${outcome})`);
-        const after = await until("the page after the reload", async () => (await browser()) ?? null, 15000);
-        if (after !== before) {
-          await sleep(2000);
-          if ((await shownCards()).length) throw new Error("a replaced page showed the old offer after the reload");
-          const next = await sendLogin("reload-replaced");
-          await exactlyOne("password");
-          await fresh(next, "a genuinely new offer after the reload saves");
-          return { held: outcome, survived: false };
-        }
-        const shown = await exactlyOne("password");
-        await fresh(username, "the card drawn after the reload saves");
-        return { held: outcome, survived: true, host: shown.host };
-      });
-
       await rep.check(`${tag}-presenter-placement`, async () => {
         const username = await sendLogin("placement");
         await exactlyOne("password");
-        const how = await hold("password", "save");
-        await run(`ac.store.getState().newTab("w1"); return true;`);
-        const away = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        await hold("password", "save");
+        await drive("newTab", "w1");
+        const away = await drive("moveTabsToWindow", ["a"], null) ?? null;
         if (!away) throw new Error("no new window");
-        await until("the tab in the other window", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(away)} || null;`, 8000);
-        await run(`ac.store.getState().moveTabsToWindow(["a"], "w1"); return true;`);
-        await until("the tab back in its window", `return ac.store.getState().tabs.a?.windowId === "w1" || null;`, 8000);
-        const outcome = await release(how);
+        await until("the tab in the other window", async () => (await model()).tabs.a?.windowId === away || null, 8000);
+        await drive("moveTabsToWindow", ["a"], "w1");
+        await until("the tab back in its window", async () => (await model()).tabs.a?.windowId === "w1" || null, 8000);
+        const outcome = await release();
         await sleep(900);
         if (await saved(username)) throw new Error(`input held across leaving and rejoining the window saved (${outcome})`);
         const shown = await exactlyOne("password");
@@ -454,16 +410,14 @@ try {
       });
 
       const roundTrip = async () => {
-        await run(`ac.store.getState().newTab("w1"); return true;`);
-        const away = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        await drive("newTab", "w1");
+        const away = await drive("moveTabsToWindow", ["a"], null) ?? null;
         if (!away) throw new Error("no new window");
-        await until("the tab in the other window", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(away)} || null;`, 8000);
-        await run(`ac.store.getState().moveTabsToWindow(["a"], "w1"); return true;`);
-        await until("the tab back in its window", `return ac.store.getState().tabs.a?.windowId === "w1" || null;`, 8000);
+        await until("the tab in the other window", async () => (await model()).tabs.a?.windowId === away || null, 8000);
+        await drive("moveTabsToWindow", ["a"], "w1");
+        await until("the tab back in its window", async () => (await model()).tabs.a?.windowId === "w1" || null, 8000);
       };
-      const counts = () => run(`const id = JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts("a") ?? "null")?.ready?.browserId;
-        return Promise.all([M.devCredentialOutcomes(), id ? C.devEvents(id) : []]).then(([o, events]) => ({ ...o,
-          emits: (events ?? []).filter((e) => e.name === "passwordPrompt").length }));`);
+      const counts = async () => ({ ...await probe("outcomes"), emits: (await probe("events")).length });
 
       await rep.check(`${tag}-presenter-placement-repeat`, async () => {
         const runs = [];
@@ -491,12 +445,12 @@ try {
       await rep.check(`${tag}-presenter-dismiss-move`, async () => {
         await sendLogin("dismissmove");
         await exactlyOne("password");
-        const how = await hold("password", "dismiss");
+        await hold("password", "dismiss");
         await roundTrip();
-        const outcome = await release(how);
+        const outcome = await release();
         await sleep(1500);
         const cards = await shownCards();
-        const state = await run("return prompts();");
+        const state = await prompts();
         if (cards.length || state.password) throw new Error(`the card dismissed before the move came back (${outcome}) ${JSON.stringify({ cards, password: state.password ?? null })}`);
         return { held: outcome };
       });
@@ -507,12 +461,12 @@ try {
         await login("presenter-nopemove-again");
         await submit(username, `${username}-changed`);
         await card("password", "nope");
-        const how = await hold("password", "nope");
+        await hold("password", "nope");
         await roundTrip();
-        const outcome = await release(how);
+        const outcome = await release();
         await sleep(1500);
         const cards = await shownCards();
-        const state = await run("return prompts();");
+        const state = await prompts();
         if (cards.length || state.password) throw new Error(`the update card declined before the move came back (${outcome}) ${JSON.stringify({ cards, password: state.password ?? null })}`);
         return { held: outcome };
       });
@@ -524,21 +478,21 @@ try {
 
     if (args.includes("--credential-gate")) {
       await rep.check(`${tag}-gate-revision-order`, async () => {
-        const recorded = await run(`return C.devCredentialNoteRace();`);
+        const recorded = await probe("race");
         if (recorded !== "current") throw new Error(`the gate kept ${recorded === "stale" ? "the older revision's" : "no"} assignment`);
         return { recorded };
       });
       await rep.check(`${tag}-gate-freed-view-routes`, async () => {
-        if (await run(`return C.devCredentialRouteLeak();`)) throw new Error("a freed view's offer routes stayed in the table");
+        if (await probe("routeLeak")) throw new Error("a freed view's offer routes stayed in the table");
         return { leaked: false };
       });
       await rep.check(`${tag}-gate-rekeyed-view-routes`, async () => {
-        if (!(await run(`return typeof C.devCredentialRouteRekey === "function" && C.devCredentialRouteRekey();`)))
+        if (!(await probe("routeRekey")))
           throw new Error("routes held under the view's own key outlived its new transfer key");
         return { moved: true };
       });
       await rep.check(`${tag}-gate-prunes-removed-tabs`, async () => {
-        if (!(await run(`return typeof C.devCredentialPrunesRemovedTab === "function" && C.devCredentialPrunesRemovedTab();`)))
+        if (!(await probe("prunes")))
           throw new Error("a removed tab stayed in the gate's table");
         return { pruned: true };
       });
@@ -552,19 +506,20 @@ try {
       let formBase = secureBase;
       const redirectURL = `https://autofill-redirect.test:${tlsServer.address().port}/saved`;
       const towns = [];
-      const addressSaved = (town, profile = "") => run(`return C.listAddresses(${jsLiteral(profile)}).then((r) => (r?.addresses ?? []).some((x) => x.city === ${jsLiteral(town)}));`);
-      const addressCount = () => run(`return C.listAddresses("").then((r) => (r?.addresses ?? []).length).catch(() => null);`);
-      const current = () => run(`return prompts().then((p) => p.autofill ?? null);`);
-      const autofillOffer = (what = "the address offer") => until(what, `const w = ac.store.getState().tabs.a?.windowId;
-        return prompts().then((p) => p.autofill?.kind === "saveAddress" ? promptIn(w, "autofill").then((card) => card ? p.autofill : null) : null);`, 12000);
+      const addressSaved = addressSavedIn;
+      const addressCount = () => probe("addresses", ["", ""]).then(r => r.count);
+
+      const current = () => prompts().then((p) => p.autofill ?? null);
+      const autofillOffer = (what = "the address offer") => until(what, async () => { const w = (await model()).tabs.a?.windowId;
+        return prompts().then((p) => p.autofill?.kind === "saveAddress" ? promptIn(w, "autofill").then((card) => card ? p.autofill : null) : null); }, 12000);
       const sendAddress = async (redirect = false) => {
         const n = ++serial;
         const town = `Fixtureville ${process.pid % 1000} ${n}`;
         towns.push(town);
         formBase = `https://f${process.pid % 1000}x${n}.test:${tlsServer.address().port}`;
         const url = `${formBase}/address?n=${n}${redirect ? "&bounce=1" : ""}`;
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
-        await until("the address form", `return ac.store.getState().tabs.a?.url === ${jsLiteral(url)} && ac.store.getState().tabs.a?.title === "Address" && !ac.store.getState().live.a?.isLoading || null;`, 15000);
+        await drive("navigate", "a", url, { userInitiated: true });
+        await until("the address form", async () => (await model()).tabs.a?.url === url && (await model()).tabs.a?.title === "Address" && !(await model()).live.a?.isLoading || null, 15000);
         await until("no earlier offer left", async () => (await current()) ? null : true, 5000);
         const target = await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 5000);
         const cdp = await devtools(target);
@@ -589,7 +544,7 @@ try {
           await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1 });
           await Promise.all([
             cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 }),
-            until("the form sent", `return ac.store.getState().tabs.a?.title === "Saved" && !ac.store.getState().live.a?.isLoading || null;`, 15000),
+            until("the form sent", async () => (await model()).tabs.a?.title === "Saved" && !(await model()).live.a?.isLoading || null, 15000),
             redirected?.promise,
           ]);
         } finally {
@@ -597,19 +552,19 @@ try {
         }
         return town;
       };
-      const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
+      const windowNumber = () => until("the page's window", () => pageNumber(), 8000);
       const clickAutofill = async (windowId = "w1", action = "accept") => {
-        const shown = await until("the native autofill card", `return promptIn(${jsLiteral(windowId)}, "autofill").then((p) => p?.controls[${jsLiteral(action)}] ? p : null);`, 8000);
+        const shown = await until("the native autofill card", async () => promptIn(windowId, "autofill").then((p) => p?.controls[action] ? p : null), 8000);
         await sleep(800);
-        await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(shown.controls[action]))}).then(() => true);`);
+        await click(await windowNumber(), centre(shown.controls[action])).then(() => true);
       };
       const holdAutofill = async () => {
-        await run(`return M.devCredentialHold("a", "autofill").then(() => true);`);
-        await clickAutofill(await run(`return ac.store.getState().tabs.a?.windowId ?? "w1";`));
-        await until("the autofill answer is held natively", "return M.devCredentialHeld().then((held) => held || null);");
+        await probe("hold", ["autofill"]).then(() => true);
+        await clickAutofill((await model()).tabs.a?.windowId ?? "w1");
+        await until("the autofill answer is held natively", async () => probe("held").then((held) => held || null));
       };
-      const releaseAutofill = () => run("return M.devCredentialRelease();").catch((error) => `failed: ${error.message}`);
-      const outcomeAfter = async (before, what) => until(what, `return M.devCredentialOutcomes().then((o) => o.count > ${before} ? o.last : null);`, 8000);
+      const releaseAutofill = () => probe("release").catch((error) => `failed: ${error.message}`);
+      const outcomeAfter = async (before, what) => until(what, async () => probe("outcomes").then((o) => o.count > before ? o.last : null), 8000);
       const answerOwnAutofill = async (_shown, town, windowId = "w1") => {
         await clickAutofill(windowId);
         await until("the current offer saves through its own card", () => addressSaved(town), 8000).catch(async (error) => {
@@ -625,9 +580,9 @@ try {
         if (await addressSaved(town)) throw new Error(what);
       };
       const settleAutofill = async () => {
-        await run("return M.devCredentialHeld().then((held) => held ? M.devCredentialRelease() : null);").catch(() => null);
+        await probe("held").then((held) => held ? probe("release") : null).catch(() => null);
         const left = await current().catch(() => null);
-        if (left) await run(`return M.devPromptAnswer("a", "autofill", "", "close", "");`).catch(() => null);
+        if (left) await answer("a", "autofill", "", "close", "").catch(() => null);
       };
       const lifetime = (name, body) => rep.check(`${tag}-autofill-${name}`, async () => {
         try {
@@ -646,9 +601,9 @@ try {
         const town = await sendAddress(true);
         const source = formBase;
         const shown = await autofillOffer("the offer after a cross-origin redirect");
-        const landed = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
+        const landed = (await model()).tabs.a?.url ?? null;
         if (!URL.canParse(landed) || new URL(landed).href !== redirectURL) throw new Error("the submission did not land on the other origin");
-        if (!(await run(`return M.devPromptMatches("a", "autofill", ${jsLiteral(source)});`))) throw new Error("the card does not name the form's own origin");
+        if (!(await matches("a", "autofill", source))) throw new Error("the card does not name the form's own origin");
         await answerOwnAutofill(shown, town);
         return { saved: true, sourceOrigin: true };
       });
@@ -656,9 +611,9 @@ try {
       await lifetime("later-navigation-retires", async () => {
         const town = await sendAddress();
         await autofillOffer();
-        if (!(await run(`return M.devCredentialCapture("a", "autofill", "accept");`))) throw new Error("the card's answer could not be captured");
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-later`)}, { userInitiated: true }); return true;`);
-        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        if (!(await probe("capture", ["autofill", "accept"]))) throw new Error("the card's answer could not be captured");
+        await drive("navigate", "a", `${secureBase}/other?autofill-later`, { userInitiated: true });
+        await until("the navigation away", async () => (await model()).tabs.a?.title === "Other" && !(await model()).live.a?.isLoading || null, 10000);
         await until("the offer retires", async () => (await current()) ? null : true, 5000);
         const outcome = await releaseAutofill();
         await stale(town, "an offer answered after a later navigation saved");
@@ -669,8 +624,8 @@ try {
         const town = await sendAddress();
         await autofillOffer();
         await holdAutofill();
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-away`)}, { userInitiated: true }); return true;`);
-        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await drive("navigate", "a", `${secureBase}/other?autofill-away`, { userInitiated: true });
+        await until("the navigation away", async () => (await model()).tabs.a?.title === "Other" && !(await model()).live.a?.isLoading || null, 10000);
         const held = await releaseAutofill();
         await stale(town, "an answer held across a navigation away saved");
         await freshAddress();
@@ -680,9 +635,9 @@ try {
       await lifetime("consumed-answer", async () => {
         const town = await sendAddress();
         await autofillOffer();
-        if (!(await run(`return M.devPromptAnswer("a", "autofill", "", "close", "");`))) throw new Error("the card did not take the dismissal");
+        if (!(await answer("a", "autofill", "", "close", ""))) throw new Error("the card did not take the dismissal");
         await until("the dismissed offer goes", async () => (await current()) ? null : true, 5000);
-        const again = await run(`return M.devCredentialReplay("accept");`);
+        const again = await probe("replay", ["accept"]);
         await stale(town, "a dismissed offer accepted another answer");
         await freshAddress();
         return { again };
@@ -691,16 +646,16 @@ try {
       await lifetime("revoked-between-claim-and-apply", async () => {
         const town = await sendAddress();
         await autofillOffer();
-        if (!(await run(`return typeof C.devCredentialRevokeBeforeApply === "function" ? C.devCredentialRevokeBeforeApply(true).then(() => true) : false;`)))
+        if (!(await probe("revoke", [true])))
           throw new Error("the DEBUG revoke-before-apply hook is missing");
         let outcome = null;
         try {
-          const before = (await run("return M.devCredentialOutcomes();")).count;
+          const before = (await probe("outcomes")).count;
           await clickAutofill();
           outcome = await outcomeAfter(before, "the interleaved answer's outcome");
           await sleep(900);
         } finally {
-          await run(`return C.devCredentialRevokeBeforeApply(false).then(() => true);`);
+          await probe("revoke", [false]).then(() => true);
         }
         await stale(town, "an answer claimed before a revocation and applied after it saved");
         if (outcome !== "retired") throw new Error(`the interleaved answer returned ${outcome}`);
@@ -712,11 +667,11 @@ try {
         const town = await sendAddress();
         await autofillOffer();
         await holdAutofill();
-        const savedUrl = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${secureBase}/other?autofill-bfcache`)}, { userInitiated: true }); return true;`);
-        await until("the navigation away", `return ac.store.getState().tabs.a?.title === "Other" && !ac.store.getState().live.a?.isLoading || null;`, 10000);
-        await run(`return ac.webviews.get("a").goBack().then(() => true);`);
-        await until("back on the result page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(savedUrl)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        const savedUrl = (await model()).tabs.a?.url ?? null;
+        await drive("navigate", "a", `${secureBase}/other?autofill-bfcache`, { userInitiated: true });
+        await until("the navigation away", async () => (await model()).tabs.a?.title === "Other" && !(await model()).live.a?.isLoading || null, 10000);
+        await probe("goBack");
+        await until("back on the result page", async () => (await model()).tabs.a?.url === savedUrl && !(await model()).live.a?.isLoading || null, 10000);
         const held = await releaseAutofill();
         await stale(town, "an answer held across leaving and returning to the page saved");
         await freshAddress();
@@ -727,11 +682,14 @@ try {
         const town = await sendAddress();
         await autofillOffer();
         await holdAutofill();
-        await run(`const S = () => ac.store.getState(); const before = Object.keys(S().profiles); S().createProfile({ name: "Work" });
-          globalThis.__work = Object.keys(S().profiles).find((k) => !before.includes(k)); S().moveTabToProfile("a", globalThis.__work); return true;`);
-        await until("the tab in the other profile", "return ac.store.getState().tabs.a?.profileId === globalThis.__work || null;", 8000);
-        await run(`ac.store.getState().moveTabToProfile("a", "default"); return true;`);
-        await until("the tab back home", `return ac.store.getState().tabs.a?.profileId === "default" || null;`, 8000);
+        const beforeProfiles = Object.keys((await model()).profiles);
+        await drive("createProfile", { name: "Work" });
+        const work = Object.keys((await model()).profiles).find(k => !beforeProfiles.includes(k));
+        await drive("moveTabToProfile", "a", work);
+        await until("the tab in the other profile", async () => (await model()).tabs.a?.profileId === work, 8000);
+
+        await drive("moveTabToProfile", "a", "default");
+        await until("the tab back home", async () => (await model()).tabs.a?.profileId === "default" || null, 8000);
         const held = await releaseAutofill();
         await stale(town, "an answer held across a profile move and back saved");
         await freshAddress();
@@ -748,13 +706,15 @@ try {
           const dialogs = [];
           cdp.on("Page.javascriptDialogOpening", (dialog) => dialogs.push(dialog.type));
           await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
-          await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
+          await drive("updateSettings", { warnBeforeQuitting: false, restoreSession: true });
           await holdAutofill();
-          const previousCancellations = await run('return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled);');
-          if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
+          const cancellations = async () => (await closeDriver(app, "quitState", { foreground: false })).quit.cancelled;
+          const previousCancellations = await cancellations();
+          await closeDriver(app, "quitKey");
+
           await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
           await cdp.send("Page.handleJavaScriptDialog", { accept: false });
-          await until("the quit is cancelled", `return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled > ${previousCancellations});`, 10000);
+          await until("the quit is cancelled", async () => await cancellations() > previousCancellations, 8000);
         } finally {
           await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
           cdp.close();
@@ -769,10 +729,10 @@ try {
         const town = await sendAddress();
         await autofillOffer();
         await holdAutofill();
-        await run(`ac.store.getState().newTab("w1"); return true;`);
-        const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        await drive("newTab", "w1");
+        const to = await drive("moveTabsToWindow", ["a"], null) ?? null;
         if (!to) throw new Error("no new window");
-        await until("the tab in the destination", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(to)} || null;`, 8000);
+        await until("the tab in the destination", async () => (await model()).tabs.a?.windowId === to || null, 8000);
         await sleep(1000);
         const held = await releaseAutofill();
         await stale(town, "an answer held across a host move saved");
@@ -790,31 +750,32 @@ try {
     if (args.includes("--password-lifetimes") || forwardNewTab) {
       const saved = async (username, windowId = "w1") =>
         (await app.snapshot({ windowId, savedLogin: { origin: base, username } })).savedLogin?.exists === true;
-      const windowNumber = () => until("the page's window", `const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devWindowNumber(Number(id)) : null;`, 8000);
-      const offer = () => until("the native offer card", `const w = ac.store.getState().tabs.a?.windowId;
-        return prompts().then((p) => p.password ? promptIn(w, "password").then((card) => card ? p.password : null) : null);`, 10000);
+      const windowNumber = () => until("the page's window", () => pageNumber(), 8000);
+      const offer = () => until("the native offer card", async () => { const w = (await model()).tabs.a?.windowId;
+        return prompts().then((p) => p.password ? promptIn(w, "password").then((card) => card ? p.password : null) : null); }, 10000);
       const login = async (tag) => {
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login?${tag}`)}, { userInitiated: true }); return true;`);
-        await until("the login page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/login?${tag}`)} || null;`, 10000);
+        await drive("navigate", "a", `${base}/login?${tag}`, { userInitiated: true });
+        await until("the login page", async () => (await model()).tabs.a?.url === `${base}/login?${tag}` || null, 10000);
       };
       const card = (windowId = "w1", action = "save") =>
-        until("the native password card", `return promptIn(${jsLiteral(windowId)}, "password").then((p) => p?.controls[${jsLiteral(action)}] ? p : null);`, 8000);
+        until("the native password card", async () => promptIn(windowId, "password").then((p) => p?.controls[action] ? p : null), 8000);
       const clickCard = async (windowId = "w1", action = "save") => {
         const shown = await card(windowId, action);
         await sleep(800);
-        await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(shown.controls[action]))}).then(() => true);`);
+        await click(await windowNumber(), centre(shown.controls[action])).then(() => true);
       };
       const answerHeld = async () => {
-        await run(`return M.devCredentialHold("a", "password").then(() => true);`);
-        await clickCard(await run(`return ac.store.getState().tabs.a?.windowId ?? "w1";`));
-        await until("the answer is held natively", "return M.devCredentialHeld().then((held) => held || null);");
+        await probe("hold", ["password"]).then(() => true);
+        await clickCard((await model()).tabs.a?.windowId ?? "w1");
+        await until("the answer is held natively", async () => probe("held").then((held) => held || null));
       };
-      const release = () => run("return M.devCredentialRelease();");
+      const release = () => probe("release");
       const answerOwn = async (username, windowId = "w1") => {
         await clickCard(windowId);
         await until("the current offer saves through its own card", () => saved(username, windowId), 8000).catch(async (error) => {
-          const facts = await run(`return Promise.all([M.devCredentialOutcomes(), prompts(), C.listPasswords("").then((r) => (r?.passwords ?? []).length).catch(() => null)])
-            .then(([outcomes, shown, rows]) => ({ outcome: outcomes.last, offer: shown.password?.state ?? null, rows }));`).catch(() => null);
+          const facts = await Promise.all([probe("outcomes"), prompts(), probe("loginCount")])
+            .then(([outcomes, shown, rows]) => ({ outcome: outcomes.last, offer: shown.password?.state ?? null, rows })).catch(() => null);
+
           throw new Error(`${error.message} ${JSON.stringify(facts)}`);
         });
       };
@@ -831,102 +792,73 @@ try {
             const first = `${base}/other?forward-first`;
             const username = `solara-forward-${forward}-fixture-old`;
             const competing = `solara-forward-${forward}-fixture-new`;
-            const kept = `const store = expo.modules.SolaraStoreAdapter;
-              const kept = typeof store.forwardOverlay === "function" ? JSON.parse(store.forwardOverlay("a") ?? "null") : ac.pageState.getState().pages.a?.newTabShown;`;
-            await run(`ac.store.getState().activate("a"); ac.store.getState().navigate("a", ${jsLiteral(first)}); return true;`);
-            await until("A arrived", `return ac.store.getState().tabs.a?.url === ${jsLiteral(first)} && !ac.store.getState().live.a?.isLoading;`);
+            const kept = () => probe("kept");
+            await drive("activate", "a");
+            await drive("navigate", "a", first);
+
+            await until("A arrived", async () => (await model()).tabs.a?.url === first && !(await model()).live.a?.isLoading);
             await login("get&forward");
             await submit(username, `${username}-password`);
             await offer();
             await answerHeld();
-            const entries = await run('return ac.webviews.get("a").navigationEntries();');
+            const entries = await probe("entries");
             const current = entries.findIndex((entry) => entry.current);
             const b = entries[current]?.url;
             if (current < 1 || !b) throw new Error("the submitted document has no earlier history");
-            await run(`const original = globalThis.__acHoldReport;
-              const bridge = globalThis.__fbBatchedBridge;
-              const call = bridge?.__callFunction;
-              const queued = [];
-              globalThis.__sliceForwardReports = { original, bridge, call, queued };
-              if (${jsLiteral(inline)}) {
-                if (!call) throw new Error("the inline event bridge is missing");
-                bridge.__callFunction = function(module, method, args) {
-                  if (module === "RCTEventEmitter" && method === "receiveEvent" &&
-                      args[1] === "topNavigationChange" && args[2]?.url === ${jsLiteral(entries[0].url)}) {
-                    queued.push(() => call.call(this, module, method, args));
-                    return;
-                  }
-                  return call.call(this, module, method, args);
-                };
-              } else {
-                const held = globalThis.__sliceForwardReports;
-                held.subscription = expo.modules.SolaraTabPool.addListener("onNavigationChange", (event) => {
-                  if (event.tabId === "a" && event.payload?.url === ${jsLiteral(entries[0].url)}) held.sawA = true;
-                });
-                globalThis.__acHoldReport = (work) => queued.push(work);
-              }
-              return true;`);
+            await probe("holdNavigation", [entries[0].url]);
+
             let heldPresentations = 0;
             let previousDocument;
             try {
-              await run('return acSwipe.history.open("a", -1).then(() => true);');
-              const row = await until("the New Tab row in the native history menu", `return native()
-                .then((state) => state.tabs?.a?.history?.controls?.["New Tab"] ?? null);`);
-              await run(`return click(${jsLiteral(await windowNumber())}, ${jsLiteral(centre(row))}).then(() => true);`);
-              await until("the actual kept history document and New Tab", `${kept}
-                return ac.webviews.get("a").navigationEntries().then((rows) => kept?.url === ${jsLiteral(entries[0].url)}
-                  && ac.store.getState().tabs.a?.url === "" && rows.find((row) => row.current)?.url === kept.url
-                  && acPerf.findFibers("NewTabPage", 500).some((fiber) => fiber.memoizedProps?.tabId === "a" && fiber.child));`);
-              await until("the kept document's presentation is held", `const held = globalThis.__sliceForwardReports;
-                return held.queued.length > 0 && (${jsLiteral(inline)} || held.sawA === true);`);
-              if (!inline) await run("globalThis.__acHoldReport = globalThis.__sliceForwardReports.original; return true;");
-              previousDocument = await run(`return Promise.all([
-                ac.webviews.get("a").navigationEntries().then((rows) => rows.some((row) => row.url === ${jsLiteral(b)})),
-                M.devPromptMatches("a", "password", ${jsLiteral(username)})
-              ]).then(([entryRetained, offerRetained]) => ({ entryRetained, offerRetained }));`);
+              await app.probe("pane.controls", { windowId: "w1", tabId: "a", kind: "historyBack" });
+              const row = await until("the New Tab row in the native history menu", async () =>
+                (await native()).tabs?.a?.history?.controls?.["New Tab"]);
+
+              await click(await windowNumber(), centre(row)).then(() => true);
+              await until("the actual kept history document and New Tab", async () =>
+                await kept() === entries[0].url && (await model()).tabs.a.url === "" &&
+                (await probe("entries")).find(row => row.current)?.url === entries[0].url);
+              await until("the kept document's presentation is held", () => probe("navigationHeld"));
+              previousDocument = {
+                entryRetained: (await probe("entries")).some(row => row.url === b),
+                offerRetained: await matches("a", "password", username),
+              };
+
               if (forward) {
-                await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "forward", JSON.stringify({ tabId: "a" }));');
-                await until("Forward reveals the first history entry", `${kept}
-                  return !kept && ac.store.getState().tabs.a?.url === ${jsLiteral(entries[0].url)};`);
+                await probe("forward");
+                await until("Forward reveals the first history entry", async () =>
+                  !(await kept()) && (await model()).tabs.a?.url === entries[0].url);
+
               }
               if (!forward) {
                 await login(`get&competing-${forward}`);
-                await until("the competing document finished", `return !ac.store.getState().live.a?.isLoading;`);
-                await run('ac.pageState.setState((state) => ({ popover: { ...state.popover, a: "zoom" } })); return true;');
+                await until("the competing document finished", async () => !(await model()).live.a?.isLoading);
+                await app.probe("pane.controls", { windowId: "w1", kind: "zoom" });
+
               }
             } finally {
-              heldPresentations = await run(`const held = globalThis.__sliceForwardReports;
-                if (held) {
-                  globalThis.__acHoldReport = held.original;
-                  if (held.call) held.bridge.__callFunction = held.call;
-                  held.subscription?.remove();
-                  delete globalThis.__sliceForwardReports;
-                  held.queued.forEach((work) => work());
-                }
-                return held?.queued.length ?? 0;`);
+              heldPresentations = Number(await probe("releaseNavigation"));
             }
             if (!heldPresentations) throw new Error("no presentation reports were held");
             if (forward) {
-              await until("the delayed report leaves Forward exposed", `${kept}
-                return ac.webviews.get("a").navigationEntries().then((rows) => !kept &&
-                  rows.find((row) => row.current)?.url === ${jsLiteral(entries[0].url)} &&
-                  !acPerf.findFibers("NewTabPage", 500).some((fiber) => fiber.memoizedProps?.tabId === "a" && fiber.child));`);
+              await until("the delayed report leaves Forward exposed", async () =>
+                !(await kept()) && (await probe("entries")).find(row => row.current)?.url === entries[0].url);
               await login(`get&competing-${forward}`);
             } else {
-              await run(`if (ac.pageState.getState().popover.a !== "zoom") throw new Error("the delayed report closed C's popover");
-                ac.pageState.setState((state) => ({ popover: { ...state.popover, a: null } })); return true;`);
+              if (await probe("popover") !== "zoom") throw new Error("the delayed report closed C's popover");
+              await app.probe("input.key", { windowId: "w1", key: "Escape", keyCode: 53, modifiers: [], send: true });
             }
-            const oldEntryRetained = await run(`${kept}
-              if (kept || ac.store.getState().tabs.a?.url !== ${jsLiteral(`${base}/login?get&competing-${forward}`)})
-                throw new Error("a delayed report changed the newer document");
-              return ac.webviews.get("a").navigationEntries().then((rows) => rows.some((row) => row.url === ${jsLiteral(b)}));`);
+            if (await kept() || (await model()).tabs.a?.url !== `${base}/login?get&competing-${forward}`)
+              throw new Error("a delayed report changed the newer document");
+            const oldEntryRetained = (await probe("entries")).some(row => row.url === b);
+
             await submit(competing, `${competing}-password`);
             await offer();
             const outcome = await release();
-            await run(`${kept} if (kept) throw new Error("a delayed report recreated the New Tab overlay"); return true;`);
+            if (await kept()) throw new Error("a delayed report recreated the New Tab overlay");
             if (await saved(username) || await saved(competing)) throw new Error("the held answer changed saved credentials");
-            const visible = await run(`return native().then((state) =>
-              Object.values(state?.tabs ?? {}).filter((tab) => tab.password && !tab.password.hidden).length);`);
+            const visible = Object.values((await native())?.tabs ?? {}).filter(tab => tab.password && !tab.password.hidden).length;
+
             if (visible !== 1) throw new Error(`expected one competing password card, saw ${visible}`);
             await answerOwn(competing);
             const evidence = { outcome, previousDocument, heldPresentations, oldEntryRetained, visible };
@@ -958,8 +890,8 @@ try {
         await login("navigation");
         await submit(username, "solara-navigation-fixture-first");
         await answerHeld();
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?away`)}, { userInitiated: true }); return true;`);
-        await until("the navigation", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/other?away`)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await drive("navigate", "a", `${base}/other?away`, { userInitiated: true });
+        await until("the navigation", async () => (await model()).tabs.a?.url === `${base}/other?away` && !(await model()).live.a?.isLoading || null, 10000);
         const outcome = await release();
         await sleep(900);
         if (await saved(username)) throw new Error("an answer held across a navigation saved");
@@ -974,7 +906,7 @@ try {
         await offer();
         await clickCard("w1", "dismiss");
         await promptGone("w1", "password");
-        const again = await run(`return M.devCredentialReplay("save");`);
+        const again = await probe("replay", ["save"]);
         await sleep(900);
         if (await saved(username)) throw new Error("a dismissed operation accepted another answer");
         await freshSave(username);
@@ -986,16 +918,16 @@ try {
         await login("interleave");
         await submit(username, "solara-interleave-fixture-first");
         await offer();
-        if (!(await run(`return typeof C.devCredentialRevokeBeforeApply === "function" ? C.devCredentialRevokeBeforeApply(true).then(() => true) : false;`)))
+        if (!(await probe("revoke", [true])))
           throw new Error("the DEBUG revoke-before-apply hook is missing");
         let outcome = null;
         try {
-          const before = (await run("return M.devCredentialOutcomes();")).count;
+          const before = (await probe("outcomes")).count;
           await clickCard();
-          outcome = await until("the interleaved answer's outcome", `return M.devCredentialOutcomes().then((o) => o.count > ${before} ? o.last : null);`, 8000);
+          outcome = await until("the interleaved answer's outcome", async () => probe("outcomes").then((o) => o.count > before ? o.last : null), 8000);
           await sleep(900);
         } finally {
-          await run(`return C.devCredentialRevokeBeforeApply(false).then(() => true);`);
+          await probe("revoke", [false]).then(() => true);
         }
         if (await saved(username)) throw new Error("an answer claimed before a revocation and applied after it saved");
         if (outcome !== "retired") throw new Error(`the interleaved answer returned ${outcome}`);
@@ -1008,11 +940,14 @@ try {
         await login("profile");
         await submit(username, "solara-profile-fixture-first");
         await answerHeld();
-        await run(`const S = () => ac.store.getState(); const before = Object.keys(S().profiles); S().createProfile({ name: "Work" });
-          globalThis.__work = Object.keys(S().profiles).find((k) => !before.includes(k)); S().moveTabToProfile("a", globalThis.__work); return true;`);
-        await until("the tab in the other profile", "return ac.store.getState().tabs.a?.profileId === globalThis.__work || null;", 8000);
-        await run(`ac.store.getState().moveTabToProfile("a", "default"); return true;`);
-        await until("the tab back home", `return ac.store.getState().tabs.a?.profileId === "default" || null;`, 8000);
+        const beforeProfiles = Object.keys((await model()).profiles);
+        await drive("createProfile", { name: "Work" });
+        const work = Object.keys((await model()).profiles).find(k => !beforeProfiles.includes(k));
+        await drive("moveTabToProfile", "a", work);
+        await until("the tab in the other profile", async () => (await model()).tabs.a?.profileId === work, 8000);
+
+        await drive("moveTabToProfile", "a", "default");
+        await until("the tab back home", async () => (await model()).tabs.a?.profileId === "default" || null, 8000);
         const outcome = await release().catch((error) => `failed: ${error.message}`);
         await sleep(900);
         if (await saved(username)) throw new Error("an answer held across a profile move and back saved");
@@ -1032,13 +967,15 @@ try {
           const dialogs = [];
           cdp.on("Page.javascriptDialogOpening", (dialog) => dialogs.push(dialog.type));
           await cdp.send("Runtime.evaluate", { expression: 'onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; }; true', userGesture: true });
-          await run(`ac.store.getState().updateSettings({ warnBeforeQuitting: false, restoreSession: true }); return true;`);
+          await drive("updateSettings", { warnBeforeQuitting: false, restoreSession: true });
           await answerHeld();
-          const previousCancellations = await run('return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled);');
-          if (await run('return expo.modules.SolaraApp.devPostKey("w1", "menu:q", 12, ["command"]);') !== true) throw new Error("the quit key was not posted");
+          const cancellations = async () => (await closeDriver(app, "quitState", { foreground: false })).quit.cancelled;
+          const previousCancellations = await cancellations();
+          await closeDriver(app, "quitKey");
+
           await until("the page asks before unloading", async () => dialogs.includes("beforeunload") || null, 10000);
           await cdp.send("Page.handleJavaScriptDialog", { accept: false });
-          await until("the quit is cancelled", `return expo.modules.SolaraApp.devWindowLifecycle("quitState", false).then(s => s.quit.cancelled > ${previousCancellations});`, 10000);
+          await until("the quit is cancelled", async () => await cancellations() > previousCancellations, 8000);
         } finally {
           await cdp.send("Runtime.evaluate", { expression: "onbeforeunload = null; true" }).catch(() => {});
           cdp.close();
@@ -1046,7 +983,7 @@ try {
         const outcome = await release();
         await sleep(900);
         if (await saved(username)) throw new Error("an answer held across a cancelled quit saved");
-        await until("the pre-quit card is gone", `return promptIn("w1", "password").then((p) => !p || null);`, 5000);
+        await until("the pre-quit card is gone", async () => promptIn("w1", "password").then((p) => !p || null), 5000);
         await freshSave(username);
         return { held: outcome };
       });
@@ -1059,7 +996,7 @@ try {
         const done = await devtools(await until("the submitted page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
         try {
           await done.send("Runtime.evaluate", { expression: 'location.hash = "section"; true' });
-          await until("the fragment change", `return ac.store.getState().tabs.a?.url?.endsWith("#section") || null;`, 8000);
+          await until("the fragment change", async () => (await model()).tabs.a?.url?.endsWith("#section") || null, 8000);
           await sleep(500);
           await offer();
           await answerOwn(username);
@@ -1076,16 +1013,16 @@ try {
         } finally {
           pushed.close();
         }
-        await until("a pushState that changes the page drops the offer, as on main", "return prompts().then((p) => !p.password || null);", 8000);
+        await until("a pushState that changes the page drops the offer, as on main", async () => prompts().then((p) => !p.password || null), 8000);
         await promptGone("w1", "password");
-        await run(`ac.store.getState().newTab("w1"); return true;`);
-        const away = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        await drive("newTab", "w1");
+        const away = await drive("moveTabsToWindow", ["a"], null) ?? null;
         if (!away) throw new Error("no new window");
-        await until("the tab in the other window", `return ac.store.getState().tabs.a?.windowId === ${jsLiteral(away)} || null;`, 8000);
-        await run(`ac.store.getState().moveTabsToWindow(["a"], "w1"); return true;`);
-        await until("the tab back in its window", `return ac.store.getState().tabs.a?.windowId === "w1" || null;`, 8000);
+        await until("the tab in the other window", async () => (await model()).tabs.a?.windowId === away || null, 8000);
+        await drive("moveTabsToWindow", ["a"], "w1");
+        await until("the tab back in its window", async () => (await model()).tabs.a?.windowId === "w1" || null, 8000);
         await sleep(1500);
-        if ((await run("return prompts();")).password) throw new Error("the offer a pushState dropped came back after a window round trip");
+        if ((await prompts()).password) throw new Error("the offer a pushState dropped came back after a window round trip");
         return { fragmentKept: true, pushStateDropped: true, stayedDropped: true };
       });
 
@@ -1100,12 +1037,12 @@ try {
         } finally {
           done.close();
         }
-        const doneUrl = await run(`return ac.store.getState().tabs.a?.url ?? null;`);
+        const doneUrl = (await model()).tabs.a?.url ?? null;
         await answerHeld();
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other?bfcache`)}, { userInitiated: true }); return true;`);
-        await until("the navigation away", `return ac.store.getState().tabs.a?.url === ${jsLiteral(`${base}/other?bfcache`)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
-        await run(`return ac.webviews.get("a").goBack().then(() => true);`);
-        await until("back on the result page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(doneUrl)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+        await drive("navigate", "a", `${base}/other?bfcache`, { userInitiated: true });
+        await until("the navigation away", async () => (await model()).tabs.a?.url === `${base}/other?bfcache` && !(await model()).live.a?.isLoading || null, 10000);
+        await probe("goBack");
+        await until("back on the result page", async () => (await model()).tabs.a?.url === doneUrl && !(await model()).live.a?.isLoading || null, 10000);
         const back = await devtools(await until("the restored page's DevTools target", async () => (await app.pageTarget(`${base}/done`)) ?? null, 8000));
         let restored = null;
         try {
@@ -1128,8 +1065,8 @@ try {
         for (const [variant, features] of [["popup", "popup,width=420,height=520"], ["popup-noopener", "popup,noopener,width=420,height=520"]]) {
           const username = `solara-${variant}-fixture-user`;
           const from = `${base}/other?${variant}`;
-          await run(`ac.store.getState().navigate("a", ${jsLiteral(from)}, { userInitiated: true }); return true;`);
-          await until("the opener page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(from)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+          await drive("navigate", "a", from, { userInitiated: true });
+          await until("the opener page", async () => (await model()).tabs.a?.url === from && !(await model()).live.a?.isLoading || null, 10000);
           const opener = await devtools(await until("the opener's DevTools target", async () => (await app.pageTarget(from)) ?? null, 5000));
           try {
             await opener.send("Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/login?${variant}`)}, "_blank", ${jsLiteral(features)}); true`, userGesture: true });
@@ -1172,10 +1109,10 @@ try {
         await submit(username, "solara-host-fixture-first");
         await offer();
         await answerHeld();
-        await run(`ac.store.getState().newTab("w1"); return true;`);
-        const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+        await drive("newTab", "w1");
+        const to = await drive("moveTabsToWindow", ["a"], null) ?? null;
         if (!to) throw new Error("no new window");
-        await until("the card in the destination", `return promptIn(${jsLiteral(to)}, "password");`, 8000);
+        await until("the card in the destination", async () => promptIn(to, "password"), 8000);
         const outcome = await release();
         await sleep(900);
         if (await saved(username, to)) throw new Error("an answer held across a host move saved");
@@ -1192,26 +1129,26 @@ try {
       const username = "solara-canary-credential-user";
       const password = "solara-canary-credential-pass";
       await submit(username, password);
-      await until("the offer reaches Swift", `return prompts().then((p) => p.password?.state === "save" || null);`, 10000);
-      const shown = await until("the native prompt", `return promptIn("w1", "password").then((p) => p?.controls.save || p?.controls.Save ? p : null);`, 6000);
+      await until("the offer reaches Swift", async () => prompts().then((p) => p.password?.state === "save" || null), 10000);
+      const shown = await until("the native prompt", async () => promptIn("w1", "password").then((p) => p?.controls.save || p?.controls.Save ? p : null), 6000);
       const snapshot = await crossPrompt("w1", "password", shown);
-      const recent = await run(`const id = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === "a")?.[0]; return id ? C.devEvents(Number(id)) : null;`);
+      const recent = await probe("events");
       if (!recent?.some((event) => event.name === "passwordPrompt" && event.payload?.state === "save")) throw new Error("no fresh password diagnostic record");
       if ([shown, snapshot, recent].some((record) => {
         const encoded = JSON.stringify(record ?? null);
         return encoded.includes(username) || encoded.includes(password);
       })) throw new Error("password diagnostics include a credential marker");
-      if (await run(`return rnPrompt();`)) throw new Error("RN still draws the password prompt");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 350) > 0.5 || Math.abs(fx + fw - 8 - (cx + cw)) > 0.5 || Math.abs(fy + 8 - cy) > 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       for (const action of ["never", "dismiss", "save"]) if (!shown.controls[action]) throw new Error(`missing password control ${action}`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.save))}).then(() => true);`);
-      await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 3000);
+      await click(number, centre(shown.controls.save)).then(() => true);
+      await until("the prompt closes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null), 3000);
       await promptGone("w1", "password");
-      await until("Swift's offer clears", `return prompts().then((p) => !p.password || null);`, 3000);
+      await until("Swift's offer clears", async () => prompts().then((p) => !p.password || null), 3000);
       const query = { origin: base, username };
       await untilSnapshot("native saved login", (_, snapshot) => snapshot.savedLogin?.exists === true,
         "w1", 8000, { savedLogin: query });
@@ -1225,21 +1162,21 @@ try {
     }
 
     await rep.check(`${tag}-password-gone-on-navigation`, async () => {
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
+      await drive("navigate", "a", `${base}/login`, { userInitiated: true });
       await submit("solara-grace-marker", "solara-grace-marker-pass");
-      await until("a second prompt", `return prompts().then((p) => p.password || null);`, 10000);
-      const second = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.password || null);`, 6000);
+      await until("a second prompt", async () => prompts().then((p) => p.password || null), 10000);
+      const second = await until("the native prompt", async () => native().then((d) => d && d.tabs.a && d.tabs.a.password || null), 6000);
       if (JSON.stringify(second).includes("solara-grace-marker")) throw new Error("password diagnostics include a credential marker");
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
-      await until("Swift's offer clears", `return prompts().then((p) => !p.password || null);`, 8000);
-      await until("the native prompt goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null);`, 4000);
+      await drive("navigate", "a", `${base}/other`, { userInitiated: true });
+      await until("Swift's offer clears", async () => prompts().then((p) => !p.password || null), 8000);
+      await until("the native prompt goes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.password || null), 4000);
       await promptGone("w1", "password");
       return true;
     });
 
     await rep.check(`${tag}-external-app`, async () => {
       const url = `${base}/other`;
-      await run(`const s = ac.store.getState(); if (s.tabs.a?.url !== ${jsLiteral(url)}) s.navigate("a", ${jsLiteral(url)}, { userInitiated: true }); return true;`);
+      if ((await model()).tabs.a?.url !== url) await drive("navigate", "a", url, { userInitiated: true });
       const target = await until("its DevTools target", async () => (await app.pageTarget(url)) ?? null, 10000);
       const cdp = await devtools(target);
       try {
@@ -1247,82 +1184,84 @@ try {
       } finally {
         cdp.close();
       }
-      await until("the request reaches Swift", `return prompts().then((p) => p.externalApp || null);`, 8000);
-      const shown = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.externalApp && !d.tabs.a.externalApp.hidden && d.tabs.a.externalApp.controls.OK ? d.tabs.a.externalApp : null);`, 6000);
+      await until("the request reaches Swift", async () => prompts().then((p) => p.externalApp || null), 8000);
+      const shown = await until("the native prompt", async () => native().then((d) => d && d.tabs.a && d.tabs.a.externalApp && !d.tabs.a.externalApp.hidden && d.tabs.a.externalApp.controls.OK ? d.tabs.a.externalApp : null), 6000);
       await crossPrompt("w1", "externalApp", shown);
-      if (await run(`return rnDrawn("ExternalAppPrompt");`)) throw new Error("RN still draws the external app prompt");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 340) > 0.5 || Math.abs(fy + 8 - cy) > 0.5 || cx < fx + 8 - 0.5 || cx + cw > fx + fw - 8 + 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.OK))}).then(() => true);`);
-      await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.externalApp || null);`, 3000);
+      await click(number, centre(shown.controls.OK)).then(() => true);
+      await until("the prompt closes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.externalApp || null), 3000);
       await promptGone("w1", "externalApp");
-      await until("the native request clears", `return prompts().then((p) => !p.externalApp || null);`, 3000);
+      await until("the native request clears", async () => prompts().then((p) => !p.externalApp || null), 3000);
       return { card: shown.card };
     });
 
     if (!inline) await rep.check(`${tag}-autofill`, async () => {
       const marker = "solara-canary-autofill-card";
       const card = (id) => ({ id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: marker, decline: "No thanks", footer: "", lines: ["Visa ending in 1111", marker] });
-      await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(41))});`);
-      await until("the offer reaches Swift", `return prompts().then((p) => p.autofill?.kind === "saveCard" || null);`, 4000);
-      if (await run(`return pageEvent("onAutofillPrompt", { id: 40, kind: "saveCard", origin: ${jsLiteral(base)}, title: "Save card?", message: "", accept: "Save", decline: "No", footer: "", lines: [] })
-        .then(() => new Promise((r) => setTimeout(r, 300))).then(() => M.devPromptMatches("a", "autofill", ${jsLiteral(marker)})).then((kept) => !kept);`))
+      await pageEvent("onAutofillPrompt", card(41));
+      await until("the offer reaches Swift", async () => prompts().then((p) => p.autofill?.kind === "saveCard" || null), 4000);
+      await pageEvent("onAutofillPrompt", { id: 40, kind: "saveCard", origin: base, title: "Save card?", message: "", accept: "Save", decline: "No", footer: "", lines: [] });
+      await sleep(300);
+      if (!await matches("a", "autofill", marker))
+
         throw new Error("an autofill offer without a receipt replaced the shown one");
-      const shown = await until("the native prompt", `return promptIn("w1", "autofill").then((p) => p?.controls.decline ? p : null);`, 6000);
+      const shown = await until("the native prompt", async () => promptIn("w1", "autofill").then((p) => p?.controls.decline ? p : null), 6000);
       const snapshot = await crossPrompt("w1", "autofill", shown);
       if ([shown, snapshot].some((record) => JSON.stringify(record).includes(marker)) || Object.hasOwn(shown, "key"))
         throw new Error("autofill diagnostics include offer data");
-      if (await run(`return rnDrawn("AutofillPrompt");`)) throw new Error("RN still draws the autofill prompt");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 350) > 0.5 || Math.abs(fx + fw - 8 - (cx + cw)) > 0.5 || Math.abs(fy + 8 - cy) > 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       if (!shown.controls.accept) throw new Error("missing autofill accept control");
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.decline))}).then(() => true);`);
-      await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null);`, 3000);
+      await click(number, centre(shown.controls.decline)).then(() => true);
+      await until("the prompt closes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null), 3000);
       await promptGone("w1", "autofill");
-      await until("Swift's offer clears", `return prompts().then((p) => !p.autofill || null);`, 3000);
-      await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(card(42))});`);
-      const secondAutofill = await until("a second native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.autofill || null);`, 4000);
+      await until("Swift's offer clears", async () => prompts().then((p) => !p.autofill || null), 3000);
+      await pageEvent("onAutofillPrompt", card(42));
+      const secondAutofill = await until("a second native prompt", async () => native().then((d) => d && d.tabs.a && d.tabs.a.autofill || null), 4000);
       await crossPrompt("w1", "autofill", secondAutofill);
-      await run(`return pageEvent("onAutofillPrompt", { id: 42, receipt: "a0.42", closed: true });`);
-      await until("the closed event takes it down", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null);`, 3000);
+      await pageEvent("onAutofillPrompt", { id: 42, receipt: "a0.42", closed: true });
+      await until("the closed event takes it down", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.autofill || null), 3000);
       await promptGone("w1", "autofill");
       return { card: shown.card };
     });
 
     await rep.check(`${tag}-engine-offer`, async () => {
-      const drm = `return pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });`;
-      if (!await run(drm)) throw new Error("the native page rejected the DRM fixture");
-      const original = await until("the first offer receipt", `return prompts().then((p) => p.engineOffer ?? null);`);
+      const drm = () => pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });
+      if (!await drm()) throw new Error("the native page rejected the DRM fixture");
+      const original = await until("the first offer receipt", async () => prompts().then((p) => p.engineOffer ?? null));
       const replacement = `${base}/other?engine-replacement`;
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(replacement)}, { userInitiated: true }); return true;`);
-      await until("the replacement document", `return ac.store.getState().tabs.a?.url === ${jsLiteral(replacement)} && !ac.store.getState().live.a?.isLoading || null;`);
-      await until("the old offer retires", `return prompts().then((p) => !p.engineOffer || null);`);
-      if (!await run(drm)) throw new Error("the replacement page rejected the DRM fixture");
-      const current = await until("a fresh offer receipt", `return prompts().then((p) => p.engineOffer ?? null);`);
-      if (current.id === original.id || await run(`return M.devPromptAnswer("a", "engineOffer", ${jsLiteral(original.id)}, "stay", "");`))
+      await drive("navigate", "a", replacement, { userInitiated: true });
+      await until("the replacement document", async () => (await model()).tabs.a?.url === replacement && !(await model()).live.a?.isLoading || null);
+      await until("the old offer retires", async () => prompts().then((p) => !p.engineOffer || null));
+      if (!await drm()) throw new Error("the replacement page rejected the DRM fixture");
+      const current = await until("a fresh offer receipt", async () => prompts().then((p) => p.engineOffer ?? null));
+      if (current.id === original.id || await answer("a", "engineOffer", original.id, "stay", ""))
         throw new Error("the replacement page accepted the old offer receipt");
-      const shown = await until("the native offer", `return native().then((d) => d && d.tabs.a && d.tabs.a.engineOffer && !d.tabs.a.engineOffer.hidden && d.tabs.a.engineOffer.controls["Stay on Page"] ? d.tabs.a.engineOffer : null);`, 6000);
+      const shown = await until("the native offer", async () => native().then((d) => d && d.tabs.a && d.tabs.a.engineOffer && !d.tabs.a.engineOffer.hidden && d.tabs.a.engineOffer.controls["Stay on Page"] ? d.tabs.a.engineOffer : null), 6000);
       await crossPrompt("w1", "engineOffer", shown);
-      if (await run(`return rnDrawn("EngineOfferPrompt");`)) throw new Error("RN still draws the engine offer");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 320) > 0.5 || Math.abs(fy + 8 - cy) > 0.5 || cx < fx + 8 - 0.5 || cx + cw > fx + fw - 8 + 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       if (!shown.controls["Open in WebKit"]) throw new Error(`no Open in WebKit: ${Object.keys(shown.controls)}`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Stay on Page"]))}).then(() => true);`);
-      await until("the offer goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.engineOffer || null);`, 3000);
+      await click(number, centre(shown.controls["Stay on Page"])).then(() => true);
+      await until("the offer goes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.engineOffer || null), 3000);
       await promptGone("w1", "engineOffer");
-      await run(`return pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });`);
+      await pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });
       await sleep(600);
-      if (await run(`return native().then((d) => !!(d && d.tabs.a && d.tabs.a.engineOffer));`)) throw new Error("the declined site was offered again");
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
+      if (await native().then((d) => !!(d && d.tabs.a && d.tabs.a.engineOffer))) throw new Error("the declined site was offered again");
+      await drive("navigate", "a", `${base}/other`, { userInitiated: true });
       return { card: shown.card };
     });
 
@@ -1335,13 +1274,13 @@ try {
         } finally {
           cdp.close();
         }
-        await until("the prompt opens", `return prompts().then((p) => ac.pageState.getState().popover.a === "popups" && p.popups?.length ? true : null);`, 8000);
+        await until("the prompt opens", async () => await probe("popover") === "popups" && (await prompts()).popups?.length, 6000);
       };
-      const tabs = () => run(`return Object.keys(ac.store.getState().tabs).length;`);
+      const tabs = async () => Object.keys((await model()).tabs).length;
       await blockPopup("/popped");
-      const shown = await until("the native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.popups && !d.tabs.a.popups.hidden && d.tabs.a.popups.controls["Only Once"] ? d.tabs.a.popups : null);`, 6000);
+      const shown = await until("the native prompt", async () => native().then((d) => d && d.tabs.a && d.tabs.a.popups && !d.tabs.a.popups.hidden && d.tabs.a.popups.controls["Only Once"] ? d.tabs.a.popups : null), 6000);
       await crossPrompt("w1", "popups", shown);
-      if (await run(`return rnDrawn("BlockedPopupsPrompt");`)) throw new Error("RN still draws the pop-ups prompt");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 360) > 0.5 || Math.abs(fx + fw - 8 - (cx + cw)) > 0.5 || Math.abs(fy + 8 - cy) > 0.5)
@@ -1349,29 +1288,29 @@ try {
       for (const title of ["Always Deny", "Always Allow", "127.0.0.1:" + new URL(base).port + "/popped"]) if (!shown.controls[title]) throw new Error(`no ${title}: ${Object.keys(shown.controls)}`);
       const before = await tabs();
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Only Once"]))}).then(() => true);`);
-      await until("the prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null);`, 3000);
+      await click(number, centre(shown.controls["Only Once"])).then(() => true);
+      await until("the prompt closes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null), 3000);
       await promptGone("w1", "popups");
-      await until("the store clears", `return prompts().then((p) => !ac.pageState.getState().popover.a && !p.popups?.length || null);`, 3000);
+      await until("the store clears", async () => !(await probe("popover")) && !(await prompts()).popups?.length, 3000);
       await until("the pop-up opens as a tab", async () => ((await tabs()) > before ? true : null), 6000);
-      await run(`ac.store.getState().activate("a"); return true;`);
-      await until("page A is shown again", `return native().then((d) => d && d.tabs.a ? true : null);`, 4000).catch(() => {});
+      await drive("activate", "a");
+      await until("page A is shown again", async () => native().then((d) => d && d.tabs.a ? true : null), 4000).catch(() => {});
       await blockPopup("/popped-again");
-      const second = await until("a second native prompt", `return native().then((d) => d && d.tabs.a && d.tabs.a.popups && !d.tabs.a.popups.hidden ? d.tabs.a.popups : null);`, 6000);
+      const second = await until("a second native prompt", async () => native().then((d) => d && d.tabs.a && d.tabs.a.popups && !d.tabs.a.popups.hidden ? d.tabs.a.popups : null), 6000);
       await crossPrompt("w1", "popups", second);
       await sleep(400);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral([second.frame[0] + 40, second.frame[1] + second.frame[3] - 40])}).then(() => true);`);
-      await until("a click outside dismisses it", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null);`, 3000);
+      await click(number, [second.frame[0] + 40, second.frame[1] + second.frame[3] - 40]).then(() => true);
+      await until("a click outside dismisses it", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.popups || null), 3000);
       await promptGone("w1", "popups");
-      await until("the popover state clears", `return !ac.pageState.getState().popover.a || null;`, 3000);
-      if (!(await run(`return prompts().then((p) => p.popups?.length);`))) throw new Error("dismissing dropped the blocked list");
+      await until("the popover state clears", async () => !(await probe("popover")), 3000);
+      if (!(await prompts().then((p) => p.popups?.length))) throw new Error("dismissing dropped the blocked list");
       return { card: shown.card };
     });
 
     await rep.check(`${tag}-permission`, async () => {
       const other = `${base.replace("127.0.0.1", "localhost")}/other`;
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(other)}, { userInitiated: true }); return true;`);
-      await until("the localhost page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+      await drive("navigate", "a", other, { userInitiated: true });
+      await until("the localhost page", async () => (await model()).tabs.a?.url === other && !(await model()).live.a?.isLoading || null, 10000);
       const inPage = async (expression) => {
         const target = await until("its DevTools target", async () => (await app.pageTarget(other)) ?? null, 5000);
         const cdp = await devtools(target);
@@ -1381,97 +1320,96 @@ try {
           cdp.close();
         }
       };
-      const current = `return prompts().then((p) => p.permission ?? null);`;
+      const current = async () => (await prompts()).permission;
       await inPage("Notification.requestPermission(); true");
       await until("the request reaches Swift", current, 8000);
       await inPage("navigator.geolocation.getCurrentPosition(() => {}, () => {}); true");
       const shownFor = (request) =>
-        until(`the native prompt for ${request.permissions}`, `return native().then((d) => { const p = d && d.tabs.a && d.tabs.a.permission; return p && !p.hidden && p.controls["Don't Allow"] && p.key === ${jsLiteral(request.id)} ? p : null; });`, 6000).catch(async (e) => {
-          throw new Error(`${e.message}; native shows ${await run("return native().then((d) => d.tabs.a && d.tabs.a.permission && d.tabs.a.permission.key);")}`);
+        until(`the native prompt for ${request.permissions}`, async () => native().then((d) => { const p = d && d.tabs.a && d.tabs.a.permission; return p && !p.hidden && p.controls["Don't Allow"] && p.key === request.id ? p : null; }), 6000).catch(async (e) => {
+          throw new Error(`${e.message}; native shows ${await native().then((d) => d.tabs.a && d.tabs.a.permission && d.tabs.a.permission.key)}`);
         });
-      const first = await run(current);
+      const first = await current();
       const shown = await shownFor(first);
       await crossPrompt("w1", "permission", shown);
-      if (await run(`return rnDrawn("PermissionPrompt");`)) throw new Error("RN still draws the permission prompt");
+
       const [fx, fy, fw] = shown.frame;
       const [cx, cy, cw] = shown.card;
       if (Math.abs(cw - 300) > 0.5 || Math.abs(fy + 8 - cy) > 0.5 || cx < fx + 8 - 0.5 || cx + cw > fx + fw - 8 + 0.5)
         throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)}`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Don't Allow"]))}).then(() => true);`);
+      await click(number, centre(shown.controls["Don't Allow"])).then(() => true);
       if (first.permissions.includes("notifications")) await until("the page sees the denial", async () => ((await inPage("Notification.permission")) === "denied" ? true : null), 5000);
-      const second = await until("the native queue advances", `return prompts().then(({ permission: p }) => p && p.id !== ${jsLiteral(first.id)} ? p : null);`, 6000).catch(() => null);
+      const second = await until("the native queue advances", async () => prompts().then(({ permission: p }) => p && p.id !== first.id ? p : null), 6000).catch(() => null);
       if (second) {
         const next = await shownFor(second);
         await crossPrompt("w1", "permission", next);
         await sleep(800);
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
-        await until("navigation drops the receipt", `return prompts().then((p) => !p.permission || null);`, 8000);
-        await until("and natively", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.permission || null);`, 4000);
+        await drive("navigate", "a", `${base}/other`, { userInitiated: true });
+        await until("navigation drops the receipt", async () => prompts().then((p) => !p.permission || null), 8000);
+        await until("and natively", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.permission || null), 4000);
         await promptGone("w1", "permission");
         return { card: shown.card, first: first.permissions, queued: second.permissions, next: next.card };
       }
-      await until("the native prompt closes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.permission || null);`, 4000);
+      await until("the native prompt closes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.permission || null), 4000);
       await promptGone("w1", "permission");
       return { card: shown.card, first: first.permissions, queued: null };
     });
 
     await rep.check(`${tag}-device-chooser`, async () => {
-      const browserId = await run(`return Number(Object.entries(ac.pageState.getState().browsers).find(([, t]) => t === "a")?.[0]);`);
-      const UI = `globalThis.expo.modules.SolaraChromeUI`;
-      const chooserId = `return prompts().then((p) => p.deviceChooser?.id ?? null);`;
-      if (!(await run(`return ${UI}.devShowBluetoothChooser(${jsLiteral(browserId)}, false);`))) throw new Error("the DEBUG chooser hook is missing");
+      const chooserId = async () => (await prompts()).deviceChooser?.id;
+      if (!(await probe("chooser", [false]))) throw new Error("the DEBUG chooser hook is missing");
+
       const id = await until("the chooser reaches Swift", chooserId, 6000);
-      const shown = await until("the native chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && !d.tabs.a.deviceChooser.hidden && d.tabs.a.deviceChooser.controls.Cancel && d.tabs.a.deviceChooser.id === ${jsLiteral(id)} ? d.tabs.a.deviceChooser : null);`, 6000);
+      const shown = await until("the native chooser", async () => native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && !d.tabs.a.deviceChooser.hidden && d.tabs.a.deviceChooser.controls.Cancel && d.tabs.a.deviceChooser.id === id ? d.tabs.a.deviceChooser : null), 6000);
       await crossPrompt("w1", "deviceChooser", shown);
-      if (await run(`return rnDrawn("DeviceChooser");`)) throw new Error("RN still draws the device chooser");
+
       const [fx, fy] = shown.frame;
       const [, cy, cw] = shown.card;
       if (Math.abs(cw - 340) > 0.5 || Math.abs(fy + 8 - cy) > 0.5) throw new Error(`card ${JSON.stringify(shown.card)} in pane ${JSON.stringify(shown.frame)} (x ${fx})`);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls.Cancel))}).then(() => true);`);
-      await until("the engine closes it", `return prompts().then((p) => !p.deviceChooser || null);`, 4000);
-      await until("the native chooser goes", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null);`, 3000);
+      await click(number, centre(shown.controls.Cancel)).then(() => true);
+      await until("the engine closes it", async () => prompts().then((p) => !p.deviceChooser || null), 4000);
+      await until("the native chooser goes", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null), 3000);
       await promptGone("w1", "deviceChooser");
-      await run(`return ${UI}.devShowBluetoothChooser(${jsLiteral(browserId)}, true);`);
-      const lockedId = await until("the unauthorized chooser in Swift", `return prompts().then(({ deviceChooser: c }) => c && c.unauthorized ? c.id : null);`, 6000);
-      const locked = await until("the unauthorized chooser", `return native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && d.tabs.a.deviceChooser.id === ${jsLiteral(lockedId)} && d.tabs.a.deviceChooser.controls.Cancel ? d.tabs.a.deviceChooser : null);`, 6000);
+      await probe("chooser", [true]);
+      const lockedId = await until("the unauthorized chooser in Swift", async () => prompts().then(({ deviceChooser: c }) => c && c.unauthorized ? c.id : null), 6000);
+      const locked = await until("the unauthorized chooser", async () => native().then((d) => d && d.tabs.a && d.tabs.a.deviceChooser && d.tabs.a.deviceChooser.id === lockedId && d.tabs.a.deviceChooser.controls.Cancel ? d.tabs.a.deviceChooser : null), 6000);
       await crossPrompt("w1", "deviceChooser", locked);
       await sleep(800);
-      await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(locked.controls.Cancel))}).then(() => true);`);
-      await until("it closes too", `return native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null);`, 3000);
+      await click(number, centre(locked.controls.Cancel)).then(() => true);
+      await until("it closes too", async () => native().then((d) => !d || !d.tabs.a || !d.tabs.a.deviceChooser || null), 3000);
       await promptGone("w1", "deviceChooser");
       return { card: shown.card };
     });
 
     await rep.check(`${tag}-prompts-move-with-their-tab`, async () => {
       if (!inline) {
-        await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true;`);
+        await drive("navigate", "a", `${base}/login`, { userInitiated: true });
         await submit("solara-hopper-marker", "solara-hopper-marker-pass");
-        await until("a password prompt", `return prompts().then((p) => p.password || null);`, 10000);
-        const sourcePrompt = await until("drawn in w1", `return promptIn("w1", "password");`, 6000);
+        await until("a password prompt", async () => prompts().then((p) => p.password || null), 10000);
+        const sourcePrompt = await until("drawn in w1", async () => promptIn("w1", "password"), 6000);
         const sourceSnapshot = await crossPrompt("w1", "password", sourcePrompt);
         if ([sourcePrompt, sourceSnapshot].some((record) => JSON.stringify(record).includes("solara-hopper-marker")))
           throw new Error("password diagnostics include a credential marker");
       }
-      await run(`ac.store.getState().newTab("w1"); return true;`);
-      const to = await run(`return ac.store.getState().moveTabsToWindow(["a"], null) ?? null;`);
+      await drive("newTab", "w1");
+      const to = await drive("moveTabsToWindow", ["a"], null) ?? null;
       if (!to) throw new Error("no new window");
       if (!inline) {
-        await until("the password prompt leaves w1", `return promptIn("w1", "password").then((p) => !p || null);`, 5000);
+        await until("the password prompt leaves w1", async () => promptIn("w1", "password").then((p) => !p || null), 5000);
         await promptGone("w1", "password");
-        const movedPassword = await until("the password card in the destination", `return promptIn(${jsLiteral(to)}, "password");`, 5000)
+        const movedPassword = await until("the password card in the destination", async () => promptIn(to, "password"), 5000)
           .catch(() => { throw new Error("the password card did not render in the destination"); });
         await crossPrompt(to, "password", movedPassword);
         await untilSnapshot("password prompt tab ownership", (_, state) => state.tabs.some((tab) => tab.id === "a" && tab.windowId === to), to);
       }
       const other = `${base}/other?permission-handoff`;
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(other)}, { userInitiated: true }); return true;`);
+      await drive("navigate", "a", other, { userInitiated: true });
       if (!inline) {
-        await until("navigation drops the password prompt", `return promptIn(${jsLiteral(to)}, "password").then((p) => !p || null);`, 8000);
+        await until("navigation drops the password prompt", async () => promptIn(to, "password").then((p) => !p || null), 8000);
         await promptGone(to, "password");
       }
-      await until("the handoff page", `return ac.store.getState().tabs.a?.url === ${jsLiteral(other)} && !ac.store.getState().live.a?.isLoading || null;`, 10000);
+      await until("the handoff page", async () => (await model()).tabs.a?.url === other && !(await model()).live.a?.isLoading || null, 10000);
       const askLocation = async () => {
         const target = await until("its DevTools target", async () => (await app.pageTarget(other)) ?? null, 5000);
         const cdp = await devtools(target);
@@ -1482,115 +1420,120 @@ try {
         }
       };
       await askLocation();
-      const movedPermission = await until("a permission prompt in the new window", `return promptIn(${jsLiteral(to)}, "permission");`, 8000);
+      const movedPermission = await until("a permission prompt in the new window", async () => promptIn(to, "permission"), 8000);
       await crossPrompt(to, "permission", movedPermission);
-      const request = await run(`return prompts().then((p) => p.permission);`);
+      const request = await prompts().then((p) => p.permission);
       if (!request) throw new Error("the source permission disappeared before the move");
-      await run(`ac.store.getState().moveTabsToWindow(["a"], "w1"); return true;`);
+      await drive("moveTabsToWindow", ["a"], "w1");
       await untilSnapshot("permission prompt tab ownership", (_, state) => state.tabs.some((tab) => tab.id === "a" && tab.windowId === "w1"));
-      const browserId = inline ? await until("the inline browser attaches to w1", `
-        const browserId = JSON.parse(expo.modules.SolaraStoreAdapter.pageFacts("a") ?? "null")?.ready?.browserId;
-        return browserId ? C.devWindowNumber(browserId).then((window) => window === ${jsLiteral(number)} ? browserId : null) : null;
-      `, 8000) : request.browserId;
+      const browserId = await until("the browser attaches to w1", async () =>
+        await pageNumber() === number ? (await registrations(app)).find(page => page.tabId === "a")?.ready?.browserId : null, 8000);
+
       const replaced = browserId !== request.browserId;
       if (replaced) {
-        await until("the replaced browser's permission retires", `return prompts().then((p) => !p.permission || null);`, 5000);
-        await until("the replacement page finishes loading", `return ac.store.getState().live.a?.isLoading === false || null;`, 10000);
+        await until("the replaced browser's permission retires", async () => prompts().then((p) => !p.permission || null), 5000);
+        await until("the replacement page finishes loading", async () => (await model()).live.a?.isLoading === false || null, 10000);
         await askLocation();
       }
       const returnedPermission = await until(replaced ? "the replacement browser prompts in w1" : "the permission prompt follows it back to w1",
-        `return promptIn("w1", "permission");`, 5000);
+        () => promptIn("w1", "permission"), 5000);
       await crossPrompt("w1", "permission", returnedPermission);
-      const left = await run(`return native(${jsLiteral(to)}).then((d) => !!(d && d.tabs && d.tabs.a));`);
+      const left = await native(to).then((d) => !!(d && d.tabs && d.tabs.a));
       if (left) throw new Error("the old window still draws tab a's prompts");
-      const returned = await run(`return prompts().then((p) => p.permission);`);
+      const returned = await prompts().then((p) => p.permission);
       if (returned?.origin !== request.origin || returned?.browserId !== browserId || (replaced && returned.id === request.id) ||
           JSON.stringify(returned?.permissions) !== JSON.stringify(request.permissions))
         throw new Error(`the destination has the wrong permission: ${JSON.stringify({ request, returned, browserId })}`);
-      if (await run(`return !!ac.store.getState().windows[${jsLiteral(to)}];`)) await promptGone(to, "permission");
+      if (await !!(await model()).windows[to]) await promptGone(to, "permission");
       if (inline) {
-        if (request.id !== returned.id && await run(`return M.devPromptAnswer("a", "permission", ${jsLiteral(request.id)}, "deny", "");`))
+        if (request.id !== returned.id && await answer("a", "permission", request.id, "deny", ""))
           throw new Error("the destination accepted the retired permission receipt");
-        const shown = await until("the destination shows the current receipt", `return promptIn("w1", "permission").then((p) => p?.key === ${jsLiteral(returned.id)} ? p : null);`, 5000);
+        const shown = await until("the destination shows the current receipt", async () => promptIn("w1", "permission").then((p) => p?.key === returned.id ? p : null), 5000);
         await sleep(800);
-        await run(`return click(${jsLiteral(number)}, ${jsLiteral(centre(shown.controls["Don't Allow"]))});`);
-        await until("the answer consumes the destination receipt", `return prompts().then((p) => !p.permission || null);`, 5000);
+        await click(number, centre(shown.controls["Don't Allow"]));
+        await until("the answer consumes the destination receipt", async () => prompts().then((p) => !p.permission || null), 5000);
         await promptGone("w1", "permission");
-        if (await run(`return M.devPromptAnswer("a", "permission", ${jsLiteral(returned.id)}, "allow", "");`))
+        if (await answer("a", "permission", returned.id, "allow", ""))
           throw new Error("the answered permission receipt was accepted again");
         return { to, browserId, replaced, answered: true };
       }
-      await run(`ac.store.getState().navigate("a", ${jsLiteral(`${base}/other`)}, { userInitiated: true }); return true;`);
-      await until("navigation drops it", `return promptIn("w1", "permission").then((p) => !p || null);`, 8000);
+      await drive("navigate", "a", `${base}/other`, { userInitiated: true });
+      await until("navigation drops it", async () => promptIn("w1", "permission").then((p) => !p || null), 8000);
       await promptGone("w1", "permission");
       return { to };
     });
 
     await rep.check(`${tag}-prompt-host-lifetimes`, async () => {
-      const probe = (tabId) => `M.devPromptState(${jsLiteral(tabId)}).then((s) => JSON.parse(s).popups?.[0] ?? null)`;
+      const popup = async tabId => (await prompts(tabId)).popups?.[0];
       const covered = [];
       for (const [index, mode] of ["private", "little", "peek"].entries()) {
         const url = `${base}/other?host=${mode}`;
         const opened = mode === "peek"
-          ? { windowId: "w1", tabId: await run(`return ac.store.getState().openPeek("a", ${jsLiteral(url)});`) }
-          : await run(`const s = ac.store.getState(); const windowId = s.createWindow(${jsLiteral({ url, incognito: mode === "private", small: mode === "little" })});
-            const w = ac.store.getState().windows[windowId]; return w && { windowId, tabId: w.activeTabIds[w.profileId] };`);
+          ? { windowId: "w1", tabId: await drive("openPeek", "a", url) }
+          : await newWindow(url, { incognito: mode === "private", small: mode === "little" });
+
         if (!opened?.tabId) throw new Error(`no ${mode} page`);
         const { windowId, tabId } = opened;
-        const tab = jsLiteral(tabId);
-        const win = jsLiteral(windowId);
+
         const id = String(index + 1);
-        const plant = `return M.devPromptFixture(${tab}, "onPopupBlocked", ${jsLiteral({ id, origin: base, url: `${base}/popped` })});`;
-        const staleAnswer = `return M.devPromptAnswer(${tab}, "popups", ${jsLiteral(id)}, "dismiss", "");`;
+        const plant = () => pageEvent("onPopupBlocked", { id, origin: base, url: base + "/popped" }, tabId);
+        const staleAnswer = () => answer(tabId, "popups", id, "dismiss", "");
         try {
-          await until(`${mode} page loads`, `const s = ac.store.getState(); const t = s.tabs[${tab}];
-            return t?.url === ${jsLiteral(url)} && t.title === "Other" && !s.live[${tab}]?.isLoading || null;`, 15000);
+          await until(`${mode} page loads`, async () => {
+            const s = await model();
+            return s.tabs[tabId]?.url === url && s.tabs[tabId].title === "Other" && !s.live[tabId]?.isLoading;
+          }, 15000);
+
           await until(`${mode} receipt arrives`, plant, 5000);
           await untilSnapshot(`${mode} prompt is on its own page`, (window) =>
             window?.paneOverlays?.tabs?.[tabId]?.popups?.hidden === false, windowId, 8000);
-          await run(`return ac.webviews.get(${tab}).reload().then(() => true);`);
-          await until(`${mode} same-URL reload retires the receipt`, `return ${probe(tabId)}.then((p) => !p || null);`, 8000);
-          if (await run(staleAnswer)) throw new Error(`${mode} accepted a pre-reload receipt`);
+          await probe("reload", [], tabId);
+          await until(`${mode} same-URL reload retires the receipt`, async () => popup(tabId).then((p) => !p || null), 8000);
+          if (await staleAnswer()) throw new Error(`${mode} accepted a pre-reload receipt`);
           await until(`${mode} receipt arrives again`, plant, 5000);
         } finally {
-          await run(mode === "peek" ? 'ac.store.getState().closePeek("w1"); return true;'
-            : `ac.store.getState().closeWindow(${win}); return true;`);
+          await drive(mode === "peek" ? "closePeek" : "closeWindow", windowId);
+
         }
-        await until(`${mode} close retires the receipt`, `return ${probe(tabId)}.then((p) => !p || null);`, 5000);
-        if (await run(staleAnswer)) throw new Error(`${mode} accepted a closed page's receipt`);
+        await until(`${mode} close retires the receipt`, async () => popup(tabId).then((p) => !p || null), 5000);
+        if (await staleAnswer()) throw new Error(`${mode} accepted a closed page's receipt`);
         covered.push(mode);
       }
       return { covered };
     });
 
     if (!inline) await rep.check(`${tag}-named-offer-retirement`, async () => {
-      const other = await run('const s = ac.store.getState(); const id = s.newTab("w1", { background: true }); s.activate("a"); return id;');
+      const other = await drive("newTab", "w1", { background: true });
+      await drive("activate", "a");
       if (!other) throw new Error("a second tab is needed to keep the test window alive");
-      const registration = (engine, differentFrom = 0) => until("page A's registered handle", `return expo.modules.SolaraTabPool.livePages().then(p => {
-        const entry = p.find(e => e.tabId === "a" && e.engine === ${jsLiteral(engine)});
-        return ac.webviews.get("a") && entry && entry.registrationGeneration !== ${jsLiteral(differentFrom)} ? entry.registrationGeneration : null;
-      });`);
+      const registration = (engine, differentFrom = 0) => until("page A's registered handle", async () => {
+        const entry = (await registrations(app)).find(e => e.tabId === "a" && e.engine === engine);
+        return entry && entry.registrationGeneration !== differentFrom ? entry.registrationGeneration : null;
+      }, 10000);
+
       const firstRegistration = await registration("chromium");
       const showOffer = async (id) => {
         const marker = `Fixture card ${id}`;
         const offer = { id, receipt: `a0.${id}`, presentation: String(id), kind: "saveCard", origin: base, title: "Save card?", message: "To pay faster next time", accept: "Save", decline: "No thanks", footer: "", lines: [marker] };
-        await run(`return pageEvent("onAutofillPrompt", ${jsLiteral(offer)});`);
-        await until("the named offer reaches Swift", `return M.devPromptMatches("a", "autofill", ${jsLiteral(marker)});`);
+        await pageEvent("onAutofillPrompt", offer);
+        await until("the named offer reaches Swift", async () => matches("a", "autofill", marker));
         await untilSnapshot("the named offer renders a card with an answer control", window =>
           window?.paneOverlays?.tabs?.a?.autofill?.controls?.accept, "w1");
       };
       await showOffer(43);
-      await run('return expo.modules.SolaraSettings.devEngineCommands("confirm");');
-      const toggleEngine = () => run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "togglePageEngine", null);');
+      await probe("consent");
+      const toggleEngine = () => probe("togglePageEngine");
+
       await toggleEngine();
       const webKitRegistration = await registration("webkit", firstRegistration);
       await toggleEngine();
       const replacement = await registration("chromium", webKitRegistration);
       if (replacement === firstRegistration) throw new Error("the original registration returned");
       await showOffer(44);
-      await run('return ac.store.getState().closeTab("a");');
-      await until("retirement of the replacement delivery registration", `return expo.modules.SolaraTabPool.livePages().then(p =>
-        p.every(e => e.tabId !== "a" && e.registrationGeneration !== ${jsLiteral(replacement)}) || null);`);
+      await drive("closeTab", "a");
+      await until("retirement of the replacement delivery registration", async () =>
+        (await registrations(app)).every(e => e.tabId !== "a" && e.registrationGeneration !== replacement));
+
       await untilSnapshot("retirement removes the rendered card", window =>
         !!window && !window.paneOverlays?.tabs?.a?.autofill, "w1");
       return { namedDelivery: true, rendered: true, replacement: true, retired: true };

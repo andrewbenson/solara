@@ -662,7 +662,7 @@ public enum SettingsDriverProbe {
   public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
     "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "installCli", "cliStatus", "manageExtensions"]
   public static let importActions: Set<String> = ["state", "select", "next", "unlock", "target", "restoreArc",
-    "cancelRestoreArc", "kinds", "close", "traceReset", "profiles", "spaces", "html", "safariExport", "safariDirect"]
+    "ackRelease", "cancelRun", "cancelRestoreArc", "kinds", "close", "traceReset", "profiles", "spaces", "html", "safariExport", "safariDirect"]
 
   private static func payload(_ text: String) throws -> Any {
     try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
@@ -763,6 +763,102 @@ public enum SettingsDriverProbe {
   public static func write(_ action: String, _ arguments: [String: Any]) async throws -> Any {
     let data = try JSONSerialization.data(withJSONObject: arguments)
     return try await payload(SettingsWritesDev.drive(action, String(decoding: data, as: UTF8.self)))
+  }
+
+  private static var fixtureRun: Task<Void, Never>?
+
+  public static func profileFixture(_ action: String, profile: String, engine: String, store: Store,
+    arguments: [String: Any], dataPath: String) async throws -> [String: Any] {
+    func engineRead(_ method: String, _ args: [String: Any]) async throws -> [String: Any] {
+      let encoded = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+      let text: String = await withCheckedContinuation { continuation in
+        SolaraCoreEngineBridge.call(method, profile: engine, args: encoded) { continuation.resume(returning: $0) }
+      }
+      return try payload(text) as? [String: Any] ?? [:]
+    }
+    switch action {
+    case "cleanup": return ["mockKeychain": !SolaraCoreHost.chromeUsesRealKeychain, "pending": store.state.orphanedProfileData]
+    case "loaded": return ["names": SolaraCoreHost.loadedProfileNames]
+    case "warmup": return ["state": try payload(NativeProfileWarmup.shared.dev("describe"))]
+    case "dots": return ["sidebar": try payload(NativeSidebarShell.describe("w1"))]
+    case "blocker": return SolaraCoreSiteControlsBridge.webKitBlockerStatus(host: "127.0.0.1")
+    case "switch":
+      let started = ProcessInfo.processInfo.systemUptime
+      _ = try store.dispatch(Command("switchProfile", ["w1", .string(profile)]), origin: .native)
+      guard let model = store.state.windows["w1"] else { return [:] }
+      let rows = model.tabIds.filter { store.state.tabs[$0]?.profileId == profile }.count
+      return ["selected": model.profileId, "rows": rows, "commitMs": (ProcessInfo.processInfo.systemUptime - started) * 1000,
+        "engineLoadedAtCommit": SolaraCoreHost.loadedProfileNames.contains(engine)]
+    case "install", "extensions":
+      let path = dataPath + "/lazy-extension"
+      let text: String = await withCheckedContinuation { continuation in
+        let complete: ([String: Any]) -> Void = { result in
+          let data = try? JSONSerialization.data(withJSONObject: result)
+          continuation.resume(returning: data.map { String(decoding: $0, as: UTF8.self) } ?? "{}")
+        }
+        if action == "install" { SolaraCoreServices.installExtension(path: path, profile: engine, completion: complete) }
+        else { SolaraCoreServices.listExtensions(profile: engine, completion: complete) }
+      }
+      return try payload(text) as? [String: Any] ?? [:]
+    case "library":
+      let history = NativeHistoryCatalog.catalog.history(engineProfile: engine)
+      let book = try? NativeBookmarkWriter.snapshot(profile: profile)
+      let icons = NativeHistoryCatalog.cachedFaviconURIs(Array(store.state.tabs.values), state: store.state)
+      return ["document": book?["document"] ?? NSNull(), "ready": book?["ready"] ?? false,
+        "hasView": book?["hasView"] ?? false, "historyReady": history.ready, "history": history.entries.map(\.url), "favicons": icons.count]
+    case "menuFolder":
+      let binding = try NativeBookmarkWriter.binding(profile: profile)
+      guard let generation = binding["generation"] as? String else { return [:] }
+      let mutation: JSONValue = [["method": "addBookmarkFolder", "args": [["profileId": .string(profile), "title": "Multi menu folder"]]]]
+      let result = try await NativeBookmarkWriter.submit(profile: profile, mutationsJSON: mutation.text(), engine: engine,
+        generation: generation, requestID: UUID().uuidString, includeDocument: false)
+      return ["results": result["results"] ?? NSNull()]
+    case "mark":
+      guard let url = arguments["url"] as? String, let address = URLComponents(string: url), address.scheme == "http",
+        address.host == "127.0.0.1", address.port != nil, ["/mark-" + profile, "/cold-mark"].contains(address.path) else { return [:] }
+      let binding = try NativeBookmarkWriter.binding(profile: profile)
+      guard let generation = binding["generation"] as? String else { return [:] }
+      let title = address.path == "/cold-mark" ? "Cold mark" : "Mark " + profile
+      let mutation: JSONValue = [["method": "addBookmark", "args": [["profileId": .string(profile), "title": .string(title), "url": .string(url)]]]]
+      let result = try await NativeBookmarkWriter.submit(profile: profile, mutationsJSON: mutation.text(), engine: engine,
+        generation: generation, requestID: UUID().uuidString, includeDocument: false)
+      return ["results": result["results"] ?? NSNull()]
+    case "syncNow", "syncState":
+      guard ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"] != nil else { return [:] }
+      if action == "syncNow" { await SyncModule.syncNowFromSettings() }
+      return (SyncModule.presentation ?? [:]).filter { ["status", "lastSyncedAt", "error"].contains($0.key) }
+    case "importStart":
+      guard fixtureRun == nil, ProcessInfo.processInfo.environment["SOLARA_IMPORT_SOURCE_DIR"] != nil else { return ["started": false] }
+      fixtureRun = Task { @MainActor in
+        defer { fixtureRun = nil }
+        let first = await NativeImportWindow.drive("next", nil)
+        if first["step"] as? String == "profiles" { _ = await NativeImportWindow.drive("next", nil) }
+      }
+      return ["started": true]
+    case "importPending": return ["pending": fixtureRun != nil]
+    case "adoption":
+      let raw = try JSONValue.parse(DocumentStore.read("sync.json") ?? "null")
+      return ["adopting": raw["profiles"]?["default"]?["themeAdopting"]?.bool ?? false]
+    case "importEvidence", "seedIcon":
+      guard ProcessInfo.processInfo.environment["SOLARA_IMPORT_SOURCE_DIR"] != nil else { return [:] }
+      let pages = ["https://calendar.example/", "https://today.example/", "https://later.example/", "https://mail.example.com/"]
+      let loaded: Bool = await withCheckedContinuation { continuation in
+        SolaraCoreHost.ensureProfile(engine) { continuation.resume(returning: $0) }
+      }
+      guard loaded else { return [:] }
+      if action == "seedIcon" {
+        guard let icon = arguments["icon"] as? [String: Any], let page = icon["page"] as? String, pages.contains(page),
+          let png = icon["png"] as? String, png.utf8.count < 32768, (icon["icon"] as? String)?.hasPrefix(page) == true,
+          try await engineRead("ac_favicons_set", icon)["stored"] as? Bool == true else { return [:] }
+        return ["uri": await NativeHistoryCatalog.faviconURI(page: page, source: nil, profileId: profile, dark: false) as Any? ?? NSNull()]
+      }
+      let icons = try await engineRead("ac_favicons_get", ["pages": pages, "icons": [], "size": 32])
+      let history = try await engineRead("ac_history_query", ["maxUrls": 100, "maxVisits": 100])
+      var cache: [String: String] = [:]
+      for page in pages { cache[page] = await NativeHistoryCatalog.faviconURI(page: page, source: nil, profileId: profile, dark: false) }
+      return ["icons": icons, "history": history, "cache": cache]
+    default: return [:]
+    }
   }
 
   public static func importAction(_ action: String, _ argument: String?) async -> [String: Any] {

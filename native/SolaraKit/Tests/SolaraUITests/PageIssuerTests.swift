@@ -229,6 +229,29 @@ private func heldPageAnswer(_ command: PageCommand = .livePage, incognito: Bool,
     #expect(movedOwner.commands == [.setMuted(true)])
   }
 
+  #if DEBUG && SOLARA_PROBES
+  @Test func heldNavigationMatchesOneURLAndReleasesOnce() throws {
+    let held = HeldDeliveries()
+    let fixture = try IssuerFixture(deliver: { held.work.append($0) })
+    let issuer = fixture.issuer
+    let target = "https://held.example/"
+    let first = "https://first.example/"
+    issuer.holdNavigation(tab: fixture.id, url: target)
+    _ = issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation(first))
+    held.runAll()
+    #expect(fixture.store.state.tabs[fixture.id]?.url == first)
+    #expect(!issuer.navigationHeld(release: false))
+    _ = issuer.reserveEvent(fixture.binding, name: "onNavigationChange", payload: navigation(target))
+    held.runAll()
+    #expect(issuer.navigationHeld(release: false))
+    #expect(fixture.store.state.tabs[fixture.id]?.url == first)
+    #expect(issuer.navigationHeld(release: true))
+    held.runAll()
+    #expect(fixture.store.state.tabs[fixture.id]?.url == target)
+    #expect(!issuer.navigationHeld(release: true))
+  }
+  #endif
+
   private func navigation(_ url: String, title: String = "", loading: Bool = false) -> JSONValue {
     ["url": .string(url), "title": .string(title), "isLoading": .bool(loading), "canGoBack": false, "canGoForward": true]
   }

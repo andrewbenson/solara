@@ -1,20 +1,17 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { workspace, command, closeDriver, stripTools } from "../../../scripts/lib/workspace-probe.mjs";
 import assert from "node:assert/strict";
 import { sidebarPosition, sidebarSession, sidebarEdgeX, sidebarPointX, assertSidebarPosition, assertSidebarPeekCoverage } from "./sidebar-position-test.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 let nativePollDeadline = null;
-const evaluate = (body, options = {}) => {
-  if (nativePollDeadline !== null && nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms left");
-  return app.eval(body, { ...options, ...(nativePollDeadline === null ? {} : { timeout: 1000 }) });
-};
+
 const acceptSnapshot = async (deadline, accept, ...args) => {
   const previous = nativePollDeadline;
   nativePollDeadline = previous === null ? deadline : Math.min(previous, deadline);
@@ -56,52 +53,88 @@ const fixture = () => session(sidebarSession({
 
 let app = null;
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const st = () => ac.store.getState();
-const win = (id) => globalThis.expo.modules.SolaraApp.devWindowLifecycle("inventory", false).then((inventory) => {
-  const window = inventory.windows?.find((entry) => entry.id === id);
-  if (!window) throw new Error("No native window for " + id);
-  return window.number;
-});
-const act = (id, a) => win(id).then((n) => C.devWindow(n, a));
-const postDrag = (id, path, releaseDelay = 0) => {
-  const points = path.split(";").map((p) => p.split(",").map(Number));
-  const steps = [["down", points[0]]];
-  for (let i = 1; i < points.length; i++) {
-    const [ax, ay] = points[i - 1], [bx, by] = points[i];
-    for (let k = 1; k <= 12; k++) steps.push(["dragged", [ax + (bx - ax) * k / 12, ay + (by - ay) * k / 12]]);
-  }
-  steps.push(["up", points.at(-1)]);
-  const start = performance.now();
-  steps.reduce((chain, [type, [x, y]], i) => chain
-    .then(() => new Promise((r) => setTimeout(r, Math.max(0, start + (i ? 150 + i * 16 + (type === "up" ? releaseDelay : 0) : 0) - performance.now()))))
-    .then(() => act(id, "mouse:" + type + ":" + Math.round(x * 100) / 100 + "," + Math.round(y * 100) / 100)), Promise.resolve());
-  return Promise.resolve(steps.length + " events posted");
+const model = () => workspace(app);
+const drive = (method, ...args) => command(app, method, ...args);
+const tools = () => stripTools(app);
+const win = id => tools().win(id);
+const act = (id, action) => tools().act(id, action);
+const postDrag = (...args) => tools().postDrag(...args);
+const stripRead = (id = "w1") => tools().strip("read", "", 0, 0, id);
+const layout = windowId => app.probe("layout.fixture", { windowId, action: "describe" });
+const shell = async windowId => nativeWindow(await app.snapshot({ windowId }), windowId).sidebarShell;
+const preview = () => closeDriver(app, "preview").then(r => r.preview);
+const frame = async number => (await closeDriver(app, "chrome")).windows.find(w => w.window === number).frame;
+const capture = async path => {
+  const result = await app.probe("view.capture", { windowId: "w1" });
+  copyFileSync(join(app.data, result.artifact), path);
+  return result;
 };
+const pollDrag = async (id, path, ms, read, interval = 30, delay = 0) => {
+  const seen = [];
+  const start = performance.now();
+  await postDrag(id, path, delay);
+  while (performance.now() < start + ms + delay) {
+    seen.push(await read());
+    await sleep(interval);
+  }
+  return seen;
+};
+const closeOthers = async () => {
+  for (const id of Object.keys((await model()).windows)) if (id !== "w1") await drive("closeWindow", id);
+};
+const separate = async () => {
+  for (const split of Object.values((await model()).splits)) await drive("separateSplit", split.id);
+};
+const emptyClick = async (x, y, count, id = "w1") => {
+  await act(id, `mouse:down:${x},${y},${count}`);
+  await sleep(30);
+  await act(id, `mouse:up:${x},${y},${count}`);
+  await sleep(60);
+};
+const readCount = async (id = "w1") => Number((await act(id, "windowDrags")).split("\n")[0]);
+const escape = () => act("w1", "sendKey:\u001b:53");
+const loose = (state, id) => state.windows[id].tabIds.filter(t => !state.tabs[t].pinned);
+const newTabs = async (names, windowId = "w1") => {
+  const ids = [];
+  for (const n of names) ids.push(await drive("newTab", windowId, { url: "data:text/html,<title>" + n + "</title>" + n, background: true }));
+  return ids;
+};
+
 const stripHit = /ContextMenuArea|ImageView|Symbol|FadeLabel|Strip(TabChip|PinnedCell|GroupHeader|FolderChip|SplitChip)/;
-const hitItems = (id) => win(id).then((n) => { const xs = []; for (let x = 70; x < st().windows[id].frame[2] - 100; x += 1) xs.push(x);
-  return Promise.all(xs.map((x) => C.devWindow(n, "hit:" + x + ",21"))).then((hits) => { const runs = []; let cur = null;
-    hits.forEach((h, i) => { const on = stripHit.test(h); if (on && !cur) cur = [xs[i], xs[i]]; else if (on) cur[1] = xs[i]; else if (cur) { runs.push(cur); cur = null; } });
-    if (cur) runs.push(cur); return runs; }); });
-const items = (id) => globalThis.expo.modules.SolaraTopStrip.items(id).then(JSON.parse).then((strip) => {
+const hitItems = async id => {
+  const width = (await model()).windows[id].frame[2];
+  const xs = Array.from({ length: width - 170 }, (_, i) => i + 70);
+  const hits = await tools().scan("hit", xs, 21, id);
+  const runs = [];
+  let cur = null;
+
+  hits.forEach((h, i) => { const on = stripHit.test(h); if (on && !cur) cur = [xs[i], xs[i]]; else if (on) cur[1] = xs[i]; else if (cur) { runs.push(cur); cur = null; } });
+  if (cur) runs.push(cur);
+  return runs;
+};
+const items = async id => {
+  const strip = (await stripRead(id)).items;
+
   if (!strip) return hitItems(id);
   const frames = strip.items
     .filter(({ kind, windowY, height, width, alpha }) => ["pinned", "tab", "groupChip", "folderChip", "split"].includes(kind)
       && alpha > 0 && width > 0 && windowY <= 21 && windowY + height > 21)
     .map(({ windowX, width }) => [Math.ceil(windowX), Math.ceil(windowX + width) - 1]);
-  return win(id).then((n) => Promise.all(frames.map(([left, right]) =>
-    C.devWindow(n, "hit:" + Math.round((left + right) / 2) + ",21"))))
-    .then((hits) => frames.filter((_, index) => stripHit.test(hits[index])));
-});
-const sidebar = (id) => globalThis.expo.modules.SolaraSidebarDrag.startProbe(id).then(JSON.parse);
+  const width = nativeWindow(await nativeSnapshot({ windowId: id, fields: ["windows.screenFrame"] }), id).screenFrame[2];
+  const visible = frames.filter(([l, r]) => (l + r) / 2 >= 0 && (l + r) / 2 < width);
+  const hits = await tools().scan("hit", visible.map(([l, r]) => Math.round((l + r) / 2)), 21, id);
+  return visible.filter((_, i) => stripHit.test(hits[i]));
+};
+const sidebar = windowId => closeDriver(app, "dragState", { windowId }).then(r => r.state);
+
 const visibleItems = (probe) => probe.items.filter((item) => item.w > 0 && item.h > 0);
 const measuredRows = (probe) => visibleItems(probe).filter((i) => i.kind === "row" && !i.parentGroup)
   .map((i) => ({ ...i, id: i.tabIds[0], ids: i.tabIds }));
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const loose = (id) => st().windows[id].tabIds.filter((t) => !st().tabs[t].pinned);
-const tabItems = (id) => items(id).then((xs) => xs.slice(st().windows[id].tabIds.length - loose(id).length));
-`;
+const tabItems = async id => {
+  const state = await model();
+  return (await items(id)).slice(state.windows[id].tabIds.length - loose(state, id).length);
+};
+
 const DRAG_FIELDS = ["focusedWindowId", "windowDragCount", "groups", "splits", "dragPreview", "tabDrag", "fileDropSequence", "haptics"].map((key) => "root." + key).concat(
   ...["profileId", "tabIds", "activeTabIds", "savedFrame", "screenFrame", "sidebarOpen"].map((key) => "windows." + key),
   ...["windowId", "pinned", "tileFolderId"].map((key) => "tabs." + key));
@@ -115,7 +148,12 @@ const untilSnapshot = async (what, accept, ms = 5000, args = {}) => {
   while (Date.now() < end) {
     if (!app.alive) throw new Error(`${what}: app exited`);
     if (Math.min(end, nativePollDeadline ?? Infinity) - Date.now() < 1000) break;
-    last = await nativeSnapshot(args);
+    try {
+      last = await nativeSnapshot(args);
+    } catch (error) {
+      if (!["timeout", "expired"].includes(error.code) && !error.message.startsWith("native probe timed out")) throw error;
+      continue;
+    }
     if (Date.now() < end && last.consistent && await acceptSnapshot(end, accept, last) && Date.now() < end) return last;
     await sleep(40);
   }
@@ -130,7 +168,7 @@ const readDrag = async () => {
 };
 const sampleDrag = async (body) => {
   const samples = [];
-  const evaluation = evaluate(`${HELPERS}\n${body}`);
+  const evaluation = body();
   let finished = false, result, error;
   const completion = evaluation.then((value) => { result = value; finished = true; }, (failure) => { error = failure; finished = true; });
   try {
@@ -169,23 +207,24 @@ const nativeProjection = (s) => ({
   splits: s.splits,
 });
 const mirrorStore = async () => {
-  const read = () => evaluate(`${HELPERS}
-    const s = st();
+  const read = async () => {
+    const s = await model();
+
     return { focused: s.ui.focusedWindowId ?? null,
       windows: Object.values(s.windows).map((w) => ({ id: w.id, profileId: w.profileId, tabIds: w.tabIds, activeTabIds: w.activeTabIds, frame: w.frame ?? null, sidebarOpen: w.sidebarOpen })).sort((a, b) => a.id.localeCompare(b.id)),
       tabs: Object.values(s.tabs).map((t) => ({ id: t.id, windowId: t.windowId, pinned: !!t.pinned, tileFolderId: t.tileFolder?.id ?? null, url: t.url })).sort((a, b) => a.id.localeCompare(b.id)),
       groups: Object.values(s.groups).map((g) => ({ id: g.id, windowId: g.windowId, tabIds: g.tabIds, pinned: !!g.pinned })).sort((a, b) => a.id.localeCompare(b.id)),
       splits: Object.values(s.splits).map((v) => ({ id: v.id, windowId: v.windowId, tabIds: v.tabIds })).sort((a, b) => a.id.localeCompare(b.id)) };
-  `);
+  };
   let state;
-  const native = await untilSnapshot("native drag workspace mirrors JS", async (s) => {
+  const native = await untilSnapshot("native drag workspace matches the store", async (s) => {
     state = await read();
     state.tabs = state.tabs.map(({ url, ...tab }) => tab);
     return isDeepStrictEqual(nativeProjection(s), state);
   });
   assert.deepEqual(nativeProjection(native), state);
   let urls;
-  const nativeURLs = await untilSnapshot("native drag tab URLs mirror JS", async (s) => {
+  const nativeURLs = await untilSnapshot("native drag tab URLs match the store", async (s) => {
     const current = await read();
     urls = current.tabs.map((t) => ({ id: t.id, url: normalizeURL(t.url) }));
     return isDeepStrictEqual(s.tabs.map(({ id, url }) => ({ id, url })).sort((a, b) => a.id.localeCompare(b.id)), urls);
@@ -193,15 +232,16 @@ const mirrorStore = async () => {
   assert.deepEqual(nativeURLs.tabs.map(({ id, url }) => ({ id, url })).sort((a, b) => a.id.localeCompare(b.id)), urls);
   return native;
 };
-const run = async (body) => {
-  const observesPreview = body.includes("devDragPreviewState");
-  const observesWindow = body.includes("windowDrags") && body.includes("const frame =");
-  const observesDrops = body.includes("FD.drag");
+const run = async (body, mode = "") => {
+  const observesPreview = mode === "preview";
+  const observesWindow = mode === "window";
+  const observesDrops = mode === "file";
+
   const initial = observesWindow || observesDrops || observesPreview ? await nativeSnapshot() : null;
   const snapshots = [];
   const samples = [];
   let settled = false, value, error;
-  const evaluation = evaluate(`${HELPERS}\n${body}`).then((result) => { value = result; settled = true; }, (failure) => { error = failure; settled = true; });
+  const evaluation = body().then((result) => { value = result; settled = true; }, (failure) => { error = failure; settled = true; });
   const end = Date.now() + 60000;
   while ((observesPreview || observesWindow) && !settled && Date.now() < end) {
     if (Math.min(end, nativePollDeadline ?? Infinity) - Date.now() < 1000) break;
@@ -222,13 +262,13 @@ const run = async (body) => {
     for (const key of ["before", "zoomed", "back", "after"]) if (typeof value?.[key] === "string") {
       assert.ok(snapshots.some((sample) => matchFrame(sample, value[key])), `native ${key} physical window frame`);
     }
-    if (typeof value?.drags === "number") assert.ok(snapshots.some((sample) => sample.windowDragCount - initial.windowDragCount === value.drags && matchFrame(sample, value.before)), "native titlebar/sidebar window drag count beside JS");
+    if (typeof value?.drags === "number") assert.ok(snapshots.some((sample) => sample.windowDragCount - initial.windowDragCount === value.drags && matchFrame(sample, value.before)), "native titlebar/sidebar window drag count matches the probe receipt");
   }
   if (observesDrops) {
     const sequence = initial.fileDropSequence;
     const drops = await nativeSnapshot({ fileDropAfter: sequence, fields: ["root.fileDropResults"] });
     const records = drops.fileDropResults.map((record) => record.result);
-    if (Array.isArray(value?.log)) assert.deepEqual(records.slice(0, value.log.length), value.log, "native file-drop result log beside JS");
+    if (Array.isArray(value?.log)) assert.deepEqual(records.slice(0, value.log.length), value.log, "native file-drop result log matches the probe receipt");
     if (typeof value?.r === "string") assert.ok(records.includes(value.r), `native file-drop result ${value.r}`);
   }
   if (observesPreview) {
@@ -241,25 +281,25 @@ const run = async (body) => {
     };
     collect(value);
     if (Array.isArray(value) && Array.isArray(value.at(-1)?.shapes)) {
-      const before = await evaluate(`return globalThis.expo.modules.SolaraShell.devDragPreviewState();`);
+      const before = await preview();
       const current = await nativeSnapshot({ fields: ["root.dragPreview"] });
-      const after = await evaluate(`return globalThis.expo.modules.SolaraShell.devDragPreviewState();`);
+      const after = await preview();
       assert.ok(current.consistent, "native preview comparison snapshot is consistent");
       assert.ok(current.dragPreview.visible === before.visible || current.dragPreview.visible === after.visible,
-        `native final preview visibility beside bracketed JS: ${JSON.stringify({ before: before.visible, native: current.dragPreview.visible, after: after.visible, watchFinal: value.at(-1).visible })}`);
-      assert.deepEqual(native.dragPreview.shapes.slice(0, value.at(-1).shapes.length), value.at(-1).shapes, "native ordered preview shape history beside JS");
+        `native final preview visibility beside bracketed probe samples: ${JSON.stringify({ before: before.visible, native: current.dragPreview.visible, after: after.visible, watchFinal: value.at(-1).visible })}`);
+      assert.deepEqual(native.dragPreview.shapes.slice(0, value.at(-1).shapes.length), value.at(-1).shapes, "native ordered preview shape history matches the probe receipt");
     }
     for (const item of observed) {
       assert.ok(native.dragPreview.shapes.includes(item.shape) || item.shape === "hidden", `native preview shape ${item.shape}`);
       if (item.shape === "card" && item.frame?.[2] === 209 && item.frame[3] === 110) {
-        assert.ok(samples.some((p) => p.shape === "card" && Math.abs(p.frame[2] - item.frame[2]) <= 0.5 && Math.abs(p.frame[3] - item.frame[3]) <= 0.5), "native card dimensions beside JS");
-        if (!Array.isArray(value)) assert.ok(samples.some((p) => p.shape === "card" && Math.abs(p.frame[2] - item.frame[2]) <= 0.5 && Math.abs(p.frame[3] - item.frame[3]) <= 0.5 && p.page === item.page && p.placeholder === item.placeholder), "native card page and placeholder beside JS");
+        assert.ok(samples.some((p) => p.shape === "card" && Math.abs(p.frame[2] - item.frame[2]) <= 0.5 && Math.abs(p.frame[3] - item.frame[3]) <= 0.5), "native card dimensions matches the probe receipt");
+        if (!Array.isArray(value)) assert.ok(samples.some((p) => p.shape === "card" && Math.abs(p.frame[2] - item.frame[2]) <= 0.5 && Math.abs(p.frame[3] - item.frame[3]) <= 0.5 && p.page === item.page && p.placeholder === item.placeholder), "native card page and placeholder matches the probe receipt");
       }
     }
     if (observed.length) {
       const source = initial.windows.find((w) => w.id === "w1")?.savedFrame;
       if (source && observed.some((p) => p.shape === "card" && p.frame?.[1] + p.frame?.[3] / 2 > source[1] + source[3])) {
-        assert.ok(samples.some((p) => p.shape === "card" && p.frame?.[1] + p.frame?.[3] / 2 > source[1] + source[3]), "native card centre leaves the source window beside JS");
+        assert.ok(samples.some((p) => p.shape === "card" && p.frame?.[1] + p.frame?.[3] / 2 > source[1] + source[3]), "native card centre leaves the source window matches the probe receipt");
       }
       if (source && observed.some((p) => p.visible && p.frame?.[2] === source[2] && p.frame?.[3] === source[3])) {
         const start = snapshots.find((s) => s.consistent && s.dragPreview.sequence > initial.dragPreview.sequence && s.tabDrag.sourceWindow === "w1" && s.tabDrag.tabIds.length > 0);
@@ -271,7 +311,7 @@ const run = async (body) => {
         assert.equal(growth.sequence, start.dragPreview.sequence, "native growth completion belongs to this drag");
         assert.equal(growth.visible, true, "native preview is visible at growth completion");
         for (const [size, target, expected] of [[growth.width, growth.targetWidth, source[2]], [growth.height, growth.targetHeight, source[3]]]) {
-          assert.ok(Number.isFinite(size) && Number.isFinite(target) && Math.abs(size - target) <= 0.5 && Math.abs(target - expected) <= 0.5, "native preview grows to the new window dimensions beside JS");
+          assert.ok(Number.isFinite(size) && Number.isFinite(target) && Math.abs(size - target) <= 0.5 && Math.abs(target - expected) <= 0.5, "native preview grows to the new window dimensions matches the probe receipt");
         }
       }
       assert.ok(samples.every((p) => !p.key && !p.activeApp && (p.shape === "hidden" || p.ignoresMouse)), "native drag picture never takes focus or mouse input");
@@ -282,7 +322,7 @@ const run = async (body) => {
 const order = async (w) => {
   let ids;
   const native = await untilSnapshot("native tab order", async (s) => {
-    ids = await run(`return st().windows[${jsLiteral(w)}].tabIds;`);
+    ids = (await model()).windows[w].tabIds;
     return isDeepStrictEqual(nativeWindow(s, w)?.tabIds, ids);
   });
   assert.deepEqual(nativeWindow(native, w).tabIds, ids);
@@ -291,7 +331,7 @@ const order = async (w) => {
 const tabsOf = async (w) => {
   let ids;
   const native = await untilSnapshot("native loose tab order", async (s) => {
-    ids = await run(`return loose(${jsLiteral(w)});`);
+    ids = loose(await model(), w);
     return isDeepStrictEqual(nativeWindow(s, w)?.tabIds.filter((id) => !s.tabs.find((t) => t.id === id)?.pinned), ids);
   });
   assert.deepEqual(nativeWindow(native, w).tabIds.filter((id) => !native.tabs.find((t) => t.id === id).pinned), ids);
@@ -299,9 +339,14 @@ const tabsOf = async (w) => {
 };
 const drag = async (w, points) => {
   const before = await nativeSnapshot();
-  const count = await run(`return act(${jsLiteral(w)}, "windowDrags").then(() => postDrag(${jsLiteral(w)}, ${jsLiteral(points.map((p) => p.join(",")).join(";"))})).then(() => settle(${jsLiteral(points.length * 12 * 16 + 700)})).then(() => act(${jsLiteral(w)}, "windowDrags")).then((t) => Number(t.split("\\n")[0]));`);
+  const count = await run(async () => {
+    await act(w, "windowDrags");
+    await postDrag(w, points.map(p => p.join(",")).join(";"));
+    await sleep(points.length * 12 * 16 + 700);
+    return Number((await act(w, "windowDrags")).split("\n")[0]);
+  });
   const after = await nativeSnapshot();
-  assert.equal(after.windowDragCount - before.windowDragCount, count, "native window drag count beside JS");
+  assert.equal(after.windowDragCount - before.windowDragCount, count, "native window drag count matches the probe receipt");
   return count;
 };
 
@@ -358,44 +403,44 @@ const pointBetweenWindows = async (sourceId, targetId, point) => {
 };
 
 try {
-  app = await launch(appPath, { data, port, session: fixture() });
+  app = await launch(appPath, { probe: true, data, port, session: fixture() });
   rep.log(`instance: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
   const initialNative = await untilSnapshot("native drag workspace", (s) => s.windows.length === 5);
   for (const field of ["windows.sidebarDrag", "windows.savedFrame", "windows.screenFrame", "tabs.tileFolderId", "groups", "splits", "dragPreview", "tabDrag", "fileDragURLs", "fileDropResults", "windows.dragPoints", "haptics"]) assert.ok(initialNative.capabilities.available.includes(field), field);
   await sleep(1500);
   await assertSidebarPosition(app);
-  if (!(await run(`return !!globalThis.acTabDrag;`))) throw new Error("tab-drag-test runs on Debug builds only: acTabDrag and the ac.shell hooks are __DEV__-only");
-  await run(`return act("w1", "windowDrags");`);
 
-  const strip = await run(`
+  await run(async () => act("w1", "windowDrags"));
+
+  const strip = await run(async () => {
     const deadline = Date.now() + 5000;
     const wait = () => items("w1").then((frames) => frames.length === 6 || Date.now() >= deadline
-      ? frames : settle(100).then(wait));
-    return wait();`);
+      ? frames : sleep(100).then(wait));
+    return wait();
+  });
   if (strip.length !== 6) {
-    const raw = await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse);`);
+    const raw = (await stripRead()).items;
     rep.log(`native strip at setup: ${JSON.stringify(raw)}`);
   }
   assert.equal(strip.length, 6, `strip items ${JSON.stringify(strip)}`);
   const mid = (i) => Math.round((strip[i][0] + strip[i][1]) / 2);
 
-  const PREVIEW = `const preview = () => globalThis.expo.modules.SolaraShell.devDragPreviewState();`;
-  const watch = (w, path, ms, releaseDelay = 0) => run(`${PREVIEW}
-    const seen = [];
-    const iv = setInterval(() => preview().then((p) => seen.push(p)), 30);
-    return postDrag(${jsLiteral(w)}, ${jsLiteral(path)}, ${jsLiteral(releaseDelay)}).then(() => settle(${jsLiteral(ms + releaseDelay)})).then(() => { clearInterval(iv); return seen; });`);
+  const watch = (w, path, ms, releaseDelay = 0) =>
+    run(() => tools().request("watchDrag", {
+      points: path.split(";").map(point => point.split(",").map(Number)), delay: releaseDelay, duration: ms + releaseDelay,
+    }, w), "preview");
 
   await check("a tab dragged along the strip reorders and doesn't move the window", async () => {
-    const frame = await run(`return st().windows.w1.frame;`);
+    const frame = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame; });
     const drags = await drag("w1", [[mid(2), 21], [mid(3), 21], [mid(4) + 75, 21]]);
     assert.equal(drags, 0, "window drags");
     assert.deepEqual(await order("w1"), ["p1", "p2", "t2", "t3", "t1", "t4"]);
-    assert.deepEqual(await run(`return Object.values(st().groups).filter((g) => g.windowId === "w1").length;`), 0, "let go past the neighbour's far quarter: a reorder, no group");
-    assert.deepEqual(await run(`return st().windows.w1.frame;`), frame);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.values(snapshot.groups).filter((g) => g.windowId === "w1").length; }), 0, "let go past the neighbour's far quarter: a reorder, no group");
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame; }), frame);
   });
 
-  const mouse = (type, x, y, delay = 60) => evaluate(`${HELPERS}
-    return act("w1", ${jsLiteral(`mouse:${type}:${x},${y}`)}).then(() => settle(${jsLiteral(delay)}));`);
+  const mouse = (type, x, y, delay = 60) => act("w1", `mouse:${type}:${x},${y}`).then(() => sleep(delay));
+
   const liftStripTab = async (x) => {
     await mouse("moved", x, 21);
     await mouse("down", x, 21, 100);
@@ -408,14 +453,15 @@ try {
 
   await check("Escape cancels a lifted strip drag without reordering, detaching or splitting, and the app stays responsive", async () => {
     const before = await order("w1");
-    const windows = await run(`return Object.keys(st().windows).sort();`);
-    const splits = await run(`return st().splits;`);
-    const groups = await run(`return st().groups;`);
-    const now = await run(`return items("w1");`);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).sort(); });
+    const splits = await run(async () => { const snapshot = await model(); return snapshot.splits; });
+    const groups = await run(async () => { const snapshot = await model(); return snapshot.groups; });
+    const now = await run(async () => items("w1"));
     const sx = Math.round((now[2][0] + now[2][1]) / 2);
     const held = await liftStripTab(sx);
     const heldOrder = await order("w1");
-    const sent = await evaluate(`${HELPERS} return act("w1", "sendKey:" + String.fromCharCode(27) + ":53").then((sent) => settle(300).then(() => sent));`);
+    const sent = await escape();
+    await sleep(300);
     const cancelled = await readDrag();
     await mouse("dragged", 640, 420);
     await mouse("dragged", sx + 200, 21);
@@ -427,9 +473,9 @@ try {
     assert.deepEqual({ ids: cancelled.drag.tabIds, visible: cancelled.preview.visible }, { ids: [], visible: false }, "Escape immediately ends the session and cancels the preview");
     assert.deepEqual({ ids: finished.drag.tabIds, visible: finished.preview.visible }, { ids: [], visible: false }, "remaining drag events and mouse-up cannot drop the tab");
     assert.deepEqual(await order("w1"), before, "the tab returns to its original index");
-    assert.deepEqual(await run(`return Object.keys(st().windows).sort();`), windows, "no new window");
-    assert.deepEqual(await run(`return st().splits;`), splits, "no split");
-    assert.deepEqual(await run(`return st().groups;`), groups, "no grouping or reorder drop");
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).sort(); }), windows, "no new window");
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return snapshot.splits; }), splits, "no split");
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return snapshot.groups; }), groups, "no grouping or reorder drop");
     const t0 = Date.now();
     const capture = await app.probe("view.capture", { windowId: "w1" }, { timeout: 2000 });
     assert.equal(capture.consistent, true, "a capture right after the cancelled drag is consistent");
@@ -438,9 +484,9 @@ try {
 
   await check("a strip drag released back on the strip follows the mouse-up, not the last page drag event", async () => {
     const before = await order("w1");
-    const windows = await run(`return Object.keys(st().windows).sort();`);
-    const splits = await run(`return st().splits;`);
-    const now = await run(`return items("w1");`);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).sort(); });
+    const splits = await run(async () => { const snapshot = await model(); return snapshot.splits; });
+    const now = await run(async () => items("w1"));
     const sx = Math.round((now[2][0] + now[2][1]) / 2);
     const releaseX = now.at(-1)[1] - 4;
     try {
@@ -451,53 +497,44 @@ try {
         { ids: [before[2]], lifted: true, onPage: true, visible: true, shape: "card" }, "the last drag event lifts the tab onto the page");
       assert.deepEqual({ ids: finished.drag.tabIds, visible: finished.preview.visible }, { ids: [], visible: false }, "the mouse-up ends the drag and the preview is gone");
       assert.deepEqual(await order("w1"), [...before.slice(0, 2), ...before.slice(3), before[2]], "the mouse-up reorders at the strip's last index");
-      assert.deepEqual(await run(`return Object.keys(st().windows).sort();`), windows, "no detached window from the stale page point");
-      assert.deepEqual(await run(`return st().splits;`), splits, "no split at the stale page point");
+      assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).sort(); }), windows, "no detached window from the stale page point");
+      assert.deepEqual(await run(async () => { const snapshot = await model(); return snapshot.splits; }), splits, "no split at the stale page point");
       const capture = await app.probe("view.capture", { windowId: "w1" }, { timeout: 2000 });
       assert.equal(capture.consistent, true, "a capture right after the release is consistent");
     } finally {
-      await run(`const id = ${jsLiteral(before[2])};
-        if (st().tabs[id].windowId !== "w1") st().moveTabsToWindow([id], "w1");
-        st().removeTabFromSplit(id); st().moveTab(id, 0); return settle(600);`);
+      const id = before[2];
+      if ((await model()).tabs[id].windowId !== "w1") await drive("moveTabsToWindow", [id], "w1");
+      await drive("removeTabFromSplit", id);
+      await drive("moveTab", id, 0);
+      await sleep(600);
+
     }
     assert.deepEqual(await order("w1"), before);
   });
 
   await check("a tab dragged along the strip changes nothing until the drop: then one store update and one Chrome strip command", async () => {
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const before = await order("w1");
     const at = (i) => Math.round((now[i][0] + now[i][1]) / 2);
     const live = before.slice(2, 4);
     try {
-      assert.equal(await run(`${jsLiteral(live)}.forEach((id, i) => st().navigate(id, "data:text/html,<h1>" + i));
-        const ready = () => C.tabStrips().then((snapshot) => snapshot.strips.some((s) => ${jsLiteral(live)}.every((id) => s.tabs.some((t) => t.key === id))));
-        const wait = (n) => ready().then((ok) => ok || !n ? ok : settle(100).then(() => wait(n - 1)));
-        return wait(100);`), true, "both tabs have live Chrome strips");
+      for (const [i, id] of live.entries()) await drive("navigate", id, "data:text/html,<h1>" + i);
+      await untilSnapshot("both tabs have live Chrome strips", async () =>
+        (await closeDriver(app, "strips")).strips.some(s => live.every(id => s.tabs.some(t => t.key === id))), 10000);
+
       const path = [[at(2), 21], [at(2) + 20, 21], [at(3), 21], [at(3) + 75, 21]];
       const previewBefore = (await readDrag()).preview.sequence;
-      const { samples, result } = await sampleDrag(`
-        const cef = globalThis.expo.modules.SolaraCEF;
-        const adapter = globalThis.expo.modules.SolaraStoreAdapter;
-        const status = adapter.status();
-        const native = status.active === true && status.frozen === false;
-        const send = cef.tabStripCommand;
-        const t0 = performance.now();
-        const log = { commands: [], windows: [] };
-        const probe = () => native ? adapter.devStripCommandProbe().then(JSON.parse) : Promise.resolve({ sent: log.commands.length, held: 0 });
-        cef.tabStripCommand = (...a) => { log.commands.push(performance.now() - t0); return send.apply(cef, a); };
-        const unsubscribe = ac.watchWorkspace(["windows"], (s, p) => { if (s.windows !== p.windows) log.windows.push(performance.now() - t0); });
-        let initial, held;
-        return Promise.resolve().then(probe).then((n) => {
-          initial = n;
-          return postDrag("w1", "${path.map((p) => p.join(",")).join(";")}", 800).then(() => settle(${150 + 36 * 16 + 300}));
-        }).then(probe).then((n) => {
-          held = n;
-          log.windowsWhileHeld = log.windows.length;
-          return settle(1300);
-        }).then(probe).then((n) => ({
-          windows: log.windows.length, windowsWhileHeld: log.windowsWhileHeld,
-          sentCommands: n.sent - initial.sent, sentBeforeRelease: held.sent - initial.sent, sentWhileHeld: n.held - initial.held,
-        })).finally(() => { unsubscribe(); cef.tabStripCommand = send; });`);
+      const { samples, result } = await sampleDrag(async () => {
+        const initial = await tools().request("startCommands");
+        await postDrag("w1", path.map(p => p.join(",")).join(";"), 800);
+        await sleep(150 + 36 * 16 + 300);
+        const held = await tools().request("commands");
+        await sleep(1300);
+        const end = await tools().request("endCommands");
+        return { windows: end.windows, windowsWhileHeld: held.windows, sentCommands: end.sent - initial.sent,
+          sentBeforeRelease: held.sent - initial.sent, sentWhileHeld: end.held - initial.held };
+      });
+
       const start = samples.findIndex((s) => s.sourceWindow === "w1" && isDeepStrictEqual(s.tabIds, [before[2]]));
       assert.ok(start >= 0 && samples.slice(start + 1).some((s) => s.tabIds.length === 0), "a live Swift strip drag starts and ends");
       assert.equal(result.sentBeforeRelease, 0, "no strip command before the actual drop");
@@ -509,25 +546,30 @@ try {
       assert.equal((await readDrag()).preview.sequence, previewBefore, "the reorder never starts a drag picture");
       assert.notDeepEqual(await order("w1"), before, "it moved");
     } finally {
-      await run(`const id = ${jsLiteral(before[2])}; const ids = ${jsLiteral(before)}.filter((t) => !st().tabs[t].pinned); st().moveTab(id, ids.indexOf(id)); return settle(300);`);
+      const state = await model();
+      await drive("moveTab", before[2], before.filter(id => !state.tabs[id].pinned).indexOf(before[2]));
+      await sleep(300);
     }
     assert.deepEqual(await order("w1"), before);
   });
 
   await check("a tab dragged over its right neighbour draws on top of it, its card opaque in dark", async () => {
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const before = await order("w1");
     const [a, b] = [now[2], now[3]];
     const x0 = Math.round((a[0] + a[1]) / 2);
     const x1 = x0 + Math.round((a[1] - a[0]) * 0.4);
-    await run(`ac.shell.setAppearance("dark"); st().activate(${jsLiteral(before[2])}); return settle(800).then(() => st().settings);`);
+    await drive("updateSettings", { appearance: "dark" });
+    await drive("activate", before[2]);
+    await sleep(800);
     const end = a[1] + (x1 - x0);
     const icon = [end - 24, 12, end - 6, 30];
     const shots = [join(data, "z-alone.png"), join(data, "z-over.png")];
-    await run(`return ac.shell.devSnapshotWindow("w1", ${jsLiteral(shots[0])});`);
+    await capture(shots[0]);
     const nativeAlone = await app.probe("view.capture", { windowId: "w1" });
-    const jsOver = evaluate(`${HELPERS}\nreturn act("w1", ${jsLiteral(`drag:${x0},21;${x0 + 10},21;${x1},21;${x1},21;${x1},21;${x1},21`)})
-      .then(() => settle(150 + 12 * 16 * 2 + 200)).then(() => ac.shell.devSnapshotWindow("w1", ${jsLiteral(shots[1])}));`);
+    const referenceOver = act("w1", `drag:${x0},21;${x0 + 10},21;${x1},21;${x1},21;${x1},21;${x1},21`)
+      .then(() => sleep(150 + 12 * 16 * 2 + 200)).then(() => capture(shots[1]));
+
     const [nativeOver] = await Promise.all([
       sleep(150 + 12 * 16 * 2 + 200).then(() => app.probe("view.capture", { windowId: "w1" })).then((capture) => {
         assert.ok(capture.consistent, "native held capture session is consistent");
@@ -535,11 +577,11 @@ try {
         assert.deepEqual(capture.tabDrag.tabIds, [before[2]], "the dragged tab is held at capture time");
         return capture;
       }),
-      jsOver,
+      referenceOver,
     ]);
     await sleep(1500);
     await mirrorStore();
-    const windowWidth = await run(`return st().windows.w1.frame[2];`);
+    const windowWidth = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame[2]; });
     const [alone, over] = shots.map((path) => contrast(readPng(path), windowWidth, icon));
     assert.ok(alone > 12, `the box holds the icon: ${alone}`);
     assert.ok(over < 3, `the neighbour's icon shows through the dragged tab: contrast alone ${alone.toFixed(1)}, held over ${over.toFixed(1)}`);
@@ -551,7 +593,7 @@ try {
   });
 
   await check("a lone tab dragged doesn't move its window", async () => {
-    const lone = await run(`return items("w2");`);
+    const lone = await run(async () => items("w2"));
     const before = await order("w2");
     assert.equal(before.at(-1), "l1", "the profile's pinned tiles, then its one tab");
     const x = Math.round((lone.at(-1)[0] + lone.at(-1)[1]) / 2);
@@ -567,39 +609,40 @@ try {
   });
 
   await check("the empty strip still moves the window", async () => {
-    const drags = await drag("w1", [[strip[5][1] + 120, 21], [strip[5][1] + 200, 21]]);
+    const drags = await drag("w2", [[(await items("w2")).at(-1)[1] + 120, 21], [(await items("w2")).at(-1)[1] + 200, 21]]);
     assert.equal(drags, 1, "window drags");
   });
 
   await check("the empty strip moves the window over its whole height, and a double-click on it zooms", async () => {
-    const x = strip[5][1] + 150;
-    const number = await run(`return win("w1");`);
-    await run(`return C.devWindow(${jsLiteral(number)}, "windowDrags");`);
+    const x = (await items("w2")).at(-1)[1] + 150;
+    const number = await run(async () => win("w2"));
+    await readCount("w2");
     const perPress = [];
     for (const y of [4, 38]) {
       const before = await nativeSnapshot();
-      const count = await run(`const n = ${jsLiteral(number)};
-        return C.devWindow(n, ${jsLiteral(`mouse:down:${x},${y},1`)}).then(() => settle(30)).then(() => C.devWindow(n, ${jsLiteral(`mouse:up:${x},${y},1`)})).then(() => settle(60)).then(() => {
-          const end = Date.now() + 1500;
-          const acknowledged = () => C.devWindow(n, "windowDrags").then((value) => {
-            const count = Number(value.split("\\n")[0]);
-            if (count || Date.now() >= end) return count;
-            return settle(20).then(acknowledged);
-          });
-          return acknowledged();
-        });`);
+      await emptyClick(x, y, 1, "w2");
+      let count = await readCount("w2");
+      for (const end = Date.now() + 1500; !count && Date.now() < end;) {
+        await sleep(20);
+        count = await readCount("w2");
+      }
+
       await untilSnapshot("one native window drag at strip y=" + y, (state) => state.windowDragCount - before.windowDragCount === count);
       perPress.push(count);
     }
-    const result = await run(`
-      const n = ${jsLiteral(number)};
-      const frame = () => C.chromeWindows().then((ws) => ws.find((w) => w.window === n).frame);
-      const click = (y, count) => C.devWindow(n, ${jsLiteral(`mouse:down:${x},`)} + y + "," + count).then(() => settle(30)).then(() => C.devWindow(n, ${jsLiteral(`mouse:up:${x},`)} + y + "," + count)).then(() => settle(60));
-      const out = { perPress: ${jsLiteral(perPress)}, drags: ${jsLiteral(perPress.reduce((sum, value) => sum + value, 0))} };
-      return Promise.all([4, 38].map((y) => C.devWindow(n, ${jsLiteral(`hit:${x},`)} + y))).then((hits) => { out.hits = hits; return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse); }).then((layout) => { out.topStrip = layout.topStrip; return frame(); })
-        .then((f) => { out.before = f; return click(38, 1).then(() => click(38, 2)); }).then(() => settle(900)).then(frame)
-        .then((f) => { out.zoomed = f; return click(38, 1).then(() => click(38, 2)); }).then(() => settle(900)).then(frame)
-        .then((f) => { out.back = f; return out; });`);
+    const result = await run(async () => {
+      const hits = await Promise.all([4, 38].map(y => act("w2", `hit:${x},${y}`)));
+      const out = { hits, perPress, topStrip: (await layout("w2")).topStrip, before: await frame(number) };
+      for (const key of ["zoomed", "back"]) {
+        await emptyClick(x, 38, 1, "w2");
+        await emptyClick(x, 38, 2, "w2");
+        await sleep(900);
+        out[key] = await frame(number);
+      }
+      return out;
+    }, "window");
+    result.drags = perPress.reduce((sum, value) => sum + value, 0);
+
     assert.deepEqual(result.perPress, [1, 1], `both native strip presses are acknowledged: ${JSON.stringify(result)}`);
     assert.equal(result.drags, 2, `a press at the strip's top and one near its bottom each drag the window: ${JSON.stringify(result)}`);
     let action = null;
@@ -610,125 +653,138 @@ try {
   });
 
   await check("a group's member trades places inside the group, and a tab moves past the whole group", async () => {
-    const items = await run(`return tabItems("w3");`);
+    const items = await run(async () => tabItems("w3"));
     assert.equal(items.length, 4, JSON.stringify(items));
     const at = (i) => Math.round((items[i][0] + items[i][1]) / 2);
     assert.equal(await drag("w3", [[at(2), 21], [at(1), 21], [at(1) - 40, 21]]), 0, "window drags");
-    assert.deepEqual(await run(`return [loose("w3"), st().groups.grp.tabIds];`), [["g2", "g1", "x1"], ["g2", "g1"]]);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [loose(snapshot, "w3"), snapshot.groups.grp.tabIds]; }), [["g2", "g1", "x1"], ["g2", "g1"]]);
     await drag("w3", [[items[3][0] + 10, 21], [at(1), 21], [items[0][0] + 10, 21]]);
-    assert.deepEqual(await run(`return [loose("w3"), st().groups.grp.tabIds];`), [["x1", "g2", "g1"], ["g2", "g1"]]);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [loose(snapshot, "w3"), snapshot.groups.grp.tabIds]; }), [["x1", "g2", "g1"], ["g2", "g1"]]);
   });
 
   await check("a group dragged by its chip moves along the strip as one", async () => {
-    const items = await run(`return tabItems("w3");`);
+    const items = await run(async () => tabItems("w3"));
     const at = (i) => Math.round((items[i][0] + items[i][1]) / 2);
     assert.equal(await drag("w3", [[Math.round(items[1][0] + 15), 21], [at(0), 21], [items[0][0] - 20, 21]]), 0, "window drags");
-    assert.deepEqual(await run(`return [loose("w3"), st().groups.grp.tabIds];`), [["g2", "g1", "x1"], ["g2", "g1"]]);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [loose(snapshot, "w3"), snapshot.groups.grp.tabIds]; }), [["g2", "g1", "x1"], ["g2", "g1"]]);
   });
 
   await check("a tab dragged onto another window's tabs: the strip makes room at the pointer, and it lands there", async () => {
     try {
-      await run(`st().setFocusedWindow("w5"); st().setFocusedWindow("w6"); return 1;`);
-      const from = await run(`return tabItems("w5");`);
-      const into = await run(`return tabItems("w6");`);
-      const dx = 600;
+      await drive("setFocusedWindow", "w5");
+      await drive("setFocusedWindow", "w6");
+      assert.equal(await tools().request("stack", { source: "w5" }, "w6"), true, "the destination strip is above the source");
+      const from = await run(async () => tabItems("w5"));
+      const into = await run(async () => tabItems("w6"));
+      const [dx, dy] = await pointBetweenWindows("w5", "w6", [0, 0]);
       const a1 = Math.round((from[0][0] + from[0][1]) / 2);
       const between = dx + Math.round((into[0][1] + into[1][1]) / 2);
-      const { samples: seen } = await sampleDrag(`return postDrag("w5", "${a1},21;${a1},-20;${dx - 30},-20;${between - 3},21;${between - 1},22;${between},21").then(() => settle(1400));`);
+      const { samples: seen } = await sampleDrag(async () => postDrag("w5", `${a1},21;${a1},-20;${dx - 30},-20;${between - 3},${dy + 21};${between - 1},${dy + 22};${between},${dy + 21}`, 250).then(() => sleep(1400)));
       const overW6 = seen.filter((s) => s.overWindow === "w6");
       assert.ok(overW6.some((s) => s.insert && s.target?.beforeId === "b2"), JSON.stringify({ overW6: overW6.slice(-4), samples: seen.length, w6: await tabsOf("w6") }));
       assert.ok(overW6.some((s) => s.insert && s.shape === "pill"), "the pill over the strip");
       assert.deepEqual(await tabsOf("w6"), ["b1", "a1", "b2", "b3"]);
       assert.deepEqual(await tabsOf("w5"), ["a2"]);
     } finally {
-      await run(`st().closeWindow("w5"); st().closeWindow("w6"); return settle(900);`);
+      await drive("closeWindow", "w5");
+      await drive("closeWindow", "w6");
+      await sleep(900);
     }
   });
 
   await check("a background tab's card shows its own page: its last picture, else its icon and title", async () => {
     const cardOf = async (id) => {
-      const now = await run(`return items("w1");`);
+      const now = await run(async () => items("w1"));
       const i = (await order("w1")).indexOf(id);
       const x = Math.round((now[i][0] + now[i][1]) / 2);
-      return run(`${PREVIEW}
-        const out = {};
-        postDrag("w1", ${jsLiteral(`${x},21;${x},220;640,560;640,600;640,640;${x},100;${x},21`)});
-        setTimeout(() => preview().then((p) => (out.p = p)), 760);
-        return settle(2200).then(() => out.p);`);
+      return run(async () => {
+        await postDrag("w1", `${x},21;${x},220;640,560;640,600;640,640;${x},100;${x},21`);
+        await sleep(760);
+        const p = await preview();
+        await sleep(1440);
+        return p;
+      }, "preview");
+
     };
     const before = await order("w1");
     const never = await cardOf("t4");
     assert.equal(never?.shape, "card", JSON.stringify(never));
     assert.ok(never.page && never.placeholder, `placeholder ${JSON.stringify(never)}`);
-    await run(`st().activate("t2"); st().navigate("t2", "data:text/html,<body style='background:%2366aaff'><h1>t2</h1>"); return settle(3200).then(() => { st().activate("t1"); return settle(600); });`);
+    await drive("activate", "t2");
+    await drive("navigate", "t2", "data:text/html,<body style='background:%2366aaff'><h1>t2</h1>");
+    await sleep(3200);
+    await drive("activate", "t1");
+    await sleep(600);
     const shown = await cardOf("t2");
     assert.ok(shown?.page && !shown.placeholder, `its picture ${JSON.stringify(shown)}`);
     assert.deepEqual(await order("w1"), before);
   });
 
   await check("a tab pulled onto the page's right target splits with the page", async () => {
-    const width = await run(`return st().windows.w1.frame[2];`);
-    const now = await run(`return items("w1");`);
+    const width = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame[2]; });
+    const now = await run(async () => items("w1"));
     const ids = await order("w1");
     const x = Math.round((now[3][0] + now[3][1]) / 2);
     assert.equal(ids[3], "t3");
-    const { samples: state } = await sampleDrag(`return postDrag("w1", "${x},21;${x},120;${width - 260},380;${width - 255},390;${width - 250},400;${width - 250},402").then(() => settle(1700));`);
+    const { samples: state } = await sampleDrag(async () => postDrag("w1", `${x},21;${x},120;${width - 260},380;${width - 255},390;${width - 250},400;${width - 250},402`).then(() => sleep(1700)));
     assert.ok(state.some((s) => s.lifted && s.onPage), "lifted onto the page");
     assert.ok(state.some((s) => s.target?.side === "right"), `right target ${JSON.stringify(state.slice(-6))}`);
-    const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
+    const splits = await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); });
     assert.equal(splits.length, 1);
     assert.equal(splits[0].at(-1), "t3", `split ${JSON.stringify(splits)}`);
   });
 
   await check("a tab let go over the page away from a target opens in a window of its own, as in Dia", async () => {
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const id = (await order("w1")).at(-1);
-    const windows = await run(`return Object.keys(st().windows).length;`);
-    const width = await run(`return st().windows.w1.frame[2];`);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).length; });
+    const width = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame[2]; });
     const x = Math.round((now.at(-1)[0] + now.at(-1)[1]) / 2);
-    const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
+    const splits = await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); });
     const seen = await watch("w1", `${x},21;${x},200;${Math.round(width / 4)},560;${Math.round(width / 4)},740`, 1400);
     const shapes = seen.at(-1).shapes;
     assert.deepEqual(shapes.slice(0, 2), ["pill", "card"], `pill, then card: ${shapes}`);
     assert.ok(seen.every((p) => !p.key && !p.activeApp && (p.shape === "hidden" || p.ignoresMouse)), "never key or active, takes no mouse");
     assert.ok(seen.some((p) => p.shape === "card" && p.frame[2] === 209 && p.frame[3] === 110), "a 209 × 110 card");
     assert.equal(seen.at(-1).visible, false, "gone after the drop");
-    const after = await run(`return Object.keys(st().windows).map(loose);`);
+    const after = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).map(id => loose(snapshot, id)); });
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === id), JSON.stringify(after));
-    assert.deepEqual(await run(`return Object.values(st().splits).map((v) => v.tabIds);`), splits);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); }), splits);
   });
 
   await check("a tab dragged out of the window shows its picture there and tears off into a new one", async () => {
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const x = Math.round((now[2][0] + now[2][1]) / 2);
     const id = (await order("w1"))[2];
-    const windows = await run(`return Object.keys(st().windows).length;`);
-    const frame = await run(`return st().windows.w1.frame;`);
-    const seen = await watch("w1", `${x},21;${x},-40;${x + 80},-90`, 1200);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).length; });
+    const frame = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame; });
+    const seen = await watch("w1", `${x},21;${x},-40;${x + 80},-90`, 1200, 350);
     const outside = seen.filter((p) => p.shape === "card");
     assert.ok(outside.length, "a card outside the window");
     assert.ok(outside.some((p) => p.frame[1] + p.frame[3] / 2 > frame[1] + frame[3]), JSON.stringify(outside.at(-1)));
     assert.ok(seen.some((p) => p.visible && p.frame[2] === frame[2] && p.frame[3] === frame[3]), "grew to the new window");
-    const after = await run(`return Object.keys(st().windows).map(loose);`);
+    const after = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).map(id => loose(snapshot, id)); });
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === id), JSON.stringify(after));
   });
 
   await check("a split moves along the strip as one, and a pane pulled out of the window leaves it", async () => {
-    await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().newTab("w1", { index: st().windows.w1.tabIds.length }); return settle(800);`);
+    await closeOthers();
+    await drive("newTab", "w1", { index: (await model()).windows.w1.tabIds.length });
+    await sleep(800);
     const ids = await order("w1");
     const fresh = ids.at(-1);
     assert.deepEqual(ids.slice(0, 4), ["p2", "p1", "t1", "t3"]);
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const split = now[2], last = now[3];
     const y = 21;
     await drag("w1", [[Math.round(split[0] + 30), y], [Math.round(last[0]), y], [Math.round(last[1]) + 20, y]]);
     assert.deepEqual(await order("w1"), ["p2", "p1", fresh, "t1", "t3"]);
-    const moved = await run(`return items("w1");`);
+    const moved = await run(async () => items("w1"));
     const pane = Math.round(moved[3][0] + (moved[3][1] - moved[3][0]) * 0.75);
     await drag("w1", [[pane, y], [pane, -40], [pane + 40, -90]]);
-    const state = await run(`return { windows: Object.keys(st().windows).map(loose), splits: Object.values(st().splits).map((v) => v.tabIds) };`);
+    const state = await run(async () => { const snapshot = await model(); return { windows: Object.keys(snapshot.windows).map(id => loose(snapshot, id)), splits: Object.values(snapshot.splits).map((v) => v.tabIds) }; });
     assert.ok(state.windows.some((w) => w.length === 1 && w[0] === "t3"), JSON.stringify(state));
     assert.ok(!state.splits.some((v) => v.includes("t3")), JSON.stringify(state));
   });
@@ -736,50 +792,53 @@ try {
   await check("a tab dragged into the pinned tabs is pinned, and dragged back out is unpinned", async () => {
     const ids = await order("w1");
     const fresh = ids[2];
-    let now = await run(`return items("w1");`);
+    let now = await run(async () => items("w1"));
     const x = Math.round((now[2][0] + now[2][1]) / 2);
     assert.equal(await drag("w1", [[x, 21], [now[1][0], 21], [now[0][0] + 6, 21]]), 0, "window drags");
-    assert.deepEqual(await run(`return [st().windows.w1.tabIds, st().tabs[${jsLiteral(fresh)}].pinned];`), [[fresh, "p2", "p1", "t1"], true]);
-    now = await run(`return items("w1");`);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [snapshot.windows.w1.tabIds, snapshot.tabs[fresh].pinned]; }), [[fresh, "p2", "p1", "t1"], true]);
+    now = await run(async () => items("w1"));
     const cell = Math.round((now[0][0] + now[0][1]) / 2);
     await drag("w1", [[cell, 21], [now[3][0], 21], [now[3][1] - 20, 21]]);
-    assert.deepEqual(await run(`return [st().windows.w1.tabIds, st().tabs[${jsLiteral(fresh)}].pinned];`), [["p2", "p1", "t1", fresh], false]);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [snapshot.windows.w1.tabIds, snapshot.tabs[fresh].pinned]; }), [["p2", "p1", "t1", fresh], false]);
   });
 
   await check("a tab let go just past the last pinned tile is pinned after it", async () => {
     const ids = await order("w1");
-    const now = await run(`return items("w1");`);
+    const now = await run(async () => items("w1"));
     const x = Math.round((now[2][0] + now[2][1]) / 2);
     const past = now[1][1] + 17;
     assert.equal(await drag("w1", [[x, 21], [x - 20, 21], [past, 21]]), 0, "window drags");
-    assert.deepEqual(await run(`return [st().windows.w1.tabIds, st().tabs[${jsLiteral(ids[2])}].pinned];`), [ids, true]);
-    await run(`st().placeTabs([${jsLiteral(ids[2])}], { pinned: false, beforeId: ${jsLiteral(ids[3] ?? null)} }); return settle(500);`);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return [snapshot.windows.w1.tabIds, snapshot.tabs[ids[2]].pinned]; }), [ids, true]);
+    await run(async () => { await drive("placeTabs", [ids[2]], { pinned: false, beforeId: ids[3] ?? null }); return sleep(500); });
     assert.deepEqual(await order("w1"), ids);
   });
 
   await check("sidebar: a row dragged into another window's sidebar moves there", async () => {
-    const [wa, wb, id] = await run(`st().updateSettings({ tabLayout: "sidebar" });
-      const page = (n) => "data:text/html,<title>" + n + "</title>" + n;
-      const wa = st().createWindow({ frame: [100, 60, 560, 420], url: page("xa1") });
-      const wb = st().createWindow({ frame: [700, 60, 560, 420], url: page("xb1") });
-      const id = st().newTab(wb, { url: page("xb2"), background: true });
-      st().newTab(wb, { url: page("xb3"), background: true });
-      return settle(2000).then(() => [wa, wb, id]);`);
+    await drive("updateSettings", { tabLayout: "sidebar" });
+    const wa = await drive("createWindow", { frame: [100, 60, 560, 420], url: "data:text/html,<title>xa1</title>xa1" });
+    const wb = await drive("createWindow", { frame: [700, 60, 560, 420], url: "data:text/html,<title>xb1</title>xb1" });
+    const [id] = await newTabs(["xb2", "xb3"], wb);
+    await sleep(2000);
+
     try {
-      const rows = await run(`return sidebar(${jsLiteral(wb)}).then(measuredRows);`);
+      const rows = await run(async () => sidebar(wb).then(measuredRows));
       const row = rows.find((r) => r.id === id);
       assert.ok(row && row.w > 0, `a row for ${id}: ${JSON.stringify(rows)}`);
       const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-      const targetColumn = await run(`return globalThis.expo.modules.SolaraHosted.sidebarShell(${jsLiteral(wa)}).then(JSON.parse);`);
+      const targetColumn = await shell(wa);
       const [tx, ty] = await pointBetweenWindows(wb, wa, [sidebarPointX(targetColumn), sy]);
-      const probeOf = (w) => run(`return globalThis.expo.modules.SolaraSidebarDrag?.startProbe(${jsLiteral(w)}).then((t) => JSON.parse(t)) ?? null;`);
-      const refreshesOf = (w) => run(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(w)}).then(JSON.parse).then((s) => s.nativeLayoutChrome?.chromeRefreshes ?? null);`);
+      const probeOf = sidebar;
+      const refreshesOf = async w => (await layout(w)).nativeLayoutChrome?.chromeRefreshes ?? null;
+
       const ticksBefore = (await probeOf(wb))?.windowTicks;
       const refreshesBefore = await refreshesOf(wa);
-      const { seen, glow, after: glowAfter } = await run(`const seen = [], glow = [];
-        const read = () => globalThis.expo.modules.SolaraHosted.sidebarShell(${jsLiteral(wa)}).then(JSON.parse).then((s) => s?.chrome?.dropGlow ?? null);
-        const iv = setInterval(() => { seen.push(globalThis.acTabDrag.getState().overWindow ?? null); void read().then((g) => glow.push(g)); }, 40);
-        return postDrag(${jsLiteral(wb)}, ${jsLiteral(`${sx},${sy};${sx + 10},${sy + 6};-60,${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`)}).then(() => settle(1600)).then(() => { clearInterval(iv); return read().then((after) => ({ seen, glow, after })); });`);
+      const samples = await pollDrag(wb, `${sx},${sy};${sx + 10},${sy + 6};-60,${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`, 1600, async () => {
+        const s = await app.snapshot({ windowId: wa, tabDrag: true });
+        return { over: s.tabDrag.overWindow, glow: nativeWindow(s, wa).sidebarShell?.chrome?.dropGlow };
+      }, 40);
+      const seen = samples.map(s => s.over), glow = samples.map(s => s.glow);
+      const glowAfter = (await shell(wa))?.chrome?.dropGlow;
+
       assert.ok(seen.includes(wa), `over the other window during the drag: ${JSON.stringify([...new Set(seen)])}`);
       assert.ok(glow.some((g) => g > 0.5), `the target sidebar glowed during the drag: ${JSON.stringify([...new Set(glow)])}`);
       assert.equal(glowAfter, 0, "and stopped glowing after the drop");
@@ -790,29 +849,34 @@ try {
       rep.log(`cross-window drag: target chrome refreshes ${refreshesBefore} -> ${refreshesAfter}, window ticks ${ticksBefore} -> ${probeAfter?.windowTicks}`);
       const lastDrop = probeAfter?.lastDrop ?? null;
       assert.equal(lastDrop?.owned, true, `native owned the drop: ${JSON.stringify(lastDrop)}`);
-      const after = await run(`return [st().windows[${jsLiteral(wa)}]?.tabIds ?? [], st().windows[${jsLiteral(wb)}]?.tabIds ?? []];`);
+      const after = await run(async () => { const snapshot = await model(); return [snapshot.windows[wa]?.tabIds ?? [], snapshot.windows[wb]?.tabIds ?? []]; });
       assert.ok(after[0].includes(id), `${id} moved: ${JSON.stringify(after)}`);
       assert.ok(!after[1].includes(id), `${id} left its window: ${JSON.stringify(after)}`);
-      const shown = await run(`return sidebar(${jsLiteral(wb)}).then((p) => measuredRows(p).map((i) => i.id));`);
+      const shown = await run(async () => sidebar(wb).then((p) => measuredRows(p).map((i) => i.id)));
       assert.ok(!shown.includes(id), `its old sidebar dropped the row: ${JSON.stringify(shown)}`);
     } finally {
-      await run(`st().closeWindow(${jsLiteral(wa)}); st().closeWindow(${jsLiteral(wb)}); return settle(900);`);
+      await drive("closeWindow", wa);
+      await drive("closeWindow", wb);
+      await sleep(900);
     }
   });
 
-  const twoWindows = (a, b) => run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id);
-      st().updateSettings({ tabLayout: "sidebar" });
-      const page = (n) => "data:text/html,<title>" + n + "</title>" + n;
-      const wa = st().createWindow({ frame: ${jsLiteral(a)}, url: page("ya1") });
-      const wb = st().createWindow({ frame: ${jsLiteral(b)}, url: page("yb1") });
-      const ia = st().newTab(wa, { url: page("ya2"), background: true });
-      const ib = st().newTab(wb, { url: page("yb2"), background: true });
-      st().newTab(wb, { url: page("yb3"), background: true });
-      return settle(2000).then(() => [wa, wb, ia, ib]);`);
+  const twoWindows = async (a, b) => {
+    await closeOthers();
+    await drive("updateSettings", { tabLayout: "sidebar" });
+    const page = n => "data:text/html,<title>" + n + "</title>" + n;
+    const wa = await drive("createWindow", { frame: a, url: page("ya1") });
+    const wb = await drive("createWindow", { frame: b, url: page("yb1") });
+    const [ia] = await newTabs(["ya2"], wa);
+    const [ib] = await newTabs(["yb2", "yb3"], wb);
+    await sleep(2000);
+    return [wa, wb, ia, ib];
+  };
+
   const nativeProbe = async (w) => {
     let value;
     const native = await untilSnapshot("native sidebar drag state", async (s) => {
-      value = await run(`return globalThis.expo.modules.SolaraSidebarDrag?.startProbe(${jsLiteral(w)}).then((t) => JSON.parse(t)) ?? null;`);
+      value = await sidebar(w);
       const current = nativeWindow(s, w)?.sidebarDrag;
       return value === null ? current === null : current && ["active", "external", "gapKey", "pitch", "escaping", "landed", "folderPanel", "lastDrop"].every((key) => isDeepStrictEqual(current[key], value[key]));
     }, 5000, { windowId: w, fields: ["windows.sidebarDrag"] });
@@ -832,7 +896,9 @@ try {
   const live = async () => {
     let value;
     const native = await untilSnapshot("native drag ownership and focus", async (s) => {
-      value = await run(`const s = st(); return { focused: s.ui.focusedWindowId, windows: Object.keys(s.windows), tabs: Object.fromEntries(Object.entries(s.tabs).map(([id, t]) => [id, t.windowId])), dragging: globalThis.acTabDrag.getState().tabIds.length };`);
+      const current = await model();
+      value = { focused: current.ui.focusedWindowId, windows: Object.keys(current.windows),
+        tabs: Object.fromEntries(Object.entries(current.tabs).map(([id, t]) => [id, t.windowId])), dragging: (await readDrag()).drag.tabIds.length };
       return s.focusedWindowId === value.focused && s.tabDrag.tabIds.length === value.dragging;
     });
     assert.equal(native.focusedWindowId, value.focused);
@@ -841,7 +907,7 @@ try {
     assert.equal(native.tabDrag.tabIds.length, value.dragging);
     return value;
   };
-  const closeAll = () => run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); return settle(900);`);
+  const closeAll = async () => { await closeOthers(); await sleep(900); };
 
   await check("sidebar: a row let go over another window that covers its own lands in the window on top", async () => {
     const [wa, wb, ia] = await twoWindows(sidebarPosition === "right" ? [400, 60, 560, 420] : [100, 60, 560, 420], sidebarPosition === "right" ? [100, 100, 560, 420] : [400, 100, 560, 420]);
@@ -849,10 +915,17 @@ try {
       const row = await rowIn(wa, ia);
       assert.ok(row && row.w > 0, `a row for ${ia}`);
       const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-      const destination = await run(`return globalThis.expo.modules.SolaraHosted.sidebarShell(${jsLiteral(wb)}).then(JSON.parse);`);
+      await drive("setFocusedWindow", wb);
+      assert.equal(await tools().request("stack", { source: wa }, wb), true, "the destination covers the source");
+      const destination = await shell(wb);
       assert.ok(destination?.frame?.[2] > 0, "the covering window has an actual sidebar column");
       const [tx, ty] = await pointBetweenWindows(wa, wb, [sidebarPointX(destination), 200]);
-      await run(`return postDrag(${jsLiteral(wa)}, ${jsLiteral(`${sx},${sy};${sx + 10},${sy + 6};${tx - 50},${ty};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`)}).then(() => settle(1600));`);
+      await run(async () => {
+        await postDrag(wa, `${sx},${sy};${sx + 10},${sy + 6};${tx - 50},${ty};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`, 350);
+        await sleep(400);
+        assert.equal(await act(wb, "ns:front"), "visible=1", "the covering window is in front during the drag");
+        await sleep(1500);
+      });
       const after = await live();
       assert.equal(after.tabs[ia], wb, `${ia} moved into the covering window: ${JSON.stringify(after.tabs)}`);
     } finally {
@@ -866,10 +939,13 @@ try {
       const row = await rowIn(wb, ib);
       assert.ok(row && row.w > 0, `a row for ${ib}`);
       const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-      const targetColumn = await run(`return globalThis.expo.modules.SolaraHosted.sidebarShell(${jsLiteral(wa)}).then(JSON.parse);`);
+      const targetColumn = await shell(wa);
       const [tx, ty] = await pointBetweenWindows(wb, wa, [sidebarPointX(targetColumn), sy]);
-      await run(`setTimeout(() => st().closeWindow(${jsLiteral(wa)}), 900);
-        return postDrag(${jsLiteral(wb)}, ${jsLiteral(`${sx},${sy};${sx + 10},${sy + 6};-60,${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty};${tx + 1},${ty}`)}).then(() => settle(1800));`);
+      await postDrag(wb, `${sx},${sy};${sx + 10},${sy + 6};-60,${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty};${tx + 1},${ty}`);
+      await sleep(900);
+      await drive("closeWindow", wa);
+      await sleep(900);
+
       const after = await live();
       assert.ok(!after.windows.includes(wa), "the target closed");
       assert.ok(after.windows.includes(after.tabs[ib]), `${ib} is in a live window: ${JSON.stringify(after)}`);
@@ -886,15 +962,17 @@ try {
       const row = await rowIn(wb, ib);
       assert.ok(row && row.w > 0, `a row for ${ib}`);
       const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-      await run(`setTimeout(() => st().closeWindow(${jsLiteral(wb)}), 500);
-        postDrag(${jsLiteral(wb)}, ${jsLiteral(`${sx},${sy};${sx + 10},${sy + 6};${sx + 10},${sy + 60};${sx + 10},${sy + 120};${sx + 10},${sy + 180}`)}).catch(() => {});
-        return settle(2200);`);
+      await postDrag(wb, `${sx},${sy};${sx + 10},${sy + 6};${sx + 10},${sy + 60};${sx + 10},${sy + 120};${sx + 10},${sy + 180}`);
+      await sleep(500);
+      await drive("closeWindow", wb);
+      await sleep(1700);
+
       const after = await live();
       assert.ok(!after.windows.includes(wb), "the source closed");
       assert.equal(after.dragging, 0, "no drag left");
       let preview;
       const nativePreview = await untilSnapshot("native drag picture gone", async (s) => {
-        preview = await run(`return globalThis.expo.modules.SolaraShell.devDragPreviewState();`);
+        preview = (await readDrag()).preview;
         assert.equal(preview.visible, false, "no drag picture left");
         return s.dragPreview.visible === preview.visible;
       });
@@ -906,15 +984,21 @@ try {
   });
 
   await check("sidebar: a drag pulled back from the page and let go at once in the sidebar opens no window", async () => {
-    await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().updateSettings({ tabLayout: "sidebar" }); return settle(1200);`);
-    const rows = await run(`return sidebar("w1").then(measuredRows);`);
+    await closeOthers();
+    await drive("updateSettings", { tabLayout: "sidebar" });
+    await sleep(1200);
+    const rows = await run(async () => sidebar("w1").then(measuredRows));
     const row = rows.filter((r) => r.ids.length === 1).sort((a, b) => a.y - b.y).at(-1);
     assert.ok(row, JSON.stringify(rows));
     const before = await live();
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const page = Math.round(sidebarPosition === "right" ? row.x - 200 : row.x + row.w + 200), back = Math.round(sidebarPosition === "right" ? row.x + 10 : row.x + row.w - 10);
-    const seen = await run(`const seen = []; const iv = setInterval(() => { const d = globalThis.acTabDrag.getState(); seen.push([Math.round(d.x), Math.round(d.y), d.outside, d.overWindow, d.onPage].join()); }, 20);
-      return postDrag("w1", ${jsLiteral(`${sx},${sy};${sx + 10},${sy + 6};${page},400;${page + 2},404;${page},406;${back},${sy}`)}).then(() => settle(1600)).then(() => { clearInterval(iv); return [...new Set(seen)]; });`);
+    const { samples } = await sampleDrag(async () => {
+      await postDrag("w1", `${sx},${sy};${sx + 10},${sy + 6};${page},400;${page + 2},404;${page},406;${back},${sy}`);
+      await sleep(1600);
+    });
+    const seen = [...new Set(samples.map(d => [Math.round(d.x), Math.round(d.y), d.outside, d.overWindow, d.onPage].join()))];
+
     const after = await live();
     const lastDrop = (await nativeProbe("w1"))?.lastDrop ?? null;
     await closeAll();
@@ -924,15 +1008,15 @@ try {
   });
 
   await check("sidebar: the native split drop commits once across duplicate releases", async () => {
-    const id = await evaluate(`${HELPERS}
-      for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id);
-      st().updateSettings({ tabLayout: "sidebar" });
-      const s = st(), active = s.windows.w1.activeTabIds[s.windows.w1.profileId];
-      const split = Object.values(s.splits).find((v) => v.tabIds.includes(active));
-      if (split) s.separateSplit(split.id);
-      return s.newTab("w1", { url: "data:text/html,split-release", background: true });`);
+    await closeOthers();
+    await drive("updateSettings", { tabLayout: "sidebar" });
+    const s = await model(), active = s.windows.w1.activeTabIds[s.windows.w1.profileId];
+    const split = Object.values(s.splits).find(v => v.tabIds.includes(active));
+    if (split) await drive("separateSplit", split.id);
+    const id = await drive("newTab", "w1", { url: "data:text/html,split-release", background: true });
+
     assert.ok(id, "created a separate tab for the drop");
-    await evaluate(`return globalThis.expo.modules.SolaraSidebarDrag.startProbe("w1");`);
+    await sidebar("w1");
     const rowInSnapshot = (s) => nativeWindow(s, "w1")?.sidebarDrag?.items.find(
       (item) => item.kind === "row" && item.tabIds.length === 1 && item.tabIds[0] === id);
     const before = await untilSnapshot("source sidebar row", rowInSnapshot, 5000, {
@@ -940,11 +1024,12 @@ try {
     });
     const row = rowInSnapshot(before);
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-    const nativePage = await evaluate(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((s) => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);`);
+    const nativePage = await layout("w1").then(s => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);
     const left = Math.round(nativePage[0] + Math.min(140, nativePage[2] / 4));
-    await evaluate(`${HELPERS}
-      return postDrag("w1", ${jsLiteral(`${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398`)})
-        .then(() => settle(1600)).then(() => act("w1", ${jsLiteral(`mouse:up:${left + 6},398`)}));`);
+    await postDrag("w1", `${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398`);
+    await sleep(1600);
+    await act("w1", `mouse:up:${left + 6},398`);
+
     const after = await untilSnapshot("native split after two releases", (s) =>
       s.tabDrag.tabIds.length === 0 && s.splits.filter((split) => split.tabIds.includes(id)).length === 1);
     assert.deepEqual(after.windows.map((w) => w.id).sort(), before.windows.map((w) => w.id).sort());
@@ -952,16 +1037,21 @@ try {
   });
 
   await check("sidebar: Esc and the release in the same moment end the drag once, and the next drag still works", async () => {
-    await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); for (let i = 0; i < 3; i++) st().newTab("w1", { background: true }); return settle(1500);`);
-    const rows = await run(`return sidebar("w1").then(measuredRows);`);
+    await closeOthers();
+    for (let i = 0; i < 3; i++) await drive("newTab", "w1", { background: true });
+    await sleep(1500);
+    const rows = await run(async () => sidebar("w1").then(measuredRows));
     const loose = rows.filter((r) => r.ids.length === 1).sort((a, b) => a.y - b.y);
     assert.ok(loose.length >= 3, JSON.stringify(rows));
     const [a, b] = loose;
     const before = await live();
     const ax = Math.round(a.x + a.w / 2), ay = Math.round(a.y + a.h / 2);
     const to = Math.round(b.y + b.h * 0.8);
-    await run(`setTimeout(() => ac.shell.devTypeKeys("key", "\\u001b", 0), ${jsLiteral(150 + 16 * 12 * 2)});
-      return postDrag("w1", ${jsLiteral(`${ax},${ay};${ax},${ay + 10};${ax},${to}`)}).then(() => settle(1600));`);
+    await postDrag("w1", `${ax},${ay};${ax},${ay + 10};${ax},${to}`);
+    await sleep(150 + 16 * 12 * 2);
+    await escape();
+    await sleep(1066);
+
     const after = await live();
     assert.equal(after.windows.length, before.windows.length, "no new window");
     assert.equal(after.dragging, 0, "no drag left");
@@ -970,27 +1060,30 @@ try {
       assert.equal(probe?.escaping, false, "Esc is no longer captured");
       assert.equal(probe?.active, false, "the sidebar isn't dragging");
     }
-    const order = await run(`return st().windows.w1.tabIds;`);
-    const fresh = await run(`return sidebar("w1").then(measuredRows);`);
+    const order = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.tabIds; });
+    const fresh = await run(async () => sidebar("w1").then(measuredRows));
     const [c, d] = fresh.filter((r) => r.ids.length === 1).sort((x, y) => x.y - y.y);
     const cx = Math.round(c.x + c.w / 2), cy = Math.round(c.y + c.h / 2);
-    await run(`return postDrag("w1", ${jsLiteral(`${cx},${cy};${cx},${cy + 10};${cx},${Math.round(d.y + d.h * 0.8)}`)}).then(() => settle(1600));`);
-    assert.notDeepEqual(await run(`return st().windows.w1.tabIds;`), order, "the next drag reordered");
+    await run(async () => postDrag("w1", `${cx},${cy};${cx},${cy + 10};${cx},${Math.round(d.y + d.h * 0.8)}`).then(() => sleep(1600)));
+    assert.notDeepEqual(await run(async () => { const snapshot = await model(); return snapshot.windows.w1.tabIds; }), order, "the next drag reordered");
   });
 
-  const sidebarRows = () => run(`return sidebar("w1").then(measuredRows);`);
-  const looseRow = () => run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id);
-    for (const v of Object.values(st().splits)) st().separateSplit(v.id);
-    st().newTab("w1", { url: "data:text/html,<title>xo</title>xo", background: true }); st().newTab("w1", { url: "data:text/html,<title>xp</title>xp", background: true });
-    return settle(1500);`).then(sidebarRows).then((rows) => rows.filter((r) => r.ids.length === 1).sort((a, b) => a.y - b.y));
+  const sidebarRows = () => run(async () => sidebar("w1").then(measuredRows));
+  const looseRow = async () => {
+    await closeOthers();
+    await separate();
+    await newTabs(["xo", "xp"]);
+    await sleep(1500);
+    return (await sidebarRows()).filter(r => r.ids.length === 1).sort((a, b) => a.y - b.y);
+  };
 
   await check("sidebar: a row dragged out of the window shows its picture there and tears off into a new one", async () => {
-    await run(`st().updateSettings({ tabLayout: "sidebar" }); return settle(1500);`);
+    await run(async () => { await drive("updateSettings", { tabLayout: "sidebar" }); return sleep(1500); });
     const rows = await looseRow();
     const row = rows.at(-1);
     assert.ok(row && row.w > 0, JSON.stringify(rows));
-    const windows = await run(`return Object.keys(st().windows).length;`);
-    const frame = await run(`return st().windows.w1.frame;`);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).length; });
+    const frame = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame; });
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const seen = await watch("w1", `${sx},${sy};${sx + 10},${sy + 6};${sx},-40;${sx + 80},-90`, 1400, 350);
     const outside = seen.filter((p) => p.shape === "card");
@@ -998,7 +1091,7 @@ try {
     assert.ok(outside.some((p) => p.frame[1] + p.frame[3] / 2 > frame[1] + frame[3]), JSON.stringify(outside.at(-1)));
     assert.ok(seen.some((p) => p.visible && p.frame[2] === frame[2] && p.frame[3] === frame[3]), "grew to the new window");
     await waitForPreviewToDisappear();
-    const after = await run(`return Object.keys(st().windows).map(loose);`);
+    const after = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).map(id => loose(snapshot, id)); });
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === row.id), JSON.stringify({ row, after }));
   });
@@ -1007,45 +1100,52 @@ try {
     const rows = await looseRow();
     const row = rows.at(-1);
     assert.ok(row && row.w > 0, JSON.stringify(rows));
-    const windows = await run(`return Object.keys(st().windows).length;`);
-    const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
+    const windows = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).length; });
+    const splits = await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); });
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const px = Math.round(sidebarPosition === "right" ? row.x - 160 : row.x + row.w + 160);
     const seen = await watch("w1", `${sx},${sy};${sx + 10},${sy + 6};${px},560;${px},740`, 1400);
     assert.ok(seen.some((p) => p.shape === "card" && p.frame[2] === 209 && p.frame[3] === 110), `a 209 × 110 card: ${JSON.stringify(seen.at(-1))}`);
     await waitForPreviewToDisappear();
-    const after = await run(`return Object.keys(st().windows).map(loose);`);
+    const after = await run(async () => { const snapshot = await model(); return Object.keys(snapshot.windows).map(id => loose(snapshot, id)); });
     assert.equal(after.length, windows + 1, JSON.stringify(after));
     assert.ok(after.some((ids) => ids.length === 1 && ids[0] === row.id), JSON.stringify({ row, after }));
-    assert.deepEqual(await run(`return Object.values(st().splits).map((v) => v.tabIds);`), splits);
+    assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); }), splits);
   });
 
   await check("sidebar: a row dragged onto the page's left target splits", async () => {
-    await run(`for (const id of Object.keys(st().windows)) if (id !== "w1") st().closeWindow(id); st().updateSettings({ tabLayout: "sidebar" }); return settle(1500);`);
+    await closeOthers();
+    await drive("updateSettings", { tabLayout: "sidebar" });
+    await sleep(1500);
     const rows = await sidebarRows();
     const row = rows.find((r) => r.id === "t2") ?? rows[0];
     assert.ok(row, "a sidebar row");
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
-    const nativePage = await run(`return globalThis.expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((s) => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);`);
+    const nativePage = await layout("w1").then(s => s.layout?.pages?.[s.layout.selectedTabId] ?? s.card);
     const left = Math.round(nativePage[0] + Math.min(140, nativePage[2] / 4));
-    const { samples: state } = await sampleDrag(`return postDrag("w1", "${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398").then(() => settle(1700));`);
+    const { samples: state } = await sampleDrag(async () => postDrag("w1", `${sx},${sy};${sx + 40},${sy + 20};${left},380;${left + 4},390;${left + 6},396;${left + 6},398`).then(() => sleep(1700)));
     assert.ok(state.some((d) => d.target?.side === "left"), `left target ${JSON.stringify(state.filter((d) => d.tabIds.length).slice(-5))}`);
-    const splits = await run(`return Object.values(st().splits).map((v) => v.tabIds);`);
+    const splits = await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); });
     assert.ok(splits.some((ids) => ids[0] === row.id), JSON.stringify(splits));
   });
   await check("sidebar: nothing moves as a drag starts or ends (the pin target takes no room)", async () => {
-    const rows = () => run(`return sidebar("w1").then((p) => visibleItems(p).filter((i) => i.kind === "row" || i.kind === "group").map((i) => [i.key, i.x, i.y, i.w, i.h]));`);
-    await run(`const pinned = st().windows.w1.tabIds.filter((id) => st().tabs[id].pinned); if (pinned.length) st().placeTabs(pinned, { pinned: false, beforeId: null }); return settle(800);`);
+    const rows = () => run(async () => sidebar("w1").then((p) => visibleItems(p).filter((i) => i.kind === "row" || i.kind === "group").map((i) => [i.key, i.x, i.y, i.w, i.h])));
+    const current = await model();
+    const pinned = current.windows.w1.tabIds.filter(id => current.tabs[id].pinned);
+    if (pinned.length) await drive("placeTabs", pinned, { pinned: false, beforeId: null });
+    await sleep(800);
     const start = (await rows()).sort((a, b) => a[2] - b[2]);
     const top = start.find(([key]) => key.startsWith("t:"));
     assert.ok(top, JSON.stringify(start));
     const [key, x, y, w, h] = top;
     const sx = Math.round(x + w / 2), sy = Math.round(y + h / 2);
-    const during = await run(`postDrag("w1", ${jsLiteral(`${sx},${sy};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8}`)});
-      return settle(150 + 12 * 16 * 2 + 150).then(() => sidebar("w1")).then((p) => ({
-        rows: visibleItems(p).filter((i) => (i.kind === "row" || i.kind === "group") && i.key !== ${jsLiteral(key)}).map((i) => [i.key, i.x, i.y, i.w, i.h]),
-        ghost: p.active, zone: !!p.regions.tiles }));`);
-    await run(`return settle(1500);`);
+    await postDrag("w1", `${sx},${sy};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8};${sx},${sy + 8}`);
+    await sleep(150 + 12 * 16 * 2 + 150);
+    const during = await sidebar("w1").then(p => ({
+      rows: visibleItems(p).filter(i => (i.kind === "row" || i.kind === "group") && i.key !== key).map(i => [i.key, i.x, i.y, i.w, i.h]),
+      ghost: p.active, zone: !!p.regions.tiles }));
+
+    await run(async () => sleep(1500));
     const end = await rows();
     const at = (list) => Object.fromEntries(list.map(([k, x, y]) => [k, [x, y]]));
     const [s0, s1, s2] = [at(start), at(during.rows), at(end)];
@@ -1061,15 +1161,18 @@ try {
   });
 
   await check("sidebar: a row let go between two others settles into its place, where the row then is", async () => {
-    await run(`st().newTab("w1"); st().newTab("w1"); st().newTab("w1"); return settle(1200);`);
+    for (let i = 0; i < 3; i++) await drive("newTab", "w1");
+    await sleep(1200);
     const rows = await sidebarRows();
     rows.sort((a, b) => a.y - b.y);
     assert.ok(rows.length >= 3, JSON.stringify(rows));
     const row = rows[0];
     const sx = Math.round(row.x + row.w / 2), sy = Math.round(row.y + row.h / 2);
     const to = Math.round(rows[1].y + rows[1].h * 0.8);
-    await run(`return globalThis.expo.modules.SolaraSidebarDrag.clearLanded("w1")
-      .then(() => postDrag("w1", ${jsLiteral(`${sx},${sy};${sx},${sy + 10};${sx},${to}`)})).then(() => settle(1500));`);
+    await tools().strip("clearLanded");
+    await postDrag("w1", `${sx},${sy};${sx},${sy + 10};${sx},${to}`);
+    await sleep(1500);
+
     const { landed, items } = await nativeProbe("w1");
     const out = { landed, row: items.find((item) => item.key === landed?.key) };
     assert.equal(out.landed?.key, `t:${row.id}`, JSON.stringify({ out, row, rows }));
@@ -1077,12 +1180,19 @@ try {
   });
 
   await check("sidebar auto-hidden: a row dragged within the peeking sidebar reorders instead of splitting, and Esc cancels a drag", async () => {
-    const PEEKING = `(!!globalThis.acLayout.peek.w1?.live || "w1" in globalThis.acLayout.dockMotion.getState().peeks)`;
-    const edge = (p) => run(`return ac.shell.devLeftEdgePointer("w1", ${jsLiteral(p)}).then(() => settle(500)).then(() => ${PEEKING});`);
-    await run(`for (const v of Object.values(st().splits)) st().separateSplit(v.id); if (st().windows.w1.sidebarOpen) st().toggleSidebar("w1"); return settle(900);`);
+    const edge = async p => {
+      await app.probe("sidebar.driver", { action: "edge", windowId: "w1", x: p?.x ?? null, y: p?.y ?? null });
+      await sleep(500);
+      return !!(await layout("w1")).sidebarDock?.live;
+    };
+    await separate();
+    if ((await model()).windows.w1.sidebarOpen) await drive("toggleSidebar", "w1");
+    await sleep(900);
+
     try {
-      const windowWidth = await run(`return st().windows.w1.frame[2];`);
-      await edge({ x: sidebarEdgeX(windowWidth, -4), y: 300 });
+      await app.probe("sidebar.driver", { action: "edgeActive", windowId: "w1", active: true });
+      const windowWidth = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame[2]; });
+      await edge({ x: sidebarEdgeX(windowWidth, 3), y: 300 });
       assert.equal(await edge({ x: sidebarEdgeX(windowWidth, 120), y: 300 }), true, "the sidebar peeks");
       const rows = (await sidebarRows()).filter((r) => r.section === "list" && r.x > 0).sort((a, b) => a.y - b.y);
       assert.ok(rows.length >= 3, JSON.stringify(rows));
@@ -1091,48 +1201,61 @@ try {
       await assertSidebarPeekCoverage(app, "w1", [sx, sy]);
       await assertSidebarPeekCoverage(app, "w1", [sx, to]);
       const before = await order("w1");
-      const { samples } = await sampleDrag(`return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${sx},${to}").then(() => settle(1600));`);
+      const { samples } = await sampleDrag(async () => postDrag("w1", `${sx},${sy};${sx},${sy + 10};${sx},${to};${sx},${to}`).then(() => sleep(1600)));
       const seen = samples.filter((d) => d.sourceWindow === "w1" && d.tabIds.includes(a.id));
       assert.ok(seen.length, "a live drag in the peeking sidebar");
-      assert.deepEqual(await run(`return Object.values(st().splits).map((v) => v.tabIds);`), [], "no split");
+      assert.deepEqual(await run(async () => { const snapshot = await model(); return Object.values(snapshot.splits).map((v) => v.tabIds); }), [], "no split");
       assert.ok(seen.every((d) => !d.onPage && !d.target?.side), `no page target under the sidebar: ${JSON.stringify(seen.slice(-3))}`);
       const after = await order("w1");
       assert.ok(after.indexOf(a.id) > after.indexOf(c.id), `${a.id} moved below ${c.id}: ${before} -> ${after}`);
-      assert.equal(await run(`return ${PEEKING};`), true, "the sidebar stayed out");
+      assert.ok((await layout("w1")).sidebarDock?.live, "the sidebar stayed out");
       const hold = Array.from({ length: 6 }, () => `${sx},${to}`).join(";");
       const start = performance.now();
-      const { samples: cancelSamples, result: cancelledOrder } = await sampleDrag(`setTimeout(() => ac.shell.devTypeKeys("key", "\\u001b", 0), ${150 + 16 * 12 * 2 + 200});
-        return postDrag("w1", "${sx},${sy};${sx},${sy + 10};${sx},${to};${hold}").then(() => settle(${150 + 16 * 12 * 8 + 600})).then(() => st().windows.w1.tabIds);`);
+      const { samples: cancelSamples, result: cancelledOrder } = await sampleDrag(async () => {
+        await postDrag("w1", `${sx},${sy};${sx},${sy + 10};${sx},${to};${hold}`);
+        await sleep(150 + 16 * 12 * 2 + 200);
+        await escape();
+        await sleep(16 * 12 * 6 + 400);
+        return (await model()).windows.w1.tabIds;
+      });
+
       const began = cancelSamples.findIndex((d) => d.sourceWindow === "w1" && d.tabIds.length > 0);
       const ended = began < 0 ? undefined : cancelSamples.slice(began + 1).find((d) => d.tabIds.length === 0)?.at;
       assert.deepEqual(cancelledOrder, after, "Esc: nothing moved");
       assert.ok(ended !== undefined && ended - start < 150 + 16 * 12 * 7, `Esc ended the drag before the release: ${ended === undefined ? "unobserved" : ended - start}`);
       assert.equal(await edge({ x: 800, y: 400 }), false, "it hides once the pointer leaves");
     } finally {
-      await run(`return ac.shell.devLeftEdgePointer("w1", null).then(() => { if (!st().windows.w1.sidebarOpen) st().toggleSidebar("w1"); return settle(900); });`);
+      await edge(null);
+      await app.probe("sidebar.driver", { action: "edgeActive", windowId: "w1", active: null });
+      if (!(await model()).windows.w1.sidebarOpen) await drive("toggleSidebar", "w1");
+      await sleep(900);
     }
   });
 
   await check("sidebar: the empty room under the rows moves the window, and a double-click there still opens a tab", async () => {
-    const column = await run(`return globalThis.expo.modules.SolaraHosted.sidebarShell("w1").then(JSON.parse);`);
-    const x = sidebarPointX(column), height = await run(`return st().windows.w1.frame[3];`);
+    const column = await shell("w1");
+    const x = sidebarPointX(column), height = await run(async () => { const snapshot = await model(); return snapshot.windows.w1.frame[3]; });
     const emptyRoom = /^(\S*WindowDragRegion|SolaraUI\.SidebarDocumentView)\b/;
     let y = height - 140;
-    while (y < height - 60 && !emptyRoom.test(await run(`return win("w1").then((n) => C.devWindow(n, ${jsLiteral(`hit:${x},${y}`)}));`))) y += 10;
+    while (y < height - 60 && !emptyRoom.test(await act("w1", `hit:${x},${y}`))) y += 10;
     const nativeHit = await nativeSnapshot({ windowId: "w1", dragPoints: [{ x, y }], fields: ["windows.dragPoints"] });
-    const result = await run(`
-      return win("w1").then((n) => {
-        const frame = () => C.chromeWindows().then((ws) => ws.find((w) => w.window === n).frame);
-        const click = (count) => C.devWindow(n, ${jsLiteral(`mouse:down:${x},${y},`)} + count).then(() => settle(30)).then(() => C.devWindow(n, ${jsLiteral(`mouse:up:${x},${y},`)} + count)).then(() => settle(60));
-        const out = { tabs: st().windows.w1.tabIds.length };
-        return C.devWindow(n, ${jsLiteral(`hit:${x},${y}`)}).then((h) => { out.hit = h; return C.devWindow(n, "windowDrags"); })
-          .then(() => click(1)).then(() => settle(300))
-          .then(() => C.devWindow(n, "windowDrags")).then((d) => { out.drags = Number(d.split("\\n")[0]); return frame(); })
-          .then((f) => { out.before = f; return click(1).then(() => click(2)); }).then(() => settle(900)).then(frame)
-          .then((f) => { out.after = f; out.opened = st().windows.w1.tabIds.length - out.tabs; return out; });
-      });`);
+    const result = await run(async () => {
+      const n = await win("w1");
+      const tabs = (await model()).windows.w1.tabIds.length;
+      const hit = await act("w1", `hit:${x},${y}`);
+      await readCount();
+      await emptyClick(x, y, 1);
+      await sleep(300);
+      const drags = await readCount();
+      const before = await frame(n);
+      await emptyClick(x, y, 1);
+      await emptyClick(x, y, 2);
+      await sleep(900);
+      return { hit, drags, before, after: await frame(n), opened: (await model()).windows.w1.tabIds.length - tabs };
+    }, "window");
+
     assert.match(result.hit, emptyRoom, "the empty sidebar is the drag region's");
-    assert.equal(nativeWindow(nativeHit, "w1").dragPoints[0].hit, result.hit, "native empty sidebar hit chain beside JS");
+    assert.equal(nativeWindow(nativeHit, "w1").dragPoints[0].hit, result.hit, "native empty sidebar hit chain matches the probe receipt");
     assert.equal(result.drags, 1, "a press there drags the window");
     assert.equal(result.opened, 1, "a double-click opens a tab");
     assert.equal(result.after, result.before, "and doesn't zoom the window");
@@ -1142,7 +1265,7 @@ try {
   const cells = async () => (await nativeProbe("w1")).items
     .filter((i) => i.w > 0 && (i.kind === "tile" || i.section === "folder"))
     .map((i) => ({ ...i, folder: i.folderId, id: i.tabIds[0] })).sort(byPosition);
-  const FOLDERS = `const folderOf = (id) => st().tabs[id]?.tileFolder?.id ?? null;`;
+  const folderOf = async id => (await model()).tabs[id]?.tileFolder?.id ?? null;
   const centre = (cell) => [Math.round(cell.x + cell.w / 2), Math.round(cell.y + cell.h / 2)];
   const panelRows = () => nativeProbe("w1").then((p) => p.items.filter((i) => i.section === "folder" && i.kind === "row").map((i) => ({ id: i.tabIds[0], x: i.x, y: i.y, w: i.w, h: i.h })));
   const panelOpen = () => nativeProbe("w1").then((p) => p.folderPanel != null);
@@ -1150,18 +1273,20 @@ try {
   let folderTabs = [];
 
   await check("sidebar: a tile held over another tile's centre makes a folder of the two there, as on iOS", async () => {
-    folderTabs = await run(`const ids = ["fa", "fb", "fc"].map((n) => st().newTab("w1", { url: "data:text/html,<title>" + n + "</title>" + n, background: true })); st().pinTabs(ids, true); return settle(1000).then(() => ids);`);
+    folderTabs = await newTabs(["fa", "fb", "fc"]);
+    await drive("pinTabs", folderTabs, true);
+    await sleep(1000);
     const [a, , cc] = folderTabs;
     const tiles = await cells();
     const from = tiles.find((t) => t.id === a);
     const onto = tiles.find((t) => t.id === cc);
     assert.ok(from && onto, JSON.stringify(tiles));
     const order = tiles.filter((t) => t.id !== a).map((t) => (t.id === cc ? "folder" : t.key));
-    const passing = await run(`const seen = []; const iv = setInterval(() => sidebar("w1").then((p) => seen.push(p.marks.folderTarget)), 40);
-      return act("w1", "windowDrags").then(() => postDrag("w1", ${jsLiteral(held([centre(from), [centre(from)[0] + 10, centre(from)[1]], [centre(onto)[0] - 14, centre(onto)[1]], centre(onto)], 5).map((p) => p.join(",")).join(";"))}))
-        .then(() => settle(2400)).then(() => { clearInterval(iv); return seen; });`);
+    const path = held([centre(from), [centre(from)[0] + 10, centre(from)[1]], [centre(onto)[0] - 14, centre(onto)[1]], centre(onto)], 5);
+    const passing = await pollDrag("w1", path.map(p => p.join(",")).join(";"), 2400, async () => (await sidebar("w1")).marks.folderTarget, 40);
+
     assert.ok(passing.includes(`t:${cc}`), `the target is marked while held: ${JSON.stringify([...new Set(passing)])}`);
-    const [fa, fc] = await run(`${FOLDERS} return [folderOf(${jsLiteral(a)}), folderOf(${jsLiteral(cc)})];`);
+    const [fa, fc] = await Promise.all([folderOf(a), folderOf(cc)]);
     assert.ok(fa && fa === fc, `one folder: ${fa} ${fc}`);
     const after = await cells();
     const folder = after.find((t) => t.folder === fa);
@@ -1178,16 +1303,17 @@ try {
     const folder = tiles.find((t) => t.folder && t.folder === tiles.find((x) => x.folder)?.folder);
     assert.ok(from && folder, JSON.stringify(tiles));
     await drag("w1", held([centre(from), [centre(from)[0] + 10, centre(from)[1]], centre(folder)], 1));
-    const ids = await run(`${FOLDERS} return [folderOf(${jsLiteral(a)}), folderOf(${jsLiteral(b)})];`);
+    const ids = await Promise.all([folderOf(a), folderOf(b)]);
     assert.ok(ids[0] && ids[0] === ids[1], `b joined: ${JSON.stringify(ids)}`);
   });
 
   await check("sidebar: members dragged out of the folder's panel leave it, and the last one left turns back into a tile", async () => {
     const [a, b, cc] = folderTabs;
-    const folderId = await run(`${FOLDERS} return folderOf(${jsLiteral(cc)});`);
+    const folderId = await folderOf(cc);
     for (const id of [a, b]) {
       const tile = (await cells()).find((t) => t.folder === folderId);
-      await run(`return act("w1", ${jsLiteral(`click:${centre(tile).join(",")}`)}).then(() => settle(700));`);
+      await act("w1", "click:" + centre(tile).join(","));
+      await sleep(700);
       const rows = await panelRows();
       const member = rows.find((r) => r.id === id);
       assert.ok(member, `the panel lists it: ${JSON.stringify(rows.map((r) => r.id))}`);
@@ -1195,30 +1321,41 @@ try {
       const second = (await sidebarRows()).filter((r) => r.section === "list").sort(byPosition).find((r) => r.y > below);
       assert.ok(second, "a list row below the panel");
       await drag("w1", [[member.x + 60, member.y + 17], [member.x + 60, member.y + 26], [second.x + 60, second.y + 30], [second.x + 60, second.y + 8], [second.x + 60, second.y + 3]]);
-      const state = await run(`${FOLDERS} const id = ${jsLiteral(id)}; const w = st().windows.w1.tabIds; return { folder: folderOf(id), pinned: st().tabs[id].pinned, grouped: Object.values(st().groups).some((g) => g.tabIds.includes(id)), next: w[w.indexOf(id) + 1], order: w.map((x) => [x, st().tabs[x].pinned, st().tabs[x].url.slice(0, 30)]) };`);
+      const s = await model(), w = s.windows.w1.tabIds;
+      const state = { folder: await folderOf(id), pinned: s.tabs[id].pinned, grouped: Object.values(s.groups).some(g => g.tabIds.includes(id)),
+        next: w[w.indexOf(id) + 1], order: w.map(x => [x, s.tabs[x].pinned, s.tabs[x].url.slice(0, 30)]) };
       const { order, ...seen } = { ...state, panel: await panelOpen() };
       assert.deepEqual(seen, { folder: null, pinned: false, grouped: false, next: second.id, panel: false }, `${id} left the folder for the list, before ${second.id}: ${JSON.stringify(order)}`);
     }
-    assert.equal(await run(`${FOLDERS} return folderOf(${jsLiteral(cc)});`), null, "a folder of one is a tile again");
-    assert.ok(await run(`return st().tabs[${jsLiteral(cc)}].pinned;`), "still pinned");
-    await run(`st().pinTabs(${jsLiteral(folderTabs)}, false); st().closeTabs(${jsLiteral(folderTabs)}); return settle(900);`);
+    assert.equal(await folderOf(cc), null, "a folder of one is a tile again");
+    assert.ok(await run(async () => { const snapshot = await model(); return snapshot.tabs[cc].pinned; }), "still pinned");
+    await drive("pinTabs", folderTabs, false);
+    await drive("closeTabs", folderTabs);
+    await sleep(900);
   });
 
   await check("sidebar: a folder tile dragged along the grid takes one slot: no row moves and the grid doesn't grow", async () => {
-    const made = await run(`const ids = ["ga", "gb", "gc", "gd", "ge"].map((n) => st().newTab("w1", { url: "data:text/html,<title>" + n + "</title>" + n, background: true }));
-      const others = st().windows.w1.tabIds.filter((id) => st().tabs[id].pinned && !ids.includes(id)); st().pinTabs(others, false);
-      st().pinTabs(ids, true); st().placeTabs(ids.slice(0, 3), { pinned: true, row: false, beforeId: ids[3], tileFolder: { id: "tf-drag", name: "Drag" } });
-      return settle(1000).then(() => ({ ids, others }));`);
+    const ids = await newTabs(["ga", "gb", "gc", "gd", "ge"]);
+    const initial = await model();
+    const others = initial.windows.w1.tabIds.filter(id => initial.tabs[id].pinned && !ids.includes(id));
+    const made = { ids, others };
+    await drive("pinTabs", others, false);
+    await drive("pinTabs", ids, true);
+    await drive("placeTabs", ids.slice(0, 3), { pinned: true, row: false, beforeId: ids[3], tileFolder: { id: "tf-drag", name: "Drag" } });
+    await sleep(1000);
+
     try {
       const tiles = (await cells()).filter((t) => t.section === "tiles");
       assert.equal(tiles.length, 3, JSON.stringify(tiles));
       assert.ok(tiles.every((t) => t.y === tiles[0].y), "one row");
       const folder = tiles.find((t) => t.folder === "tf-drag");
       const last = tiles.at(-1);
-      const seen = await run(`const seen = [];
-        const iv = setInterval(() => sidebar("w1").then((p) => seen.push({ count: p.marks.pinCount, h: p.regions.tiles.h, ys: visibleItems(p).filter((t) => t.kind === "tile" && t.section === "tiles" && !p.marks.sources.includes(t.key)).map((t) => t.y) })), 30);
-        return act("w1", "windowDrags").then(() => postDrag("w1", ${jsLiteral([centre(folder), [centre(folder)[0] + 8, centre(folder)[1]], [last.x + last.w - 4, centre(folder)[1]], [last.x + last.w - 3, centre(folder)[1]]].map((p) => p.join(",")).join(";"))}))
-          .then(() => settle(1400)).then(() => { clearInterval(iv); return seen; });`);
+      const points = [centre(folder), [centre(folder)[0] + 8, centre(folder)[1]], [last.x + last.w - 4, centre(folder)[1]], [last.x + last.w - 3, centre(folder)[1]]];
+      const seen = await pollDrag("w1", points.map(p => p.join(",")).join(";"), 1400, async () => {
+        const p = await sidebar("w1");
+        return { count: p.marks.pinCount, h: p.regions.tiles.h, ys: visibleItems(p).filter(t => t.kind === "tile" && t.section === "tiles" && !p.marks.sources.includes(t.key)).map(t => t.y) };
+      });
+
       const during = seen.filter((x) => x.count > 0);
       assert.ok(during.length, "the drag reserved a slot");
       assert.deepEqual([...new Set(during.map((x) => x.count))], [1], "one slot for the folder");
@@ -1227,11 +1364,14 @@ try {
       const after = (await cells()).filter((t) => t.section === "tiles");
       assert.equal(after.at(-1).folder, "tf-drag", "the folder went to the end, still a folder");
     } finally {
-      await run(`st().pinTabs(${jsLiteral(made.ids)}, false); st().closeTabs(${jsLiteral(made.ids)}); st().pinTabs(${jsLiteral(made.others)}, true); return settle(900);`);
+      await drive("pinTabs", made.ids, false);
+      await drive("closeTabs", made.ids);
+      await drive("pinTabs", made.others, true);
+      await sleep(900);
     }
   });
 
-  const drops = join(scratch, "drops");
+  const drops = join(data, "drops");
   mkdirSync(drops, { recursive: true });
   const crc = (buf) => { let c = ~0; for (const b of buf) { c ^= b; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
   const chunk = (type, body) => { const head = Buffer.alloc(8); head.writeUInt32BE(body.length); head.write(type, 4, "ascii"); const tail = Buffer.alloc(4); tail.writeUInt32BE(crc(Buffer.concat([Buffer.from(type, "ascii"), body]))); return Buffer.concat([head, body, tail]); };
@@ -1249,20 +1389,37 @@ try {
   const measured = async () => (await nativeProbe("w1")).items.filter((i) => i.w > 0 && i.kind !== "tail")
     .map((i) => ({ ...i, id: i.tabIds[0], group: i.parentGroup })).sort(byPosition);
   const listRows = () => measured().then((l) => l.filter((i) => i.kind === "row" && i.section === "list" && !i.group));
-  const columnDrops = () => run(`return globalThis.expo.modules.SolaraHosted.sidebarShell("w1").then((d) => JSON.parse(d)?.nativeDrops ?? null);`);
-  const stripDropsOf = (w) => run(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(w)}).then(JSON.parse).then((s) => s.nativeLayoutChrome?.stripNativeDrops ?? null);`);
-  const fileDrop = (points, payload) => run(`const FD = ac.shell.devFileDrag; const log = []; let during = null;
-    const pts = ${jsLiteral(points)};
-    const before = new Set(Object.keys(st().tabs));
-    const step = (i) => i >= pts.length ? Promise.resolve() : (i === pts.length - 1 ? sidebar("w1").then((p) => { during = { gapKey: p.gapKey, pitch: p.pitch, external: p.external, pins: p.marks.pins, dropInto: p.marks.dropInto }; }) : Promise.resolve())
-      .then(() => FD.drag("w1", i === pts.length - 1 ? "drop" : "move", pts[i][0], pts[i][1], i === 0 ? ${jsLiteral(payload)} : undefined))
-      .then((r) => { log.push(r); return settle(i === 0 ? 500 : 150); }).then(() => step(i + 1));
-    return step(0).then(() => settle(900)).then(() => sidebar("w1")).then((p) => {
-      const w = st().windows.w1;
+  const columnDrops = async () => (await shell("w1"))?.nativeDrops ?? null;
+  const stripDropsOf = async w => (await layout(w)).nativeLayoutChrome?.stripNativeDrops ?? null;
+  const send = async (phase, x, y, payload, delay = 400, id = "w1") => {
+    const result = await tools().file(id, phase, x, y, payload);
+    await sleep(delay);
+    return result;
+  };
+  const fileDrop = (points, payload) => run(async () => {
+    const log = [];
+    const before = new Set(Object.keys((await model()).tabs));
+    let during;
+    for (const [i, [x, y]] of points.entries()) {
+      const last = i === points.length - 1;
+      if (last) {
+        const p = await sidebar("w1");
+        during = { gapKey: p.gapKey, pitch: p.pitch, external: p.external, pins: p.marks.pins, dropInto: p.marks.dropInto };
+      }
+      log.push(await send(last ? "drop" : "move", x, y, i === 0 ? payload : undefined, i === 0 ? 500 : 150));
+    }
+    await sleep(900);
+    const p = await sidebar("w1");
+    const state = await model();
+    const w = state.windows.w1;
+
       return { log, during, active: w.activeTabIds[w.profileId], order: w.tabIds, after: p.external,
-        added: w.tabIds.filter((id) => !before.has(id)).map((id) => ({ id, url: st().tabs[id].url, pinned: !!st().tabs[id].pinned, group: Object.values(st().groups).find((g) => g.tabIds.includes(id))?.id ?? null })) };
-    });`);
-  const closeAdded = (out) => run(`st().closeTabs(${jsLiteral(out.added.map((a) => a.id))}); return settle(700);`);
+        added: w.tabIds.filter((id) => !before.has(id)).map((id) => ({ id, url: state.tabs[id].url, pinned: !!state.tabs[id].pinned, group: Object.values(state.groups).find((g) => g.tabIds.includes(id))?.id ?? null })) };
+  }, "file");
+  const closeAdded = async out => {
+    await drive("closeTabs", out.added.map(a => a.id));
+    await sleep(700);
+  };
 
   await check("file drop: a PDF dropped between two sidebar rows opens there, behind the same drop gap as a tab drag", async () => {
     const rows = await listRows();
@@ -1293,11 +1450,17 @@ try {
     const rows = await listRows();
     const [, b] = rows;
     const x = Math.round(b.x + b.w / 2), y = Math.round(b.y + 3);
-    const traced = await run(`return globalThis.expo.modules.SolaraSidebarDrag.traceDropRows ? globalThis.expo.modules.SolaraSidebarDrag.traceDropRows("w1", 2600).then(() => true) : false;`);
+    const traced = await tools().strip("traceRows", "", 2600);
     assert.ok(traced, "this Debug build traces sidebar rows per display frame");
     const out = await fileDrop([[x, y + 8], [x, y + 2], [x, y]], { urls: ["https://example.com/traced-drop"] });
-    await run(`return settle(1000);`);
-    const samples = JSON.parse(await run(`return globalThis.expo.modules.SolaraSidebarDrag.dropRowSamples();`));
+    await run(async () => sleep(1000));
+    const samples = [];
+    for (;;) {
+      const page = await tools().strip("rowSamples", "", samples.length);
+      samples.push(...page.frames);
+      if (samples.length === page.count) break;
+      assert.ok(page.frames.length, "row trace continues");
+    }
     const id = out.added[0]?.id;
     assert.ok(id, JSON.stringify(out.added));
     const gaps = samples.map((frame) => {
@@ -1347,7 +1510,8 @@ try {
   await check("file drop: onto an open group joins the group where it's dropped", async () => {
     const rows = await listRows();
     const ids = rows.slice(0, 2).map((r) => r.id);
-    const group = await run(`const g = st().groupTabs(${jsLiteral(ids)}, { pinned: false }); return settle(900).then(() => g);`);
+    const group = await drive("groupTabs", ids, { pinned: false });
+    await sleep(900);
     const members = (await measured()).filter((i) => i.kind === "row" && i.group === group);
     assert.equal(members.length, 2, JSON.stringify(members));
     const second = members[1];
@@ -1355,15 +1519,18 @@ try {
     const out = await fileDrop([[x, second.y - 6], [x, second.y + 3]], { files: [pdf] });
     assert.equal(out.during?.dropInto, null, JSON.stringify(out.during));
     assert.equal(out.added[0]?.group, group, JSON.stringify(out.added));
-    const g = await run(`return st().groups[${jsLiteral(group)}].tabIds;`);
+    const g = await run(async () => { const snapshot = await model(); return snapshot.groups[group].tabIds; });
     assert.deepEqual(g, [members[0].id, out.added[0].id, second.id]);
     await closeAdded(out);
-    await run(`const g = st().groups[${jsLiteral(group)}]; if (g) st().placeTabs(g.tabIds, { pinned: false, groupId: null, beforeId: null }); return settle(700);`);
+    const remaining = (await model()).groups[group];
+    if (remaining) await drive("placeTabs", remaining.tabIds, { pinned: false, groupId: null, beforeId: null });
+    await sleep(700);
   });
 
   await check("file drop: onto the pinned tiles pins it", async () => {
     const rows = await listRows();
-    await run(`st().pinTabs(${jsLiteral(rows.slice(-2).map((r) => r.id))}, true, false); return settle(1000);`);
+    await drive("pinTabs", rows.slice(-2).map(r => r.id), true, false);
+    await sleep(1000);
     const tiles = (await measured()).filter((i) => i.kind === "tile");
     assert.ok(tiles.length >= 2, JSON.stringify(tiles));
     const t = tiles[1];
@@ -1374,20 +1541,23 @@ try {
     assert.equal(out.added[0].pinned, true, "pinned");
     assert.equal(out.order[out.order.indexOf(t.id) - 1], out.added[0].id, "before the tile it was dropped on");
     await closeAdded(out);
-    await run(`const pinned = st().windows.w1.tabIds.filter((id) => st().tabs[id].pinned); st().placeTabs(pinned, { pinned: false, beforeId: null }); return settle(800);`);
+    const current = await model();
+    const pinned = current.windows.w1.tabIds.filter(id => current.tabs[id].pinned);
+    if (pinned.length) await drive("placeTabs", pinned, { pinned: false, beforeId: null });
+    await sleep(800);
   });
 
   await check("file drop: links open, scripts and data URLs don't (text, URLs, .webloc)", async () => {
     const rows = await listRows();
     const b = rows[1];
     const x = Math.round(b.x + b.w / 2), y = Math.round(b.y + 3);
-    for (const payload of [{ text: "javascript:alert(1)" }, { urls: ["data:text/html,<h1>x"] }, { urls: ["javascript:alert(1)"] }, { files: [badLink] }, { text: "file:///etc/hosts" }]) {
+    for (const payload of [{ text: "javascript:alert(1)" }, { urls: ["data:text/html,<h1>x"] }, { urls: ["javascript:alert(1)"] }, { files: [badLink] }, { text: fileUrl(png) }]) {
       const out = await fileDrop([[x, y - 6], [x, y]], payload);
       assert.deepEqual(out.added, [], `${JSON.stringify(payload)} opened ${JSON.stringify(out.added)}`);
       assert.match(out.log.at(-1), /refused/, `${JSON.stringify(payload)}: ${out.log}`);
       assert.equal(out.after, 0);
     }
-    const fileAsWebLink = await fileDrop([[x, y - 6], [x, y]], { publicURLs: ["file:///etc/hosts"] });
+    const fileAsWebLink = await fileDrop([[x, y - 6], [x, y]], { publicURLs: [fileUrl(png)] });
     assert.deepEqual(fileAsWebLink.added, [], "a file URL under the web-link type");
     assert.match(fileAsWebLink.log.at(-1), /refused/, fileAsWebLink.log.join(" | "));
     const links = await fileDrop([[x, y - 6], [x, y]], { files: [goodLink] });
@@ -1405,10 +1575,16 @@ try {
     const rows = await listRows();
     const b = rows[1];
     const x = Math.round(b.x + b.w / 2);
-    const out = await run(`const FD = ac.shell.devFileDrag; const before = st().windows.w1.tabIds.length;
-      return FD.drag("w1", "move", ${jsLiteral(x)}, ${jsLiteral(Math.round(b.y + 3))}, { files: [${jsLiteral(pdf)}] }).then(() => settle(500))
-        .then(() => sidebar("w1")).then(({ gapKey: open }) => FD.drag("w1", "move", 700, 400).then((r) => settle(300).then(() => sidebar("w1")).then((p) => ({ open, r, gap: p.gapKey, external: p.external }))))
-        .then((o) => FD.drag("w1", "cancel", 700, 400).then(() => settle(300)).then(() => ({ ...o, opened: st().windows.w1.tabIds.length - before })));`);
+    const out = await run(async () => {
+      const before = (await model()).windows.w1.tabIds.length;
+      await send("move", x, Math.round(b.y + 3), { files: [pdf] }, 500);
+      const open = (await sidebar("w1")).gapKey;
+      const r = await send("move", 700, 400, {}, 300);
+      const p = await sidebar("w1");
+      await send("cancel", 700, 400, {}, 300);
+      return { open, r, gap: p.gapKey, external: p.external, opened: (await model()).windows.w1.tabIds.length - before };
+    }, "file");
+
     assert.equal(out.open, b.key, JSON.stringify(out));
     assert.equal(out.gap, null, JSON.stringify(out));
     assert.equal(out.external, 0, JSON.stringify(out));
@@ -1419,33 +1595,49 @@ try {
     const rows = await listRows();
     const b = rows[1];
     const x = Math.round(b.x + b.w / 2);
-    const out = await run(`const FD = ac.shell.devFileDrag;
-      return FD.drag("w1", "move", ${jsLiteral(x)}, ${jsLiteral(Math.round(b.y + 3))}, { files: [${jsLiteral(pdf)}] }).then(() => settle(500))
-        .then(() => sidebar("w1")).then(({ gapKey: open }) => FD.drag("w1", "end", ${jsLiteral(x)}, ${jsLiteral(Math.round(b.y + 3))}).then((r) => settle(400).then(() => sidebar("w1")).then((p) => ({ open, r, gap: p.gapKey, external: p.external, active: p.active }))));`);
+    const out = await run(async () => {
+      await send("move", x, Math.round(b.y + 3), { files: [pdf] }, 500);
+      const open = (await sidebar("w1")).gapKey;
+      const r = await send("end", x, Math.round(b.y + 3));
+      const p = await sidebar("w1");
+      return { open, r, gap: p.gapKey, external: p.external, active: p.active };
+    }, "file");
+
     assert.equal(out.open, b.key, JSON.stringify(out));
     assert.deepEqual([out.r, out.gap, out.external, out.active], ["ended", null, 0, false], JSON.stringify(out));
   });
 
   await check("file drop: a finished download dragged from the Downloads popover opens in the tab list", async () => {
-    await run(`st().upsertDownload({ id: "dl-drop", url: "https://example.com/downloaded.pdf", filename: "downloaded.pdf", path: ${jsLiteral(download)}, state: "finished", paused: false, received: 10, total: 10, speed: 0, mimeType: "application/pdf" });
-      st().setDownloadsOpen("w1", true); return settle(900);`);
+    await tools().request("download");
+    await drive("setDownloadsOpen", "w1", true);
+    await sleep(900);
+
     let dragged = [];
     try {
-      const spot = await run(`return win("w1").then((n) => { const pts = []; for (let y = 30; y < 420; y += 6) for (let x = 20; x < st().windows.w1.frame[2] - 20; x += 12) pts.push([x, y]);
-        return Promise.all(pts.map(([x, y]) => C.devWindow(n, "hit:" + x + "," + y).then((h) => (/FileDragView|DownloadRowView/.test(h) ? [x, y] : null)))).then((hits) => hits.filter(Boolean)); });`);
+      const spot = [];
+      const width = (await model()).windows.w1.frame[2];
+      const xs = [];
+      for (let x = 20; x < width - 20; x += 12) xs.push(x);
+      for (let y = 30; y < 420; y += 6) {
+        const hits = await tools().scan("hit", xs, y);
+        hits.forEach((h, i) => { if (/FileDragView|DownloadRowView/.test(h)) spot.push([xs[i], y]); });
+      }
+
       assert.ok(spot.length, "a download row in the popover");
       const [sx, sy] = spot[Math.floor(spot.length / 2)];
-      dragged = await run(`return postDrag("w1", ${jsLiteral(`${sx},${sy};${sx + 8},${sy + 6};${sx + 60},${sy + 160}`)}).then(() => settle(900)).then(() => Promise.all([ac.shell.devFileDrag.lastFileDrag(), globalThis.expo.modules.SolaraDownloads?.devLastFileDrag?.() ?? []])).then(([rn, native]) => [...rn, ...native]);`);
+      await postDrag("w1", `${sx},${sy};${sx + 8},${sy + 6};${sx + 60},${sy + 160}`);
+      await sleep(900);
+      dragged = (await closeDriver(app, "filePaths")).paths;
       assert.deepEqual(dragged, [download], "the row starts a file drag");
       const nativeFiles = await untilSnapshot("native download file drag", (s) => isDeepStrictEqual(s.fileDragURLs, dragged.map((path) => normalizeURL(fileUrl(path)))), 5000, { fields: ["root.fileDragURLs"] });
       assert.deepEqual(nativeFiles.fileDragURLs, dragged.map((path) => normalizeURL(fileUrl(path))));
     } finally {
-      await run(`st().setDownloadsOpen("w1", false); return settle(600);`);
+      await run(async () => { await drive("setDownloadsOpen", "w1", false); return sleep(600); });
     }
     const rows = await listRows();
     const b = rows[1];
     const actual = (await nativeProbe("w1")).items.find((item) => item.key === b.key);
-    const column = await run(`return globalThis.expo.modules.SolaraHosted.sidebarShell("w1").then(JSON.parse);`);
+    const column = await shell("w1");
     const visible = [column.frame[0], column.frame[1] + column.header, column.frame[2], column.frame[3] - column.header - column.bottom];
     assert.ok(actual && ["x", "y", "w", "h"].every((key) => Math.abs(actual[key] - b[key]) <= 0.5), `the measured download drop row matches its actual native frame: ${JSON.stringify({ b, actual })}`);
     assert.ok(b.x >= visible[0] - 0.5 && b.x + b.w <= visible[0] + visible[2] + 0.5 && b.y >= visible[1] - 0.5 && b.y + b.h <= visible[1] + visible[3] + 0.5, `the downloaded file targets a visible native row: ${JSON.stringify({ b, visible })}`);
@@ -1458,26 +1650,36 @@ try {
   });
 
   await check("file drop: a file dropped on the top strip opens where the incoming gap was", async () => {
-    await run(`st().updateSettings({ tabLayout: "top" }); return settle(1500);`);
+    await run(async () => { await drive("updateSettings", { tabLayout: "top" }); return sleep(1500); });
     const loose = await tabsOf("w1");
-    const xs = await run(`return tabItems("w1");`);
+    const xs = await run(async () => tabItems("w1"));
     assert.ok(xs.length >= 3, JSON.stringify(xs));
-    const nativeOwner = await run(`return globalThis.expo.modules.SolaraWindowShell.nativeLayout("w1");`);
-    const beforeItems = nativeOwner ? await run(`return globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((state) => state.items);`) : null;
+    const nativeOwner = !!(await layout("w1")).nativeLayoutChrome;
+    assert.ok(nativeOwner);
+    const beforeItems = (await stripRead()).items.items;
+
     const second = beforeItems?.filter((item) => item.kind === "tab" && loose.includes(item.id))[1];
     if (nativeOwner) assert.ok(second?.width > 0, "the second actual loose native chip is visible");
     const x = nativeOwner ? second.windowX + 4 : xs[1][0] + 4;
-    const incoming = `globalThis.expo.modules.SolaraTopStrip.incoming("w1", ${x}, 20).then(JSON.parse)`;
-    const active = `globalThis.expo.modules.SolaraTopStrip.externalDropActive("w1").then(Number)`;
-    await run(`return globalThis.expo.modules.SolaraTopStrip.traceGlow("w1");`);
+    const active = async () => Number(await tools().strip("external"));
+    const idle = async () => !(await active()) && (await nativeSnapshot()).tabDrag.tabIds.length === 0;
+    await tools().strip("traceGlow");
+
     const stripBefore = nativeOwner ? await stripDropsOf("w1") : null;
     if (nativeOwner) assert.equal(typeof stripBefore, "number", `the native strip reports its drops: ${stripBefore}`);
-    const out = await run(`const FD = ac.shell.devFileDrag; const before = new Set(Object.keys(st().tabs)); let gap = null; let items = null;
-      return FD.drag("w1", "move", ${jsLiteral(x + 30)}, 20, { files: [${jsLiteral(pdf)}] }).then(() => settle(400)).then(() => FD.drag("w1", "move", ${jsLiteral(x)}, 20)).then(() => settle(400))
-        .then(() => ${incoming}).then((g) => { gap = g; return ${nativeOwner ? 'globalThis.expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((state) => state.items)' : 'Promise.resolve(null)'}; }).then((i) => { items = i; return FD.drag("w1", "drop", ${jsLiteral(x)}, 20); }).then((r) => settle(900).then(() => (${active})).then((busy) => ({ r, gap, items,
-          added: st().windows.w1.tabIds.filter((id) => !before.has(id)), order: st().windows.w1.tabIds, idle: busy === 0 && globalThis.acTabDrag.getState().tabIds.length === 0 })));`);
+    const out = await run(async () => {
+      const before = new Set(Object.keys((await model()).tabs));
+      await send("move", x + 30, 20, { files: [pdf] });
+      await send("move", x, 20);
+      const gap = await tools().strip("incoming", "", x, 20);
+      const items = (await stripRead()).items.items;
+      const r = await send("drop", x, 20, {}, 900);
+      const order = (await model()).windows.w1.tabIds;
+      return { r, gap, items, added: order.filter(id => !before.has(id)), order, idle: await idle() };
+    }, "file");
+
     assert.match(out.r, /NativeLayoutStripDropView performed/, JSON.stringify(out));
-    const glow = await run(`return globalThis.expo.modules.SolaraTopStrip.glowTrace("w1");`);
+    const glow = await tools().strip("glow");
     const stripDrops = nativeOwner ? await stripDropsOf("w1") : null;
     rep.log(`strip file drop: native owner ${nativeOwner}, native drops ${stripBefore} -> ${stripDrops}`);
     if (nativeOwner) assert.equal(stripDrops - stripBefore, 1, "native opened the tab dropped on the native strip");
@@ -1492,24 +1694,32 @@ try {
     assert.equal(out.added.length, 1);
     assert.equal(out.order[out.order.indexOf(out.gap.beforeId) - 1], out.added[0], JSON.stringify(out.order));
     assert.ok(out.idle, "the strip's drag state is idle again");
-    await run(`st().closeTabs(${jsLiteral(out.added)}); return settle(500);`);
-    const ended = await run(`const FD = ac.shell.devFileDrag;
-      return FD.drag("w1", "move", ${jsLiteral(x)}, 20, { files: [${jsLiteral(pdf)}] }).then(() => settle(400)).then(() => ${active}).then((busy) =>
-        FD.drag("w1", "end", ${jsLiteral(x)}, 20).then(() => settle(400)).then(() => ${active}).then((after) => ({ busy, idle: after === 0 && globalThis.acTabDrag.getState().tabIds.length === 0 })));`);
+    await run(async () => { await drive("closeTabs", out.added); return sleep(500); });
+    const ended = await run(async () => {
+      await send("move", x, 20, { files: [pdf] });
+      const busy = await active();
+      await send("end", x, 20);
+      return { busy, idle: await idle() };
+    }, "file");
+
     assert.deepEqual(ended, { busy: 1, idle: true }, "a drag that just ends frees the strip for tab drags");
   });
 
   await check("file drop: a private window takes a dropped file too", async () => {
-    const out = await run(`const FD = ac.shell.devFileDrag;
-      const id = st().createWindow({ incognito: true, frame: [240, 140, 900, 600] });
-      return settle(2500).then(() => { const before = st().windows[id].tabIds.length;
-        return FD.drag(id, "move", 330, 20, { files: [${jsLiteral(pdf)}] }).then(() => settle(400)).then(() => FD.drag(id, "drop", 330, 20))
-          .then((r) => settle(900).then(() => { const w = st().windows[id]; const added = w.tabIds.slice(before);
-            const out = { r, windowId: id, added: w.tabIds.filter((t) => st().tabs[t].url === ${jsLiteral(fileUrl(pdf))}).length, total: w.tabIds.length - before, profile: w.profileId };
-            return out; })); });`);
+    const out = await run(async () => {
+      const id = await drive("createWindow", { incognito: true, frame: [240, 140, 900, 600] });
+      await sleep(2500);
+      const before = (await model()).windows[id].tabIds.length;
+      await send("move", 330, 20, { files: [pdf] }, 400, id);
+      const r = await send("drop", 330, 20, {}, 900, id);
+      const s = await model();
+      const w = s.windows[id];
+      return { r, windowId: id, added: w.tabIds.filter(t => s.tabs[t].url === fileUrl(pdf)).length, total: w.tabIds.length - before, profile: w.profileId };
+    }, "file");
+
     assert.match(out.r, /NativeLayoutStripDropView performed/, JSON.stringify(out));
     assert.equal(out.added, 1, JSON.stringify(out));
-    await run(`st().closeWindow(${jsLiteral(out.windowId)}); return settle(600);`);
+    await run(async () => { await drive("closeWindow", out.windowId); return sleep(600); });
   });
   await check("hidden tab drags never perform a haptic", async () => {
     const native = await app.snapshot({ fields: ["root.haptics"] }, { timeout: 1000 });

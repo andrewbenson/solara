@@ -632,7 +632,7 @@ public final class ACPager {
 #if SOLARA_PROBES
 @MainActor
 public enum SwipeInput {
-  public static func perform(windowNumber: Int, x: Double, y: Double, steps: [[String: Any]], ignorePreference: Bool,
+  public static func perform(windowNumber: Int, x: Double, y: Double, steps: [[String: Any]], ignorePreference: Bool, detailed: Bool = false,
     shouldContinue: @escaping () -> Bool, completion: @escaping ([String: Any]) -> Void) -> () -> Void {
     guard let window = NSApp.window(withWindowNumber: windowNumber) else {
       completion(["error": "windowGone"])
@@ -649,7 +649,8 @@ public enum SwipeInput {
           else { completion(["error": "testHooksDenied"]) }
           return
         }
-        SwipeRead.record(result)
+        let receipt = SwipeRead.record(result)
+        if detailed, let receipt { completion(receipt); return }
         completion(["where": result["where"] ?? [:], "eventCount": (result["events"] as? [Any])?.count ?? 0])
       }
     }

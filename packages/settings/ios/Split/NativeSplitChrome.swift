@@ -491,6 +491,12 @@ enum NativeSplitChrome {
 
   static func frozenSnapshot(_ windowId: String) -> [String: Any]? { owners[windowId]?.describeFrozenPages() }
 
+  static func performToastProbe(_ windowId: String) -> Bool {
+    guard let id = shownToasts[windowId], let action = nativeToastActions.removeValue(forKey: id) else { return false }
+    action()
+    return true
+  }
+
   static func toastSnapshot(_ windowId: String) -> [String: Any]? {
     let chrome = NativeWindowShell.nativeLayoutActive(windowId) ? owners[windowId]?.chrome : views[windowId]
     guard let chrome, chrome.window != nil, var toast = chrome.sample()["toast"] as? [String: Any],

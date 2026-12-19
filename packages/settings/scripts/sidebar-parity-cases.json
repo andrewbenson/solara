@@ -2298,7 +2298,7 @@
               []
             ],
             "live": [],
-            "adoption": false,
+            "adoption": true,
             "parked": [
               []
             ]

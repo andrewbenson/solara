@@ -42,6 +42,7 @@ test("Refused pins the exact Swift failure outcome", () => {
 test("theme rejection and cancellation retain exact persisted state", () => {
   const theme = find("Theme-rejection");
   assert.equal(theme.initial.files["sync.json"].profiles.default.themeAdopting, true);
+  assert.equal(theme.expected.swift.state.adoption, theme.initial.files["sync.json"].profiles.default.themeAdopting);
   assert.equal(theme.expected.swift.outcome.counts.tabs, 2);
   const cancelled = find("Cancel-after-adoption");
   assert.equal(cancelled.expected.swift.outcome.cancelled, false);

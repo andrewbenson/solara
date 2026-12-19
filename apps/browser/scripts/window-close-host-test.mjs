@@ -31,11 +31,8 @@ fixture.focusedWindowId = "closing";
 fixture.focusOrder = ["closing", "successor"];
 
 let app;
-const evalApp = (body) => app.eval(`
-  const M = globalThis.expo.modules;
-  const S = () => ac.store.getState();
-  ${body}
-`);
+const probe = (action, args = {}) => app.probe("window.closeDriver", { action, ...args });
+const inventory = () => probe("inventory");
 const until = async (name, check, ms = 8000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -45,23 +42,22 @@ const until = async (name, check, ms = 8000) => {
   }
   throw new Error(`${name} timed out`);
 };
-const windowNumber = () => until("AppKit window", () => evalApp(`return M.SolaraApp.devWindowLifecycle("inventory", false)
-  .then(inventory => inventory.windows.find(w => w.id === "closing" && w.visible)?.number ?? null);`));
-const windowAction = (number, action) => evalApp(`return M.SolaraCEF.devWindow(${number}, ${JSON.stringify(action)});`);
-const warning = (action) => evalApp(`return M.SolaraSettings.devCloseWarning("closing", ${JSON.stringify(action)});`);
+const windowNumber = () => until("AppKit window", async () =>
+  (await inventory()).windows.find((w) => w.id === "closing" && w.visible)?.number);
+const windowAction = async (number, event) => (await probe("event", { number, event })).value;
+const warning = async (choice) => (await probe("warning", { choice })).value;
 const launchFixture = (name) => launch(resolve(input), { data: join(scratch, name), session: fixture, onboarded: true, probe: true,
   env: { SOLARA_TRACE_VISIBILITY: "1" } });
 const didExitFullscreen = (number) => readFileSync(app.log, "utf8").includes(`window ${number} acted didExitFullScreen`);
-const state = () => evalApp(`const s = S(); return { ids: s.windows.closing?.tabIds ?? null,
-  successor: s.ui.focusedWindowId, undo: s.closedWindows.length,
-  closedTabs: s.closedTabs.length, remaining: s.windows.successor?.tabIds ?? null };`);
-
-const receipt = (tab) => evalApp(`return M.SolaraSettings.pageCommandReceipt(${JSON.stringify(tab)});`);
+const state = () => probe("state");
+const receipt = async (tabId) => (await probe("receipt", { tabId })).value;
+const ready = async (tabId) => (await app.probe("layout.fixture", { action: "registrations" }))
+  .some((page) => page.tabId === tabId && page.ready);
 async function readyPage(tab) {
   await until(`page ${tab} ready`, async () => {
     const value = await receipt(tab);
     return value && !value.includes(":unmounted:") &&
-      await evalApp(`return !!ac.nativePages.facts(${JSON.stringify(tab)})?.ready;`) ? value : null;
+      await ready(tab) ? value : null;
   });
   const page = await app.page(`${base}/${tab}`);
   await until(`fixture document ${tab}`, () => page.eval('!!document.getElementById("work")').catch(() => false));
@@ -89,8 +85,7 @@ async function replaceDocument(tab, page, original) {
 
 async function closedOnce(before, ms) {
   await until("window removed", async () => (await state()).ids === null, ms);
-  await until("AppKit window removed", () => evalApp(`return M.SolaraApp.devWindowLifecycle("inventory", false)
-    .then(inventory => !inventory.windows.some(w => w.id === "closing"));`));
+  await until("AppKit window removed", async () => !(await inventory()).windows.some((w) => w.id === "closing"));
   await sleep(350);
   assert.deepEqual(await state(), { ids: null, successor: "successor", undo: before.undo + 1,
     closedTabs: before.closedTabs, remaining: ["keep"] });
@@ -100,8 +95,7 @@ async function closedOnce(before, ms) {
 try {
   app = await launchFixture("data");
   await rep.check("a cancelled quit retires the original warning and a reissued close commits once", async () => {
-    await until("originating page ready", () => evalApp(`const receipt = M.SolaraSettings.pageCommandReceipt("a");
-      return receipt && !receipt.includes(":unmounted:") && ac.nativePages.facts("a")?.ready ? receipt : null;`));
+    await readyPage("a");
     const number = await windowNumber();
     const clickClose = () => windowAction(number, "close-button");
     const arm = async () => {
@@ -112,23 +106,18 @@ try {
     const before = await state();
     assert.deepEqual(before.ids, ["a", "b"]);
     await arm();
-    const echo = await evalApp(`const settings = M.SolaraSettings;
-      if (settings.devWindowCloseEcho) return settings.devWindowCloseEcho("a");
-      return M.SolaraTabPool.devPageEvent("a", "onWindowClose", { withWindow: false });`);
-    const quit = await evalApp(`return M.SolaraApp.devWindowLifecycle("cancelQuit", false).then(reply => {
-      if (reply.error) throw new Error(reply.error);
-      return "attempt";
-    });`);
+    const { echo } = await probe("echo");
+    const quit = await probe("cancelQuit");
     await warning("confirm");
     await sleep(450);
     const stale = await state();
     assert.deepEqual(stale, before, "the renderer echo or the old warning changed the workspace");
-    const source = JSON.parse(await evalApp(`return M.SolaraCEF.devWindow(${number}, "winfo");`));
+    const source = JSON.parse(await windowAction(number, "winfo"));
     assert.ok(!source.sheetWindow, "the origin has no attached warning sheet");
     assert.equal(await warning("read"), null);
     assert.equal(echo, true, "the active lane must deliver the renderer echo");
-    assert.equal(quit, "attempt");
-    const receipts = () => evalApp('return ["a", "b"].map(id => M.SolaraSettings.pageCommandReceipt(id));');
+    assert.ok(!quit.error, quit.error);
+    const receipts = () => Promise.all(["a", "b"].map(receipt));
     await arm();
     rep.log({ stage: "reissued warning", receipts: await receipts() });
     assert.equal(await warning("confirm"), "Close 2 tabs?");
@@ -136,8 +125,7 @@ try {
       rep.log({ stage: "reissued close did not finish", state: await state(), receipts: await receipts() });
       throw error;
     });
-    await until("AppKit window removed", () => evalApp(`return M.SolaraApp.devWindowLifecycle("inventory", false)
-      .then(inventory => !inventory.windows.some(w => w.id === "closing"));`));
+    await until("AppKit window removed", async () => !(await inventory()).windows.some((w) => w.id === "closing"));
     await sleep(350);
     assert.deepEqual(await state(), { ids: null, successor: "successor", undo: before.undo + 1,
       closedTabs: before.closedTabs, remaining: ["keep"] });
@@ -188,11 +176,12 @@ try {
   app = await launchFixture("background-navigation");
   await rep.check("background navigation during the warning leaves confirmation valid", async () => {
     await readyPage("a");
-    const select = (position) => evalApp(`ac.runCommand({ command: "selectTab", arg: "${position}", windowId: "closing" }); return true;`);
+    const select = (position) => probe("selectTab", { windowId: "closing", position });
     await select(2);
     const { page, value: original } = await readyPage("b");
     await select(1);
-    await until("originating tab selected", () => evalApp('return S().windows.closing.activeTabIds.default === "a";'));
+    await until("originating tab selected", async () =>
+      (await app.probe("workspace.commands", { action: "state" })).windows.closing.activeTabIds.default === "a");
     const { page: work } = await readyPage("a");
     await work.eval('document.getElementById("work").value = "unsaved"; true');
     const before = await state();
@@ -227,11 +216,11 @@ try {
     await readyPage("a");
     const before = await state();
     const number = await windowNumber();
-    await evalApp('return M.SolaraApp.devWindowLifecycle("watchClose:closing", false);');
+    await probe("watchClose:closing");
     await closeWarning(number);
     assert.equal(await warning("confirm"), "Close 2 tabs?");
     await closedOnce(before);
-    const snapshot = await evalApp('return M.SolaraApp.devWindowLifecycle("inventory", false).then(x => x.closeObservation.exitSnapshot);');
+    const snapshot = (await inventory()).closeObservation.exitSnapshot;
     assert.deepEqual(snapshot, { visible: false, opacity: 1 });
   });
 } finally {

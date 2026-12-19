@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { workspace, command, profileFixture } from "../../../scripts/lib/workspace-probe.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { sidebarSession } from "./sidebar-position-test.mjs";
 
 const args = process.argv.slice(2);
 const positional = args.filter((arg) => !arg.startsWith("--"));
 if (args.includes("--help") || positional.length !== 2) {
-  console.log("usage: node apps/browser/scripts/tab-menu-test.mjs <Debug Solara.app> <scratch directory> [--keep-data]\n\nExercises the native single-tab and multi-selection context menus and its pin, group, profile and window commands. Each command is reversed by one applyState inverse transaction, matching PinnedRowsTests; Solara has no general store undo command. Playing-page and split moves are compared with the existing JavaScript actions. All test output stays under the supplied scratch directory.");
+  console.log("usage: node apps/browser/scripts/tab-menu-test.mjs <Debug Solara.app> <scratch directory> [--keep-data]\n\nExercises the native single-tab and multi-selection context menus and its pin, group, profile and window commands. Each command is reversed by one applyState inverse transaction, matching PinnedRowsTests; Solara has no general store undo command. Playing-page and split moves are compared with the existing direct native commands actions. All test output stays under the supplied scratch directory.");
   process.exit(args.includes("--help") ? 0 : 2);
 }
 const appPath = resolve(positional[0]);
@@ -37,7 +37,7 @@ const server = createServer((req, res) => {
   }
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   res.end(`<!doctype html><title>${escapeHtml(req.url)}</title><link rel="icon" href="data:,"><audio id="tone" src="/tone.wav" loop></audio><script>
-window.loadToken = ${jsLiteral(++loadToken)};
+window.loadToken = ${JSON.stringify(++loadToken)};
 window.pauseCount = 0;
 navigator.mediaSession.metadata = new MediaMetadata({ title: "Tab Menu Fixture" });
 tone.addEventListener("play", () => { navigator.mediaSession.playbackState = "playing"; });
@@ -60,20 +60,21 @@ const fixture = sidebarSession({
   settings: { warnBeforeMovingTabsToProfile: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeClosingTabGroup: false, cmdClickCreatesTabGroup: false, newTabOpens: "page", newTabPosition: "bottom" },
 });
 let app;
-const HELPERS = `
-const st = () => ac.store.getState();
-const D = expo.modules.SolaraSidebarDrag;
-const M = expo.modules.SolaraShell;
-const A = expo.modules.SolaraStoreAdapter;
-const snap = () => JSON.parse(A.snapshot());
-const settle = (ms) => new Promise((done) => setTimeout(done, ms));
+const menuDriver = (action, args = {}) => app.probe("tabs.menuDriver", { action, ...args });
+const drive = (method, ...args) => command(app, method, ...args);
+const stateNow = () => workspace(app);
+const bookmarks = async () => JSON.parse((await profileFixture(app, "library")).document);
+const selection = async (ids) => { await drive("setSelection", "w1", ids); await sleep(300); };
+const revision = async () => (await menuDriver("read")).rev;
+const menuCount = async () => (await menuDriver("read")).count;
+let multiTabCount;
+
 const projection = (s) => ({
   tabs: Object.fromEntries(Object.entries(s.tabs).map(([id,t]) => [id, Object.fromEntries(["id","windowId","profileId","url","pinned","pinnedAsRow","pinKey","pinListSpot","pinHome","pinnedUrl","customTitle","customIcon","muted","tileFolder","engine"].filter((k) => t[k] !== undefined).map((k) => [k,t[k]]))])),
   windows: Object.fromEntries(Object.entries(s.windows).map(([id,w]) => [id, { profileId:w.profileId, tabIds:w.tabIds, activeTabIds:w.activeTabIds }])),
   groups:s.groups, splits:s.splits, windowOrder:s.windowOrder,
 });
-`;
-const run = (body, timeout = 20000) => app.eval(`${HELPERS}\n${body}`, { timeout });
+
 const until = async (what, read, accept = Boolean, ms = 10000) => {
   const end = Date.now() + ms;
   let last;
@@ -85,34 +86,34 @@ const until = async (what, read, accept = Boolean, ms = 10000) => {
   }
   assert.fail(`${what}: timed out (${JSON.stringify(last)})`);
 };
-const shape = () => run("return projection(snap().data);");
-const capture = () => run(`const s = snap().data; return Object.fromEntries(["tabs","windows","groups","splits","windowOrder","closedTabs","closedWindows","closedGroups","deletedGroups","cleanedTabs","parkedPins","pinChoices","pinSync","peeks","ui"].filter((k) => s[k] !== undefined).map((k) => [k,s[k]]));`);
+const shape = async () => projection(await stateNow());
+const capture = async () => (await menuDriver("capture")).id;
 const reverse = async (before, expected) => {
-  const response = await run(`return JSON.parse(A.dispatchCommand(JSON.stringify({name:"applyState", args:[${jsLiteral(before)}]})));`);
+  const response = await menuDriver("restore", { id: before });
   assert.ok(!response.error, `inverse transaction: ${JSON.stringify(response)}`);
   await until("one inverse transaction restores store structure", shape, (got) => {
     try { assert.deepEqual(got, expected); return true; } catch { return false; }
   });
 };
-const open = async (tabId, choice, windowId = "w1") => {
-  const before = await run("return D.devTabMenus();");
-  await run(`return M.devContextMenu("arm", ${jsLiteral(choice)});`);
-  assert.equal(await run(`return D.devTabMenu(${jsLiteral(windowId)}, ${jsLiteral(tabId)});`), true, "native store owns the menu");
-  const menu = await until("context menu captured", () => run('return M.devContextMenu("read", null);'), (menu) => Array.isArray(menu.items));
-  if (choice) assert.equal(menu.accepted, true, `menu accepted ${choice}: ${JSON.stringify(menu)}`);
-  assert.equal(await run("return D.devTabMenus();"), before + 1, "Swift presented exactly one menu");
+const open = async (tabId, choice) => {
+  const before = await menuCount();
+  const menu = await menuDriver("menu", { tabId, choice });
+  assert.ok(Array.isArray(menu.items), "native store owns the menu");
+  if (choice) assert.equal(menu.accepted, true, "menu accepted " + choice);
+  assert.equal(await menuCount(), before + 1, "Swift presented exactly one menu");
   await sleep(250);
   return menu;
 };
+
 const commandLeg = async (name, tabId, choice, setup, check) => rep.check(name, async () => {
   const beforeSetup = setup ? await capture() : null;
   const expectedSetup = setup ? await shape() : null;
   try {
-    if (setup) await run(`${setup}; return settle(300);`);
+    if (setup) { await setup(); await sleep(300); }
     const before = await capture();
     const expected = await shape();
     await open(tabId, choice);
-    await until(`${choice} store result`, () => run(`const s = st(); return ${check};`));
+    await until(choice + " store result", async () => check(await stateNow()));
     await reverse(before, expected);
   } finally {
     if (setup) await reverse(beforeSetup, expectedSetup);
@@ -122,18 +123,18 @@ const multiLeg = async (choice, setup, check) => rep.check(`selection ${choice} 
   const initial = await capture();
   const initialShape = await shape();
   try {
-    if (setup) await run(`${setup}; return settle(300);`);
-    await run('st().setSelection("w1", ["a","b","c"]); return settle(300);');
+    if (setup) { await setup(); await sleep(300); }
+    await selection(["a","b","c"]);
     const before = await capture();
     const expected = await shape();
-    const rev = await run('return snap().rev;');
+    const rev = (await menuDriver("observe")).rev;
     await open("b", choice);
-    await until(`${choice} selection result`, () => run(`const s = st(); return !s.selection.w1?.length && (${check});`)).catch(async (error) => {
-      rep.log(`${choice} state: ${JSON.stringify(await run(`const s = st(); return { tabs: Object.keys(s.tabs).length, expected: globalThis.multiTabCount ?? null, selection: s.selection.w1 ?? null, w1: s.windows.w1.tabIds };`))}`);
+    await until(choice + " selection result", async () => { const s = await stateNow(); return !s.selection.w1?.length && check(s); }).catch(async (error) => {
+      rep.log(choice + " state " + JSON.stringify(await shape()));
       throw error;
     });
     await sleep(300);
-    const commits = JSON.parse(await run(`return A.devWorkspaceChangesProbe(${jsLiteral(rev)});`));
+    const commits = await menuDriver("changes", { rev });
     assert.ok(Array.isArray(commits.patches), `${choice}: the commits after ${rev} come back as patches`);
     const summary = commits.patches.map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
     rep.log(`${choice} commits after ${rev}: ${JSON.stringify(summary)}`);
@@ -147,25 +148,26 @@ const multiLeg = async (choice, setup, check) => rep.check(`selection ${choice} 
     await reverse(initial, initialShape);
   }
 });
-const multiFallbackLeg = async (choice, check) => rep.check(`selection ${choice} reaches JavaScript with every id`, async () => {
-  await run('st().setSelection("w1", ["a","b","c"]); return settle(300);');
+const multiFallbackLeg = async (choice, check) => rep.check(`selection ${choice} uses native actions with every id`, async () => {
+  await selection(["a","b","c"]);
   const before = await capture();
   const expected = await shape();
   try {
-    if (choice === "copy" || choice === "copyMd") await run('globalThis.copiedTexts = []; globalThis.realCopyText ??= M.copyText; M.copyText = (text) => { globalThis.copiedTexts.push(text); }; return true;');
+    if (choice === "copy" || choice === "copyMd") await menuDriver("begin");
     await open("b", choice);
-    await until(`${choice} fallback effect`, () => run(`const s = st(); return ${check};`));
+    await until(choice + " effect", async () => check({ ...await stateNow(), bookmarks: await bookmarks() }));
     if (choice === "copy" || choice === "copyMd") {
-      const texts = await until("copied text", () => run("return globalThis.copiedTexts;"), (got) => Array.isArray(got) && got.length === 1);
+      const texts = await until("copied text", async () => (await menuDriver("copied")).texts, got => Array.isArray(got) && got.length === 1);
       const text = texts[0];
       for (const id of ["a", "b", "c"]) assert.ok(text.includes(url(id)), `${id} in clipboard: ${text}`);
       assert.equal(text.split("\n").length, 3);
       if (choice === "copyMd") assert.ok(text.split("\n").every((line) => line.startsWith("- [")));
     }
   } finally {
-    await run('if (globalThis.realCopyText) M.copyText = globalThis.realCopyText; return true;');
+    if (choice === "folder:new") await menuDriver("clearFolder");
+    if (choice === "copy" || choice === "copyMd") await menuDriver("end");
     await reverse(before, expected);
-    await run('st().setSelection("w1", []); return true;');
+    await selection([]);
   }
 });
 const inPage = async (id, expression) => {
@@ -173,13 +175,14 @@ const inPage = async (id, expression) => {
   try { return await page.eval(expression, { userGesture: true }); } finally { page.close(); }
 };
 const pageState = (id) => inPage(id, "({token:window.loadToken, paused:tone.paused, pauses:window.pauseCount, time:tone.currentTime})");
-const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: playing and split behavior matches JavaScript`, async () => {
+const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: playing and split behavior matches direct native commands`, async () => {
   const expectedWindow = target.startsWith("window:") ? target.slice(7) : "w1";
   const expectedProfile = target.startsWith("profile:") ? target.slice(8) : "default";
   const observations = [];
-  for (const path of ["JavaScript", "Swift"]) {
-    await run(`st().activate(${jsLiteral(tabId)}); return settle(400);`);
-    if (tabId === "split") await run('st().createSplit(["split","mate"]); return settle(300);');
+  for (const path of ["direct native commands", "Swift"]) {
+    await drive("activate", tabId);
+    await sleep(400);
+    if (tabId === "split") { await drive("createSplit", ["split", "mate"]); await sleep(300); }
     await until("playing fixture loaded", () => inPage(tabId, "!!window.loadToken"));
     await inPage(tabId, "tone.play().then(() => true)");
     await until("fixture plays", () => pageState(tabId), (state) => !state.paused);
@@ -193,46 +196,56 @@ const mediaLeg = async (tabId, target) => rep.check(`${tabId} to ${target}: play
     const before = await capture();
     const expected = await shape();
     if (path === "Swift") await open(tabId, target);
-    else if (target.startsWith("window:")) await run(`
-      const windowId = st().moveTabsToWindow([${jsLiteral(tabId)}], ${jsLiteral(expectedWindow)});
-      if (windowId) ac.actions.focus(windowId);
-      return true;
-    `);
-    else await run(`return ac.actions.moveTabToProfile(${jsLiteral(tabId)}, ${jsLiteral(expectedProfile)}).then(() => true);`);
-    await until("moved tab owner", () => run(`const t = st().tabs[${jsLiteral(tabId)}]; return t && t.windowId === ${jsLiteral(expectedWindow)} && t.profileId === ${jsLiteral(expectedProfile)};`));
+    else if (target.startsWith("window:")) {
+      const id = await drive("moveTabsToWindow", [tabId], expectedWindow);
+      if (id) await drive("setFocusedWindow", id);
+    } else await drive("moveTabToProfile", tabId, expectedProfile);
+    await until("moved tab owner", async () => {
+      const t = (await stateNow()).tabs[tabId];
+      return t?.windowId === expectedWindow && t.profileId === expectedProfile;
+    });
+
     await until("moved page available", () => pageState(tabId));
     await sleep(800);
     const afterPage = await pageState(tabId);
     const afterMate = beforeMate ? await pageState("mate") : null;
     const storeState = await shape();
-    const focusedWindow = await run("return st().ui.focusedWindowId;");
+    const focusedWindow = (await stateNow()).ui.focusedWindowId;
     observations.push({ sibling: beforeMate ? { reloaded: afterMate.token !== beforeMate.token, paused: afterMate.paused, extraPause: afterMate.token === beforeMate.token ? afterMate.pauses - beforeMate.pauses : 0 } : null, focusedWindow, reloaded: afterPage.token !== beforePage.token, paused: afterPage.paused, extraPause: afterPage.token === beforePage.token ? afterPage.pauses - beforePage.pauses : 0, groupIds: Object.keys(storeState.groups), split: Object.values(storeState.splits).filter((split) => split.tabIds.includes(tabId)).map((split) => split.tabIds), mateWindow: storeState.tabs.mate?.windowId, active: storeState.windows[expectedWindow].activeTabIds[expectedProfile] });
     await reverse(before, expected);
-    await run(`st().activate(${jsLiteral(tabId)}); return settle(600);`);
+    await drive("activate", tabId);
+    await sleep(600);
   }
-  assert.deepEqual(observations[1], observations[0], JSON.stringify({ js: observations[0], swift: observations[1] }));
+  assert.deepEqual(observations[1], observations[0], JSON.stringify({ direct: observations[0], swift: observations[1] }));
   rep.log(`${tabId} ${target}: ${JSON.stringify(observations[1])}`);
 });
-const multiMediaLeg = async () => rep.check("three-tab window move preserves playing media and a split pair as JavaScript does", async () => {
+const multiMediaLeg = async () => rep.check("three-tab window move preserves playing media and a split pair as direct native commands does", async () => {
   const observations = [];
   const ids = ["media", "split", "mate"];
-  for (const path of ["JavaScript", "Swift"]) {
-    await run('st().activate("media"); st().createSplit(["split","mate"]); st().activate("split"); return settle(500);');
+  for (const path of ["direct native commands", "Swift"]) {
+    await drive("activate", "media");
+    await drive("createSplit", ["split", "mate"]);
+    await drive("activate", "split");
+    await sleep(500);
     const beforePages = {};
     for (const id of ids) {
       await until(`${id} loaded`, () => inPage(id, "!!window.loadToken"));
       await inPage(id, "tone.play().then(() => true)");
       beforePages[id] = await until(`${id} plays`, () => pageState(id), (state) => !state.paused);
     }
-    await run('st().setSelection("w1", ["media","split","mate"]); return settle(300);');
+    await selection(["media","split","mate"]);
     const before = await capture();
     const expected = await shape();
-    const rev = await run('return snap().rev;');
+    const rev = (await menuDriver("observe")).rev;
     if (path === "Swift") await open("split", "window:w2");
-    else await run('const ids = ["media","split","mate"]; const profile = st().tabs[ids[0]].profileId; const target = st().moveTabsToWindow(ids,"w2"); if (target) ac.actions.switchToTab(st().windows[target]?.activeTabIds[profile] ?? ids[0]); st().setSelection("w1", []); return true;');
-    await until("all selected tabs moved", () => run('return ["media","split","mate"].every((id) => st().tabs[id]?.windowId === "w2") && !st().selection.w1?.length;'));
+    else {
+      const target = await drive("moveTabsToWindow", ids, "w2");
+      if (target) await drive("activate", (await stateNow()).windows[target].activeTabIds.default ?? ids[0]);
+      await selection([]);
+    }
+    await until("all selected tabs moved", async () => { const s = await stateNow(); return ids.every(id => s.tabs[id]?.windowId === "w2") && !s.selection.w1?.length; });
     if (path === "Swift") {
-      const commits = JSON.parse(await run(`return A.devWorkspaceChangesProbe(${jsLiteral(rev)});`));
+      const commits = await menuDriver("changes", { rev });
       const summary = (commits.patches ?? []).map((p) => ({ rev: p.rev, keys: Object.keys(p).filter((k) => k !== "rev" && k !== "bridge") }));
       assert.equal(summary[0]?.rev, rev + 1, "the move is the next commit");
       assert.ok(summary[0].keys.includes("selection"), `the move's commit clears the selection: ${JSON.stringify(summary)}`);
@@ -246,9 +259,9 @@ const multiMediaLeg = async () => rep.check("three-tab window move preserves pla
       assert.deepEqual(pages[id], { reloaded: false, paused: false, extraPause: 0 }, `${path} ${id}`);
     }
     const state = await shape();
-    observations.push({ pages, splits: Object.values(state.splits).map(({tabIds,orientation}) => ({tabIds,orientation})), active: state.windows.w2.activeTabIds.default, focused: await run('return st().ui.focusedWindowId;') });
+    observations.push({ pages, splits: Object.values(state.splits).map(({tabIds,orientation}) => ({tabIds,orientation})), active: state.windows.w2.activeTabIds.default, focused: (await stateNow()).ui.focusedWindowId });
     await reverse(before, expected);
-    await run('st().setSelection("w1", []); return true;');
+    await selection([]);
   }
   assert.deepEqual(observations[1], observations[0]);
 });
@@ -257,7 +270,7 @@ try {
   app = await launch(appPath, { data: join(scratch, "data"), fresh: true, onboarded: true, session: session(fixture), probe: true,
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1", SOLARA_ALLOW_AUDIO: "1" },
     switches: "--disable-audio-output --autoplay-policy=no-user-gesture-required",
-    ready: "return !!ac.store?.getState().windows.w2 && !!expo.modules.SolaraSidebarDrag.devTabMenu && expo.modules.SolaraStoreAdapter.status().active === true && !expo.modules.SolaraStoreAdapter.status().frozen" });
+    });
   await rep.check("native single-tab menu has Move to with profile and window choices", async () => {
     const menu = await open("a", null);
     const move = menu.items.find((item) => item.title === "Move to" && Array.isArray(item.children));
@@ -267,75 +280,79 @@ try {
     const windows = move.children.find((item) => item.title === "Window").children.map((item) => item.separator ? "-" : item.id);
     assert.deepEqual(windows, ["window:w2", "-", "window:new"]);
   });
-  await commandLeg("pin toggles a regular tab", "a", "pin", null, 's.tabs.a.pinned && !s.tabs.a.pinnedAsRow');
-  await commandLeg("pin toggles a pinned tile off", "b", "pin", 'st().pinTabs(["b"], true)', '!s.tabs.b.pinned');
-  await commandLeg("pinTile moves an ordinary tab to Top Apps", "a", "pinTile", null, 's.tabs.a.pinned && !s.tabs.a.pinnedAsRow');
-  await commandLeg("pinRow moves an ordinary tab to Pinned", "a", "pinRow", null, 's.tabs.a.pinned && s.tabs.a.pinnedAsRow');
-  await commandLeg("unpinMember leaves a pinned group", "c", "unpinMember", 'globalThis.tabMenuGroup = st().groupTabs(["b","c"], {pinned:true})', '!Object.values(s.groups).some((g) => g.pinned && g.tabIds.includes("c")) && !s.tabs.c.pinned');
-  await commandLeg("newGroup creates a group with the tab", "a", "newGroup", null, 'Object.values(s.groups).some((g) => g.tabIds.includes("a"))');
-  const groupId = await run('const id = st().groupTabs(["b","c"], {pinned:false}); return settle(300).then(() => id);');
-  await commandLeg("group moves a tab into an existing group", "a", `group:${groupId}`, null, `s.groups[${JSON.stringify(groupId)}].tabIds.includes("a")`);
-  await commandLeg("ungroupTab removes one member", "c", "ungroupTab", null, '!Object.values(s.groups).some((g) => g.tabIds.includes("c"))');
-  await commandLeg("profile moves and shows the destination profile", "a", "profile:work", null, 's.tabs.a.profileId === "work" && s.windows.w1.profileId === "work" && s.windows.w1.activeTabIds.work === "a"');
-  await commandLeg("window moves and activates in an existing window", "a", "window:w2", null, 's.tabs.a.windowId === "w2" && s.windows.w2.activeTabIds.default === "a" && s.ui.focusedWindowId === "w2"');
-  await commandLeg("window:new creates a window containing the tab", "a", "window:new", null, 's.tabs.a.windowId !== "w1" && s.tabs.a.windowId !== "w2" && s.windows[s.tabs.a.windowId].activeTabIds.default === "a" && s.ui.focusedWindowId === s.tabs.a.windowId');
+  await commandLeg("pin toggles a regular tab", "a", "pin", null, s => s.tabs.a.pinned && !s.tabs.a.pinnedAsRow);
+  await commandLeg("pin toggles a pinned tile off", "b", "pin", () => drive("pinTabs", ["b"], true), s => !s.tabs.b.pinned);
+  await commandLeg("pinTile moves an ordinary tab to Top Apps", "a", "pinTile", null, s => s.tabs.a.pinned && !s.tabs.a.pinnedAsRow);
+  await commandLeg("pinRow moves an ordinary tab to Pinned", "a", "pinRow", null, s => s.tabs.a.pinned && s.tabs.a.pinnedAsRow);
+  await commandLeg("unpinMember leaves a pinned group", "c", "unpinMember", () => drive("groupTabs", ["b","c"], { pinned: true }), s => !Object.values(s.groups).some((g) => g.pinned && g.tabIds.includes("c")) && !s.tabs.c.pinned);
+  await commandLeg("newGroup creates a group with the tab", "a", "newGroup", null, s => Object.values(s.groups).some((g) => g.tabIds.includes("a")));
+  const groupId = await drive("groupTabs", ["b", "c"], { pinned: false });
+  await sleep(300);
+  await commandLeg("group moves a tab into an existing group", "a", `group:${groupId}`, null, s => s.groups[groupId].tabIds.includes("a"));
+  await commandLeg("ungroupTab removes one member", "c", "ungroupTab", null, s => !Object.values(s.groups).some((g) => g.tabIds.includes("c")));
+  await commandLeg("profile moves and shows the destination profile", "a", "profile:work", null, s => s.tabs.a.profileId === "work" && s.windows.w1.profileId === "work" && s.windows.w1.activeTabIds.work === "a");
+  await commandLeg("window moves and activates in an existing window", "a", "window:w2", null, s => s.tabs.a.windowId === "w2" && s.windows.w2.activeTabIds.default === "a" && s.ui.focusedWindowId === "w2");
+  await commandLeg("window:new creates a window containing the tab", "a", "window:new", null, s => s.tabs.a.windowId !== "w1" && s.tabs.a.windowId !== "w2" && s.windows[s.tabs.a.windowId].activeTabIds.default === "a" && s.ui.focusedWindowId === s.tabs.a.windowId);
   for (const id of ["media", "split"]) for (const target of ["window:w2", "profile:work"]) await mediaLeg(id, target);
   await rep.check("multi menu rows and dismissal preserve the ordered selection", async () => {
-    await run('st().setSelection("w1", ["c","a","b"]); return settle(300);');
-    const rev = await run('return snap().rev;');
+    await selection(["c","a","b"]);
+    const rev = await revision();
     const menu = await open("b", null);
     const rows = menu.items.map((item) => item.separator ? "-" : item.id ?? item.title);
     assert.deepEqual(rows, ["pin","pinRows","duplicate","newGroup","Move to Group","ungroup","-","copy","copyMd","bar","Add 3 Tabs to Bookmarks Folder","-","Move to Window","-","close"]);
     assert.equal(menu.items.find((item) => item.id === "pin").title, "Move 3 Tabs to Top Apps");
-    assert.deepEqual(await run('return st().selection.w1;'), ["c","a","b"]);
-    assert.equal(await run('return snap().rev;'), rev);
-    await run('st().setSelection("w1", []); return true;');
+    assert.deepEqual((await stateNow()).selection.w1, ["c","a","b"]);
+    assert.equal(await revision(), rev);
+    await selection([]);
   });
-  await multiLeg("pin", null, '["a","b","c"].every((id) => s.tabs[id].pinned)');
-  await multiLeg("pin", 'st().pinTabs(["a","b","c"], true)', '["a","b","c"].every((id) => !s.tabs[id].pinned)');
-  await multiLeg("pinRows", null, '["a","b","c"].every((id) => s.tabs[id].pinnedAsRow)');
-  await multiLeg("duplicate", 'globalThis.multiTabCount = Object.keys(snap().data.tabs).length', 'Object.keys(s.tabs).length === globalThis.multiTabCount + 3');
-  await multiLeg("newGroup", null, 'Object.values(s.groups).some((g) => ["a","b","c"].every((id) => g.tabIds.includes(id)))');
-  await multiLeg(`group:${groupId}`, null, `s.groups[${JSON.stringify(groupId)}].tabIds.includes("a")`);
-  await multiLeg("ungroup", null, '!["a","b","c"].some((id) => Object.values(s.groups).some((g) => g.tabIds.includes(id)))');
-  await multiLeg("window:w2", null, '["a","b","c"].every((id) => s.tabs[id].windowId === "w2") && s.windows.w2.activeTabIds.default === "c" && s.ui.focusedWindowId === "w2"');
-  await multiLeg("window:new", null, '["a","b","c"].every((id) => s.tabs[id].windowId === s.tabs.a.windowId) && !["w1","w2"].includes(s.tabs.a.windowId) && s.ui.focusedWindowId === s.tabs.a.windowId');
-  for (const choice of ["copy", "copyMd"]) await multiFallbackLeg(choice, 's.selection.w1?.length === 3');
-  await multiFallbackLeg("close", '!["a","b","c"].some((id) => s.tabs[id])');
-  const bookmarkIds = await run('return ac.bookmarks.addBookmarkFolder({profileId:"default",title:"Multi menu folder"}).then((folder) => ({folder,bar:st().bookmarks.roots.default.bar}));');
+  await multiLeg("pin", null, s => ["a","b","c"].every((id) => s.tabs[id].pinned));
+  await multiLeg("pin", () => drive("pinTabs", ["a","b","c"], true), s => ["a","b","c"].every((id) => !s.tabs[id].pinned));
+  await multiLeg("pinRows", null, s => ["a","b","c"].every((id) => s.tabs[id].pinnedAsRow));
+  await multiLeg("duplicate", async () => { multiTabCount = Object.keys((await stateNow()).tabs).length; }, s => Object.keys(s.tabs).length === multiTabCount + 3);
+  await multiLeg("newGroup", null, s => Object.values(s.groups).some((g) => ["a","b","c"].every((id) => g.tabIds.includes(id))));
+  await multiLeg(`group:${groupId}`, null, s => s.groups[groupId].tabIds.includes("a"));
+  await multiLeg("ungroup", null, s => !["a","b","c"].some((id) => Object.values(s.groups).some((g) => g.tabIds.includes(id))));
+  await multiLeg("window:w2", null, s => ["a","b","c"].every((id) => s.tabs[id].windowId === "w2") && s.windows.w2.activeTabIds.default === "c" && s.ui.focusedWindowId === "w2");
+  await multiLeg("window:new", null, s => ["a","b","c"].every((id) => s.tabs[id].windowId === s.tabs.a.windowId) && !["w1","w2"].includes(s.tabs.a.windowId) && s.ui.focusedWindowId === s.tabs.a.windowId);
+  for (const choice of ["copy", "copyMd"]) await multiFallbackLeg(choice, s => s.selection.w1?.length === 3);
+  await drive("activate", "split");
+  await until("split active before closing selection", async () => (await stateNow()).windows.w1.activeTabIds.default === "split");
+  await multiFallbackLeg("close", s => !["a","b","c"].some((id) => s.tabs[id]));
+  const folder = JSON.parse((await profileFixture(app, "menuFolder")).results)[0];
+  const bookmarkIds = { folder, bar: (await bookmarks()).roots.default.bar };
   for (const [choice, parent] of [["bar", bookmarkIds.bar], ["folder:bar", bookmarkIds.bar], [`folder:${bookmarkIds.folder}`, bookmarkIds.folder]]) {
-    await run(`const parent = ${jsLiteral(parent)}; const nodes = st().bookmarks.nodes; globalThis.multiBookmarksBefore = new Set(nodes[parent]?.children ?? []); return true;`);
-    await multiFallbackLeg(choice, `!s.selection.w1?.length && ["a","b","c"].every((id) => Object.values(s.bookmarks.nodes).some((node) => node.kind === "url" && node.parentId === ${jsLiteral(parent)} && node.url === s.tabs[id]?.url && !globalThis.multiBookmarksBefore.has(node.id)))`);
+    const prior = new Set((await bookmarks()).nodes[parent]?.children ?? []);
+    await multiFallbackLeg(choice, s => !s.selection.w1?.length && ["a","b","c"].every((id) => Object.values(s.bookmarks.nodes).some((node) => node.kind === "url" && node.parentId === parent && node.url === s.tabs[id]?.url && !prior.has(node.id))));
   }
-  await run('globalThis.multiMenuPrompt = M.prompt; M.prompt = () => Promise.resolve("Multi selection folder"); return true;');
-  try {
-    await multiFallbackLeg("folder:new", '!s.selection.w1?.length && Object.values(s.bookmarks.nodes).some((node) => node.kind === "folder" && node.title === "Multi selection folder" && ["a","b","c"].every((id) => node.children.some((child) => s.bookmarks.nodes[child]?.url === s.tabs[id]?.url)))');
-  } finally {
-    await run('M.prompt = globalThis.multiMenuPrompt; delete globalThis.multiMenuPrompt; return true;');
-  }
+
+  await multiFallbackLeg("folder:new", s => !s.selection.w1?.length && Object.values(s.bookmarks.nodes).some((node) => node.kind === "folder" && node.title === "Multi selection folder" && ["a","b","c"].every((id) => node.children.some((child) => s.bookmarks.nodes[child]?.url === s.tabs[id]?.url))));
+
   await multiMediaLeg();
   await rep.check("the top strip opens the same native menu", async () => {
-    await run('st().updateSettings({tabLayout:"top"}); return settle(1000);');
-    const items = await run('return expo.modules.SolaraTopStrip.items("w1").then(JSON.parse).then((s) => s.items);');
+    await drive("updateSettings", { tabLayout: "top" });
+    await sleep(1000);
+    const items = (await app.snapshot({ windowId: "w1", topStrip: true })).windows.find(w => w.id === "w1").topStrip.items.items;
     const tab = items.find((item) => item.kind === "tab" && item.id === "a");
     assert.ok(tab?.width > 0, JSON.stringify(items));
     const before = await capture();
     const expected = await shape();
-    const count = await run('return D.devTabMenus();');
-    await run('return M.devContextMenu("arm", "pin");');
-    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, ${jsLiteral(`click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right`)}); });`);
-    await until("top strip native menu", () => run('return D.devTabMenus();'), (got) => got === count + 1);
-    await until("strip Pin store result", () => run('return st().tabs.a.pinned;'));
+    const count = await menuCount();
+
+    await menuDriver("strip", { x: Math.round(tab.windowX + Math.min(40, tab.width / 2)) });
+    await until("top strip native menu", () => menuCount(), (got) => got === count + 1);
+    await until("strip Pin store result", async () => (await stateNow()).tabs.a.pinned);
     await reverse(before, expected);
-    await run('st().setSelection("w1", ["a","b","c"]); return settle(300);');
-    const multiRev = await run('return snap().rev;');
-    const multiCount = await run('return D.devTabMenus();');
-    await run('return M.devContextMenu("arm", "pin");');
-    await run(`const f = st().windows.w1.frame; return Promise.resolve(expo.modules.SolaraCEF.chromeWindows()).then((windows) => { const native = windows.filter((w) => w.hasRoot).find((w) => { const r=w.frame.match(/[-\\d.]+/g).map(Number); return Math.abs(r[0]-f[0])<2 && Math.abs(r[2]-f[2])<2; }); return expo.modules.SolaraCEF.devWindow(native.window, ${jsLiteral(`click:${Math.round(tab.windowX + Math.min(40, tab.width / 2))},20,right`)}); });`);
-    await until("top strip multi menu", () => run('return D.devTabMenus();'), (got) => got === multiCount + 1);
-    await until("strip multi Pin result", () => run('return ["a","b","c"].every((id) => st().tabs[id].pinned) && !st().selection.w1?.length;'));
-    assert.equal(await run('return snap().rev;'), multiRev + 1);
-    await reverse(before, expected);
+    await selection(["a","b","c"]);
+    const multiBefore = await capture();
+    const multiExpected = await shape();
+    const multiRev = await revision();
+    const multiCount = await menuCount();
+
+    await menuDriver("strip", { x: Math.round(tab.windowX + Math.min(40, tab.width / 2)) });
+    await until("top strip multi menu", () => menuCount(), (got) => got === multiCount + 1);
+    await until("strip multi Pin result", async () => { const s = await stateNow(); return ["a", "b", "c"].every(id => s.tabs[id].pinned) && !s.selection.w1?.length; });
+    assert.equal(await revision(), multiRev + 1);
+    await reverse(multiBefore, multiExpected);
   });
 } finally {
   await app?.quit();

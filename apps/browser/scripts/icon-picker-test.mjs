@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -33,12 +32,9 @@ async function start() {
     env: { SOLARA_NATIVE_SHELL: "1" },
     probe: true,
     session: session(layout),
-    ready: "return !!ac.store",
   });
-  return { app, run: (body) => {
-    if (nativePollDeadline && nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms remaining");
-    return app.eval(body, { timeout: nativePollDeadline ? 1000 : 30000 });
-  } };
+  await app.waitForSnapshot({ windowId: "w1" }, (state) => state.windows.some((w) => w.id === "w1"));
+  return { app };
 }
 
 const untilSnapshot = async (app, what, accept, ms = 5000) => {
@@ -73,20 +69,22 @@ const until = async (what, test, ms = 3000) => {
     await sleep(50);
   }
 };
-const openPicker = (run, kind, id) =>
-  run(`return ac.sidebarRows.measureRow("w1", ${jsLiteral(id)}).then((anchor) => { ac.sidebarRows.setSidebarUi({ iconPicker: { windowId: "w1", kind: ${jsLiteral(kind)}, id: ${jsLiteral(id)}, anchor } }); return true; })`);
-
 let native;
 try {
   native = await start();
-  const { run } = native;
-  await sleep(2500);
-  const picker = async () => JSON.parse(await run(`return globalThis.expo.modules.SolaraHosted.sidebarIconPicker("w1")`));
-  const input = (action) => run(`return globalThis.expo.modules.SolaraHosted.sidebarIconPickerInput("w1", ${jsLiteral(action)})`);
-  const click = (x, y) => run(`return ac.shell.devClick("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
-  const point = (x, y) => run(`return ac.shell.devSetPointer("w1", { x: ${jsLiteral(x)}, y: ${jsLiteral(y)} })`);
+  const { app } = native;
+  const options = () => {
+    if (nativePollDeadline && nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms remaining");
+    return { timeout: nativePollDeadline ? 1000 : 30000 };
+  };
+  const sidebar = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args }, options());
+  const workspace = () => app.probe("workspace.commands", { action: "state" }, options());
+  const picker = async () => (await sidebar("pickerState")).picker;
+  const input = (input) => sidebar("pickerInput", { input });
+  const click = (x, y) => app.probe("input.click", { windowId: "w1", x, y, asKey: true });
+  const point = (x, y) => sidebar("pointer", { x, y });
   const open = async (kind, id) => {
-    await openPicker(run, kind, id);
+    await sidebar("pickerOpen", { kind, id });
     let p;
     await untilSnapshot(native.app, "native picker frame and labels", async (state) => {
       p = await picker();
@@ -98,9 +96,9 @@ try {
   };
   const closed = async () => {
     await untilSnapshot(native.app, "native picker dismissed", async (state) => (await picker()) === null &&
-      (await run(`return ac.sidebarRows.useSidebarUi.getState().iconPicker`)) === null && nativePicker(state) === null);
+      !(await sidebar("pickerState")).open && nativePicker(state) === null);
   };
-  const icon = (id) => run(`return ac.store.getState().tabs[${jsLiteral(id)}].customIcon ?? null`);
+  const icon = async (id) => (await workspace()).tabs[id].customIcon ?? null;
   const cellCenter = (panel, index) => [panel[0] + INSET + (index % 7) * CELL + CELL / 2, panel[1] + GRID_TOP + Math.floor(index / 7) * CELL + CELL / 2];
   const showSection = async (name) => {
     await input(`section:${name}`);
@@ -125,7 +123,7 @@ try {
 
   await rep.check("it opens beside the row at the expected frame, focused, on the first section", async () => {
     let p = await open("tab", "t3");
-    const anchor = JSON.parse(await run(`return ac.sidebarRows.measureRow("w1", "t3").then((a) => JSON.stringify(a))`));
+    const { frame: anchor } = await app.probe("sidebar.row", { windowId: "w1", id: "t3" });
     assert.deepEqual(p.panel, [Math.max(8, Math.min(240 + 6, anchor.x + anchor.width + 6)), Math.max(8, anchor.y - 8), 256, HEIGHT]);
     assert.equal(p.tab, "emoji");
     assert.equal(p.focused, true, "the search field has the keys");
@@ -227,14 +225,14 @@ try {
   });
 
   await rep.check("a group gets No Icon from its footer", async () => {
-    const groupId = await run(`return ac.store.getState().groupTabs(["t5", "t6"])`);
+    const { id: groupId } = await sidebar("pickerGroup");
     assert.ok(groupId, "a group made");
     await sleep(600);
     const p = await open("group", groupId);
     assert.deepEqual(p.footer, ["No Icon"]);
     await click(...footerCenter(p.panel));
     await closed();
-    assert.equal(await run(`return ac.store.getState().groups[${jsLiteral(groupId)}].icon`), "symbol:square.stack.fill");
+    assert.equal((await workspace()).groups[groupId].icon, "symbol:square.stack.fill");
   });
 
   await rep.check("a click outside closes it without a change", async () => {

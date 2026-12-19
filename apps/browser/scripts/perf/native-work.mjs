@@ -44,7 +44,7 @@ export function sidebarWorkCounts(value, windowId) {
 }
 
 export async function readNativeWork(app, reset = false) {
-  const value = await app.eval(`const module = globalThis.expo.modules.SolaraWindowShell; if (!module || typeof module.nativeWork !== "function") throw new Error("native work counters unavailable in this build"); return module.nativeWork(${reset}).then(JSON.parse);`);
+  const value = await app.probe("layout.fixture", { action: reset ? "resetNativeWork" : "nativeWork" });
   return validateNativeWork(value);
 }
 
@@ -106,8 +106,25 @@ export function validateSidebarRealization(value, { settled = true } = {}) {
   return value;
 }
 
+export async function readSidebarSample(app, windowId, action) {
+  const read = args => app.probe("sidebar.driver", { windowId, ...args }, { timeout: 5000 });
+  const first = await read({ action });
+  if (!first.sample) return first;
+  const parts = [Buffer.from(first.bytes, "base64")];
+  let offset = parts[0].length;
+  while (offset < first.length) {
+    const next = await read({ action: "samplePage", sample: first.sample, offset });
+    const part = Buffer.from(next.bytes, "base64");
+    if (next.sample !== first.sample || next.length !== first.length || !part.length) throw new Error("inconsistent sidebar sample");
+    parts.push(part);
+    offset += part.length;
+  }
+  if (offset !== first.length) throw new Error("invalid sidebar sample length");
+  return JSON.parse(Buffer.concat(parts).toString("utf8"));
+}
+
 export async function readSidebarRealization(app, windowId, options) {
-  const value = await app.eval(`const module = globalThis.expo.modules.SolaraHosted; if (!module || typeof module.sidebarRealization !== "function") throw new Error("native sidebar realization probe unavailable"); return module.sidebarRealization(${JSON.stringify(windowId)}).then(JSON.parse);`, { timeout: 5000 });
+  const value = await readSidebarSample(app, windowId, "realization");
   if (!Array.isArray(value?.pages) || !value.pages.length) throw new Error("sidebar realization: missing profile pages");
   const profiles = new Set();
   for (const page of value.pages) {

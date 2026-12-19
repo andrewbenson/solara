@@ -129,7 +129,7 @@ public final class TabNumberHintMonitor: NSObject {
   }
 
   #if DEBUG
-  func devInput(windowId: String, action: String, modifiers: UInt) -> [String: Any] {
+  public func devInput(windowId: String, action: String, modifiers: UInt) -> [String: Any] {
     guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { return ["error": "hidden instances only"] }
     switch action {
     case "begin":

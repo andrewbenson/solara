@@ -1,34 +1,21 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { windowFixture } from "../../../scripts/lib/window-fixture.mjs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import assert from "node:assert/strict";
-import { evaluate, quit } from "./perf/js-bench.mjs";
 import { devtools, launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { loadingPageHtml } from "../../../scripts/lib/fixture-html.mjs";
 
-const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { bundle: { type: "string" }, out: { type: "string" }, port: { type: "string" } } });
+const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: "string" }, port: { type: "string" } } });
 if (!positionals[0]) {
-  console.error("usage: node hidden-pane-test.mjs <Solara.app> [--bundle <main.jsbundle>] [--out <dir>]");
+  console.error("usage: node hidden-pane-test.mjs <Solara.app> [--out <dir>]");
   process.exit(2);
 }
 const out = resolve(flags.out ?? join(tmpdir(), "ac-hidden-pane"));
 mkdirSync(out, { recursive: true });
-let app = resolve(positionals[0]);
-if (flags.bundle) {
-  const clone = join(out, "app", "Solara.app");
-  rmSync(dirname(clone), { recursive: true, force: true });
-  mkdirSync(dirname(clone), { recursive: true });
-  execFileSync("cp", ["-cR", app, clone]);
-  cpSync(resolve(flags.bundle), join(clone, "Contents/Resources/main.jsbundle"));
-  const identity = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" }).stderr.match(/^Authority=(.+)$/m)?.[1] ?? "-";
-  writeFileSync(`${clone}.entitlements.plist`, execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", app], { encoding: "utf8" }));
-  execFileSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", `${clone}.entitlements.plist`, clone], { stdio: "inherit" });
-  app = clone;
-}
-
+const app = resolve(positionals[0]);
 const data = join(out, "data");
 rmSync(data, { recursive: true, force: true });
 const page = (name) => `data:text/html,<title>${name}</title><p>${name}-findme</p>`;
@@ -67,11 +54,13 @@ for (const part of (process.env.SOLARA_SWITCHES ?? "").split(",")) {
   if (name && value) switches[name] = !["off", "0", "false"].includes(value);
 }
 const instance = await launch(app, {
-  data, port, session: fixture, onboarded: true, ready: false, js: "live",
+  data, port, session: fixture, onboarded: true, ready: false, probe: true,
   env: { SOLARA_DRAW_WINDOWS: "1", ...(process.env.SOLARA_SWITCHES ? { SOLARA_SWITCHES: process.env.SOLARA_SWITCHES } : {}) },
   files: { "perf-probe": "", ...(process.env.SOLARA_SWITCHES ? { "switches-cache.json": { version: 1, switches } } : {}) },
 });
-const { pid } = instance;
+const fixtureWindow = windowFixture(instance, "w1");
+const registrations = () => instance.probe("layout.fixture", { action: "registrations" });
+const pane = (action, args = {}) => instance.probe("window.hiddenPane", { action, ...args });
 const untilSnapshot = async (what, accept, ms = 8000) => {
   const end = Date.now() + ms;
   let last;
@@ -101,96 +90,58 @@ const askFromPage = async (urlPart, expression) => {
     cdp.close();
   }
 };
-const ac = (body, ms) => evaluate(data, pid, body, ms);
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push(ok);
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? `  (${detail})` : ""}`);
 };
 try {
-  let ready = false;
-  for (let i = 0; i < 60 && !ready; i++) ready = await ac("return !!ac.store.getState().windows.w1;", 2000).then((v) => v, () => false);
-  if (!ready) throw new Error("the dev harness never answered");
-  await ac(`
-    globalThis.audit = {
-      frames: (n) => new Promise((r) => { let k = n || 2; const step = () => (k-- > 0 ? requestAnimationFrame(step) : r()); step(); }),
-      props: (name, tabId) => acPerf.findFibers(name, 500).filter((f) => !tabId || f.memoizedProps?.tabId === tabId || f.memoizedProps?.tab?.id === tabId).map((f) => ({ props: f.memoizedProps, rendered: !!f.child })),
-      native: (tabId) => JSON.parse(expo.modules.SolaraToolbar.devToolbarStates("w1")).filter((n) => n.tabId === tabId),
-      until: (test, ms) => new Promise((r) => { const end = Date.now() + (ms || 15000); const poll = () => (test() ? r(true) : Date.now() > end ? r(false) : setTimeout(poll, 50)); poll(); }),
-    };
-    return true;`);
-  const S = "const S = () => ac.store.getState();";
-  const initialSnapshot = await untilSnapshot("hosted capabilities", async (s) => {
-    const nativePrompts = await ac(`return Promise.resolve(globalThis.expo.modules.SolaraHosted?.kinds?.() ?? []).then((k) => k.includes("panePrompts"));`);
-    return Array.isArray(s.hostedKinds) && s.hostedKinds.includes("panePrompts") === nativePrompts && nativePrompts;
-  });
-  assert.ok(initialSnapshot.hostedKinds.includes("panePrompts"));
-
-  const loaded = await ac(`${S}
-    S().activate("b");
-    return audit.until(() => S().tabs.b.title === "Tab-b" && ac.webviews.has("b"))
-      .then(() => { S().activate("a"); return audit.frames(3); })
-      .then(() => ({ b: ac.webviews.has("b"), shown: S().windows.w1.activeTabIds.default }));`, 60_000);
-  check("tab B's pane stays mounted while hidden", loaded.b && loaded.shown === "a", JSON.stringify(loaded));
-  const loadedSnapshot = await untilSnapshot("A remains selected", (s) => s.windows[0]?.selectedTabId === loaded.shown);
-  assert.equal(loadedSnapshot.windows[0].selectedTabId, loaded.shown);
-
-  const hiddenChanges = await ac(`${S}
-    const url = ${JSON.stringify(loadingPage("HiddenLoad"))};
-    S().updateTab("b", { navigation: { url, seq: Date.now() } });
-    let ok = false;
-    return audit.until(() => S().tabs.b.title === "HiddenLoad" && S().live.b?.isLoading).then((loadedIt) => {
-      ok = loadedIt;
-      S().updateTab("b", { zoom: 1.5 });
-      S().setFind("b", { open: true, query: "findme" });
-      return audit.frames(3);
-    }).then(() => ({ ok, url: S().tabs.b.url, title: S().tabs.b.title, renderedB: audit.props("UrlField", "b").length + audit.native("b").length }));`, 60_000);
-  check("a hidden tab loads what it's sent to (its own tab's navigation)", hiddenChanges.ok, `${hiddenChanges.url} "${hiddenChanges.title}"`);
-  check("nothing of B's toolbar renders while it's hidden", hiddenChanges.renderedB === 0);
+  await instance.waitForSnapshot({ windowId: "w1" }, (s) => s.hostedKinds.includes("panePrompts"));
+  await fixtureWindow.activate("b");
+  await untilSnapshot("B loaded", async (s) => s.tabs.some((t) => t.id === "b" && t.title === "Tab-b") &&
+    (await registrations()).some((page) => page.tabId === "b"));
+  await fixtureWindow.activate("a");
+  await untilSnapshot("A remains selected", (s) => s.windows[0]?.selectedTabId === "a");
+  check("tab B's pane stays mounted while hidden", (await registrations()).some((page) => page.tabId === "b"));
+  const url = loadingPage("HiddenLoad");
+  await fixtureWindow.navigate("b", url);
+  const hiddenChanges = await fixtureWindow.until("hidden tab loading", (view) =>
+    view.tabs.b?.title === "HiddenLoad" && view.live.b?.isLoading && view.tabs.b, 15000);
+  await pane("zoomFind");
+  check("a hidden tab loads what it's sent to (its own tab's navigation)", hiddenChanges.url === url, hiddenChanges.title);
   const hiddenSnapshot = await untilSnapshot("hidden B navigation and zoom", (s) => s.tabs.some((t) => t.id === "b" && t.url === hiddenChanges.url && t.title === hiddenChanges.title && t.zoom === 1.5));
   const hiddenTab = hiddenSnapshot.tabs.find((t) => t.id === "b");
   assert.equal(hiddenTab.url, hiddenChanges.url);
   assert.equal(hiddenTab.title, hiddenChanges.title);
   assert.equal(hiddenTab.zoom, 1.5);
+  const hiddenToolbar = hiddenSnapshot.windows[0].toolbarStates.b;
+  check("nothing of B's toolbar renders while it's hidden", !hiddenToolbar || hiddenToolbar.hidden);
   await askFromPage("/HiddenLoad", "Notification.requestPermission(); true");
   await sleep(3000);
-  const askedWhileHidden = await ac(`return globalThis.expo.modules.SolaraMedia.devPromptState("b").then((s) => !!JSON.parse(s).permission);`);
-  console.log(`note the request reached the store while B was hidden: ${askedWhileHidden}`);
-
-  const shown = await ac(`${S}
-    S().activate("b");
-    const t = (f) => { try { return f(); } catch (e) { return "ERR " + e.message; } };
-    const M = globalThis.expo.modules.SolaraMedia;
-    const inPane = () => M.describePaneOverlays("w1").then((d) => { const p = JSON.parse(d)?.tabs?.b?.permission; return !!p && !p.hidden; });
-    const paneWithin = (ms) => { const end = Date.now() + ms; const poll = () => inPane().then((on) => (on || Date.now() > end ? on : new Promise((r) => setTimeout(r, 100)).then(poll))); return poll(); };
-    const drawn = () => paneWithin(8000);
-    return audit.frames(3).then(drawn).then((paneShown) => ({
-      nativeToolbarCount: audit.native("b").length,
-      url: t(() => audit.props("UrlField", "b")[0]?.props.tab.url ?? audit.native("b").map((n) => n.url && n.url.host + n.url.hoverTrail)[0]),
-      zoom: t(() => audit.props("ZoomIndicator", "b")[0]?.props.zoom ?? audit.native("b").map((n) => { const z = (n.url?.trailing ?? []).find((t) => t.id === "zoom"); return z ? Number(z.tooltip.match(/([0-9]+)%/)[1]) / 100 : 1; })[0]),
-      loading: t(() => audit.props("ReloadButton", "b")[0]?.props.loading ?? audit.native("b").map((n) => (n.left ?? []).find((b) => b.id === "reload")?.icon === "xmark")[0]),
-      prompt: t(() => paneShown && !audit.props("PermissionPrompt", "b").some((p) => p.rendered)),
-    }));`);
-  const nativeShown = await untilSnapshot("B's visible toolbar", (s) => s.windows[0]?.selectedTabId === "b" && (!s.windows[0]?.shell?.contract?.nativeLayout || s.windows[0]?.toolbarStates?.b?.hidden === false));
-  if (nativeShown.windows[0].shell?.contract?.nativeLayout) {
-    const toolbar = nativeShown.windows[0].toolbarStates.b;
-    shown.nativeToolbarCount = 1;
-    shown.url = toolbar.url;
-    shown.zoom = toolbar.zoomLabel ? Number(toolbar.zoomLabel.match(/([0-9]+)%/)[1]) / 100 : 1;
-    shown.loading = toolbar.reloadIcon === "xmark";
-  }
+  await fixtureWindow.activate("b");
+  const nativeShown = await untilSnapshot("B's visible toolbar and permission prompt", (s) =>
+    s.windows[0]?.selectedTabId === "b" && s.windows[0].toolbarStates.b?.hidden === false &&
+    s.windows[0].paneOverlays?.tabs?.b?.permission?.hidden === false);
+  const toolbar = nativeShown.windows[0].toolbarStates.b;
+  const shown = {
+    url: toolbar.url,
+    zoom: toolbar.zoomLabel ? Number(toolbar.zoomLabel.match(/([0-9]+)%/)[1]) / 100 : 1,
+    loading: toolbar.reloadIcon === "xmark",
+    prompt: !nativeShown.windows[0].paneOverlays.tabs.b.permission.hidden,
+  };
   check("shown: the URL it loaded while hidden", typeof shown.url === "string" && shown.url.includes("HiddenLoad"), shown.url);
   check("shown: its zoom", shown.zoom === 1.5, String(shown.zoom));
   check("shown: loading", shown.loading === true, String(shown.loading));
-  await untilSnapshot("B's retained Find bar", (s) => s.windows[0]?.overlays.some((overlay) =>
-    overlay.kind === "find" && overlay.tabId === "b" && overlay.visible));
-  check("shown: the find bar opened while hidden", true);
+  const visibleFind = s => s.windows[0]?.overlays.some(overlay =>
+    overlay.kind === "find" && overlay.tabId === "b" && overlay.visible);
+  const withFind = await untilSnapshot("B's retained Find bar", visibleFind);
+  check("shown: the find bar opened while hidden", visibleFind(withFind));
   check("shown: the permission prompt that came while hidden", shown.prompt === true);
-  const shownSnapshot = await untilSnapshot("B shown with its native permission prompt", (s) => s.windows[0]?.selectedTabId === "b" && (!shown.nativeToolbarCount || !!s.windows[0]?.toolbarStates?.b) && s.windows[0]?.paneOverlays?.tabs?.b?.permission?.hidden === false);
+  const shownSnapshot = await untilSnapshot("B shown with its native permission prompt", (s) => s.windows[0]?.selectedTabId === "b" && !!s.windows[0]?.toolbarStates?.b && s.windows[0]?.paneOverlays?.tabs?.b?.permission?.hidden === false);
   const shownTab = shownSnapshot.tabs.find((t) => t.id === "b");
   assert.ok(shownTab.url.includes("HiddenLoad"));
   assert.equal(shownTab.zoom, shown.zoom);
-  if (shown.nativeToolbarCount) {
+  {
     const toolbar = shownSnapshot.windows[0].toolbarStates.b;
     assert.equal(toolbar.tabId, "b");
     assert.equal(toolbar.hidden, false);
@@ -199,20 +150,24 @@ try {
   }
   assert.equal(!shownSnapshot.windows[0].paneOverlays.tabs.b.permission.hidden, shown.prompt);
 
-  const panes = await ac(`${S}
-    const want = () => S().windows.w1.tabIds.filter((id) => S().tabs[id]?.navigation || S().tabs[id]?.adoptId).sort().join(",");
-    const have = () => [...ac.webviews.keys()].filter((id) => S().tabs[id]?.windowId === "w1").sort().join(",");
-    const steps = [];
-    let e;
-    const settle = (name) => audit.until(() => want() === have(), 8000).then(() => steps.push([name, want(), have()]));
-    e = S().newTab("w1", { url: ${JSON.stringify(page("Tab-e"))}, background: true });
-    return settle("open")
-      .then(() => { S().closeTab("c"); return settle("close"); })
-      .then(() => { S().updateTab(e, { title: "Retitled" }); S().activate(e); return settle("switch"); })
-      .then(() => steps);`, 60_000);
-  for (const [step, want, have] of panes) check(`mounted panes after ${step}`, want === have, `want ${want} have ${have}`);
+  const mounted = async (step) => {
+    await untilSnapshot("mounted panes after " + step, async () => {
+      const { expected } = await pane("expected");
+      const actual = (await registrations()).map((page) => page.tabId).sort();
+      return expected.join() === actual.join();
+    });
+    const { expected } = await pane("expected");
+    assert.deepEqual((await registrations()).map((page) => page.tabId).sort(), expected);
+  };
+  const { tabId } = await pane("open");
+  await mounted("open");
+  await instance.probe("page.driver", { action: "closeTab", windowId: "w1", tabId: "c" });
+  await mounted("close");
+  await pane("retitle", { tabId });
+  await fixtureWindow.activate(tabId);
+  await mounted("switch");
 } finally {
-  await quit(pid);
+  await instance.quit();
   for (const res of unfinished) res.destroy();
   stillLoading.close();
 }

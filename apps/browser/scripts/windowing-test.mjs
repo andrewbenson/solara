@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { devtools, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, closeDriver, stripTools, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -55,38 +56,53 @@ const fixture = () => session({
 });
 
 let app = null;
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const st = () => ac.store.getState();
-const A = globalThis.expo.modules.SolaraApp;
-const lifecycle = (action = "inventory") => A.devWindowLifecycle(action, false);
+const drive = (method, ...args) => command(app, method, ...args);
+const lifecycle = () => closeDriver(app, "inventory");
+const event = (number, event) => closeDriver(app, "event", { number, event }).then(reply => reply.value);
+const tracePages = async (seconds, closing = "") => {
+  const { trace, count, frames } = await app.probe("window.tracePages", { windowId: "w1", seconds, closing }, { timeout: 10000 });
+  while (frames.length < count) {
+    const next = await app.probe("window.tracePages", { trace, offset: frames.length });
+    assert.ok(next.frames.length, "native frame trace continues");
+    frames.push(...next.frames);
+  }
+  assert.equal(frames.length, count);
+  return frames;
+};
+const capture = async (windowId, path) => {
+  const { artifact } = await app.probe("view.capture", { windowId }, { timeout: 19000 });
+  copyFileSync(join(app.data, artifact), path);
+  return true;
+};
+const switchTabs = async (order, seconds, delay) => {
+  const trace = tracePages(seconds);
+  const start = performance.now();
+  for (const [i, id] of order.entries()) {
+    await sleep(Math.max(0, start + delay + i * 400 - performance.now()));
+    await drive("activate", id);
+  }
+  return trace;
+};
+const warmUp = async (first, second) => {
+  await drive("activate", "b1");
+  await sleep(first);
+  await drive("activate", "g1");
+  await sleep(second);
+};
+
 const actual = (id) => lifecycle().then(({ windows }) => windows.find((w) => w.id === id));
 const win = (id) => actual(id).then((w) => w.number);
-const act = (id, a) => win(id).then((n) => C.devWindow(n, a));
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const postDrag = (number, points) => {
-  const events = [["down", points[0]]];
-  for (let i = 1; i < points.length; i++) {
-    const [x, y] = points[i - 1], [nextX, nextY] = points[i];
-    for (let step = 1; step <= 12; step++) {
-      events.push(["dragged", [x + (nextX - x) * step / 12, y + (nextY - y) * step / 12]]);
-    }
-  }
-  events.push(["up", points.at(-1)]);
-  const start = performance.now();
-  return events.reduce((chain, [type, point], i) => chain
-    .then(() => i && settle(Math.max(0, start + 150 + i * 16 - performance.now())))
-    .then(() => C.devWindow(number, "mouse:" + type + ":" + point.join(","))), Promise.resolve());
+const act = (id, a) => win(id).then((n) => event(n, a));
+const closeWindowsBut = async ids => {
+  for (const id of Object.keys((await workspace(app)).windows)) if (!ids.includes(id)) await drive("closeWindow", id);
+  await sleep(500);
 };
-`;
-const run = (body) => app.eval(`${HELPERS}\n${body}`);
-const closeWindowsBut = (ids) =>
-  run(`const keep = ${JSON.stringify(ids)}; Object.keys(st().windows).filter((id) => !keep.includes(id)).forEach((id) => st().closeWindow(id)); return settle(500);`);
+
 const rowPoint = async (windowId, tabId) => {
-  const row = await run(`return expo.modules.SolaraHosted.sidebarRowFrame(${JSON.stringify(windowId)}, ${JSON.stringify(tabId)});`);
+  const { frame: row } = await app.probe("sidebar.row", { windowId, id: tabId });
   assert.ok(row?.width > 0 && row.height > 0, `${tabId} has a laid-out sidebar row in ${windowId}`);
   const point = [Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2)];
-  const hit = await run(`return act(${JSON.stringify(windowId)}, "hit:${point.join(",")}");`);
+  const hit = await act(windowId, "hit:" + point.join(","));
   assert.match(hit, /\bTabRowView\b/, `${tabId}'s sidebar row is hittable`);
   return point;
 };
@@ -219,17 +235,23 @@ function snapshotGrey(path, width, [x0, y0, x1, y1]) {
 
 async function newWindowInProcess(ids) {
   const shots = [join(data, "new-window-shown.png"), join(data, "new-window-settled.png")];
-  const shown = await run(`
-    let before, t0, id, at = null;
-    const poll = () => C.chromeWindows().then((ws) => {
-      const w = ws.find((w) => !before.has(w.window));
-      if (w && w.alpha === 1) { at = Date.now() - t0; return ac.shell.devSnapshotWindow(id, ${JSON.stringify(shots[0])}); }
-      return Date.now() - t0 > 3000 ? false : settle(16).then(poll);
-    });
-    return C.chromeWindows().then((ws) => { before = new Set(ws.map((w) => w.window)); t0 = Date.now(); return ac.actions.openWindow(); })
-      .then((created) => { id = created; return poll(); })
-      .then((saved) => saved && settle(1500).then(() => ac.shell.devSnapshotWindow(id, ${JSON.stringify(shots[1])})))
-      .then((saved) => actual(id).then((w) => ({ id, at, saved, frame: w?.frame })));`);
+  const chrome = async () => (await closeDriver(app, "chrome")).windows;
+  const before = new Set((await chrome()).map(w => w.window));
+  const start = Date.now();
+  const id = await drive("createWindow", {});
+  let at = null;
+  while (Date.now() - start < 3000) {
+    const w = (await chrome()).find(w => !before.has(w.window));
+    if (w?.alpha === 1) {
+      at = Date.now() - start;
+      await capture(id, shots[0]);
+      break;
+    }
+    await sleep(16);
+  }
+  await sleep(1500);
+  const shown = { id, at, saved: at !== null && await capture(id, shots[1]), frame: (await actual(id))?.frame };
+
   assert.ok(shown.id && !ids.includes(shown.id), "a new window");
   assert.ok(shown.at !== null, "the window never turned opaque");
   assert.ok(shown.saved, "devSnapshotWindow failed");
@@ -262,10 +284,8 @@ async function check(name, fn) {
 }
 
 async function nativeSwitches(order) {
-  const samples = await run(`
-    const frames = A.devPageFrameTrace("w1", 4, null);
-    ${JSON.stringify(order)}.forEach((id, i) => setTimeout(() => ac.actions.switchToTab(id), 200 + i * 400));
-    return frames;`);
+  const samples = await switchTabs(order, 4, 200);
+
   assert.ok(samples.length > 20, "native page trace sampled the switch");
   assert.ok(order.every((id) => samples.some((frame) => frame.top === id && frame.topDrawn)), "each page drew on top");
   const missing = samples.filter((frame) => !order.includes(frame.top) || !frame.topDrawn);
@@ -283,7 +303,7 @@ try {
   const initialTabs = Object.fromEntries(initial.windows.map((w) => [w.id, w.tabIds]));
   assert.deepEqual(initialTabs.w1, ["n1", "g1", "b1", "n2"], "native w1 tab order");
   assert.deepEqual(initialTabs.w2, ["m1"], "native w2 tab order");
-  const layout = await run(`return expo.modules.SolaraWindowShell.describe("w1").then(JSON.parse).then((shell) => shell.nativeLayout);`);
+  const layout = (await app.probe("layout.fixture", { action: "describe", windowId: "w1" })).nativeLayout;
   if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT != null) assert.equal(layout, process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1", "requested window layout");
   rep.log(`native window layout: ${layout}`);
   if (noRecording) noScreen = "screen recording disabled for this run";
@@ -294,26 +314,20 @@ try {
   const saveInProcess = async (name, windowId) => {
     if (!noScreen) return;
     const path = join(scratch, `${name}.png`);
-    const saved = await app.eval(`return ac.shell.devSnapshotWindow(${JSON.stringify(windowId)}, ${JSON.stringify(path)});`, { timeout: 19000 }).catch(() => false);
+    const saved = await capture(windowId, path).catch(() => false);
     rep.log(saved ? `in-process snapshot: ${path}` : `in-process snapshot unavailable: ${name}`);
   };
   await saveInProcess("initial-w1", "w1");
   await saveInProcess("initial-w2", "w2");
 
   await check("tab switches show the old page or the new one, never a blank or half-drawn page", async () => {
-    await run(`ac.actions.switchToTab("b1"); return settle(1500).then(() => { ac.actions.switchToTab("g1"); return settle(1000); });`);
+    await warmUp(1500, 1000);
     if (noScreen) return nativeSwitches(["g1", "b1", "g1", "b1", "g1"]);
-    const { frame, number } = await run(`return actual("w1");`);
+    const { frame, number } = await actual("w1");
     const order = ["b1", "g1", "n2", "b1", "n1", "g1", "b1", "n2", "g1", "b1", "g1", "n1", "b1", "g1", "n2", "b1", "n2", "g1", "b1", "g1"];
     const frames = await record(9.5, async () => {
-      const trace = await run(`
-        const take = (ids) => {
-          const frames = A.devPageFrameTrace("w1", 4.1, null);
-          ids.forEach((id, i) => setTimeout(() => ac.actions.switchToTab(id), 100 + i * 400));
-          return frames;
-        };
-        return take(${JSON.stringify(order.slice(0, 10))}).then((first) =>
-          take(${JSON.stringify(order.slice(10))}).then((second) => [first, second]));`);
+      const trace = [await switchTabs(order.slice(0, 10), 4.1, 100), await switchTabs(order.slice(10), 4.1, 100)];
+
       writeFileSync(join(scratch, "switch-frames.json"), JSON.stringify(trace));
     }, number);
     if (!frames) return nativeSwitches(["g1", "b1", "g1", "b1", "g1"]);
@@ -324,18 +338,18 @@ try {
   });
 
   await check("a new window shows up with its content", async () => {
-    const ids = await run(`return Object.keys(st().windows);`);
+    const ids = Object.keys((await workspace(app)).windows);
     try {
       if (noScreen) return await newWindowInProcess(ids);
       let frames;
       let created;
-      frames = await record(2.5, async () => { created = await run(`return ac.actions.openWindow();`); });
+      frames = await record(2.5, async () => { created = await drive("createWindow", {}); });
       assert.ok(created && !ids.includes(created), "a new window");
       if (!frames) {
         await closeWindowsBut(ids);
         return await newWindowInProcess(ids);
       }
-      const { frame } = await run(`return actual(${JSON.stringify(created)});`);
+      const { frame } = await actual(created);
       const r = regionOf(frame, frames, { left: 8, top: 40, right: frame[2] - 180, bottom: 40 });
       const crops = frames.map((f) => crop(f, r));
       const first = crops.findIndex((c, i) => i > 0 && diff(c, crops[0]) > 4);
@@ -355,25 +369,24 @@ try {
   });
 
   await check("a tab torn off into a new window: its old window shows its next tab soon", async () => {
-    const { frame: w1, number } = await run(`return actual("w1");`);
-    await run(`ac.actions.switchToTab("b1"); return settle(800).then(() => { ac.actions.switchToTab("g1"); return settle(1200); });`);
+    const { frame: w1, number } = await actual("w1");
+    await warmUp(800, 1200);
     const [x, row] = await rowPoint("w1", "g1");
-    const ids = await run(`return Object.keys(st().windows);`);
+    const ids = Object.keys((await workspace(app)).windows);
     const target = [w1[2] + 300, w1[3] - 50];
     const path = `${x},${row};${x},${row + 20};${w1[2] - 100},${row + 60};${target.join(",")};${target[0] + 2},${target[1] + 2};${target.join(",")}`;
     let frames, torn, native;
-    const tear = () => run(`
-      const frames = A.devPageFrameTrace("w1", 3.5, null);
-      return act("w1", "drag:${path}").then(() => frames);`);
+    const tear = async () => (await Promise.all([tracePages(3.5), act("w1", "drag:" + path)]))[0];
+
     const go = async () => { native = await tear(); };
     try {
       frames = noScreen ? (await go(), null) : await record(5, go, number);
-      torn = (await run(`return Object.values(st().windows).map((w) => [w.id, w.tabIds]);`)).find(([id]) => !ids.includes(id));
+      torn = (Object.values((await workspace(app)).windows).map(w => [w.id, w.tabIds])).find(([id]) => !ids.includes(id));
     } finally {
       await closeWindowsBut(ids);
     }
     assert.ok(torn && torn[1].includes("g1"), "g1 in a new window");
-    const next = await run(`return st().windows.w1.activeTabIds.default;`);
+    const next = (await workspace(app)).windows.w1.activeTabIds.default;
     assert.ok(next !== "g1" && native.at(-1)?.top === next && native.at(-1).topDrawn, "w1 shows its next live page");
     if (!frames) return;
     const page = regionOf(w1, frames, { left: 240, top: 80, right: 24, bottom: 24 });
@@ -386,7 +399,7 @@ try {
 
   let drop = null;
   await check("a window's last tab dropped onto another window: the tab keeps its live page", async () => {
-    const strips = () => run(`return C.tabStrips().then((tx) => tx.strips.flatMap((s) => s.tabs).filter((t) => t.key === "m1").map((t) => t.browser));`);
+    const strips = async () => (await closeDriver(app, "strips")).strips.flatMap(s => s.tabs).filter(t => t.key === "m1").map(t => t.browser);
     const [browser] = await strips();
     assert.ok(browser, "m1 is live");
     const url = `${base}/moving`;
@@ -401,27 +414,30 @@ try {
       }
     }));
     assert.ok(documents.length > 0 && documents.every(({ nonce }) => nonce), "the moving page stored a document nonce");
-    const original = await app.ready({ timeout: 5000, test: `return ${JSON.stringify(documents)}.find(({ nonce }) => ac.store.getState().tabs.m1?.title === nonce);` });
-    await run(`ac.actions.focus("w2"); return settle(300);`);
-    const { frame: w2, number: sourceWindow } = await run(`return actual("w2");`);
-    const { frame: w1, number: targetWindow } = await run(`return actual("w1");`);
+    const matched = await untilSnapshot("moving document", state => documents.some(doc => state.tabs.some(t => t.id === "m1" && t.title === doc.nonce)));
+    const original = documents.find(doc => matched.tabs.some(t => t.id === "m1" && t.title === doc.nonce));
+    await act("w2", "ns:front");
+    await drive("setFocusedWindow", "w2");
+    await sleep(300);
+
+    const { frame: w2 } = await actual("w2");
+    const { frame: w1, number: targetWindow } = await actual("w1");
     const source = await rowPoint("w2", "m1");
     const destination = await rowPoint("w1", "b1");
     const target = [w1[0] + destination[0] - w2[0], w2[1] + w2[3] - w1[1] - w1[3] + destination[1]];
     const path = [source, [source[0] + 10, source[1] + 6], [-60, source[1]], target, [target[0] + 2, target[1] + 2], target];
     let trace;
     const go = async () => {
-      trace = await run(`
-        const frames = A.devPageFrameTrace("w1", 3.5, "w2");
-        return settle(200).then(() => postDrag(${sourceWindow}, ${JSON.stringify(path)})).then(() => frames);`);
+      [trace] = await Promise.all([tracePages(3.5, "w2"), sleep(200).then(() => stripTools(app).postDrag("w2", path.map(point => point.join(",")).join(";")))]);
+
     };
     const frames = noScreen ? (await go(), null) : await record(4.5, go, targetWindow);
-    const drag = await run(`return expo.modules.SolaraSidebarDrag.startProbe("w1").then(JSON.parse)
-      .then((state) => ({ lastDrop: state?.lastDrop, transferStartedAt: state?.transferStartedAt }));`);
+    const { state: drag } = await closeDriver(app, "dragState", { windowId: "w1" });
+
     drop = { frames, w1, samples: trace, ...drag };
     writeFileSync(join(scratch, "drop-frames.json"), JSON.stringify({ samples: trace, ...drag }));
     rep.log({ source, target, w1, w2, drag });
-    const after = await run(`return Object.values(st().windows).map((w) => [w.id, w.tabIds]);`);
+    const after = Object.values((await workspace(app)).windows).map(w => [w.id, w.tabIds]);
     assert.deepEqual(after.find(([id]) => id === "w2"), undefined, `w2 closed: ${JSON.stringify(after)}`);
     assert.ok(after.find(([id]) => id === "w1")[1].includes("m1"), `m1 in w1: ${JSON.stringify(after)}`);
     const native = await untilSnapshot("native drop ownership", (state) => !state.windows.some((w) => w.id === "w2") && state.windows.some((w) => w.id === "w1" && w.tabIds.includes("m1")) && state.tabs.some((t) => t.id === "m1" && t.windowId === "w1"));

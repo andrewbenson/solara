@@ -6,6 +6,13 @@ internal import SolaraStore
 internal import SolaraUI
 #endif
 
+#if DEBUG && SOLARA_PROBES
+@MainActor
+public enum StripDriver {
+  public static var commands: [String: Any] { SolaraCoreStripEngine.commandProbe }
+}
+#endif
+
 final class SolaraCoreStripEngine: StripEngine {
   #if DEBUG
   @MainActor static var sentCount = 0

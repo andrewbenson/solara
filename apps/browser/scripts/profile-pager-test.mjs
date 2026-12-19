@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { command, workspace, gesture, pager, closeDriver } from "../../../scripts/lib/workspace-probe.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -28,34 +29,20 @@ const fixture = session({
   settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
-const HELPERS = `
-const C = globalThis.expo.modules.SolaraCEF;
-const S = globalThis.expo.modules.SolaraSwipe;
-const P = globalThis.expo.modules.SolaraProfilePager;
-const H = globalThis.expo.modules.SolaraHosted;
-const st = () => ac.store.getState();
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-const win = (id) => P.describe(id).then((value) => {
-  const pager = JSON.parse(value);
-  const number = pager.sidebar?.windowNumber || pager.strip?.windowNumber;
-  return C.chromeWindows().then((windows) => windows.find((w) => w.hasRoot && w.window === number) ?? null);
-});
-const swipe = (id, x, y, steps) => win(id).then((w) => S.devSimulate(x, y, w.window, steps, true));
-`;
-let app = null;
-let nativePollDeadline = 0;
-const run = (body, timeout = 20000) => {
-  if (nativePollDeadline) {
-    if (nativePollDeadline - Date.now() < 1000) throw new Error("native comparison has less than 1000 ms remaining");
-    timeout = Math.min(timeout, 1000);
-  }
-  return app.eval(`${HELPERS}\n${body}`, { timeout });
+let app;
+const inspect = (id, action) => pager(app, id, action);
+const win = async (id) => {
+  const d = (await inspect(id)).description;
+  const number = d.sidebar?.windowNumber || d.strip?.windowNumber;
+  return (await closeDriver(app, "chrome")).windows.find(w => w.hasRoot && w.window === number);
 };
+const swipe = (id, point, steps) => gesture(app, id, ...point, steps);
+
 const until = async (what, body, ms = 4000) => {
   const end = Date.now() + ms;
   let last;
   while (Date.now() < end) {
-    last = await run(body).catch((e) => ({ error: String(e.message ?? e) }));
+    last = await body().catch((e) => ({ error: String(e.message ?? e) }));
     if (last && !last.error) return last;
     await sleep(50);
   }
@@ -67,8 +54,8 @@ const steps = (moves, end) =>
 const flick = (sign) => steps([18 * sign, 22 * sign, 22 * sign], true);
 const SIDEBAR = [120, 400];
 const STRIP = [420, 20];
-const pagerState = (id) => run(`return S.devPagerState(${JSON.stringify(id)});`);
-const profileOf = (id) => run(`return st().windows[${JSON.stringify(id)}].profileId;`);
+const pagerState = async (id) => (await inspect(id)).state;
+const profileOf = async (id) => (await workspace(app)).windows[id].profileId;
 const untilSnapshot = async (what, accept, ms = 5000) => {
   const end = Date.now() + ms;
   let last;
@@ -76,12 +63,7 @@ const untilSnapshot = async (what, accept, ms = 5000) => {
     if (!app.alive) throw new Error(`${what}: instance exited`);
     last = await app.snapshot({}, { timeout: 1000 }).catch((error) => ({ error: error.message }));
     if (Date.now() >= end) break;
-    nativePollDeadline = end;
-    try {
-      if (!last.error && last.consistent && await accept(last) && Date.now() < end) return last;
-    } finally {
-      nativePollDeadline = 0;
-    }
+    if (!last.error && last.consistent && await accept(last) && Date.now() < end) return last;
     await sleep(100);
   }
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
@@ -92,20 +74,20 @@ const nativeProfile = async (id, profileId) => {
   if (!window.tabIds.every((tabId) => state.tabs.some((tab) => tab.id === tabId && tab.windowId === id))) throw new Error(`native ${id} tab ownership changed`);
 };
 const reset = async () => {
-  for (const id of ["w1", "w2"]) await run(`st().switchProfile(${JSON.stringify(id)}, "default"); return true;`);
-  await until("the pagers rest at Personal", `return Promise.all([S.devPagerState("w1"), S.devPagerState("w2")]).then((s) => s.every((p) => p && p.phase === "idle" && p.position === 0) || null);`);
+  for (const id of ["w1", "w2"]) await command(app, "switchProfile", id, "default");
+  await until("the pagers rest at Personal", async () => (await Promise.all(["w1", "w2"].map(pagerState))).every(p => p?.phase === "idle" && p.position === 0));
   await nativeProfile("w1", "default");
   await nativeProfile("w2", "default");
 };
 const release = async (id, point) => {
-  await run(`return swipe(${JSON.stringify(id)}, ${point[0]}, ${point[1]}, ${JSON.stringify([{ phase: "ended", dx: 0, dy: 0, atMs: 0, timestampMs: 2000 }])});`);
-  await until("the pager settles", `return S.devPagerState(${JSON.stringify(id)}).then((p) => p.phase === "idle" || null);`);
+  await swipe(id, point, [{ phase: "ended", dx: 0, dy: 0, atMs: 0, timestampMs: 2000 }]);
+  await until("the pager settles", async () => (await pagerState(id)).phase === "idle");
 };
 const traced = async (body, wait) => {
-  await run(`return P.devTrace("w1", true);`);
-  await run(body);
+  await inspect("w1", "trace");
+  await body();
   await sleep(wait);
-  return JSON.parse(await run(`return P.devTrace("w1", false);`));
+  return inspect("w1", "finish");
 };
 const near = (a, b, tolerance = 1e-6) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 const widthOf = (target) => {
@@ -147,27 +129,27 @@ try {
   app = await launch(resolve(appArg), {
     data: join(scratch, `data-${tag}`), fresh: true, session: fixture, onboarded: true, probe: true,
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_TOP_STRIP: "1" },
-    ready: "return !!ac.store.getState().windows.w1 && !!ac.store.getState().windows.w2",
+
   });
-  const windows = await until("two distinct pager windows", `return Promise.all([win("w1"), win("w2")]).then(([side, strip]) =>
-    side && strip && side.window !== strip.window ? [side.window, strip.window] : null);`, 15000);
+  const windows = await until("two distinct pager windows", async () => Promise.all([win("w1"), win("w2")]).then(([side, strip]) =>
+    side && strip && side.window !== strip.window ? [side.window, strip.window] : null), 15000);
   rep.log(`app window numbers: sidebar ${windows[0]}, strip ${windows[1]}`);
   await sleep(1500);
   await reset();
 
   await rep.check(`${tag}-mounts`, async () => {
-    const fibers = await run(`return Object.fromEntries(["ReactSwipeArea", "ReactProfileTint", "ReactWindowProfile"].map((n) => [n, acPerf.findFibers(n, 50).length]));`);
+    const fibers = { reactNativeStarted: Number((await app.probe("storeUnavailable.state")).reactNativeStarted) };
     const counts = Object.values(fibers);
     if (counts.some((n) => n > 0)) throw new Error(JSON.stringify(fibers));
-    const d = JSON.parse(await run(`return P.describe("w1");`));
+    const d = (await inspect("w1")).description;
     if (d.sidebar.hidden || !d.sidebar.native || d.tint.hidden || d.tint.pages.length !== 3) throw new Error(JSON.stringify(d));
     return fibers;
   });
 
   await rep.check(`${tag}-held-sidebar`, async () => {
-    await run(`return swipe("w1", ${SIDEBAR}, ${JSON.stringify(steps([-18, -22, -22]))});`);
+    await swipe("w1", SIDEBAR, steps([-18, -22, -22]));
     try {
-      const [held, d, pages] = await run(`return Promise.all([S.devPagerState("w1"), P.describe("w1"), H.sidebarPages("w1")]).then(([held, d, pages]) => [held, JSON.parse(d), JSON.parse(pages)]);`);
+      const { state: held, description: d, pages } = await inspect("w1");
       const width = widthOf(d.sidebar);
       mine.held = { position: held.position, phase: held.phase, x: pages.filter((p) => p.id).map((p) => p.x) };
       if (held.phase !== "tracking" || !(held.position > 0.1) || !near(held.position, 62 * 0.5 / width)) throw new Error(JSON.stringify({ held, width }));
@@ -189,9 +171,9 @@ try {
   });
 
   await rep.check(`${tag}-rubber-band`, async () => {
-    await run(`return swipe("w1", ${SIDEBAR}, ${JSON.stringify(steps([30, 40, 40]))});`);
+    await swipe("w1", SIDEBAR, steps([30, 40, 40]));
     try {
-      const [held, d] = await run(`return Promise.all([S.devPagerState("w1"), P.describe("w1")]).then(([held, d]) => [held, JSON.parse(d)]);`);
+      const { state: held, description: d } = await inspect("w1");
       const width = widthOf(d.sidebar);
       const expected = -(1 - 1 / (110 * 0.5 * 0.15 / 255 + 1)) * 255 / width;
       mine.band = held.position;
@@ -203,11 +185,11 @@ try {
   });
 
   await rep.check(`${tag}-flick`, async () => {
-    const d = JSON.parse(await run(`return P.describe("w1");`));
+    const d = (await inspect("w1")).description;
     const width = widthOf(d.sidebar);
-    const trace = await traced(`return swipe("w1", ${SIDEBAR}, ${JSON.stringify(flick(-1))});`, 900);
-    await until("Work", `return st().windows.w1.profileId === "work" || null;`, 1800);
-    const engine = await until("the window's engine profile", `return win("w1").then((w) => w.profile === "work" ? w.profile : null);`, 2000);
+    const trace = await traced(() => swipe("w1", SIDEBAR, flick(-1)), 900);
+    await until("Work", async () => await profileOf("w1") === "work", 1800);
+    const engine = await until("the window engine profile", async () => (await win("w1"))?.profile === "work" && "work", 2000);
     await nativeProfile("w1", engine);
     if (!Array.isArray(trace) || trace.length < 5 || trace.some((row, i) => !Array.isArray(row) || !Number.isFinite(row[0]) || !Number.isFinite(row[1]) || !Array.isArray(row[2]) || row[2].length !== 3 || row[2].some((o) => !Number.isFinite(o)) || i > 0 && !(row[0] > trace[i - 1][0]))) throw new Error(`invalid trace ${JSON.stringify(trace)}`);
     const t0 = trace[0][0];
@@ -237,8 +219,8 @@ try {
   await rep.check(`${tag}-reverse-mid-settle`, async () => {
     await reset();
     const second = steps([18, 22, 22], true).map((s) => ({ ...s, atMs: s.atMs + 140, timestampMs: s.timestampMs + 140 }));
-    await run(`return swipe("w1", ${SIDEBAR}, ${JSON.stringify([...flick(-1), ...second])});`);
-    await until("the pager settles", `return S.devPagerState("w1").then((p) => p.phase === "idle" || null);`);
+    await swipe("w1", SIDEBAR, [...flick(-1), ...second]);
+    await until("the pager settles", async () => (await pagerState("w1")).phase === "idle");
     await sleep(300);
     mine.reverse = [await profileOf("w1"), (await pagerState("w1")).position];
     if (mine.reverse[0] !== "default" || !Object.is(mine.reverse[1], 0)) throw new Error(JSON.stringify(mine.reverse));
@@ -248,13 +230,13 @@ try {
 
   await rep.check(`${tag}-store-switches`, async () => {
     await reset();
-    await run(`st().switchProfile("w1", "play"); return true;`);
-    const jumped = await until("the pager jumps to Play", `return S.devPagerState("w1").then((p) => p.selected === 2 && p.position === 2 && p.phase === "idle" ? p : null);`);
+    await command(app, "switchProfile", "w1", "play");
+    const jumped = await until("the pager jumps to Play", async () => { const p = await pagerState("w1"); return p.selected === 2 && p.position === 2 && p.phase === "idle" && p; });
     await nativeProfile("w1", "play");
-    const d = JSON.parse(await run(`return P.describe("w1");`));
+    const d = (await inspect("w1")).description;
     if (!isDeepStrictEqual(d.tint.pages.map((p) => p.opacity), [1, 1, 1])) throw new Error(JSON.stringify(d.tint));
-    const trace = await traced(`ac.actions.switchProfile("w1", "default", true); return true;`, 900);
-    await until("Personal", `return st().windows.w1.profileId === "default" || null;`, 1800);
+    const trace = await traced(() => inspect("w1", "default"), 900);
+    await until("Personal", async () => await profileOf("w1") === "default", 1800);
     await nativeProfile("w1", "default");
     if (trace.length < 5 || trace.at(-1)[1] !== 0) throw new Error(`animated switch: ${trace.length} frames, ending at ${trace.at(-1)?.[1]}`);
     return { jumped: jumped.position, frames: trace.length };
@@ -262,9 +244,10 @@ try {
 
   await rep.check(`${tag}-held-strip`, async () => {
     await reset();
-    await run(`return swipe("w2", ${STRIP}, ${JSON.stringify(steps([-18, -22, -22]))});`);
+    await swipe("w2", STRIP, steps([-18, -22, -22]));
     try {
-      const [held, d, strips] = await run(`return Promise.all([S.devPagerState("w2"), P.describe("w2"), globalThis.expo.modules.SolaraWindowShell.describe("w2"), globalThis.expo.modules.SolaraTopStrip.items("w2")]).then(([held, d, shell, items]) => [held, JSON.parse(d), JSON.parse(shell).nativeLayout ? [JSON.parse(shell).layout.stripAvailableWidth] : [JSON.parse(items)?.pageWidth]]);`);
+      const { state: held, description: d } = await inspect("w2");
+      const strips = [(await app.probe("layout.fixture", { action: "describe", windowId: "w2" })).layout.stripAvailableWidth];
       const width = strips.length === 1 && Number.isFinite(strips[0]) && strips[0] >= 0 ? strips[0] + 2 * 15 : NaN;
       mine.strip = held.position;
       if (!Number.isFinite(width) || width <= 0 || !near(d.strip.pageWidth, width) || held.phase !== "tracking" || !(held.position > 0.02) || !near(held.position, 62 * 0.5 / width)) throw new Error(JSON.stringify({ held, target: d.strip, strips, width }));
@@ -276,22 +259,23 @@ try {
 
   await rep.check(`${tag}-peek-flick`, async () => {
     await reset();
-    const seen = await run(`
-      const nativeLayout = globalThis.expo.modules.SolaraWindowShell.nativeLayout?.("w2") ?? false;
-      const nativeStrip = globalThis.expo.modules.SolaraTopStrip;
-      const peek = () => globalThis.acLayout.peek["strip:w2"];
-      const show = () => nativeLayout ? nativeStrip.peekShow("w2") : peek().show();
-      const hide = () => nativeLayout ? nativeStrip.peekHide("w2") : peek().hide();
-      const live = () => nativeLayout ? nativeStrip.peekState("w2").then(JSON.parse).then(p => p.live) : Promise.resolve(peek().live);
-      const profiles = [];
-      let hit;
-      const stop = ac.watchWorkspace(["windows"], (s, prev) => { if (s.windows.w2?.profileId !== prev.windows.w2?.profileId) profiles.push(s.windows.w2.profileId); });
-      st().toggleSidebar("w2");
-      return settle(600).then(show).then(() => settle(400))
-        .then(() => win("w2").then(w => C.devWindow(w.window,"hit:700,22"))).then(value => { hit = value; })
-        .then(() => swipe("w2", 700, 22, ${JSON.stringify(flick(-1))}))
-        .then(() => settle(900)).then(() => S.devPagerState("w2"))
-        .then((p) => live().then(live => { const out = { profiles, hit, live, phase: p.phase, position: p.position, profile: st().windows.w2.profileId }; return Promise.resolve(hide()).then(() => settle(600)).then(() => { st().toggleSidebar("w2"); return settle(600); }).then(() => out); })).finally(stop);`);
+    const peek = (visible) => app.probe("layout.fixture", { action: "stripPeek", windowId: "w2", visible });
+    await inspect("w2", "observe");
+    await command(app, "toggleSidebar", "w2");
+    await sleep(600);
+    await peek(true);
+    await sleep(400);
+    const { value: hit } = await closeDriver(app, "event", { number: (await win("w2")).window, event: "hit:700,22" });
+    await swipe("w2", [700, 22], flick(-1));
+    await sleep(900);
+    const { state, peek: shown } = await inspect("w2");
+    const seen = { hit, live: shown.live, phase: state.phase, position: state.position, profile: await profileOf("w2") };
+    await peek(false);
+    await sleep(600);
+    await command(app, "toggleSidebar", "w2");
+    await sleep(600);
+    seen.profiles = await inspect("w2", "observed");
+
     mine.peek = seen;
     if (!seen.live || seen.profile !== "work" || seen.phase !== "idle" || seen.position !== 1 || !isDeepStrictEqual(seen.profiles, ["work"])) throw new Error(JSON.stringify(seen));
     await nativeProfile("w2", seen.profile);

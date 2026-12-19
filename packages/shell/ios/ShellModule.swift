@@ -929,6 +929,10 @@ enum ShellMenuBuilder {
 #if DEBUG
 @MainActor
 public enum ContextMenuProbe {
+  public static func groupMenu(choice: String?, delay: Double?) -> [String: Any] {
+    ShellContextMenuTest.input(delay == nil ? "read" : "arm", choice: choice, delayMs: delay ?? 0)
+  }
+
   public static func capture(choice: String?, open: () -> Bool) -> [String: Any]? {
     guard ShellContextMenuTest.input("arm", choice: choice)["error"] == nil else { return nil }
     defer { _ = ShellContextMenuTest.input("clear", choice: nil) }
@@ -1948,6 +1952,15 @@ final class MagnifyArea: ExpoView {
 
 @MainActor
 public enum WindowMagnify {
+  #if DEBUG && SOLARA_PROBES
+  public static func simulate(_ window: NSWindow, x: Double, y: Double, scale: Double, cancel: Bool) -> [Bool] {
+    guard let content = window.contentView else { return [] }
+    let location = content.convert(NSPoint(x: x, y: content.isFlipped ? y : content.bounds.height - y), to: nil)
+    let phases: [NSEvent.Phase] = [.began, .changed, cancel ? .cancelled : .ended]
+    return phases.map { route(window: window, location: location, phase: $0, magnification: $0 == .changed ? scale : 0) }
+  }
+  #endif
+
   public typealias Target = (NSEvent.Phase, CGFloat) -> Void
   public static var nativeTarget: ((NSWindow, NSView) -> Target?)?
   private static var target: Target?

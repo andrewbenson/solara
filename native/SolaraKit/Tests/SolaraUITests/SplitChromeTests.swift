@@ -47,6 +47,18 @@ private func splitState(sizes: [Double] = [0.5, 0.5]) throws -> BrowserState {
 }
 
 @Suite @MainActor struct SplitChromeTests {
+  #if DEBUG && SOLARA_PROBES
+  @Test func probeReadsTheCurrentToastAction() throws {
+    let view = SplitChromeView(windowId: "w1")
+    view.setToast(SplitToastSpec(id: 1, title: "Removed Pinned Tab", action: "Undo"))
+    let toast = try #require(view.sample()["toast"] as? [String: Any])
+    #expect(toast["action"] as? String == "Undo")
+    view.setToast(SplitToastSpec(id: 2, title: "Cannot Add New Pane"))
+    let replacement = try #require(view.sample()["toast"] as? [String: Any])
+    #expect(replacement["action"] is NSNull)
+  }
+  #endif
+
   @Test func dividersAndPanesFollowTheSplit() throws {
     let view = SplitChromeView(windowId: "w1")
     view.frame = CGRect(x: 0, y: 0, width: 1007, height: 700)

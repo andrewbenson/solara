@@ -91,6 +91,7 @@ final class ProbeHost {
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           var capabilities = ["probe.hello", "state.snapshot", "onboarding.next", "onboarding.control", "input.swipe", "input.hover", "view.capture", "onboarding.sync", "sync.enable", "sync.status", "pairing.trusted.arm", "pairing.trusted.select", "pairing.trusted.state", "pairing.trusted.decide", "storeUnavailable.state", "storeUnavailable.press", "earlyWindow.decision", "live.snapshot", "live.fixture", "live.meetingFixture"]
           #if DEBUG
+          capabilities.append("storeUnavailable.fixture")
           capabilities += ["workspace.refusalSnapshot", "workspace.freeze", "sidebar.row", "input.click", "input.key", "settings.actions", "pane.controls", "sync.drive", "sync.suite", "newTab.armChip", "history.menu", "window.caption", "window.captionReveal", "window.fullscreen", "window.appearance", "window.fixture", "onboarding.fixture", "tab.menu", "sidebar.badges", "sidebar.badgeStats", "sidebar.placement", "sidebar.hoverClick", "input.switchThenKey",
             "settings.ui", "settings.write", "settings.import", "settings.library", "settings.seedArcHolder", "settings.shortcuts", "settings.workspace", "page.driver", "media.pipWindows", "media.pipAction", "media.pipTabs", "media.upscaling", "media.upscalingConditions", "media.windowConditions", "sync.driver"]
           #endif
@@ -450,6 +451,28 @@ final class ProbeHost {
             throw ProbeFailure.notReady
           }
           response = ["id": id, "protocol": 1, "result": result]
+        #if DEBUG
+        case "storeUnavailable.fixture":
+          guard Set(request.args.keys) == ["action"], let action = request.args["action"] as? String,
+            let host = NativeStore.shared, let store = NativeStoreHandle.store else { throw ProbeFailure.notReady }
+          try checkGate(request)
+          let count = store.state.tabs.count
+          switch action {
+          case "freeze":
+            host.freeze()
+            guard StoreUnavailableWindow.presentForInertJS(detail: "Synthetic writer refusal") else { throw ProbeFailure.notReady }
+          case "seed", "mutate":
+            guard let window = store.state.windowOrder.first, (action == "mutate") == NativeStoreHandle.frozen else { throw ProbeFailure.notReady }
+            _ = try? store.dispatch(Command("newTab", [.string(window), ["url": "data:text/html,<title>early</title>early"]]), origin: .native)
+            if action == "mutate" {
+              let appearance = store.state.settings["appearance"] == "dark" ? "light" : "dark"
+              _ = try? store.dispatch(Command("updateSettings", [["appearance": .string(appearance)]]), origin: .native)
+            }
+          default: throw ProbeFailure.invalidArgument
+          }
+          let result = ["added": store.state.tabs.count > count, "frozen": NativeStoreHandle.frozen, "owns": NativeStore.ownsWorkspace]
+          response = ["id": id, "protocol": 1, "result": result]
+        #endif
         case "storeUnavailable.state":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
           try checkGate(request)

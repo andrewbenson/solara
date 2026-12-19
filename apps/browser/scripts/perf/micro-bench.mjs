@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
-const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const { sidebarEntries, groupEntries } = await import("../../src/components/sidebar/entries.ts");
-const { groupLabel } = await import("../../src/store/organize.ts");
-const strip = await import("../../src/components/layout/stripGroups.ts");
-await import("../../src/test-native/index.ts");
+const pure = process.argv.length === 3 && process.argv[2] === "core-counts";
+const { useBrowser } = pure ? {} : await import("../../test-fixtures/workspace/legacyWorkspace.ts");
+const { sidebarEntries, groupEntries } = pure ? {} : await import("../../src/components/sidebar/entries.ts");
+const { groupLabel } = pure ? {} : await import("../../src/store/organize.ts");
+const strip = pure ? {} : await import("../../src/components/layout/stripGroups.ts");
+if (!pure) await import("../../src/test-native/index.ts");
 const core = await import("../../../../packages/core/src/index.ts");
 const { buildSeed } = await import("./seed.mjs");
-const { knownHosts } = await import("../../src/components/omnibox/knownHosts.ts");
+const { knownHosts } = pure ? {} : await import("../../src/components/omnibox/knownHosts.ts");
 const { readFileSync } = await import("node:fs");
 const { countOps } = await import("./ops.mjs");
 
@@ -63,7 +64,7 @@ function bigSession(count, bigGroup = 0) {
   return ids;
 }
 
-const BEFORE = process.env.SUGGEST_BEFORE === "1";
+const BEFORE = !pure && process.env.SUGGEST_BEFORE === "1";
 const suggestImpl = BEFORE ? await import("../../../../packages/core/src/suggest.reference.ts") : core;
 const BAR_ACTIONS = JSON.parse(readFileSync(new URL("./bar-actions.json", import.meta.url), "utf8"));
 
@@ -79,7 +80,8 @@ function seedSource() {
 const historyHostsBefore = new WeakMap();
 function hostsFor(source) {
   const state = (source.state ??= { tabs: Object.fromEntries(source.tabs.map((t) => [t.id, t])), history: { default: source.history } });
-  if (!BEFORE) return knownHosts(state, "default");
+  if (pure && source.hosts) return source.hosts;
+  if (!pure && !BEFORE) return knownHosts(state, "default");
   let hosts = [];
   for (const t of Object.values(state.tabs)) if (t.profileId === "default" && t.url) hosts.push(core.hostOf(t.url));
   let past = historyHostsBefore.get(state.history.default);
@@ -89,6 +91,7 @@ function hostsFor(source) {
     seen.delete("");
     historyHostsBefore.set(state.history.default, (past = [...seen]));
   }
+  if (pure) return source.hosts = hosts.concat(past);
   return hosts.concat(past);
 }
 function keystroke(source, q, at) {
@@ -290,6 +293,7 @@ const benches = {
       for (const q of ["react native performance", "react native performance hermes"]) for (let i = 1; i <= q.length; i++) core.buildSuggestions(q.slice(0, i), source, { now: at });
     });
 
+    if (pure) return console.log(`COUNTS ${JSON.stringify(out)}`);
     for (const count of [500, 1000]) {
       const ids = bigSession(count);
       const warm = () => {
@@ -318,7 +322,7 @@ const benches = {
   },
 };
 
-const wanted = new Map(process.argv.slice(2).map((a) => [a.split("=")[0], a.includes("=") ? a.slice(a.indexOf("=") + 1) : undefined]));
+const wanted = new Map((pure ? ["counts"] : process.argv.slice(2)).map((a) => [a.split("=")[0], a.includes("=") ? a.slice(a.indexOf("=") + 1) : undefined]));
 for (const name of wanted.keys()) if (!(name in benches)) throw new Error(`no case ${name}; cases: ${Object.keys(benches).join(", ")}`);
 for (const [name, run] of Object.entries(benches)) if (!wanted.size || wanted.has(name)) await run(wanted.get(name));
 

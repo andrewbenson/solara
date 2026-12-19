@@ -46,7 +46,9 @@ server=$!
 sleep 1
 origin="http://127.0.0.1:$pages_port"
 data="$work/home/Library/Application Support/$test_id"
-export CARRYOVER_QUIT="$work/quit"
+swiftc -O "$here/keys.swift" -o "$work/keys"
+swiftc -O "$here/gurl.swift" -o "$work/gurl"
+export CARRYOVER_QUIT="$work/quit" CARRYOVER_KEYS="$work/keys" CARRYOVER_GURL="$work/gurl"
 state() {
   python3 - "$1" "$data" <<'PY'
 import json, os, sys

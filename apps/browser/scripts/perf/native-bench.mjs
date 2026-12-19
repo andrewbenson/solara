@@ -7,17 +7,13 @@
 //   node apps/browser/scripts/perf/native-bench.mjs --app <Solara.app> --out <dir> [options]
 //     --label <name>          name of this set of results (default: the folder two levels above the app, so
 //                             dist/0.2.22/export/Solara.app is "0.2.22")
-//     --react-native         use the fallback JS channel for React-specific instrumentation phases.
-//     --bundle <file>         Hermes bundle of scripts/perf/bench-entry.js to run (built from the working tree when
-//                             omitted). Pass the same file to a before and an after run so only native code differs.
-//                             It must match the app's NATIVE_API_VERSION, or every command fails with the skew.
 //     --control <app>         a baseline app, run in the same process interleaved run by run with --app (control first
 //                             on even runs, candidate first on odd ones), so both see the same machine. Prints control →
 //                             candidate; each side's results land in <out>/<its label>/results.json.
-//     --control-bundle <file> the control's bundle (default: --app's bundle); --control-label <name> (default as --label)
+//     --control-label <name> name of the control in the results
 //     --prepared              --app (and --control) are copies this script already prepared (<out>/<label>/app/
 //                             Solara.app, signed for the marker): run them in place, without
-//                             building a bundle, copying or signing. `--only prepare` makes those copies and exits.
+//                             copying or signing. `--only prepare` makes those copies and exits.
 //     --runs <n>              session and windows runs (default 3); --launch-runs <n> cold launches (default 5)
 //     --idle <secs>           each idle window (default 60)
 //     --only <a,b>            phases (default launch,session,throttle,sample):
@@ -27,18 +23,7 @@
 //                                          only those parts of a session run (still with the 20 tabs they're measured
 //                                          with; the settling waits only the chosen parts need). Compare runs made
 //                                          with the same --only.
-//                               newtabkey  React Native fallback instrumentation for J2: a real ⌘T key event into the app → its command bar committed, on screen and
-//                                          typeable; a keystroke → its suggestions on screen (one instance per run), and →
-//                                          the Core Animation commit (keyShown) and display frame (keyFrame) that show it,
-//                                          marked the same way for the RN and the native bar
-//                               navigate   native navigation of an existing tab → local page paint and first frame.
-//                                          With --react-native, run the J4 Enter journey from ⌘T and ⌘L instead.
-//                               frames     the React Native fallback frame rig (frames-phase.mjs, acframes.m): per interaction of the four journeys
-//                                          (command bar, tab switch, sidebar collapse/expand/scroll/hover, profile swipe, new
-//                                          window) on the big seed, display-link frames over 8.33/16.7 ms, worst frame, main
-//                                          and JS thread busy time. --frames-n repetitions (default 8). Needs the display on.
-//                               framecounts the same interactions with the JS perf probe on: commits, host updates, layout
-//                                          passes, mount batches (counts, no timing; the ratchet's numbers)
+//                               navigate   native navigation of an existing tab to local page paint and first frame
 //                               windows    8 new windows per run, alone
 //                               memslope   memory per window: after 30 s settled, phys_footprint of the browser process and
 //                                          of the whole tree, then --mem-windows more windows (default 4), each holding a New
@@ -48,32 +33,18 @@
 //                               churn      leak check: open and close 10 tabs 5 times
 //                               sample     main-thread `sample`s, idle and while switching and scrolling
 //                               prepare    prepare the app copies and exit (see --prepared)
-//                               prepare-fixture with --react-native, migrate and verify a big fixture once, quit, save --fixture-out
 //     --candidate-env K=V     repeatable: extra environment for the candidate's instances only
 //     --control-env K=V       repeatable: extra environment for the control's instances only; with the same app as
 //                             --app and --control, this compares two switches of one build
 //     --env K=V               repeatable: extra environment for every instance (DYLD_INSERT_LIBRARIES is appended to
 //                             the marker library). Instances stay muted; don't pass SOLARA_ALLOW_AUDIO.
-//     --frames-n <n>          repetitions of each interaction per run in frames (default 8; framecounts uses at most 3)
-//     --frames-only <regex>   frames, framecounts: only the interactions whose name matches (case-insensitive)
-//     --frames-stalls         frames, framecounts: the main and JS threads' run-loop iterations bucketed by length
-//                             (acframes.m AC_BENCH_STALLS: 8–16, 16–33, 33–50, 50–100, 100–250, ≥250 ms) in a 60 s idle
-//                             window first, then per interaction, which adds typing in the command bar and a page load.
-//                             With --env AC_SAMPLE_SCENARIO=1 and acsample.dylib inserted, acframes arms acsample.c for
-//                             each window, so stall-samples.mjs can attribute the long iterations
 //     --mem-windows <n>       memslope: windows to add (default 4)
-//     --frames-sample         frames: `sample` the app over the first repetition of each interaction (<out>/frames-sample/*.txt)
-//     --journey-n <n>         iterations of each journey per run in newtabkey and navigate (default 10)
+//     --journey-n <n>         native navigation iterations per run (default 10)
 //     --page-port <n>         the test pages' server port (default: any free port)
-//     --seed big              launch, prepare-fixture, frames and memslope: start from seed.mjs's big saved session (200 tabs in two
+//     --seed big              launch and memslope: start from seed.mjs's big saved session (200 tabs in two
 //                             profiles, 5000 history entries, 1000 bookmarks) instead of one tab, to time what a
 //                             long-time user's launch does. Its active tab is the bench's id=seed page, so the launch
 //                             rows mean the same; the other 199 tabs point at the bench server's /static?id=p-…
-//     --fixture-template <dir> clone a migrated big data template from --only prepare-fixture; requires its fixed
-//                             --page-port and explicit --source-mode (and --control-source-mode with --control).
-//     --fixture-out <dir>     --only prepare-fixture --seed big: migrate once, verify, quit, save a new template here.
-//     --source-mode <mode>    expected actual omnibox tab route: js-feed or native-store (candidate); not store ownership.
-//     --control-source-mode <mode> expected actual omnibox tab route for --control.
 //     --fresh-copy            launch phase only: every launch runs from its own APFS clone of the app (same signature,
 //                             a new path and inodes), removed after, as the first launch after an install or update
 //                             is. Without it only the first launch of a prepared copy is cold; the rest are warm.
@@ -106,21 +77,17 @@
 //                   usage(), usageDelta(), footprint(): CPU, wakeups and phys_footprint per process kind
 //   Test pages      PAGE_SCRIPT (window.__ac: fcp, frame, visibility, shown), staticPage, animPage, the local server
 //   CDP             Cdp: page targets and their window.__ac
-//   App instances   prepareApp (copy, bundle, marker entitlements, re-sign), buildBundle, Instance (hidden `open -g -n`
-//                   launch, native JSON command channel or the React Native fallback, marks(), quit)
 //   Phases          makeTemplate (the seeded data folder each run copies), launchRun, sessionRun, windowsRun, newWindow,
 //                   idleWindow, throttled, throttleRun, churnRun, sampleRun
 //   Report          summary() builds every row below; printTable
 //   Main            options, the candidate and control sides, interleaved()
 //
 // Rows: the function that measures each, and what it waits on. Launch rows count from just before `open`; command rows
-// from an in-process timestamp immediately before the native workspace command or React Native fallback call.
+// from an in-process timestamp immediately before the native workspace command.
 //   launch → window shown                   launchRun   acperf waitwindow: the pid's first on-screen window ≥ 300×200
 //                                                        with alpha > 0 (CEF builds show it empty, SolaraCore with content)
 //   launch → window shown with its content  launchRun   the later of that and acmark's commit of the Core Animation
-//                                                        transaction for native chrome or the React Native root
-//   launch → JS running                     launchRun   bench-boot.json, written as bench-channel.js loads (after the
-//                                                        app's index.js and its imports)
+//                                                        transaction for native chrome
 //   launch → first page painted             launchRun   the seed tab's first-contentful-paint (PerformanceObserver)
 //   launch → first page's first frame       launchRun   the seed tab's first requestAnimationFrame callback
 //   idle CPU / idle wakeups/s (…)           sessionRun  idle: idleWindow(), acperf rusage over the process tree --idle
@@ -151,15 +118,6 @@
 //                                                        alpha > 0). 3 per session run (newwindow), 8 per windows run
 //   new window → on screen with its content newWindow   the later of that and acmark's commit for that window
 //   new window → first paint / first frame  newWindow   the window's page's FCP / first rAF
-//   ⌘T → …, keystroke → suggestions         journeyRun  newtabkey: posted keys → in-memory perf marks
-//   Enter → engine asked / started / committed / first contentful paint
-//                                           journeyRun  navigate: posted Enter, in-memory marks and page FCP over CDP
-//                                                        The rows that wait on a display frame or a paint (J2 keystroke →
-//                                                        its suggestions on screen, and J4's three first contentful paint
-//                                                        rows) pool only journey runs whose display was awake and
-//                                                        unlocked, and read "pending: the screen was locked ..." with none;
-//                                                        the Core Animation commit rows (J2's committed, on screen and
-//                                                        typeable) don't wait on a frame and pool every run
 // Also printed: "Hidden tabs" (throttleRun), the browser process after each churn round, main-thread sample summaries.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -173,13 +131,12 @@ import { buildSeed } from "./seed.mjs";
 import { awaitQuiet, NativeChannel, nativeChannelLibrary } from "./native-channel.mjs";
 import { isolateBenchCopy, resignForBench } from "./bench-signing.mjs";
 import { fixtureReady, querySample, validateFixtureManifest } from "./omnibox-gate.mjs";
-import { writeSwitches } from "./js-bench.mjs";
+import { writeSwitches } from "./bench-fixtures.mjs";
+import { exercisePage } from "./native-input.mjs";
 import { frameRows, frameTable, framesLibrary, framesRun, stallTable } from "./frames-phase.mjs";
 import { measureStalls, stallCheckpoint, stallLibrary } from "./stall-watchdog.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const appRoot = resolve(here, "../..");
-const repoRoot = resolve(appRoot, "../..");
 const { values: opt } = parseArgs({
   options: {
     app: { type: "string" },
@@ -252,7 +209,9 @@ function framedRow(name, runs, get, unit) {
 const toolDir = join(opt.out, ".tools");
 const preparedChannel = opt.prepared && opt.app && existsSync(join(dirname(resolve(opt.app)), "prepared.json"))
   ? JSON.parse(readFileSync(join(dirname(resolve(opt.app)), "prepared.json"), "utf8")).channel : null;
-const native = !opt["react-native"] && !opt.bundle && !opt["control-bundle"] && (!opt.prepared || preparedChannel === "native");
+if (opt["react-native"] || opt.bundle || opt["control-bundle"] || (opt.prepared && preparedChannel !== "native"))
+  throw new Error("Native measurements require an unmodified app or a native prepared copy");
+const native = true;
 function acperf(...args) {
   const bin = join(toolDir, "acperf");
   const src = join(here, "acperf.swift");
@@ -489,40 +448,14 @@ class Cdp {
   }
 }
 
-function withoutEntitlements(xml, keys) {
-  return keys.reduce((out, key) => {
-    const tag = `<key>${key}</key>`;
-    const start = out.indexOf(tag);
-    if (start < 0) return out;
-    const rest = out.slice(start + tag.length).trimStart();
-    const valueStart = out.length - rest.length;
-    const close = rest.startsWith("<array>") ? "</array>" : rest.startsWith("<string>") ? "</string>" : "/>";
-    return out.slice(0, start) + out.slice(valueStart + rest.indexOf(close) + close.length);
-  }, xml);
-}
-
-function prepareApp(app, out, bundle) {
+function prepareApp(app, out) {
   const copy = join(out, "Solara.app");
   rmSync(copy, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   execFileSync("cp", ["-Rc", app, copy]);
   isolateBenchCopy(copy);
-  if (!bundle) {
-    resignForBench(app, copy, { extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
-    writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, channel: "native" }));
-    return copy;
-  }
-  cpSync(bundle, join(copy, "Contents/Resources/main.jsbundle"));
-  const info = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" }).stderr;
-  const identity = process.env.BENCH_SIGN_IDENTITY ?? info.match(/^Authority=(.+)$/m)?.[1] ?? "-";
-  const entitlements = join(out, "entitlements.plist");
-  const granted = execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", app], { encoding: "utf8" });
-  const marker = ["com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.disable-library-validation"]
-    .filter((key) => !granted.includes(`<key>${key}</key>`)).map((key) => `<key>${key}</key><true/>`).join("");
-  const signable = identity === "-" ? withoutEntitlements(granted, ["com.apple.application-identifier", "com.apple.developer.team-identifier", "keychain-access-groups"]) : granted;
-  writeFileSync(entitlements, signable.replace(/<\/dict>\s*<\/plist>\s*$/, `${marker}</dict></plist>`));
-  execFileSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", entitlements, copy], { stdio: "inherit" });
-  writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, bundle, date: new Date().toISOString() }));
+  resignForBench(app, copy, { extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
+  writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, channel: "native" }));
   return copy;
 }
 
@@ -531,22 +464,7 @@ function checkPrepared(copy) {
   const granted = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", copy], { encoding: "utf8" }).stdout ?? "";
   if (!granted.includes("<key>com.apple.security.cs.allow-dyld-environment-variables</key>"))
     throw new Error(`${copy} isn't a copy native-bench prepared (run once without --prepared, or with --only prepare)`);
-  try {
-    return JSON.parse(readFileSync(join(dirname(copy), "prepared.json"), "utf8"));
-  } catch {
-    return { app: copy, bundle: join(copy, "Contents/Resources/main.jsbundle") };
-  }
-}
-
-function buildBundle(out) {
-  const js = join(out, "bench.js"), hbc = join(out, "main.jsbundle");
-  const node = process.execPath;
-  log("bundling scripts/perf/bench-entry.js (production)");
-  execFileSync(node, [join(repoRoot, "node_modules/react-native-macos/scripts/bundle.js"), "bundle", "--entry-file", "scripts/perf/bench-entry.js",
-    "--platform", "macos", "--dev", "false", "--minify", "false", "--bundle-output", js, "--assets-dest", join(out, "assets"),
-    "--config-cmd", `'${node}' '${join(repoRoot, "node_modules/react-native-macos/cli.js")}' config`], { cwd: appRoot, stdio: "inherit" });
-  execFileSync(join(appRoot, "macos/Pods/hermes-engine/destroot/bin/hermesc"), ["-emit-binary", "-O", "-out", hbc, js], { stdio: "inherit" });
-  return hbc;
+  return JSON.parse(readFileSync(join(dirname(copy), "prepared.json"), "utf8"));
 }
 
 const live = new Set();
@@ -580,8 +498,8 @@ class Instance {
       const w = acperf("waitwindow", String(this.pid), "60");
       this.windowAt = w.code === 0 ? +w.out : NaN;
       if (native) {
-        if (!this.instance.output().includes("[launch] React Native is off"))
-          throw new Error(`React Native off launch was not confirmed (log: ${this.instance.log})`);
+        if (this.instance.output().includes("[launch] Starting React Native"))
+          throw new Error(`Unexpected React Native launch (log: ${this.instance.log})`);
         await this.channel.send("ping");
       } else {
         const boot = await this.waitFile("bench-boot.json", 60_000);
@@ -610,7 +528,7 @@ class Instance {
         SOLARA_DRAW_WINDOWS: "1", SOLARA_UPDATE_FEED_URL: this.feed, DYLD_INSERT_LIBRARIES: dyld,
         SOLARA_CLI_HOME: join(this.dataDir, "cli"),
         ...Object.fromEntries(extra.map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)])),
-        SOLARA_REACT_NATIVE: native ? "0" : "1", SOLARA_NATIVE_BENCH: native ? "1" : null,
+        SOLARA_REACT_NATIVE: null, SOLARA_NATIVE_BENCH: "1",
         ...(native ? { SOLARA_RELEASE_LAUNCH: "1" } : {}),
       },
       args: ["--mute-audio", ...(process.env.BENCH_ALLOW_NETWORK ? [] : ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]), ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])],
@@ -657,7 +575,7 @@ class Instance {
     return this.channel.send(action, args);
   }
   async run(body, timeout = +(process.env.BENCH_CMD_TIMEOUT_MS ?? 30_000)) {
-    if (native) throw new Error("this phase requires --react-native");
+    if (native) throw new Error("Retired benchmark command");
     const id = `b${process.pid}-${++this.seq}-${Date.now()}`;
     writeFileSync(join(this.dataDir, "bench-cmd.js"), `// ${id}\nvar ac = typeof ac === "undefined" ? nn : ac;\n${body}`);
     const r = await this.waitFile("bench-result.json", timeout, (v) => v.id === id);
@@ -931,20 +849,13 @@ async function launchRun(side, i) {
   try {
     await app.launch();
     const page = await app.pageState("id=seed", 30_000, (s) => s.fcp);
-    const contentMarks = () => {
-      const marks = app.marks();
-      const content = marks.find((m) => m.content >= app.t0);
-      return { content, committed: content && marks.find((m) => m.committed >= content.content && m.window === content.window) };
-    };
-    let { content, committed } = contentMarks();
-    for (const end = Date.now() + 5000; !native && !committed && Date.now() < end; await sleep(20)) ({ content, committed } = contentMarks());
+    const committed = null;
     const chromeCommittedAt = native ? app.marks().find((m) => m.chromeCommitted >= app.t0)?.chromeCommitted : null;
     const nativeWork = native ? null : await app.run(`const module = globalThis.expo?.modules?.SolaraWindowShell;
       return typeof module?.nativeWork === "function" ? module.nativeWork(false).then(JSON.parse) : null;`);
     const r = {
       window: app.windowAt - app.t0,
       withContent: windowWithContent(app, app.windowAt, app.t0, committed),
-      js: app.jsStart - app.t0,
       firstPaint: (page?.fcp ?? NaN) - app.t0,
       firstFrame: (page?.frame ?? NaN) - app.t0,
       load: Math.round(loadavg()[0] * 10) / 10,
@@ -1476,6 +1387,12 @@ async function sessionRun(side, i, parts) {
       r.memory.closed = await app.measureStalls("memory.closed", async () => footprint(usage(app.pid)));
       r.processes.closed = r.memory.closed.processes;
     }
+    if (native && has("newtab")) {
+      const active = await nativeWindow(app);
+      const url = active.tabs.find((tab) => tab.id === active.active)?.url;
+      if (!url?.startsWith(base() + "/")) throw new Error("Expected the active synthetic page");
+      r.pageInput = await app.measureStalls("pageInput", () => exercisePage(app.instance, url));
+    }
   } finally {
     await app.done();
     r.display.after = displayState();
@@ -1640,6 +1557,10 @@ function summary(res) {
   rows.push(framedRow("launch → first page painted", res.launch, (r) => r.firstPaint, "ms"));
   rows.push(framedRow("launch → first page's first frame", res.launch, (r) => r.firstFrame, "ms"));
   const S = res.session;
+  if (S.some((r) => r.pageInput)) {
+    add("page text insertion and readback", S.map((r) => r.pageInput?.typingMs), "ms");
+    add("wheel input to observed scroll", S.map((r) => r.pageInput?.scrollMs), "ms");
+  }
   for (const t of ["tabs1", "tabs20"]) {
     add(`idle CPU, ${t.slice(4)} tab(s) (all processes)`, S.map((r) => r.idle[t]?.total.cpu), "%", 2);
     add(`idle wakeups/s, ${t.slice(4)} tab(s) (all processes)`, S.map((r) => r.idle[t]?.total.wakeups), "/s", 1);
@@ -1795,7 +1716,7 @@ if (only.has("newtabkey") || opt["fixture-template"] || only.has("prepare-fixtur
 if (native) {
   const legacyOnly = ["newtabkey", "frames", "framecounts", "prepare-fixture"];
   if (legacyOnly.some((phase) => only.has(phase)) || opt["fixture-template"])
-    fail("React Native instrumentation phases require --react-native (or a benchmark bundle)");
+    fail("Retired React Native instrumentation phase");
 }
 if (opt["layout-trace"]) opt.env.push("SOLARA_LAYOUT_TRACE=1");
 if (!(+opt["mem-windows"] >= 1)) fail(`--mem-windows wants a count, got "${opt["mem-windows"]}"`);
@@ -1879,9 +1800,7 @@ try {
       side.bundle = from.bundle ?? null;
       side.results.meta.preparedFrom = from;
     } else {
-      const own = side === control ? opt["control-bundle"] : opt.bundle;
-      side.bundle = native ? null : own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
-      side.app = prepareApp(side.src, join(side.dir, "app"), side.bundle);
+      side.app = prepareApp(side.src, join(side.dir, "app"));
     }
     const other = sides.find((s) => s !== side);
     Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, commandChannel: native ? "native" : "react-native", label: side.label, date: new Date().toISOString(),

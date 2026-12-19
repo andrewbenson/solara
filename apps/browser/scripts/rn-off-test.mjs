@@ -10,22 +10,17 @@ import { futureFixtureDelta, misnamedFixtureBatch } from "../../../packages/sync
 import { listSyncFiles } from "../../../packages/sync/scripts/e2e-files.mjs";
 import { seedCommitted } from "../../../packages/sync/scripts/committed-join-fixture.mjs";
 import { join, resolve } from "node:path";
-import { crashReportsForInstance, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { crashReportsForInstance, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings", "primary-window", "sync", "calibrate"];
 const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings"];
 const HELP = `usage: node apps/browser/scripts/rn-off-test.mjs <Debug Solara.app> [leg…] [--list] [--json <file>] [--shots <dir>] [--omnibox-only]
 
-Solara launched with React Native off by default, read only through native probes. The Settings leg
-also uses a React Native control to exercise the existing JavaScript CSV entry points.
-Each launch is hidden, with its own data folder, and points React Native's bundle location (SOLARA_JS_LOCATION) at a
-listener this script owns, so any request React Native makes for its bundle or the packager's status is counted.
+Hidden native launches use isolated folders and a loopback listener to detect unexpected bundle requests.
 
-  control  SOLARA_REACT_NATIVE=1: React Native starts and asks the listener for its bundle at least once, so the zero the
-           off leg asserts proves something
+  control  verify the listener counts a synthetic request and the native launch makes none
   defaults  the requested layout opens with React Native unset and no contact with the bundle listener
-  off      with SOLARA_REACT_NATIVE unset, React Native never starts (storeUnavailable.state's reactNativeStarted, the
-           "[launch] React Native is off" line), native launch has started the tab pool, set the engine, Chrome UI,
+  off      with SOLARA_REACT_NATIVE unset, React Native never starts (storeUnavailable.state's reactNativeStarted), native launch has started the tab pool, set the engine, Chrome UI,
            extension and downloads handlers, started the updater, Settings' services, the sidebar drag bridge and
            pairing (storeUnavailable.state's nativeSetup) and declared every hosted kind, a window
            opens, its tab loads a page from a local server (the server
@@ -33,26 +28,21 @@ listener this script owns, so any request React Native makes for its bundle or t
            a tab, a browser window and a private window. Native counts stay zero through Quit and the bundle listener
            sees no requests. Quit ends the process within 15 s with no crash report or teardown
            watchdog line (the exit status of an \`open\`ed process can't be read, so exit 0 is not observed directly)
-  unavailable  a failed store open leaves React Native off even when explicitly enabled
-  safe     opt in to React Native, then verify Safe Mode keeps it off and opens native Settings
+  unavailable  a failed store open leaves React Native off
+  safe     verify Safe Mode keeps it off and opens native Settings
   layout   native probes check sidebar rows and a click, card placement, split panes, a frozen shared page and a permission prompt
   newtab   ⌘T shows a focused native New Tab hero and its extras, and the hero can navigate
   audit    the features React Native off still lacks, one check each, pressed through the Debug probe input.key and
            read from state.snapshot; --json writes every result for the work list
   onboarding  finish a fresh setup, resume a committed join, show the safe-mode notice and deliver an external URL
   little-solara  open an outside link in Little Solara, use its native chrome, expand and close
-  settings  run Settings actions with React Native off and on, with a password CSV round trip across both
+  settings  run Settings actions on two native instances, with a password CSV round trip across both
   primary-window  native layout: a second window of a synced profile adds the sync button beside the profile name,
            shown while the pointer is over the header; a linked window shows its own, and each opens a menu of the
            Window menu's sync commands. The rail has none. Closing, Don't Sync and turning off sync remove it live.
            --shots writes primary header captures (light/dark, hovered/resting) and linked header captures (hovered).
-  sync     not run by default: two Macs with React Native off sync through one scratch folder (A turns sync on, B
-           joins with A's recovery phrase, a profile rename on each reaches the other), then a third with React Native
-           on, its JS from Metro on METRO_PORT, joins, swaps renames with A and keeps syncing while its JS thread is
-           blocked for 25 s: Swift drives sync without JS either way
-  calibrate  not run by default: the same window, tab, Settings and audit checks with React Native on, its JS from
-           Metro on METRO_PORT, and no expected failures; every check must pass there, or it can't tell when a later
-           slice fixes its feature
+  sync     three native peers exchange edits and recover after cancelled quit
+  calibrate  run the native launch and audit without expected failures
 
 --omnibox-only runs the command panel check alone in audit or calibrate.
 
@@ -179,7 +169,7 @@ const start = async (name, { off, metro, pages, onboarded = true, tabs = 1, env 
   }) : undefined);
   const app = await launch(appPath, {
     data: join(scratch, name), fresh, onboarded, ready: false, session: saved, files, urls, js: `localhost:${metro.port}`,
-    env: { SOLARA_REACT_NATIVE: off ? null : "1", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
+    env: { SOLARA_REACT_NATIVE: null, SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_OMNIBOX_TIMING: process.env.SOLARA_OMNIBOX_TIMING, ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} for ${name}${off ? " with React Native off" : ""}, bundle location localhost:${metro.port}`);
@@ -221,18 +211,14 @@ if (legs.includes("control")) {
   const metro = await listenMetro();
   const pages = await listenPages();
   try {
-    const app = await start("control", { off: false, metro, pages });
+    const app = await start("control", { off: true, metro, pages });
     try {
-      await check("control-react-native-starts", async () => {
-        const state = await storeOpened(app);
-        assert.equal(state.reactNativeStarted, true, "React Native starts when explicitly enabled");
-        await until("React Native asked the listener for its bundle", async () => metro.connections(), (n) => n > 0, 30000);
-        const counts = (await until("React Native created a root and a runtime", () => app.probe("storeUnavailable.state", {}),
-          (s) => s.reactNative?.roots > 0 && s.reactNative.bridges + s.reactNative.hosts > 0)).reactNative;
-        assert.equal(counts.factories, 1);
-        assert.ok(counts.bundleRequests > 0);
-        if (counts.bridges > 0) assert.ok(counts.scriptLoads > 0);
-        return { ...counts, connections: metro.connections(), requests: metro.requests().slice(0, 4) };
+      await check("control-bundle-listener", async () => {
+        assertNoReactNative(await storeOpened(app));
+        assert.equal(metro.connections(), 0);
+        const response = await fetch(`http://127.0.0.1:${metro.port}/status`, { signal: AbortSignal.timeout(3000) });
+        assert.equal(response.status, 503);
+        assert.equal(metro.connections(), 1);
       });
     } finally {
       await stop(app).catch((e) => rep.log(`couldn't quit the control: ${e.message}`));
@@ -272,7 +258,7 @@ if (legs.includes("unavailable")) {
   try {
     await check("off-store-unavailable", async () => {
       const app = await start("unavailable", { off: true, metro, pages, tabs: 0, env: {
-        SOLARA_TEST_STORE_OPEN_FAIL: "openFailed", SOLARA_REACT_NATIVE: "1",
+        SOLARA_TEST_STORE_OPEN_FAIL: "openFailed",
       } });
       try {
         const state = await until("the native recovery window is shown with React Native off",
@@ -300,7 +286,7 @@ if (legs.includes("safe")) {
   try {
     await check("off-safe-mode", async () => {
       const app = await start("safe", { off: true, metro, pages, env: {
-        SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1", SOLARA_REACT_NATIVE: "1",
+        SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1",
       } });
       try {
         const state = await storeOpened(app);
@@ -562,7 +548,7 @@ async function runOnboarding() {
 
 async function runPrimaryWindowMark() {
   const pages = await listenPages();
-  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const metro = await listenMetro();
   const folder = join(scratch, "primary-window-sync");
   const tooltip = "These tabs sync with your other Macs";
   mkdirSync(folder);
@@ -769,6 +755,7 @@ async function runPrimaryWindowMark() {
         primaryMenu: primaryMenu.items, linkedMenu: linkedMenu.items, rail, closed, syncOff };
     });
   } finally {
+    metro.close();
     if (app) await stop(app);
     pages.close();
   }
@@ -777,7 +764,7 @@ async function runPrimaryWindowMark() {
 async function runNativeSync() {
   const pages = await listenPages();
   const fakeMetro = await listenMetro();
-  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const metro = fakeMetro;
   const folder = join(scratch, "native-sync-folder");
   mkdirSync(folder);
   const env = { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_SYNC_REDESIGN: "0", SOLARA_TEST_REAUTH: "granted" };
@@ -875,38 +862,25 @@ async function runNativeSync() {
       assert.equal(damaged.filter(existsSync).length, 0, "the resumed repair removed the rest");
       return result;
     });
-    const c = await start("sync-c", { off: false, metro, pages, env });
+    const c = await start("sync-c", { off: true, metro, pages, env });
     apps.push(c);
-    await c.ready();
-    await check("sync-off-on-edit-reaches-the-other-mac", async () => {
+    assertNoReactNative(await storeOpened(c));
+    await check("sync-third-peer-edit-reaches-the-other-mac", async () => {
       assert.ok(words, "A's phrase from the off/off check");
       const joined = await drive(c, "recover", { phrase: words.join(" ") });
       assert.equal(joined.ok, true, `C joins with A's phrase: ${q(joined.error)}`);
       await synced(c, "C");
       await until("A and C agree on the profile name after the join", async () => [(await drive(a, "state")).profileName, (await drive(c, "state")).profileName],
         ([fromA, fromC]) => fromA === fromC, 120000);
-      return { fromA: await renameReaches(a, c, "Off to on"), fromC: await renameReaches(c, a, "On to off") };
+      return { fromA: await renameReaches(a, c, "A to C"), fromC: await renameReaches(c, a, "C to A") };
     });
-    await check("sync-on-runs-while-js-is-blocked", async () => {
-      if (!(await drive(c, "state")).enabled) {
-        const enabled = await c.probe("sync.enable", {}, { timeout: 60000 });
-        assert.equal(enabled.enabled, true, `C turns sync on by itself: ${q(enabled.failure)}`);
-      }
-      await synced(c, "C");
-      const before = (await drive(c, "state")).lastSyncedAt;
-      const blocked = c.eval("const end = Date.now() + 25000; while (Date.now() < end) {} return true;", { timeout: 60000 }).catch(() => false);
-      const during = await until("a Swift cycle completes while JS is blocked", () => drive(c, "state"), (s) => s.lastSyncedAt > before, 22000);
-      assert.equal(await blocked, true, "the JS thread was blocked for the whole wait");
-      return { before, during: during.lastSyncedAt };
-    });
-    await check("sync-on-recovers-after-a-cancelled-quit", async () => {
-      const cancelled = await c.eval("return globalThis.expo.modules.SolaraApp.devWindowLifecycle('cancelQuit', false)", { timeout: 30000 });
-      assert.ok(!cancelled?.error, `the quit was admitted and cancelled: ${q(cancelled?.error)}`);
-      const refreshed = await until("Settings can refresh sync after the cancel", () => c.eval("return acSync.native.refreshNativeInstallation()", { timeout: 30000 }), (r) => r !== "busy", 10000);
-      assert.notEqual(refreshed, "busy", "a cancelled quit leaves Settings refused");
+    await check("sync-native-recovers-after-a-cancelled-quit", async () => {
+      const cancelled = await c.probe("quit.fixture", { action: "cancelQuit" });
+      assert.equal(cancelled.error, undefined);
       const before = (await drive(c, "state")).lastSyncedAt;
       const after = await until("a cycle runs after the cancelled quit", () => drive(c, "state"), (s) => s.lastSyncedAt > before, 40000);
-      return { refreshed, before, after: after.lastSyncedAt };
+      assert.equal(fakeMetro.connections(), 0);
+      return { before, after: after.lastSyncedAt };
     });
   } finally {
     for (const app of apps) await stop(app).catch((e) => rep.log(`couldn't quit ${app.data}: ${e.message}`));
@@ -916,7 +890,7 @@ async function runNativeSync() {
 }
 
 async function runSettingsActions() {
-  const metro = { port: Number(process.env.METRO_PORT ?? 8081) };
+  const metro = await listenMetro();
   const pages = await listenPages();
   let control;
   let native;
@@ -944,24 +918,13 @@ async function runSettingsActions() {
     }
   };
   try {
-    control = await start("settings-control", { off: false, metro, pages, env: flags });
-    await control.ready();
-    const jsExport = join(control.data, "fixture-js.csv");
-    const inputReady = await check("passwords-js-export", async () => {
-      writeFileSync(jsExport, "This fixture file should be replaced.\n", { mode: 0o600 });
-      select(control, jsExport);
-      const ok = await control.eval(`
-        const cef = globalThis.expo.modules.SolaraCEF;
-        return cef.savePassword("", ${q(fixture.origin)}, ${q(fixture.user)}, ${q(fixture.password)}).then(saved => {
-          if (saved?.error) return false;
-          return cef.exportPasswords("").then(result => result.status === "succeeded")
-            .finally(() => cef.deletePassword("", ${q(fixture.origin)}, ${q(fixture.user)}));
-        });
-      `, { timeout: 20000 });
-      assert.equal(ok, true, "legacy JS API exported the fixture");
-    });
-    if (inputReady) copyFileSync(jsExport, join(control.data, "passwords-input.csv"));
-    await run(control, "on");
+    control = await start("settings-control", { off: true, metro, pages, env: flags });
+    assertNoReactNative(await storeOpened(control));
+    const quote = (value) => '"' + value.replaceAll('"', '""') + '"';
+    const csv = "name,url,username,password,note\n" + ["settings-fixture.example", fixture.origin + "/", fixture.user, fixture.password, ""].map(quote).join(",") + "\n";
+    writeFileSync(join(control.data, "passwords-input.csv"), csv, { mode: 0o600 });
+    await run(control, "control");
+    assert.equal(metro.connections(), 0);
     const fakeMetro = await listenMetro();
     try {
       await check("settings-off-retired-sync-switch", async () => {
@@ -1052,29 +1015,20 @@ async function runSettingsActions() {
         assert.equal(new Set(Object.values(icons).map(({ settings }) => settings)).size, 4);
         assert.equal(fakeMetro.connections(), 0);
       });
-      if (inputReady) copyFileSync(jsExport, join(native.data, "passwords-input.csv"));
+      copyFileSync(join(control.data, "passwords-output.csv"), join(native.data, "passwords-input.csv"));
       await run(native, "off");
       await check("passwords-csv-round-trip", async () => {
         const swiftExport = join(native.data, "passwords-output.csv");
         const controlExport = join(control.data, "passwords-output.csv");
-        const original = readFileSync(jsExport);
-        assert.ok(original.equals(readFileSync(swiftExport)), "Swift export matches the JS export byte for byte");
-        assert.ok(original.equals(readFileSync(controlExport)), "React Native on produces the same bytes");
-        const matched = await control.eval(`
-          return globalThis.expo.modules.SolaraImportAdapter.importPasswordsCSV(${q(swiftExport)}).then(json => {
-            const rows = JSON.parse(json);
-            return rows.length === 1 && rows[0].url.startsWith(${q(fixture.origin)}) &&
-              rows[0].username === ${q(fixture.user)} && rows[0].password === ${q(fixture.password)};
-          });
-        `, { timeout: 10000 });
-        assert.equal(matched, true, "legacy JS API imported the Swift export");
+        const exported = readFileSync(swiftExport, "utf8");
+        assert.ok(exported.includes(quote(fixture.user)) && exported.includes(quote(fixture.password)), "escaped synthetic credentials survive both imports");
+        assert.ok(exported === readFileSync(controlExport, "utf8"), "both exports are byte-identical");
         assert.equal(fakeMetro.connections(), 0, "native actions did not start React Native");
         for (const app of [control, native]) {
           const output = app.output();
           assert.ok(!output.includes(userMarker) && !output.includes(passwordMarker), "fixture credential contents are absent from the app log");
           const csvFiles = readdirSync(app.data).filter((name) => name.endsWith(".csv")).sort();
           const expected = ["passwords-input.csv", "passwords-output.csv"];
-          if (app === control) expected.unshift("fixture-js.csv");
           assert.deepEqual(csvFiles, expected, "only the selected CSV and fixture input files remain");
         }
       });
@@ -1085,10 +1039,11 @@ async function runSettingsActions() {
   } finally {
     if (control) await stop(control).catch((e) => rep.log(`couldn't quit Settings control: ${e.message}`));
     for (const app of [control, native].filter(Boolean)) {
-      for (const leaf of ["fixture-js.csv", "passwords-input.csv", "passwords-output.csv"]) {
+      for (const leaf of ["passwords-input.csv", "passwords-output.csv"]) {
         rmSync(join(app.data, leaf), { force: true });
       }
     }
+    metro.close();
     pages.close();
   }
 }
@@ -1197,36 +1152,29 @@ async function runNewTab() {
 }
 
 async function runLaunch(mode) {
-  const off = mode === "off";
   pageName = mode;
-  const runsChecks = !off || legs.includes("off");
-  const runsAudit = !off || legs.includes("audit");
-  const metroPort = Number(process.env.METRO_PORT ?? 8081);
-  const metro = off ? await listenMetro() : { port: metroPort, close() {} };
+  const runsChecks = calibrating || legs.includes("off");
+  const runsAudit = calibrating || legs.includes("audit");
+  const metro = await listenMetro();
   const pages = await listenPages();
-  const app = await start(mode, { off, metro, pages, tabs: 2 });
+  const app = await start(mode, { off: true, metro, pages, tabs: 2 });
   let quitHow = null;
   try {
     if (omniboxOnly) {
       await storeOpened(app);
       await until("the active tab loads before opening the omnibox", async () => pages.hits, (hits) => hits.includes(`/${pageName}-1`), 30000);
-      if (!off) {
-        await until("React Native's reference address bar is mounted", () => snapshot(app),
-          (s) => browserWindow(s)?.toolbarHosts?.some((bar) => bar.tabId === "t1"), 60000);
-      }
       await auditOmnibox(app, pages);
       return;
     }
-    if (off && runsChecks) {
+    if (runsChecks) {
       await check("react-native-off", async () => {
         const state = await storeOpened(app);
         assertNoReactNative(state);
-        await until("the app logged that React Native is off", async () => app.output(), (t) => t.includes("[launch] React Native is off"), 10000);
+        assert.doesNotMatch(app.output(), /\[launch\] Starting React Native/);
         return { storeOpened: state.storeOpened, shown: state.shown };
       });
     }
     if (runsChecks) {
-      if (!off) await storeOpened(app);
       await check("window-opens", async () => {
         const snap = await until("window w1 is visible", () => snapshot(app), (s) => browserWindow(s)?.visible === true);
         const w = browserWindow(snap);
@@ -1250,7 +1198,7 @@ async function runLaunch(mode) {
       });
       await check("tab-loads-a-page", async () => {
         const url = pages.url(`${pageName}-1`);
-        await until("the page server saw the active tab's request", async () => pages.hits, (h) => h.includes(`/${pageName}-1`), off ? 20000 : 60000);
+        await until("the page server saw the active tab's request", async () => pages.hits, (h) => h.includes(`/${pageName}-1`), 20000);
         const page = await app.page(`/${pageName}-1`, { timeout: 15000 });
         try {
           const title = await until("the page finished loading", () => page.eval("document.readyState === 'complete' && document.title"), (t) => t === `${pageName}-1`, 15000);
@@ -1269,7 +1217,7 @@ async function runLaunch(mode) {
     if (runsAudit) {
       await audit(app, pages);
       await check("audit-toast", async () => {
-        const safe = await start(`${mode}-safe-mode`, { off, metro, pages, tabs: 1, env: { SOLARA_TEST_FAILED_LAUNCHES: "1" } });
+        const safe = await start(`${mode}-safe-mode`, { off: true, metro, pages, tabs: 1, env: { SOLARA_TEST_FAILED_LAUNCHES: "1" } });
         try {
           await storeOpened(safe);
           const snap = await until("a launch after two failed ones shows the safe-mode toast", () => snapshot(safe), safeModeToast);
@@ -1283,7 +1231,7 @@ async function runLaunch(mode) {
         }
       });
       await check("audit-onboarding", async () => {
-        const fresh = await start(`${mode}-onboarding`, { off, metro, pages, onboarded: false, tabs: 0, env: { SOLARA_ONBOARDING: "1" } });
+        const fresh = await start(`${mode}-onboarding`, { off: true, metro, pages, onboarded: false, tabs: 0, env: { SOLARA_ONBOARDING: "1" } });
         try {
           await storeOpened(fresh);
           const snap = await until("a first launch shows onboarding", () => snapshot(fresh), (s) => s.onboarding?.state?.active === true || s.hostedKinds?.includes("onboarding") && s.windows?.some((x) => x.kind === "onboarding"));
@@ -1293,7 +1241,7 @@ async function runLaunch(mode) {
         }
       });
     }
-    if (off && runsChecks) {
+    if (runsChecks) {
       await check("react-native-off-window-and-tab-commands", async () => {
         const before = await snapshot(app);
         const first = browserWindow(before);
@@ -1309,7 +1257,7 @@ async function runLaunch(mode) {
         return assertNoReactNative(await storeOpened(app));
       });
     }
-    if (off && runsChecks) {
+    if (runsChecks) {
       await check("no-metro-request", async () => {
         const metroPorts = new Set([8081, metro.port, Number(process.env.METRO_PORT)]);
         const peers = tcpPeers(app.pid).filter((line) => {

@@ -14,7 +14,6 @@ const repo = resolve(appDir, "../..");
 const ceilingsFile = join(here, "ratchet.json");
 
 export const JOURNEYS = ["startup", "launch", "idle", "typing", "switchTabs", "scroll", "hover", "pageLoad", "openClose"];
-const OPTIONS = '{"seconds":5}';
 
 const EXACT_SHARE = 1;
 const NOISY_SPREAD = 0.3;
@@ -195,6 +194,7 @@ function judge(tier, ceilings, counts, ran) {
   const rows = [];
   for (const [key, ceiling] of Object.entries(ceilings)) {
     if (ran && !ran.has(scenarioOf(key))) continue;
+    if (tier === "micro" && !Object.hasOwn(counts, key)) continue;
     const value = counts[key] ?? 0;
     const limit = tier === "instr" ? Math.floor(ceiling * (1 + INSTR_TOLERANCE)) : tier === "exact" && !isTotal(key) ? ceiling + Math.max(NAMED_ROOM, Math.ceil(ceiling * 0.05)) : ceiling;
     rows.push({ tier, key, ceiling, value, kind: value > limit ? "over" : value < ceiling ? "under" : "same" });
@@ -335,7 +335,7 @@ function lower(files, micro, instr) {
       if (worst < ceiling) set("stalls", key, ceiling, worst);
     }
   }
-  if (micro) for (const [key, ceiling] of Object.entries(ceilings.micro)) if ((micro[key] ?? 0) < ceiling) set("micro", key, ceiling, micro[key] ?? 0);
+  if (micro) for (const [key, ceiling] of Object.entries(ceilings.micro)) if (micro[key] < ceiling) set("micro", key, ceiling, micro[key]);
   if (instr !== null) for (const [key, ceiling] of Object.entries(ceilings.instr)) if (instr < ceiling * (1 - INSTR_TOLERANCE)) set("instr", key, ceiling, instr);
   if (!diff.length) return console.log("nothing to lower");
   writeFileSync(ceilingsFile, `${serialize(ceilings)}\n`);
@@ -457,39 +457,15 @@ function newestApp() {
   throw new Error(`no dist/<version>/export/${names.join(" or ")}: pass --app`);
 }
 
-function jsSetup(flags, out, mark) {
-  const app = flags.app ? resolve(flags.app) : newestApp();
-  let jsbundle = flags.bundle ? resolve(flags.bundle) : null;
-  if (!flags.bundle) {
-    const bundle = join(out, "bundle");
-    mark("bundling the tree");
-    sh(process.execPath, [join(here, "js-bench.mjs"), "bundle", bundle], { stdio: ["ignore", "ignore", "inherit"] });
-    jsbundle = join(bundle, "main.jsbundle");
-  }
-  const scenarios = JOURNEYS.join(",");
-  const libs = [flags.lib ? resolve(flags.lib) : join(here, "bench-app.js"), join(here, "ratchet-app.js")].join(",");
-  const label = flags.label ?? "ratchet";
-  const smallLabel = `s${label.slice(1)}`;
-  const args = (runs, append, small = false) => {
-    const a = [join(here, "js-bench.mjs"), "run", "--app", app, "--bundle", jsbundle, "--label", small ? smallLabel : label, "--runs", String(runs), "--port", flags.port ?? "47831", "--out", out, "--scenarios", small ? "startup,launch" : scenarios, "--options", OPTIONS];
-    if (small) a.push("--seed", "small");
-    else a.push("--probe", "selectors");
-    if (flags["native-work"]) a.push("--native-work", "1");
-    if (append) a.push("--append", "1");
-    a.push("--lib", libs);
-    return a;
-  };
-  return { app, scenarios, report: join(out, `${label}.json`), smallReport: join(out, `${smallLabel}.json`), args };
-}
-
 async function checkOwnBuild(flags, out, ceilings, mark) {
+  const { exercisePage } = await import("./native-input.mjs");
   if (flags.bundle || flags.lib || flags["native-work"])
     throw new Error("--own checks the shipped app without JS scenarios; omit --bundle, --lib and --native-work");
   const source = flags.app ? resolve(flags.app) : newestApp();
   const [{ launch, session, sleep }, { buildSeed }, { startServer }, { isolateBenchCopy, resignForBench }, { awaitQuiet, NativeChannel, nativeChannelLibrary }] = await Promise.all([
     import("../../../../scripts/lib/instance.mjs"),
     import("./seed.mjs"),
-    import("./js-bench.mjs"),
+    import("./bench-fixtures.mjs"),
     import("./bench-signing.mjs"),
     import("./native-channel.mjs"),
   ]);
@@ -512,16 +488,18 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       const fixture = seed === "small" ? session({ tabs: [{ id: "bench", url }] }) : undefined;
       const data = join(work, seed);
       mkdirSync(data, { mode: 0o700 });
+      let instance;
       const channel = new NativeChannel(data, () => instance?.alive);
       await awaitQuiet();
-      const instance = await launch(app, {
+      const options = {
         data, files, session: fixture, onboarded: true, js: "none", ready: false, keepData: true,
         env: {
           SOLARA_REACT_NATIVE: null, SOLARA_RELEASE_LAUNCH: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_NATIVE_BENCH: "1",
           SOLARA_CLI_HOME: join(data, "cli"), DYLD_INSERT_LIBRARIES: library,
         },
         args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
-      });
+      };
+      instance = await launch(app, options);
       const loaded = async (target, title) => {
         for (const end = Date.now() + 20000; instance.alive && Date.now() < end; await sleep(100)) {
           const page = await instance.page((item) => item.url === target, { timeout: 1000 }).catch(() => null);
@@ -539,8 +517,7 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       let quitMs;
       try {
         await loaded(url, expected);
-        if (!instance.output().includes("[launch] React Native is off") || instance.output().includes("[launch] Starting React Native"))
-          throw new Error(`${seed} seed did not launch with React Native off (log: ${instance.log})`);
+        if (instance.output().includes("[launch] Starting React Native")) throw new Error("Unexpected React Native launch");
         const snapshot = () => channel.send("snapshot").then(({ windows }) => windows);
         const windows = await snapshot();
         const window = windows.find((w) => w.tabs.some((t) => t.url === url));
@@ -551,6 +528,7 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
         assert.ok(tab && tab !== window.active, "the new tab is selected");
         await channel.send("navigate", { window: window.id, tab, url: `${origin}/native-nav` });
         await loaded(`${origin}/native-nav`, "Page native-nav");
+        await exercisePage(instance, `${origin}/native-nav`);
         await channel.send("activate", { window: window.id, tab: window.active });
         assert.equal((await snapshot()).find((w) => w.id === window.id)?.active, window.active);
         await channel.send("closeTab", { window: window.id, tab });
@@ -561,6 +539,8 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
         await channel.send("closeWindow", { window: opened.id });
         const restored = await snapshot();
         assert.ok(!restored.some((w) => w.id === opened.id || w.tabs.some((t) => t.id === tab)), "the native tab and window closed");
+        await channel.send("newTab", { url: `${origin}/persist-${seed}` });
+        await loaded(`${origin}/persist-${seed}`, `Page persist-${seed}`);
       } finally {
         const started = Date.now();
         quit = await instance.quit();
@@ -568,6 +548,15 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       }
       if (quit.how !== "quit" || quitMs > 15000)
         throw new Error(`${seed} seed quit via ${quit.how} in ${quitMs} ms (log: ${instance.log})`);
+      instance = await launch(app, { ...options, session: undefined, files: undefined, onboarded: false });
+      try {
+        const target = await instance.page((item) => item.url === `${origin}/persist-${seed}`, { timeout: 30000 });
+        target.close();
+        const persisted = await channel.send("snapshot");
+        assert.ok(persisted.windows.some((w) => w.tabs.some((t) => t.id === w.active && t.url === `${origin}/persist-${seed}`)), "quit restored the new active tab");
+      } finally {
+        assert.equal((await instance.quit()).how, "quit");
+      }
       mark(`PASS ${seed} seed: restored, opened, navigated, switched and closed tabs and windows with React Native off; quit within 15 s`);
     }
   } finally {
@@ -580,73 +569,41 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
 }
 
 async function run(flags) {
+  if (flags["skip-js"] && !flags.own && flags["skip-micro"]) throw new Error("No measurements selected");
+  if (flags.instr) throw new Error("The historical instruction ceiling includes retired React selectors");
   const started = Date.now();
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet"));
   mkdirSync(out, { recursive: true });
   const mark = (what) => console.error(`[ratchet +${((Date.now() - started) / 1000).toFixed(0)}s] ${what}`);
   const ceilings = readCeilings();
-  let setup = null;
-  if (flags.own) {
-    await checkOwnBuild(flags, out, ceilings, mark);
-  } else if (!flags["skip-js"]) {
-    setup = jsSetup(flags, out, mark);
-    mark(`running React Native benchmark scenarios ${setup.scenarios} on ${setup.app}`);
-    sh(process.execPath, setup.args(1, false), { stdio: ["ignore", "ignore", "inherit"] });
-    sh(process.execPath, setup.args(1, false, true), { stdio: ["ignore", "ignore", "inherit"] });
-  }
+  if (!flags["skip-js"] || flags.own) await checkOwnBuild(flags, out, ceilings, mark);
   let micro = null;
-  let instr = null;
   if (!flags["skip-micro"]) {
     mark("counting the Node hot paths");
     micro = microCounts();
-    if (flags.instr) instr = Math.max(instrPerRound(), instrPerRound());
+    ceilings.micro = Object.fromEntries(Object.entries(ceilings.micro).filter(([key]) => key.startsWith("suggest.")));
+    assert.deepEqual(Object.keys(micro).sort(), Object.keys(ceilings.micro).sort());
+    assert.ok(Object.values(micro).every((count) => Number.isSafeInteger(count) && count > 0));
+    mark("Excluded legacy selector counts and combined instruction ceiling");
   }
   mark("checking");
-  const reports = () => (setup ? [setup.report, setup.smallReport] : []);
-  let result = evaluate(ceilings, { files: reports(), micro, instr });
-  if (setup && result.rows.some((r) => r.kind === "over" && ["exact", "noisy", "stalls"].includes(r.tier))) {
-    mark("some counts are over: running the scenarios once more (only a count over in both runs fails)");
-    sh(process.execPath, setup.args(1, true), { stdio: ["ignore", "ignore", "inherit"] });
-    sh(process.execPath, setup.args(1, true, true), { stdio: ["ignore", "ignore", "inherit"] });
-    result = evaluate(ceilings, { files: reports(), micro, instr });
-  }
+  const result = evaluate(ceilings, { files: [], micro });
   const ok = printCheck(result, ceilings, { quiet: true });
   console.error(`[ratchet] ${((Date.now() - started) / 1000).toFixed(0)}s`);
   process.exit(ok ? 0 : 1);
 }
 
 async function baseline(flags) {
-  if (flags.own) throw new Error("--own has no JS counters to baseline; use a benchmark bundle");
-  const started = Date.now();
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet-baseline"));
-  mkdirSync(out, { recursive: true });
-  const mark = (what) => console.error(`[ratchet baseline +${((Date.now() - started) / 1000).toFixed(0)}s] ${what}`);
-  const setup = jsSetup(flags, out, mark);
-  mark(`running React Native benchmark scenarios ${setup.scenarios} ${flags.runs ?? 8} times on ${setup.app}`);
-  sh(process.execPath, setup.args(flags.runs ?? 8, false), { stdio: ["ignore", "ignore", "inherit"] });
-  sh(process.execPath, setup.args(flags.runs ?? 8, false, true), { stdio: ["ignore", "ignore", "inherit"] });
-  if (flags["measure-only"]) return console.log(`${setup.report} ${setup.smallReport}`);
-  mark("counting the Node hot paths and instructions");
-  init([setup.report, setup.smallReport], [microCounts(), microCounts()], Math.max(instrPerRound(), instrPerRound(), instrPerRound()));
+  sh(process.execPath, [join(here, "native-baseline.mjs"), "--app", flags.app ?? newestApp(), "--out", out,
+    "--md", join(out, "baseline.md"), "--runs", String(flags.runs ?? 8), ...(flags.control ? ["--control", flags.control] : [])], { stdio: "inherit" });
 }
 
 export function microCounts() {
-  const text = sh(process.execPath, ["--no-warnings", "--import", "./src/test-loader.mjs", "scripts/perf/micro-bench.mjs", "counts"], { cwd: appDir });
+  const text = sh(process.execPath, ["--no-warnings", "scripts/perf/micro-bench.mjs", "core-counts"], { cwd: appDir });
   const line = text.split("\n").find((l) => l.startsWith("COUNTS "));
   if (!line) throw new Error("micro-bench counts printed no COUNTS line");
   return JSON.parse(line.slice("COUNTS ".length));
-}
-
-export function instrPerRound(rounds = 10) {
-  const retired = (n) => {
-    const r = spawnSync("/usr/bin/time", ["-l", process.execPath, "--no-warnings", "--predictable", "--import", "./src/test-loader.mjs", "scripts/perf/micro-bench.mjs", "instr"], {
-      cwd: appDir, encoding: "utf8", env: { ...process.env, INSTR_ROUNDS: String(n) },
-    });
-    const m = /(\d+)\s+instructions retired/.exec(r.stderr);
-    if (!m) throw new Error(`/usr/bin/time -l printed no "instructions retired": ${r.stderr.slice(-300)}`);
-    return Number(m[1]);
-  };
-  return Math.round((retired(rounds) - retired(0)) / rounds);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -661,7 +618,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     else if (command === "lower") lower(positional, micro, instr);
     else if (command === "init") {
       const microRuns = flags.micro ? flags.micro.map(readJson) : [microCounts(), microCounts()];
-      init(positional, microRuns, flags["no-instr"] ? null : Math.max(instrPerRound(), instrPerRound(), instrPerRound()), { adopt: !!flags.adopt });
+      init(positional, microRuns, instr, { adopt: !!flags.adopt });
     }
     else if (command === "census") census(positional);
     else {

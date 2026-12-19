@@ -33,9 +33,17 @@ function smokeUI(action, ...args) {
 
 const chromiumVersion = readFileSync(new URL("../../../../engine/patches/build/env.sh", import.meta.url), "utf8")
   .match(/^export CHROMIUM_VERSION=(\S+)$/m)[1];
-const browserInfo = await (await fetch(`http://localhost:${port}/json/version`)).json();
-check("React Native is off on the release launch", instance.output().includes("[launch] React Native is off")
-  && !instance.output().includes("[launch] Starting React Native"));
+const browserInfo = await poll(async () => {
+  if (!instance.alive) throw new Error("Release exited before DevTools was ready");
+  try {
+    const info = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) })).json();
+    const pages = (await instance.targets()).filter((target) => target.type === "page");
+    return pages.some((target) => target.url.includes("/count.html")) &&
+      pages.some((target) => /\/(release-notes\/?|releases)#/.test(target.url)) && info;
+  } catch { return null; }
+}, 30000);
+if (!browserInfo) throw new Error("The pinned tab and update notes did not become ready");
+check("Release launched without starting React Native", !instance.output().includes("[launch] Starting React Native"));
 check(`engine is Chromium ${chromiumVersion}`, browserInfo.Browser === `Chrome/${chromiumVersion}`, browserInfo.Browser);
 
 let targets = (await instance.targets()).filter((t) => t.type === "page");

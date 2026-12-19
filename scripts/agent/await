@@ -9,7 +9,7 @@
 # the deadline (default 300 s, keep it under the Bash tool's 600 s limit), which also bounds a probe that hangs. Either way it prints why,
 # so the caller can look at the log rather than wait again.
 #
-#   scripts/agent/await --pid "$(cat pid)" -- test -s "$DATA/dev-eval-result.json"
+#   scripts/agent/await --pid "$(cat pid)" -- test -s "$DATA/instance.json"
 #   scripts/agent/await --timeout 500 -- grep -q '\*\* BUILD' build.log
 set -uo pipefail
 

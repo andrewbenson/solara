@@ -17,8 +17,7 @@ How it works:
     after your request finishes. A failure lists the files in the errors: if they're yours, fix and request again;
     if not, tell the main session. Run your own hidden instances from your copy (`cp -c` the app into your scratch
     if you need to modify it). Never build the app yourself while the train runs.
-  - JS-only changes need no build: Metro serves the tree to Debug builds, and js-bench bundles can be swapped into
-    Release copies as before.
+  - Driver-only changes need no build. Request a fresh build for native app or probe changes.
 State lives in /tmp/ac-train (requests.jsonl, builds/<n>.json, serve.log).
 """
 import argparse, json, os, re, subprocess, sys, time

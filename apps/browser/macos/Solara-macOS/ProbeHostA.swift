@@ -1444,7 +1444,7 @@ enum ProbeHostA {
       let view: JSONObject = ["downloads": state["downloads"] ?? [], "tabs": state["tabs"] ?? [:],
         "live": state["live"] ?? [:], "settings": ["searchEngine": store.state.settings["searchEngine"] ?? .null]]
       return try JSONSerialization.jsonObject(with: Data(JSONValue.object(view).text().utf8))
-    case "cancelDownloadQuit", "approveDownloadQuit", "holdQuitSaveRecovery", "quitState":
+    case "cancelQuit", "cancelDownloadQuit", "approveDownloadQuit", "holdQuitSaveRecovery", "quitState":
       guard fields == ["action"] else { throw ProbeFailure.invalidArgument }
       return WindowDriver.lifecycle(action)
     case "holdReports":

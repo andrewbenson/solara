@@ -3,7 +3,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { startServer } from "./js-bench.mjs";
+import { startServer } from "./bench-fixtures.mjs";
 
 async function fixture(t) {
   const server = await startServer(0);

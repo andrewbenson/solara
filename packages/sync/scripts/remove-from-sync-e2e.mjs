@@ -7,11 +7,10 @@ import { launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { syncProbe, syncReady } from "./sync-probe.mjs";
 
 if (!process.argv[2] || resolve(process.argv[2]).startsWith("/Applications/")) {
-  console.error("usage: METRO_PORT=<port> node packages/sync/scripts/remove-from-sync-e2e.mjs <Debug app under apps/browser/build-*>");
+  console.error("usage: node packages/sync/scripts/remove-from-sync-e2e.mjs <Debug app under apps/browser/build-*>");
   process.exit(2);
 }
 const APP = resolve(process.argv[2]);
-const METRO_PORT = Number(process.env.METRO_PORT ?? 8081);
 const WORK = mkdtempSync(join(tmpdir(), "ac-remove-from-sync-"));
 const FOLDER = join(WORK, "folder");
 mkdirSync(FOLDER);
@@ -33,8 +32,8 @@ const doc = (name) => JSON.parse(readFileSync(join(apps[name].data, "sync.json")
 async function start(name) {
   apps[name] = await launch(APP, {
     data: join(WORK, name),
-    metroPort: METRO_PORT,
-    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" },
+    js: "none",
+    env: { SOLARA_REACT_NATIVE: null, SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" },
     ready: false, probe: true,
   });
   await syncReady(apps[name], async (sync) => Number.isInteger((await sync.ownership()).cycles));

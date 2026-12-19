@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-import { credential, fixtureFingerprint, syncSuite, syncSuiteReady } from "./sync-suite.mjs";
+import { credential, syncSuite, syncSuiteReady } from "./sync-suite.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { folderIsEmpty, listFolderEntries, listSyncFiles } from "./e2e-files.mjs";
+import { listFolderEntries, listSyncFiles } from "./e2e-files.mjs";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { identity } from "../../../scripts/lib/identity.mjs";
-import { freePort, launch, launchWithReactNative, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { freePort, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const APP = path.resolve(process.argv[2] ?? `${repo}/apps/browser/build-sync/Build/Products/Debug/${identity("FULL_PRODUCT_NAME")}`);
@@ -32,6 +32,7 @@ if (options.some((arg) => !["--primary", "--window-objects", legacyOption, basel
   throw new Error("Expected a Debug app, a fresh scratch directory, and [--icloud-cutover-app=<0.5.0-nightly.7 Debug app> | --primary | --window-objects] [--legacy-swift-app=<0.4.11 Debug app> | --step-one-app=<step 1 Debug app> | --step-two-app=<step 2 Debug app>]");
 }
 const legacyApp = legacyPath && path.resolve(legacyPath);
+const archived = legacyApp && await import("./lib/archived-peer.mjs");
 const WORK = process.argv[3] ? path.resolve(process.argv[3]) : fs.mkdtempSync(path.join(tmpdir(), "ac-sync-e2e-"));
 if (process.argv[3]) fs.mkdirSync(WORK);
 const FOLDER = cutoverApp ? `${WORK}/Solara Sync` : `${WORK}/folder`;
@@ -51,13 +52,7 @@ async function start(name) {
   const legacy = legacyApp && name === "B";
   const env = { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted" };
   if (legacy) {
-    const app = apps[name] = await launchWithReactNative(legacyApp, {
-      data: dir, probe: true, env,
-      ready: { timeout: 120_000, test: 'const native = expo.modules.SolaraSettings; const state = ac.store.getState(); return !!globalThis.acSync && state.windowOrder.length > 0 && native.bookmarkWriterState().state === "owned" && !!state.bookmarksReady.default' },
-    });
-    if (!(await app.eval("return acSync.nativeReplicaSelected() && acSync.native.nativeSyncEnabled()"))) {
-      throw new Error("B: the 0.4.11 peer did not select Swift sync");
-    }
+    const app = apps[name] = await archived.archivedPeer(legacyApp, dir, env);
     note(`B: 0.4.11 selected Swift sync, pid ${app.pid}, log ${app.log}`);
     return;
   }
@@ -66,89 +61,15 @@ async function start(name) {
   const build = oldCutoverPeer ? cutoverApp : name === "B" && baselineApp ? baselineApp : APP;
   const app = apps[name] = await launch(build, {
     data: dir, probe: true, onboarded: true, ready: false,
-    env,
+    env: { ...env, SOLARA_REACT_NATIVE: null },
   });
   await syncSuiteReady(app);
   if ((await app.probe("storeUnavailable.state")).reactNativeStarted) throw new Error(`${name}: React Native started`);
   note(`${name}: pid ${app.pid}, DevTools ${app.port}, log ${app.log}`);
 }
 
-const peer = (name) => legacyApp && name === "B" ? legacySuite(apps[name]) : syncSuite(apps[name]);
+const peer = (name) => legacyApp && name === "B" ? archived.legacySuite(apps[name], FOLDER) : syncSuite(apps[name]);
 
-function legacySuite(app) {
-  const evaluate = (body) => app.eval(body, { timeout: 45000 }).catch((error) => {
-    if (/enterRecoveryPhrase|savePassword/.test(body)) throw new Error("The legacy credential fixture failed");
-    throw error;
-  });
-  const call = (method, ...args) =>
-    evaluate(`return ${method}(...${jsLiteral(args)});`);
-  const command = (method, ...args) => call(`ac.store.getState()[${jsLiteral(method)}]`, ...args);
-  const bookmark = (method, ...args) => call(`ac.bookmarks[${jsLiteral(method)}]`,
-    ...(method === "addBookmark" ? args : ["default", ...args]));
-  const cef = (method, ...args) => call(`expo.modules.SolaraCEF.${method}`, "", ...args);
-  const view = () => evaluate(`
-    const s = ac.store.getState();
-    const u = acSync.useSync.getState();
-    const window = s.windows[s.windowOrder[0]];
-    const deviceId = acSync.doc().deviceId;
-    return {
-      window: window.id, active: window.activeTabIds[window.profileId], bookmarks: JSON.stringify(s.bookmarks),
-      tabs: Object.values(s.tabs).map((tab) => ({ ...tab, row: tab.pinnedAsRow })),
-      groups: Object.values(s.groups).filter((group) => group.pinned)
-        .map((group) => ({ ...group, urls: group.tabIds.map((id) => s.tabs[id].url) })),
-      settings: s.settings,
-      sync: { enabled: u.enabled, status: u.status, error: u.error, pending: u.pending, deviceId,
-        devices: u.devices.map((device) => ({ ...device, current: device.id === deviceId })),
-        remoteTabRecords: u.remoteTabs },
-    };
-  `);
-  return {
-    view, command, bookmark,
-    open: async (url = "") => command("newTab", (await view()).window, { url }),
-    settings: (changes) => command("updateSettings", changes),
-    recover: (phrase) => call("acSync.enterRecoveryPhrase", FOLDER, phrase),
-    sync: () => call("acSync.syncNow"),
-    stop: (deleteData) => call("acSync.stopSync", { deleteData }),
-    history: async () => JSON.parse(await call("expo.modules.SolaraCEF.engineCall", "ac_history_query", "", null)).entries ?? [],
-    deleteHistory: (url) => command("removeHistory", "default", [url]),
-    addBookmark: (title, url, parentId) => bookmark("addBookmark", { profileId: "default", title, url, ...(parentId ? { parentId } : {}) }),
-    passwords: async () => {
-      const { passwords = [] } = await cef("listPasswords");
-      return Promise.all(passwords.map(async ({ origin, username }) => {
-        const result = await cef("getPassword", origin, username);
-        if (result.error || typeof result.password !== "string") throw new Error("The legacy password fixture could not be read");
-        return { origin: origin.replace(/\/$/, ""), username, digest: fixtureFingerprint(result.password) };
-      }));
-    },
-    changePassword: async (origin, username, secret) => {
-      await cef("deletePassword", origin, username);
-      await cef("savePassword", origin, username, secret);
-    },
-    deletePassword: (origin, username) => cef("deletePassword", origin, username),
-    extensions: async (method, id, value) => {
-      switch (method) {
-        case "state": return JSON.parse(await call("expo.modules.SolaraCEF.engineCall", "ac_extensions_sync_state", "", null));
-        case "enabled": return call("ac.extensions.setEnabled", "", id, value);
-        case "pinned": return call("ac.extensions.setPinned", "", id, value);
-        case "uninstall": return call("expo.modules.SolaraExtensions.uninstall", id, "");
-        default: throw new Error(`Unknown legacy extension fixture action: ${method}`);
-      }
-    },
-    folderEvidence: (scope) => evaluate(`
-      const doc = acSync.doc();
-      const scope = doc.profiles[${jsLiteral(scope)}].syncId;
-      return acSync.native.read(doc.folder, "p:" + scope, []).then(({ files }) => ({
-        batches: files.map(({ payload }) => {
-          const batch = JSON.parse(payload);
-          const operations = batch.ops?.map(({ k, v }) => ({ key: k, value: v })) ??
-            Object.entries(batch.records ?? {}).map(([key, record]) => ({ key, value: record.v }));
-          return { operations: operations.filter(({ key }) => key.startsWith("ext:")) };
-        }),
-      }));
-    `),
-    menu: async () => call("expo.modules.SolaraSidebarDrag.devSyncedDevicesMenu", (await view()).window),
-  };
-}
 const history = (name) => peer(name).history();
 const sync = async (...names) => {
   for (const name of names) await peer(name).sync();

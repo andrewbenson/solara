@@ -47,7 +47,9 @@ python3 -m http.server "$pages_port" --bind 127.0.0.1 --directory "$work/pages" 
 server=$!
 sleep 1
 origin="http://127.0.0.1:$pages_port"
-export CARRYOVER_QUIT="$work/quit"
+swiftc -O "$here/keys.swift" -o "$work/keys"
+swiftc -O "$here/gurl.swift" -o "$work/gurl"
+export CARRYOVER_QUIT="$work/quit" CARRYOVER_KEYS="$work/keys" CARRYOVER_GURL="$work/gurl"
 timeout 300 node "$here/carryover.mjs" create "$work/old/Solara.app" "$work/home" "$cdp_old" "$origin" "$work/extension" "$work/created.json"
 data="$work/aliased-home/Library/Application Support/$test_id"
 real_data="$(cd "$data/Chromium" && pwd -P)"

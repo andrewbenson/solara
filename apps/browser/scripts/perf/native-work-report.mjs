@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, sleep } from "../../../../scripts/lib/instance.mjs";
+import { launch, sleep } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { sidebarSession } from "../sidebar-position-test.mjs";
 import { NATIVE_WORK_REVISION, nativeWorkCounts, readNativeWork, readSidebarRealization, sidebarWorkCounts, validateNativeWork, validateWindowContract } from "./native-work.mjs";
 
-const total = (counter) => Object.values(counter ?? {}).reduce((sum, value) => sum + value, 0);
 const nativeSignature = (sample) => JSON.stringify({
   counts: nativeWorkCounts(sample),
   groups: sample.groups.map((group) => [group.windowId, group.profileId, group.kind, group.created, group.bound, group.reused, group.live]).sort(),
@@ -17,30 +16,25 @@ async function settleFixture(app, path) {
   const started = Date.now();
   const samples = [];
   const read = async () => {
-    const sample = await app.eval(`
-      const state = ac.store.getState();
-      const shownProfiles = [...new Set(Object.values(state.windows).map((window) => window.profileId))].filter((id) => !id.startsWith("incognito:"));
-      return globalThis.expo.modules.SolaraWindowShell.nativeWork(false).then((raw) => ({ shownProfiles, historyReady: state.historyReady, profileOrder: state.profileOrder, nativeWork: JSON.parse(raw), stats: acPerf.read() }));
-    `, { timeout: 5000 });
+    const nativeWork = await readNativeWork(app);
+    const library = await app.probe("profiles.fixture", { action: "library", profile: "default" });
+    const sample = { historyReady: library.historyReady, nativeWork };
     validateNativeWork(sample.nativeWork);
     samples.push({ elapsedMs: Date.now() - started, ...sample });
-    writeFileSync(path, JSON.stringify({ settlementVersion: 2, settlement: "shownProfilesAndNativeQuiet", quietMs: 3000, quietWait: "driver", sampleTimeoutMs: 5000, measurementWrites: { "dev-eval-result.json": 1 }, timeoutMs: 45000, samples }, null, 2));
+    writeFileSync(path, JSON.stringify({ settlementVersion: 3, settlement: "defaultHistoryAndNativeQuiet", quietMs: 3000, quietWait: "driver", timeoutMs: 45000, samples }, null, 2));
     return sample;
   };
   let before = await read();
   while (Date.now() - started < 45000) {
     if (!app.alive) throw new Error("fixture exited before settling");
-    await app.eval("acPerf.reset(); return true;", { timeout: 5000 });
     const quietUntil = Date.now() + 3000;
     while (Date.now() < quietUntil) {
       if (!app.alive) throw new Error("fixture exited during the quiet window");
       await sleep(Math.min(100, quietUntil - Date.now()));
     }
     const after = await read();
-    const ready = after.shownProfiles.every((id) => after.historyReady[id]);
-    const applicationWrites = Object.fromEntries(Object.entries(after.stats.writes ?? {}).filter(([name, count]) => name !== "dev-eval-result.json" || count !== 1));
-    const quiet = !after.stats.commits && !total(after.stats.storeUpdates) && !total(applicationWrites)
-      && !after.nativeWork.activeAnimationLinks && !after.nativeWork.pendingDeferredJobs;
+    const ready = after.historyReady;
+    const quiet = !after.nativeWork.activeAnimationLinks && !after.nativeWork.pendingDeferredJobs;
     if (ready && quiet && nativeSignature(before.nativeWork) === nativeSignature(after.nativeWork)) return;
     before = after;
   }
@@ -56,7 +50,7 @@ const server = createServer((_, response) => { response.writeHead(200, { "conten
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const baseFiles = buildSeed(origin);
-const report = { settlementVersion: 2, nativeWorkRevision: NATIVE_WORK_REVISION, viewport: [1440, 900], launchBoundary: "openToSettled", settlement: "shownProfilesAndNativeQuiet", results: [] };
+const report = { settlementVersion: 3, nativeWorkRevision: NATIVE_WORK_REVISION, viewport: [1440, 900], launchBoundary: "openToSettled", settlement: "defaultHistoryAndNativeQuiet", results: [] };
 try {
   for (const count of [1, 200, 2000]) {
     const files = structuredClone(baseFiles);
@@ -82,7 +76,8 @@ try {
     assert.equal(fixture.tabs.length, count);
     const data = join(resolve(out), `${count}-tabs`, "data");
     if (existsSync(data)) throw new Error(`fixture data already exists; choose a fresh --out directory: ${data}`);
-    const app = await launch(resolve(appPath), { data, files, probe: true });
+    delete files["perf-probe"];
+    const app = await launch(resolve(appPath), { data, files, onboarded: true, ready: false, env: { SOLARA_REACT_NATIVE: null } });
     try {
       await settleFixture(app, join(out, `${count}-settlement.json`));
       const startup = await readNativeWork(app);
@@ -102,13 +97,14 @@ try {
       }
       await readNativeWork(app, true);
       const scrolling = performance.now();
-      await app.eval(`
-        const drag = globalThis.expo.modules.SolaraSidebarDrag;
-        if (!drag || typeof drag.scrollTo !== "function") throw new Error("native sidebar scroll unavailable");
-        const positions = [1, -1].flatMap((direction) => Array.from({ length: 61 }, (_, step) => direction === 1 ? step * 40 : 2400 - step * 40));
-        return positions.reduce((chain, y) => chain.then(() => drag.scrollTo("w-bench", y)).then(() => new Promise((done) => setTimeout(done, 16))), Promise.resolve())
-          .then(() => new Promise((done) => setTimeout(done, 300))).then(() => true);
-      `, { timeout: 30000 });
+      for (const direction of [1, -1]) {
+        for (let step = 0; step <= 60; step++) {
+          const y = direction === 1 ? step * 40 : 2400 - step * 40;
+          await app.probe("sidebar.driver", { action: "scroll", windowId: "w-bench", y });
+          await sleep(16);
+        }
+      }
+      await sleep(300);
       const scrollElapsedMs = performance.now() - scrolling;
       const scroll = await readNativeWork(app);
       const after = await app.snapshot({ windowId: "w-bench", fields: ["windows.shell", "windows.tabIds"] });

@@ -20,6 +20,10 @@ public enum SyncSuiteProbe {
     guard SolaraCoreTestHooksAllowed(), env["SOLARA_BACKGROUND"] == "1",
       let folder = env["SOLARA_SYNC_DEFAULT_FOLDER"], env["SOLARA_DATA_DIR"]?.isEmpty == false,
       let store = NativeStoreHandle.store else { return ["error": "notReady"] }
+    if action == "rekey", env["SOLARA_REKEY_FIXTURE"] == "1", env["SOLARA_TEST_REAUTH"] == "granted",
+      let root = env["SOLARA_DATA_DIR"] {
+      return try await rekey(args, store: store, root: root)
+    }
     let profile = Settings.defaultProfileID
     switch action {
     case "create":
@@ -134,6 +138,81 @@ public enum SyncSuiteProbe {
       return try await SyncModule.driverFolderEvidence(args["scope"] as? String ?? "")
     default:
       return ["error": "unknown sync suite action"]
+    }
+  }
+
+  private static func rekey(_ args: [String: Any], store: Store, root: String) async throws -> [String: Any] {
+    guard let window = store.state.windowOrder.first else { return ["error": "notReady"] }
+    let profiles = store.state.profileOrder.map { ["id": $0, "name": store.state.profiles[$0]?.name ?? ""] }
+    if args["method"] as? String == "view" { return ["window": window, "profiles": profiles] }
+    guard let id = args["profile"] as? String, store.state.profiles[id] != nil else { return ["error": "unknown profile"] }
+    let profile = id == "default" ? "" : id
+    let passwords = PasswordsAdapter()
+    let autofill = AutofillAdapter()
+    func digest(_ value: String) -> String {
+      SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    func engine(_ start: (@escaping @Sendable ([String: Any]) -> Void) -> Void) async throws -> [String: Any] {
+      let data = await EngineCalls.result(start) { try? JSONSerialization.data(withJSONObject: $0) }
+      guard let data, let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+      return result
+    }
+    switch args["method"] as? String {
+    case "open":
+      guard let url = args["url"] as? String, URL(string: url)?.host == "127.0.0.1" else { return ["error": "invalid page"] }
+      _ = try store.dispatch(Command("switchProfile", [.string(window), .string(id)]), origin: .native)
+      let tab = try store.dispatch(Command("newTab", [.string(window), ["url": .string(url), "profileId": .string(id)]]), origin: .native)
+      guard let selected = tab.result?.string else { return ["error": "no tab"] }
+      _ = try store.dispatch(Command("activate", [.string(selected)]), origin: .native)
+      return ["ok": true]
+    case "plant":
+      guard let origin = args["origin"] as? String, URL(string: origin)?.host == "127.0.0.1",
+        let entries = args["passwords"] as? [[String: String]], let cards = args["cards"] as? [[String: String]] else { return ["error": "invalid fixture"] }
+      for entry in entries {
+        guard let user = entry["username"], let value = entry["password"],
+          await passwords.savePassword(profile: profile, origin: origin, username: user, password: value) else { return ["error": "save password"] }
+      }
+      for var card in cards {
+        let number = card.removeValue(forKey: "number")
+        let saved = try await engine { done in SolaraCoreServices.saveCard(card, number: number, profile: profile) { done($0) } }
+        guard saved["id"] != nil else { return ["error": "save card"] }
+      }
+      if args["disableExtension"] as? Bool == true {
+        let directory = URL(fileURLWithPath: root).appendingPathComponent("extension")
+        guard directory.resolvingSymlinksInPath().path == directory.standardizedFileURL.path else { return ["error": "invalid extension path"] }
+        _ = try await engine { done in SolaraCoreServices.installExtension(path: directory.path, profile: profile) { done($0) } }
+        let listed = try await engine { done in SolaraCoreServices.listExtensions(profile: profile) { done($0) } }
+        guard let items = listed["extensions"] as? [[String: Any]],
+          let ext = items.first(where: { $0["name"] as? String == "SolaraCore spike extension" })?["id"] as? String else { return ["error": "install extension"] }
+        let changed = try await engine { done in SolaraCoreServices.setExtension(ext, enabled: false, profile: profile) { done($0) } }
+        guard changed["ok"] as? Bool == true else { return ["error": "disable extension"] }
+        return ["extensionId": ext]
+      }
+      return ["ok": true]
+    case "syncRead":
+      return ["items": await SyncModule.rekeyFixtureDigests(profile) as Any? ?? NSNull()]
+    case "read":
+      _ = await passwords.unlockPasswords(profile: profile)
+      var logins: [[String: String]] = []
+      for entry in await passwords.listPasswords(profile: profile) {
+        guard URL(string: entry.origin)?.host == "127.0.0.1" else { return ["error": "unexpected credential origin"] }
+        let value = await passwords.password(profile: profile, origin: entry.origin, username: entry.username)
+        logins.append(["username": entry.username, "digest": value.map(digest) ?? ""])
+      }
+      var cards: [[String: String]] = []
+      for card in await autofill.cards(profile: profile) {
+        let number = await autofill.revealCardNumber(card.id, profile: profile)
+        cards.append(["name": card.name ?? "", "digest": number.map(digest) ?? ""])
+      }
+      let engines = try await engine { done in SolaraCoreServices.searchEngineList(profile: profile) { done($0) } }
+      let listed = try await engine { done in SolaraCoreServices.listExtensions(profile: profile) { done($0) } }
+      let items = (listed["extensions"] as? [[String: Any]] ?? []).map { ["id": $0["id"] ?? "", "enabled": $0["enabled"] ?? false] }
+      let text: String = await withCheckedContinuation { reply in
+        SolaraCoreEngineBridge.call("ac_history_query", profile: profile, args: #"{"maxUrls":200,"maxVisits":5}"#) { reply.resume(returning: $0) }
+      }
+      let history = try JSONValue.parse(text)["entries"]?.array?.compactMap { $0["u"]?.string } ?? []
+      return ["passwords": logins, "cards": cards, "extensions": items, "engines": engines, "history": history]
+    default: return ["error": "invalid fixture action"]
     }
   }
 

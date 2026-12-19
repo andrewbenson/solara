@@ -3,35 +3,19 @@
 // under the perflab lock, then rendered as docs/native/baseline-<version>.md.
 //
 //   node apps/browser/scripts/perf/native-baseline.mjs --app <dist/<v>/export/X.app> --out <dir> [options]
-//     --port <n>              CDP port of every instance (default 9481); tab-actions uses <n>+1, its pages <n>+2
+//     --port <n>              CDP port of every instance (default 9481)
 //     --label <name>          the app's name in the results (default: native-bench's, the folder two levels up)
 //     --control <app>         a previous stable, interleaved run by run with --app in every phase that supports it
 //     --control-label <name>  the control's name (default as --label)
-//     --js-commit <sha>       the commit the build's JS came from (required unless --bundle). native-bench drives an app
-//                             through its own bundle, bench-entry.js: the app's index.js plus the command channel, which
-//                             the embedded main.jsbundle doesn't have. The js phase exports <sha> with `git archive` into
-//                             <out>/js/<sha> (never the working tree), installs its packages offline under the pod lock,
-//                             builds the app's production bundle there and compares it with the build's embedded
-//                             main.jsbundle (bytes, else the sets of strings), then builds the bench bundle from the same
-//                             export. tab-actions runs each build's embedded main.jsbundle itself
-//     --control-js-commit <sha> the same for --control
-//     --bundle <file>         a bench bundle built elsewhere from the build's JS (instead of --js-commit)
-//     --control-bundle <file> the control's bench bundle, when its NATIVE_API_VERSION differs
 //     --version <v>           the version in the report's name (default: the app's CFBundleShortVersionString)
 //     --only <a,b>            phases (default: all but drag), in this order:
-//                               js          the bench bundles from each build's commit (see --js-commit); not timed
-//                               prepare     signed copies with the bench bundle (native-bench --only prepare)
+//                               prepare     sign isolated native copies and check first launch
 //                               launch      M7 warm: 8 launches, one tab then the seed
 //                               coldlaunch  M7 cold: 6 launches from fresh APFS clones, one tab then the seed
-//                               journeys    M2, M3, J4: ⌘T, keystroke → suggestions, Enter → page (seed, 10 × 3 runs)
-//                               tabactions  M1, M2: tab-actions.mjs, 4 launches × 5 of click, ⌃Tab, ⌘number, ⌘T, ⌘W,
-//                                           the row's ✕, pin and unpin, on the app's own JS bundle
-//                               frames      M4, M6: the frame rig with the stall histogram (idle 60 s, then each interaction)
-//                               framecounts M6 attribution, M9: the same interactions with counts, acsample.c armed per
-//                                           window; stall-samples.mjs groups the long iterations' stacks by image
+//                               journeys    native navigation to first paint
 //                               session     idle CPU and wakeups at 1 and 20 tabs, memory at 1/10/20 tabs, new window
 //                               memslope    M8: memory per window, k = 1..4 New Tab windows on the seed, slope
-//                               suggest     M3 compute: suggest-hermes.mjs (Hermes), omnibox-bench.mts (node V8) and
+//                               suggest     M3 compute: omnibox-bench.mts (node V8) and
 //                                           SolaraOmnibox's OmniboxBench (release); run after the lock is given back,
 //                                           under its own
 //                               drag        M5: real HID drags of a visible window (acperf postdrag). Only with --drag:
@@ -39,8 +23,8 @@
 //                                           say "needs owner run"
 //     --drag                  allow the drag phase (adds it to the default list)
 //     --locked-ok             start even with the screen locked or the display asleep: the phases that need display-link
-//                             frames (journeys, tabactions, frames, framecounts, drag) are left out and listed in the report
-//     --runs <n>              runs of journeys, frames, framecounts, session and memslope (default 3)
+//                             frames (journeys, drag) are left out and listed in the report
+//     --runs <n>              runs of journeys, session and memslope (default 3)
 //     --symbols <file>        Chromium Framework's DWARF file, for stall-samples.mjs's names
 //     --resume                skip phases whose results are already in <out>/baseline.json
 //     --report                render the report from <out>/baseline.json without running anything
@@ -71,10 +55,6 @@ const { values: opt } = parseArgs({
     label: { type: "string" },
     "control-label": { type: "string" },
     "locked-ok": { type: "boolean" },
-    bundle: { type: "string" },
-    "js-commit": { type: "string" },
-    "control-js-commit": { type: "string" },
-    "control-bundle": { type: "string" },
     version: { type: "string" },
     only: { type: "string" },
     drag: { type: "boolean" },
@@ -94,9 +74,9 @@ if (opt.help) {
   process.exit(0);
 }
 
-const PHASES = ["js", "prepare", "launch", "coldlaunch", "journeys", "tabactions", "frames", "framecounts", "session", "memslope", "suggest", "drag"];
-const NEEDS_DISPLAY = new Set(["journeys", "tabactions", "frames", "framecounts", "drag"]);
-const LOCKED = new Set(["prepare", "launch", "coldlaunch", "journeys", "tabactions", "frames", "framecounts", "session", "memslope", "drag"]);
+const PHASES = ["prepare", "launch", "coldlaunch", "journeys", "session", "memslope", "suggest", "drag"];
+const NEEDS_DISPLAY = new Set(["journeys", "drag"]);
+const LOCKED = new Set(["prepare", "launch", "coldlaunch", "journeys", "session", "memslope", "drag"]);
 const out = resolve(opt.out);
 const stateFile = join(out, "baseline.json");
 const log = (...a) => console.error(`[baseline ${new Date().toISOString().slice(11, 19)}]`, ...a);
@@ -121,7 +101,6 @@ function tool(name, src, build) {
   return bin;
 }
 const acperfBin = () => tool("acperf", "acperf.swift", ["swiftc", "-O"]);
-const acsampleLib = () => tool("acsample.dylib", "acsample.c", ["clang", "-dynamiclib", "-arch", "arm64", "-framework", "CoreFoundation"]);
 const acperf = (...args) => {
   const r = spawnSync(acperfBin(), args, { encoding: "utf8", timeout: 600_000 });
   return { code: r.status, out: (r.stdout ?? "").trim() };
@@ -173,21 +152,6 @@ function run(cmd, args, { locked = false, cwd = repoRoot, env = {}, log: file } 
 
 let dragPid = 0;
 const nb = join(here, "native-bench.mjs");
-const labelOfPrepared = (path) => basename(dirname(dirname(path)));
-function dsymOf(app) {
-  const name = plist(app, "CFBundleExecutable");
-  for (const bundle of [`${app}.dSYM`, join(dirname(dirname(app)), `${basename(app, ".app")}.xcarchive`, "dSYMs", `${basename(app)}.dSYM`)]) {
-    const file = join(bundle, "Contents/Resources/DWARF", name);
-    if (existsSync(file)) return file;
-  }
-  return null;
-}
-function originalOf(label) {
-  const p = state.meta.prepared ?? {};
-  if (p.app && labelOfPrepared(p.app) === label) return state.meta.app;
-  if (p.control && labelOfPrepared(p.control) === label) return state.meta.control;
-  return null;
-}
 const node = process.execPath;
 const preparedArgs = (copies = state.meta.prepared) => [
   "--app", copies.app, "--prepared", "--port", String(port),
@@ -214,7 +178,7 @@ async function bench(phase, args, { copies, ...extra } = {}) {
   const results = benchResults(dir);
   const errors = Object.entries(results).flatMap(([label, r]) => (r.errors ?? []).map((e) => `${label} run ${e.run}: ${e.error}`));
   if (failure && !Object.keys(results).length) throw failure;
-  const kept = Object.values(results).reduce((n, r) => n + ["launch", "session", "windows", "memslope", "journeys", "frames"].reduce((k, key) => k + (r[key]?.length ?? 0), 0), 0);
+  const kept = Object.values(results).reduce((n, r) => n + ["launch", "session", "windows", "memslope", "navigation"].reduce((k, key) => k + (r[key]?.length ?? 0), 0), 0);
   if (!kept) throw new Error(`${phase}: every run failed (${errors.join("; ").slice(0, 400) || failure?.message})`);
   if (failure || errors.length) partial.push(`${phase}: ${errors.length ? errors.join("; ") : failure.message}`.slice(0, 600));
   return results;
@@ -222,66 +186,20 @@ async function bench(phase, args, { copies, ...extra } = {}) {
 let partial = [];
 
 const phases = {
-  async js() {
-    const sides = [[opt.app, opt["js-commit"], opt.bundle, "app"], ...(opt.control ? [[opt.control, opt["control-js-commit"], opt["control-bundle"], "control"]] : [])];
-    const made = {};
-    for (const [app, sha, given, role] of sides) {
-      if (given) {
-        made[role] = { bundle: resolve(given), commit: null, check: "given with --bundle; not checked" };
-        continue;
-      }
-      if (!sha) throw new Error(`the ${role} needs --${role === "app" ? "" : "control-"}js-commit <the commit its JS came from> (or a bundle)`);
-      const commit = execFileSync("git", ["rev-parse", "--verify", `${sha}^{commit}`], { cwd: repoRoot, encoding: "utf8" }).trim();
-      const dir = join(out, "js", commit.slice(0, 12));
-      if (!existsSync(join(dir, "node_modules"))) {
-        rmSync(dir, { recursive: true, force: true });
-        mkdirSync(dir, { recursive: true });
-        execFileSync("sh", ["-c", `git -C '${repoRoot}' archive --format=tar ${commit} | tar -x -C '${dir}'`]);
-        await run(join(repoRoot, "scripts/agent/locked"), ["pod", "--wait", "500", "--", "pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts"], { cwd: dir });
-      }
-      const appDir = join(dir, "apps/browser");
-      const hermesc = join(repoRoot, "apps/browser/macos/Pods/hermes-engine/destroot/bin/hermesc");
-      const bundle = async (entry, name) => {
-        const js = join(dir, `${name}.js`), hbc = join(dir, `${name}.jsbundle`);
-        await run(node, [join(dir, "node_modules/react-native-macos/scripts/bundle.js"), "bundle", "--entry-file", entry, "--platform", "macos", "--dev", "false",
-          "--reset-cache", "--minify", "false", "--bundle-output", js, "--assets-dest", join(dir, `${name}-assets`),
-          "--config-cmd", `'${node}' '${join(dir, "node_modules/react-native-macos/cli.js")}' config`], { cwd: appDir });
-        execFileSync(hermesc, ["-emit-binary", "-max-diagnostic-width=80", "-O", "-out", hbc, js], { stdio: "inherit" });
-        return hbc;
-      };
-      const appBundle = await bundle("index.js", "app");
-      const embedded = join(resolve(app), "Contents/Resources/main.jsbundle");
-      const same = readFileSync(appBundle).equals(readFileSync(embedded));
-      const stringsOf = (f) => new Set(execFileSync("strings", ["-n", "10", f], { encoding: "utf8", maxBuffer: 256 << 20 }).split("\n"));
-      const a = stringsOf(appBundle), b = stringsOf(embedded);
-      const onlyExport = [...a].filter((x) => !b.has(x)), onlyBuild = [...b].filter((x) => !a.has(x));
-      const check = { bytesEqual: same, strings: a.size, onlyInExport: onlyExport.length, onlyInBuild: onlyBuild.length, sampleOnlyInExport: onlyExport.slice(0, 5), sampleOnlyInBuild: onlyBuild.slice(0, 5) };
-      log(`js ${role} ${commit.slice(0, 8)}: ${same ? "byte-identical to the build's main.jsbundle" : `${onlyExport.length} strings only in the export, ${onlyBuild.length} only in the build`}`);
-      if (!same && (onlyExport.length > 20 || onlyBuild.length > 20))
-        throw new Error(`the ${role}'s JS at ${commit.slice(0, 8)} isn't what ${app} embeds (${onlyExport.length} strings only in the export, ${onlyBuild.length} only in the build, e.g. ${JSON.stringify(onlyBuild.slice(0, 3))})`);
-      made[role] = { bundle: await bundle("scripts/perf/bench-entry.js", "bench"), commit, check };
-    }
-    state.meta.bundles = made;
-    return made;
-  },
   async prepare() {
-    const bundles = state.meta.bundles ?? {};
-    if (!bundles.app) throw new Error("no bench bundle: run the js phase first");
-    if (opt.control && !bundles.control) throw new Error("no bench bundle for the control: run the js phase first");
     const dir = join(out, "prepare");
     const said = await run(node, [nb, "--out", dir, "--app", resolve(opt.app), "--only", "prepare", "--port", String(port),
       ...(opt.label ? ["--label", opt.label] : []), ...(opt["control-label"] ? ["--control-label", opt["control-label"]] : []),
-      "--bundle", bundles.app.bundle,
-      ...(opt.control ? ["--control", resolve(opt.control), "--control-bundle", bundles.control.bundle] : [])]);
+      ...(opt.control ? ["--control", resolve(opt.control)] : [])]);
     const apps = [...said.matchAll(/^prepared (.+?) \(rerun/gm)].map((m) => m[1]);
     if (!apps.length) throw new Error("native-bench prepare named no copies");
     state.meta.prepared = { app: apps[0], control: apps[1] ?? null };
     const pre = await bench("preflight", ["--only", "launch", "--launch-runs", "1"]);
     for (const [label, r] of Object.entries(pre)) {
-      const ok = (r.launch ?? []).some((x) => Number.isFinite(x.js));
+      const ok = (r.launch ?? []).some((x) => Number.isFinite(x.window) && Number.isFinite(x.withContent));
       if (!ok || r.errors?.length) throw new Error(`preflight on ${label} failed (a native API skew answers every command with an error): ${JSON.stringify(r.errors ?? r.launch).slice(0, 400)}`);
     }
-    return { copies: apps, bundles };
+    return { copies: apps };
   },
   async launch() {
     return {
@@ -296,44 +214,10 @@ const phases = {
     };
   },
   async journeys() {
-    return bench("journeys", ["--only", "newtabkey,navigate", "--journey-n", "10", "--runs", runs, "--seed", "big"]);
-  },
-  async tabactions() {
-    const dir = join(out, "tabactions");
-    rmSync(dir, { recursive: true, force: true });
-    const app = resolve(opt.app);
-    const label = labelOfPrepared(state.meta.prepared.app);
-    const sides = ["--side", `${label}=${join(app, "Contents/Resources/main.jsbundle")}`];
-    if (opt.control) sides.push("--side", `${labelOfPrepared(state.meta.prepared.control)}=${join(resolve(opt.control), "Contents/Resources/main.jsbundle")}`, "--side-app", `${labelOfPrepared(state.meta.prepared.control)}=${resolve(opt.control)}`);
-    await run(node, [join(here, "tab-actions.mjs"), "run", "--app", app, ...sides, "--launches", "4", "--n", "5",
-      "--actions", "click,ctrlTab,cmdNumber,cmdT,cmdW,hoverClose,pin,unpin", "--out", dir, "--port", String(port + 1), "--page-port", String(port + 2)], { locked: true });
-    return { samples: readFileSync(join(dir, "samples.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) };
-  },
-  async frames() {
-    return bench("frames", ["--only", "frames", "--runs", runs, "--frames-stalls"]);
-  },
-  async framecounts() {
-    const results = await bench("framecounts", ["--only", "framecounts", "--runs", runs, "--frames-stalls",
-      "--env", "AC_SAMPLE_SCENARIO=1", "--env", `DYLD_INSERT_LIBRARIES=${acsampleLib()}`]);
-    const attribution = {};
-    for (const label of Object.keys(results)) {
-      const json = join(out, "framecounts", label, "stall-samples.json");
-      const windows = join(out, "framecounts", label, "kept-windows.json");
-      writeFileSync(windows, JSON.stringify((results[label].frames ?? []).flatMap((r) => Object.entries(r.stalls ?? {}).flatMap(([scenario, ws]) => ws.map((w) => [scenario, w.from, w.to])))));
-      const original = originalOf(label);
-      const dsym = original && dsymOf(original);
-      if (!dsym) {
-        log(`stall-samples ${label}: NO dSYM for ${original ?? label}; React Native frames inside the executable will count as the app's`);
-        partial.push(`framecounts: no dSYM for ${label}, so its attribution can't tell React Native from the app`);
-      }
-      await run(node, [join(here, "stall-samples.mjs"), ...(opt.symbols ? ["--symbols", opt.symbols] : []), ...(dsym ? ["--app-dsym", dsym] : []),
-        "--windows", windows, "--json", json, join(out, "framecounts", label)]).catch((e) => log(`stall-samples ${label}: ${e.message}`));
-      if (existsSync(json)) attribution[label] = { symbolized: !!dsym, rows: JSON.parse(readFileSync(json, "utf8")) };
-    }
-    return { results, attribution };
+    return bench("journeys", ["--only", "navigate", "--journey-n", "10", "--runs", runs]);
   },
   async session() {
-    return bench("session", ["--only", "idle,memory,newwindow", "--runs", runs]);
+    return bench("session", ["--only", "session", "--runs", runs]);
   },
   async memslope() {
     return bench("memslope", ["--only", "memslope", "--seed", "big", "--runs", runs, "--mem-windows", "4"]);
@@ -342,8 +226,6 @@ const phases = {
     const dir = join(out, "suggest");
     mkdirSync(dir, { recursive: true });
     const seed = join(dir, "bench-seed.json");
-    const hermes = await run(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "500", "--", node, join(here, "suggest-hermes.mjs"), "--rounds", "300"],
-      { env: { SUGGEST_HERMES_DIR: join(dir, "hermes") } });
     const v8 = await run(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "500", "--", node, join(repoRoot, "native/SolaraKit/Scripts/omnibox-bench.mts"), "--seed-out", seed]);
     let swift = "";
     try {
@@ -369,7 +251,7 @@ const phases = {
     } catch (e) {
       log(`OmniboxBench: ${e.message}`);
     }
-    return { hermes, v8, swift };
+    return { v8, swift };
   },
   async drag() {
     if (!opt.drag) throw new Error("the drag phase needs --drag (it moves the real pointer over a visible window)");
@@ -498,14 +380,13 @@ function render() {
   const v = state.meta.version ?? "?";
   md.push(`# Native move: baseline ${v}`, "");
   md.push(`Measured by \`apps/browser/scripts/perf/native-baseline.mjs\` (plan: [baseline.md](baseline.md)) on \`${state.meta.app ?? "?"}\`${state.meta.control ? `, interleaved with \`${state.meta.control}\`` : ""}.`, "");
-  const dark = PHASES.filter((n) => !["js", "prepare", "suggest"].includes(n) && (P[n]?.before?.display?.locked || P[n]?.before?.display?.asleep));
+  const dark = PHASES.filter((n) => !["prepare", "suggest"].includes(n) && (P[n]?.before?.display?.locked || P[n]?.before?.display?.asleep));
   const skipped = PHASES.filter((n) => P[n]?.skipped && !P[n]?.result);
-  if (dark.length) md.push(`**Run with the screen locked or the display asleep:** ${dark.join(", ")}. macOS gives windows no display-link frames then and pages paint about once a second, so in those phases only rows that don't wait on a frame or a paint stand (launch → window shown and → JS running, memory, idle CPU and wakeups, compute); the paint and frame rows are left for the unlocked rerun.`, "");
+  if (dark.length) md.push(`**Run with the screen locked or the display asleep:** ${dark.join(", ")}. macOS gives windows no display-link frames then and pages paint about once a second, so in those phases only rows that don't wait on a frame or a paint stand (launch → window shown and → native content, memory, idle CPU and wakeups, compute); the paint and frame rows are left for the unlocked rerun.`, "");
   if (skipped.length) md.push(`**Left for a run with the display awake and unlocked:** ${skipped.join(", ")}.`, "");
   const lost = PHASES.filter((n) => P[n]?.partial || P[n]?.error);
   if (lost.length) md.push(`**Phases that failed or lost runs (their rows hold fewer samples):** ${lost.map((n) => `${n} (${(P[n].partial ?? [P[n].error]).join("; ").slice(0, 300)})`).join("; ")}.`, "");
-  md.push("The journeys (M2, M3, J4) use in-memory perf marks in the prepared copies.", "");
-  md.push("Where this run departs from [baseline.md](baseline.md): the one-tab and seed launches run as two interleaved series (app and control interleaved within each), not interleaved with each other; acsample.c samples only in the framecounts runs, so the frames runs' timing carries no sampling cost.", "");
+  md.push("Native workspace commands drive navigation and tab actions. Page input includes DevTools round trips. One-tab and large-seed launches run in separate interleaved series.", "");
   md.push("Medians with p75, p95, min–max and n. A later phase regresses a row only when the ranges separate or the regression reproduces in a second interleaved round.", "");
   md.push("## Machine", "", "| Phase | Started | Load (1/5/15 min) before → after | Display | HID input during the phase (s) | Took (min) |", "|---|---|---|---|---|---|");
   for (const name of PHASES) {
@@ -517,39 +398,24 @@ function render() {
 
   const section = (title, body) => md.push(`## ${title}`, "", body, "");
 
-  const tabSamples = P.tabactions?.result?.samples ?? [];
-  const tabRows = [];
-  for (const side of [...new Set(tabSamples.map((s) => s.side))])
-    for (const action of ["click", "ctrlTab", "cmdNumber", "cmdT", "cmdW", "hoverClose", "pin", "unpin"]) {
-      const ok = tabSamples.filter((s) => s.side === side && s.action === action && !s.error && s.worked !== false);
-      if (!ok.length) continue;
-      tabRows.push({ name: `${action}: event → selection committed (ui)`, side, values: ok.map((s) => s.ui), unit: "ms", digits: 1 });
-      if (["click", "ctrlTab", "cmdNumber"].includes(action)) tabRows.push({ name: `${action}: event → page's second rAF (page)`, side, values: ok.map((s) => s.page), unit: "ms", digits: 1 });
-      tabRows.push({ name: `${action}: main wait`, side, values: ok.map((s) => s.mainWait), unit: "ms", digits: 1 });
-      if (action === "click") tabRows.push({ name: "click: mouse-down → mouse-up (press)", side, values: ok.map((s) => s.press), unit: "ms", digits: 1 });
-    }
-  section("M1 Tab switch (and the close and pin rows)", tabRows.length ? table(tabRows) : "Not run.");
-
-  const J = (res) => sidesOf(res).map(([label, r]) => [label, r.journeys ?? []]);
-  const pooled = (list, kind, field) => list.flatMap((r) => r[kind].map((x) => x[field]));
-  const jr = [];
-  for (const [label, list] of J(P.journeys?.result)) {
-    jr.push({ name: "⌘T key → command bar committed", side: sideName(label), values: pooled(list, "j2", "commit") });
-    jr.push({ name: "⌘T key → bar on screen and typeable", side: sideName(label), values: pooled(list, "j2", "typeable") });
-    jr.push({ name: "keystroke → suggestions on screen (M3)", side: sideName(label), values: pooled(list, "j2", "suggest") });
-    jr.push({ name: "J4 Enter in a new tab's bar → first contentful paint", side: sideName(label), values: pooled(list, "j4new", "fcp") });
-    jr.push({ name: "J4 Enter in a page's panel → first contentful paint", side: sideName(label), values: pooled(list, "j4page", "fcp") });
+  const actions = [];
+  for (const [label, r] of sidesOf(P.session?.result)) {
+    const side = sideName(label);
+    for (const [key, name] of [["tabSwitch", "Switch to shown page"], ["newTab", "New tab to first paint"]])
+      actions.push({ name, side, values: r.session.flatMap((x) => x[key]) });
+    for (const [key, name] of [["typingMs", "Page text insertion and readback"], ["scrollMs", "Wheel input to observed scroll"]])
+      actions.push({ name, side, values: r.session.map((x) => x.pageInput?.[key]) });
+    for (const key of ["tabs1", "tabs20"])
+      actions.push({ name: `Settled browser CPU, ${key.slice(4)} tab(s)`, side, unit: "%", digits: 2, values: r.session.map((x) => x.idle[key]?.kinds.browser?.cpu) });
   }
-  for (const side of [...new Set(tabSamples.map((s) => s.side))]) {
-    const ok = tabSamples.filter((s) => s.side === side && s.action === "cmdT" && !s.error && s.worked !== false);
-    if (ok.length) jr.push({ name: "⌘T (tab-actions): event → new tab's last paint", side, values: ok.map((s) => s.total), digits: 1 });
-  }
-  section("M2, M3 New tab, keystroke → suggestions, J4", jr.length ? table(jr) : "Not run.");
+  for (const [label, r] of sidesOf(P.journeys?.result))
+    actions.push({ name: "Native navigation to first paint", side: sideName(label), values: (r.navigation ?? []).flatMap((x) => x.paint) });
+  section("Native tab, page and idle measurements", actions.length ? table(actions) : "Not run.");
 
   const sg = P.suggest?.result;
   if (sg) {
     const lines = [];
-    for (const [who, text] of [["Hermes (suggest-hermes.mjs)", sg.hermes], ["node V8 (omnibox-bench.mts)", sg.v8], ["SolaraOmnibox, release (OmniboxBench)", sg.swift]])
+    for (const [who, text] of [["node V8 (omnibox-bench.mts)", sg.v8], ["SolaraOmnibox, release (OmniboxBench)", sg.swift]])
       for (const l of (text ?? "").split("\n").filter((l) => /per key|prepare/.test(l))) lines.push(`| ${who} | ${l.replace(/\|/g, "/").trim()} |`);
     section("M3 compute per keystroke", ["| Engine | Result |", "|---|---|", ...lines].join("\n"));
   }
@@ -619,7 +485,7 @@ function render() {
         const L = r.launch ?? [];
         const k = `${title}, ${profile === "seed" ? "seed" : "one tab"}`;
         lr.push({ name: `${k}: window shown`, side: sideName(label), values: L.map((x) => x.window) });
-        lr.push({ name: `${k}: JS running`, side: sideName(label), values: L.map((x) => x.js) });
+        lr.push({ name: `${k}: native chrome commit`, side: sideName(label), values: L.map((x) => x.nativeChromeCommit) });
         lr.push({ name: `${k}: window with content`, side: sideName(label), values: L.map((x) => x.withContent) });
         if (dark.includes(phase)) continue;
         lr.push({ name: `${k}: page's first frame`, side: sideName(label), values: L.map((x) => x.firstFrame) });
@@ -749,6 +615,9 @@ const report = opt.md ? resolve(opt.md) : join(repoRoot, "docs/native", `baselin
 writeFileSync(report, render() + "\n");
 log(`wrote ${report} and ${stateFile}`);
 const failed = Object.entries(state.phases).filter(([, p]) => p.error || p.partial).map(([n]) => n);
-if (failed.length) log(`kept ${out}: ${failed.join(", ")} failed or lost runs (rerun them with --resume)`);
+if (failed.length) {
+  process.exitCode = 1;
+  log(`kept ${out}: ${failed.join(", ")} failed or lost runs (rerun them with --resume)`);
+}
 else if (!opt.keep)
   for (const name of readdirSync(out)) if (name !== "baseline.json" && statSync(join(out, name)).isDirectory()) rmSync(join(out, name), { recursive: true, force: true });

@@ -1,12 +1,13 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { syncSuite } from "../../../packages/sync/scripts/sync-suite.mjs";
+import { syncProbe } from "../../../packages/sync/scripts/sync-probe.mjs";
 import { createCipheriv, createDecipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { attach, binaryOf, binaryPids, freePort, isAlive, launchWithReactNative as launch, listenerPids, processInfo, sleep, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
+import { attach, binaryOf, binaryPids, freePort, isAlive, launch, listenerPids, processInfo, sleep, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 import { rekeyPage } from "../../../scripts/lib/fixture-html.mjs";
 
 const USAGE = `usage:
@@ -46,7 +47,7 @@ const CHECKS = {
   "unlisted-v10": "a v10-looking title in a database the re-key doesn't list: logged, no block, migrated",
   "undo": "SOLARA_TEST_REKEY_FAIL_AFTER_KEY=1: a failure after the key is undone to A (mock_password item, journal abandoned), data intact and readable",
   "undo-crash": "every after-undo point the undo run logs, crashed, then a relaunch: undone to A or the abort message, dir intact",
-  "sync-reads": "after the re-key, sync's own password read (acSync.native.readPasswords) decrypts every planted password with the key file's bytes",
+  "sync-reads": "after the re-key, sync's own password read (SyncModule.readLogins) decrypts every planted password with the key file's bytes",
   "sync-pause": "after the re-key, the key file replaced by another key (a reset or Start Over), sync on with SOLARA_SYNC_REDESIGN=1: sync's read is nil, it logs the pause, no login or note is deleted",
   "sync-ledger": "re-key, then the first sealed ledger (SOLARA_SYNC_REDESIGN=1): each profile's Login Data mark equals its ledger L@t, nothing held, Login Data otherwise unchanged, and a second Mac joining gets exactly the fixture's passwords",
   "a-then-d": "the file keychain seeded with mock_password, then SOLARA_TEST_REKEY=1: the item is updated (no add), everything reads back",
@@ -280,14 +281,17 @@ const PLANT = [
     history: ["work.html"], extensionOff: false },
 ];
 
-const HELP = `const S = () => ac.store.getState(); const C = globalThis.expo.modules.SolaraCEF; const X = globalThis.expo.modules.SolaraExtensions;
-const W = () => Object.keys(S().windows)[0]; const P = (id) => (id === "default" ? "" : id);
-const seq = (items, f) => items.reduce((p, x) => p.then(() => f(x)), Promise.resolve());`;
-const inApp = (app, body, timeout = 20000) => app.eval(`${HELP}\n${body}`, { timeout });
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const rekeyEnv = (data) => ({ SOLARA_REACT_NATIVE: "0", SOLARA_REKEY_FIXTURE: "1", SOLARA_SYNC_DEFAULT_FOLDER: join(data, "fixture-sync") });
+async function fixtureProbe(app, method, args = {}) {
+  const result = await app.probe("sync.suite", { action: "rekey", method, ...args }, { timeout: 60000 });
+  if (result.error) throw new Error(`Rekey ${method}: ${result.error}`);
+  return result;
+}
 
 async function waitWindow(app) {
   for (let i = 0; i < 90; i++) {
-    const w = await inApp(app, `return W() || null;`, 3000).catch(() => null);
+    const w = await fixtureProbe(app, "view").then((state) => state.window).catch((error) => { if (!/notReady/.test(error.message)) throw error; });
     if (w) return w;
     await sleep(1000);
   }
@@ -295,9 +299,8 @@ async function waitWindow(app) {
 }
 
 async function pageIn(app, profileId, address) {
-  const id = JSON.stringify(profileId);
   const url = `${address}?tab=${Date.now()}`;
-  await inApp(app, `ac.actions.switchProfile(W(), ${id}); const t = S().newTab(W(), { url: ${jsLiteral(url)}, profileId: ${id} }); ac.actions.switchToTab(t); return t;`);
+  await fixtureProbe(app, "open", { profile: profileId, url });
   for (let i = 0; i < 40; i++) {
     const page = await app.page(url, { timeout: 0 }).catch(() => null);
     if (page) {
@@ -312,7 +315,7 @@ async function pageIn(app, profileId, address) {
 
 async function readBack(app, origin, profiles) {
   const out = {};
-  out.profiles = await inApp(app, `return S().profileOrder.map((id) => ({ id, name: S().profiles[id].name }));`);
+  out.profiles = (await fixtureProbe(app, "view")).profiles;
   for (const p of profiles) {
     const r = (out[p.name] = {});
     const page = await pageIn(app, p.id, `${origin}/read-${p.page}`);
@@ -322,13 +325,7 @@ async function readBack(app, origin, profiles) {
     } finally {
       page.close();
     }
-    Object.assign(r, await inApp(app, `const p = P(${jsLiteral(p.id)}); const r = {};
-      return C.unlockPasswords(p).then(() => C.listPasswords(p)).then((l) => { r.passwords = []; return seq((l && l.passwords) || [], (e) => C.getPassword(p, e.origin, e.username).then((v) => { r.passwords.push({ origin: e.origin, username: e.username, password: v && v.password }); })); })
-        .then(() => C.listCards(p)).then((l) => { r.cards = []; return seq((l && l.cards) || [], (c) => C.revealCardNumber(p, c.id).then((n) => { r.cards.push({ name: c.name, number: n && n.number }); })); })
-        .then(() => X.searchEngineList(p)).then((l) => { r.engines = JSON.parse(JSON.stringify(l)); })
-        .then(() => X.list(p)).then((l) => { r.extensions = ((l && l.extensions) || []).map((e) => ({ id: e.id, enabled: !!e.enabled })).sort((a, b) => a.id.localeCompare(b.id)); })
-        .then(() => C.engineCall("ac_history_query", p, JSON.stringify({ maxUrls: 200, maxVisits: 5 }))).then((h) => { r.history = (JSON.parse(h).entries || []).map((e) => e.u).sort(); })
-        .then(() => r);`, 60000));
+    Object.assign(r, await fixtureProbe(app, "read", { profile: p.id }));
     r.passwords?.sort((a, b) => a.username.localeCompare(b.username));
   }
   return out;
@@ -398,9 +395,9 @@ function compare(read, manifest, scanned) {
     const cookies = (got.cookies ?? []).map(({ name, value, httpOnly, session }) => ({ name, value, httpOnly, session }));
     const expected = want.cookies.filter((c) => manifest.sessionCookiesKept || !c.session);
     if (!same(cookies, expected)) wrong.push(`${name} cookies: ${JSON.stringify(cookies)}`);
-    const passwords = (got.passwords ?? []).map((p) => ({ username: p.username, password: p.password }));
-    if (!same(passwords, want.passwords)) wrong.push(`${name} passwords: ${JSON.stringify(passwords)}`);
-    if (!same(got.cards ?? [], want.cards)) wrong.push(`${name} cards: ${JSON.stringify(got.cards)}`);
+    const passwords = (got.passwords ?? []).map((p) => ({ username: p.username, digest: p.digest }));
+    if (!same(passwords, want.passwords.map((p) => ({ username: p.username, digest: digest(p.password) })))) wrong.push(`${name} passwords: ${JSON.stringify(passwords)}`);
+    if (!same((got.cards ?? []).map(({ name, digest }) => ({ name, digest })), want.cards.map((card) => ({ name: card.name, digest: digest(card.number) })))) wrong.push(`${name} cards: ${JSON.stringify(got.cards)}`);
     const keywords = (JSON.stringify(got.engines ?? {}).match(/"keyword":"[^"]*"/g) ?? []).map((k) => k.slice(11, -1));
     for (const k of want.keywords) if (!keywords.includes(k)) wrong.push(`${name} search engine ${k} missing`);
     for (const id of want.extensionsOff ?? []) {
@@ -426,15 +423,18 @@ async function makeFixture(app, dir) {
   const userDataDir = join(data, "Chromium");
   mkdirSync(work, { recursive: true });
   const { server, origin } = await serve();
-  const env = { SOLARA_TEST_REAUTH: "granted", SOLARA_TEST_KEYCHAIN: null, SOLARA_TEST_REKEY: null };
+  const env = { ...rekeyEnv(data), SOLARA_TEST_REAUTH: "granted", SOLARA_TEST_KEYCHAIN: null, SOLARA_TEST_REKEY: null };
   const opts = (log) => ({ data, onboarded: true, env, log: join(work, log), switches: ["--disable-backgrounding-occluded-windows", legacyKeySwitch] });
   const profiles = [];
-  const extension = join(dir, "extension");
+  mkdirSync(data, { mode: 0o700 });
+  writeFileSync(join(data, ".solara-probe-scratch"), "", { mode: 0o600, flag: "wx" });
+  const extension = join(data, "extension");
   execFileSync("cp", ["-R", resolve(new URL("../../../packages/solaracore/scripts/fixtures/ext", import.meta.url).pathname), extension]);
   let instance = await launch(app, opts("make.app.log"));
   try {
     await waitWindow(instance);
-    const workId = await inApp(instance, `return S().createProfile({ name: "Work", color: "blue" });`);
+    const workId = await syncSuite(instance).command("createProfile", { name: "Work", color: "blue" });
+    if (!workId) throw new Error("Work profile was not created");
     await sleep(2500);
     const ids = { Personal: "default", Work: workId };
     for (const plant of PLANT) {
@@ -449,16 +449,11 @@ async function makeFixture(app, dir) {
       } finally {
         page.close();
       }
-      await inApp(instance, `const p = P(${jsLiteral(id)});
-        return seq(${jsLiteral(plant.passwords)}, (x) => C.savePassword(p, ${jsLiteral(origin)}, x.username, x.password).then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); }))
-          .then(() => seq(${jsLiteral(plant.cards)}, (c) => C.saveCard(p, { name: c.name, expMonth: c.expMonth, expYear: c.expYear }, c.number).then((r) => { if (!r || !r.id) throw new Error("saveCard " + JSON.stringify(r)); })))
-          .then(() => "ok");`, 60000);
-      plant.extensionsOff = [];
-      if (plant.extensionOff) {
-        const off = await inApp(instance, `const p = P(${jsLiteral(id)});
-          return X.install(${jsLiteral(extension)}, p).then(() => X.list(p)).then((l) => { const e = ((l && l.extensions) || []).find((e) => e.name === "SolaraCore spike extension"); if (!e) throw new Error("the fixture extension didn't install: " + JSON.stringify(l)); return X.setEnabled(e.id, p, false).then(() => e.id); });`, 60000);
-        plant.extensionsOff.push(off);
-      }
+      const seeded = await fixtureProbe(instance, "plant", {
+        profile: id, origin, passwords: plant.passwords.map(({ username, password }) => ({ username, password })),
+        cards: plant.cards, disableExtension: !!plant.extensionOff,
+      });
+      plant.extensionsOff = plant.extensionOff ? [seeded.extensionId] : [];
       profiles.push({ id, name: plant.name, page: plant.page, plant });
       console.log(`planted ${plant.name} (${id})`);
     }
@@ -512,7 +507,7 @@ async function makeFixture(app, dir) {
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   const wrong = compare(read, manifest, scanned);
   if (wrong.length) throw new Error(`the mock relaunch didn't read back what was planted:\n  ${wrong.join("\n  ")}`);
-  for (const f of ["dev-eval.js", "dev-eval-result.json", "instance.json", "perf-probe"]) rmSync(join(data, f), { force: true });
+  for (const f of ["instance.json", "perf-probe"]) rmSync(join(data, f), { force: true });
   const left = leftovers(userDataDir);
   if (left.length) throw new Error(`the quit dir isn't clean: ${left.join(", ")}`);
   if (existsSync(join(userDataDir, "Test Safe Storage Key"))) throw new Error("a test keychain key is in the template");
@@ -529,7 +524,7 @@ async function makeOtherKey(app, dir) {
   const userDataDir = join(data, "Chromium");
   mkdirSync(work, { recursive: true });
   const { server, origin } = await serve();
-  const instance = await launch(app, { data, onboarded: true, env: { SOLARA_TEST_REAUTH: "granted", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: null }, switches: legacyKeySwitch, log: join(work, "make.app.log") });
+  const instance = await launch(app, { data, onboarded: true, env: { ...rekeyEnv(data), SOLARA_TEST_REAUTH: "granted", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: null }, switches: legacyKeySwitch, log: join(work, "make.app.log") });
   try {
     await waitWindow(instance);
     const page = await pageIn(instance, "default", `${origin}/other.html`);
@@ -539,7 +534,7 @@ async function makeOtherKey(app, dir) {
     } finally {
       page.close();
     }
-    await inApp(instance, `return C.savePassword("", ${jsLiteral(origin)}, "olga", "pw-other-key").then((r) => { if (!r || !r.ok) throw new Error("savePassword " + JSON.stringify(r)); return 1; });`, 60000);
+    await fixtureProbe(instance, "plant", { profile: "default", origin, passwords: [{ username: "olga", password: "pw-other-key" }], cards: [] });
     await sleep(4000);
   } finally {
     await instance.quit();
@@ -552,7 +547,7 @@ async function makeOtherKey(app, dir) {
   if (!hasPassword || !hasCookie || Object.keys(scan(userDataDir, MOCK).hits).length) throw new Error(`the other-key data isn't under its own key: ${JSON.stringify(hits)}`);
   unlinkSync(join(userDataDir, "Test Safe Storage Key"));
   rmSync(join(userDataDir, "Test Safe Storage Log"), { force: true });
-  for (const f of ["dev-eval.js", "dev-eval-result.json", "instance.json", "perf-probe"]) rmSync(join(data, f), { force: true });
+  for (const f of ["instance.json", "perf-probe"]) rmSync(join(data, f), { force: true });
   const left = leftovers(userDataDir);
   if (left.length) throw new Error(`the quit dir isn't clean: ${left.join(", ")}`);
   execFileSync("cp", ["-c", "-R", data, join(dir, "other-key")]);
@@ -592,7 +587,10 @@ function prepare(root, name, fixture, { from = "template" } = {}) {
   if (from) {
     execFileSync("cp", ["-c", "-R", join(fixture, from), data]);
     execFileSync("chmod", ["-R", "u+w", data]);
-  } else mkdirSync(data);
+  } else mkdirSync(data, { mode: 0o700 });
+  chmodSync(data, 0o700);
+  const marker = join(data, ".solara-probe-scratch");
+  if (!existsSync(marker)) writeFileSync(marker, "", { mode: 0o600, flag: "wx" });
   const run = { dir, data, udd: join(data, "Chromium"), logs: [], launches: 0 };
   made.push(run);
   return run;
@@ -619,7 +617,7 @@ async function start(app, run, env, { until = "devtools", timeout = 120000 } = {
   const log = join(run.dir, `launch-${++run.launches}.log`);
   run.logs.push(log);
   writeFileSync(join(run.data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
-  const full = { SOLARA_BACKGROUND: "1", SOLARA_DATA_DIR: run.data, SOLARA_REMOTE_DEBUGGING_PORT: String(port), SOLARA_REACT_NATIVE: "1", SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT ?? 8081}`, SOLARA_TEST_REAUTH: "granted", ...env, SOLARA_CHROMIUM_SWITCHES: legacyKeySwitch };
+  const full = { SOLARA_BACKGROUND: "1", SOLARA_DATA_DIR: realpathSync.native(run.data), SOLARA_REMOTE_DEBUGGING_PORT: String(port), ...rekeyEnv(run.data), SOLARA_TEST_REAUTH: "granted", ...env, SOLARA_CHROMIUM_SWITCHES: legacyKeySwitch };
   const before = binaryPids(binary);
   if (before.size) throw new Error(`${binary} is already running (${[...before]})`);
   await uiGateLaunching(binary);
@@ -642,7 +640,7 @@ async function start(app, run, env, { until = "devtools", timeout = 120000 } = {
     }
     if (pid && until === "devtools" && listenerPids(port).includes(pid)) {
       const info = processInfo(pid);
-      writeFileSync(join(run.data, "instance.json"), JSON.stringify({ app, binary, data: run.data, port, log, launchedAt, js: { mode: "live", metroPort: 8081 }, pid, started: info.started, meta: {} }));
+      writeFileSync(join(run.data, "instance.json"), JSON.stringify({ app, binary, data: run.data, port, log, launchedAt, js: { mode: "none" }, reactNative: false, pid, started: info.started, meta: {} }));
       return { outcome: "running", pid, instance: attach(run.data), ms: Date.now() - launchedAt };
     }
     await sleep(100);
@@ -902,7 +900,7 @@ const CASES = {
     const got = await syncRead(ctx, run);
     await run.started.instance.quit();
     const s = snapshot(run);
-    const want = Object.fromEntries(Object.entries(ctx.manifest.want).map(([n, w]) => [n, w.passwords.map((p) => `${p.username}=${p.password}`).sort()]));
+    const want = Object.fromEntries(Object.entries(ctx.manifest.want).map(([n, w]) => [n, w.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort()]));
     return [{ ok: s.journal?.phase === "done" && JSON.stringify(got) === JSON.stringify(want), name: "after the re-key sync decrypts every password with the key file's bytes (the same secret Chrome's FileKeychain uses)", detail: `journal ${s.journal?.phase}; got ${JSON.stringify(got)}` }];
   },
   async "sync-pause"(ctx) {
@@ -928,9 +926,9 @@ const CASES = {
     let state = null;
     try {
       await waitWindow(app);
-      const on = await app.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
-      for (let i = 0; i < 3; i++) { await app.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
-      state = { on, ...(await app.eval("const u = acSync.useSync.getState(); return { status: u.status, error: u.error, passwordsError: u.passwordsError ?? null, pending: u.pending };", { timeout: 20000 })) };
+      const on = await syncSuite(app).create();
+      for (let i = 0; i < 3; i++) { await syncProbe(app).sync(); await sleep(1000); }
+      state = { on, ...await syncProbe(app).state() };
     } finally {
       await app.quit();
     }
@@ -962,13 +960,12 @@ const CASES = {
     let phrase, heldA;
     try {
       await waitWindow(a);
-      const sealing = await a.eval("return acSync.sealing()", { timeout: 20000 });
-      if (sealing !== true) throw new Error(`launched with SOLARA_SYNC_REDESIGN=1 but sealing is ${sealing}`);
-      const on = await a.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
-      if (JSON.stringify(on) !== '{"ok":true}') throw new Error(`turnOnSync ${JSON.stringify(on)}`);
-      phrase = (await a.eval("return acSync.native.recoveryWords()", { timeout: 20000 })).join(" ");
-      for (let i = 0; i < 4; i++) { await a.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
-      heldA = await a.eval("return acSync.useSync.getState().heldPasswords ?? null", { timeout: 20000 });
+      const on = await syncSuite(a).create();
+      if (!on.ok) throw new Error(`turnOnSync ${JSON.stringify(on)}`);
+      phrase = (await syncProbe(a).words()).join(" ");
+      if (!(await syncProbe(a).run("sealed")).sealed) throw new Error("Sync is not sealed");
+      for (let i = 0; i < 4; i++) { await syncProbe(a).sync(); await sleep(1000); }
+      heldA = (await syncProbe(a).state()).heldPasswords;
     } finally {
       await a.quit();
     }
@@ -1002,19 +999,19 @@ const CASES = {
     try {
       const bi = b.started.instance;
       await waitWindow(bi);
-      const joined = await bi.eval(`return acSync.enterRecoveryPhrase(${jsLiteral(folder)}, ${jsLiteral(phrase)})`, { timeout: 90000 });
-      if (JSON.stringify(joined) !== '{"ok":true}') throw new Error(`enterRecoveryPhrase ${JSON.stringify(joined)}`);
-      const want = ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${p.password}`).sort();
+      const joined = await syncProbe(bi).recover(phrase);
+      if (!joined.ok) throw new Error("Native recovery failed");
+      const want = ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort();
       for (let i = 0; i < 20; i++) {
-        await bi.eval("return acSync.syncNow()", { timeout: 90000 });
-        seen = await bi.eval(`const c = globalThis.expo.modules.SolaraCEF; return c.listPasswords("").then((l) => Promise.all(((l && l.passwords) || []).map((p) => c.getPassword("", p.origin, p.username).then((r) => p.username + "=" + (r && r.password))))).then((all) => all.sort());`, { timeout: 60000 });
+        await syncProbe(bi).sync();
+        seen = (await fixtureProbe(bi, "read", { profile: "default" })).passwords.map((p) => `${p.username}=${p.digest}`).sort();
         if (JSON.stringify(seen) === JSON.stringify(want)) break;
         await sleep(1500);
       }
     } finally {
       await b.started.instance.quit();
     }
-    lines.push({ ok: JSON.stringify(seen) === JSON.stringify(ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${p.password}`).sort()), name: "a second Mac joining the folder gets exactly the fixture's Personal passwords: nothing claimed away, nothing deleted", detail: JSON.stringify(seen) });
+    lines.push({ ok: JSON.stringify(seen) === JSON.stringify(ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort()), name: "a second Mac joining the folder gets exactly the fixture's Personal passwords: nothing claimed away, nothing deleted", detail: JSON.stringify(seen) });
     return lines;
   },
   async "a-then-d"(ctx) {
@@ -1157,8 +1154,8 @@ const CASES = {
         await sleep(1500);
         read = await readBack(app, ctx.origin, ctx.profiles);
         if (launch === 1) {
-          sync = await app.eval(`return acSync.turnOnSync(${jsLiteral(folder)})`, { timeout: 90000 });
-          for (let i = 0; i < 2; i++) { await app.eval("return acSync.syncNow()", { timeout: 90000 }); await sleep(1000); }
+          sync = await syncSuite(app).create();
+          for (let i = 0; i < 2; i++) { await syncProbe(app).sync(); await sleep(1000); }
         }
       } finally {
         await app.quit();
@@ -1254,8 +1251,7 @@ async function syncRead(ctx, run) {
   await waitWindow(app);
   const out = {};
   for (const p of ctx.manifest.profiles) {
-    const list = await app.eval(`return acSync.native.readPasswords(${jsLiteral(p.id === "default" ? "" : p.id)})`, { timeout: 30000 });
-    out[p.name] = Array.isArray(list) ? list.map((l) => `${l.username}=${l.password}`).sort() : null;
+    out[p.name] = (await fixtureProbe(app, "syncRead", { profile: p.id })).items;
   }
   return out;
 }

@@ -2886,6 +2886,24 @@ extension SyncDriver {
     }
   }
 
+  @MainActor public static func rekeyFixtureDigests(_ profile: String) async -> [String]? {
+    guard SolaraCoreTestHooksAllowed(), environment["SOLARA_REKEY_FIXTURE"] == "1" else { return nil }
+    return await withCheckedContinuation { reply in
+      SolaraCoreEngineBridge.passwordSyncDecryptor { decryptor in
+        Self.work.async {
+          guard let decryptor, !Self.sealed.latched, let read = Self.readLogins(profile, decryptor: decryptor) else {
+            reply.resume(returning: nil)
+            return
+          }
+          reply.resume(returning: read.logins.map { login in
+            let digest = SHA256.hash(data: Data(login.credential.password.utf8)).map { String(format: "%02x", $0) }.joined()
+            return login.credential.username + "=" + digest
+          }.sorted())
+        }
+      }
+    }
+  }
+
   @MainActor public static func driverFolderEvidence(_ scope: String) async throws -> [String: Any] {
     guard SolaraCoreTestHooksAllowed(), await startedSettingsOwner() != nil,
       let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"],
@@ -3189,6 +3207,10 @@ public class SyncModule: Module {
   #if DEBUG
   @MainActor public static func runSyncDriver(_ action: String, _ arguments: [String: Any]) async throws -> [String: Any] {
     try await SyncDriver.runSyncDriver(action, arguments)
+  }
+
+  @MainActor public static func rekeyFixtureDigests(_ profile: String) async -> [String]? {
+    await SyncDriver.rekeyFixtureDigests(profile)
   }
 
   @MainActor public static func driverFolderEvidence(_ scope: String) async throws -> [String: Any] {

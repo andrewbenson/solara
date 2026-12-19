@@ -4,7 +4,7 @@
   scripts/agent/cpu-cap [--cap 70] [--resume 55] [--every 3]
 
 "Ours" is every process whose command line mentions this checkout or the agents' scratch folders (/private/tmp/claude-*)
-plus all their descendants: builds (xcodebuild, clang, swift, ld, hermesc), benches, Metro, hidden test instances,
+plus all their descendants: builds (xcodebuild, clang, swift, ld), benches, hidden test instances,
 Codex runs started from here. The owner's apps (/Applications/Solara.app, Claude, games) are never touched.
 
   - Every process of ours is moved to background QoS (taskpolicy -b -p): efficiency cores, lowest I/O. Except

@@ -63,8 +63,14 @@ retag "$work/installed/$installed_name" "$test_id"
 retag "$work/new/$zip_name" "$test_id"
 ditto "$old/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
 codesign --force --deep --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/fw/Sparkle.framework" 2>/dev/null
-pods="$root/apps/browser/macos/Pods/Sparkle"
-swiftc -O "$here/sparkle-host.swift" -F "$pods" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
+frameworks="$work/fw"
+if [ ! -d "$frameworks/Sparkle.framework/Modules" ] || [ ! -d "$frameworks/Sparkle.framework/Headers" ]; then
+  frameworks="${SPARKLE_FRAMEWORK_DIR:?set SPARKLE_FRAMEWORK_DIR to matching Sparkle development frameworks for a stripped archive}"
+  for key in CFBundleVersion CFBundleShortVersionString; do
+    [ "$(plist -c "Print :$key" "$frameworks/Sparkle.framework/Resources/Info.plist")" = "$(plist -c "Print :$key" "$work/fw/Sparkle.framework/Resources/Info.plist")" ] || fail "Sparkle $key does not match the old app"
+  done
+fi
+swiftc -O "$here/sparkle-host.swift" -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
   -o "$work/sparkle-host" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
 codesign --force --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/sparkle-host" 2>/dev/null
 

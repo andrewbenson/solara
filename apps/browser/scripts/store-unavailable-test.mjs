@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer, request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { binaryOf, binaryPids, commandIsBinary, isAlive, launch, listenerPids, processInfo, realPath, reporter, session, sleep, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 
 const LEGS = ["refused", "openFailed", "earlyWindow", "noFolder", "safeMode", "report", "autoSafeMode", "quit", "savesNothingReload", "savesNothingRefused", "visibleRepeat", "snapshotNull", "snapshotInvalid", "snapshotNullEager"];
-const HELP = `usage: node apps/browser/scripts/store-unavailable-test.mjs <Debug Solara.app> [leg…] [--list] [--keep-data] [--naive-control]
+const HELP = `usage: node apps/browser/scripts/store-unavailable-test.mjs <Debug Solara.app> [leg…] [--list] [--keep-data]
 
 A store that never opens shows the native store-unavailable window, and nothing else, in hidden instances with no JS
 (js: "none"). Each leg has its own data folder and its own launch-switch defaults suite (SOLARA_LAUNCH_SWITCHES_DEFAULTS),
@@ -32,33 +31,17 @@ SOLARA_TEST_STORE_OPEN_FAIL=openFailed|noFolder|safeOpenFailed.
   autoSafeMode  two failing launches, then a third without the seam opens in automatic safe mode with no window over it;
                 a launch that fails in safe mode does not offer safe mode again and leaves the counter
   quit          Quit exits within 15 s; the store's files are unchanged and the counter is left as it was
-  savesNothingReload
-                a normal launch with the JS bundle, the native store frozen through eval, then a JS reload: JS saves
-                nothing (no "[documents] attempt" line for session.json, downloads.json, launch-look.json, sync*,
-                onboarding.json or release-notes.json from the reload through a graceful quit, after real changes,
-                with no safe-mode backstop in the shell) and the store-unavailable window shows in its inert context
+  savesNothingReload, snapshotNull, snapshotInvalid
+                freeze a running native writer, show the inert recovery window and exercise a cancelled quit.
+                Check document hashes and SQLite contents after mutation attempts and quit.
   savesNothingRefused
-                session.json {"version":99} with SOLARA_REACT_NATIVE=1: the native recovery window opens,
-                React Native stays off, and the saved session is unchanged through quit.
-
-  snapshotNull / snapshotInvalid
-                an active native store returns nil / malformed JSON through SOLARA_TEST_STORE_SNAPSHOT_FAIL; JS freezes
-                it, latches refusal and shows the inert window; mutations, cancelled-quit resume and final quit
-                attempt no protected document writes and preserve the settled documents and SQLite state
-
+                a future session version stays byte-identical through quit.
   snapshotNullEager
-                hold the JS bundle while the native store opens with eager profile loading enabled; refuse the
-                null snapshot and verify the unopened profile never gets a Chromium directory
+                refuse an eager launch and check that the cold profile stays unopened.
 
   visibleRepeat the refused launch STORE_UNAVAILABLE_REPEAT times (12 by default), each fresh: the window is visible
                 within 20 s every time, whichever way the app delegate arrived ("set before AppKit finished launching" or
                 "launched"); the log counts both, since only the first is the race this leg is for
-
---naive-control inverts savesNothingReload: a bundle whose persist.ts lacks the startPersistence guard
-must log at least one attempted write, or the run proves nothing.
-
-ac.native.state() returns null for frozen, failed or absent native snapshots. Refusal legs use the named dev-only
-ac.persistence.refusalChecks to exercise real fallback mutations; they still require zero writes and unchanged files.
 
 Run it with SOLARA_NATIVE_WINDOW_LAYOUT unset and =1: there is no browser window, so both must pass.`;
 
@@ -76,7 +59,7 @@ const appPath = resolve(appArg);
 assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vista/"), "use an isolated Debug app");
 for (const leg of picked) assert.ok(LEGS.includes(leg), `unknown leg ${leg} (--list)`);
 const legs = picked.length ? picked : LEGS;
-const naiveControl = args.includes("--naive-control");
+if (args.includes("--naive-control")) throw new Error("The JS persistence control has been retired");
 const scratch = mkdtempSync(join(tmpdir(), "ac-store-unavailable-"));
 const rep = reporter(join(scratch, "store-unavailable-test.log"), { name: "store-unavailable-test" });
 const q = JSON.stringify;
@@ -98,11 +81,10 @@ const defaultsRead = (suite, key) => {
   return r.status === 0 ? r.stdout.trim() : null;
 };
 
-const start = async (data, { suite, seam, env = {}, files, fresh = false, js = "none", ready = false } = {}) => {
+const start = async (data, { suite, seam, env = {}, files, fresh = false } = {}) => {
   const app = await launch(appPath, {
-    data, fresh, onboarded: true, js, ready, files,
-    env: { SOLARA_REACT_NATIVE: js === "none" ? null : "1",
-      ...(js === "none" && process.env.METRO_PORT ? { SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT}` } : {}), ...(suite ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } : {}), ...(seam ? { SOLARA_TEST_STORE_OPEN_FAIL: seam } : {}), ...env },
+    data, fresh, onboarded: true, ready: false, files,
+    env: { SOLARA_REACT_NATIVE: null, ...(suite ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite } : {}), ...(seam ? { SOLARA_TEST_STORE_OPEN_FAIL: seam } : {}), ...env },
   });
   running.add(app);
   rep.log(`launched pid ${app.pid} on ${data}${seam ? ` with ${seam}` : ""}${suite ? `, suite ${suite}` : ""}`);
@@ -168,37 +150,8 @@ const leg = (name, fn) => legs.includes(name) ? rep.check(name, async () => {
 
 const PROTECTED = /\[documents\] attempt (write|remove) (session\.json|downloads\.json|launch-look\.json|history\.json|favicons-\S*\.json|sync\S*|onboarding\.json|release-notes\.json)/g;
 const attemptsIn = (text) => [...text.matchAll(PROTECTED)].map((m) => `${m[1]} ${m[2]}`);
-const makeChanges = async (app) => {
-  const made = await app.eval(`const st = ac.native.state();
-    let changed;
-    if (st === null) changed = ac.persistence.refusalChecks.exerciseWorkspace();
-    else {
-      const w = Object.keys(st.windows)[0] ?? ac.native.command("createWindow", {});
-      const tabsBefore = Object.keys(ac.native.state().tabs).length;
-      const appearance = st.settings.appearance === "dark" ? "light" : "dark";
-      ac.native.command("newTab", w, { url: "data:text/html,<title>lost</title>lost" });
-      ac.native.command("updateSettings", { appearance });
-      const after = ac.native.state();
-      changed = { tabs: Object.keys(after.tabs).length - tabsBefore, appearance: after.settings.appearance === appearance };
-    }
-    return new Promise((r) => setTimeout(() => r(changed), 2500));`, { timeout: 20000 });
-  const state = await app.eval("return ac.native.state();");
-  if (state === null) assert.deepEqual(made, { tabs: 0, appearance: false });
-  else assert.ok(made.tabs >= 1 && made.appearance, `the session took a new tab and an appearance change: ${q(made)}`);
-  return true;
-};
-const judgeAttempts = (attempts, what) => {
-  rep.log(`${what}: ${attempts.length} protected attempt(s) ${q(attempts)}`);
-  if (naiveControl) assert.ok(attempts.length > 0, `the naive control must attempt a protected write (${what}), or this run proves nothing`);
-  else assert.deepEqual(attempts, [], `no protected write or removal is attempted (${what})`);
-};
-const awaitSavesNothing = async (app, since) => {
-  for (const end = Date.now() + 20000; Date.now() < end; await sleep(200)) {
-    assert.ok(app.alive, "the instance is still running");
-    if (/saves nothing/.test(app.output().slice(since))) return;
-  }
-  if (!naiveControl) throw new Error("JS never logged that it saves nothing");
-};
+const fixtureAction = (app, action) => app.probe("storeUnavailable.fixture", { action });
+const judgeAttempts = (attempts, what) => assert.deepEqual(attempts, [], `no protected write or removal is attempted (${what})`);
 
 const SNAPSHOT_DOCUMENTS = ["session.json", "downloads.json", "launch-look.json", "history.json", "favicons-default.json",
   "sync.json", "sync-pairs.json", "sync-state.json", "sync-journal.json", "sync-batch.json", "sync-edits.json", "sync-edits.gen",
@@ -227,48 +180,30 @@ const settledSnapshotFiles = async (app, data) => {
 const snapshotFailure = async (name, failure) => {
   const data = join(scratch, name);
   const fixture = readFileSync(new URL("../../../native/SolaraKit/Tests/Fixtures/sessions/nested-groups-folders-rows/session.json", import.meta.url), "utf8");
-  const app = await start(data, { fresh: true, suite: suiteFor(name), files: { "session.json": fixture }, js: "pinned",
-    ready: "return !!globalThis.ac?.native", env: { SOLARA_TEST_STORE_SNAPSHOT_FAIL: failure } });
-  await awaitSavesNothing(app, 0);
-  assert.match(app.output(), /\[store\] showing the store-unavailable window for a session that saves nothing/, "JS handed the refusal to the native window");
-  const state = await settled(app, 20000);
+  const app = await start(data, { fresh: true, suite: suiteFor(name), files: { "session.json": fixture },
+    env: failure ? { SOLARA_TEST_STORE_SNAPSHOT_FAIL: failure } : {} });
+  assert.equal((await settled(app)).storeOpened, true);
+  const since = app.output().length;
+  const frozen = await fixtureAction(app, "freeze");
+  assert.equal(frozen.frozen, true);
+  assert.equal(frozen.owns, false);
+  const state = await readState(app);
   assert.equal(state.shown, true);
   assert.equal(state.context, "inert");
-  const refused = () => app.eval(`return { status: ac.native.status(), snapshot: ac.native.state(), latch: ac.persistence.persistenceRefused(), owns: ac.persistence.ownsWorkspace() };`);
-  const assertRefused = async () => {
-    const r = await refused();
-    assert.equal(r.status.active, true, "the real store exists");
-    assert.equal(r.status.frozen, true, "JS caused the native writer to freeze");
-    assert.equal(r.latch, true);
-    assert.equal(r.owns, false);
-    assert.equal(r.snapshot, null, "no readable native snapshot after refusal");
-  };
-  await assertRefused();
+  assert.deepEqual(state.buttons, ["report", "showFolder", "quit"]);
+  assert.equal(state.engineSafeMode, false);
   const before = await settledSnapshotFiles(app, data);
   const logicalBefore = databaseState(data);
-  await makeChanges(app);
-  const changed = await app.eval(`const p = ac.persistence;
-    const refusalWindow = p.refusalChecks.exerciseDownloads();
-    p.sync.setTypeSynced("tabs", false); p.sync.setTypeSynced("tabs", true);
-    void expo.modules.SolaraApp.devWorkspaceMenuCommand(refusalWindow, "showOnboarding", null);
-    return expo.modules.SolaraApp.devWindowLifecycle("cancelQuit", false).then((cancelled) => {
-      p.refusalChecks.exerciseWindowAfterCancel();
-      p.flushPersistence();
-      return Promise.all([p.sync.stopSync(), p.sync.turnOnSync(${q(join(data, "sync"))}),
-        expo.modules.SolaraSettings.devOnboarding("state")]).then(([, , onboarding]) => ({
-        cancelled, latch: p.persistenceRefused(), onboarding: JSON.parse(onboarding).active,
-        sync: p.sync.useSync.getState().status }));
-    });`);
-  assert.equal(changed.cancelled.error, undefined, "the native quit was admitted and cancelled");
-  assert.equal(changed.latch, true, "cancelled-quit resume cannot clear the latch");
-  assert.equal(changed.sync, "unavailable", "sync stays held");
-  assert.equal(changed.onboarding, false, "onboarding stays held");
-  await assertRefused();
+  const cancelled = await app.probe("quit.fixture", { action: "cancelQuit" });
+  assert.equal(cancelled.error, undefined);
+  const changed = await fixtureAction(app, "mutate");
+  assert.equal(changed.frozen, true);
+  assert.equal(changed.owns, false);
   assert.deepEqual(await settledSnapshotFiles(app, data), before, "mutations and resume preserve every settled file hash");
   assert.equal(databaseState(data), logicalBefore);
   const how = await stop(app);
   assert.equal(how.how, "quit", q(how));
-  judgeAttempts(attemptsIn(app.output()), `${name}: launch through quit`);
+  judgeAttempts(attemptsIn(app.output().slice(since)), `${name}: freeze through quit`);
   const after = snapshotFiles(data);
   rep.log(`${name} hashes before ${q(before)} after ${q(after)}`);
   for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -292,38 +227,17 @@ try {
       profiles: ["Personal", "Cold"],
       settings: { loadAllProfilesAtLaunch: true, cliControl: false },
     });
-    let heldBundle = false;
-    const proxy = createServer(async (req, res) => {
-      if (!heldBundle && req.url?.split("?")[0].endsWith(".bundle")) {
-        heldBundle = true;
-        await sleep(6500);
-      }
-      if (res.destroyed) return;
-      const upstream = request({
-        host: "127.0.0.1", port: Number(process.env.METRO_PORT ?? 8081), path: req.url, method: req.method,
-      }, (reply) => {
-        res.writeHead(reply.statusCode, reply.headers);
-        reply.pipe(res);
-      });
-      upstream.on("error", () => res.destroy());
-      req.pipe(upstream);
-    });
-    await new Promise((resolve, reject) => {
-      proxy.once("error", reject);
-      proxy.listen(0, "127.0.0.1", resolve);
-    });
-    try {
+    {
       const app = await start(data, {
         fresh: true, suite: suiteFor("snapshotNullEager"), files: { "session.json": workspace },
-        js: `localhost:${proxy.address().port}`, ready: { timeout: 90000, test: "return !!globalThis.ac?.native" },
         env: { SOLARA_TEST_STORE_SNAPSHOT_FAIL: "null", SOLARA_PROFILE_WARMUP: "0" },
       });
-      assert.ok(heldBundle, "the JS bundle request was held");
-      await awaitSavesNothing(app, 0);
-      const state = await settled(app, 20000);
+      assert.equal((await settled(app)).storeOpened, true);
+      assert.equal((await fixtureAction(app, "freeze")).owns, false);
+      await sleep(6500);
+      const state = await readState(app);
       assert.equal(state.shown, true);
       assert.equal(state.context, "inert");
-      assert.equal(await app.eval("return ac.persistence.ownsWorkspace()"), false);
       assert.ok(existsSync(join(data, "Chromium", "Default")), "Chromium started in the fixture");
       const coldBeforeQuit = existsSync(cold);
       const how = await stop(app);
@@ -331,9 +245,6 @@ try {
       const coldAfterQuit = existsSync(cold);
       rep.log(`cold profile exists before quit: ${coldBeforeQuit}; after quit: ${coldAfterQuit}`);
       assert.ok(!coldBeforeQuit && !coldAfterQuit, "refused launch left the cold Chromium profile directory absent through quit");
-    } finally {
-      proxy.closeAllConnections();
-      proxy.close();
     }
   });
   await leg("refused", async () => {
@@ -369,9 +280,10 @@ try {
 
   await leg("earlyWindow", async () => {
     const data = join(scratch, "earlyWindow");
-    const first = await start(data, { fresh: true, js: "pinned", ready: "return Object.keys(ac.native.state()?.windows ?? {}).length > 0" });
-    await first.eval(`const st = ac.native.state(); const w = Object.keys(st.windows)[0];
-      ac.native.command("newTab", w, { url: "data:text/html,<title>early</title>early" }); return new Promise((r) => setTimeout(r, 2500));`, { timeout: 15000 });
+    const first = await start(data, { fresh: true });
+    assert.equal((await settled(first)).storeOpened, true);
+    assert.equal((await fixtureAction(first, "seed")).added, true);
+    await sleep(2500);
     await stop(first);
     const saved = JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
     rep.log(`saved session: launchTab ${q(saved.launchTab ?? null)}, focusedWindowId ${q(saved.focusedWindowId ?? null)}, launchBackdrop ${q(saved.launchBackdrop ?? null)}`);
@@ -553,40 +465,13 @@ try {
     assert.deepEqual(misses, [], `the window was visible within 20 s on every launch: ${q(misses)}`);
   });
 
-  await leg("savesNothingReload", async () => {
-    const data = join(scratch, "savesNothingReload");
-    const app = await start(data, { fresh: true, suite: suiteFor("savesNothingReload"), js: "pinned", ready: "return Object.keys(ac.native.state()?.windows ?? {}).length > 0" });
-    await makeChanges(app);
-    assert.equal(await app.eval("return globalThis.expo.modules.SolaraStoreAdapter.freeze();"), true, "the native store froze");
-    const since = app.output().length;
-    await app.eval("globalThis.__savesNothingMarker = true; ac.reload(); return true;");
-    let reloaded = false;
-    for (const end = Date.now() + 20000; !reloaded && Date.now() < end; await sleep(100)) {
-      assert.ok(app.alive, "the reload exited the instance");
-      reloaded = await app.eval("return globalThis.__savesNothingMarker === undefined && !!globalThis.ac?.native;", { timeout: 1000 }).catch(() => false);
-    }
-    assert.ok(reloaded, "the reload replaced the JavaScript runtime");
-    await awaitSavesNothing(app, since);
-    if (!naiveControl) {
-      const state = await readState(app);
-      rep.log(q(state));
-      assert.equal(state.shown, true, "the store-unavailable window shows over the reloaded session");
-      assert.equal(state.context, "inert");
-      assert.deepEqual(state.buttons, ["report", "showFolder", "quit"], "no Open in Safe Mode in a running session");
-      assert.equal(state.engineSafeMode, false, "no safe-mode backstop in the shell for this leg");
-    }
-    await makeChanges(app);
-    const how = await stop(app);
-    assert.equal(how.how, "quit", `a graceful quit: ${q(how)}`);
-    judgeAttempts(attemptsIn(app.output().slice(since)), "from the reload through quit");
-  });
+  await leg("savesNothingReload", () => snapshotFailure("savesNothingReload", null));
 
   await leg("savesNothingRefused", async () => {
     const data = join(scratch, "savesNothingRefused");
     const before = '{"version":99}';
     const app = await start(data, {
       fresh: true, suite: suiteFor("savesNothingRefused"), files: { "session.json": before },
-      env: { SOLARA_REACT_NATIVE: "1" },
     });
     onlyTheWindow(await settled(app));
     const how = await stop(app);

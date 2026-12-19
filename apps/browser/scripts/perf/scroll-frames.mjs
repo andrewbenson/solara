@@ -5,10 +5,8 @@
 //
 //   node apps/browser/scripts/perf/scroll-frames.mjs --out <dir> --arm <label>=<app>[,K=V...] [--arm ...] [options]
 //
-//     --arm <label>=<app>[,K=V][,battery]
-//                        repeatable: an app and extra environment for it (SOLARA_MAIN_FRAME_THROTTLE=off, ...); battery
-//                        turns Chrome's Battery Saver on, as Solara does on battery or in Low Power Mode, and needs a copy
-//                        with the bench channel (native-bench.mjs --only prepare)
+//     --arm <label>=<app>[,K=V]
+//                        repeatable: an app and extra environment for it (SOLARA_MAIN_FRAME_THROTTLE=off, ...)
 //     --reps <n>         gestures per case (default 3)
 //     --rounds <n>       default 1; odd rounds run the arms in reverse order
 //     --cases <a,b>      case ids or page names (default all; --list prints them)
@@ -40,7 +38,7 @@ import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { devtools, launchWithReactNative as launch, sleep } from "../../../../scripts/lib/instance.mjs";
+import { devtools, launch, sleep } from "../../../../scripts/lib/instance.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: opt } = parseArgs({
@@ -130,7 +128,8 @@ const cases = CASES.filter((c) => !only || only.includes(c.id) || only.includes(
 const arms = opt.arm.map((spec) => {
   const [label, rest] = spec.split(/=(.*)/s);
   const [app, ...envs] = rest.split(",");
-  return { label, app: resolve(app), battery: envs.includes("battery"), env: Object.fromEntries(envs.filter((e) => e !== "battery").map((e) => e.split(/=(.*)/s).slice(0, 2))) };
+  if (envs.includes("battery")) throw new Error("The legacy battery arm required the removed JS channel");
+  return { label, app: resolve(app), env: Object.fromEntries(envs.map((e) => e.split(/=(.*)/s).slice(0, 2))) };
 });
 
 const toolDir = join(out, ".tools");
@@ -177,25 +176,6 @@ async function traceStop(b) {
   const j = JSON.parse(text);
   return Array.isArray(j) ? j : j.traceEvents;
 }
-
-async function benchCommand(data, body, timeout = 20000) {
-  const id = `sf${Date.now()}`;
-  writeFileSync(join(data, "bench-cmd.js"), `// ${id}\n${body}`);
-  for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
-    try {
-      const r = JSON.parse(readFileSync(join(data, "bench-result.json"), "utf8"));
-      if (r.id === id) {
-        if (r.error) throw new Error(r.error);
-        return r.result;
-      }
-    } catch (e) {
-      if (!(e instanceof SyntaxError) && e.code !== "ENOENT") throw e;
-    }
-  }
-  throw new Error("the bench channel never answered: battery arms need a copy from native-bench.mjs --only prepare");
-}
-const batterySaver = (data, mode) =>
-  benchCommand(data, `return globalThis.expo.modules.SolaraCEF.engineCall("ac_battery_saver", "", ${JSON.stringify(JSON.stringify(mode ? { mode } : {}))}).then(JSON.parse);`);
 
 async function keys(d) {
   const press = (key, code, autoRepeat, type) => d.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, autoRepeat });
@@ -285,7 +265,7 @@ try {
   for (let round = 0; round < +opt.rounds; round++) {
     for (const arm of round % 2 ? [...arms].reverse() : arms) {
       const data = join(out, `data-${arm.label}`);
-      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, env: { SOLARA_DRAW_WINDOWS: "1", ...arm.env } });
+      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, env: { SOLARA_DRAW_WINDOWS: "1", ...arm.env, SOLARA_REACT_NATIVE: null } });
       try {
         let b = null;
         for (const end = Date.now() + 60000; !b && Date.now() < end; await sleep(200)) b = await inst.browser().catch(() => null);
@@ -295,11 +275,6 @@ try {
         for (const end = Date.now() + 20000; !target && Date.now() < end; await sleep(150)) target = (await inst.targets()).find((t) => t.id === targetId);
         const d = await devtools(target);
         await sleep(3000);
-        if (arm.battery) {
-          await sleep(5000);
-          const state = await batterySaver(data, "on");
-          if (!state.active) throw new Error(`Battery Saver didn't turn on: ${JSON.stringify(state)}`);
-        }
         for (const c of cases) {
           await d.send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/${c.page}` });
           for (const end = Date.now() + 15000; Date.now() < end; await sleep(150)) if (await d.eval("document.readyState === 'complete' && !!window.__probe").catch(() => false)) break;
@@ -331,8 +306,6 @@ try {
             done.push({ mark, now0, idle: c.src === "idle", res: await d.eval("__probe.stop()") });
           }
           const events = await traceStop(b);
-          const saver = arm.battery ? await batterySaver(data) : null;
-          if (saver && !saver.active) throw new Error(`Battery Saver turned off during ${c.id}: ${JSON.stringify(saver)}`);
           for (const rep of done) {
             const row = { round, arm: arm.label, case: c.id, ...analyse(events, rep, refreshMs) };
             results.push(row);

@@ -111,7 +111,7 @@ works between two Macs (owner 2026-11-14: window sync joins 0.5.0; the full-cycl
 
 | Item | Status |
 |---|---|
-| **Order (owner 2026-12-07):** (1) everything else in 0.5.0, with the test drivers ported off the JS harness to native probes alongside; (2) 0.5.0-nightly.1, React Native fallback still present; (3) once that nightly needs no fallback, remove React Native, Expo, Hermes and Metro and move JS tooling to Bun (both moved up from 1.0.0); (4) the agents anchor | planned |
+| **Order (owner 2026-12-07):** (1) everything else in 0.5.0, with the test drivers ported off the JS harness to native probes alongside; (2) 0.5.0-nightly.1, React Native fallback still present; (3) once that nightly needs no fallback, remove React Native, Expo, Hermes and Metro and move JS tooling to Bun (both moved up from 1.0.0); (4) the agents anchor | (1) and (2) done; (3) started: five slices. Slice 1 landed c3d5fee97 (sync repair in Swift, launch switches back to React Native gone). Next: the driver ports, then the native services split |
 | Port the test drivers off the JS harness (ac.store, ac.pageState, globalThis.expo, SOLARA_REACT_NATIVE=1) to native probes, so nothing needs React Native to test | planned |
 | Remove Expo, react-native-macos, Hermes and Metro; the Xcode project builds without Pods for JS | planned | (moved up from 1.0.0, owner 2026-12-07; after the nightly)
 | Move the repo from pnpm to Bun where JS tooling remains | planned | (moved up from 1.0.0, owner 2026-12-07)

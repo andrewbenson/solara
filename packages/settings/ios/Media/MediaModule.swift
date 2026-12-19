@@ -1,7 +1,9 @@
 import AppKit
 import SolaraCore
 import SolaraShell
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraUI
 
 @MainActor
@@ -15,6 +17,7 @@ enum MediaLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class MediaModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraMedia")
@@ -224,3 +227,4 @@ final class DisplayShareBarHost: ExpoView {
     return hit === self || row == nil ? nil : hit
   }
 }
+#endif

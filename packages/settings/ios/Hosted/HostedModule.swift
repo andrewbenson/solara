@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraModel
 import SolaraUI
 import SolaraShell
@@ -55,6 +57,7 @@ enum HostedLaunch {
   }
 }
 
+#if !SOLARA_NATIVE_ONLY
 public class HostedModule: Module {
   private let themeFeed = ThemeScopeFeed()
 
@@ -340,6 +343,7 @@ private final class HostedSink: @unchecked Sendable {
   weak var module: HostedModule?
   init(_ module: HostedModule) { self.module = module }
 }
+#endif
 
 @MainActor
 enum DevHost {

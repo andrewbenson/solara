@@ -1,9 +1,12 @@
 import AppKit
 import SolaraShell
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 public class DownloadsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraDownloads")
@@ -21,6 +24,7 @@ public class DownloadsModule: Module {
     }.runOnQueue(.main)
   }
 }
+#endif
 
 @MainActor
 enum DownloadsHoverShifts {

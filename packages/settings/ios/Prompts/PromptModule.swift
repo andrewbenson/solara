@@ -1,9 +1,12 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraUI
 import SolaraStore
 
+#if !SOLARA_NATIVE_ONLY
 public class PromptModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraPrompt")
@@ -211,6 +214,7 @@ final class NativePanelView: ExpoView {
     if bodyHeight > 0 { popover.set(bodyHeight: bodyHeight) }
   }
 }
+#endif
 
 @MainActor
 enum HistoryPanelMark {

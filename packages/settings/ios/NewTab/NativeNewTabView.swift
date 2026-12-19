@@ -1,11 +1,14 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraShell
 import SolaraModel
 import SolaraOmnibox
 import SolaraStore
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 final class NativeNewTabView: ExpoView {
   let host = NativeNewTabHost(frame: .zero)
 
@@ -60,6 +63,7 @@ final class NativeNewTabView: ExpoView {
     return hit === self ? nil : hit
   }
 }
+#endif
 
 @MainActor
 final class NativeNewTabHost: NSView {

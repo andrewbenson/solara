@@ -1,11 +1,14 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraCore
 import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 public class FindBarModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraFindBar")
@@ -23,6 +26,7 @@ public class FindBarModule: Module {
 
   }
 }
+#endif
 
 @MainActor
 final class NativeFindBarView: PanePopoverWrap {

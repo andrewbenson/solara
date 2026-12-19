@@ -1,3 +1,4 @@
+#if !SOLARA_NATIVE_ONLY
 import AppKit
 import ExpoModulesCore
 
@@ -54,3 +55,4 @@ final class SolaraHostedView: ExpoView {
 
   var mountedView: NSView? { mount?.content.view }
 }
+#endif

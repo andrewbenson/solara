@@ -1,11 +1,14 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import Foundation
 import SolaraModel
 import SolaraOmnibox
 import SolaraStore
 import SolaraUI
 
+#if !SOLARA_NATIVE_ONLY
 public class NewTabModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraNewTab")
@@ -89,6 +92,7 @@ public class NewTabModule: Module {
     }
   }
 }
+#endif
 
 #if SOLARA_PROBES
 public enum NewTabRead {

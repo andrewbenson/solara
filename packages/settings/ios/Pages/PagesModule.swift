@@ -1,5 +1,7 @@
 import AppKit
+#if !SOLARA_NATIVE_ONLY
 import ExpoModulesCore
+#endif
 import SolaraCore
 import SolaraEngine
 import SolaraModel
@@ -10,6 +12,7 @@ import SolaraUI
 import SwiftUI
 import Synchronization
 
+#if !SOLARA_NATIVE_ONLY
 public class PagesModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SolaraPages")
@@ -95,6 +98,7 @@ public class PagesModule: Module {
     }
   }
 }
+#endif
 
 @MainActor
 enum PageNetwork {
@@ -105,6 +109,7 @@ enum PageNetwork {
     bundled: { name in NativeSettingsWindow.bundledSiteIcon(name) })
 }
 
+#if !SOLARA_NATIVE_ONLY
 final class NativePageExpoView: ExpoView {
   let onPageEvent = EventDispatcher()
   let page = NativePageView(frame: .zero)
@@ -121,6 +126,7 @@ final class NativePageExpoView: ExpoView {
     page.isDisplaying ? super.hitTest(point) : nil
   }
 }
+#endif
 
 final class NativePageView: NSView {
   var onPageEvent: ([String: Any]) -> Void = { _ in }

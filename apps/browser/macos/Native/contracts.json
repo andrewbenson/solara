@@ -400,7 +400,7 @@
     "apps/browser/macos/Dev.xcconfig": "e140e020c672f836c53afe0b8b8bdf214337fb947e62dc869daadb1e4ef4433b",
     "apps/browser/macos/ExportOptions-DeveloperID.plist": "ef44fa82c1ec6228810ad882699e38a989cc6925640f91b6d82aa1f86865f428",
     "apps/browser/macos/Identity.xcconfig": "a07d5dd43760f677bc0423fd65c7d739f1c44d8a1079c93c4a53acada71cf27e",
-    "apps/browser/macos/Native/project.json": "8489d9fb56d833ccd6a081c2dca1883c37b9b8532b77e8d4d873583b25c4ed3a",
+    "apps/browser/macos/Native/project.json": "3f7f1dc74f9b5c7e5ade4f54ac669433ea4b7de77088aeade5fae365b58d4926",
     "apps/browser/macos/PrivacyInfo.xcprivacy": "e4465baecfb4d203727fdc87011d0076d1d397345da3c96359b823376df3a0c2",
     "apps/browser/macos/Solara-macOS/Assets.xcassets/": "b3e35039e25831e6e3442384322048e362dcd328cbc6fc23e52555b5e7a80c49",
     "apps/browser/macos/Solara-macOS/Solara-ICloudPasskeys.entitlements": "f21a255fa29bc2dc8c54b68ddec9a8f769976eb7425c46c50c787d6a4c139f6f",

@@ -34,6 +34,27 @@ test("native launch attaches Swift Sync after the store opens", () => {
   assert.match(adapter("Sync"), /SyncModule\.addFromSettings\(syncId\)/);
 });
 
+test("the native app disables the Kit guest before opening any store", () => {
+  const main = source("../../macos/Solara-macOS/main.swift");
+  assert.match(main, /#if SOLARA_NATIVE_ONLY\s+ReactNativeLaunch\.disableForNativeApp\(\)\s+#endif/);
+  for (const call of ["SafeStorageRekeyRun.runAtLaunch", "NativeStore.launchAtStartup"]) {
+    assert.ok(main.indexOf("ReactNativeLaunch.disableForNativeApp()") < main.indexOf(call));
+  }
+});
+
+test("both delegates install the native launch scheduler once after store admission", () => {
+  const delegate = source("../../macos/Solara-macOS/AppDelegate.swift");
+  const entries = delegate.split("final class AppDelegate: ").slice(1);
+  assert.equal(entries.length, 2);
+  for (const entry of entries) {
+    const launch = entry.split("func applicationDidFinishLaunching")[1].split("\n  }")[0];
+    assert.match(launch, /guard AppLifecycle\.prepareLaunch\(\) else \{ return \}[\s\S]*AppLifecycle\.installWindows\(\)[\s\S]*AppLifecycle\.startServices\(\)/);
+  }
+  assert.equal(delegate.match(/NativeLaunchScheduler\.install\(\)/g)?.length, 1);
+  assert.match(delegate, /NativeLaunchScheduler\.install\(\)\s+NativeSidebarPositionSupport\.install\(\)\s+NativeHooks\.start\(\)/);
+  assert.match(delegate, /NativeHooks\.start\(\)\s+NativeLaunchScheduler\.prepareApplicationURLs\(\)\s+OpenURLInbox\.receiveFromOutside/);
+});
+
 test("memory trimming can run without the Settings JS bridge", () => {
   assert.equal(/SettingsJS/.test(source("../../../../packages/settings/ios/Services/NativeMemoryTrim.swift")), false);
 });

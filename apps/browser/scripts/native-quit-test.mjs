@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [bundle, only] = process.argv.slice(2);
 assert.ok(bundle, "usage: node native-quit-test.mjs <Debug Solara.app> [--download-only|--report-only|--staging-only|--no-js-only|--restored-sync]");
@@ -65,7 +65,7 @@ async function until(label, read, ms = 8000) {
 const quit = (action, args = {}) => app.probe("quit.fixture", { action, ...args });
 const nativeState = () => quit("state");
 const syncState = () => app.probe("sync.status");
-const confirmNativeLaunch = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+const confirmNativeLaunch = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 const checkLook = (path = "/") => {
   const look = JSON.parse(readFileSync(join(app.data, "launch-look.json"), "utf8"));
   assert.equal(look.version, 2);

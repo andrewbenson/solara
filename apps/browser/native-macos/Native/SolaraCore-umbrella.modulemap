@@ -1,0 +1,5 @@
+framework module SolaraCore {
+  umbrella header "SolaraCore-umbrella.h"
+  export *
+  module * { export * }
+}

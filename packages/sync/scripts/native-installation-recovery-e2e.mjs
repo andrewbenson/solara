@@ -5,7 +5,7 @@ import { fixtureOperations, sealLocalFixture } from "./local-sync-fixture.mjs";
 import { createHash, createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { syncProbe, syncReady } from "./sync-probe.mjs";
 import { base32, seedCommitted } from "./committed-join-fixture.mjs";
 
@@ -155,7 +155,7 @@ async function paired(instance, data, device) {
     return state.status === "updated" && profile === fixtureName;
   }, instance);
   assert.ok(doc(data).deviceId === device, "restart preserves the admitted device");
-  assert.equal((await instance.probe("storeUnavailable.state")).reactNativeStarted, false, "JS bootstrap never ran");
+  assertNativeLaunch(await instance.probe("storeUnavailable.state"));
   await assertMarkedPublication(instance, device, `dev:${device}`);
   const receiptDir = file(data, "Application Support/sync-pairing");
   const receipts = readdirSync(receiptDir).filter((name) => name.startsWith("host-receipt-")).sort();
@@ -270,7 +270,11 @@ async function reviewCase(step, root, data, folder, trustedData) {
       const instance = await start(data, launchFolder, null, true, moved ? container : undefined);
       await sync(instance);
       await sleep(1200);
-      const status = (await syncProbe(instance).state()).status;
+      let status;
+      await until("paused sync finishes starting", async () => {
+        status = (await syncProbe(instance).state()).status;
+        return status !== "starting";
+      }, instance);
       await quit(instance);
       assert.equal(doc(data).enabled, true, step);
       assert.deepEqual(local(), before);

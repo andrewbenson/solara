@@ -17,6 +17,17 @@ import Testing
     }
   }
 
+  @Test func nativeAppIgnoresExplicitOptIn() {
+    let environment = [ReactNativeLaunch.variable: "1"]
+    var policy = ReactNativeLaunch.Policy()
+    #expect(policy.starts(environment: environment, safeMode: false))
+    policy.disableForNativeApp()
+    policy.disableForNativeApp()
+    for safeMode in [false, true] {
+      #expect(!policy.starts(environment: environment, safeMode: safeMode))
+    }
+  }
+
   @Test func theSwitchIsNamedForTheEnvironment() {
     #expect(ReactNativeLaunch.variable == "SOLARA_REACT_NATIVE")
   }

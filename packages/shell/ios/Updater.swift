@@ -260,6 +260,7 @@ public final class AppUpdater: NSObject {
 
   #if SOLARA_PROBES
   public private(set) var startRequests = 0
+  public private(set) var didStart = false
   #endif
 
   public func start() {
@@ -274,6 +275,9 @@ public final class AppUpdater: NSObject {
     firstCheckPending = updater.lastUpdateCheckDate == nil
     do {
       try updater.start()
+      #if SOLARA_PROBES
+      didStart = true
+      #endif
     } catch {
       NSLog("\(Bundle.main.productName): couldn't start the updater: \(error.localizedDescription)")
     }

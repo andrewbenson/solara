@@ -51,7 +51,9 @@ final class ProbeHost {
       files.clearStale()
       let host = ProbeHost(files: files)
       active = host
+      #if !SOLARA_NATIVE_ONLY
       ReactNativeDelegate.observeScriptLoads()
+      #endif
       host.timer = Timer(timeInterval: 0.05, repeats: true) { [weak host] _ in
         MainActor.assumeIsolated { host?.poll() }
       }
@@ -804,7 +806,7 @@ final class ProbeHost {
       guard let dir = args["directory"] as? String, ProbeFiles.realPath(dir) == dir,
         dir.hasPrefix(files.dataPath + "/"), let listing = try? FileManager.default.contentsOfDirectory(atPath: dir), listing.isEmpty
       else { throw ProbeFailure.invalidArgument }
-      return AreaLightModule.driverCapture(dir)
+      return ShaderCapture.driverCapture(dir)
     }
     if action == "removeDownload" {
       guard let id = args["id"] as? String, store.state.downloads.contains(where: { $0.id == id })
@@ -1206,6 +1208,7 @@ final class ProbeHost {
   }
   #endif
 
+  #if !SOLARA_NATIVE_ONLY
   static func recordReactNativeAtQuit() {
     guard let active, (try? active.files.recheck()) != nil else { return }
     let counts = ReactNativeDelegate.probeState(factory: (NSApp.delegate as? AppDelegate)?.factory)
@@ -1214,6 +1217,7 @@ final class ProbeHost {
       NSLog("[react-native-probe] quit %@", line)
     }
   }
+  #endif
 
   private static func storeUnavailableState() -> [String: Any] {
     var state = StoreUnavailableWindow.probeState()
@@ -1224,13 +1228,17 @@ final class ProbeHost {
     state["safeModeReason"] = NativeStore.safeMode ? reason : NSNull()
     state["engineSafeMode"] = SolaraCoreHost.safeMode
     state["chromeWindows"] = SolaraCoreHost.chromeWindows.count
+    #if !SOLARA_NATIVE_ONLY
     let factory = (NSApp.delegate as? AppDelegate)?.factory
     state["reactNativeStarted"] = factory != nil
     state["reactNative"] = ReactNativeDelegate.probeState(factory: factory)
+    #else
+    state["nativeOnly"] = true
+    #endif
     state["nativeSetup"] = NativeLaunchSetup.probeFacts.merging([
       "downloadsHandler": SolaraCoreServices.downloadsHandler != nil, "engineEvents": SolaraCoreHost.eventHandler != nil,
       "chromeUI": SolaraCoreHost.chromeUIHandler != nil, "extensions": SolaraCoreServices.extensionsHandler != nil,
-      "updaterStarts": AppUpdater.shared.startRequests, "tabPool": TabPoolRead.started, "steps": NativeLaunchSetup.probeSteps,
+      "updaterStarts": AppUpdater.shared.startRequests, "updaterStarted": AppUpdater.shared.didStart, "tabPool": TabPoolRead.started, "steps": NativeLaunchSetup.probeSteps,
     ] as [String: Any]) { _, new in new }
     state["bundlePath"] = Bundle.main.bundleURL.path
     return state

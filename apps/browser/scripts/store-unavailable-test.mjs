@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { binaryOf, binaryPids, commandIsBinary, isAlive, launch, listenerPids, processInfo, realPath, reporter, session, sleep, uiGateWatch } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, binaryOf, binaryPids, commandIsBinary, isAlive, launch, listenerPids, processInfo, realPath, reporter, session, sleep, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 
 const LEGS = ["refused", "openFailed", "earlyWindow", "noFolder", "safeMode", "report", "autoSafeMode", "quit", "savesNothingReload", "savesNothingRefused", "visibleRepeat", "snapshotNull", "snapshotInvalid", "snapshotNullEager"];
 const HELP = `usage: node apps/browser/scripts/store-unavailable-test.mjs <Debug Solara.app> [leg…] [--list] [--keep-data]
@@ -132,8 +132,8 @@ const exited = async (pid, ms) => {
 const onlyTheWindow = (state) => {
   assert.equal(state.shown, true, `the window shows: ${q(state)}`);
   assert.equal(state.storeOpened, false, "the store never opened");
-  assert.equal(state.reactNativeStarted, false, "React Native never started");
-  assert.deepEqual(state.reactNative, { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 });
+  assertNativeLaunch(state);
+  if (!state.nativeOnly) assert.deepEqual(state.reactNative, { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 });
   assert.equal(state.chromeWindows, 0, `no Chrome window: ${q(state)}`);
   assert.deepEqual(state.otherWindows, [], "no other visible window");
   assert.equal(state.engineSafeMode, true, "the engine runs in safe mode under the window");
@@ -360,7 +360,8 @@ try {
     assert.equal(relaunched.shown, false, "no unavailable window");
     assert.equal(relaunched.safeMode, true);
     assert.equal(relaunched.safeModeReason, "requested");
-    assert.equal(relaunched.reactNativeStarted, false, "the relaunch preserves explicit React Native off");
+    assertNativeLaunch(relaunched);
+    assert.equal(relaunched.nativeOnly, state.nativeOnly);
     assert.deepEqual(relaunched.reactNative, state.reactNative);
     assert.equal(defaultsRead(suite, "SolaraLaunchSwitchSafeModeRequested"), null, "the stored token is consumed");
     const how = await stop(app);

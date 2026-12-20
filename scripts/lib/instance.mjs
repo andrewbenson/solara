@@ -9,6 +9,14 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { joinWouldExtend, parseFront, prune, readState, suppressedLog, waitingOthers } from "./ui-guard.mjs";
 
+export function assertNativeLaunch(state) {
+  if (state.nativeOnly === true) {
+    assert.ok(!("reactNativeStarted" in state) && !("reactNative" in state));
+  } else {
+    assert.equal(state.reactNativeStarted, false);
+  }
+}
+
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function controlPort(data) {
   try {

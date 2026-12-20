@@ -10,7 +10,7 @@ import { futureFixtureDelta, misnamedFixtureBatch } from "../../../packages/sync
 import { listSyncFiles } from "../../../packages/sync/scripts/e2e-files.mjs";
 import { seedCommitted } from "../../../packages/sync/scripts/committed-join-fixture.mjs";
 import { join, resolve } from "node:path";
-import { crashReportsForInstance, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, crashReportsForInstance, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings", "primary-window", "sync", "calibrate"];
 const DEFAULT_LEGS = ["control", "defaults", "off", "unavailable", "safe", "layout", "newtab", "audit", "onboarding", "little-solara", "settings"];
@@ -121,6 +121,10 @@ const listenMetro = async () => {
 const listenPages = async () => {
   const hits = [];
   const server = createServer((req, res) => {
+    if (req.url === "/appcast.xml") {
+      res.writeHead(200, { "content-type": "application/rss+xml" });
+      return res.end('<rss version="2.0"><channel><title>Trial</title></channel></rss>');
+    }
     hits.push(req.url);
     if (req.url.startsWith("/download")) {
       res.writeHead(200, { "content-type": "text/plain", "content-disposition": 'attachment; filename="rn-off.txt"' });
@@ -189,12 +193,14 @@ const enableSwiftFixture = async (app) => {
 };
 const noReactNative = { factories: 0, roots: 0, bridges: 0, hosts: 0, bundleRequests: 0, localBundleRequests: 0, scriptLoads: 0 };
 const assertNoReactNative = (state) => {
-  assert.equal(state.reactNativeStarted, false);
+  assertNativeLaunch(state);
+  if (state.nativeOnly) return { nativeOnly: true };
   assert.deepEqual(state.reactNative, noReactNative);
   return state.reactNative;
 };
-const assertQuitCounts = (app) => {
+const assertQuitCounts = (app, facts) => {
   const match = app.output().match(/\[react-native-probe\] quit (\{[^\n]+\})/);
+  if (facts.nativeOnly) return assert.equal(match, null);
   assert.ok(match, "native React Native counts were recorded at quit");
   assert.deepEqual(JSON.parse(match[1]), noReactNative);
 };
@@ -236,14 +242,14 @@ if (legs.includes("defaults")) {
   try {
     await check("default-launch-without-react-native", async () => {
       app = await start("defaults", { off: true, metro, pages });
-      assertNoReactNative(await storeOpened(app));
+      const facts = assertNoReactNative(await storeOpened(app));
       const win = await until(`the default window is visible with ${layout} layout`, () => snapshot(app),
         (state) => browserWindow(state)?.visible && browserWindow(state)?.shell?.contract?.nativeLayout === (layout === "native"), 8000);
       const quit = await stop(app);
       assert.equal(quit.how, "quit");
-      assertQuitCounts(app);
+      assertQuitCounts(app, facts);
       assert.equal(metro.connections(), 0);
-      return { nativeLayout: browserWindow(win).shell.contract.nativeLayout, ...noReactNative };
+      return { nativeLayout: browserWindow(win).shell.contract.nativeLayout, ...facts };
     });
   } finally {
     if (app && running.has(app)) await stop(app);
@@ -257,6 +263,7 @@ if (legs.includes("unavailable")) {
   const pages = await listenPages();
   try {
     await check("off-store-unavailable", async () => {
+      let facts;
       const app = await start("unavailable", { off: true, metro, pages, tabs: 0, env: {
         SOLARA_TEST_STORE_OPEN_FAIL: "openFailed",
       } });
@@ -264,14 +271,14 @@ if (legs.includes("unavailable")) {
         const state = await until("the native recovery window is shown with React Native off",
           () => app.probe("storeUnavailable.state", {}, { timeout: 3000 }), (s) => s.shown, 8000);
         assert.equal(state.chromeWindows, 0);
-        assertNoReactNative(state);
+        facts = assertNoReactNative(state);
       } finally {
         const quit = await stop(app);
         assert.equal(quit.how, "quit");
       }
-      assertQuitCounts(app);
+      assertQuitCounts(app, facts);
       assert.equal(metro.connections(), 0);
-      return noReactNative;
+      return facts;
     });
   } finally {
     metro.close();
@@ -285,6 +292,7 @@ if (legs.includes("safe")) {
   const suite = `solara-rn-off-safe-${process.pid}-${Date.now()}`;
   try {
     await check("off-safe-mode", async () => {
+      let facts;
       const app = await start("safe", { off: true, metro, pages, env: {
         SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1",
       } });
@@ -292,7 +300,7 @@ if (legs.includes("safe")) {
         const state = await storeOpened(app);
         assert.equal(state.safeMode, true);
         assert.equal(state.engineSafeMode, true);
-        assertNoReactNative(state);
+        facts = assertNoReactNative(state);
         await until("a Safe Mode browser window", () => snapshot(app),
           (s) => s.windows?.some((w) => w.kind === "browser" && w.visible));
         const win = (await snapshot(app)).windows.find((w) => w.kind === "browser" && w.visible);
@@ -304,9 +312,9 @@ if (legs.includes("safe")) {
         const quit = await stop(app);
         assert.equal(quit.how, "quit");
       }
-      assertQuitCounts(app);
+      assertQuitCounts(app, facts);
       assert.equal(metro.connections(), 0);
-      return noReactNative;
+      return facts;
     });
   } finally {
     metro.close();
@@ -351,7 +359,7 @@ async function runLittleSolara() {
     app = await launchLink(name);
     const launchState = await storeOpened(app);
     await check("little-solara-link-loads", async () => {
-      assert.equal(launchState.reactNativeStarted, false);
+      assertNativeLaunch(launchState);
       const url = pages.url(name);
       const read = async () => {
         const state = await snapshot(app);
@@ -433,7 +441,7 @@ async function runOnboarding() {
     await check("onboarding-fresh-finish", async () => {
       const app = await start("onboarding-fresh", { ...defaults, onboarded: false, tabs: 0, env: forcedOnboardingEnv });
       try {
-        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        assertNativeLaunch(await storeOpened(app));
         const first = await until("a first launch shows onboarding", async () => (await snapshot(app)).onboarding,
           (s) => s?.state?.active === true && s.state.visible === true && s.probeSyncRoute === "setup");
         assert.equal(first.state.step, "intro");
@@ -488,7 +496,7 @@ async function runOnboarding() {
         files: { "onboarding.json": { version: 1, startedAt: 1, completedAt: null, step: "source" } },
       });
       try {
-        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        assertNativeLaunch(await storeOpened(app));
         const joined = await until("the committed join resumes in onboarding", async () => {
           const { state, probeSyncRoute } = (await snapshot(app)).onboarding;
           return { active: state.active, route: probeSyncRoute };
@@ -507,7 +515,7 @@ async function runOnboarding() {
       try {
         const state = await storeOpened(app);
         assert.equal(state.safeModeReason, "failedLaunches");
-        assert.equal(state.reactNativeStarted, false);
+        assertNativeLaunch(state);
         const visible = await until("the safe-mode notice is visible", () => snapshot(app), safeModeToast);
         assert.equal(visible.onboarding.state.active, false);
         assert.equal(existsSync(join(app.data, "onboarding.json")), false);
@@ -524,7 +532,7 @@ async function runOnboarding() {
       });
       const app = await start("onboarding-external-link", { ...defaults, fixture: workspace, urls: [url] });
       try {
-        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        assertNativeLaunch(await storeOpened(app));
         const opened = await until("the launch URL opens in the Work profile", () => snapshot(app),
           (s) => s.tabs?.some((tab) => tab.url === url && tab.profileId === "work"));
         await until("the external page loads", async () => pages.hits, (hits) => hits.includes("/external-link"));
@@ -785,7 +793,7 @@ async function runNativeSync() {
     apps.push(a, b);
     await check("sync-off-off-edit-reaches-the-other-mac", async () => {
       for (const app of [a, b]) {
-        assert.equal((await storeOpened(app)).reactNativeStarted, false);
+        assertNativeLaunch(await storeOpened(app));
         await until("the launch selects Swift sync", () => app.probe("sync.status"), (s) => s.engine === "swift", 60000);
       }
       const enabled = await a.probe("sync.enable", {}, { timeout: 60000 });
@@ -806,7 +814,7 @@ async function runNativeSync() {
       apps.splice(apps.indexOf(b), 1);
       b = await start("sync-b", { off: true, metro: fakeMetro, pages, env: { ...env, ...extra }, fresh: false });
       apps.push(b);
-      assert.equal((await storeOpened(b)).reactNativeStarted, false);
+      assertNativeLaunch(await storeOpened(b));
       return b;
     };
     const bFiles = () => {
@@ -935,7 +943,7 @@ async function runSettingsActions() {
           env: { ...flags, SOLARA_NATIVE_SYNC: "0", SOLARA_SYNC_DEFAULT_FOLDER: folder },
         });
         try {
-          assert.equal((await storeOpened(app)).reactNativeStarted, false);
+          assertNativeLaunch(await storeOpened(app));
           await until("the native driver starts", () => app.probe("sync.status"), (status) => status.engine === "swift");
           assert.equal((await enableSwiftFixture(app)).enabled, true);
           assert.equal(fakeMetro.connections(), 0);
@@ -963,7 +971,7 @@ async function runSettingsActions() {
         const damaged = misnamedFixtureBatch(seed.data, 99);
         const repair = await start(name, { off: true, metro: fakeMetro, pages, fresh: false, env });
         try {
-          assert.equal((await storeOpened(repair)).reactNativeStarted, false);
+          assertNativeLaunch(await storeOpened(repair));
           await until("Swift repairs the damaged state without React Native", () => repair.probe("sync.status"),
             (status) => status.engine === "swift" && status.swiftRepair === "repaired", 60000);
           assert.equal(repair.output().split("sync needs React Native this launch").length - 1, 0);
@@ -1007,7 +1015,7 @@ async function runSettingsActions() {
       });
       native = await start("settings-native", { off: true, metro: fakeMetro, pages, env: flags });
       const state = await storeOpened(native);
-      assert.equal(state.reactNativeStarted, false);
+      assertNativeLaunch(state);
       await check("native-settings-and-history-render-bundled-site-icons", async () => {
         const icons = await native.probe("settings.ui", { action: "bundledSiteIcons" });
         assert.deepEqual(Object.keys(icons).sort(), ["drive", "github", "github-dark", "notion"]);
@@ -1157,8 +1165,9 @@ async function runLaunch(mode) {
   const runsAudit = calibrating || legs.includes("audit");
   const metro = await listenMetro();
   const pages = await listenPages();
-  const app = await start(mode, { off: true, metro, pages, tabs: 2 });
+  const app = await start(mode, { off: true, metro, pages, tabs: 2, env: { SOLARA_UPDATE_FEED_URL: pages.url("appcast.xml") } });
   let quitHow = null;
+  let facts;
   try {
     if (omniboxOnly) {
       await storeOpened(app);
@@ -1169,7 +1178,7 @@ async function runLaunch(mode) {
     if (runsChecks) {
       await check("react-native-off", async () => {
         const state = await storeOpened(app);
-        assertNoReactNative(state);
+        facts = assertNoReactNative(state);
         assert.doesNotMatch(app.output(), /\[launch\] Starting React Native/);
         return { storeOpened: state.storeOpened, shown: state.shown };
       });
@@ -1187,7 +1196,7 @@ async function runLaunch(mode) {
       await check("native-setup-tab-pool", () => setup("the tab pool", (n) => n.tabPool === true));
       await check("native-setup-engine-events", () => setup("the engine event handlers", (n) => n.engineEvents === true && n.chromeUI === true && n.extensions === true));
       await check("native-setup-downloads", () => setup("the downloads handler", (n) => n.downloadsHandler === true));
-      await check("native-setup-updater", () => setup("the updater", (n) => n.updaterStarts > 0));
+      await check("native-setup-updater", () => setup("the updater", (n) => n.updaterStarts === 1 && n.updaterStarted === true));
       await check("native-setup-settings", () => setup("Settings' engine commands, selection tools and extension catalog", (n) => n.engineCommands === true && n.selectionTools === true && n.extensionCatalog === true));
       await check("native-setup-sidebar-drag", () => setup("the sidebar drag bridge", (n) => n.sidebarDrag === true));
       await check("native-setup-pairing", () => setup("pairing's bootstrap and store registration", (n) => n.pairing?.bootstrapped === true && n.pairing?.storeRegistered === true));
@@ -1277,9 +1286,9 @@ async function runLaunch(mode) {
         assert.ok(Date.now() - t0 <= 15000, `within 15 s: ${Date.now() - t0} ms`);
         assert.doesNotMatch(app.output(), /Teardown watchdog expired/, "no teardown watchdog");
         assert.deepEqual(crashReportsForInstance(app.data, pid, launchedAt), [], "no crash report");
-        assertQuitCounts(app);
+        assertQuitCounts(app, facts);
         assert.equal(metro.connections(), 0, "no requests through quit");
-        return { ...noReactNative, ms: Date.now() - t0 };
+        return { ...facts, ms: Date.now() - t0 };
       });
     }
   } finally {
@@ -1366,7 +1375,7 @@ async function runLayout() {
     const launchState = await storeOpened(app);
     await check("layout-selected", async () => {
       const win = await read(app);
-      assert.equal(launchState.reactNativeStarted, false);
+      assertNativeLaunch(launchState);
       assert.equal(win?.shell?.contract?.nativeLayout, layout === "native");
       assert.ok(!win.shell.contract.slots.some(([slot]) => slot === "react"), "the shell mounted without a React root");
     });

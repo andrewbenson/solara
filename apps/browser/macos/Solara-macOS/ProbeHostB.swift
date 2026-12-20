@@ -568,7 +568,7 @@ enum ProbeHostB {
       try checkAction(window)
       if action == "addressPress" {
         let view: NSView? = store.state.settings.string("addressBar") == "sidebar"
-          ? SidebarAddressBars.shared.existing(windowId) : NativeToolbarHostView.toolbar(windowId: windowId, tabId: id)
+          ? SidebarAddressBars.shared.existing(windowId) : ToolbarLookup.toolbar(windowId: windowId, tabId: id)
         return ["accepted": NativeOmniboxActions.addressClick(ToolbarClick(id: "url", kind: .press), windowId: windowId, tabId: id, view: view)]
       }
       guard let next = args["next"] as? String, store.state.tabs[next]?.windowId == windowId,
@@ -757,7 +757,7 @@ enum ProbeHostB {
       NSApp.postEvent(event, atStart: false)
       return ["ok": true]
     case "toolbarPoints":
-      guard let id = args["tabId"] as? String, let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: id),
+      guard let id = args["tabId"] as? String, let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: id),
         !toolbar.isHiddenOrHasHiddenAncestor, let root = toolbar.window?.contentView?.superview else { return [:] }
       let points = toolbar.layoutAnchors.compactMapValues { rect -> [CGFloat]? in
         guard !rect.isEmpty else { return nil }
@@ -1175,7 +1175,7 @@ enum ProbeHostB {
       return ["json": ToolbarLookup.devStates(windowId)]
     case "toolbarRead":
       guard let tabId = args["tabId"] as? String else { throw ProbeFailure.invalidArgument }
-      let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId)
+      let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)
         ?? NativeSplitChrome.devLegacyToolbar(windowId: windowId, tabId: tabId)
       func hasEditor(_ view: NSView) -> Bool {
         String(describing: type(of: view)).contains("DeveloperUrlField") || view.subviews.contains(where: hasEditor)
@@ -1367,7 +1367,11 @@ enum ProbeHostB {
       var result = await PageMuteRead.snapshot(id, webKit: tab.engine == "webkit", clear: action == "clearPageMute")
       result["stored"] = tab.muted
       result["ready"] = store.pageFacts(id)?.ready != nil
+      #if SOLARA_NATIVE_ONLY
+      result["reactNative"] = false
+      #else
       result["reactNative"] = ReactNativeLaunch.startsThisLaunch
+      #endif
       return result
     case "closeCommandPanel":
       guard Set(args.keys) == ["action", "windowId"] else { throw ProbeFailure.invalidArgument }
@@ -1701,7 +1705,7 @@ enum ProbeHostB {
       guard Set(args.keys) == keys.union(["tabId"]), let tabId = args["tabId"] as? String,
         store.state.tabs[tabId]?.windowId == windowId else { throw ProbeFailure.tabGone }
       if action == "extensionToolbar" {
-        let toolbar = NativeToolbarHostView.toolbar(windowId: windowId, tabId: tabId)
+        let toolbar = ToolbarLookup.toolbar(windowId: windowId, tabId: tabId)
           ?? NativeSplitChrome.devLegacyToolbar(windowId: windowId, tabId: tabId)
         return ["extensions": toolbar?.describeExtensions() ?? [], "infoPopover": ToolbarInfoPopover.describe() as Any? ?? NSNull()]
       }

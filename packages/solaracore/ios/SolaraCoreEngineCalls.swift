@@ -1,4 +1,4 @@
-extension CefModule {
+enum SolaraCoreEngineCalls {
   static let engineCalls: Set<String> = [
     "ac_history_query", "ac_history_add", "ac_history_import", "ac_history_delete_urls", "ac_history_watch",
     "ac_favicons_get", "ac_favicons_set",

@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == --native ]]; then
+  shift
+  exec "$(dirname "$0")/agent/native-build" archive "$@"
+fi
 
 usage="usage: scripts/release.sh <version> [--channel stable|nightly] [--unsigned] [--rc] [--phased <seconds>] [--phase build|sign|check]"
 version="${1:?$usage}"

@@ -29,6 +29,12 @@ if nc -z -G 2 127.0.0.1 "$port" 2>/dev/null; then
   exit 1
 fi
 pods="$root/apps/browser/macos/Pods/Sparkle"
+if [[ "${SOLARA_NATIVE_TRIAL:-}" == 1 ]]; then
+  pods="$work/fw"
+  tools=$("$root/scripts/lib/sparkle-tools.sh" "$work/tools")
+else
+  tools="$pods/bin"
+fi
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 public_key="$("$work/ed25519" generate "$work/key")"
 if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
@@ -99,7 +105,7 @@ publish() {
     channel_args=()
     case "$short" in *-nightly.*) channel_args=(--channel nightly) ;; esac
     cp -c "$work/candidates/Solara-$short.zip" "$feed/archives/"
-    "$pods/bin/generate_appcast" --ed-key-file "$work/key" ${channel_args[@]+"${channel_args[@]}"} \
+    "$tools/generate_appcast" --ed-key-file "$work/key" ${channel_args[@]+"${channel_args[@]}"} \
       --download-url-prefix "http://127.0.0.1:$port/$(basename "$feed")/" "$feed/archives" > "$feed/generate.log" 2>&1 \
       || { cat "$feed/generate.log" >&2; exit 1; }
     mv "$feed/archives/Solara-$short.zip" "$feed/"

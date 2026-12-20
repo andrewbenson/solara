@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = "usage: node apps/browser/scripts/safe-mode-workspace-test.mjs <Debug Solara.app> [--keep-data]\n\nSafe mode, entered through an isolated launch-switch defaults suite on data a normal launch made first, in hidden windows: a sidebar group header collapses and expands, its close button asks first and Cancel keeps it while Close Group closes it, the group menu collapses and ungroups, and a link dropped on the sidebar opens a tab. Swift's Debug counters must rise by one per action, so the native store decides these in safe mode. A normal relaunch on the same data shows none of it, because safe mode never saves the workspace.";
 const args = process.argv.slice(2);
@@ -120,7 +120,7 @@ try {
     assert.equal(state.safeMode, true);
     assert.ok(!state.tabs["before-safe-mode"], "safe mode skips the original workspace");
     assert.equal(state.settings.warnBeforeClosingTabGroup, true, "safe mode read the saved settings");
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     assert.equal((await sheet("enableSheets")).enabled, true);
   });
 

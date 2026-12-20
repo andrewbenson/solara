@@ -37,6 +37,10 @@
 # when that link's volume isn't mounted.
 # Exits 0 when built (or nothing to build), 1 when the build failed, 75 when a lock stayed busy.
 set -uo pipefail
+if [[ "${1:-}" == --native ]]; then
+  shift
+  exec "$(dirname "$0")/native-build" build "$@"
+fi
 
 help() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"

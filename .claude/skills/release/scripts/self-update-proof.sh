@@ -83,6 +83,10 @@ PY
     [ "$#" = 1 ] || fail "$usage"
     feed_dir="$(cd "$1" && pwd -P)"
     sign_update="${SPARKLE_BIN:-$root/apps/browser/macos/Pods/Sparkle/bin}/sign_update"
+    if [[ "${SOLARA_NATIVE_TRIAL:-}" == 1 ]]; then
+      tools=$("$root/scripts/lib/sparkle-tools.sh" "$feed_dir/../SparkleTools")
+      sign_update="$tools/sign_update"
+    fi
     if [ -n "${SPARKLE_KEY_FILE:-}" ]; then
       [ -s "$SPARKLE_KEY_FILE" ] || fail 'SPARKLE_KEY_FILE is missing or empty'
       key_args=(--ed-key-file "$SPARKLE_KEY_FILE")
